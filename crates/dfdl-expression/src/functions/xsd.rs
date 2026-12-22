@@ -18,7 +18,7 @@
 //! - Hex-binary casts (`xs:hexBinary`) delegate to `super::shared::eval_hex_binary_cast` with
 //!   `is_xsd = true`, restricting inputs to `xs:hexBinary` and `xs:string`.
 //! - Calendar validation, timezone suffix splitting, and proleptic Gregorian day arithmetic
-//!   delegate to `dfdl_infoset::value` and `dfdl_core::kernel::shared::calendar`.
+//!   delegate to `dfdl_infoset::value` and `dfdl_kernel::shared::calendar`.
 //!
 //! # Key Invariants
 //!
@@ -85,11 +85,10 @@ use alloc::string::{String, ToString};
 
 use super::shared::{cast_to_int, eval_hex_binary_cast};
 use super::FnCallCtx;
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::helpers::*;
-use dfdl_infoset::value::DfdlValue;
 use dfdl_core::util::get_checked;
-
+use dfdl_infoset::value::DfdlValue;
+use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 
 /// Checks whether a timezone-stripped XSD time core represents end-of-day midnight (`24:00:00`).
 ///
@@ -129,7 +128,7 @@ fn is_midnight_24h(time_core: &str) -> bool {
 ///
 /// When casting `xs:dateTime` to `xs:date`, an end-of-day timestamp such as
 /// `2024-02-29T24:00:00` represents `2024-03-01T00:00:00`, so the extracted date must roll
-/// forward by one day. Because `dfdl_core::kernel::shared::calendar` uses astronomical year
+/// forward by one day. Because `dfdl_kernel::shared::calendar` uses astronomical year
 /// numbering (which includes year `0`), this helper shifts negative XSD years (`y < 0`) by
 /// `+1` before calling `ymd_to_days` and shifts resulting astronomical years `<= 0` by `-1`
 /// afterward so XSD 1.0's missing year `0` is skipped accurately.
@@ -160,10 +159,10 @@ fn normalize_xs_datetime_24h_date(date_part: &str, time_core: &str) -> String {
         // Convert XSD year to astronomical year before epoch-day arithmetic (`-1 -> 0`, `-2 -> -1`).
         let eff_y = if y < 0 { y.saturating_add(1) } else { y };
         // Advance by exactly one proleptic Gregorian day in epoch-day space.
-        let next_days = dfdl_core::kernel::shared::calendar::ymd_to_days(eff_y, m as usize, d)
-            .saturating_add(1);
+        let next_days =
+            dfdl_kernel::shared::calendar::ymd_to_days(eff_y, m as usize, d).saturating_add(1);
         // Convert the incremented epoch-day count back to `(year, month, day)`.
-        let (ny_astro, nm, nd) = dfdl_core::kernel::shared::calendar::days_to_ymd(next_days);
+        let (ny_astro, nm, nd) = dfdl_kernel::shared::calendar::days_to_ymd(next_days);
         // Convert astronomical year back to XSD year (`0` becomes `-1`, `-1` becomes `-2`, etc.).
         let ny_xsd = if ny_astro <= 0 {
             ny_astro.saturating_sub(1)
@@ -382,8 +381,17 @@ pub(super) fn eval(call: &FnCallCtx<'_>, args: &[DfdlValue]) -> Option<DFDLResul
                 // Extract the single constructor argument.
                 let arg = get_checked(args, 0)?;
                 match arg {
-                    // Existing `xs:decimal` preserves value with surrounding whitespace trimmed.
-                    DfdlValue::Decimal(s) => Ok(DfdlValue::Decimal(s.trim().to_string())),
+                    // Existing `xs:decimal` preserves value with surrounding whitespace trimmed and `-0` canonicalized.
+                    DfdlValue::Decimal(s) => {
+                        let trimmed = s.trim();
+                        if trimmed.starts_with('-')
+                            && trimmed.bytes().skip(1).all(|b| b == b'0' || b == b'.')
+                        {
+                            Ok(DfdlValue::Decimal(String::from("0")))
+                        } else {
+                            Ok(DfdlValue::Decimal(trimmed.to_string()))
+                        }
+                    }
                     // `xs:string` must match XSD decimal syntax `[+-]?(\d+(\.\d*)?|\.\d+)` (no `e`/`E`).
                     DfdlValue::String(s) => {
                         // Trim surrounding whitespace per XSD `collapse` whitespace facet.
@@ -396,8 +404,14 @@ pub(super) fn eval(call: &FnCallCtx<'_>, args: &[DfdlValue]) -> Option<DFDLResul
                             )
                             .with_code(dfdl_types::error::DFDLErrorCode::ConversionFailed));
                         }
-                        // Store validated decimal string without surrounding whitespace.
-                        Ok(DfdlValue::Decimal(trimmed.to_string()))
+                        // Canonicalize negative zero (`"-0"`, `"-0.0"`) to `"0"` per XSD 1.0 §3.2.3.
+                        if trimmed.starts_with('-')
+                            && trimmed.bytes().skip(1).all(|b| b == b'0' || b == b'.')
+                        {
+                            Ok(DfdlValue::Decimal(String::from("0")))
+                        } else {
+                            Ok(DfdlValue::Decimal(trimmed.to_string()))
+                        }
                     }
                     // Non-finite IEEE-754 floats (`NaN`, `INF`, `-INF`) have no `xs:decimal` representation.
                     // Checked before the generic `is_numeric()` guard below.
@@ -417,29 +431,36 @@ pub(super) fn eval(call: &FnCallCtx<'_>, args: &[DfdlValue]) -> Option<DFDLResul
                     _ if arg.simple_type().is_numeric() => {
                         // Format integer or finite float using `DfdlValue`'s `Display` impl.
                         let s = format!("{}", arg);
-                        if s.contains(['e', 'E']) {
+                        // Canonicalize negative zero (`"-0"`, `"-0.0"`) to `"0"` per XSD 1.0 §3.2.3.
+                        let canon = if s.starts_with('-')
+                            && s.bytes().skip(1).all(|b| b == b'0' || b == b'.')
+                        {
+                            String::from("0")
+                        } else {
+                            s
+                        };
+                        if canon.contains(['e', 'E']) {
                             // XSD `xs:decimal` forbids exponent notation, so expand `e`/`E` strings
                             // with a 10,000-digit safety cap to prevent unbounded allocation.
-                            let expanded =
-                                dfdl_core::kernel::shared::rounding::expand_exponent_checked(
-                                    &s, 10_000,
+                            let expanded = dfdl_kernel::shared::rounding::expand_exponent_checked(
+                                &canon, 10_000,
+                            )
+                            .ok_or_else(|| {
+                                // Map exponent expansion overflow or syntax error to `ConversionFailed`.
+                                DFDLError::new(
+                                    proc_kind,
+                                    &format!(
+                                        "{}: Cannot convert '{}' to xs:decimal",
+                                        proc_pfx, canon
+                                    ),
                                 )
-                                .ok_or_else(|| {
-                                    // Map exponent expansion overflow or syntax error to `ConversionFailed`.
-                                    DFDLError::new(
-                                        proc_kind,
-                                        &format!(
-                                            "{}: Cannot convert '{}' to xs:decimal",
-                                            proc_pfx, s
-                                        ),
-                                    )
-                                    .with_code(dfdl_types::error::DFDLErrorCode::ConversionFailed)
-                                })?;
+                                .with_code(dfdl_types::error::DFDLErrorCode::ConversionFailed)
+                            })?;
                             // Store the expanded plain-decimal lexical representation.
                             Ok(DfdlValue::Decimal(expanded))
                         } else {
                             // Integers and plain-formatted finite floats need no exponent expansion.
-                            Ok(DfdlValue::Decimal(s))
+                            Ok(DfdlValue::Decimal(canon))
                         }
                     }
                     // Booleans convert to `"1"` (true) or `"0"` (false) per XPath 2.0 casting rules
@@ -862,32 +883,26 @@ pub(super) fn eval(call: &FnCallCtx<'_>, args: &[DfdlValue]) -> Option<DFDLResul
                 // Validate full XSD 1.0 dateTime lexical grammar, calendar bounds, and timezone.
                 if dfdl_infoset::value::is_valid_xsd_datetime(trimmed) {
                     // Decompose valid dateTime into date, core time, and optional timezone suffix.
+                    // Truncate sub-millisecond precision (> 3 fractional digits) with trailing zeros
+                    // for Apache Daffodil TDML compatibility (`Functions.tdml::xsDateTime_constructor_06`,
+                    // citing DFDL WG 2013-04/002434).
                     let (d_part, t_tz) = trimmed.split_once('T').unwrap_or((trimmed, ""));
                     let (t_core, tz) = dfdl_infoset::value::split_xsd_tz_suffix(t_tz);
-                    // Truncate sub-millisecond precision (> 3 fractional digits) by keeping the
-                    // first 3 fractional digits and zero-padding the remaining fractional places.
-                    // Note: preserves total fractional digit width while zeroing sub-ms digits.
                     let normalized = if let Some((hms, frac)) = t_core.split_once('.') {
                         if frac.len() > 3 {
-                            // Keep millisecond digits `[..3]` and replace trailing sub-ms digits with `'0'`.
                             let ms = frac.get(..3).unwrap_or(frac);
                             let mut padded = format!("{}T{}.{}", d_part, hms, ms);
-                            // Append `'0'` for each truncated digit beyond millisecond precision.
                             for _ in 0..frac.len().saturating_sub(3) {
                                 padded.push('0');
                             }
-                            // Reattach original timezone suffix (empty, `"Z"`, or `"[+-]HH:MM"`).
                             padded.push_str(tz);
                             padded
                         } else {
-                            // Preserve timestamps with 1..=3 fractional digits verbatim.
                             trimmed.to_string()
                         }
                     } else {
-                        // Preserve timestamps without fractional seconds verbatim.
                         trimmed.to_string()
                     };
-                    // Return validated and millisecond-normalized `xs:dateTime` value.
                     Ok(DfdlValue::DateTime(
                         dfdl_infoset::CalendarDateTime::parse_or_raw(&normalized),
                     ))

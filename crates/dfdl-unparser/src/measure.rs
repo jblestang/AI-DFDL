@@ -82,14 +82,12 @@ use dfdl_core::infoset::tree::{InfosetDocument, InfosetElement};
 use dfdl_core::infoset::value::DfdlValue;
 use dfdl_core::io::bitstream::BitWriter;
 use dfdl_core::io::sink::VecByteSink;
-use dfdl_core::schema::semantic::{SemanticSchema, SemanticTerm, SemanticTermKind};
-use dfdl_core::schema::types::{
-    LengthKind, LengthUnits, NilKind, Representation, Utf16Width,
-};
+use dfdl_sir::semantic::{SemanticSchema, SemanticTerm, SemanticTermKind};
+use dfdl_sir::types::{LengthKind, LengthUnits, NilKind, Representation, Utf16Width};
 
-pub use dfdl_expression::context::MeasurementRequest;
 use dfdl_expression::context::ContentLengthMeasurer;
-use dfdl_core::schema::semantic::collect_enclosing_group_chain;
+pub use dfdl_expression::context::MeasurementRequest;
+use dfdl_sir::semantic::collect_enclosing_group_chain;
 
 /// Stateless [`ContentLengthMeasurer`] implementation backed by the unparser measurement engine.
 pub struct UnparserContentMeasurer;
@@ -671,7 +669,7 @@ fn seed_measurement_active_delimiters<'a>(
                 // An ancestor on the path must be a complex element with a model-group child.
                 return Err(DFDLError::new_static(
                     DFDLErrorKind::Unparse,
-                    "Unparse Error: Value is not a valid xs:hexBinary",
+                    "Unparse Error: Ancestor element along target path is not a complex element",
                 ));
             }
         }
@@ -732,7 +730,12 @@ fn seed_measurement_active_delimiters<'a>(
 fn measure_element_content_core(
     req: &MeasurementRequest<'_>,
     collect_bytes: bool,
-) -> DFDLResult<(usize, alloc::vec::Vec<u8>, dfdl_core::encoding::EncodingKind, Utf16Width)> {
+) -> DFDLResult<(
+    usize,
+    alloc::vec::Vec<u8>,
+    dfdl_core::encoding::EncodingKind,
+    Utf16Width,
+)> {
     let MeasurementRequest {
         schema,
         doc,
@@ -850,7 +853,8 @@ fn measure_element_content_core(
                     // Build an unparser-mode `ExprContext` mirroring active namespaces, variables,
                     // array occurrence index, and recorded start-bit positions.
                     let mut meas_ctx = dfdl_expression::context::ExprContext::new(doc, path, &[])
-                        .with_content_length_measurer(&UNPARSER_CONTENT_MEASURER);
+                        .with_content_length_measurer(&UNPARSER_CONTENT_MEASURER)
+                        .with_max_work(unparser.limits.max_expression_work);
                     // Provide compiled schema metadata for path resolution and type coercion.
                     meas_ctx.schema = Some(schema);
                     // Unparser-mode expressions allow forward-looking OVC dependencies and unparser functions.
@@ -952,9 +956,12 @@ fn measure_element_content_core(
                                         if let Some(cb) = eff_enc_ref.char_bits() {
                                             esc_s.chars().count().saturating_mul(cb)
                                         } else {
-                                            dfdl_core::encoding::encode_text_string(&esc_s, eff_enc_ref)
-                                                .len()
-                                                .saturating_mul(8)
+                                            dfdl_core::encoding::encode_text_string(
+                                                &esc_s,
+                                                eff_enc_ref,
+                                            )
+                                            .len()
+                                            .saturating_mul(8)
                                         }
                                     }
                                     // For byte units, encode using the effective character encoding.
@@ -964,11 +971,9 @@ fn measure_element_content_core(
                                     }
                                     // For character units, count UTF-16 code units under `Fixed` or Unicode scalars otherwise.
                                     _ => {
-                                        if matches!(
-                                            eff_enc_ref,
-                                            dfdl_core::encoding::EncodingKind::Utf16Be
-                                                | dfdl_core::encoding::EncodingKind::Utf16Le
-                                        ) && term.framing.utf16_width == Utf16Width::Fixed
+                                        if eff_enc_ref.is_fixed_utf16(
+                                            term.framing.utf16_width == Utf16Width::Fixed,
+                                        )
                                         {
                                             esc_s.encode_utf16().count()
                                         } else {
@@ -994,7 +999,7 @@ fn measure_element_content_core(
                 // Logical-to-wire `dfdlx:repType` conversion produces a value already in wire form or
                 // dispatches via the underlying `wire_plan`.
                 let wire_codec_plan = schema.codec_plan(term.id).map(|p| match p {
-                    dfdl_core::schema::semantic::PhysicalCodecPlan::RepType { wire_plan, .. } => {
+                    dfdl_sir::semantic::PhysicalCodecPlan::RepType { wire_plan, .. } => {
                         wire_plan.as_ref()
                     }
                     other => other,
@@ -1015,7 +1020,9 @@ fn measure_element_content_core(
                     )?;
                 } else if matches!(elem.state, ElementState::Nil) {
                     // Serialize the configured `nilValue` indicator when the element is nilled.
-                    if let Some(nil_val) = term.nil_plan(schema).and_then(|n| n.nil_value.as_deref()) {
+                    if let Some(nil_val) =
+                        term.nil_plan(schema).and_then(|n| n.nil_value.as_deref())
+                    {
                         let is_lit_char = term
                             .nil_plan(schema)
                             .is_some_and(|n| n.nil_kind == NilKind::LiteralCharacter);
@@ -1108,7 +1115,9 @@ fn measure_element_content_core(
                 let enc = unparser.eff_encoding(term);
                 if matches!(elem.state, ElementState::Nil) {
                     // Complex nilled element writes its nil indicator instead of descending into children.
-                    if let Some(nil_val) = term.nil_plan(schema).and_then(|n| n.nil_value.as_deref()) {
+                    if let Some(nil_val) =
+                        term.nil_plan(schema).and_then(|n| n.nil_value.as_deref())
+                    {
                         let prev_strip = unparser.measure_strip;
                         // Strip padding around `LiteralValue` nil indicators for `dfdl:valueLength`.
                         if !include_element_unused
@@ -1151,8 +1160,11 @@ fn measure_element_content_core(
                                 }
                             };
                             // Compute total child bits written so far and fill any remaining unused tail.
-                            let written =
-                                unparser.writer.position().0.saturating_sub(start_bit_offset);
+                            let written = unparser
+                                .writer
+                                .position()
+                                .0
+                                .saturating_sub(start_bit_offset);
                             // Only emit fill bytes if children wrote fewer bits than `explicit_bits`;
                             // overlong content is left unpadded so downstream length checks catch it.
                             if written < explicit_bits {
@@ -1312,7 +1324,7 @@ pub(crate) fn measure_element_content_bits_ex(req: &MeasurementRequest<'_>) -> D
         if let Some(st) = term.simple_type() {
             if let Some(exact_bits) = schema
                 .term_analysis(term.id)
-                .and_then(dfdl_core::schema::semantic::TermAnalysis::constant_content_and_value_bits)
+                .and_then(dfdl_sir::semantic::TermAnalysis::constant_content_and_value_bits)
             {
                 // Coerce runtime value (e.g., Decimal/String/Int) before range-checking bit width.
                 let coerced = st.coerce_value(val).unwrap_or_else(|| val.clone());
@@ -1320,7 +1332,7 @@ pub(crate) fn measure_element_content_bits_ex(req: &MeasurementRequest<'_>) -> D
                 let is_ovc = term
                     .analysis
                     .local_effects
-                    .contains(dfdl_core::schema::semantic::EffectFlags::HAS_OUTPUT_VALUE_CALC);
+                    .contains(dfdl_sir::semantic::EffectFlags::HAS_OUTPUT_VALUE_CALC);
                 // Out-of-range scalars fall through to full unparse measurement so validation errors fire.
                 if crate::element::binary_value_fits_exact_bits(
                     &coerced,
@@ -1398,11 +1410,9 @@ pub(crate) fn measure_element_content_chars_ex(req: &MeasurementRequest<'_>) -> 
     if let Some(cb) = eff_enc.char_bits() {
         return Ok(bits.checked_div(cb.max(1)).unwrap_or(0));
     }
-    // Fixed UTF-16 counts 16-bit code units rather than Unicode scalar values (DFDL §11.2).
-    if matches!(
-        eff_enc,
-        dfdl_core::encoding::EncodingKind::Utf16Be | dfdl_core::encoding::EncodingKind::Utf16Le
-    ) && utf16_width == dfdl_core::schema::types::Utf16Width::Fixed
+    // Fixed UTF-16 / UCS-2 counts 16-bit code units (DFDL §11.2).
+    if eff_enc.is_ucs2()
+        || eff_enc.is_fixed_utf16(utf16_width == dfdl_sir::types::Utf16Width::Fixed)
     {
         return Ok(bytes.len() / 2);
     }
@@ -1465,7 +1475,10 @@ mod tests {
             hash_val(&DfdlValue::Boolean(false))
         );
         // Identical values must hash deterministically across independent invocations.
-        assert_eq!(hash_val(&DfdlValue::Long(42)), hash_val(&DfdlValue::Long(42)));
+        assert_eq!(
+            hash_val(&DfdlValue::Long(42)),
+            hash_val(&DfdlValue::Long(42))
+        );
         // Single-byte difference in `xs:hexBinary` must alter the digest.
         assert_ne!(
             hash_val(&DfdlValue::HexBinary(alloc::vec![0xAA])),
@@ -1478,12 +1491,16 @@ mod tests {
     /// does not bypass range validation for out-of-range scalar values.
     #[test]
     fn test_measure_constant_binary_fast_path_soundness() {
-        use super::{measure_element_content_bits_ex, measure_element_content_core, MeasurementRequest};
+        use super::{
+            measure_element_content_bits_ex, measure_element_content_core, MeasurementRequest,
+        };
         use dfdl_core::infoset::{DfdlSimpleType, ElementState, InfosetDocument, InfosetElement};
-        use dfdl_hir::builder::SchemaBuilder;
-        use dfdl_core::schema::types::{AlignmentKind, AlignmentUnits, LengthKind, LengthUnits, Representation};
-        use dfdl_hir::ir::{CompiledElement, CompiledType, ResolvedProperties, TermKind};
         use dfdl_core::types::{InfosetPath, QName};
+        use dfdl_hir::builder::SchemaBuilder;
+        use dfdl_hir::ir::{CompiledElement, CompiledType, ResolvedProperties, TermKind};
+        use dfdl_sir::types::{
+            AlignmentKind, AlignmentUnits, LengthKind, LengthUnits, Representation,
+        };
 
         // Arrange: build a minimal schema with a 4-bit unsigned binary integer element.
         // Bit-level alignment (1 bit) ensures `constant_content_and_value_bits` stays `Some(4)`
@@ -1521,7 +1538,7 @@ mod tests {
         assert_eq!(
             schema
                 .term_analysis(int4)
-                .and_then(dfdl_core::schema::semantic::TermAnalysis::constant_content_and_value_bits),
+                .and_then(dfdl_sir::semantic::TermAnalysis::constant_content_and_value_bits),
             Some(4)
         );
 
@@ -1530,7 +1547,10 @@ mod tests {
 
         // Act & Assert (in-range): value 9 fits in 4 unsigned bits (`0..=15`) and matches full
         // core measurement even when starting at sub-byte bit offset 3.
-        let elem_ok = InfosetElement::simple(QName::local("nibble"), ElementState::Value(DfdlValue::UnsignedInt(9)));
+        let elem_ok = InfosetElement::simple(
+            QName::local("nibble"),
+            ElementState::Value(DfdlValue::UnsignedInt(9)),
+        );
         let doc_ok = InfosetDocument::with_root(elem_ok.clone());
         let req_ok = MeasurementRequest {
             schema: &schema,
@@ -1555,8 +1575,10 @@ mod tests {
 
         // Act & Assert (out-of-range): value 99 exceeds 4 bits (`max = 15`), so fast path must fall
         // through to core unparsing and return a range-check error instead of silently returning 4.
-        let elem_oob =
-            InfosetElement::simple(QName::local("nibble"), ElementState::Value(DfdlValue::UnsignedInt(99)));
+        let elem_oob = InfosetElement::simple(
+            QName::local("nibble"),
+            ElementState::Value(DfdlValue::UnsignedInt(99)),
+        );
         let doc_oob = InfosetDocument::with_root(elem_oob.clone());
         let req_oob = MeasurementRequest {
             doc: Some(&doc_oob),

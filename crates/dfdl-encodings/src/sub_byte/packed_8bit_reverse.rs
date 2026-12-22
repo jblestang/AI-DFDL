@@ -6,19 +6,18 @@
 //! mapping is involutive (`255 - (255 - x) == x`), both encoding and decoding apply the
 //! same `255 - x` arithmetic inversion while preserving 1-bit stream alignment.
 //!
-//! Normative references:
+//! Normative references (GFD-R-P.240):
 //! - [DFDL 1.0 §11](https://daffodil.apache.org/docs/dfdl/#_Toc62570133)
-//! - [DFDL 1.0 §11.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570140)
+//! - [DFDL 1.0 §11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570135)
 //! - [DFDL 1.0 §12.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570144)
-//! - [DFDL 1.0 Appendix D](https://daffodil.apache.org/docs/dfdl/#_Toc62570252)
+//! - [DFDL 1.0 §33 Appendix D](https://daffodil.apache.org/docs/dfdl/#_Toc62570252)
 
 extern crate alloc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use crate::error::{try_push, try_push_char, try_reserve_string, try_reserve_vec, EncodingResult};
 use crate::traits::Encoding;
-use crate::error::EncodingResult;
-use crate::error::try_push;
 
 /// 8-bit packed inverted character encoding handler (`X-DFDL-ISO-8859-1-8-BIT-PACKED-LSB-FIRST-REVERSE`).
 ///
@@ -49,59 +48,64 @@ impl Encoding for Packed8BitReverseEncoding {
     /// Decoded UTF-8 `String` with one ISO-8859-1 scalar per input byte.
     ///
     /// # Errors
-    /// Never fails (`Ok` is always returned because `255 - b` is always a valid `u8` scalar).
+    /// Returns [`EncodingError::AllocationFailed`](crate::EncodingError::AllocationFailed) on OOM.
     fn decode_text_bytes(&self, bytes: &[u8]) -> EncodingResult<String> {
-        // Reserve at least 1 byte per input unit (characters >= U+0080 expand to 2 UTF-8 bytes).
-        let mut out = String::with_capacity(bytes.len());
+        let mut out = String::new();
+        try_reserve_string(&mut out, bytes.len())?;
         for &b in bytes {
             // Invert each wire byte (`255 - b`, equivalent to bitwise `!b`) into Latin-1.
-            out.push((255u8.saturating_sub(b)) as char);
+            try_push_char(&mut out, (255u8.saturating_sub(b)) as char)?;
         }
         Ok(out)
     }
 
     /// Decodes raw bytes into a `String` together with 0-based byte offsets per character.
     ///
-    /// Every input byte maps 1:1 to a decoded character, so `offsets` contains `0..=bytes.len()`.
-    ///
-    /// # Arguments
-    /// * `bytes` - Slice of packed 8-bit wire bytes.
-    ///
-    /// # Returns
-    /// `(text, offsets)` where `offsets[i] == i` and the final sentinel equals `bytes.len()`.
+    /// On OOM, stops cleanly keeping `offsets` aligned with decoded characters.
     fn decode_text_bytes_with_offsets(&self, bytes: &[u8]) -> (String, Vec<usize>) {
-        // `decode_text_bytes` is infallible for 8-bit input, so `unwrap_or_default` never triggers.
-        let text = self.decode_text_bytes(bytes).unwrap_or_default();
-        let mut offsets = Vec::with_capacity(bytes.len().saturating_add(1));
-        for i in 0..=bytes.len() {
-            // Ignore allocation-limit errors to match the infallible trait contract.
-            let _ = try_push(&mut offsets, i);
+        let mut text = String::new();
+        let mut offsets = Vec::new();
+        let _ = try_reserve_string(&mut text, bytes.len());
+        let _ = try_reserve_vec(&mut offsets, bytes.len().saturating_add(1));
+        for (i, &b) in bytes.iter().enumerate() {
+            if try_push(&mut offsets, i).is_err()
+                || try_push_char(&mut text, (255u8.saturating_sub(b)) as char).is_err()
+            {
+                if offsets.len() > text.chars().count() {
+                    offsets.pop();
+                }
+                return (text, offsets);
+            }
         }
+        let _ = try_push(&mut offsets, bytes.len());
         (text, offsets)
     }
 
     /// Encodes a Unicode string by inverting each Latin-1 character (`255 - c`).
     ///
     /// Characters outside `U+0000..=U+00FF` are replaced with `sub_byte_replacement_code()`
-    /// (`0x00`).
-    ///
-    /// # Arguments
-    /// * `text` - UTF-8 string slice to encode.
-    ///
-    /// # Returns
-    /// Vector of inverted 8-bit wire code units, one per character in `text`.
+    /// (`0xC0`, which decodes back to `'?'` via `255 - 0xC0 == 0x3F`).
     fn encode_text_string(&self, text: &str) -> Vec<u8> {
         let replacement = self.sub_byte_replacement_code() as u8;
-        text.chars()
-            .map(|c| {
-                // Only scalars in `0..=255` fit in 8 bits; others use the replacement byte.
-                if (c as u32) <= 255 {
-                    255u8.saturating_sub(c as u8)
-                } else {
-                    replacement
-                }
-            })
-            .collect()
+        let mut out = Vec::new();
+        let _ = try_reserve_vec(&mut out, text.len());
+        for c in text.chars() {
+            let b = if (c as u32) <= 255 {
+                255u8.saturating_sub(c as u8)
+            } else {
+                replacement
+            };
+            if try_push(&mut out, b).is_err() {
+                break;
+            }
+        }
+        out
+    }
+
+    /// Bijective 8-bit encoding: every byte `0..=255` is defined.
+    #[inline]
+    fn has_malformed_input(&self, _bytes: &[u8]) -> bool {
+        false
     }
 
     /// Returns the first character in `text` outside the 8-bit range `0..=255`.
@@ -137,18 +141,23 @@ impl Encoding for Packed8BitReverseEncoding {
         1
     }
 
-    /// Decodes an inverted 8-bit integer code unit (`inv = 255 - code`) into a `char`.
-    ///
-    /// Truncates `code` to its low 8 bits (`code as u8`) before inverting, and falls back
-    /// defensively to `'?'` if scalar conversion ever failed.
+    /// Decodes an inverted 8-bit code unit (`255 - code`), returning `'\u{FFFD}'` if `code > 255`.
     ///
     /// # Arguments
     /// * `code` - 8-bit inverted code unit extracted from the bit stream.
     #[inline]
     fn decode_sub_byte_char(&self, code: u64) -> char {
         // Invert the low 8 bits to recover the ISO-8859-1 Unicode code point.
+        self.decode_sub_byte_char_strict(code).unwrap_or('\u{FFFD}')
+    }
+
+    /// Strictly decodes an inverted 8-bit ISO-8859-1 code point (`0..=255`), returning `None` otherwise.
+    fn decode_sub_byte_char_strict(&self, code: u64) -> Option<char> {
+        if code > 255 {
+            return None;
+        }
         let inv = 255u8.saturating_sub(code as u8);
-        core::char::from_u32(inv as u32).unwrap_or('?')
+        Some(inv as char)
     }
 
     /// Strictly maps a `char` in `U+0000..=U+00FF` to its inverted 8-bit code `255 - ch`.
@@ -168,9 +177,9 @@ impl Encoding for Packed8BitReverseEncoding {
         }
     }
 
-    /// Returns the default replacement wire code unit (`0`) for unmappable characters.
+    /// Returns the replacement wire code unit (`0xC0`, which decodes to `'?'` via `255 - 0xC0 == 0x3F`).
     #[inline]
     fn sub_byte_replacement_code(&self) -> u64 {
-        0
+        0xC0
     }
 }

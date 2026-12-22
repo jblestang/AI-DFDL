@@ -39,9 +39,9 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
-use dfdl_hir::properties::PropertyStore;
 use dfdl_core::infoset::value::DfdlSimpleType;
 use dfdl_core::types::QName;
+use dfdl_hir::properties::PropertyStore;
 
 /// Classification of an XSD element or type declaration's underlying structure.
 ///
@@ -317,7 +317,6 @@ impl XsdArena {
     }
 }
 
-
 /// Parsed `<dfdl:defineVariable>` declaration.
 ///
 /// Defines a schema-wide typed variable, optional default value expression or
@@ -338,6 +337,8 @@ pub struct DfdlVariableDef {
     pub direction: dfdl_core::expr::variables::VariableDirection,
     /// Whether external invocation bindings are permitted (`dfdl:defineVariable/@external`, default `false`).
     pub external: bool,
+    /// In-scope XML namespace `(prefix, uri)` bindings captured at the declaring element (`AUD-018`).
+    pub namespaces: Vec<(String, String)>,
 }
 
 /// Parsed `<dfdl:setVariable>` statement annotation.
@@ -450,7 +451,8 @@ impl NameIndex {
                 IndexSlot::Many(vec) => vec.push(idx),
             }
         } else {
-            self.by_local.insert(String::from(local_name), IndexSlot::One(idx));
+            self.by_local
+                .insert(String::from(local_name), IndexSlot::One(idx));
         }
     }
 
@@ -497,10 +499,16 @@ impl NameIndex {
         if self.indexed_len == slice.len() {
             let slot = self.by_local.get(local_name)?;
             return match slot {
-                IndexSlot::One(idx) => slice.get(*idx).filter(|item| pred(item)).map(|item| (*idx, item)),
-                IndexSlot::Many(indices) => indices
-                    .iter()
-                    .find_map(|&idx| slice.get(idx).filter(|item| pred(item)).map(|item| (idx, item))),
+                IndexSlot::One(idx) => slice
+                    .get(*idx)
+                    .filter(|item| pred(item))
+                    .map(|item| (*idx, item)),
+                IndexSlot::Many(indices) => indices.iter().find_map(|&idx| {
+                    slice
+                        .get(idx)
+                        .filter(|item| pred(item))
+                        .map(|item| (idx, item))
+                }),
             };
         }
         // Slow fallback path when callers pushed directly to the public Vec without syncing.
@@ -664,14 +672,26 @@ impl XsdSchema {
     pub fn rebuild_indices(&mut self) {
         self.named_groups_index
             .rebuild(self.named_groups.iter().map(|(q, _)| q.local_name.as_str()));
-        self.named_complex_types_index
-            .rebuild(self.named_complex_types.iter().map(|(q, _)| q.local_name.as_str()));
-        self.named_simple_types_index
-            .rebuild(self.named_simple_types.iter().map(|st| st.name.local_name.as_str()));
-        self.defined_formats_index
-            .rebuild(self.defined_formats.iter().map(|(q, _)| q.local_name.as_str()));
-        self.defined_variables_index
-            .rebuild(self.defined_variables.iter().map(|v| v.name.local_name.as_str()));
+        self.named_complex_types_index.rebuild(
+            self.named_complex_types
+                .iter()
+                .map(|(q, _)| q.local_name.as_str()),
+        );
+        self.named_simple_types_index.rebuild(
+            self.named_simple_types
+                .iter()
+                .map(|st| st.name.local_name.as_str()),
+        );
+        self.defined_formats_index.rebuild(
+            self.defined_formats
+                .iter()
+                .map(|(q, _)| q.local_name.as_str()),
+        );
+        self.defined_variables_index.rebuild(
+            self.defined_variables
+                .iter()
+                .map(|v| v.name.local_name.as_str()),
+        );
     }
 
     /// Re-synchronizes `named_groups_index` if `named_groups` was mutated directly.
@@ -689,8 +709,11 @@ impl XsdSchema {
     /// Ensures `push_named_complex_type` never assigns an out-of-sync slot index after external pushes.
     fn ensure_complex_types_synced(&mut self) {
         if self.named_complex_types_index.indexed_len != self.named_complex_types.len() {
-            self.named_complex_types_index
-                .rebuild(self.named_complex_types.iter().map(|(q, _)| q.local_name.as_str()));
+            self.named_complex_types_index.rebuild(
+                self.named_complex_types
+                    .iter()
+                    .map(|(q, _)| q.local_name.as_str()),
+            );
         }
     }
 
@@ -699,8 +722,11 @@ impl XsdSchema {
     /// Ensures `push_named_simple_type` never assigns an out-of-sync slot index after external pushes.
     fn ensure_simple_types_synced(&mut self) {
         if self.named_simple_types_index.indexed_len != self.named_simple_types.len() {
-            self.named_simple_types_index
-                .rebuild(self.named_simple_types.iter().map(|st| st.name.local_name.as_str()));
+            self.named_simple_types_index.rebuild(
+                self.named_simple_types
+                    .iter()
+                    .map(|st| st.name.local_name.as_str()),
+            );
         }
     }
 
@@ -709,8 +735,11 @@ impl XsdSchema {
     /// Ensures `push_defined_format` never assigns an out-of-sync slot index after external pushes.
     fn ensure_formats_synced(&mut self) {
         if self.defined_formats_index.indexed_len != self.defined_formats.len() {
-            self.defined_formats_index
-                .rebuild(self.defined_formats.iter().map(|(q, _)| q.local_name.as_str()));
+            self.defined_formats_index.rebuild(
+                self.defined_formats
+                    .iter()
+                    .map(|(q, _)| q.local_name.as_str()),
+            );
         }
     }
 
@@ -719,8 +748,11 @@ impl XsdSchema {
     /// Ensures `push_defined_variable` never assigns an out-of-sync slot index after external pushes.
     fn ensure_variables_synced(&mut self) {
         if self.defined_variables_index.indexed_len != self.defined_variables.len() {
-            self.defined_variables_index
-                .rebuild(self.defined_variables.iter().map(|v| v.name.local_name.as_str()));
+            self.defined_variables_index.rebuild(
+                self.defined_variables
+                    .iter()
+                    .map(|v| v.name.local_name.as_str()),
+            );
         }
     }
 
@@ -818,7 +850,9 @@ impl XsdSchema {
     /// Returns the first matching `(QName, XsdType)` pair, or `None` if not found.
     pub fn find_named_complex_type_by_local(&self, local: &str) -> Option<&(QName, XsdType)> {
         self.named_complex_types_index
-            .find_with_idx(&self.named_complex_types, local, |(q, _)| q.local_name == local)
+            .find_with_idx(&self.named_complex_types, local, |(q, _)| {
+                q.local_name == local
+            })
             .map(|(_, item)| item)
     }
 
@@ -837,7 +871,11 @@ impl XsdSchema {
     /// # Returns
     ///
     /// Returns `Some(&(QName, XsdType))` if a compatible definition exists, or `None`.
-    pub fn find_named_complex_type(&self, ns: Option<&str>, local: &str) -> Option<&(QName, XsdType)> {
+    pub fn find_named_complex_type(
+        &self,
+        ns: Option<&str>,
+        local: &str,
+    ) -> Option<&(QName, XsdType)> {
         if let Some(target_ns) = ns {
             // Prefer exact namespace match before considering no-namespace chameleon includes.
             if let Some((_, found)) = self.named_complex_types_index.find_with_idx(
@@ -868,7 +906,9 @@ impl XsdSchema {
     /// Returns the first matching `XsdNamedSimpleType`, or `None` if not found.
     pub fn find_named_simple_type_by_local(&self, local: &str) -> Option<&XsdNamedSimpleType> {
         self.named_simple_types_index
-            .find_with_idx(&self.named_simple_types, local, |st| st.name.local_name == local)
+            .find_with_idx(&self.named_simple_types, local, |st| {
+                st.name.local_name == local
+            })
             .map(|(_, item)| item)
     }
 
@@ -887,14 +927,20 @@ impl XsdSchema {
     /// # Returns
     ///
     /// Returns `Some(&XsdNamedSimpleType)` if a compatible definition exists, or `None`.
-    pub fn find_named_simple_type(&self, ns: Option<&str>, local: &str) -> Option<&XsdNamedSimpleType> {
+    pub fn find_named_simple_type(
+        &self,
+        ns: Option<&str>,
+        local: &str,
+    ) -> Option<&XsdNamedSimpleType> {
         if let Some(target_ns) = ns {
             // Prefer exact namespace match before considering no-namespace chameleon includes.
-            if let Some((_, found)) = self.named_simple_types_index.find_with_idx(
-                &self.named_simple_types,
-                local,
-                |st| st.name.namespace.as_deref() == Some(target_ns) && st.name.local_name == local,
-            ) {
+            if let Some((_, found)) =
+                self.named_simple_types_index
+                    .find_with_idx(&self.named_simple_types, local, |st| {
+                        st.name.namespace.as_deref() == Some(target_ns)
+                            && st.name.local_name == local
+                    })
+            {
                 return Some(found);
             }
             return self
@@ -1056,9 +1102,8 @@ impl XsdSchema {
                     })
                     .unwrap_or(false);
                 // Identical declarations from the exact same `doc_key` represent repeated include paths.
-                let is_same_doc_identical = existing_elem.is_some_and(|e| {
-                    e == &elem && same_doc(&e.properties, &elem.properties)
-                });
+                let is_same_doc_identical = existing_elem
+                    .is_some_and(|e| e == &elem && same_doc(&e.properties, &elem.properties));
                 // Report conflict only when two concrete (non-ref) distinct declarations collide.
                 if !is_ref && !existing_is_ref && !is_same_doc_identical {
                     let msg = alloc::format!(
@@ -1182,7 +1227,8 @@ impl XsdSchema {
             if self
                 .defined_variables_index
                 .find_with_idx(&self.defined_variables, &var.name.local_name, |v| {
-                    v.name.namespace == var.name.namespace && v.name.local_name == var.name.local_name
+                    v.name.namespace == var.name.namespace
+                        && v.name.local_name == var.name.local_name
                 })
                 .is_some()
             {
@@ -1235,6 +1281,7 @@ mod tests {
             default_value: None,
             direction: dfdl_core::expr::variables::VariableDirection::Both,
             external: false,
+            namespaces: Vec::new(),
         });
 
         s2.defined_variables.push(DfdlVariableDef {
@@ -1243,6 +1290,7 @@ mod tests {
             default_value: Some("42".into()),
             direction: dfdl_core::expr::variables::VariableDirection::Both,
             external: false,
+            namespaces: Vec::new(),
         });
 
         // Arrange: `s1` holds an element_ref placeholder that `s2`'s concrete declaration should replace.
@@ -1276,10 +1324,18 @@ mod tests {
         assert!(s1.merge(s2).is_ok());
         assert_eq!(s1.defined_formats.len(), 2);
         assert_eq!(s1.defined_escape_schemes.len(), 1);
-        let v2 = s1.defined_variables.iter().find(|v| v.name.local_name == "v2").unwrap();
+        let v2 = s1
+            .defined_variables
+            .iter()
+            .find(|v| v.name.local_name == "v2")
+            .unwrap();
         assert_eq!(v2.var_type, DfdlSimpleType::Int);
         assert_eq!(v2.default_value.as_deref(), Some("42"));
-        let elem = s1.top_level_elements.iter().find(|e| e.name.local_name == "refElem").unwrap();
+        let elem = s1
+            .top_level_elements
+            .iter()
+            .find(|e| e.name.local_name == "refElem")
+            .unwrap();
         assert_eq!(elem.elem_type, XsdType::Simple(DfdlSimpleType::Int));
     }
 
@@ -1311,8 +1367,10 @@ mod tests {
         let mut s3 = XsdSchema::default();
         let mut s4 = XsdSchema::default();
         let qn_ct = QName::local("ct");
-        s3.named_complex_types.push((qn_ct.clone(), XsdType::Simple(DfdlSimpleType::Int)));
-        s4.named_complex_types.push((qn_ct, XsdType::Simple(DfdlSimpleType::String)));
+        s3.named_complex_types
+            .push((qn_ct.clone(), XsdType::Simple(DfdlSimpleType::Int)));
+        s4.named_complex_types
+            .push((qn_ct, XsdType::Simple(DfdlSimpleType::String)));
         assert!(s3.merge(s4).is_err());
 
         // Case 3: duplicate conflicting named simple type across merged schemas.
@@ -1364,8 +1422,13 @@ mod tests {
         // Case 5: non-conflicting merge propagates `global_format` defaults into new simple type.
         let mut s_base = XsdSchema::default();
         let mut s_new = XsdSchema::default();
-        s_new.global_format.set_property("byteOrder", "bigEndian").unwrap();
-        s_new.named_complex_types.push((QName::local("newCt"), XsdType::Simple(DfdlSimpleType::Int)));
+        s_new
+            .global_format
+            .set_property("byteOrder", "bigEndian")
+            .unwrap();
+        s_new
+            .named_complex_types
+            .push((QName::local("newCt"), XsdType::Simple(DfdlSimpleType::Int)));
         s_new.named_simple_types.push(XsdNamedSimpleType {
             name: QName::local("newSt"),
             xsd_type: XsdType::Simple(DfdlSimpleType::String),
@@ -1378,12 +1441,18 @@ mod tests {
             default_value: Some("42".into()),
             direction: dfdl_core::expr::variables::VariableDirection::Both,
             external: false,
+            namespaces: Vec::new(),
         });
 
         assert!(s_base.merge(s_new).is_ok());
         assert_eq!(s_base.named_complex_types.len(), 1);
         assert_eq!(s_base.named_simple_types.len(), 1);
-        assert_eq!(s_base.named_simple_types[0].effective_props.get_property("byteOrder"), Some("bigEndian"));
+        assert_eq!(
+            s_base.named_simple_types[0]
+                .effective_props
+                .get_property("byteOrder"),
+            Some("bigEndian")
+        );
         assert_eq!(s_base.defined_variables.len(), 1);
     }
 
@@ -1448,7 +1517,8 @@ mod tests {
 
         let mut fmt1 = PropertyStore::new();
         fmt1.set_property("separator", "|").unwrap();
-        s1.defined_formats.push((QName::local("pipes"), fmt1.clone()));
+        s1.defined_formats
+            .push((QName::local("pipes"), fmt1.clone()));
         s2.defined_formats.push((QName::local("pipes"), fmt1));
 
         s1.top_level_elements.push(XsdElement {
@@ -1477,20 +1547,29 @@ mod tests {
         // Act & Assert: both conflicts are collected with `is_format == true` only for the format.
         s1.merge_collecting_conflicts(s2);
         assert_eq!(s1.duplicate_defs.len(), 2);
-        assert!(s1.duplicate_defs.iter().any(|(n, _, is_fmt)| n == "pipes" && *is_fmt));
-        assert!(s1.duplicate_defs.iter().any(|(n, _, is_fmt)| n == "vagueElem" && !*is_fmt));
+        assert!(s1
+            .duplicate_defs
+            .iter()
+            .any(|(n, _, is_fmt)| n == "pipes" && *is_fmt));
+        assert!(s1
+            .duplicate_defs
+            .iter()
+            .any(|(n, _, is_fmt)| n == "vagueElem" && !*is_fmt));
 
         // Arrange & Act & Assert: duplicate escapeScheme (`is_format == true`) and variable (`is_format == false`).
         let mut d1 = XsdSchema::default();
         let mut d2 = XsdSchema::default();
-        d1.defined_escape_schemes.push((QName::local("esDup"), PropertyStore::new()));
-        d2.defined_escape_schemes.push((QName::local("esDup"), PropertyStore::new()));
+        d1.defined_escape_schemes
+            .push((QName::local("esDup"), PropertyStore::new()));
+        d2.defined_escape_schemes
+            .push((QName::local("esDup"), PropertyStore::new()));
         d1.defined_variables.push(DfdlVariableDef {
             name: QName::local("varDup"),
             var_type: DfdlSimpleType::String,
             default_value: None,
             direction: dfdl_core::expr::variables::VariableDirection::Both,
             external: false,
+            namespaces: Vec::new(),
         });
         d2.defined_variables.push(DfdlVariableDef {
             name: QName::local("varDup"),
@@ -1498,11 +1577,16 @@ mod tests {
             default_value: None,
             direction: dfdl_core::expr::variables::VariableDirection::Both,
             external: false,
+            namespaces: Vec::new(),
         });
         d1.merge_collecting_conflicts(d2);
-        assert!(d1.duplicate_defs.iter().any(|(n, _, is_fmt)| n == "esDup" && *is_fmt));
-        assert!(d1.duplicate_defs.iter().any(|(n, _, is_fmt)| n == "varDup" && !*is_fmt));
+        assert!(d1
+            .duplicate_defs
+            .iter()
+            .any(|(n, _, is_fmt)| n == "esDup" && *is_fmt));
+        assert!(d1
+            .duplicate_defs
+            .iter()
+            .any(|(n, _, is_fmt)| n == "varDup" && !*is_fmt));
     }
 }
-
-

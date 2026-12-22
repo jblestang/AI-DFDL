@@ -75,8 +75,8 @@ impl Default for XmlReaderLimits {
             max_depth: 128,
             // Bounded attribute fan-out per element start tag.
             max_attributes: 128,
-            max_token_length: 5_000,              // 5,000 chars standard W3C XML parser entity/name limit
-            max_entity_expansion_bytes: 104_8576, // 1 MiB
+            max_token_length: 5_000, // 5,000 chars standard W3C XML parser entity/name limit
+            max_entity_expansion_bytes: 1_048_576, // 1 MiB
             // Enforce Namespaces in XML 1.0 prefix binding rules by default.
             strict_namespaces: true,
         }

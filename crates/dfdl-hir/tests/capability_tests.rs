@@ -7,15 +7,15 @@ extern crate alloc;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use dfdl_core::schema::semantic::capability::analyze_capability;
-    use dfdl_core::schema::types::{LengthKind, Representation, SequenceKind};
-    use dfdl_infoset::DfdlSimpleType;
-    use dfdl_core::schema::semantic::capability::*;
     use dfdl_hir::builder::SchemaBuilder;
     use dfdl_hir::ir::{
         AlignmentKind, AlignmentUnits, CompiledAssert, CompiledElement, CompiledSequence,
         CompiledType, FailureType, ResolvedProperties, TermKind, TestKind,
     };
+    use dfdl_infoset::DfdlSimpleType;
+    use dfdl_sir::semantic::capability::analyze_capability;
+    use dfdl_sir::semantic::capability::*;
+    use dfdl_sir::types::{LengthKind, Representation, SequenceKind};
     use dfdl_types::QName;
 
     /// Verifies that a clean fixed-binary schema is `Supported` across `FullInterpreter`,
@@ -83,12 +83,22 @@ mod tests {
         // Act & Assert: all three profiles accept the 3-term fixed-binary packet.
         // FullInterpreter accepts any invariant-valid lowered schema.
         assert_eq!(
-            analyze_capability(&schema, schema.root_element_id(), BackendProfile::FullInterpreter).status,
+            analyze_capability(
+                &schema,
+                schema.root_element_id(),
+                BackendProfile::FullInterpreter
+            )
+            .status,
             CapabilityStatus::Supported
         );
         // NativeJitDecoder accepts the MSB-first implicit-length fixed binary layout.
         assert_eq!(
-            analyze_capability(&schema, schema.root_element_id(), BackendProfile::NativeJitDecoder).status,
+            analyze_capability(
+                &schema,
+                schema.root_element_id(),
+                BackendProfile::NativeJitDecoder
+            )
+            .status,
             CapabilityStatus::Supported
         );
         // PortableBinaryValidator accepts all 3 terms (`root`, `seq`, `tag`) with zero guards.
@@ -171,10 +181,10 @@ mod tests {
         // sequence diagnostics.
         assert_eq!(bad_rep.status, CapabilityStatus::Unsupported);
         // Member-level assert diagnostic must be preserved alongside the enclosing sequence failure.
-        assert!(bad_rep
-            .reasons
-            .iter()
-            .any(|r| matches!(r.reason, UnsupportedReason::UnsupportedStatement("assert/discriminator"))));
+        assert!(bad_rep.reasons.iter().any(|r| matches!(
+            r.reason,
+            UnsupportedReason::UnsupportedStatement("assert/discriminator")
+        )));
         // Sequence-level unordered diagnostic must also be reported.
         assert!(bad_rep
             .reasons
@@ -314,8 +324,7 @@ mod tests {
         // 1. FullInterpreter subtree check must count only the 4 reachable terms (root, choice, 2 branches),
         // ignoring the 2 detached terms in `schema.terms()`.
         // Act & Assert (FullInterpreter): unconditionally `Supported` with count 4 and no guards.
-        let full_rep =
-            analyze_capability(&schema, root_id, BackendProfile::FullInterpreter);
+        let full_rep = analyze_capability(&schema, root_id, BackendProfile::FullInterpreter);
         assert_eq!(full_rep.status, CapabilityStatus::Supported);
         assert_eq!(full_rep.supported_term_count, 4);
         assert!(full_rep.guards.is_empty());
@@ -324,8 +333,7 @@ mod tests {
         // because 1 branch is JIT-eligible while 1 branch carries an assert.
         // Act & Assert (NativeJitDecoder): `SupportedWithGuards`, `is_supported() == true`, and 1
         // `PartialChoiceBranchFiltering` guard recording `skipped_branches == 1`.
-        let jit_rep =
-            analyze_capability(&schema, root_id, BackendProfile::NativeJitDecoder);
+        let jit_rep = analyze_capability(&schema, root_id, BackendProfile::NativeJitDecoder);
         assert_eq!(jit_rep.status, CapabilityStatus::SupportedWithGuards);
         assert!(jit_rep.is_supported());
         assert_eq!(

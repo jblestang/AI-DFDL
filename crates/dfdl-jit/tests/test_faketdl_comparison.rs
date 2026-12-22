@@ -18,7 +18,7 @@ const JIT_FAKETDL_TRACK_XSD: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
     <dfdl:format representation="binary" byteOrder="bigEndian" alignment="1"
                  alignmentUnits="bytes" leadingSkip="0" trailingSkip="0"
                  encoding="US-ASCII" lengthUnits="bytes" binaryNumberRep="binary"
-                 binaryFloatRep="ieee" binaryBooleanFalseRep="0" binaryBooleanTrueRep="1"
+                 binaryFloatRep="ieee" binaryBooleanFalseRep="0" binaryBooleanTrueRep=""
                  fillByte="X" lengthKind="implicit"/>
     <xs:element name="fakeTDL">
         <xs:complexType>
@@ -53,7 +53,7 @@ const JIT_FAKETDL_TRACK_XSD: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 </xs:schema>"#;
 
 fn compile_faketdl_track_fixtures() -> (
-    dfdl_core::schema::SemanticSchema,
+    dfdl_sir::SemanticSchema,
     dfdl_jit::JitDecoder,
     dfdl_jit::JitEncoder,
 ) {
@@ -62,7 +62,7 @@ fn compile_faketdl_track_fixtures() -> (
         JitCompiler::compile(&schema, Some("fakeTDL")),
         Err(JitError::UnsupportedSchema(_))
     ));
-    let jit_schema = SchemaCompiler::new()
+    let jit_schema = SchemaCompiler::compat()
         .compile_str(JIT_FAKETDL_TRACK_XSD)
         .expect("Failed to compile JIT track schema");
 
@@ -81,12 +81,20 @@ fn test_faketdl_three_way_comparison() {
     assert_eq!(payload.len(), 64);
 
     let mut out_buf = vec![0u8; decoder.record_size()];
-    let consumed = decoder.decode(payload, &mut out_buf).expect("JIT decode failed");
+    let consumed = decoder
+        .decode(payload, &mut out_buf)
+        .expect("JIT decode failed");
 
-    let _disc = decoder.get_discriminant(&out_buf).expect("discriminant missing");
+    let _disc = decoder
+        .get_discriminant(&out_buf)
+        .expect("discriminant missing");
 
-    let msg_id: u32 = decoder.get_value(&out_buf, "messageID").expect("messageID missing");
-    let course: u16 = decoder.get_value(&out_buf, "course").expect("course missing");
+    let msg_id: u32 = decoder
+        .get_value(&out_buf, "messageID")
+        .expect("messageID missing");
+    let course: u16 = decoder
+        .get_value(&out_buf, "course")
+        .expect("course missing");
     let speed: u16 = decoder.get_value(&out_buf, "speed").expect("speed missing");
 
     // Native decode verification
@@ -103,9 +111,15 @@ fn test_faketdl_three_way_comparison() {
     assert_eq!(fake_tdl_elem.name.local_name, "fakeTDL");
 
     let mut wire_buf = vec![0u8; encoder.max_wire_bytes()];
-    let encoded_bytes = encoder.encode(&out_buf, &mut wire_buf).expect("JIT encode failed");
+    let encoded_bytes = encoder
+        .encode(&out_buf, &mut wire_buf)
+        .expect("JIT encode failed");
     assert_eq!(encoded_bytes, consumed);
-    assert_eq!(&wire_buf[..encoded_bytes], &payload[..consumed], "JIT encoded payload bit-exact match!");
+    assert_eq!(
+        &wire_buf[..encoded_bytes],
+        &payload[..consumed],
+        "JIT encoded payload bit-exact match!"
+    );
 }
 
 #[test]
@@ -132,7 +146,9 @@ fn bench_faketdl_three_way_comparison() {
 
     let payload = TEST_MSG_01_DAT;
     let mut out_buf = vec![0u8; decoder.record_size()];
-    let _ = decoder.decode(payload, &mut out_buf).expect("JIT decode failed");
+    let _ = decoder
+        .decode(payload, &mut out_buf)
+        .expect("JIT decode failed");
     let mut msg_arr = [0u8; 64];
     msg_arr.copy_from_slice(payload);
     let mut wire_buf = vec![0u8; encoder.max_wire_bytes()];
@@ -228,7 +244,10 @@ fn bench_faketdl_three_way_comparison() {
     println!("\n==================================================================================================");
     println!("                     FAKETDL TRACK MESSAGE SYMMETRICAL BENCHMARK (64 bytes)");
     println!("==================================================================================================");
-    println!("{:<30} | {:>12} | {:>18} | {:>14} | {:>10}", "Codec Paradigm", "Mean Latency", "Throughput (msg/s)", "Bandwidth", "Speedup");
+    println!(
+        "{:<30} | {:>12} | {:>18} | {:>14} | {:>10}",
+        "Codec Paradigm", "Mean Latency", "Throughput (msg/s)", "Bandwidth", "Speedup"
+    );
     println!("-------------------------------+--------------+--------------------+----------------+-----------");
     println!(
         "{:<30} | {:>9.2} ns | {:>16.0} | {:>11.2} MB/s | {:>9.1}x",
@@ -236,27 +255,53 @@ fn bench_faketdl_three_way_comparison() {
     );
     println!(
         "{:<30} | {:>9.2} ns | {:>16.0} | {:>11.2} MB/s | {:>9.1}x",
-        "Native Domain (with BCD/enum)", ns_native_domain, ops_native_domain, mb_native_domain, ns_interp / ns_native_domain
+        "Native Domain (with BCD/enum)",
+        ns_native_domain,
+        ops_native_domain,
+        mb_native_domain,
+        ns_interp / ns_native_domain
     );
     println!(
         "{:<30} | {:>9.2} ns | {:>16.0} | {:>11.2} MB/s | {:>9.1}x",
-        "Native Symmetrical Raw Decode", ns_native_raw, ops_native_raw, mb_native_raw, ns_interp / ns_native_raw
+        "Native Symmetrical Raw Decode",
+        ns_native_raw,
+        ops_native_raw,
+        mb_native_raw,
+        ns_interp / ns_native_raw
     );
     println!(
         "{:<30} | {:>9.2} ns | {:>16.0} | {:>11.2} MB/s | {:>9.1}x",
-        "Native Symmetrical Raw Encode", ns_native_raw_enc, ops_native_raw_enc, mb_native_raw_enc, ns_interp / ns_native_raw_enc
+        "Native Symmetrical Raw Encode",
+        ns_native_raw_enc,
+        ops_native_raw_enc,
+        mb_native_raw_enc,
+        ns_interp / ns_native_raw_enc
     );
     println!(
         "{:<30} | {:>9.2} ns | {:>16.0} | {:>11.2} MB/s | {:>9.1}x",
-        "JIT Decode (Cranelift)", ns_jit, ops_jit, mb_jit, ns_interp / ns_jit
+        "JIT Decode (Cranelift)",
+        ns_jit,
+        ops_jit,
+        mb_jit,
+        ns_interp / ns_jit
     );
     println!(
         "{:<30} | {:>9.2} ns | {:>16.0} | {:>11.2} MB/s | {:>9.1}x",
-        "JIT Encode (Cranelift)", ns_enc, ops_enc, mb_enc, ns_interp / ns_enc
+        "JIT Encode (Cranelift)",
+        ns_enc,
+        ops_enc,
+        mb_enc,
+        ns_interp / ns_enc
     );
     println!("==================================================================================================");
-    println!("Symmetrical Decode: JIT is {:.2}% of Native Symmetrical Raw Decode speed", (ns_native_raw / ns_jit) * 100.0);
-    println!("Symmetrical Encode: JIT is {:.2}% of Native Symmetrical Raw Encode speed", (ns_native_raw_enc / ns_enc) * 100.0);
+    println!(
+        "Symmetrical Decode: JIT is {:.2}% of Native Symmetrical Raw Decode speed",
+        (ns_native_raw / ns_jit) * 100.0
+    );
+    println!(
+        "Symmetrical Encode: JIT is {:.2}% of Native Symmetrical Raw Encode speed",
+        (ns_native_raw_enc / ns_enc) * 100.0
+    );
     println!("==================================================================================================\n");
 }
 
@@ -267,16 +312,24 @@ fn test_faketdl_idempotence() {
         dfdl_jit::JitCompiler::compile(&schema, Some("fakeTDL")),
         Err(JitError::UnsupportedSchema(_))
     ));
-    let jit_schema = SchemaCompiler::new()
+    let jit_schema = SchemaCompiler::compat()
         .compile_str(JIT_FAKETDL_TRACK_XSD)
         .expect("Failed to compile JIT track schema");
     let payload = TEST_MSG_01_DAT;
 
-    for opt_level in [dfdl_jit::JitOptimizationLevel::Standard, dfdl_jit::JitOptimizationLevel::Aggressive] {
-        let decoder = dfdl_jit::JitCompiler::compile_with_options(&jit_schema, Some("fakeTDL"), opt_level)
-            .expect("compile decoder");
-        let encoder = dfdl_jit::JitCompiler::compile_encoder_with_options(&jit_schema, Some("fakeTDL"), opt_level)
-            .expect("compile encoder");
+    for opt_level in [
+        dfdl_jit::JitOptimizationLevel::Standard,
+        dfdl_jit::JitOptimizationLevel::Aggressive,
+    ] {
+        let decoder =
+            dfdl_jit::JitCompiler::compile_with_options(&jit_schema, Some("fakeTDL"), opt_level)
+                .expect("compile decoder");
+        let encoder = dfdl_jit::JitCompiler::compile_encoder_with_options(
+            &jit_schema,
+            Some("fakeTDL"),
+            opt_level,
+        )
+        .expect("compile encoder");
 
         // Cycle 1: wire -> rec1 -> wire1
         let mut rec1 = vec![0u8; decoder.record_size()];
@@ -286,28 +339,47 @@ fn test_faketdl_idempotence() {
         let mut wire1 = vec![0u8; encoder.max_wire_bytes()];
         let enc1 = encoder.encode(&rec1, &mut wire1).expect("encode cycle 1");
         assert_eq!(enc1, 48);
-        assert_eq!(&wire1[..enc1], &payload[..consumed1], "Cycle 1 mismatch for {:?}", opt_level);
+        assert_eq!(
+            &wire1[..enc1],
+            &payload[..consumed1],
+            "Cycle 1 mismatch for {:?}",
+            opt_level
+        );
 
         // Cycle 2: wire1 -> rec2 -> wire2
         let mut rec2 = vec![0u8; decoder.record_size()];
-        let consumed2 = decoder.decode(&wire1[..enc1], &mut rec2).expect("decode cycle 2");
+        let consumed2 = decoder
+            .decode(&wire1[..enc1], &mut rec2)
+            .expect("decode cycle 2");
         assert_eq!(consumed2, 48);
         assert_eq!(rec2, rec1, "Cycle 2 record mismatch for {:?}", opt_level);
 
         let mut wire2 = vec![0u8; encoder.max_wire_bytes()];
         let enc2 = encoder.encode(&rec2, &mut wire2).expect("encode cycle 2");
         assert_eq!(enc2, 48);
-        assert_eq!(&wire2[..enc2], &wire1[..enc1], "Cycle 2 wire mismatch for {:?}", opt_level);
+        assert_eq!(
+            &wire2[..enc2],
+            &wire1[..enc1],
+            "Cycle 2 wire mismatch for {:?}",
+            opt_level
+        );
 
         // Cycle 3: wire2 -> rec3 -> wire3
         let mut rec3 = vec![0u8; decoder.record_size()];
-        let consumed3 = decoder.decode(&wire2[..enc2], &mut rec3).expect("decode cycle 3");
+        let consumed3 = decoder
+            .decode(&wire2[..enc2], &mut rec3)
+            .expect("decode cycle 3");
         assert_eq!(consumed3, 48);
         assert_eq!(rec3, rec2, "Cycle 3 record mismatch for {:?}", opt_level);
 
         let mut wire3 = vec![0u8; encoder.max_wire_bytes()];
         let enc3 = encoder.encode(&rec3, &mut wire3).expect("encode cycle 3");
         assert_eq!(enc3, 48);
-        assert_eq!(&wire3[..enc3], &wire2[..enc2], "Cycle 3 wire mismatch for {:?}", opt_level);
+        assert_eq!(
+            &wire3[..enc3],
+            &wire2[..enc2],
+            "Cycle 3 wire mismatch for {:?}",
+            opt_level
+        );
     }
 }

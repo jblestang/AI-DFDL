@@ -90,25 +90,32 @@ pub struct CheckDigitLayer;
 /// # Returns
 ///
 /// Positive byte count for the check-digit window, or `10` as the default.
-fn read_check_digit_length(variable_map: &dfdl_core::expr::variables::VariableMap) -> usize {
-    variable_map
-        .get_variable("length")
-        .and_then(|v| match v {
-            // Require strictly positive lengths; 0 or negative values trigger the default.
-            DfdlValue::Byte(b) if *b > 0 => Some(*b as usize),
-            DfdlValue::Short(s) if *s > 0 => Some(*s as usize),
-            DfdlValue::Int(i) if *i > 0 => Some(*i as usize),
-            DfdlValue::Long(l) if *l > 0 => usize::try_from(*l).ok(),
-            DfdlValue::UnsignedByte(b) if *b > 0 => Some(usize::from(*b)),
-            DfdlValue::UnsignedShort(s) if *s > 0 => Some(usize::from(*s)),
-            DfdlValue::UnsignedInt(i) if *i > 0 => usize::try_from(*i).ok(),
-            DfdlValue::UnsignedLong(l) if *l > 0 => usize::try_from(*l).ok(),
-            // Decimal values are stored as strings in `DfdlValue::Decimal`.
-            DfdlValue::Decimal(s) => s.trim().parse::<usize>().ok().filter(|&n| n > 0),
-            _ => None,
-        })
-        // Default Daffodil checkDigit layer length is 10 bytes.
-        .unwrap_or(10)
+fn parse_check_digit_length_val(v: &DfdlValue) -> Option<usize> {
+    match v {
+        // Require strictly positive lengths; 0 or negative values trigger the default.
+        DfdlValue::Byte(b) if *b > 0 => Some(*b as usize),
+        DfdlValue::Short(s) if *s > 0 => Some(*s as usize),
+        DfdlValue::Int(i) if *i > 0 => Some(*i as usize),
+        DfdlValue::Long(l) if *l > 0 => usize::try_from(*l).ok(),
+        DfdlValue::UnsignedByte(b) if *b > 0 => Some(usize::from(*b)),
+        DfdlValue::UnsignedShort(s) if *s > 0 => Some(usize::from(*s)),
+        DfdlValue::UnsignedInt(i) if *i > 0 => usize::try_from(*i).ok(),
+        DfdlValue::UnsignedLong(l) if *l > 0 => usize::try_from(*l).ok(),
+        // Decimal values are stored as strings in `DfdlValue::Decimal`.
+        DfdlValue::Decimal(s) => s.trim().parse::<usize>().ok().filter(|&n| n > 0),
+        _ => None,
+    }
+}
+
+/// Reads optional `checkDigit` `length` with full variable lifecycle validation.
+fn read_check_digit_length(
+    variable_map: &dfdl_core::expr::variables::VariableMap,
+    is_parsing: bool,
+) -> DFDLResult<usize> {
+    match variable_map.read_variable_opt("length", is_parsing)? {
+        None => Ok(10),
+        Some(v) => Ok(parse_check_digit_length_val(&v).unwrap_or(10)),
+    }
 }
 
 impl Layer for CheckDigitLayer {
@@ -121,13 +128,18 @@ impl Layer for CheckDigitLayer {
     fn matches_name(&self, name: &str) -> bool {
         // Strip optional QName prefix before matching the local layer name.
         let clean = name.split(':').next_back().unwrap_or(name);
-        clean.eq_ignore_ascii_case("checkdigit")
-            || clean.eq_ignore_ascii_case("checkDigit")
+        clean.eq_ignore_ascii_case("checkdigit") || clean.eq_ignore_ascii_case("checkDigit")
     }
 
     /// Caps buffered lookahead to the configured `length` variable (or `10` bytes).
-    fn max_input_bytes(&self, variable_map: &dfdl_core::expr::variables::VariableMap) -> Option<usize> {
-        Some(read_check_digit_length(variable_map))
+    fn max_input_bytes(
+        &self,
+        variable_map: &dfdl_core::expr::variables::VariableMap,
+    ) -> Option<usize> {
+        variable_map
+            .peek_variable_defined("length")
+            .and_then(parse_check_digit_length_val)
+            .or(Some(10))
     }
 
     /// Computes the check digit over the first `length` bytes and limits the inner parse.
@@ -146,7 +158,7 @@ impl Layer for CheckDigitLayer {
         raw_bytes: &[u8],
         ctx: &mut LayerParseContext<'_>,
     ) -> DFDLResult<LayerParseInput> {
-        let layer_len = read_check_digit_length(ctx.variable_map);
+        let layer_len = read_check_digit_length(ctx.variable_map, true)?;
 
         // Fail early if the physical stream has fewer bytes than the layer requires.
         if raw_bytes.len() < layer_len {
@@ -165,11 +177,19 @@ impl Layer for CheckDigitLayer {
             None,
         );
         // Publish the computed digit under parse-phase variable validation (`is_parsing = true`).
-        ctx.variable_map.set_variable_validated(&var_qname, DfdlValue::UnsignedShort(cd), true)?;
+        ctx.variable_map
+            .set_variable_validated(&var_qname, DfdlValue::UnsignedShort(cd), true)?;
 
+        // Guard against `usize` overflow when converting byte length to bit limit.
+        let bit_limit = layer_len.checked_mul(8).ok_or_else(|| {
+            DFDLError::new_static(
+                DFDLErrorKind::ImplementationLimit,
+                "Implementation Limit: checkDigit bit limit overflow",
+            )
+        })?;
         // Bound the inner sequence to `layer_len` bytes without copying the stream.
         Ok(LayerParseInput::InPlace {
-            bit_limit: Some(layer_len.saturating_mul(8)),
+            bit_limit: Some(bit_limit),
             post_skip_bits: None,
         })
     }
@@ -189,7 +209,16 @@ impl Layer for CheckDigitLayer {
         buffer: &mut Vec<u8>,
         ctx: &mut LayerUnparseContext<'_>,
     ) -> DFDLResult<()> {
-        // Compute check digit across all unparsed bytes produced by the inner sequence.
+        let layer_len = read_check_digit_length(ctx.variable_map, false)?;
+        if buffer.len() != layer_len {
+            let msg = alloc::format!(
+                "Unparse Error: checkDigit layer expected exactly {} bytes, got {}",
+                layer_len,
+                buffer.len()
+            );
+            return Err(DFDLError::new(DFDLErrorKind::Unparse, &msg));
+        }
+        // Compute check digit across the validated `layer_len`-byte buffer.
         let cd = compute_check_digit(buffer);
         let var_qname = QName::with_namespace(
             "urn:org.apache.daffodil.layers.checkDigit",
@@ -197,7 +226,67 @@ impl Layer for CheckDigitLayer {
             None,
         );
         // Publish the computed digit under unparse-phase variable validation (`is_parsing = false`).
-        ctx.variable_map.set_variable_validated(&var_qname, DfdlValue::UnsignedShort(cd), false)?;
+        ctx.variable_map
+            .set_variable_validated(&var_qname, DfdlValue::UnsignedShort(cd), false)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dfdl_core::expr::variables::VariableMap;
+    use dfdl_core::infoset::value::DfdlSimpleType;
+
+    /// Regression test for `AUD-009`: undefined `length` variable raises `SchemaDefinition`,
+    /// mismatched unparse buffer length raises `Unparse`, and matching length sets `checkDigit`.
+    #[test]
+    fn test_aud009_check_digit_undefined_var_and_unparse_length() {
+        let layer = CheckDigitLayer;
+        let cd_qname = QName::with_namespace(
+            "urn:org.apache.daffodil.layers.checkDigit",
+            "checkDigit",
+            None,
+        );
+
+        // 1. Declared-but-undefined `length` variable must raise SchemaDefinition.
+        let mut undef_vars = VariableMap::new();
+        undef_vars.define_variable(QName::local("length"), DfdlSimpleType::Int, None);
+        undef_vars.define_variable(cd_qname.clone(), DfdlSimpleType::UnsignedShort, None);
+        let mut u_ctx_undef = LayerUnparseContext {
+            variable_map: &mut undef_vars,
+            bit_length: 0,
+        };
+        let mut buf = alloc::vec![1u8; 10];
+        assert!(matches!(
+            layer.unparse_transform(&mut buf, &mut u_ctx_undef),
+            Err(ref e) if e.kind == DFDLErrorKind::SchemaDefinition
+        ));
+
+        // 2. Mismatched buffer length (5 bytes when length=4) must fail with Unparse.
+        let mut vars = VariableMap::new();
+        vars.define_variable(
+            QName::local("length"),
+            DfdlSimpleType::Int,
+            Some(DfdlValue::Int(4)),
+        );
+        vars.define_variable(cd_qname.clone(), DfdlSimpleType::UnsignedShort, None);
+        let mut u_ctx = LayerUnparseContext {
+            variable_map: &mut vars,
+            bit_length: 40,
+        };
+        let mut bad_buf = alloc::vec![1u8; 5];
+        assert!(matches!(
+            layer.unparse_transform(&mut bad_buf, &mut u_ctx),
+            Err(ref e) if e.kind == DFDLErrorKind::Unparse
+        ));
+
+        // 3. Matching buffer length (4 bytes) succeeds and publishes the checkDigit variable.
+        let mut ok_buf = alloc::vec![1u8, 2, 3, 4];
+        assert!(layer.unparse_transform(&mut ok_buf, &mut u_ctx).is_ok());
+        assert_eq!(
+            vars.get_variable_qname(&cd_qname),
+            Some(&DfdlValue::UnsignedShort(compute_check_digit(&ok_buf)))
+        );
     }
 }

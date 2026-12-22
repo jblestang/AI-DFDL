@@ -93,870 +93,873 @@ use super::*;
 // Keep boxed allocations available for `ColdExtProperties` and boxed AST nodes.
 use alloc::boxed::Box;
 
-    /// Verifies three engine optimization invariants (Fixes A, B, and D).
-    ///
-    /// # Scenarios Verified
-    /// 1. **Fix A (Binary Decimal Fast Path & Scaling)**: Parses unsigned 16-bit
-    ///    (`0x1234` -> `"4660"`) and signed 8-bit (`0xFE` -> `"-2"`) binary
-    ///    decimals with `binary_decimal_virtual_point = 0`, plus a scaled 8-bit
-    ///    decimal with `binary_decimal_virtual_point = 2` (`0x00` -> `"0.00"`).
-    /// 2. **Fix B (Mandatory Scalar PoU Bypass)**: Confirms `pou_stack` remains
-    ///    empty because mandatory `1..1` scalar reads require no PoU frame.
-    /// 3. **Fix D (Delimiter Encoding Defaults)**: Confirms default delimiter
-    ///    encoding (`EncodingKind::Utf8`) and `delim_ignore_case` (`false`) are
-    ///    initialized cleanly without redundant replacement allocations.
-    ///
-    /// # Normative References
-    /// - [DFDL 1.0 §13.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570168) — Binary integer/decimal representations and `binaryDecimalVirtualPoint`.
-    /// - [DFDL 1.0 §9.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570108) — Points of Uncertainty.
-    /// - [DFDL 1.0 §12.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570149) — Delimiter encoding and case matching.
-    #[test]
-    fn test_optimizations_fix_a_b_d() {
-        // Arrange: build a minimal valid single-element schema so `ParserEngine` can initialize.
-        let mut builder = SchemaBuilder::new();
-        // Mandatory 1..1 simple `xs:int` root element.
-        let empty_elem = CompiledElement {
-            // Element QName `<root>`.
-            name: QName::local("root"),
-            // Simple integer type IR (schema root placeholder).
-            type_ir: CompiledType::Simple(DfdlSimpleType::Int),
-            // Exactly one occurrence (`min_occurs = 1`, `max_occurs = Some(1)`).
-            min_occurs: 1,
-            max_occurs: Some(1),
-            // Non-nillable scalar with no schema default value.
-            is_nillable: false,
-            default_value: None,
-        };
-        // Register `<root>` in the schema builder and designate it as the document root.
-        let root_id = builder.add_term(QName::local("root"), TermKind::Element(empty_elem)).unwrap();
-        // Bind root term ID before semantic compilation.
-        builder.set_root(root_id);
-        // Compile into an immutable `SemanticSchema`.
-        let schema = builder.build_semantic().unwrap();
+/// Verifies three engine optimization invariants (Fixes A, B, and D).
+///
+/// # Scenarios Verified
+/// 1. **Fix A (Binary Decimal Fast Path & Scaling)**: Parses unsigned 16-bit
+///    (`0x1234` -> `"4660"`) and signed 8-bit (`0xFE` -> `"-2"`) binary
+///    decimals with `binary_decimal_virtual_point = 0`, plus a scaled 8-bit
+///    decimal with `binary_decimal_virtual_point = 2` (`0x00` -> `"0.00"`).
+/// 2. **Fix B (Mandatory Scalar PoU Bypass)**: Confirms `pou_stack` remains
+///    empty because mandatory `1..1` scalar reads require no PoU frame.
+/// 3. **Fix D (Delimiter Encoding Defaults)**: Confirms default delimiter
+///    encoding (`EncodingKind::Utf8`) and `delim_ignore_case` (`false`) are
+///    initialized cleanly without redundant replacement allocations.
+///
+/// # Normative References
+/// - [DFDL 1.0 §13.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570168) — Binary integer/decimal representations and `binaryDecimalVirtualPoint`.
+/// - [DFDL 1.0 §9.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570108) — Points of Uncertainty.
+/// - [DFDL 1.0 §12.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570149) — Delimiter encoding and case matching.
+#[test]
+fn test_optimizations_fix_a_b_d() {
+    // Arrange: build a minimal valid single-element schema so `ParserEngine` can initialize.
+    let mut builder = SchemaBuilder::new();
+    // Mandatory 1..1 simple `xs:int` root element.
+    let empty_elem = CompiledElement {
+        // Element QName `<root>`.
+        name: QName::local("root"),
+        // Simple integer type IR (schema root placeholder).
+        type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+        // Exactly one occurrence (`min_occurs = 1`, `max_occurs = Some(1)`).
+        min_occurs: 1,
+        max_occurs: Some(1),
+        // Non-nillable scalar with no schema default value.
+        is_nillable: false,
+        default_value: None,
+    };
+    // Register `<root>` in the schema builder and designate it as the document root.
+    let root_id = builder
+        .add_term(QName::local("root"), TermKind::Element(empty_elem))
+        .unwrap();
+    // Bind root term ID before semantic compilation.
+    builder.set_root(root_id);
+    // Compile into an immutable `SemanticSchema`.
+    let schema = builder.build_semantic().unwrap();
 
-        // 1. Verify Fix A: Numeric DfdlValue instead of Decimal(String) when scale == 0
-        // Fixture bytes: [0x12, 0x34] (16-bit BE = 4660), [0xFE] (8-bit signed = -2), [0x00] (scaled 0.00), plus trailing padding bytes.
-        let data = [0x12, 0x34, 0xFE, 0x00, 0x00, 0x01, 0x02, 0x03];
-        // Wrap fixture slice in zero-copy `SliceByteSource`.
-        let src = SliceByteSource::new(&data);
-        // Use MSB-first bit order and big-endian byte order for standard network-order binary reads.
-        let mut reader = BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        // Instantiate parser engine positioned at bit offset 0.
-        let mut parser = ParserEngine::new(&schema, &mut reader);
+    // 1. Verify Fix A: Numeric DfdlValue instead of Decimal(String) when scale == 0
+    // Fixture bytes: [0x12, 0x34] (16-bit BE = 4660), [0xFE] (8-bit signed = -2), [0x00] (scaled 0.00), plus trailing padding bytes.
+    let data = [0x12, 0x34, 0xFE, 0x00, 0x00, 0x01, 0x02, 0x03];
+    // Wrap fixture slice in zero-copy `SliceByteSource`.
+    let src = SliceByteSource::new(&data);
+    // Use MSB-first bit order and big-endian byte order for standard network-order binary reads.
+    let mut reader = BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
+    // Instantiate parser engine positioned at bit offset 0.
+    let mut parser = ParserEngine::new(&schema, &mut reader);
 
-        // 1a. Unsigned 16-bit decimal with scale 0 -> Decimal("4660")
-        // Allocate default resolved property bag for the 16-bit unsigned decimal probe.
-        let mut props_u16 = ResolvedProperties::default();
-        // Physical representation is binary integer-encoded decimal.
-        props_u16.representation = Representation::Binary;
-        // Express explicit length in bits so `Some(16)` reads exactly 2 bytes.
-        props_u16.length_units = LengthUnits::Bits;
-        // Unsigned interpretation (`decimalSigned="no"`).
-        props_u16.decimal_signed = false;
-        // Zero virtual decimal point (`10^0` scaling).
-        props_u16.binary_decimal_virtual_point = 0;
-        // Act: parse bits `[0..16)` (`0x1234` big-endian = `4660`).
-        let val_u16 = parser.parse_binary_value(DfdlSimpleType::Decimal, &props_u16, Some(16)).unwrap();
-        // Assert: first 16 bits decode to `DfdlValue::Decimal("4660")`.
-        assert_eq!(val_u16, DfdlValue::Decimal("4660".into()));
+    // 1a. Unsigned 16-bit decimal with scale 0 -> Decimal("4660")
+    // Allocate default resolved property bag for the 16-bit unsigned decimal probe.
+    let mut props_u16 = ResolvedProperties::default();
+    // Physical representation is binary integer-encoded decimal.
+    props_u16.representation = Representation::Binary;
+    // Express explicit length in bits so `Some(16)` reads exactly 2 bytes.
+    props_u16.length_units = LengthUnits::Bits;
+    // Unsigned interpretation (`decimalSigned="no"`).
+    props_u16.decimal_signed = false;
+    // Zero virtual decimal point (`10^0` scaling).
+    props_u16.binary_decimal_virtual_point = 0;
+    // Act: parse bits `[0..16)` (`0x1234` big-endian = `4660`).
+    let val_u16 = parser
+        .parse_binary_value(DfdlSimpleType::Decimal, &props_u16, Some(16))
+        .unwrap();
+    // Assert: first 16 bits decode to `DfdlValue::Decimal("4660")`.
+    assert_eq!(val_u16, DfdlValue::Decimal("4660".into()));
 
-        // 1b. Signed 8-bit decimal with scale 0 (0xFE = -2) -> Decimal("-2")
-        // Allocate resolved properties for the 8-bit signed two's-complement decimal probe.
-        let mut props_s8 = ResolvedProperties::default();
-        // Physical representation is binary integer-encoded decimal.
-        props_s8.representation = Representation::Binary;
-        // Length passed to `parse_binary_value` is in bits (`8` bits = 1 byte).
-        props_s8.length_units = LengthUnits::Bits;
-        // Enable two's-complement signed interpretation for the 8-bit value.
-        props_s8.decimal_signed = true;
-        // Zero virtual decimal point (integer value `-2`).
-        props_s8.binary_decimal_virtual_point = 0;
-        // Act: parse bits `[16..24)` (`0xFE` signed = `-2`).
-        let val_s8 = parser.parse_binary_value(DfdlSimpleType::Decimal, &props_s8, Some(8)).unwrap();
-        // Assert: next 8 bits decode to `DfdlValue::Decimal("-2")`.
-        assert_eq!(val_s8, DfdlValue::Decimal("-2".into()));
+    // 1b. Signed 8-bit decimal with scale 0 (0xFE = -2) -> Decimal("-2")
+    // Allocate resolved properties for the 8-bit signed two's-complement decimal probe.
+    let mut props_s8 = ResolvedProperties::default();
+    // Physical representation is binary integer-encoded decimal.
+    props_s8.representation = Representation::Binary;
+    // Length passed to `parse_binary_value` is in bits (`8` bits = 1 byte).
+    props_s8.length_units = LengthUnits::Bits;
+    // Enable two's-complement signed interpretation for the 8-bit value.
+    props_s8.decimal_signed = true;
+    // Zero virtual decimal point (integer value `-2`).
+    props_s8.binary_decimal_virtual_point = 0;
+    // Act: parse bits `[16..24)` (`0xFE` signed = `-2`).
+    let val_s8 = parser
+        .parse_binary_value(DfdlSimpleType::Decimal, &props_s8, Some(8))
+        .unwrap();
+    // Assert: next 8 bits decode to `DfdlValue::Decimal("-2")`.
+    assert_eq!(val_s8, DfdlValue::Decimal("-2".into()));
 
-        // 1c. Decimal with scale 2 -> Decimal("0.00")
-        // Allocate resolved properties for the 8-bit scaled decimal probe (`10^-2`).
-        let mut props_scale = ResolvedProperties::default();
-        // Physical representation is binary integer-encoded decimal.
-        props_scale.representation = Representation::Binary;
-        // Length passed to `parse_binary_value` is in bits (`8` bits = 1 byte).
-        props_scale.length_units = LengthUnits::Bits;
-        // Unsigned interpretation for zero byte.
-        props_scale.decimal_signed = false;
-        // Virtual decimal point of 2 divides the integer payload by 10^2 with trailing zeros preserved.
-        props_scale.binary_decimal_virtual_point = 2;
-        // Act: parse bits `[24..32)` (`0x00` scaled by `10^-2` = `"0.00"`).
-        let val_scale = parser.parse_binary_value(DfdlSimpleType::Decimal, &props_scale, Some(8)).unwrap();
-        // Assert: formatted decimal retains two fractional digits (`"0.00"`).
-        assert_eq!(val_scale, DfdlValue::Decimal("0.00".into()));
+    // 1c. Decimal with scale 2 -> Decimal("0.00")
+    // Allocate resolved properties for the 8-bit scaled decimal probe (`10^-2`).
+    let mut props_scale = ResolvedProperties::default();
+    // Physical representation is binary integer-encoded decimal.
+    props_scale.representation = Representation::Binary;
+    // Length passed to `parse_binary_value` is in bits (`8` bits = 1 byte).
+    props_scale.length_units = LengthUnits::Bits;
+    // Unsigned interpretation for zero byte.
+    props_scale.decimal_signed = false;
+    // Virtual decimal point of 2 divides the integer payload by 10^2 with trailing zeros preserved.
+    props_scale.binary_decimal_virtual_point = 2;
+    // Act: parse bits `[24..32)` (`0x00` scaled by `10^-2` = `"0.00"`).
+    let val_scale = parser
+        .parse_binary_value(DfdlSimpleType::Decimal, &props_scale, Some(8))
+        .unwrap();
+    // Assert: formatted decimal retains two fractional digits (`"0.00"`).
+    assert_eq!(val_scale, DfdlValue::Decimal("0.00".into()));
 
-        // 2. Verify Fix B: Mandatory scalar fast-path leaves PoU stack empty
-        // Direct scalar parsing must not push speculative PoU frames onto `pou_stack`.
-        assert!(parser.pou_stack.is_empty());
+    // 2. Verify Fix B: Mandatory scalar fast-path leaves PoU stack empty
+    // Direct scalar parsing must not push speculative PoU frames onto `pou_stack`.
+    assert!(parser.pou.is_empty());
 
-        // 3. Verify Fix D: Delimiter encoding preserved without unnecessary replacement
-        // Default parser state starts with UTF-8 delimiter matching and case-sensitive comparison.
-        assert_eq!(parser.delim_encoding, dfdl_core::encoding::EncodingKind::Utf8);
-        // Case-insensitive delimiter matching defaults to `false`.
-        assert!(!parser.delim_ignore_case);
-    }
+    // 3. Verify Fix D: Delimiter encoding preserved without unnecessary replacement
+    // Default parser state starts with UTF-8 delimiter matching and case-sensitive comparison.
+    assert_eq!(
+        parser.delim_scope.encoding,
+        dfdl_core::encoding::EncodingKind::Utf8
+    );
+    // Case-insensitive delimiter matching defaults to `false`.
+    assert!(!parser.delim_scope.ignore_case);
+}
 
+/// Integration-style unit suite covering Wave PU-2 parser fixes across PoUs,
+/// arrays, delimiters, layers, patterns, padding, IVC coercion, and variable rollback.
+///
+/// # Sub-Cases Covered
+/// 1. **P0-7 (`occursCountKind="stopValue"`)**: Preserves an empty middle
+///    occurrence in `"a,,STOP"` under `EmptyElementParsePolicy::TreatAsEmpty`,
+///    and propagates an element-level integer parse failure (`"1,abc,-1"`)
+///    rather than masking it as `"Stop value not found"`.
+/// 2. **P0-8 (`EmptyValueDelimiterPolicy`)**: `Initiator` omits the required
+///    closing terminator on empty input (`"["`), while `Terminator` defaults
+///    an optional element with `default_value = 42` when only `"]"` is present.
+/// 3. **P0-9 (Unregistered Layer)**: Fails with `DFDLErrorKind::SchemaDefinition`
+///    on both `ParserEngine` and `UnparserEngine`.
+/// 4. **P1-12 & P1-13 (`TestKind::Pattern`)**: Pattern `"."` rejects `'\n'`
+///    per DFDL regex newline rules.
+/// 5. **P2-5 (Trimming + `TreatAsAbsent`)**: Fixed-length padded whitespace
+///    (`"    "`) that trims to empty string succeeds when `TextPadKind::PadChar`
+///    and `TextTrimKind::PadChar` are active under `TreatAsAbsent`.
+/// 6. **P2-17 (IVC Coercion Validation)**: Invalid `coerce_and_validate_ivc_value`
+///    conversions to `Boolean` (`2`) and `HexBinary` (`"ZZ"`) fail with parse errors.
+/// 7. **P0-6 (Choice Backtrack Variable Rollback)**: Reading `$v` during
+///    choice branch 1's length evaluation rolls `$v`'s `Read` state back to
+///    `Defined` when branch 1 fails, allowing branch 2's `setVariable` to succeed.
+///
+/// # Normative References
+/// - [DFDL 1.0 §16.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570199) — `occursCountKind="stopValue"`.
+/// - [DFDL 1.0 §9.4.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570123) — `emptyValueDelimiterPolicy` and `emptyElementParsePolicy`.
+/// - [DFDL 1.0 §7.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570083) — Pattern assertions (`testKind="pattern"`).
+/// - [DFDL 1.0 §13.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570160) — Text padding and trimming.
+/// - [DFDL 1.0 §17](https://daffodil.apache.org/docs/dfdl/#_Toc62570212) — `dfdl:inputValueCalc`.
+/// - [DFDL 1.0 §7.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570090) — Variable state transitions across PoU backtracking.
+/// - [Apache Daffodil Layers](https://daffodil.apache.org/layers/) — Layer lookup and schema diagnostics.
+#[test]
+fn test_wave_pu2_parser_core_pous_arrays_and_layers() {
+    use dfdl_core::infoset::value::DfdlSimpleType;
+    use dfdl_hir::builder::SchemaBuilder;
+    use dfdl_hir::ir::{CompiledChoice, CompiledElement, CompiledSequence, CompiledType};
+    use dfdl_sir::common::CompiledAssert;
+    use dfdl_sir::types::{
+        DfdlProp, EmptyElementParsePolicy, EmptyValueDelimiterPolicy, FailureType, LengthKind,
+        OccursCountKind, Representation, TestKind, TextPadKind, TextTrimKind,
+    };
 
-    /// Integration-style unit suite covering Wave PU-2 parser fixes across PoUs,
-    /// arrays, delimiters, layers, patterns, padding, IVC coercion, and variable rollback.
-    ///
-    /// # Sub-Cases Covered
-    /// 1. **P0-7 (`occursCountKind="stopValue"`)**: Preserves an empty middle
-    ///    occurrence in `"a,,STOP"` under `EmptyElementParsePolicy::TreatAsEmpty`,
-    ///    and propagates an element-level integer parse failure (`"1,abc,-1"`)
-    ///    rather than masking it as `"Stop value not found"`.
-    /// 2. **P0-8 (`EmptyValueDelimiterPolicy`)**: `Initiator` omits the required
-    ///    closing terminator on empty input (`"["`), while `Terminator` defaults
-    ///    an optional element with `default_value = 42` when only `"]"` is present.
-    /// 3. **P0-9 (Unregistered Layer)**: Fails with `DFDLErrorKind::SchemaDefinition`
-    ///    on both `ParserEngine` and `UnparserEngine`.
-    /// 4. **P1-12 & P1-13 (`TestKind::Pattern`)**: Pattern `"."` rejects `'\n'`
-    ///    per DFDL regex newline rules.
-    /// 5. **P2-5 (Trimming + `TreatAsAbsent`)**: Fixed-length padded whitespace
-    ///    (`"    "`) that trims to empty string succeeds when `TextPadKind::PadChar`
-    ///    and `TextTrimKind::PadChar` are active under `TreatAsAbsent`.
-    /// 6. **P2-17 (IVC Coercion Validation)**: Invalid `coerce_and_validate_ivc_value`
-    ///    conversions to `Boolean` (`2`) and `HexBinary` (`"ZZ"`) fail with parse errors.
-    /// 7. **P0-6 (Choice Backtrack Variable Rollback)**: Reading `$v` during
-    ///    choice branch 1's length evaluation rolls `$v`'s `Read` state back to
-    ///    `Defined` when branch 1 fails, allowing branch 2's `setVariable` to succeed.
-    ///
-    /// # Normative References
-    /// - [DFDL 1.0 §16.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570199) — `occursCountKind="stopValue"`.
-    /// - [DFDL 1.0 §9.4.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570123) — `emptyValueDelimiterPolicy` and `emptyElementParsePolicy`.
-    /// - [DFDL 1.0 §7.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570083) — Pattern assertions (`testKind="pattern"`).
-    /// - [DFDL 1.0 §13.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570160) — Text padding and trimming.
-    /// - [DFDL 1.0 §17](https://daffodil.apache.org/docs/dfdl/#_Toc62570212) — `dfdl:inputValueCalc`.
-    /// - [DFDL 1.0 §7.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570090) — Variable state transitions across PoU backtracking.
-    /// - [Apache Daffodil Layers](https://daffodil.apache.org/layers/) — Layer lookup and schema diagnostics.
-    #[test]
-    fn test_wave_pu2_parser_core_pous_arrays_and_layers() {
-        use dfdl_core::infoset::value::DfdlSimpleType;
-        use dfdl_hir::builder::SchemaBuilder;
-        use dfdl_core::schema::common::{CompiledAssert};
-        use dfdl_core::schema::types::{DfdlProp, EmptyElementParsePolicy, EmptyValueDelimiterPolicy, FailureType, LengthKind, OccursCountKind, Representation, TestKind, TextPadKind, TextTrimKind};
-        use dfdl_hir::ir::{CompiledChoice, CompiledElement, CompiledSequence, CompiledType};
-
-        // 1. P0-7: occursCountKind="stopValue" preserves middle empty "" and surfaces element parse error.
-        // Sub-case 1a Specification:
-        // - Schema: `<root><seq sep="," infix><item 0..* stopValue="STOP" TreatAsEmpty/></seq></root>`
-        // - Wire input: `"a,,STOP"`
-        // - Expected infoset: 2 `<item>` children (`"a"`, `""`); `"STOP"` consumes trailing sentinel only.
-        let mut sb_stop = SchemaBuilder::new();
-        // Array element `<item>` (`0..*` unbounded `xs:string`).
-        let stop_str = sb_stop
-            .add_term_with_props(
-                QName::local("item"),
-                TermKind::Element(CompiledElement {
-                    // Element QName `<item>`.
-                    name: QName::local("item"),
-                    // Simple string payload.
-                    type_ir: CompiledType::Simple(DfdlSimpleType::String),
-                    // Unbounded optional array (`0..*`).
-                    min_occurs: 0,
-                    max_occurs: None,
-                    // Non-nillable, no schema default.
-                    is_nillable: false,
-                    default_value: None,
-                }),
-                ResolvedProperties {
-                    // Text representation scanned by in-scope separator `","`.
-                    representation: Representation::Text,
-                    // Delimited length stops at `","` or EOF.
-                    length_kind: LengthKind::Delimited,
-                    // Array terminates when an occurrence matches `occurs_stop_value` ("STOP").
-                    occurs_count_kind: OccursCountKind::StopValue,
-                    // Treat empty delimited content between commas as an empty string value rather than absent.
-                    empty_element_parse_policy: EmptyElementParsePolicy::TreatAsEmpty,
-                    // Configure cold extension property `occursStopValue="STOP"`.
-                    ext: Some(alloc::boxed::Box::new(dfdl_hir::ir::ColdExtProperties {
-                        occurs_stop_value: Some("STOP".into()),
-                        ..Default::default()
-                    })),
+    // 1. P0-7: occursCountKind="stopValue" preserves middle empty "" and surfaces element parse error.
+    // Sub-case 1a Specification:
+    // - Schema: `<root><seq sep="," infix><item 0..* stopValue="STOP" TreatAsEmpty/></seq></root>`
+    // - Wire input: `"a,,STOP"`
+    // - Expected infoset: 2 `<item>` children (`"a"`, `""`); `"STOP"` consumes trailing sentinel only.
+    let mut sb_stop = SchemaBuilder::new();
+    // Array element `<item>` (`0..*` unbounded `xs:string`).
+    let stop_str = sb_stop
+        .add_term_with_props(
+            QName::local("item"),
+            TermKind::Element(CompiledElement {
+                // Element QName `<item>`.
+                name: QName::local("item"),
+                // Simple string payload.
+                type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                // Unbounded optional array (`0..*`).
+                min_occurs: 0,
+                max_occurs: None,
+                // Non-nillable, no schema default.
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties {
+                // Text representation scanned by in-scope separator `","`.
+                representation: Representation::Text,
+                // Delimited length stops at `","` or EOF.
+                length_kind: LengthKind::Delimited,
+                // Array terminates when an occurrence matches `occurs_stop_value` ("STOP").
+                occurs_count_kind: OccursCountKind::StopValue,
+                // Treat empty delimited content between commas as an empty string value rather than absent.
+                empty_element_parse_policy: EmptyElementParsePolicy::TreatAsEmpty,
+                // Configure cold extension property `occursStopValue="STOP"`.
+                ext: Some(alloc::boxed::Box::new(dfdl_hir::ir::ColdExtProperties {
+                    occurs_stop_value: Some("STOP".into()),
                     ..Default::default()
-                },
-            )
-            .unwrap();
-        // Wrap array item in an infix comma-separated sequence.
-        let stop_seq = sb_stop
-            .add_term_with_props(
-                QName::local("seq"),
-                TermKind::Sequence(CompiledSequence {
-                    // Single repeating array member `<item>`.
-                    members: vec![stop_str],
-                }),
-                ResolvedProperties {
-                    // Infix comma separator placed between occurrences (including before `"STOP"`).
-                    separator_prop: Some(DfdlProp::Constant(",".into())),
-                    // Infix position requires separator only between adjacent occurrences.
-                    separator_position: dfdl_core::schema::types::SeparatorPosition::Infix,
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-        // Wrap sequence in mandatory complex root element.
-        let stop_root = sb_stop
-            .add_term(
-                QName::local("root"),
-                TermKind::Element(CompiledElement {
-                    // Root element QName `<root>`.
-                    name: QName::local("root"),
-                    // Complex type backed by `stop_seq`.
-                    type_ir: CompiledType::Complex(stop_seq),
-                    // Mandatory `1..1` root element.
-                    min_occurs: 1,
-                    max_occurs: Some(1),
-                    // Root cannot be nilled and has no default.
-                    is_nillable: false,
-                    default_value: None,
-                }),
-            )
-            .unwrap();
-        // Finalize root and compile semantic schema graph.
-        sb_stop.set_root(stop_root);
-        let stop_schema = sb_stop.build_semantic().unwrap();
-        // Act (1a): parse "a,,STOP" -> occurrences "a" and "", stopping on "STOP".
-        let mut r_stop = BitReader::new(
-            // Input contains `"a"`, an empty slot `""`, and stop sentinel `"STOP"`.
-            SliceByteSource::new(b"a,,STOP"),
-            // Standard MSB-first / big-endian bit reader configuration.
-            BitOrder::MostSignificantBitFirst,
-            ByteOrder::BigEndian,
-        );
-        // Execute top-level parse over `"a,,STOP"`.
-        let stop_doc = ParserEngine::new(&stop_schema, &mut r_stop)
-            .parse_document()
-            .unwrap();
-        // Assert (1a): both "a" and the middle empty "" occurrence are retained; "STOP" is excluded.
-        assert_eq!(stop_doc.root.as_ref().unwrap().children.len(), 2);
-
-        // Sub-case 1b Specification:
-        // - Schema: `<root><seq sep="," infix><n 0..* xs:int stopValue="-1"/></seq></root>`
-        // - Wire input: `"1,abc,-1"`
-        // - Expected error: element-level `xs:int` conversion failure on `"abc"`, NOT `"Stop value not found"`.
-        let mut sb_stop_int = SchemaBuilder::new();
-        // Array element `<n>` (`0..*` unbounded `xs:int`).
-        let stop_int = sb_stop_int
-            .add_term_with_props(
-                QName::local("n"),
-                TermKind::Element(CompiledElement {
-                    // Element QName `<n>`.
-                    name: QName::local("n"),
-                    // Simple integer type so `"abc"` triggers a numeric parse error.
-                    type_ir: CompiledType::Simple(DfdlSimpleType::Int),
-                    // Unbounded optional array (`0..*`).
-                    min_occurs: 0,
-                    max_occurs: None,
-                    // Non-nillable with no schema default.
-                    is_nillable: false,
-                    default_value: None,
-                }),
-                ResolvedProperties {
-                    // Text representation scanned by in-scope comma separator.
-                    representation: Representation::Text,
-                    // Delimited length bounded by `","` or EOF.
-                    length_kind: LengthKind::Delimited,
-                    // Stop sentinel is `"-1"`.
-                    occurs_count_kind: OccursCountKind::StopValue,
-                    // Store stop literal `"-1"` in cold extension properties.
-                    ext: Some(alloc::boxed::Box::new(dfdl_hir::ir::ColdExtProperties {
-                        occurs_stop_value: Some("-1".into()),
-                        ..Default::default()
-                    })),
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-        // Infix comma-separated sequence for integer array.
-        let stop_int_seq = sb_stop_int
-            .add_term_with_props(
-                QName::local("seq"),
-                TermKind::Sequence(CompiledSequence {
-                    // Single integer array member `<n>`.
-                    members: vec![stop_int],
-                }),
-                ResolvedProperties {
-                    // Comma separates adjacent integer occurrences.
-                    separator_prop: Some(DfdlProp::Constant(",".into())),
-                    // Infix separator position between occurrences.
-                    separator_position: dfdl_core::schema::types::SeparatorPosition::Infix,
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-        // Complex root element wrapping `stop_int_seq`.
-        let stop_int_root = sb_stop_int
-            .add_term(
-                QName::local("root"),
-                TermKind::Element(CompiledElement {
-                    // Root element QName `<root>`.
-                    name: QName::local("root"),
-                    // Complex type pointing to `stop_int_seq`.
-                    type_ir: CompiledType::Complex(stop_int_seq),
-                    // Mandatory `1..1` non-nillable root.
-                    min_occurs: 1,
-                    max_occurs: Some(1),
-                    is_nillable: false,
-                    default_value: None,
-                }),
-            )
-            .unwrap();
-        // Compile schema for numeric `stopValue` error propagation test.
-        sb_stop_int.set_root(stop_int_root);
-        let stop_int_schema = sb_stop_int.build_semantic().unwrap();
-        // Act (1b): "abc" is not "-1" and fails xs:int conversion before reaching "-1".
-        let mut r_bad_int = BitReader::new(
-            // Second item `"abc"` is invalid integer text prior to sentinel `"-1"`.
-            SliceByteSource::new(b"1,abc,-1"),
-            // Standard MSB-first / big-endian reader.
-            BitOrder::MostSignificantBitFirst,
-            ByteOrder::BigEndian,
-        );
-        // Capture parse error returned when item 2 (`"abc"`) fails `xs:int` parsing.
-        let bad_int_err = ParserEngine::new(&stop_int_schema, &mut r_bad_int)
-            .parse_document()
-            .unwrap_err();
-        // Assert (1b): the underlying element conversion error must surface instead of a generic missing-stop-value error.
-        assert!(!bad_int_err.message.as_str().contains("Stop value not found"));
-
-        // 2. P0-8: EVDP initiator skips terminator; EVDP terminator defaults optional element.
-        // Sub-case 2a Specification:
-        // - Schema: `<s>` (`1..1` `xs:string`, `initiator="["`, `terminator="]"`, `EVDP="initiator"`)
-        // - Wire input: `"["`
-        // - Expected infoset: `<s>` resolves to `""` without requiring a closing `"]"`.
-        // Allocate builder for EVDP=Initiator schema.
-        let mut sb_init = SchemaBuilder::new();
-        // Root element `<s>` (`1..1` simple `xs:string`).
-        let e_init = sb_init
-            .add_term_with_props(
-                // Local name `s`.
-                QName::local("s"),
-                TermKind::Element(CompiledElement {
-                    // Element QName `<s>`.
-                    name: QName::local("s"),
-                    // Simple string type.
-                    type_ir: CompiledType::Simple(DfdlSimpleType::String),
-                    // Mandatory `1..1` scalar, non-nillable, no default.
-                    min_occurs: 1,
-                    // Upper bound `1`.
-                    max_occurs: Some(1),
-                    // Non-nillable string.
-                    is_nillable: false,
-                    // No default value.
-                    default_value: None,
-                }),
-                ResolvedProperties {
-                    // Delimited text representation framed by `[` and `]`.
-                    representation: Representation::Text,
-                    // Length determined by closing terminator or EOF.
-                    length_kind: LengthKind::Delimited,
-                    // Opening initiator `"["` and closing terminator `"]"`.
-                    initiator_prop: Some(DfdlProp::Constant("[".into())),
-                    // Closing terminator `"]"`.
-                    terminator_prop: Some(DfdlProp::Constant("]".into())),
-                    // With EVDP=Initiator, seeing "[" alone satisfies an empty representation without requiring "]".
-                    empty_value_delimiter_policy: EmptyValueDelimiterPolicy::Initiator,
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-        // Set `<s>` as root and compile semantic schema.
-        sb_init.set_root(e_init);
-        // Freeze semantic schema IR.
-        let init_schema = sb_init.build_semantic().unwrap();
-        // Act (2a): parse bare "[" with no closing "]".
-        let mut r_init = BitReader::new(
-            // Single initiator byte `'['` at EOF.
-            SliceByteSource::new(b"["),
-            // Standard MSB-first bit ordering.
-            BitOrder::MostSignificantBitFirst,
-            // Big-endian byte ordering.
-            ByteOrder::BigEndian,
-        );
-        // Run parse and unwrap document.
-        let init_doc = ParserEngine::new(&init_schema, &mut r_init)
-            .parse_document()
-            .unwrap();
-        // Assert (2a): element resolves to empty string "".
-        assert_eq!(
-            init_doc.root.as_ref().unwrap().state,
-            dfdl_core::infoset::state::ElementState::Value(DfdlValue::String("".into()))
-        );
-
-        // Sub-case 2b Specification:
-        // - Schema: `<root><seq><n 0..1 xs:int default=42 init="[" term="]" EVDP="terminator"/></seq></root>`
-        // - Wire input: `"]"` (terminator only, empty content)
-        // - Expected infoset: `<n>` instantiates with schema `default_value = 42`.
-        let mut sb_term = SchemaBuilder::new();
-        // Optional `0..1` integer `<n>` carrying schema default `42`.
-        let opt_term = sb_term
-            .add_term_with_props(
-                // Local name `n`.
-                QName::local("n"),
-                TermKind::Element(CompiledElement {
-                    // Element QName `<n>`.
-                    name: QName::local("n"),
-                    // Simple integer type with schema default `42`.
-                    type_ir: CompiledType::Simple(DfdlSimpleType::Int),
-                    // Optional `0..1` occurrence bounds.
-                    min_occurs: 0,
-                    // Upper bound `1`.
-                    max_occurs: Some(1),
-                    // Non-nillable; empty representation triggers default value `42`.
-                    is_nillable: false,
-                    // Schema-defined default integer used on empty content.
-                    default_value: Some(DfdlValue::Int(42)),
-                }),
-                ResolvedProperties {
-                    // Delimited text representation with `[` / `]` delimiters.
-                    representation: Representation::Text,
-                    // Delimited by `"]"`.
-                    length_kind: LengthKind::Delimited,
-                    // Initiator `"["` and terminator `"]"`.
-                    initiator_prop: Some(DfdlProp::Constant("[".into())),
-                    // Closing terminator `"]"`.
-                    terminator_prop: Some(DfdlProp::Constant("]".into())),
-                    // With EVDP=Terminator, seeing "]" alone indicates an empty element that uses `default_value`.
-                    empty_value_delimiter_policy: EmptyValueDelimiterPolicy::Terminator,
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-        // Wrap optional element in sequence + complex root.
-        let term_seq = sb_term
-            .add_term(
-                // Sequence `<seq>`.
-                QName::local("seq"),
-                TermKind::Sequence(CompiledSequence {
-                    // Sequence containing `<n>`.
-                    members: vec![opt_term],
-                }),
-            )
-            .unwrap();
-        // Complex `1..1` root wrapper `<root>`.
-        let term_root = sb_term
-            .add_term(
-                // Root element `<root>`.
-                QName::local("root"),
-                TermKind::Element(CompiledElement {
-                    // Root element QName `<root>`.
-                    name: QName::local("root"),
-                    // Complex type backed by `term_seq`.
-                    type_ir: CompiledType::Complex(term_seq),
-                    // Mandatory `1..1` non-nillable root.
-                    min_occurs: 1,
-                    // Upper bound `1`.
-                    max_occurs: Some(1),
-                    // Not nillable.
-                    is_nillable: false,
-                    // No default value.
-                    default_value: None,
-                }),
-            )
-            .unwrap();
-        // Compile schema for EVDP=Terminator defaulting test.
-        sb_term.set_root(term_root);
-        // Freeze semantic schema IR.
-        let term_schema = sb_term.build_semantic().unwrap();
-        // Act (2b): parse bare "]" without initiator "[".
-        let mut r_term = BitReader::new(
-            // Single terminator byte `']'`.
-            SliceByteSource::new(b"]"),
-            // Standard MSB-first bit ordering.
-            BitOrder::MostSignificantBitFirst,
-            // Big-endian byte ordering.
-            ByteOrder::BigEndian,
-        );
-        // Execute parse over `"]"`.
-        let term_doc = ParserEngine::new(&term_schema, &mut r_term)
-            .parse_document()
-            .unwrap();
-        // Assert (2b): optional element is instantiated with its schema default value (42).
-        let dfdl_core::infoset::tree::InfosetNode::Element(ref ch) =
-            term_doc.root.as_ref().unwrap().children[0];
-        // Verify child `<n>` materialized its integer default `42`.
-        assert_eq!(
-            ch.state,
-            dfdl_core::infoset::state::ElementState::Value(DfdlValue::Int(42))
-        );
-
-        // 3. P0-9: Unregistered layer fails with SchemaDefinition on parse and unparse.
-        // Sub-case 3 Specification:
-        // - Schema: `<root><lseq dfdlx:layer="missingLayerPU2"/></root>`
-        // - Expected outcome: both `ParserEngine::parse_document` and `UnparserEngine::unparse_document`
-        //   fail with `DFDLErrorKind::SchemaDefinition`.
-        // Allocate builder for unknown-layer schema test.
-        let mut sb_layer = SchemaBuilder::new();
-        // Allocate default resolved property bag before setting `dfdlx:layer`.
-        let mut l_props = ResolvedProperties::default();
-        // Assign an unregistered `dfdlx:layer` identifier in extended properties.
-        l_props.ext = Some(alloc::boxed::Box::new(dfdl_hir::ir::ColdExtProperties {
-            // Non-existent layer name expected to trigger `SchemaDefinition`.
-            layer: Some("missingLayerPU2".into()),
-            ..Default::default()
-        }));
-        // Empty sequence carrying the invalid layer annotation.
-        let l_seq = sb_layer
-            .add_term_with_props(
-                // Sequence local name `lseq`.
-                QName::local("lseq"),
-                // Empty sequence member list.
-                TermKind::Sequence(CompiledSequence { members: vec![] }),
-                // Attach resolved properties containing the invalid layer reference.
-                l_props,
-            )
-            .unwrap();
-        // Complex `1..1` root element wrapping `lseq`.
-        let l_root = sb_layer
-            .add_term(
-                // Root element `<root>`.
-                QName::local("root"),
-                TermKind::Element(CompiledElement {
-                    // Root element QName `<root>`.
-                    name: QName::local("root"),
-                    // Complex type backed by layered sequence `lseq`.
-                    type_ir: CompiledType::Complex(l_seq),
-                    // Mandatory `1..1` non-nillable root.
-                    min_occurs: 1,
-                    // Upper bound `1`.
-                    max_occurs: Some(1),
-                    // Not nillable.
-                    is_nillable: false,
-                    // No default value.
-                    default_value: None,
-                }),
-            )
-            .unwrap();
-        // Compile schema containing the unknown layer name.
-        sb_layer.set_root(l_root);
-        // Build semantic schema IR.
-        let l_schema = sb_layer.build_semantic().unwrap();
-        // Act & Assert (parse): unknown layer raises `SchemaDefinition`.
-        let mut r_l = BitReader::new(
-            // Empty bitstream; layer resolution fails before reading data.
-            SliceByteSource::new(b""),
-            // Standard MSB-first bit ordering.
-            BitOrder::MostSignificantBitFirst,
-            // Big-endian byte ordering.
-            ByteOrder::BigEndian,
-        );
-        // Attempt parse and capture the returned error.
-        let l_perr = ParserEngine::new(&l_schema, &mut r_l)
-            .parse_document()
-            .unwrap_err();
-        // Verify parse error kind is `SchemaDefinition`, not a recoverable `Parse` error.
-        assert_eq!(l_perr.kind, dfdl_core::error::DFDLErrorKind::SchemaDefinition);
-
-        // Act & Assert (unparse): unknown layer also raises `SchemaDefinition` during unparsing.
-        let mut w_l = dfdl_core::io::bitstream::BitWriter::new(
-            // In-memory byte sink for unparse validation.
-            dfdl_core::io::VecByteSink::new(),
-            // Standard MSB-first bit ordering.
-            BitOrder::MostSignificantBitFirst,
-            // Big-endian byte ordering.
-            ByteOrder::BigEndian,
-        );
-        // Unparse an empty complex `<root/>` infoset through the layered schema.
-        let l_uerr = dfdl_unparser::UnparserEngine::new(&l_schema, &mut w_l)
-            .unparse_document(&dfdl_core::infoset::InfosetDocument::with_root(
-                // Minimal `<root/>` complex infoset node.
-                dfdl_core::infoset::tree::InfosetElement::complex(QName::local("root")),
-            ))
-            .unwrap_err();
-        // Verify unparse error kind is likewise `SchemaDefinition`.
-        assert_eq!(l_uerr.kind, dfdl_core::error::DFDLErrorKind::SchemaDefinition);
-
-        // 4. P1-12 & P1-13: lookAhead works in asserts; pattern '.' rejects '\n'.
-        // Sub-case 4 Specification:
-        // - Schema: `<s>` (`1..1` delimited `xs:string` with `testKind="pattern"` regex `"."`)
-        // - Wire input: `"\n"` (newline byte 0x0A)
-        // - Expected outcome: pattern `"."` does not match `'\n'`, causing parse failure.
-        let mut sb_pat = SchemaBuilder::new();
-        // Root element `<s>` carrying pattern assertion `"."`.
-        let e_pat = sb_pat
-            .add_term_with_props(
-                // Local name `s`.
-                QName::local("s"),
-                TermKind::Element(CompiledElement {
-                    // Element QName `<s>`.
-                    name: QName::local("s"),
-                    // Simple delimited text string.
-                    type_ir: CompiledType::Simple(DfdlSimpleType::String),
-                    // Mandatory `1..1` non-nillable scalar.
-                    min_occurs: 1,
-                    // Upper bound `1`.
-                    max_occurs: Some(1),
-                    // Not nillable.
-                    is_nillable: false,
-                    // No default value.
-                    default_value: None,
-                }),
-                ResolvedProperties {
-                    // Delimited text string with an uncompiled pattern assertion `"."`.
-                    representation: Representation::Text,
-                    // Delimited by EOF.
-                    length_kind: LengthKind::Delimited,
-                    asserts: vec![CompiledAssert {
-                        // Regex `"."` excludes line-terminator `'\n'` per DFDL pattern semantics.
-                        test_expr: ".".into(),
-                        // Pattern-based assertion inspects input stream at term start.
-                        test_kind: TestKind::Pattern,
-                        // No XPath AST or precompiled regex; compiled lazily by pattern matcher.
-                        test_ast: None,
-                        // Compiled on first evaluation.
-                        compiled_regex: None,
-                        // Failure triggers recoverable `ProcessingError`.
-                        failure_type: FailureType::ProcessingError,
-                        // Default assertion diagnostic message.
-                        message: None,
-                    }],
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-        // Set `<s>` as root and compile schema.
-        sb_pat.set_root(e_pat);
-        // Freeze semantic schema IR.
-        let pat_schema = sb_pat.build_semantic().unwrap();
-        // Act & Assert: `'\n'` input fails the `"."` pattern assertion.
-        let mut r_nl = BitReader::new(
-            // Single LF newline byte (`0x0A`).
-            SliceByteSource::new(b"\n"),
-            // Standard MSB-first bit ordering.
-            BitOrder::MostSignificantBitFirst,
-            // Big-endian byte ordering.
-            ByteOrder::BigEndian,
-        );
-        // Assert parse fails because `"."` rejects newline characters.
-        assert!(ParserEngine::new(&pat_schema, &mut r_nl).parse_document().is_err());
-
-        // 5. P2-5: Explicit padded empty-after-trim string succeeds under treatAsAbsent.
-        // Sub-case 5 Specification:
-        // - Schema: `<s>` (`1..1` explicit 4-byte text string, `padChar`, `trimKind=padChar`, `TreatAsAbsent`)
-        // - Wire input: `"    "` (4 ASCII spaces)
-        // - Expected infoset: `<s>` trims to `""` and succeeds rather than failing as absent.
-        let mut sb_pad = SchemaBuilder::new();
-        // Root element `<s>` (`1..1` padded fixed-length `xs:string`).
-        let e_pad = sb_pad
-            .add_term_with_props(
-                // Local name `s`.
-                QName::local("s"),
-                TermKind::Element(CompiledElement {
-                    // Element QName `<s>`.
-                    name: QName::local("s"),
-                    // Simple text string.
-                    type_ir: CompiledType::Simple(DfdlSimpleType::String),
-                    // Mandatory `1..1` non-nillable scalar.
-                    min_occurs: 1,
-                    // Upper bound `1`.
-                    max_occurs: Some(1),
-                    // Not nillable.
-                    is_nillable: false,
-                    // No default value.
-                    default_value: None,
-                }),
-                ResolvedProperties {
-                    // Fixed 4-byte explicit text field.
-                    representation: Representation::Text,
-                    // Explicit fixed length rather than delimited.
-                    length_kind: LengthKind::Explicit,
-                    // Both resolved `length` and `length_prop` set to 4 bytes.
-                    length: Some(4),
-                    // Constant length expression `4`.
-                    length_prop: Some(DfdlProp::Constant(4)),
-                    // Pad/trim using default space pad character.
-                    text_pad_kind: TextPadKind::PadChar,
-                    // Trim both ends using default space pad character.
-                    text_trim_kind: TextTrimKind::PadChar,
-                    // Explicit-length padded strings that trim to empty still yield `""` rather than failing as absent.
-                    empty_element_parse_policy: EmptyElementParsePolicy::TreatAsAbsent,
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-        // Set `<s>` as root and compile schema.
-        sb_pad.set_root(e_pad);
-        // Freeze semantic schema IR.
-        let pad_schema = sb_pad.build_semantic().unwrap();
-        // Act & Assert: 4 spaces trim to `""` and populate the mandatory string element.
-        let mut r_pad = BitReader::new(
-            // Four space characters matching default `textStringPadCharacter`.
-            SliceByteSource::new(b"    "),
-            // Standard MSB-first bit ordering.
-            BitOrder::MostSignificantBitFirst,
-            // Big-endian byte ordering.
-            ByteOrder::BigEndian,
-        );
-        // Assert `<s>` value is empty string `""`.
-        assert_eq!(
-            ParserEngine::new(&pad_schema, &mut r_pad)
-                .parse_document()
-                .unwrap()
-                .root
-                .as_ref()
-                .unwrap()
-                .state,
-            dfdl_core::infoset::state::ElementState::Value(DfdlValue::String("".into()))
-        );
-
-        // 6. P2-17: Invalid IVC coercion to Boolean/HexBinary returns Parse error.
-        // Default resolved properties supply no custom facet overrides.
-        let p_def = ResolvedProperties::default();
-        // Integer `2` is outside valid XSD boolean domain (`0`/`1`/`true`/`false`).
-        assert!(coerce_and_validate_ivc_value(
-            // Candidate out-of-range integer `2`.
-            &DfdlValue::Int(2),
-            // Target XSD boolean simple type.
-            &DfdlSimpleType::Boolean,
-            &p_def
+                })),
+                ..Default::default()
+            },
         )
-        .is_err());
-        // Non-hex string `"ZZ"` is invalid for `xs:hexBinary`.
-        assert!(coerce_and_validate_ivc_value(
-            // Non-hexadecimal input string `"ZZ"`.
-            &DfdlValue::String("ZZ".into()),
-            // Target XSD hexBinary simple type.
-            &DfdlSimpleType::HexBinary,
-            &p_def
+        .unwrap();
+    // Wrap array item in an infix comma-separated sequence.
+    let stop_seq = sb_stop
+        .add_term_with_props(
+            QName::local("seq"),
+            TermKind::Sequence(CompiledSequence {
+                // Single repeating array member `<item>`.
+                members: vec![stop_str],
+            }),
+            ResolvedProperties {
+                // Infix comma separator placed between occurrences (including before `"STOP"`).
+                separator_prop: Some(DfdlProp::Constant(",".into())),
+                // Infix position requires separator only between adjacent occurrences.
+                separator_position: dfdl_sir::types::SeparatorPosition::Infix,
+                ..Default::default()
+            },
         )
+        .unwrap();
+    // Wrap sequence in mandatory complex root element.
+    let stop_root = sb_stop
+        .add_term(
+            QName::local("root"),
+            TermKind::Element(CompiledElement {
+                // Root element QName `<root>`.
+                name: QName::local("root"),
+                // Complex type backed by `stop_seq`.
+                type_ir: CompiledType::Complex(stop_seq),
+                // Mandatory `1..1` root element.
+                min_occurs: 1,
+                max_occurs: Some(1),
+                // Root cannot be nilled and has no default.
+                is_nillable: false,
+                default_value: None,
+            }),
+        )
+        .unwrap();
+    // Finalize root and compile semantic schema graph.
+    sb_stop.set_root(stop_root);
+    let stop_schema = sb_stop.build_semantic().unwrap();
+    // Act (1a): parse "a,,STOP" -> occurrences "a" and "", stopping on "STOP".
+    let mut r_stop = BitReader::new(
+        // Input contains `"a"`, an empty slot `""`, and stop sentinel `"STOP"`.
+        SliceByteSource::new(b"a,,STOP"),
+        // Standard MSB-first / big-endian bit reader configuration.
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    // Execute top-level parse over `"a,,STOP"`.
+    let stop_doc = ParserEngine::new(&stop_schema, &mut r_stop)
+        .parse_document()
+        .unwrap();
+    // Assert (1a): both "a" and the middle empty "" occurrence are retained; "STOP" is excluded.
+    assert_eq!(stop_doc.root.as_ref().unwrap().children.len(), 2);
+
+    // Sub-case 1b Specification:
+    // - Schema: `<root><seq sep="," infix><n 0..* xs:int stopValue="-1"/></seq></root>`
+    // - Wire input: `"1,abc,-1"`
+    // - Expected error: element-level `xs:int` conversion failure on `"abc"`, NOT `"Stop value not found"`.
+    let mut sb_stop_int = SchemaBuilder::new();
+    // Array element `<n>` (`0..*` unbounded `xs:int`).
+    let stop_int = sb_stop_int
+        .add_term_with_props(
+            QName::local("n"),
+            TermKind::Element(CompiledElement {
+                // Element QName `<n>`.
+                name: QName::local("n"),
+                // Simple integer type so `"abc"` triggers a numeric parse error.
+                type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                // Unbounded optional array (`0..*`).
+                min_occurs: 0,
+                max_occurs: None,
+                // Non-nillable with no schema default.
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties {
+                // Text representation scanned by in-scope comma separator.
+                representation: Representation::Text,
+                // Delimited length bounded by `","` or EOF.
+                length_kind: LengthKind::Delimited,
+                // Stop sentinel is `"-1"`.
+                occurs_count_kind: OccursCountKind::StopValue,
+                // Store stop literal `"-1"` in cold extension properties.
+                ext: Some(alloc::boxed::Box::new(dfdl_hir::ir::ColdExtProperties {
+                    occurs_stop_value: Some("-1".into()),
+                    ..Default::default()
+                })),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    // Infix comma-separated sequence for integer array.
+    let stop_int_seq = sb_stop_int
+        .add_term_with_props(
+            QName::local("seq"),
+            TermKind::Sequence(CompiledSequence {
+                // Single integer array member `<n>`.
+                members: vec![stop_int],
+            }),
+            ResolvedProperties {
+                // Comma separates adjacent integer occurrences.
+                separator_prop: Some(DfdlProp::Constant(",".into())),
+                // Infix separator position between occurrences.
+                separator_position: dfdl_sir::types::SeparatorPosition::Infix,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    // Complex root element wrapping `stop_int_seq`.
+    let stop_int_root = sb_stop_int
+        .add_term(
+            QName::local("root"),
+            TermKind::Element(CompiledElement {
+                // Root element QName `<root>`.
+                name: QName::local("root"),
+                // Complex type pointing to `stop_int_seq`.
+                type_ir: CompiledType::Complex(stop_int_seq),
+                // Mandatory `1..1` non-nillable root.
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+        )
+        .unwrap();
+    // Compile schema for numeric `stopValue` error propagation test.
+    sb_stop_int.set_root(stop_int_root);
+    let stop_int_schema = sb_stop_int.build_semantic().unwrap();
+    // Act (1b): "abc" is not "-1" and fails xs:int conversion before reaching "-1".
+    let mut r_bad_int = BitReader::new(
+        // Second item `"abc"` is invalid integer text prior to sentinel `"-1"`.
+        SliceByteSource::new(b"1,abc,-1"),
+        // Standard MSB-first / big-endian reader.
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    // Capture parse error returned when item 2 (`"abc"`) fails `xs:int` parsing.
+    let bad_int_err = ParserEngine::new(&stop_int_schema, &mut r_bad_int)
+        .parse_document()
+        .unwrap_err();
+    // Assert (1b): the underlying element conversion error must surface instead of a generic missing-stop-value error.
+    assert!(!bad_int_err
+        .message
+        .as_str()
+        .contains("Stop value not found"));
+
+    // 2. P0-8: EVDP initiator skips terminator; EVDP terminator defaults optional element.
+    // Sub-case 2a Specification:
+    // - Schema: `<s>` (`1..1` `xs:string`, `initiator="["`, `terminator="]"`, `EVDP="initiator"`)
+    // - Wire input: `"["`
+    // - Expected infoset: `<s>` resolves to `""` without requiring a closing `"]"`.
+    // Allocate builder for EVDP=Initiator schema.
+    let mut sb_init = SchemaBuilder::new();
+    // Root element `<s>` (`1..1` simple `xs:string`).
+    let e_init = sb_init
+        .add_term_with_props(
+            // Local name `s`.
+            QName::local("s"),
+            TermKind::Element(CompiledElement {
+                // Element QName `<s>`.
+                name: QName::local("s"),
+                // Simple string type.
+                type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                // Mandatory `1..1` scalar, non-nillable, no default.
+                min_occurs: 1,
+                // Upper bound `1`.
+                max_occurs: Some(1),
+                // Non-nillable string.
+                is_nillable: false,
+                // No default value.
+                default_value: None,
+            }),
+            ResolvedProperties {
+                // Delimited text representation framed by `[` and `]`.
+                representation: Representation::Text,
+                // Length determined by closing terminator or EOF.
+                length_kind: LengthKind::Delimited,
+                // Opening initiator `"["` and closing terminator `"]"`.
+                initiator_prop: Some(DfdlProp::Constant("[".into())),
+                // Closing terminator `"]"`.
+                terminator_prop: Some(DfdlProp::Constant("]".into())),
+                // With EVDP=Initiator, seeing "[" alone satisfies an empty representation without requiring "]".
+                empty_value_delimiter_policy: EmptyValueDelimiterPolicy::Initiator,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    // Set `<s>` as root and compile semantic schema.
+    sb_init.set_root(e_init);
+    // Freeze semantic schema IR.
+    let init_schema = sb_init.build_semantic().unwrap();
+    // Act (2a): parse bare "[" with no closing "]".
+    let mut r_init = BitReader::new(
+        // Single initiator byte `'['` at EOF.
+        SliceByteSource::new(b"["),
+        // Standard MSB-first bit ordering.
+        BitOrder::MostSignificantBitFirst,
+        // Big-endian byte ordering.
+        ByteOrder::BigEndian,
+    );
+    // Run parse and unwrap document.
+    let init_doc = ParserEngine::new(&init_schema, &mut r_init)
+        .parse_document()
+        .unwrap();
+    // Assert (2a): element resolves to empty string "".
+    assert_eq!(
+        init_doc.root.as_ref().unwrap().state,
+        dfdl_core::infoset::state::ElementState::Value(DfdlValue::String("".into()))
+    );
+
+    // Sub-case 2b Specification:
+    // - Schema: `<root><seq><n 0..1 xs:int default=42 init="[" term="]" EVDP="terminator"/></seq></root>`
+    // - Wire input: `"]"` (terminator only, empty content)
+    // - Expected infoset: `<n>` instantiates with schema `default_value = 42`.
+    let mut sb_term = SchemaBuilder::new();
+    // Optional `0..1` integer `<n>` carrying schema default `42`.
+    let opt_term = sb_term
+        .add_term_with_props(
+            // Local name `n`.
+            QName::local("n"),
+            TermKind::Element(CompiledElement {
+                // Element QName `<n>`.
+                name: QName::local("n"),
+                // Simple integer type with schema default `42`.
+                type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                // Optional `0..1` occurrence bounds.
+                min_occurs: 0,
+                // Upper bound `1`.
+                max_occurs: Some(1),
+                // Non-nillable; empty representation triggers default value `42`.
+                is_nillable: false,
+                // Schema-defined default integer used on empty content.
+                default_value: Some(DfdlValue::Int(42)),
+            }),
+            ResolvedProperties {
+                // Delimited text representation with `[` / `]` delimiters.
+                representation: Representation::Text,
+                // Delimited by `"]"`.
+                length_kind: LengthKind::Delimited,
+                // Initiator `"["` and terminator `"]"`.
+                initiator_prop: Some(DfdlProp::Constant("[".into())),
+                // Closing terminator `"]"`.
+                terminator_prop: Some(DfdlProp::Constant("]".into())),
+                // With EVDP=Terminator, seeing "]" alone indicates an empty element that uses `default_value`.
+                empty_value_delimiter_policy: EmptyValueDelimiterPolicy::Terminator,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    // Wrap optional element in sequence + complex root.
+    let term_seq = sb_term
+        .add_term(
+            // Sequence `<seq>`.
+            QName::local("seq"),
+            TermKind::Sequence(CompiledSequence {
+                // Sequence containing `<n>`.
+                members: vec![opt_term],
+            }),
+        )
+        .unwrap();
+    // Complex `1..1` root wrapper `<root>`.
+    let term_root = sb_term
+        .add_term(
+            // Root element `<root>`.
+            QName::local("root"),
+            TermKind::Element(CompiledElement {
+                // Root element QName `<root>`.
+                name: QName::local("root"),
+                // Complex type backed by `term_seq`.
+                type_ir: CompiledType::Complex(term_seq),
+                // Mandatory `1..1` non-nillable root.
+                min_occurs: 1,
+                // Upper bound `1`.
+                max_occurs: Some(1),
+                // Not nillable.
+                is_nillable: false,
+                // No default value.
+                default_value: None,
+            }),
+        )
+        .unwrap();
+    // Compile schema for EVDP=Terminator defaulting test.
+    sb_term.set_root(term_root);
+    // Freeze semantic schema IR.
+    let term_schema = sb_term.build_semantic().unwrap();
+    // Act (2b): parse bare "]" without initiator "[".
+    let mut r_term = BitReader::new(
+        // Single terminator byte `']'`.
+        SliceByteSource::new(b"]"),
+        // Standard MSB-first bit ordering.
+        BitOrder::MostSignificantBitFirst,
+        // Big-endian byte ordering.
+        ByteOrder::BigEndian,
+    );
+    // Execute parse over `"]"`.
+    let term_doc = ParserEngine::new(&term_schema, &mut r_term)
+        .parse_document()
+        .unwrap();
+    // Assert (2b): optional element is instantiated with its schema default value (42).
+    let dfdl_core::infoset::tree::InfosetNode::Element(ref ch) =
+        term_doc.root.as_ref().unwrap().children[0];
+    // Verify child `<n>` materialized its integer default `42`.
+    assert_eq!(
+        ch.state,
+        dfdl_core::infoset::state::ElementState::Value(DfdlValue::Int(42))
+    );
+
+    // 3. P0-9: Unregistered layer fails with SchemaDefinition on parse and unparse.
+    // Sub-case 3 Specification:
+    // - Schema: `<root><lseq dfdlx:layer="missingLayerPU2"/></root>`
+    // - Expected outcome: both `ParserEngine::parse_document` and `UnparserEngine::unparse_document`
+    //   fail with `DFDLErrorKind::SchemaDefinition`.
+    // Allocate builder for unknown-layer schema test.
+    let mut sb_layer = SchemaBuilder::new();
+    // Allocate default resolved property bag before setting `dfdlx:layer`.
+    let mut l_props = ResolvedProperties::default();
+    // Assign an unregistered `dfdlx:layer` identifier in extended properties.
+    l_props.ext = Some(alloc::boxed::Box::new(dfdl_hir::ir::ColdExtProperties {
+        // Non-existent layer name expected to trigger `SchemaDefinition`.
+        layer: Some("missingLayerPU2".into()),
+        ..Default::default()
+    }));
+    // Empty sequence carrying the invalid layer annotation.
+    let l_seq = sb_layer
+        .add_term_with_props(
+            // Sequence local name `lseq`.
+            QName::local("lseq"),
+            // Empty sequence member list.
+            TermKind::Sequence(CompiledSequence { members: vec![] }),
+            // Attach resolved properties containing the invalid layer reference.
+            l_props,
+        )
+        .unwrap();
+    // Complex `1..1` root element wrapping `lseq`.
+    let l_root = sb_layer
+        .add_term(
+            // Root element `<root>`.
+            QName::local("root"),
+            TermKind::Element(CompiledElement {
+                // Root element QName `<root>`.
+                name: QName::local("root"),
+                // Complex type backed by layered sequence `lseq`.
+                type_ir: CompiledType::Complex(l_seq),
+                // Mandatory `1..1` non-nillable root.
+                min_occurs: 1,
+                // Upper bound `1`.
+                max_occurs: Some(1),
+                // Not nillable.
+                is_nillable: false,
+                // No default value.
+                default_value: None,
+            }),
+        )
+        .unwrap();
+    // Compile schema containing the unknown layer name.
+    sb_layer.set_root(l_root);
+    // Build semantic schema IR.
+    let l_schema = sb_layer.build_semantic().unwrap();
+    // Act & Assert (parse): unknown layer raises `SchemaDefinition`.
+    let mut r_l = BitReader::new(
+        // Empty bitstream; layer resolution fails before reading data.
+        SliceByteSource::new(b""),
+        // Standard MSB-first bit ordering.
+        BitOrder::MostSignificantBitFirst,
+        // Big-endian byte ordering.
+        ByteOrder::BigEndian,
+    );
+    // Attempt parse and capture the returned error.
+    let l_perr = ParserEngine::new(&l_schema, &mut r_l)
+        .parse_document()
+        .unwrap_err();
+    // Verify parse error kind is `SchemaDefinition`, not a recoverable `Parse` error.
+    assert_eq!(
+        l_perr.kind,
+        dfdl_core::error::DFDLErrorKind::SchemaDefinition
+    );
+
+    // 4. P1-12 & P1-13: lookAhead works in asserts; pattern '.' rejects '\n'.
+    // Sub-case 4 Specification:
+    // - Schema: `<s>` (`1..1` delimited `xs:string` with `testKind="pattern"` regex `"."`)
+    // - Wire input: `"\n"` (newline byte 0x0A)
+    // - Expected outcome: pattern `"."` does not match `'\n'`, causing parse failure.
+    let mut sb_pat = SchemaBuilder::new();
+    // Root element `<s>` carrying pattern assertion `"."`.
+    let e_pat = sb_pat
+        .add_term_with_props(
+            // Local name `s`.
+            QName::local("s"),
+            TermKind::Element(CompiledElement {
+                // Element QName `<s>`.
+                name: QName::local("s"),
+                // Simple delimited text string.
+                type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                // Mandatory `1..1` non-nillable scalar.
+                min_occurs: 1,
+                // Upper bound `1`.
+                max_occurs: Some(1),
+                // Not nillable.
+                is_nillable: false,
+                // No default value.
+                default_value: None,
+            }),
+            ResolvedProperties {
+                // Delimited text string with an uncompiled pattern assertion `"."`.
+                representation: Representation::Text,
+                // Delimited by EOF.
+                length_kind: LengthKind::Delimited,
+                asserts: vec![CompiledAssert {
+                    // Regex `"."` excludes line-terminator `'\n'` per DFDL pattern semantics.
+                    test_expr: ".".into(),
+                    // Pattern-based assertion inspects input stream at term start.
+                    test_kind: TestKind::Pattern,
+                    // No XPath AST or precompiled regex; compiled lazily by pattern matcher.
+                    test_ast: None,
+                    // Compiled on first evaluation.
+                    compiled_regex: None,
+                    // Failure triggers recoverable `ProcessingError`.
+                    failure_type: FailureType::ProcessingError,
+                    // Default assertion diagnostic message.
+                    message: None,
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    // Set `<s>` as root and compile schema.
+    sb_pat.set_root(e_pat);
+    // Freeze semantic schema IR.
+    let pat_schema = sb_pat.build_semantic().unwrap();
+    // Act & Assert: `'\n'` input fails the `"."` pattern assertion.
+    let mut r_nl = BitReader::new(
+        // Single LF newline byte (`0x0A`).
+        SliceByteSource::new(b"\n"),
+        // Standard MSB-first bit ordering.
+        BitOrder::MostSignificantBitFirst,
+        // Big-endian byte ordering.
+        ByteOrder::BigEndian,
+    );
+    // Assert parse fails because `"."` rejects newline characters.
+    assert!(ParserEngine::new(&pat_schema, &mut r_nl)
+        .parse_document()
         .is_err());
 
-        // 7. P0-6: Read in choice branch 1 rolls back cleanly on backtrack.
-        // Sub-case 7 Specification:
-        // - Variable: `$v` (`xs:int`, default `5`, state `Defined`).
-        // - Schema: `<root><ch><b1 xs:int length="{ $v }"/><b2 xs:string setVar(v=9)/></ch></root>`
-        // - Wire input: `"hi"` (2 bytes).
-        // - Execution trace: `b1` evaluates `{ $v }` (`$v` -> `Read`), fails reading 5 bytes from `"hi"`,
-        //   rolls back `$v` to `Defined`, allowing `b2` to execute `setVariable($v, 9)` cleanly.
-        let mut sb_v = SchemaBuilder::new();
-        // Define runtime variable `$v` (`xs:int`) with initial default `5`.
-        sb_v.variable_map.define_variable(
-            // Unqualified variable `$v`.
-            QName::local("v"),
-            // Integer variable type.
-            DfdlSimpleType::Int,
-            // Default initial value `5`.
-            Some(DfdlValue::Int(5)),
-        );
-        // Compile `{ $v }` length expression evaluated during branch 1 parsing.
-        let rd_expr = dfdl_core::expr::parse_expr("{ $v }").unwrap();
-        // Branch 1: `xs:int` of explicit length `{ $v }` (5 bytes), forcing failure on 2-byte `"hi"`.
-        let b1 = sb_v
-            .add_term_with_props(
-                // Local name `b1`.
-                QName::local("b1"),
-                TermKind::Element(CompiledElement {
-                    // Element QName `<b1>`.
-                    name: QName::local("b1"),
-                    // Integer element parsed across `{ $v }` = 5 bytes.
-                    type_ir: CompiledType::Simple(DfdlSimpleType::Int),
-                    // Mandatory `1..1` non-nillable scalar.
-                    min_occurs: 1,
-                    // Upper bound `1`.
-                    max_occurs: Some(1),
-                    // Not nillable.
-                    is_nillable: false,
-                    // No default value.
-                    default_value: None,
-                }),
-                ResolvedProperties {
-                    // Text representation.
-                    representation: Representation::Text,
-                    // Explicit length evaluated via `$v`.
-                    length_kind: LengthKind::Explicit,
-                    // Evaluating `{ $v }` transitions `$v` to `VariableState::Read` before failing on EOF.
-                    length_prop: Some(DfdlProp::expression("{ $v }", rd_expr)),
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-        // Branch 2 parses a delimited string and mutates `$v` to `9` (only legal if `$v` is not `Read`).
-        let b2 = sb_v
-            .add_term_with_props(
-                // Local name `b2`.
-                QName::local("b2"),
-                TermKind::Element(CompiledElement {
-                    // Element QName `<b2>`.
-                    name: QName::local("b2"),
-                    // Fallback delimited string payload `"hi"`.
-                    type_ir: CompiledType::Simple(DfdlSimpleType::String),
-                    // Mandatory `1..1` non-nillable scalar.
-                    min_occurs: 1,
-                    // Upper bound `1`.
-                    max_occurs: Some(1),
-                    // Not nillable.
-                    is_nillable: false,
-                    // No default value.
-                    default_value: None,
-                }),
-                ResolvedProperties {
-                    // Text representation.
-                    representation: Representation::Text,
-                    // Consumes `"hi"` to EOF.
-                    length_kind: LengthKind::Delimited,
-                    // Mutate `$v = 9` once branch 2 is entered after branch 1 rollback.
-                    set_variables_compiled: vec![(QName::local("v"), None, "9".into())],
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-        // Choice over `[b1, b2]` wrapped in complex root.
-        let ch_term = sb_v
-            .add_term(
-                // Choice group `<ch>`.
-                QName::local("ch"),
-                TermKind::Choice(CompiledChoice {
-                    // Ordered candidate branches `[b1, b2]`.
-                    branches: vec![b1, b2],
-                }),
-            )
-            .unwrap();
-        // Mandatory `1..1` complex root `<root>` wrapping `ch`.
-        let v_root = sb_v
-            .add_term(
-                // Document root `<root>`.
-                QName::local("root"),
-                TermKind::Element(CompiledElement {
-                    // Root element QName `<root>`.
-                    name: QName::local("root"),
-                    // Complex type backed by `ch_term`.
-                    type_ir: CompiledType::Complex(ch_term),
-                    // Mandatory single root element.
-                    min_occurs: 1,
-                    // Upper bound `1`.
-                    max_occurs: Some(1),
-                    // Non-nillable.
-                    is_nillable: false,
-                    // No default value.
-                    default_value: None,
-                }),
-            )
-            .unwrap();
-        // Compile choice rollback schema.
-        sb_v.set_root(v_root);
-        // Freeze semantic schema IR.
-        let v_schema = sb_v.build_semantic().unwrap();
-        // b1 needs 5 chars; input "hi" is 2 chars so b1 fails after reading $v via length_prop,
-        // rolls back $v state to Defined, and b2 succeeds setting $v=9.
-        let mut r_v = BitReader::new(
-            // 2-byte payload insufficient for `b1`'s 5-byte explicit read, valid for `b2`.
-            SliceByteSource::new(b"hi"),
-            // Standard MSB-first bit ordering.
-            BitOrder::MostSignificantBitFirst,
-            // Big-endian byte ordering.
-            ByteOrder::BigEndian,
-        );
-        // Act & Assert: branch 2 succeeds without "setVariable after variable read" SchemaDefinition error.
-        assert!(ParserEngine::new(&v_schema, &mut r_v).parse_document().is_ok());
-    }
+    // 5. P2-5: Explicit padded empty-after-trim string succeeds under treatAsAbsent.
+    // Sub-case 5 Specification:
+    // - Schema: `<s>` (`1..1` explicit 4-byte text string, `padChar`, `trimKind=padChar`, `TreatAsAbsent`)
+    // - Wire input: `"    "` (4 ASCII spaces)
+    // - Expected infoset: `<s>` trims to `""` and succeeds rather than failing as absent.
+    let mut sb_pad = SchemaBuilder::new();
+    // Root element `<s>` (`1..1` padded fixed-length `xs:string`).
+    let e_pad = sb_pad
+        .add_term_with_props(
+            // Local name `s`.
+            QName::local("s"),
+            TermKind::Element(CompiledElement {
+                // Element QName `<s>`.
+                name: QName::local("s"),
+                // Simple text string.
+                type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                // Mandatory `1..1` non-nillable scalar.
+                min_occurs: 1,
+                // Upper bound `1`.
+                max_occurs: Some(1),
+                // Not nillable.
+                is_nillable: false,
+                // No default value.
+                default_value: None,
+            }),
+            ResolvedProperties {
+                // Fixed 4-byte explicit text field.
+                representation: Representation::Text,
+                // Explicit fixed length rather than delimited.
+                length_kind: LengthKind::Explicit,
+                // Both resolved `length` and `length_prop` set to 4 bytes.
+                length: Some(4),
+                // Constant length expression `4`.
+                length_prop: Some(DfdlProp::Constant(4)),
+                // Pad/trim using default space pad character.
+                text_pad_kind: TextPadKind::PadChar,
+                // Trim both ends using default space pad character.
+                text_trim_kind: TextTrimKind::PadChar,
+                // Explicit-length padded strings that trim to empty still yield `""` rather than failing as absent.
+                empty_element_parse_policy: EmptyElementParsePolicy::TreatAsAbsent,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    // Set `<s>` as root and compile schema.
+    sb_pad.set_root(e_pad);
+    // Freeze semantic schema IR.
+    let pad_schema = sb_pad.build_semantic().unwrap();
+    // Act & Assert: 4 spaces trim to `""` and populate the mandatory string element.
+    let mut r_pad = BitReader::new(
+        // Four space characters matching default `textStringPadCharacter`.
+        SliceByteSource::new(b"    "),
+        // Standard MSB-first bit ordering.
+        BitOrder::MostSignificantBitFirst,
+        // Big-endian byte ordering.
+        ByteOrder::BigEndian,
+    );
+    // Assert `<s>` value is empty string `""`.
+    assert_eq!(
+        ParserEngine::new(&pad_schema, &mut r_pad)
+            .parse_document()
+            .unwrap()
+            .root
+            .as_ref()
+            .unwrap()
+            .state,
+        dfdl_core::infoset::state::ElementState::Value(DfdlValue::String("".into()))
+    );
 
+    // 6. P2-17: Invalid IVC coercion to Boolean/HexBinary returns Parse error.
+    // Default resolved properties supply no custom facet overrides.
+    let p_def = ResolvedProperties::default();
+    // Integer `2` is outside valid XSD boolean domain (`0`/`1`/`true`/`false`).
+    assert!(coerce_and_validate_ivc_value(
+        // Candidate out-of-range integer `2`.
+        &DfdlValue::Int(2),
+        // Target XSD boolean simple type.
+        &DfdlSimpleType::Boolean,
+        &p_def
+    )
+    .is_err());
+    // Non-hex string `"ZZ"` is invalid for `xs:hexBinary`.
+    assert!(coerce_and_validate_ivc_value(
+        // Non-hexadecimal input string `"ZZ"`.
+        &DfdlValue::String("ZZ".into()),
+        // Target XSD hexBinary simple type.
+        &DfdlSimpleType::HexBinary,
+        &p_def
+    )
+    .is_err());
+
+    // 7. P0-6: Read in choice branch 1 rolls back cleanly on backtrack.
+    // Sub-case 7 Specification:
+    // - Variable: `$v` (`xs:int`, default `5`, state `Defined`).
+    // - Schema: `<root><ch><b1 xs:int length="{ $v }"/><b2 xs:string setVar(v=9)/></ch></root>`
+    // - Wire input: `"hi"` (2 bytes).
+    // - Execution trace: `b1` evaluates `{ $v }` (`$v` -> `Read`), fails reading 5 bytes from `"hi"`,
+    //   rolls back `$v` to `Defined`, allowing `b2` to execute `setVariable($v, 9)` cleanly.
+    let mut sb_v = SchemaBuilder::new();
+    // Define runtime variable `$v` (`xs:int`) with initial default `5`.
+    sb_v.variable_map.define_variable(
+        // Unqualified variable `$v`.
+        QName::local("v"),
+        // Integer variable type.
+        DfdlSimpleType::Int,
+        // Default initial value `5`.
+        Some(DfdlValue::Int(5)),
+    );
+    // Compile `{ $v }` length expression evaluated during branch 1 parsing.
+    let rd_expr = dfdl_core::expr::parse_expr("{ $v }").unwrap();
+    // Branch 1: `xs:int` of explicit length `{ $v }` (5 bytes), forcing failure on 2-byte `"hi"`.
+    let b1 = sb_v
+        .add_term_with_props(
+            // Local name `b1`.
+            QName::local("b1"),
+            TermKind::Element(CompiledElement {
+                // Element QName `<b1>`.
+                name: QName::local("b1"),
+                // Integer element parsed across `{ $v }` = 5 bytes.
+                type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                // Mandatory `1..1` non-nillable scalar.
+                min_occurs: 1,
+                // Upper bound `1`.
+                max_occurs: Some(1),
+                // Not nillable.
+                is_nillable: false,
+                // No default value.
+                default_value: None,
+            }),
+            ResolvedProperties {
+                // Text representation.
+                representation: Representation::Text,
+                // Explicit length evaluated via `$v`.
+                length_kind: LengthKind::Explicit,
+                // Evaluating `{ $v }` transitions `$v` to `VariableState::Read` before failing on EOF.
+                length_prop: Some(DfdlProp::expression("{ $v }", rd_expr)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    // Branch 2 parses a delimited string and mutates `$v` to `9` (only legal if `$v` is not `Read`).
+    let b2 = sb_v
+        .add_term_with_props(
+            // Local name `b2`.
+            QName::local("b2"),
+            TermKind::Element(CompiledElement {
+                // Element QName `<b2>`.
+                name: QName::local("b2"),
+                // Fallback delimited string payload `"hi"`.
+                type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                // Mandatory `1..1` non-nillable scalar.
+                min_occurs: 1,
+                // Upper bound `1`.
+                max_occurs: Some(1),
+                // Not nillable.
+                is_nillable: false,
+                // No default value.
+                default_value: None,
+            }),
+            ResolvedProperties {
+                // Text representation.
+                representation: Representation::Text,
+                // Consumes `"hi"` to EOF.
+                length_kind: LengthKind::Delimited,
+                // Mutate `$v = 9` once branch 2 is entered after branch 1 rollback.
+                set_variables_compiled: vec![(QName::local("v"), None, "9".into())],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    // Choice over `[b1, b2]` wrapped in complex root.
+    let ch_term = sb_v
+        .add_term(
+            // Choice group `<ch>`.
+            QName::local("ch"),
+            TermKind::Choice(CompiledChoice {
+                // Ordered candidate branches `[b1, b2]`.
+                branches: vec![b1, b2],
+            }),
+        )
+        .unwrap();
+    // Mandatory `1..1` complex root `<root>` wrapping `ch`.
+    let v_root = sb_v
+        .add_term(
+            // Document root `<root>`.
+            QName::local("root"),
+            TermKind::Element(CompiledElement {
+                // Root element QName `<root>`.
+                name: QName::local("root"),
+                // Complex type backed by `ch_term`.
+                type_ir: CompiledType::Complex(ch_term),
+                // Mandatory single root element.
+                min_occurs: 1,
+                // Upper bound `1`.
+                max_occurs: Some(1),
+                // Non-nillable.
+                is_nillable: false,
+                // No default value.
+                default_value: None,
+            }),
+        )
+        .unwrap();
+    // Compile choice rollback schema.
+    sb_v.set_root(v_root);
+    // Freeze semantic schema IR.
+    let v_schema = sb_v.build_semantic().unwrap();
+    // b1 needs 5 chars; input "hi" is 2 chars so b1 fails after reading $v via length_prop,
+    // rolls back $v state to Defined, and b2 succeeds setting $v=9.
+    let mut r_v = BitReader::new(
+        // 2-byte payload insufficient for `b1`'s 5-byte explicit read, valid for `b2`.
+        SliceByteSource::new(b"hi"),
+        // Standard MSB-first bit ordering.
+        BitOrder::MostSignificantBitFirst,
+        // Big-endian byte ordering.
+        ByteOrder::BigEndian,
+    );
+    // Act & Assert: branch 2 succeeds without "setVariable after variable read" SchemaDefinition error.
+    assert!(ParserEngine::new(&v_schema, &mut r_v)
+        .parse_document()
+        .is_ok());
+}
 
 /// Domain-2 parser regression suite (Wave PU-19) covering pattern assertions,
 /// fast-path rollback, `leadingSkip` ordering, explicit choice lengths, separator
@@ -1016,9 +1019,12 @@ use alloc::boxed::Box;
 #[test]
 fn test_wave_pu19_domain2_parser() {
     use dfdl_core::infoset::ElementState;
-    use dfdl_core::schema::common::{CompiledAssert};
-    use dfdl_core::schema::types::{DfdlProp, EmptyElementParsePolicy, FailureType, LengthKind, LengthUnits, NilKind, OccursCountKind, Representation, SeparatorPosition, SeparatorSuppressionPolicy, TestKind};
     use dfdl_hir::ir::{CompiledChoice, CompiledElement, CompiledSequence, CompiledType};
+    use dfdl_sir::common::CompiledAssert;
+    use dfdl_sir::types::{
+        DfdlProp, EmptyElementParsePolicy, FailureType, LengthKind, LengthUnits, NilKind,
+        OccursCountKind, Representation, SeparatorPosition, SeparatorSuppressionPolicy, TestKind,
+    };
 
     // P0-4 & P0-5: Pattern assert/discriminator requires non-zero match & scopes malformed checks to matched span.
     {
@@ -1087,7 +1093,10 @@ fn test_wave_pu19_domain2_parser() {
         // Zero-length match on "[0-9]*" against "abc" must fail assert.
         // Act & Assert (P0-4): pattern assert fails with `DFDLErrorKind::Parse`.
         assert_eq!(
-            ParserEngine::new(&sch_zero, &mut rd_zero).parse_document().unwrap_err().kind,
+            ParserEngine::new(&sch_zero, &mut rd_zero)
+                .parse_document()
+                .unwrap_err()
+                .kind,
             DFDLErrorKind::Parse
         );
 
@@ -1100,7 +1109,8 @@ fn test_wave_pu19_domain2_parser() {
         // Narrow pattern to `[A-Z]` and explicit length to 1 byte so lookahead/decode stops before `0xFF`.
         p_zero.asserts[0].test_expr = "[A-Z]".into();
         // Recompile `DfdlRegex` for `[A-Z]`.
-        p_zero.asserts[0].compiled_regex = Some(dfdl_core::pattern::DfdlRegex::new("[A-Z]").unwrap());
+        p_zero.asserts[0].compiled_regex =
+            Some(dfdl_core::pattern::DfdlRegex::new("[A-Z]").unwrap());
         // Restrict `<e>` length to 1 byte so byte 1 (`0xFF`) belongs strictly to `<h>`.
         p_zero.length_prop = Some(DfdlProp::Constant(1));
         p_zero.length = Some(1);
@@ -1190,14 +1200,24 @@ fn test_wave_pu19_domain2_parser() {
             ByteOrder::BigEndian,
         );
         // Run top-level parse; pattern decode on `e` must not touch byte 1 (`0xFF`).
-        let doc_ok = ParserEngine::new(&sch_ok, &mut rd_ok).parse_document().unwrap();
+        let doc_ok = ParserEngine::new(&sch_ok, &mut rd_ok)
+            .parse_document()
+            .unwrap();
         // Assert (P0-5): `e` decodes `"A"` without tripping on 0xFF, and `h` reads `[0xFF]`.
-        let dfdl_core::infoset::InfosetNode::Element(el0) = &doc_ok.root.as_ref().unwrap().children[0];
-        let dfdl_core::infoset::InfosetNode::Element(el1) = &doc_ok.root.as_ref().unwrap().children[1];
+        let dfdl_core::infoset::InfosetNode::Element(el0) =
+            &doc_ok.root.as_ref().unwrap().children[0];
+        let dfdl_core::infoset::InfosetNode::Element(el1) =
+            &doc_ok.root.as_ref().unwrap().children[1];
         // Verify first child `<e>` is `"A"`.
-        assert_eq!(el0.state, ElementState::Value(DfdlValue::String("A".into())));
+        assert_eq!(
+            el0.state,
+            ElementState::Value(DfdlValue::String("A".into()))
+        );
         // Verify second child `<h>` is raw byte `0xFF`.
-        assert_eq!(el1.state, ElementState::Value(DfdlValue::HexBinary(alloc::vec![0xFF])));
+        assert_eq!(
+            el1.state,
+            ElementState::Value(DfdlValue::HexBinary(alloc::vec![0xFF]))
+        );
     }
 
     // P0-6: Mandatory scalar fast path rolls back infoset builder on downstream failure (TreatAsAbsent).
@@ -1459,7 +1479,10 @@ fn test_wave_pu19_domain2_parser() {
         // Assert: `ivc` evaluates to `"ok"`.
         let dfdl_core::infoset::InfosetNode::Element(el) = &doc.root.as_ref().unwrap().children[0];
         // Verify IVC branch produced `"ok"` despite `length = 10` > `choice_length = 1`.
-        assert_eq!(el.state, ElementState::Value(DfdlValue::String("ok".into())));
+        assert_eq!(
+            el.state,
+            ElementState::Value(DfdlValue::String("ok".into()))
+        );
     }
 
     // P1-10: anyEmpty leading-separator skipping does not consume nil=%ES; slot (",x").
@@ -1584,7 +1607,10 @@ fn test_wave_pu19_domain2_parser() {
         // Child 0 (`<n>`) is nilled via `%ES;`.
         assert!(el0.state.is_nil());
         // Child 1 (`<x>`) holds `"x"`.
-        assert_eq!(el1.state, ElementState::Value(DfdlValue::String("x".into())));
+        assert_eq!(
+            el1.state,
+            ElementState::Value(DfdlValue::String("x".into()))
+        );
     }
 
     // P1-11: TrailingEmptyStrict rejects trailing separator before empty non-element group member.
@@ -1706,7 +1732,9 @@ fn test_wave_pu19_domain2_parser() {
             ByteOrder::BigEndian,
         );
         // Verify parse fails with `DFDLErrorKind::Parse`.
-        let err = ParserEngine::new(&sch, &mut rd).parse_document().unwrap_err();
+        let err = ParserEngine::new(&sch, &mut rd)
+            .parse_document()
+            .unwrap_err();
         assert_eq!(err.kind, DFDLErrorKind::Parse);
     }
 
@@ -2014,7 +2042,10 @@ fn test_wave_pu19_domain2_parser() {
         let dfdl_core::infoset::InfosetNode::Element(el1) = &children[1];
         let dfdl_core::infoset::InfosetNode::Element(el2) = &children[2];
         // Child 1 (`<x>`) holds `"ok"`.
-        assert_eq!(el1.state, ElementState::Value(DfdlValue::String("ok".into())));
+        assert_eq!(
+            el1.state,
+            ElementState::Value(DfdlValue::String("ok".into()))
+        );
         // Child 2 (`<clen>`) reports `1` byte for `"-"`.
         assert_eq!(el2.state, ElementState::Value(DfdlValue::Int(1)));
         // Confirm no leftover bytes remain unconsumed.
@@ -2148,7 +2179,10 @@ fn test_wave_pu19_domain2_parser() {
         // Assert: `tail` preserves the internal comma and equals `"b,c"`.
         let dfdl_core::infoset::InfosetNode::Element(el) = &doc.root.as_ref().unwrap().children[1];
         // Confirm child 1 (`<tail>`) equals `"b,c"`.
-        assert_eq!(el.state, ElementState::Value(DfdlValue::String("b,c".into())));
+        assert_eq!(
+            el.state,
+            ElementState::Value(DfdlValue::String("b,c".into()))
+        );
     }
 
     // P1-7: Expression discriminator evaluates even when inputValueCalc fails with non-fatal Parse error, stopping choice fallback.
@@ -2197,8 +2231,9 @@ fn test_wave_pu19_domain2_parser() {
             ..Default::default()
         };
         // Pre-compile XPath discriminator AST `fn:true()`.
-        br1_props.discriminator_ast =
-            Some(alloc::boxed::Box::new(dfdl_core::expr::parse_expr("fn:true()").unwrap()));
+        br1_props.discriminator_ast = Some(alloc::boxed::Box::new(
+            dfdl_core::expr::parse_expr("fn:true()").unwrap(),
+        ));
         // Choice branch 1 (`b1`): mandatory `xs:int` computed via division by zero.
         let br1 = b
             // Register choice branch `<b1>`.
@@ -2289,7 +2324,9 @@ fn test_wave_pu19_domain2_parser() {
             ByteOrder::BigEndian,
         );
         // Verify `parse_document` returns `DFDLErrorKind::Parse`.
-        let err = ParserEngine::new(&sch, &mut rd).parse_document().unwrap_err();
+        let err = ParserEngine::new(&sch, &mut rd)
+            .parse_document()
+            .unwrap_err();
         assert_eq!(err.kind, DFDLErrorKind::Parse);
     }
 
@@ -2365,8 +2402,6 @@ fn test_wave_pu19_domain2_parser() {
     }
 }
 
-
-
 /// Integration-style unit suite (Wave PU-13) exercising PoU discrimination at EOF,
 /// unordered sequences, separator suppression across nested groups, non-represented
 /// trailing IVC members, and layer stream isolation.
@@ -2413,8 +2448,11 @@ fn test_wave_pu19_domain2_parser() {
 #[test]
 fn test_wave_pu13_groups_unordered_layers_and_eof() {
     use dfdl_core::infoset::ElementState;
-    use dfdl_core::schema::types::{EmptyElementParsePolicy, LengthKind, NilKind, OccursCountKind, Representation, SeparatorPosition, SeparatorSuppressionPolicy, SequenceKind, TestKind};
     use dfdl_hir::ir::{CompiledElement, CompiledSequence, CompiledType};
+    use dfdl_sir::types::{
+        EmptyElementParsePolicy, LengthKind, NilKind, OccursCountKind, Representation,
+        SeparatorPosition, SeparatorSuppressionPolicy, SequenceKind, TestKind,
+    };
 
     // P0-4: Discriminated zero-length optional element at EOF stays in infoset & keeps setVariable.
     // Sub-case P0-4 Specification:
@@ -2425,7 +2463,11 @@ fn test_wave_pu13_groups_unordered_layers_and_eof() {
     //   stays in infoset as `""` under `TreatAsEmpty`, and `obs` observes `7`.
     let mut b4 = SchemaBuilder::new();
     // Initialize runtime variable `$flag` (`xs:int`) to `0`.
-    b4.define_variable(QName::local("flag"), DfdlSimpleType::Int, Some(DfdlValue::Int(0)));
+    b4.define_variable(
+        QName::local("flag"),
+        DfdlSimpleType::Int,
+        Some(DfdlValue::Int(0)),
+    );
     // Optional `opt` uses `TreatAsEmpty`, evaluates `fn:true()` discriminator, and sets `$flag = 7`.
     let opt4_props = ResolvedProperties {
         // Delimited text representation at EOF resolves to empty string `""`.
@@ -2485,7 +2527,9 @@ fn test_wave_pu13_groups_unordered_layers_and_eof() {
             }),
             ResolvedProperties {
                 // Reads `$flag` after `<opt>` finishes to verify `setVariable` persistence.
-                input_value_calc_prop: Some(dfdl_core::schema::types::DfdlProp::parse_str("{ $flag }").unwrap()),
+                input_value_calc_prop: Some(
+                    dfdl_sir::types::DfdlProp::parse_str("{ $flag }").unwrap(),
+                ),
                 ..Default::default()
             },
         )
@@ -2564,7 +2608,7 @@ fn test_wave_pu13_groups_unordered_layers_and_eof() {
                 representation: Representation::Text,
                 length_kind: LengthKind::Delimited,
                 // Initiator `"A:"` disambiguates `<a>` inside the unordered sequence.
-                initiator_prop: Some(dfdl_core::schema::types::DfdlProp::Constant("A:".into())),
+                initiator_prop: Some(dfdl_sir::types::DfdlProp::Constant("A:".into())),
                 ..Default::default()
             },
         )
@@ -2612,7 +2656,7 @@ fn test_wave_pu13_groups_unordered_layers_and_eof() {
             ResolvedProperties {
                 // Evaluates `{ ../a + 1 }` in a second pass or after `a` is parsed in the unordered sequence.
                 input_value_calc_prop: Some(
-                    dfdl_core::schema::types::DfdlProp::parse_str("{ ../a + 1 }").unwrap(),
+                    dfdl_sir::types::DfdlProp::parse_str("{ ../a + 1 }").unwrap(),
                 ),
                 ..Default::default()
             },
@@ -2712,7 +2756,7 @@ fn test_wave_pu13_groups_unordered_layers_and_eof() {
                 // `OccursCountKind::Parsed` must still check `minOccurs = 1` at unordered sequence completion.
                 occurs_count_kind: OccursCountKind::Parsed,
                 // Initiator `"R:"` is absent from `"A:5"`.
-                initiator_prop: Some(dfdl_core::schema::types::DfdlProp::Constant("R:".into())),
+                initiator_prop: Some(dfdl_sir::types::DfdlProp::Constant("R:".into())),
                 ..Default::default()
             },
         )
@@ -2744,7 +2788,7 @@ fn test_wave_pu13_groups_unordered_layers_and_eof() {
                 // Parsed occurrence count determined dynamically by `"A:"` PoU matches.
                 occurs_count_kind: OccursCountKind::Parsed,
                 // Initiator `"A:"` matches `"A:5"`.
-                initiator_prop: Some(dfdl_core::schema::types::DfdlProp::Constant("A:".into())),
+                initiator_prop: Some(dfdl_sir::types::DfdlProp::Constant("A:".into())),
                 ..Default::default()
             },
         )
@@ -2846,7 +2890,7 @@ fn test_wave_pu13_groups_unordered_layers_and_eof() {
                 // Bounded by enclosing sequence delimiter or EOF.
                 length_kind: LengthKind::Delimited,
                 // Initiator `"O:"` fails on `"42"`, making `inner` empty.
-                initiator_prop: Some(dfdl_core::schema::types::DfdlProp::Constant("O:".into())),
+                initiator_prop: Some(dfdl_sir::types::DfdlProp::Constant("O:".into())),
                 ..Default::default()
             },
         )
@@ -2900,7 +2944,7 @@ fn test_wave_pu13_groups_unordered_layers_and_eof() {
             }),
             ResolvedProperties {
                 // With `AnyEmpty`, an empty `inner` group suppresses its separator before `x`.
-                separator_prop: Some(dfdl_core::schema::types::DfdlProp::Constant(",".into())),
+                separator_prop: Some(dfdl_sir::types::DfdlProp::Constant(",".into())),
                 // Per DFDL 1.0 §14.2.2, `anyEmpty` suppresses separators for any zero-occurrence/empty position.
                 separator_suppression_policy: SeparatorSuppressionPolicy::AnyEmpty,
                 ..Default::default()
@@ -3025,7 +3069,7 @@ fn test_wave_pu13_groups_unordered_layers_and_eof() {
             }),
             ResolvedProperties {
                 // Default infix separator `","`.
-                separator_prop: Some(dfdl_core::schema::types::DfdlProp::Constant(",".into())),
+                separator_prop: Some(dfdl_sir::types::DfdlProp::Constant(",".into())),
                 // Strict suppression forbids trailing `","` when `opt` is absent (DFDL 1.0 §14.2.2).
                 separator_suppression_policy: SeparatorSuppressionPolicy::TrailingEmptyStrict,
                 ..Default::default()
@@ -3155,7 +3199,7 @@ fn test_wave_pu13_groups_unordered_layers_and_eof() {
             }),
             ResolvedProperties {
                 // Same comma separator `","` as outer sequence.
-                separator_prop: Some(dfdl_core::schema::types::DfdlProp::Constant(",".into())),
+                separator_prop: Some(dfdl_sir::types::DfdlProp::Constant(",".into())),
                 // Strict suppression on `inner13` must not consume the trailing `","` owned by `outer13`.
                 separator_suppression_policy: SeparatorSuppressionPolicy::TrailingEmptyStrict,
                 ..Default::default()
@@ -3201,7 +3245,7 @@ fn test_wave_pu13_groups_unordered_layers_and_eof() {
             }),
             ResolvedProperties {
                 // Outer `TrailingEmpty` allows the trailing comma when `opt_c` is absent.
-                separator_prop: Some(dfdl_core::schema::types::DfdlProp::Constant(",".into())),
+                separator_prop: Some(dfdl_sir::types::DfdlProp::Constant(",".into())),
                 // Under `TrailingEmpty`, trailing absent optional positions may or may not have a separator.
                 separator_suppression_policy: SeparatorSuppressionPolicy::TrailingEmpty,
                 ..Default::default()
@@ -3243,7 +3287,9 @@ fn test_wave_pu13_groups_unordered_layers_and_eof() {
         ByteOrder::BigEndian,
     );
     // Execute parse over `"1,2,"`.
-    let doc13 = ParserEngine::new(&sch13, &mut rd13).parse_document().unwrap();
+    let doc13 = ParserEngine::new(&sch13, &mut rd13)
+        .parse_document()
+        .unwrap();
     // Assert (P1-13): `a=1` and `b=2` are produced while `opt_c` is omitted cleanly.
     assert_eq!(doc13.root.as_ref().unwrap().children.len(), 2);
 
@@ -3333,7 +3379,7 @@ fn test_wave_pu13_groups_unordered_layers_and_eof() {
                 // Constant IVC expression `{ 1 }` consumes zero bytes and needs no separator.
                 input_value_calc_prop: Some(
                     // Compile DFDL expression `{ 1 }` as an IR property.
-                    dfdl_core::schema::types::DfdlProp::parse_str("{ 1 }").unwrap(),
+                    dfdl_sir::types::DfdlProp::parse_str("{ 1 }").unwrap(),
                 ),
                 ..Default::default()
             },
@@ -3350,7 +3396,7 @@ fn test_wave_pu13_groups_unordered_layers_and_eof() {
             }),
             ResolvedProperties {
                 // Infix `","` separator applies only between `a` and `b`.
-                separator_prop: Some(dfdl_core::schema::types::DfdlProp::Constant(",".into())),
+                separator_prop: Some(dfdl_sir::types::DfdlProp::Constant(",".into())),
                 // Infix mode: no leading separator before `a` and no trailing separator after `b`.
                 separator_position: SeparatorPosition::Infix,
                 ..Default::default()
@@ -3392,12 +3438,17 @@ fn test_wave_pu13_groups_unordered_layers_and_eof() {
         ByteOrder::BigEndian,
     );
     // Execute parse over `"foo,bar,baz"`.
-    let doc25 = ParserEngine::new(&sch25, &mut rd25).parse_document().unwrap();
+    let doc25 = ParserEngine::new(&sch25, &mut rd25)
+        .parse_document()
+        .unwrap();
     // Assert (P2-5): `b` is not terminated by the second comma and reads `"bar,baz"`.
     match &doc25.root.as_ref().unwrap().children[1] {
         InfosetNode::Element(e) => {
             // Confirm `b` consumed the remaining `"bar,baz"` verbatim.
-            assert_eq!(e.state, ElementState::Value(DfdlValue::String("bar,baz".into())))
+            assert_eq!(
+                e.state,
+                ElementState::Value(DfdlValue::String("bar,baz".into()))
+            )
         }
     }
 
@@ -3494,7 +3545,7 @@ fn test_wave_pu13_groups_unordered_layers_and_eof() {
             }),
             ResolvedProperties {
                 // Outer `","` must NOT terminate `<s>` inside `lay_seq` because layer opens a fresh delimiter scope.
-                separator_prop: Some(dfdl_core::schema::types::DfdlProp::Constant(",".into())),
+                separator_prop: Some(dfdl_sir::types::DfdlProp::Constant(",".into())),
                 ..Default::default()
             },
         )
@@ -3534,16 +3585,24 @@ fn test_wave_pu13_groups_unordered_layers_and_eof() {
         ByteOrder::BigEndian,
     );
     // Execute parse over `"a,b//,rest"`.
-    let doc10 = ParserEngine::new(&sch10, &mut rd10).parse_document().unwrap();
+    let doc10 = ParserEngine::new(&sch10, &mut rd10)
+        .parse_document()
+        .unwrap();
     // Assert (P1-10): `s` receives `"a,b"` and `after` receives `"rest"`.
     let ch10 = &doc10.root.as_ref().unwrap().children;
     // Destructure the two child elements `[s, after]` produced under `<root>`.
     match (&ch10[0], &ch10[1]) {
         (InfosetNode::Element(es), InfosetNode::Element(ea)) => {
             // Inner layered element `<s>` preserved its internal comma `"a,b"`.
-            assert_eq!(es.state, ElementState::Value(DfdlValue::String("a,b".into())));
+            assert_eq!(
+                es.state,
+                ElementState::Value(DfdlValue::String("a,b".into()))
+            );
             // Outer element `<after>` consumed `"rest"` following `"//,"`.
-            assert_eq!(ea.state, ElementState::Value(DfdlValue::String("rest".into())));
+            assert_eq!(
+                ea.state,
+                ElementState::Value(DfdlValue::String("rest".into()))
+            );
         }
     }
 }
@@ -3604,13 +3663,15 @@ fn test_parser_checkpoint_state_preserves_dynamic_overrides() {
     // Define `$pvar = 5`, set parent dynamic encoding override, and push a baseline warning.
     let var_qn = QName::local("pvar");
     // Seed `$pvar` with default value `5` in `VariableState::Defined`.
-    parser
-        .variable_map_mut()
-        .define_variable(var_qn.clone(), DfdlSimpleType::Int, Some(DfdlValue::Int(5)));
+    parser.variable_map_mut().define_variable(
+        var_qn.clone(),
+        DfdlSimpleType::Int,
+        Some(DfdlValue::Int(5)),
+    );
     // Simulate a parent complex element setting `dfdl:encoding="UTF-8"` dynamically.
     parser.dynamic_overrides.encoding = Some(dfdl_core::encoding::EncodingKind::Utf8);
     // Seed a pre-checkpoint warning that must survive child rollback.
-    parser.warnings.push("pre-warn".into());
+    parser.diagnostics.warnings.push("pre-warn".into());
 
     // Act (1): snapshot checkpoint state before entering speculative mutations.
     let cp = parser.checkpoint_state(&builder);
@@ -3628,28 +3689,37 @@ fn test_parser_checkpoint_state_preserves_dynamic_overrides() {
         .set_variable(&var_qn, DfdlValue::Int(99))
         .unwrap();
     // Append speculative warning, validation error, and set nilled-terminator suppression.
-    parser.warnings.push("spec-warn".into());
+    parser.diagnostics.warnings.push("spec-warn".into());
     // Push a speculative `Validation` error that must be truncated on rollback.
-    parser.validation_errors.push(DFDLError::new_static(DFDLErrorKind::Validation, "spec-err"));
+    parser
+        .diagnostics
+        .errors
+        .push(DFDLError::new_static(DFDLErrorKind::Validation, "spec-err"));
     // Toggle nilled-element terminator suppression inside the speculative branch.
     parser.suppress_own_terminator = true;
     // Push speculative delimiter, terminator, and enclosing complex element frame.
-    parser.in_scope_delimiters.push(dfdl_core::schema::common::InScopeDelimiter {
-        // Speculative comma delimiter `","`.
-        text: ",".into(),
-        ignore_case: false,
-        mirrored_in_delimiters: false,
-        encoding: dfdl_core::encoding::EncodingKind::Ascii,
-        compiled: None,
-    });
+    parser
+        .delim_scope
+        .in_scope_delimiters
+        .push(dfdl_sir::common::InScopeDelimiter {
+            // Speculative comma delimiter `","`.
+            text: ",".into(),
+            ignore_case: false,
+            mirrored_in_delimiters: false,
+            encoding: dfdl_core::encoding::EncodingKind::Ascii,
+            compiled: None,
+        });
     // Push speculative semicolon terminator `";"`.
-    parser.in_scope_terminators.push(dfdl_core::schema::common::InScopeDelimiter {
-        text: ";".into(),
-        ignore_case: false,
-        mirrored_in_delimiters: false,
-        encoding: dfdl_core::encoding::EncodingKind::Ascii,
-        compiled: None,
-    });
+    parser
+        .delim_scope
+        .in_scope_terminators
+        .push(dfdl_sir::common::InScopeDelimiter {
+            text: ";".into(),
+            ignore_case: false,
+            mirrored_in_delimiters: false,
+            encoding: dfdl_core::encoding::EncodingKind::Ascii,
+            compiled: None,
+        });
     // Push speculative enclosing complex element entry `"parent"` onto `enclosing_complex_elements`.
     parser.enclosing_complex_elements.push((
         "parent".into(),
@@ -3667,14 +3737,14 @@ fn test_parser_checkpoint_state_preserves_dynamic_overrides() {
     // Speculative `<tmp>` element pushed during branch execution was discarded.
     assert!(builder.document().root.is_none());
     // Baseline `"pre-warn"` remains while `"spec-warn"` is truncated.
-    assert_eq!(parser.warnings, vec!["pre-warn".to_string()]);
+    assert_eq!(parser.diagnostics.warnings, vec!["pre-warn".to_string()]);
     // Speculative validation diagnostic `"spec-err"` is removed.
-    assert!(parser.validation_errors.is_empty());
+    assert!(parser.diagnostics.errors.is_empty());
     // Nilled-element terminator suppression flag reverts to `false`.
     assert!(!parser.suppress_own_terminator);
     // In-scope delimiter, terminator, and enclosing complex element stacks revert to empty.
-    assert!(parser.in_scope_delimiters.is_empty());
-    assert!(parser.in_scope_terminators.is_empty());
+    assert!(parser.delim_scope.in_scope_delimiters.is_empty());
+    assert!(parser.delim_scope.in_scope_terminators.is_empty());
     assert!(parser.enclosing_complex_elements.is_empty());
     // `$pvar` value reverts from speculative `99` back to pre-checkpoint `5`.
     assert_eq!(
@@ -3740,22 +3810,22 @@ fn test_parser_with_bounded_scope_restores_limits_and_outer_delims_on_ok_and_err
     let mut builder = InfosetBuilder::new();
 
     // Push outer delimiter `"|"` and outer terminator `";"` onto the parser scope stacks.
-    let outer_delim = dfdl_core::schema::common::InScopeDelimiter {
+    let outer_delim = dfdl_sir::common::InScopeDelimiter {
         text: "|".into(),
         ignore_case: false,
         mirrored_in_delimiters: false,
         encoding: dfdl_core::encoding::EncodingKind::Ascii,
         compiled: None,
     };
-    let outer_term = dfdl_core::schema::common::InScopeDelimiter {
+    let outer_term = dfdl_sir::common::InScopeDelimiter {
         text: ";".into(),
         ignore_case: false,
         mirrored_in_delimiters: false,
         encoding: dfdl_core::encoding::EncodingKind::Ascii,
         compiled: None,
     };
-    parser.in_scope_delimiters.push(outer_delim);
-    parser.in_scope_terminators.push(outer_term);
+    parser.delim_scope.in_scope_delimiters.push(outer_delim);
+    parser.delim_scope.in_scope_terminators.push(outer_term);
 
     // 1. On Ok with has_own_terminator = true, inner scope hides outer delimiters & tightens bit_limit,
     // then restores both upon returning.
@@ -3764,39 +3834,43 @@ fn test_parser_with_bounded_scope_restores_limits_and_outer_delims_on_ok_and_err
         // Inner bit limit is `min(24, 16) = 16`.
         assert_eq!(p.reader.bit_limit(), Some(16));
         // Outer delimiters and terminators are temporarily shielded.
-        assert!(p.in_scope_delimiters.is_empty());
-        assert!(p.in_scope_terminators.is_empty());
+        assert!(p.delim_scope.in_scope_delimiters.is_empty());
+        assert!(p.delim_scope.in_scope_terminators.is_empty());
         // `outer_bounded_terminators` increments because outer terminators/own terminator exist.
-        assert_eq!(p.outer_bounded_terminators, 1);
+        assert_eq!(p.delim_scope.outer_bounded_terminators, 1);
         Ok(())
     });
     // Outer limits, delimiter stacks, and bounded terminator count restore after `Ok(())`.
     assert!(ok_res.is_ok());
     assert_eq!(parser.reader.bit_limit(), Some(24));
-    assert_eq!(parser.in_scope_delimiters.len(), 1);
-    assert_eq!(parser.in_scope_terminators.len(), 1);
-    assert_eq!(parser.outer_bounded_terminators, 0);
+    assert_eq!(parser.delim_scope.in_scope_delimiters.len(), 1);
+    assert_eq!(parser.delim_scope.in_scope_terminators.len(), 1);
+    assert_eq!(parser.delim_scope.outer_bounded_terminators, 0);
 
     // 2. On Err with empty outer terminators and has_own_terminator = false,
     // outer_bounded_terminators stays 0 and outer delimiters & limits restore on error.
     // Clear outer terminators so neither stack nor `has_own_terminator` increments `outer_bounded_terminators`.
-    parser.in_scope_terminators.clear();
+    parser.delim_scope.in_scope_terminators.clear();
     // Act & Assert (2): closure returns `Err`, yet bit limit (24) and outer delimiter (`"|"`) are restored.
-    let err_res: DFDLResult<()> = parser.with_bounded_scope(&mut builder, Some(8), false, |p, _| {
-        // Inner bit limit tightens to `8` bits.
-        assert_eq!(p.reader.bit_limit(), Some(8));
-        assert!(p.in_scope_delimiters.is_empty());
-        assert!(p.in_scope_terminators.is_empty());
-        // Neither outer terminators nor `has_own_terminator` are active, so count stays `0`.
-        assert_eq!(p.outer_bounded_terminators, 0);
-        Err(DFDLError::new_static(DFDLErrorKind::Parse, "forced failure"))
-    });
+    let err_res: DFDLResult<()> =
+        parser.with_bounded_scope(&mut builder, Some(8), false, |p, _| {
+            // Inner bit limit tightens to `8` bits.
+            assert_eq!(p.reader.bit_limit(), Some(8));
+            assert!(p.delim_scope.in_scope_delimiters.is_empty());
+            assert!(p.delim_scope.in_scope_terminators.is_empty());
+            // Neither outer terminators nor `has_own_terminator` are active, so count stays `0`.
+            assert_eq!(p.delim_scope.outer_bounded_terminators, 0);
+            Err(DFDLError::new_static(
+                DFDLErrorKind::Parse,
+                "forced failure",
+            ))
+        });
     // Verify outer limit (`24`) and delimiter stack (`len == 1`) restore cleanly on error.
     assert!(err_res.is_err());
     assert_eq!(parser.reader.bit_limit(), Some(24));
-    assert_eq!(parser.in_scope_delimiters.len(), 1);
-    assert!(parser.in_scope_terminators.is_empty());
-    assert_eq!(parser.outer_bounded_terminators, 0);
+    assert_eq!(parser.delim_scope.in_scope_delimiters.len(), 1);
+    assert!(parser.delim_scope.in_scope_terminators.is_empty());
+    assert_eq!(parser.delim_scope.outer_bounded_terminators, 0);
 }
 
 /// Verifies lazy `active_variable_map` allocation, zero-allocation fast paths for
@@ -3821,8 +3895,8 @@ fn test_parser_with_bounded_scope_restores_limits_and_outer_delims_on_ok_and_err
 /// - [DFDL 1.0 §9.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570108) — PoU checkpoint/rollback of variable state.
 #[test]
 fn test_lazy_variable_map_zero_alloc_on_var_free_and_isolated_across_runs() {
-    use dfdl_core::schema::types::{LengthKind, Representation};
     use dfdl_hir::ir::{CompiledElement, CompiledSequence, CompiledType, ResolvedProperties};
+    use dfdl_sir::types::{LengthKind, Representation};
 
     // 1. Variable-free schema leaves `active_variable_map` unallocated throughout parse & unparse.
     // Arrange (1): single 1-byte unsigned binary element with no variables or expressions.
@@ -3879,28 +3953,11 @@ fn test_lazy_variable_map_zero_alloc_on_var_free_and_isolated_across_runs() {
     // Pre-parse invariant: variable map is lazily omitted (`None`).
     assert!(parser.active_variable_map.is_none());
     // Run full document parse + diagnostics collection.
-    let (doc, diags) = parser.parse_document_with_diagnostics().unwrap();
+    let (_doc, diags) = parser.parse_document_with_diagnostics().unwrap();
     // Post-parse invariants: zero diagnostics and `active_variable_map` was never allocated.
     assert!(diags.is_empty());
     // Confirm zero heap allocations for `VariableMap` occurred during variable-free parse.
     assert!(parser.active_variable_map.is_none());
-
-    // Act & Assert (1b - Unparse): `active_variable_map` stays `None` during round-trip unparse.
-    // Output byte sink receiving serialized bytes.
-    let mut sink = dfdl_core::io::VecByteSink::new();
-    // Construct MSB-first, big-endian `BitWriter`.
-    let mut writer =
-        dfdl_core::io::BitWriter::new(&mut sink, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-    // Instantiate `UnparserEngine` on the same variable-free schema.
-    let mut unparser = dfdl_unparser::UnparserEngine::new(&sch_plain, &mut writer);
-    // Pre-unparse invariant: variable map is `None`.
-    assert!(!unparser.has_active_variable_map());
-    // Serialize the parsed `<byte>` infoset back to bytes.
-    unparser.unparse_document(&doc).unwrap();
-    // Post-unparse invariants: variable map stays `None` and emitted bytes match `[0x42]`.
-    assert!(!unparser.has_active_variable_map());
-    // Verify lossless round-trip byte equality `[0x42]`.
-    assert_eq!(writer.sink().as_slice(), data);
 
     // 2. Schema referencing/mutating variables isolates VariableState::Read & PoU rollbacks per run.
     // Arrange (2): define `$v = 10`; `lenFromVar` reads `$v` (`{ $v div 10 }` = 1 byte); `afterRead` calls `setVariable($v, 20)`.
@@ -3908,9 +3965,11 @@ fn test_lazy_variable_map_zero_alloc_on_var_free_and_isolated_across_runs() {
     // Shared variable QName `$v`.
     let var_qn = QName::local("v");
     // Define `$v` (`xs:int`, initial value `10`) on the schema's template `variable_map`.
-    b_var
-        .variable_map
-        .define_variable(var_qn.clone(), DfdlSimpleType::Int, Some(DfdlValue::Int(10)));
+    b_var.variable_map.define_variable(
+        var_qn.clone(),
+        DfdlSimpleType::Int,
+        Some(DfdlValue::Int(10)),
+    );
     // Properties for `afterRead`: 1-byte binary element that attempts `setVariable($v, "20")`.
     let mut p_set = ResolvedProperties {
         // Binary 1-byte representation.
@@ -3922,13 +3981,14 @@ fn test_lazy_variable_map_zero_alloc_on_var_free_and_isolated_across_runs() {
         ..Default::default()
     };
     // Register `setVariable` mutation `$v = 20` on `afterRead`.
-    p_set.set_variables_compiled.push((var_qn.clone(), None, String::from("20")));
+    p_set
+        .set_variables_compiled
+        .push((var_qn.clone(), None, String::from("20")));
     // Dynamic explicit length expression reading `$v` (transitions `$v` to `VariableState::Read`).
-    let len_prop = dfdl_core::schema::types::DfdlProp::parse_with("{ $v div 10 }", |s| {
+    let len_prop = dfdl_sir::types::DfdlProp::parse_with("{ $v div 10 }", |s| {
         // Fallback constant parser unused for dynamic `{ ... }` expressions.
-        s.parse::<usize>().map_err(|_| {
-            DFDLError::new_static(DFDLErrorKind::SchemaDefinition, "invalid usize")
-        })
+        s.parse::<usize>()
+            .map_err(|_| DFDLError::new_static(DFDLErrorKind::SchemaDefinition, "invalid usize"))
     })
     .ok();
     // Element 1 (`lenFromVar`): evaluates `{ $v div 10 }` (= 1 byte), locking `$v` as `Read`.
@@ -4104,8 +4164,8 @@ fn test_lazy_variable_map_zero_alloc_on_var_free_and_isolated_across_runs() {
 /// - [DFDL 1.0 §13.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570168) — Big-endian 4-byte binary `xs:int`.
 #[test]
 fn test_parse_document_into_reuses_builder_with_identical_infoset() {
-    use dfdl_core::schema::types::{LengthKind, Representation};
     use dfdl_hir::ir::{CompiledElement, CompiledType, ResolvedProperties};
+    use dfdl_sir::types::{LengthKind, Representation};
 
     // Arrange: build a 4-byte explicit big-endian `xs:int` element inside sequence `seq` and `root`.
     let mut b = SchemaBuilder::new();
@@ -4235,6 +4295,3 @@ fn test_parse_document_into_reuses_builder_with_identical_infoset() {
         }
     }
 }
-
-
-

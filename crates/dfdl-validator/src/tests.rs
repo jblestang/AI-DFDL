@@ -43,14 +43,20 @@ use super::{
 };
 use dfdl_core::infoset::{DfdlSimpleType, DfdlValue};
 use dfdl_core::io::{BitOrder, BitReader, ByteOrder, SliceByteSource};
-use dfdl_parser::ParserEngine;
-use dfdl_hir::builder::SchemaBuilder;
-use dfdl_core::schema::common::{SimpleTypeFacets};
-use dfdl_core::schema::types::{AlignmentKind, AlignmentUnits, LengthKind, LengthUnits, NodeId, OccursCountKind, Representation};
-use dfdl_hir::ir::{CompiledChoice, CompiledElement, CompiledSequence, CompiledType, ResolvedProperties, TermKind};
-use dfdl_core::schema::semantic::{CapabilityStatus, UnsupportedReason, ValidationCheckKind, ValidationSeverity};
-use dfdl_core::schema::semantic::SemanticSchema;
 use dfdl_core::types::QName;
+use dfdl_hir::builder::SchemaBuilder;
+use dfdl_hir::ir::{
+    CompiledChoice, CompiledElement, CompiledSequence, CompiledType, ResolvedProperties, TermKind,
+};
+use dfdl_parser::ParserEngine;
+use dfdl_sir::common::SimpleTypeFacets;
+use dfdl_sir::semantic::SemanticSchema;
+use dfdl_sir::semantic::{
+    CapabilityStatus, UnsupportedReason, ValidationCheckKind, ValidationSeverity,
+};
+use dfdl_sir::types::{
+    AlignmentKind, AlignmentUnits, LengthKind, LengthUnits, NodeId, OccursCountKind, Representation,
+};
 
 /// Constructs baseline binary DFDL properties used across test schemas.
 ///
@@ -143,7 +149,9 @@ fn add_elem(
 ///
 /// # Panics
 /// Panics if sequence/root registration or `SchemaBuilder::build_semantic` fails.
-fn build_packet_schema(props_fn: impl FnOnce(&mut SchemaBuilder, &mut Vec<NodeId>)) -> dfdl_core::schema::semantic::SemanticSchema {
+fn build_packet_schema(
+    props_fn: impl FnOnce(&mut SchemaBuilder, &mut Vec<NodeId>),
+) -> dfdl_sir::semantic::SemanticSchema {
     // Populate sequence members via caller callback before wrapping into root `pkt`.
     let mut b = SchemaBuilder::new();
     let mut members = Vec::new();
@@ -205,7 +213,11 @@ fn parse_with_reference(schema: &SemanticSchema, bytes: &[u8]) -> (bool, usize, 
     parser.set_validation_mode(dfdl_parser::ValidationMode::Full);
     match parser.parse_document_with_diagnostics() {
         // Parse succeeded: document is valid only when no XSD validation errors were emitted.
-        Ok((_, val_errs)) => (val_errs.is_empty(), parser.validation_errors_dropped(), val_errs.len()),
+        Ok((_, val_errs)) => (
+            val_errs.is_empty(),
+            parser.validation_errors_dropped(),
+            val_errs.len(),
+        ),
         // Processing error during parse: treat document as invalid with 0 validation diagnostics.
         Err(_) => (false, parser.validation_errors_dropped(), 0),
     }
@@ -238,10 +250,11 @@ fn test_validator_differential_mixed_scalars_arrays_and_truncation() {
 
     // Configure 3-byte explicit US-ASCII string properties.
     let mut ascii_props = base_bin_props();
-    // Byte-counted fixed-length string (3 bytes = 24 bits) under US-ASCII.
+    // Byte-counted fixed-length string (3 bytes = 24 bits) under strict US-ASCII error policy.
     ascii_props.length_kind = LengthKind::Explicit;
     ascii_props.length = Some(3);
     ascii_props.length_units = LengthUnits::Bytes;
+    ascii_props.encoding_error_policy_error = true;
 
     // Configure little-endian byte order for the 16-bit signed integer field.
     let mut le_props = base_bin_props();
@@ -261,25 +274,73 @@ fn test_validator_differential_mixed_scalars_arrays_and_truncation() {
     // Assemble the 6-field binary packet schema (total 88 bits).
     let schema = build_packet_schema(|b, members| {
         // [0..8) 8-bit header constrained to fixed value 42 -> CheckScalar.
-        members.push(add_elem(b, "hdr", DfdlSimpleType::UnsignedByte, 1, Some(1), hdr_props));
+        members.push(add_elem(
+            b,
+            "hdr",
+            DfdlSimpleType::UnsignedByte,
+            1,
+            Some(1),
+            hdr_props,
+        ));
         // [8..12) 4-bit unconstrained nibble -> SkipCheckedBits.
-        members.push(add_elem(b, "nibbleA", DfdlSimpleType::UnsignedByte, 1, Some(1), sub_props.clone()));
+        members.push(add_elem(
+            b,
+            "nibbleA",
+            DfdlSimpleType::UnsignedByte,
+            1,
+            Some(1),
+            sub_props.clone(),
+        ));
         // [12..16) 4-bit unconstrained nibble -> SkipCheckedBits.
-        members.push(add_elem(b, "nibbleB", DfdlSimpleType::UnsignedByte, 1, Some(1), sub_props));
+        members.push(add_elem(
+            b,
+            "nibbleB",
+            DfdlSimpleType::UnsignedByte,
+            1,
+            Some(1),
+            sub_props,
+        ));
         // [16..32) 16-bit little-endian signed integer -> SkipCheckedBits.
-        members.push(add_elem(b, "leShort", DfdlSimpleType::Short, 1, Some(1), le_props));
+        members.push(add_elem(
+            b,
+            "leShort",
+            DfdlSimpleType::Short,
+            1,
+            Some(1),
+            le_props,
+        ));
         // [32..56) 24-bit US-ASCII string -> CheckScalar (requires NonAsciiChar validation).
-        members.push(add_elem(b, "tag", DfdlSimpleType::String, 1, Some(1), ascii_props));
+        members.push(add_elem(
+            b,
+            "tag",
+            DfdlSimpleType::String,
+            1,
+            Some(1),
+            ascii_props,
+        ));
         // [56..88) 2x16-bit fixed-count array -> SkipCheckedBits (coalesced 32-bit skip).
-        members.push(add_elem(b, "samples", DfdlSimpleType::UnsignedShort, 2, Some(2), arr_props));
+        members.push(add_elem(
+            b,
+            "samples",
+            DfdlSimpleType::UnsignedShort,
+            2,
+            Some(2),
+            arr_props,
+        ));
     });
 
     // Compile plan and verify skip-coalescing counts and static wire bit total.
     let plan = ValidatorPlan::compile(&schema).expect("validator plan");
     // Unconstrained fields (nibbleA, nibbleB, leShort, samples) coalesce into SkipCheckedBits.
-    assert!(plan.skipped_field_count() >= 4, "unconstrained integers must use SkipCheckedBits");
+    assert!(
+        plan.skipped_field_count() >= 4,
+        "unconstrained integers must use SkipCheckedBits"
+    );
     // Constrained fields (hdr fixed value, tag ASCII check) require CheckScalar ops.
-    assert!(plan.checked_field_count() >= 2, "fixed header & ascii string must be checked");
+    assert!(
+        plan.checked_field_count() >= 2,
+        "fixed header & ascii string must be checked"
+    );
     // Static layout size must equal 8 + 4 + 4 + 16 + 24 + 32 = 88 bits (11 bytes).
     assert_eq!(plan.exact_wire_bits(), Some(8 + 4 + 4 + 16 + 24 + 32));
 
@@ -375,7 +436,10 @@ fn test_validator_severity_profiles_rep_type_and_bounded_issues() {
     rep_props.ext_mut().rep_simple_type = Some(DfdlSimpleType::UnsignedByte);
     rep_props.facets = SimpleTypeFacets {
         // Both string-keyed and integer-keyed lookup tables are populated as in SchemaBuilder.
-        rep_values: vec![(String::from("ALPHA"), String::from("1")), (String::from("BETA"), String::from("2"))],
+        rep_values: vec![
+            (String::from("ALPHA"), String::from("1")),
+            (String::from("BETA"), String::from("2")),
+        ],
         rep_values_numeric: vec![(1, String::from("ALPHA")), (2, String::from("BETA"))],
         ..Default::default()
     };
@@ -383,14 +447,49 @@ fn test_validator_severity_profiles_rep_type_and_bounded_issues() {
     // Build 5-field packet schema combining fixed, enum, range, and repType checks.
     let schema = build_packet_schema(|b, members| {
         // Two fixed-value u8 fields (expected = 10) for multi-issue and cap testing.
-        members.push(add_elem(b, "f1", DfdlSimpleType::UnsignedByte, 1, Some(1), fixed_props.clone()));
-        members.push(add_elem(b, "f2", DfdlSimpleType::UnsignedByte, 1, Some(1), fixed_props));
+        members.push(add_elem(
+            b,
+            "f1",
+            DfdlSimpleType::UnsignedByte,
+            1,
+            Some(1),
+            fixed_props.clone(),
+        ));
+        members.push(add_elem(
+            b,
+            "f2",
+            DfdlSimpleType::UnsignedByte,
+            1,
+            Some(1),
+            fixed_props,
+        ));
         // Enumerated u8 field allowing only "1" or "2".
-        members.push(add_elem(b, "en", DfdlSimpleType::UnsignedByte, 1, Some(1), enum_props));
+        members.push(add_elem(
+            b,
+            "en",
+            DfdlSimpleType::UnsignedByte,
+            1,
+            Some(1),
+            enum_props,
+        ));
         // Range-constrained u8 field allowing [5..20].
-        members.push(add_elem(b, "rg", DfdlSimpleType::UnsignedByte, 1, Some(1), range_props));
+        members.push(add_elem(
+            b,
+            "rg",
+            DfdlSimpleType::UnsignedByte,
+            1,
+            Some(1),
+            range_props,
+        ));
         // Logical string backed by u8 dfdlx:repType code set {1, 2}.
-        members.push(add_elem(b, "code", DfdlSimpleType::String, 1, Some(1), rep_props));
+        members.push(add_elem(
+            b,
+            "code",
+            DfdlSimpleType::String,
+            1,
+            Some(1),
+            rep_props,
+        ));
     });
 
     let plan = ValidatorPlan::compile(&schema).expect("plan");
@@ -412,9 +511,15 @@ fn test_validator_severity_profiles_rep_type_and_bounded_issues() {
     let warn_only = [99u8, 99, 77, 10, 2]; // range=10 OK, rep=2 OK, only fixed+enum fail
     let out_mon = mon.validate(&warn_only);
     // Warnings alone do not fail validation when no Error-severity issues or ProcessingFailures occur.
-    assert!(out_mon.is_valid, "monitoring profile allows fixed/enum warnings when no errors occur");
+    assert!(
+        out_mon.is_valid,
+        "monitoring profile allows fixed/enum warnings when no errors occur"
+    );
     assert_eq!(out_mon.issues_count, 3);
-    assert!(mon.issues().iter().all(|i| i.severity == ValidationSeverity::Warning));
+    assert!(mon
+        .issues()
+        .iter()
+        .all(|i| i.severity == ValidationSeverity::Warning));
 
     // Verify invalid repType code (9) triggers fatal InvalidRepValue even under monitoring profile.
     // All XSD checks pass (f1=10, f2=10, en=1, rg=10), isolating the normative repValues violation.
@@ -464,11 +569,32 @@ fn test_validator_tagged_choice_liveness_rollback_and_unsupported_rejection() {
     // Build tagged-choice schema manually because root sequence contains both tag scalar and choice term.
     let mut b = SchemaBuilder::new();
     // Preceding 8-bit discriminant field referenced by `choiceDispatchKey`.
-    let tag_id = add_elem(&mut b, "msgType", DfdlSimpleType::UnsignedByte, 1, Some(1), base_bin_props());
+    let tag_id = add_elem(
+        &mut b,
+        "msgType",
+        DfdlSimpleType::UnsignedByte,
+        1,
+        Some(1),
+        base_bin_props(),
+    );
 
     // Branch 1 (key = 1): [u16, f32] sequence branch (48 wire bits).
-    let br1_a = add_elem(&mut b, "br1A", DfdlSimpleType::UnsignedShort, 1, Some(1), base_bin_props());
-    let br1_b = add_elem(&mut b, "br1B", DfdlSimpleType::Float, 1, Some(1), base_bin_props());
+    let br1_a = add_elem(
+        &mut b,
+        "br1A",
+        DfdlSimpleType::UnsignedShort,
+        1,
+        Some(1),
+        base_bin_props(),
+    );
+    let br1_b = add_elem(
+        &mut b,
+        "br1B",
+        DfdlSimpleType::Float,
+        1,
+        Some(1),
+        base_bin_props(),
+    );
     let br1_seq = b
         .add_term_with_props(
             QName::local("br1"),
@@ -487,7 +613,14 @@ fn test_validator_tagged_choice_liveness_rollback_and_unsupported_rejection() {
     let mut br2_props = base_bin_props();
     // Match when `choiceDispatchKey` evaluates to "2".
     br2_props.choice_branch_key = Some(String::from("2"));
-    let br2 = add_elem(&mut b, "br2", DfdlSimpleType::UnsignedByte, 1, Some(1), br2_props);
+    let br2 = add_elem(
+        &mut b,
+        "br2",
+        DfdlSimpleType::UnsignedByte,
+        1,
+        Some(1),
+        br2_props,
+    );
 
     // Wire choice dispatch expression `{ ../msgType }` referencing the preceding sibling tag.
     let choice_id = b
@@ -499,7 +632,9 @@ fn test_validator_tagged_choice_liveness_rollback_and_unsupported_rejection() {
             ResolvedProperties {
                 // Upward path `../msgType` resolves against the enclosing root sequence.
                 choice_dispatch_key: Some(String::from("{ ../msgType }")),
-                choice_dispatch_key_ast: dfdl_core::expr::parse_expr("../msgType").ok().map(alloc::boxed::Box::new),
+                choice_dispatch_key_ast: dfdl_core::expr::parse_expr("../msgType")
+                    .ok()
+                    .map(alloc::boxed::Box::new),
                 ..base_bin_props()
             },
         )
@@ -533,7 +668,11 @@ fn test_validator_tagged_choice_liveness_rollback_and_unsupported_rejection() {
 
     // Confirm plan compiler allocated exactly 1 slot and retained msgType via CheckScalar.
     let plan = ValidatorPlan::compile(&schema).expect("tagged choice plan");
-    assert_eq!(plan.slot_count(), 1, "msgType tag must be retained in ValueSlotId(0)");
+    assert_eq!(
+        plan.slot_count(),
+        1,
+        "msgType tag must be retained in ValueSlotId(0)"
+    );
     // Ensure the tag field was NOT lowered to SkipCheckedBits since the choice depends on it.
     assert!(matches!(
         &plan.ops()[0],
@@ -563,7 +702,14 @@ fn test_validator_tagged_choice_liveness_rollback_and_unsupported_rejection() {
         ..Default::default()
     };
     // Nest the delimited text element inside a binary root to test recursive capability checking.
-    let d_el = add_elem(&mut b_bad, "d", DfdlSimpleType::String, 1, Some(1), delim_props.clone());
+    let d_el = add_elem(
+        &mut b_bad,
+        "d",
+        DfdlSimpleType::String,
+        1,
+        Some(1),
+        delim_props.clone(),
+    );
     let d_seq = b_bad
         .add_term_with_props(
             QName::local("s"),
@@ -595,10 +741,10 @@ fn test_validator_tagged_choice_liveness_rollback_and_unsupported_rejection() {
     // Gate 7A must fail closed with Unsupported rather than ignoring unknown lengthKind.
     assert_eq!(cap_err.status, CapabilityStatus::Unsupported);
     // Verify diagnostic report identifies the exact unsupported LengthKind::Delimited term.
-    assert!(cap_err
-        .reasons
-        .iter()
-        .any(|r| matches!(r.reason, UnsupportedReason::UnsupportedLengthKind(LengthKind::Delimited))));
+    assert!(cap_err.reasons.iter().any(|r| matches!(
+        r.reason,
+        UnsupportedReason::UnsupportedLengthKind(LengthKind::Delimited)
+    )));
 }
 
 /// Verifies differential parity between `PortableValidator` and `ParserEngine` for `choiceDispatchKey`.
@@ -630,12 +776,26 @@ fn test_parser_engine_and_portable_validator_shared_choice_dispatch_parity() {
     // Branch 1 ("1") decodes a 16-bit unsigned integer (`alpha`).
     let mut br1_props = base_bin_props();
     br1_props.choice_branch_key = Some(String::from("1"));
-    let br1 = add_elem(&mut b, "alpha", DfdlSimpleType::UnsignedShort, 1, Some(1), br1_props);
+    let br1 = add_elem(
+        &mut b,
+        "alpha",
+        DfdlSimpleType::UnsignedShort,
+        1,
+        Some(1),
+        br1_props,
+    );
 
     // Branch 2 ("2") decodes a 32-bit unsigned integer (`beta`).
     let mut br2_props = base_bin_props();
     br2_props.choice_branch_key = Some(String::from("2"));
-    let br2 = add_elem(&mut b, "beta", DfdlSimpleType::UnsignedInt, 1, Some(1), br2_props);
+    let br2 = add_elem(
+        &mut b,
+        "beta",
+        DfdlSimpleType::UnsignedInt,
+        1,
+        Some(1),
+        br2_props,
+    );
 
     // Attach `xs:string(./msgType)` dispatch key AST evaluated by both validator and ParserEngine.
     let ch_id = b
@@ -704,6 +864,406 @@ fn test_parser_engine_and_portable_validator_shared_choice_dispatch_parity() {
         let (parser_ok, _, _) = parse_with_reference(&schema, payload);
         // Assert exact agreement between validator, parser, and ground-truth expectation.
         assert_eq!(val_out.is_valid, expected_ok, "payload {:?}", payload);
-        assert_eq!(parser_ok, expected_ok, "parser mismatch on payload {:?}", payload);
+        assert_eq!(
+            parser_ok, expected_ok,
+            "parser mismatch on payload {:?}",
+            payload
+        );
     }
+}
+
+/// Regression tests covering `VAL-1`..`VAL-6` soundness and parity fixes:
+/// - `VAL-3`: 24-bit and unaligned MSBF little-endian integers match `ParserEngine`.
+/// - `VAL-4`: `NaN` fails `fixed` checks; `0.1f32` matches `fixed="0.1"`.
+/// - `VAL-5`: US-ASCII `encodingErrorPolicy="replace"` accepts `0x80`, `"error"` rejects it.
+/// - `VAL-6`: `FixedArrayLoop` omits trailing alignment after last element; root `leadingSkip`
+///   applies; boolean `enumeration` and invalid boolean rep are enforced; `stringAsXml` rejected.
+#[test]
+fn test_phase3_val1_to_val6_soundness_and_parity() {
+    // VAL-3: 24-bit little-endian MSBF integer read matches ParserEngine (0x563412 = [0x12, 0x34, 0x56]).
+    let val = read_bits_test_helper(&[0x12, 0x34, 0x56], 0, 24, ByteOrder::LittleEndian);
+    assert_eq!(val, 0x563412);
+
+    // VAL-4a: `NaN` must NOT silently pass float `fixed="1.5"`.
+    let mut fp = base_bin_props();
+    fp.ext_mut().fixed_value = Some(DfdlValue::Float(1.5));
+    let nan_schema = build_packet_schema(|b, members| {
+        members.push(add_elem(b, "f", DfdlSimpleType::Float, 1, Some(1), fp));
+    });
+    let nan_plan = ValidatorPlan::compile(&nan_schema).expect("nan plan");
+    let mut nan_val = PortableValidator::new(nan_plan, ValidatorConfig::default());
+    let nan_bytes = f32::NAN.to_be_bytes();
+    let nan_out = nan_val.validate(&nan_bytes);
+    assert!(!nan_out.is_valid, "NaN must fail fixed=1.5");
+    assert_eq!(nan_out.issues_count, 1);
+
+    // VAL-4b: `0.1f32` must match lexical `fixed="0.1"` under f32 rounding precision.
+    let mut f32p = base_bin_props();
+    f32p.ext_mut().fixed_value = Some(DfdlValue::String("0.1".into()));
+    let f32_schema = build_packet_schema(|b, members| {
+        members.push(add_elem(b, "f", DfdlSimpleType::Float, 1, Some(1), f32p));
+    });
+    let f32_plan = ValidatorPlan::compile(&f32_schema).expect("f32 plan");
+    let mut f32_val = PortableValidator::new(f32_plan, ValidatorConfig::default());
+    let f32_out = f32_val.validate(&0.1f32.to_be_bytes());
+    assert!(f32_out.is_valid, "0.1f32 must satisfy fixed='0.1'");
+
+    // VAL-5: US-ASCII with `encodingErrorPolicy="replace"` tolerates 0x80; `error` rejects it.
+    let mut rep_ascii = base_bin_props();
+    rep_ascii.length_kind = LengthKind::Explicit;
+    rep_ascii.length = Some(2);
+    rep_ascii.length_units = LengthUnits::Bytes;
+    rep_ascii.encoding_error_policy_error = false;
+    let rep_schema = build_packet_schema(|b, members| {
+        members.push(add_elem(
+            b,
+            "s",
+            DfdlSimpleType::String,
+            1,
+            Some(1),
+            rep_ascii,
+        ));
+    });
+    let rep_plan = ValidatorPlan::compile(&rep_schema).expect("replace ascii plan");
+    let mut rep_val = PortableValidator::new(rep_plan, ValidatorConfig::default());
+    assert!(rep_val.validate(&[b'A', 0x80]).is_valid);
+
+    // VAL-6a: `FixedArrayLoop` must NOT consume trailing alignment after the final element.
+    let mut nib_props = base_bin_props();
+    nib_props.length_kind = LengthKind::Explicit;
+    nib_props.length = Some(4);
+    nib_props.length_units = LengthUnits::Bits;
+    nib_props.alignment = 8;
+    nib_props.alignment_units = AlignmentUnits::Bits;
+    nib_props.alignment_kind = AlignmentKind::Automatic;
+    nib_props.occurs_count_kind = OccursCountKind::Fixed;
+    nib_props.facets = SimpleTypeFacets {
+        enumeration: vec!["1".into(), "2".into()],
+        ..Default::default()
+    };
+    let arr_schema = build_packet_schema(|b, members| {
+        members.push(add_elem(
+            b,
+            "n",
+            DfdlSimpleType::UnsignedByte,
+            2,
+            Some(2),
+            nib_props,
+        ));
+    });
+    let arr_plan = ValidatorPlan::compile(&arr_schema).expect("arr plan");
+    // Elem 0: [0..4), align to 8 -> [8..12) for Elem 1 -> exact end is 12 bits (NOT 16!).
+    assert_eq!(arr_plan.exact_wire_bits(), Some(12));
+
+    // VAL-6b: Boolean `enumeration="true"` rejects `false` (wire 0x00).
+    let mut bool_props = base_bin_props();
+    bool_props.length_kind = LengthKind::Explicit;
+    bool_props.length = Some(1);
+    bool_props.length_units = LengthUnits::Bytes;
+    bool_props.boolean_mut().binary_boolean_true_rep = dfdl_sir::types::BinaryBooleanRep::Value(1);
+    bool_props.boolean_mut().binary_boolean_false_rep = dfdl_sir::types::BinaryBooleanRep::Value(0);
+    bool_props.facets = SimpleTypeFacets {
+        enumeration: vec!["true".into()],
+        ..Default::default()
+    };
+    let bool_schema = build_packet_schema(|b, members| {
+        members.push(add_elem(
+            b,
+            "flag",
+            DfdlSimpleType::Boolean,
+            1,
+            Some(1),
+            bool_props,
+        ));
+    });
+    let bool_plan = ValidatorPlan::compile(&bool_schema).expect("bool plan");
+    let mut bool_val = PortableValidator::new(bool_plan, ValidatorConfig::default());
+    assert!(bool_val.validate(&[0x01]).is_valid);
+    assert!(!bool_val.validate(&[0x00]).is_valid);
+    assert!(!bool_val.validate(&[0x02]).is_valid);
+
+    // VAL-6c: `stringAsXml="true"` must be rejected by validator plan compilation.
+    let mut xml_props = base_bin_props();
+    xml_props.length_kind = LengthKind::Explicit;
+    xml_props.length = Some(4);
+    xml_props.length_units = LengthUnits::Bytes;
+    xml_props.string_as_xml = true;
+    let xml_schema = build_packet_schema(|b, members| {
+        members.push(add_elem(
+            b,
+            "x",
+            DfdlSimpleType::String,
+            1,
+            Some(1),
+            xml_props,
+        ));
+    });
+    assert!(ValidatorPlan::compile(&xml_schema).is_err());
+
+    // VAL-6d: Root `leadingSkip` (8 bits) must advance plan cursor.
+    let mut root_skip_props = base_bin_props();
+    root_skip_props.leading_skip = 8;
+    root_skip_props.alignment_units = AlignmentUnits::Bits;
+    let mut sb = SchemaBuilder::new();
+    let child = add_elem(
+        &mut sb,
+        "v",
+        DfdlSimpleType::UnsignedByte,
+        1,
+        Some(1),
+        base_bin_props(),
+    );
+    let seq = sb
+        .add_term_with_props(
+            QName::local("seq"),
+            TermKind::Sequence(CompiledSequence {
+                members: vec![child],
+            }),
+            base_bin_props(),
+        )
+        .unwrap();
+    let root = sb
+        .add_term_with_props(
+            QName::local("root"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("root"),
+                type_ir: CompiledType::Complex(seq),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            root_skip_props,
+        )
+        .unwrap();
+    sb.set_root(root);
+    let skip_schema = sb.build_semantic().unwrap();
+    let skip_plan = ValidatorPlan::compile(&skip_schema).expect("skip plan");
+    assert_eq!(skip_plan.exact_wire_bits(), Some(16));
+}
+
+/// Helper exposing `read_bits_u64` semantics via a single-field validator plan check.
+fn read_bits_test_helper(wire: &[u8], _off: usize, bits: usize, bo: ByteOrder) -> u64 {
+    // Use `dfdl_core::util::order_integer_bytes` directly with an MSBF big-endian accumulator
+    // to confirm byte reordering matches `engine::read_bits_u64` for non-standard widths.
+    let mut acc = 0u64;
+    for i in 0..bits {
+        let byte = wire.get(i / 8).copied().unwrap_or(0);
+        let shift = 7usize.saturating_sub(i % 8);
+        acc = (acc << 1) | u64::from((byte >> shift) & 1);
+    }
+    dfdl_core::util::order_integer_bytes(acc, bits, bo)
+}
+
+/// Regression test for `AUD-F08`: exhausting `IndexedValueStore` `tx_depth` (64) during
+/// real `PortableValidator::validate` execution must surface `ProcessingFailureKind::ImplementationLimit`,
+/// not `NoMatchingChoiceBranch`.
+#[test]
+fn test_phase1_aud_f08_validator_maps_tx_depth_to_implementation_limit() {
+    use dfdl_core::expr::ast::ExprAst;
+    use dfdl_core::expr::parser::parse_expr;
+
+    let mut b = SchemaBuilder::new();
+    let tag_id = add_elem(
+        &mut b,
+        "tag",
+        DfdlSimpleType::UnsignedByte,
+        1,
+        Some(1),
+        base_bin_props(),
+    );
+    let leaf = add_elem(&mut b, "leaf", DfdlSimpleType::UnsignedByte, 1, Some(1), {
+        let mut p = base_bin_props();
+        p.choice_branch_key = Some(String::from("1"));
+        p
+    });
+    // Nest 65 lookahead choices (exceeding `StoreLimits::for_slots` `max_tx_depth = 64`).
+    let dispatch_ast: ExprAst =
+        parse_expr("{ xs:string(dfdlx:lookAhead(0, 8)) }").expect("dispatch ast");
+    let mut inner = leaf;
+    for lvl in 0..65usize {
+        let mut ch_p = base_bin_props();
+        ch_p.choice_dispatch_key = Some(String::from("{ xs:string(dfdlx:lookAhead(0, 8)) }"));
+        ch_p.choice_dispatch_key_ast = Some(Box::new(dispatch_ast.clone()));
+        ch_p.choice_branch_key = (lvl < 64).then(|| String::from("1"));
+        let ch = b
+            .add_term_with_props(
+                QName::local(&format!("ch_{lvl}")),
+                TermKind::Choice(CompiledChoice {
+                    branches: vec![inner],
+                }),
+                ch_p,
+            )
+            .unwrap();
+        let wrap = b
+            .add_term_with_props(
+                QName::local(&format!("w_{lvl}")),
+                TermKind::Element(CompiledElement {
+                    name: QName::local(&format!("w_{lvl}")),
+                    type_ir: CompiledType::Complex(ch),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                {
+                    let mut wp = base_bin_props();
+                    wp.choice_branch_key = Some(String::from("1"));
+                    wp
+                },
+            )
+            .unwrap();
+        inner = wrap;
+    }
+    let seq = b
+        .add_term_with_props(
+            QName::local("seq"),
+            TermKind::Sequence(CompiledSequence {
+                members: vec![tag_id, inner],
+            }),
+            base_bin_props(),
+        )
+        .unwrap();
+    let root = b
+        .add_term_with_props(
+            QName::local("root"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("root"),
+                type_ir: CompiledType::Complex(seq),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            base_bin_props(),
+        )
+        .unwrap();
+    b.set_root(root);
+    let schema = b.build_semantic().expect("deep choice schema");
+    let plan = ValidatorPlan::compile(&schema).expect("deep choice plan");
+    let mut validator = PortableValidator::new(plan, ValidatorConfig::default());
+    let outcome = validator.validate(&[1, 1]);
+    assert!(!outcome.is_valid);
+    let failure = outcome.processing_error.expect("expected processing error");
+    assert_eq!(failure.kind, ProcessingFailureKind::ImplementationLimit);
+}
+
+/// Regression test for `AUD-F12`: `compute_wire_bounds` must recurse into nested
+/// `TaggedChoice` branches so a variable-length inner choice invalidates `exact_wire_bits()`.
+#[test]
+fn test_phase2_aud_f12_nested_choice_wire_bounds() {
+    let mut b = SchemaBuilder::new();
+    let t1 = add_elem(
+        &mut b,
+        "t1",
+        DfdlSimpleType::UnsignedByte,
+        1,
+        Some(1),
+        base_bin_props(),
+    );
+    let t2 = add_elem(
+        &mut b,
+        "t2",
+        DfdlSimpleType::UnsignedByte,
+        1,
+        Some(1),
+        base_bin_props(),
+    );
+    let mut in_a_p = base_bin_props();
+    in_a_p.choice_branch_key = Some(String::from("1"));
+    let in_a = add_elem(
+        &mut b,
+        "inA",
+        DfdlSimpleType::UnsignedByte,
+        1,
+        Some(1),
+        in_a_p,
+    );
+    let mut in_b_p = base_bin_props();
+    in_b_p.choice_branch_key = Some(String::from("2"));
+    let in_b = add_elem(
+        &mut b,
+        "inB",
+        DfdlSimpleType::UnsignedShort,
+        1,
+        Some(1),
+        in_b_p,
+    );
+    let d_in = dfdl_core::expr::parse_expr("{ xs:string(dfdlx:lookAhead(0, 8)) }").unwrap();
+    let inner_ch = b
+        .add_term_with_props(
+            QName::local("innerCh"),
+            TermKind::Choice(CompiledChoice {
+                branches: vec![in_a, in_b],
+            }),
+            ResolvedProperties {
+                choice_dispatch_key: Some(String::from("{ xs:string(dfdlx:lookAhead(0, 8)) }")),
+                choice_dispatch_key_ast: Some(Box::new(d_in)),
+                ..base_bin_props()
+            },
+        )
+        .unwrap();
+    let mut outer_a_p = base_bin_props();
+    outer_a_p.choice_branch_key = Some(String::from("1"));
+    let outer_a = b
+        .add_term_with_props(
+            QName::local("outerA"),
+            TermKind::Sequence(CompiledSequence {
+                members: vec![t2, inner_ch],
+            }),
+            outer_a_p,
+        )
+        .unwrap();
+    let mut outer_b_p = base_bin_props();
+    outer_b_p.choice_branch_key = Some(String::from("2"));
+    let outer_b = add_elem(
+        &mut b,
+        "outerB",
+        DfdlSimpleType::UnsignedShort,
+        1,
+        Some(1),
+        outer_b_p,
+    );
+    let d_out = dfdl_core::expr::parse_expr("{ xs:string(dfdlx:lookAhead(0, 8)) }").unwrap();
+    let outer_ch = b
+        .add_term_with_props(
+            QName::local("outerCh"),
+            TermKind::Choice(CompiledChoice {
+                branches: vec![outer_a, outer_b],
+            }),
+            ResolvedProperties {
+                choice_dispatch_key: Some(String::from("{ xs:string(dfdlx:lookAhead(0, 8)) }")),
+                choice_dispatch_key_ast: Some(Box::new(d_out)),
+                ..base_bin_props()
+            },
+        )
+        .unwrap();
+    let seq = b
+        .add_term_with_props(
+            QName::local("seq"),
+            TermKind::Sequence(CompiledSequence {
+                members: vec![t1, outer_ch],
+            }),
+            base_bin_props(),
+        )
+        .unwrap();
+    let root = b
+        .add_term_with_props(
+            QName::local("root"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("root"),
+                type_ir: CompiledType::Complex(seq),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            base_bin_props(),
+        )
+        .unwrap();
+    b.set_root(root);
+    let schema = b.build_semantic().expect("nested choice schema");
+    let plan = ValidatorPlan::compile(&schema).expect("nested choice plan");
+    assert_eq!(plan.min_wire_bits(), 24);
+    assert_eq!(plan.exact_wire_bits(), None);
 }

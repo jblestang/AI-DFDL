@@ -11,23 +11,23 @@
 //!   `ISO_8859_13_HIGH`, covering Baltic Rim (Latvian, Lithuanian, Estonian),
 //!   Polish, German, and Nordic characters as well as typographic quotes.
 //! - Every 8-bit byte value `[0x00..=0xFF]` decodes to a defined Unicode
-//!   character; encoding falls back to ASCII `'?'` (`0x3F`) for characters
-//!   outside the ISO-8859-13 repertoire.
+//!   character; encoding falls back to ASCII `'?'` (`0x3F`, matching Apache Daffodil /
+//!   JVM charset replacement rather than ICU `0x1A` SUB) for characters outside the
+//!   ISO-8859-13 repertoire.
 //! - Fixed 8-bit code-unit width and 8-bit mandatory text alignment mean byte
 //!   offsets advance by 1 per character.
 //!
-//! # Normative References
-//! - [DFDL 1.0 §11](https://daffodil.apache.org/docs/dfdl/#_Toc62570133) (Text encoding properties)
-//! - [DFDL 1.0 §11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570135) (`dfdl:encodingErrorPolicy`)
-//! - [DFDL 1.0 §11.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570139) (Mandatory text alignment and character widths)
+//! # Normative References (GFD-R-P.240)
+//! - [DFDL 1.0 §11](https://daffodil.apache.org/docs/dfdl/#_Toc62570133) — Common Content and Framing Properties
+//! - [DFDL 1.0 §11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570135) — Character Encoding and Decoding Errors
+//! - [DFDL 1.0 §12.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570144) — Mandatory Text Alignment
 
 extern crate alloc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::error::EncodingResult;
-use crate::error::try_push;
 use super::traits::Encoding;
+use crate::error::{try_push, try_push_char, try_reserve_string, try_reserve_vec, EncodingResult};
 
 /// Standard ISO-8859-13 / Latin-7 byte-to-Unicode lookup table for `[0xA0..=0xFF]`.
 ///
@@ -79,6 +79,23 @@ impl Iso8859_13Encoding {
                 .unwrap_or('\u{FFFD}')
         }
     }
+
+    /// Encodes a single Unicode scalar value into its ISO-8859-13 byte, or `None` if unmappable.
+    #[inline]
+    #[must_use]
+    pub(crate) fn encode_char(c: char) -> Option<u8> {
+        let u = c as u32;
+        if u < 0xA0 {
+            // Direct 1:1 mapping for U+0000..=U+009F.
+            Some(u as u8)
+        } else {
+            ISO_8859_13_HIGH
+                .iter()
+                .position(|&hc| hc == c)
+                .and_then(|pos| 0xA0_usize.checked_add(pos))
+                .and_then(|val| u8::try_from(val).ok())
+        }
+    }
 }
 
 impl Encoding for Iso8859_13Encoding {
@@ -100,93 +117,59 @@ impl Encoding for Iso8859_13Encoding {
     /// - `bytes`: Raw input byte slice encoded in ISO-8859-13 (1 byte per character).
     ///
     /// # Returns
-    /// `DFDLResult<String>` containing the decoded Unicode text. Because every
-    /// byte in `[0x00..=0xFF]` has a valid ISO-8859-13 mapping, this always
-    /// succeeds with `Ok(String)` of character length `bytes.len()`.
+    /// `EncodingResult<String>` containing the decoded Unicode text. Because every
+    /// byte in `[0x00..=0xFF]` has a valid ISO-8859-13 mapping, this succeeds with
+    /// character length `bytes.len()` unless allocation fails.
+    ///
+    /// # Errors
+    /// Returns [`EncodingError::AllocationFailed`](crate::EncodingError::AllocationFailed) on OOM.
     ///
     /// # Normative References
     /// - [DFDL 1.0 §11](https://daffodil.apache.org/docs/dfdl/#_Toc62570133)
     /// - [DFDL 1.0 §11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570135)
     fn decode_text_bytes(&self, bytes: &[u8]) -> EncodingResult<String> {
-        // Pre-allocate for at least 1 byte per input byte (ASCII is exact; non-ASCII UTF-8 grows up to 3 bytes/char).
-        let mut out = String::with_capacity(bytes.len());
+        let mut out = String::new();
+        try_reserve_string(&mut out, bytes.len())?;
         for &b in bytes {
-            if b < 0xA0 {
-                // Lower 160 values (US-ASCII 0x00..=0x7F and C1 controls 0x80..=0x9F) match Unicode scalar values 1:1.
-                out.push(b as char);
-            } else {
-                // Translate 0xA0..=0xFF via ISO_8859_13_HIGH; checked arithmetic + fallback to U+FFFD avoids panics.
-                let ch = b
-                    .checked_sub(0xA0)
-                    .and_then(|idx| ISO_8859_13_HIGH.get(idx as usize).copied())
-                    .unwrap_or('\u{FFFD}');
-                out.push(ch);
-            }
+            try_push_char(&mut out, Self::decode_byte(b))?;
         }
         Ok(out)
     }
 
     /// Decodes raw ISO-8859-13 bytes and computes character-to-byte offset mappings.
     ///
-    /// # Arguments
-    /// - `bytes`: Raw input byte slice encoded in ISO-8859-13.
-    ///
-    /// # Returns
-    /// A `(String, Vec<usize>)` tuple where the first element is the decoded
-    /// Unicode text and the second element contains `bytes.len() + 1` byte
-    /// offsets `[0, 1, ..., bytes.len()]`, mapping each 0-based character index
-    /// to its starting byte offset plus a sentinel end offset.
-    ///
-    /// # Normative References
-    /// - [DFDL 1.0 §11](https://daffodil.apache.org/docs/dfdl/#_Toc62570133)
+    /// On OOM, stops cleanly keeping `offsets` aligned with decoded characters.
     fn decode_text_bytes_with_offsets(&self, bytes: &[u8]) -> (String, Vec<usize>) {
-        // Decode full byte slice; infallible for ISO-8859-13, so unwrap_or_default is a safe defensive guard.
-        let text = self.decode_text_bytes(bytes).unwrap_or_default();
-        // Saturating add avoids overflow on hypothetical usize::MAX slices; holds N char starts + 1 end sentinel.
-        let mut offsets = Vec::with_capacity(bytes.len().saturating_add(1));
-        for i in 0..=bytes.len() {
-            // Fixed single-byte encoding: character index i always begins at byte offset i.
-            // Ignore allocation errors from try_push since the offset vector is best-effort here.
-            let _ = try_push(&mut offsets, i);
+        let mut text = String::new();
+        let mut offsets = Vec::new();
+        let _ = try_reserve_string(&mut text, bytes.len());
+        let _ = try_reserve_vec(&mut offsets, bytes.len().saturating_add(1));
+        for (i, &b) in bytes.iter().enumerate() {
+            if try_push(&mut offsets, i).is_err()
+                || try_push_char(&mut text, Self::decode_byte(b)).is_err()
+            {
+                if offsets.len() > text.chars().count() {
+                    offsets.pop();
+                }
+                return (text, offsets);
+            }
         }
+        let _ = try_push(&mut offsets, bytes.len());
         (text, offsets)
     }
 
     /// Encodes a UTF-8 `&str` into ISO-8859-13 bytes using replacement fallback.
     ///
-    /// Characters in `U+0000..=U+009F` encode directly to their single-byte value.
-    /// Characters in `ISO_8859_13_HIGH` encode to `0xA0 + table_index`. Any
-    /// character outside the ISO-8859-13 repertoire is replaced with ASCII `'?'`
-    /// (`0x3F`) per replacement error policy; callers needing strict error
-    /// reporting should invoke `find_unmappable_char` beforehand.
-    ///
-    /// # Arguments
-    /// - `text`: Unicode string slice to encode into ISO-8859-13 bytes.
-    ///
-    /// # Returns
-    /// A `Vec<u8>` containing exactly 1 byte per Unicode scalar value in `text`.
-    ///
-    /// # Normative References
-    /// - [DFDL 1.0 §11](https://daffodil.apache.org/docs/dfdl/#_Toc62570133)
-    /// - [DFDL 1.0 §11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570135)
+    /// Characters outside the ISO-8859-13 repertoire are replaced with ASCII `'?'`
+    /// (`0x3F`, matching Apache Daffodil / JVM replacement rather than ICU `0x1A` SUB).
     fn encode_text_string(&self, text: &str) -> Vec<u8> {
-        // Output is at most text.len() bytes because every multi-byte UTF-8 char becomes 1 byte.
-        let mut out = Vec::with_capacity(text.len());
+        let mut out = Vec::new();
+        let _ = try_reserve_vec(&mut out, text.len());
         for c in text.chars() {
-            let u = c as u32;
-            if u < 0xA0 {
-                // Direct 1:1 mapping for U+0000..=U+009F.
-                out.push(u as u8);
-            } else if let Some(pos) = ISO_8859_13_HIGH.iter().position(|&hc| hc == c) {
-                // Compute 0xA0 + table index safely via checked_add and u8::try_from.
-                let byte_val = 0xA0_usize
-                    .checked_add(pos)
-                    .and_then(|val| u8::try_from(val).ok())
-                    .unwrap_or(b'?');
-                out.push(byte_val);
-            } else {
-                // Unmappable Unicode scalar value: substitute ASCII '?' (0x3F).
-                out.push(b'?');
+            // Unmappable Unicode scalar value: substitute ASCII '?' (0x3F).
+            let byte_val = Self::encode_char(c).unwrap_or(b'?');
+            if try_push(&mut out, byte_val).is_err() {
+                break;
             }
         }
         out
@@ -207,11 +190,7 @@ impl Encoding for Iso8859_13Encoding {
     /// # Normative References
     /// - [DFDL 1.0 §11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570135)
     fn find_unmappable_char(&self, text: &str) -> Option<char> {
-        text.chars().find(|c| {
-            // Characters < 0xA0 are always valid; others must appear in ISO_8859_13_HIGH.
-            let u = *c as u32;
-            u >= 0xA0 && !ISO_8859_13_HIGH.contains(c)
-        })
+        text.chars().find(|&c| Self::encode_char(c).is_none())
     }
 
     /// Returns the character code-unit width in bits (`8`).
@@ -220,7 +199,7 @@ impl Encoding for Iso8859_13Encoding {
     /// `8` bits, as ISO-8859-13 is a fixed-width single-byte encoding.
     ///
     /// # Normative References
-    /// - [DFDL 1.0 §11.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570139)
+    /// - [DFDL 1.0 §11](https://daffodil.apache.org/docs/dfdl/#_Toc62570133)
     #[inline]
     fn unit_bits(&self) -> usize {
         8
@@ -232,7 +211,6 @@ impl Encoding for Iso8859_13Encoding {
     /// `8` bits (1 byte boundary), required for single-byte ISO-8859 encodings.
     ///
     /// # Normative References
-    /// - [DFDL 1.0 §11.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570139)
     /// - [DFDL 1.0 §12.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570144)
     #[inline]
     fn mandatory_alignment_bits(&self) -> usize {

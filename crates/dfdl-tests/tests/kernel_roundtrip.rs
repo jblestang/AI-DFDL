@@ -28,7 +28,8 @@ mod tests {
     // In-memory slice byte source for parser verification.
     use dfdl_core::io::source::SliceByteSource;
     // Endianness/bit-order enums and incremental semantic schema builder.
-    use dfdl_core::io::traits::{BitOrder, ByteOrder};    use dfdl_hir::builder::SchemaBuilder;
+    use dfdl_core::io::traits::{BitOrder, ByteOrder};
+    use dfdl_hir::builder::SchemaBuilder;
     // Compiled element/type/term IR nodes used to assemble test schemas directly.
     use dfdl_hir::ir::{CompiledElement, CompiledType, TermKind};
     // Qualified XML element/type names.
@@ -71,11 +72,11 @@ mod tests {
         // Explicit 4-byte big-endian binary framing with byte alignment.
         let props = dfdl_hir::ir::ResolvedProperties {
             // Binary wire encoding rather than text digits.
-            representation: dfdl_core::schema::types::Representation::Binary,
+            representation: dfdl_sir::types::Representation::Binary,
             // Most-significant byte first (`0x12` precedes `0x78`).
             byte_order: ByteOrder::BigEndian,
             // Fixed width taken directly from `length` (4 bytes by default).
-            length_kind: dfdl_core::schema::types::LengthKind::Explicit,
+            length_kind: dfdl_sir::types::LengthKind::Explicit,
             length: Some(4),
             // 1-byte alignment boundary.
             alignment: 1,
@@ -152,8 +153,8 @@ mod tests {
     /// - [DFDL 1.0 §16](https://daffodil.apache.org/docs/dfdl/#_Toc62570198) (Arrays and `occursCountKind`)
     #[test]
     fn test_kernel_occurs_count_fixed_array() {
-        use dfdl_core::schema::types::{OccursCountKind};
-        use dfdl_hir::ir::{CompiledSequence};
+        use dfdl_hir::ir::CompiledSequence;
+        use dfdl_sir::types::OccursCountKind;
 
         // Arrange: build a 3-element fixed text integer array inside an infix-comma sequence.
         let mut builder = SchemaBuilder::new();
@@ -170,9 +171,9 @@ mod tests {
         // Each `Item` reads/writes 2 text characters (`OccursCountKind::Fixed` fixes count at 3).
         let item_props = dfdl_hir::ir::ResolvedProperties {
             // Text digits (`"10"`, `"20"`, `"30"`).
-            representation: dfdl_core::schema::types::Representation::Text,
+            representation: dfdl_sir::types::Representation::Text,
             // Each element occupies exactly 2 characters.
-            length_kind: dfdl_core::schema::types::LengthKind::Explicit,
+            length_kind: dfdl_sir::types::LengthKind::Explicit,
             length: Some(2),
             // Array length is statically determined by `minOccurs`/`maxOccurs`.
             occurs_count_kind: OccursCountKind::Fixed,
@@ -197,7 +198,7 @@ mod tests {
             // Literal ASCII comma separates adjacent `Item` instances.
             separator_prop: Some(",".into()),
             // Infix places separators strictly between items (never leading or trailing).
-            separator_position: dfdl_core::schema::types::SeparatorPosition::Infix,
+            separator_position: dfdl_sir::types::SeparatorPosition::Infix,
             ..Default::default()
         };
         // Register the sequence container term with its separator properties.
@@ -294,8 +295,8 @@ mod tests {
         };
         // Explicit 2-char integer body preceded by literal initiator `"A:"`.
         let props_a = dfdl_hir::ir::ResolvedProperties {
-            representation: dfdl_core::schema::types::Representation::Text,
-            length_kind: dfdl_core::schema::types::LengthKind::Explicit,
+            representation: dfdl_sir::types::Representation::Text,
+            length_kind: dfdl_sir::types::LengthKind::Explicit,
             length: Some(2),
             // Initiator mismatch on `"B:42"` fails `BranchA` immediately before parsing digits.
             initiator_prop: Some("A:".into()),
@@ -321,8 +322,8 @@ mod tests {
         };
         // Explicit 2-char integer body preceded by literal initiator `"B:"`.
         let props_b = dfdl_hir::ir::ResolvedProperties {
-            representation: dfdl_core::schema::types::Representation::Text,
-            length_kind: dfdl_core::schema::types::LengthKind::Explicit,
+            representation: dfdl_sir::types::Representation::Text,
+            length_kind: dfdl_sir::types::LengthKind::Explicit,
             length: Some(2),
             // Initiator `"B:"` matches `"B:42"` after `BranchA` rolls back.
             initiator_prop: Some("B:".into()),
@@ -380,7 +381,8 @@ mod tests {
         // Assert (Parse): confirm only `BranchB` survived backtracking, carrying `Int(42)`.
         let root = doc.root.as_ref().unwrap();
         // Extract the single materialized choice child from `ChoiceRecord`.
-        let dfdl_core::infoset::tree::InfosetNode::Element(ref child) = root.children.first().unwrap();
+        let dfdl_core::infoset::tree::InfosetNode::Element(ref child) =
+            root.children.first().unwrap();
         assert_eq!(child.name.local_name, "BranchB");
         assert_eq!(
             child.state,
@@ -437,8 +439,8 @@ mod tests {
         };
         // Branch A parses `"99"` validly, then evaluates `{ fn:false() }` to reject the branch.
         let props_a = dfdl_hir::ir::ResolvedProperties {
-            representation: dfdl_core::schema::types::Representation::Text,
-            length_kind: dfdl_core::schema::types::LengthKind::Explicit,
+            representation: dfdl_sir::types::Representation::Text,
+            length_kind: dfdl_sir::types::LengthKind::Explicit,
             length: Some(2),
             // Discriminator failure forces PoU rollback even though `"99"` is a valid `xs:int`.
             discriminator: Some(alloc::string::String::from("{ fn:false() }")),
@@ -459,8 +461,8 @@ mod tests {
         };
         // Branch B evaluates `{ fn:true() }` and commits the enclosing PoU.
         let props_b = dfdl_hir::ir::ResolvedProperties {
-            representation: dfdl_core::schema::types::Representation::Text,
-            length_kind: dfdl_core::schema::types::LengthKind::Explicit,
+            representation: dfdl_sir::types::Representation::Text,
+            length_kind: dfdl_sir::types::LengthKind::Explicit,
             length: Some(2),
             // True discriminator resolves the choice Point of Uncertainty on `OptB`.
             discriminator: Some(alloc::string::String::from("{ fn:true() }")),
@@ -511,7 +513,8 @@ mod tests {
 
         // Assert: only `OptB` survives in `DiscRecord`'s children after `OptA` PoU rollback.
         let root = doc.root.as_ref().unwrap();
-        let dfdl_core::infoset::tree::InfosetNode::Element(ref child) = root.children.first().unwrap();
+        let dfdl_core::infoset::tree::InfosetNode::Element(ref child) =
+            root.children.first().unwrap();
         assert_eq!(child.name.local_name, "OptB");
     }
 
@@ -545,12 +548,12 @@ mod tests {
 
         // Configure literal nil detection for `"NIL"` over a 3-character explicit text field.
         let props = dfdl_hir::ir::ResolvedProperties {
-            representation: dfdl_core::schema::types::Representation::Text,
-            length_kind: dfdl_core::schema::types::LengthKind::Explicit,
+            representation: dfdl_sir::types::Representation::Text,
+            length_kind: dfdl_sir::types::LengthKind::Explicit,
             // 3 characters accommodates both `"NIL"` and 3-digit integers.
             length: Some(3),
             // Match exact string `"NIL"` rather than logical/character nil indicators.
-            nil_kind: dfdl_core::schema::types::NilKind::LiteralValue,
+            nil_kind: dfdl_sir::types::NilKind::LiteralValue,
             nil_value_prop: Some("NIL".into()),
             ..Default::default()
         };
@@ -623,12 +626,12 @@ mod tests {
 
         // Nillable 3-character text integer; non-`"NIL"` content falls through to numeric parsing.
         let props = dfdl_hir::ir::ResolvedProperties {
-            representation: dfdl_core::schema::types::Representation::Text,
-            length_kind: dfdl_core::schema::types::LengthKind::Explicit,
+            representation: dfdl_sir::types::Representation::Text,
+            length_kind: dfdl_sir::types::LengthKind::Explicit,
             // Explicit 3-character slice `"123"`.
             length: Some(3),
             // Parser checks `"123"` against `"NIL"` first, then falls back to `xs:int`.
-            nil_kind: dfdl_core::schema::types::NilKind::LiteralValue,
+            nil_kind: dfdl_sir::types::NilKind::LiteralValue,
             nil_value_prop: Some("NIL".into()),
             ..Default::default()
         };
@@ -706,7 +709,7 @@ mod tests {
         // Configure `LiteralValue` nil kind without supplying `nil_value_prop`.
         let props = dfdl_hir::ir::ResolvedProperties {
             // `LiteralValue` requires a non-empty `nil_value_prop` when unparsing `ElementState::Nil`.
-            nil_kind: dfdl_core::schema::types::NilKind::LiteralValue,
+            nil_kind: dfdl_sir::types::NilKind::LiteralValue,
             nil_value_prop: None, // Omitted `dfdl:nilValue` triggers an unparse error on `ElementState::Nil`.
             ..Default::default()
         };
@@ -743,7 +746,10 @@ mod tests {
         // Assert: unparser fails cleanly with `DFDLErrorKind::Unparse` rather than emitting invalid data.
         assert!(res.is_err());
         // Verify error kind indicates an unparse failure rather than schema or internal error.
-        assert_eq!(res.unwrap_err().kind, dfdl_core::error::DFDLErrorKind::Unparse);
+        assert_eq!(
+            res.unwrap_err().kind,
+            dfdl_core::error::DFDLErrorKind::Unparse
+        );
     }
 
     /// Verifies bidirectional text trimming (`both`) on parse and left-justified padding on unparse.
@@ -778,17 +784,17 @@ mod tests {
 
         // Configure symmetric space trimming (`Both`), pad char `' '`, and `Left` justification on unparse.
         let props = dfdl_hir::ir::ResolvedProperties {
-            representation: dfdl_core::schema::types::Representation::Text,
-            length_kind: dfdl_core::schema::types::LengthKind::Explicit,
+            representation: dfdl_sir::types::Representation::Text,
+            length_kind: dfdl_sir::types::LengthKind::Explicit,
             // Fixed 6-character field width for both parse and unparse.
             length: Some(6),
             // Strip leading and trailing pad characters before numeric parsing.
-            text_trim_kind: dfdl_core::schema::types::TextTrimKind::Both,
+            text_trim_kind: dfdl_sir::types::TextTrimKind::Both,
             // Enable character padding during unparse to reach `length`.
-            text_pad_kind: dfdl_core::schema::types::TextPadKind::PadChar,
+            text_pad_kind: dfdl_sir::types::TextPadKind::PadChar,
             text_pad_char: alloc::string::String::from(" "),
             // Left justification places pad spaces after `"42"` (`"42    "`).
-            text_number_justification: dfdl_core::schema::types::TextJustification::Left,
+            text_number_justification: dfdl_sir::types::TextJustification::Left,
             ..Default::default()
         };
 
@@ -864,14 +870,14 @@ mod tests {
 
         // Explicit 5-char string trimming leading `'0'` pad characters on parse.
         let props = dfdl_hir::ir::ResolvedProperties {
-            representation: dfdl_core::schema::types::Representation::Text,
-            length_kind: dfdl_core::schema::types::LengthKind::Explicit,
+            representation: dfdl_sir::types::Representation::Text,
+            length_kind: dfdl_sir::types::LengthKind::Explicit,
             // Fixed 5-character width (`"00123"` -> `"123"`).
             length: Some(5),
             // Only leading `'0'` characters are trimmed; trailing `'0'`s (if any) stay intact.
-            text_trim_kind: dfdl_core::schema::types::TextTrimKind::Head,
+            text_trim_kind: dfdl_sir::types::TextTrimKind::Head,
             // Pad back with `'0'` on unparse to restore 5-character field width.
-            text_pad_kind: dfdl_core::schema::types::TextPadKind::PadChar,
+            text_pad_kind: dfdl_sir::types::TextPadKind::PadChar,
             text_pad_char: alloc::string::String::from("0"),
             ..Default::default()
         };
@@ -949,7 +955,9 @@ mod tests {
         // Parse DFDL expression `{ 10 + 32 }` into `input_value_calc_prop`.
         let props = dfdl_hir::ir::ResolvedProperties {
             // `inputValueCalc` synthesizes the element value purely from expression evaluation.
-            input_value_calc_prop: Some(dfdl_core::schema::types::DfdlProp::parse_str("{ 10 + 32 }").unwrap()),
+            input_value_calc_prop: Some(
+                dfdl_sir::types::DfdlProp::parse_str("{ 10 + 32 }").unwrap(),
+            ),
             ..Default::default()
         };
 
@@ -1015,9 +1023,11 @@ mod tests {
         // Configure text representation with `dfdl:outputValueCalc="{ 50 + 50 }"`.
         let props = dfdl_hir::ir::ResolvedProperties {
             // Text representation formats the evaluated `100` as ASCII `"100"`.
-            representation: dfdl_core::schema::types::Representation::Text,
+            representation: dfdl_sir::types::Representation::Text,
             // `outputValueCalc` computes the outgoing wire value independently of infoset state.
-            output_value_calc_prop: Some(dfdl_core::schema::types::DfdlProp::parse_str("{ 50 + 50 }").unwrap()),
+            output_value_calc_prop: Some(
+                dfdl_sir::types::DfdlProp::parse_str("{ 50 + 50 }").unwrap(),
+            ),
             ..Default::default()
         };
 
@@ -1086,20 +1096,20 @@ mod tests {
 
         // Explicit 2-character text `xs:int` with expression assertion `{ 10 gt 5 }`.
         let props = dfdl_hir::ir::ResolvedProperties {
-            representation: dfdl_core::schema::types::Representation::Text,
-            length_kind: dfdl_core::schema::types::LengthKind::Explicit,
+            representation: dfdl_sir::types::Representation::Text,
+            length_kind: dfdl_sir::types::LengthKind::Explicit,
             length: Some(2),
             // Compiled expression assertion evaluated after parsing the element value.
-            asserts: alloc::vec![dfdl_core::schema::common::CompiledAssert {
+            asserts: alloc::vec![dfdl_sir::common::CompiledAssert {
                 // XPath/DFDL expression predicate (rather than regex pattern).
-                test_kind: dfdl_core::schema::types::TestKind::Expression,
+                test_kind: dfdl_sir::types::TestKind::Expression,
                 test_expr: alloc::string::String::from("{ 10 gt 5 }"),
                 // AST is compiled lazily or resolved via `test_expr` at runtime.
                 test_ast: None,
                 compiled_regex: None,
                 message: Some(alloc::string::String::from("Value must be > 5")),
                 // Treat assertion failure as a DFDL processing error.
-                failure_type: dfdl_core::schema::types::FailureType::ProcessingError,
+                failure_type: dfdl_sir::types::FailureType::ProcessingError,
             }],
             ..Default::default()
         };
@@ -1160,18 +1170,18 @@ mod tests {
 
         // Explicit 2-character text `xs:int` with failing expression assertion `{ 10 lt 5 }`.
         let props = dfdl_hir::ir::ResolvedProperties {
-            representation: dfdl_core::schema::types::Representation::Text,
-            length_kind: dfdl_core::schema::types::LengthKind::Explicit,
+            representation: dfdl_sir::types::Representation::Text,
+            length_kind: dfdl_sir::types::LengthKind::Explicit,
             length: Some(2),
             // `FailureType::ProcessingError` aborts parsing and propagates `message`.
-            asserts: alloc::vec![dfdl_core::schema::common::CompiledAssert {
-                test_kind: dfdl_core::schema::types::TestKind::Expression,
+            asserts: alloc::vec![dfdl_sir::common::CompiledAssert {
+                test_kind: dfdl_sir::types::TestKind::Expression,
                 test_expr: alloc::string::String::from("{ 10 lt 5 }"), // Evaluates to false after parsing `"42"`.
                 test_ast: None,
                 compiled_regex: None,
                 // Diagnostic string asserted on the returned `DFDLError`.
                 message: Some(alloc::string::String::from("Value must be > 5")),
-                failure_type: dfdl_core::schema::types::FailureType::ProcessingError,
+                failure_type: dfdl_sir::types::FailureType::ProcessingError,
             }],
             ..Default::default()
         };
@@ -1232,27 +1242,27 @@ mod tests {
 
         // Configure two assertions evaluated sequentially after parsing `MultiAssertVal`.
         let props = dfdl_hir::ir::ResolvedProperties {
-            representation: dfdl_core::schema::types::Representation::Text,
-            length_kind: dfdl_core::schema::types::LengthKind::Explicit,
+            representation: dfdl_sir::types::Representation::Text,
+            length_kind: dfdl_sir::types::LengthKind::Explicit,
             length: Some(2),
             asserts: alloc::vec![
                 // Rule 1 succeeds (`10 > 5`); execution must continue to Rule 2.
-                dfdl_core::schema::common::CompiledAssert {
-                    test_kind: dfdl_core::schema::types::TestKind::Expression,
+                dfdl_sir::common::CompiledAssert {
+                    test_kind: dfdl_sir::types::TestKind::Expression,
                     test_expr: alloc::string::String::from("{ 10 gt 5 }"),
                     test_ast: None,
                     compiled_regex: None,
                     message: Some(alloc::string::String::from("Rule 1 ok")),
-                    failure_type: dfdl_core::schema::types::FailureType::ProcessingError,
+                    failure_type: dfdl_sir::types::FailureType::ProcessingError,
                 },
                 // Rule 2 fails (`5 > 10` is false) and must supply the surfaced diagnostic message.
-                dfdl_core::schema::common::CompiledAssert {
-                    test_kind: dfdl_core::schema::types::TestKind::Expression,
+                dfdl_sir::common::CompiledAssert {
+                    test_kind: dfdl_sir::types::TestKind::Expression,
                     test_expr: alloc::string::String::from("{ 5 gt 10 }"),
                     test_ast: None,
                     compiled_regex: None,
                     message: Some(alloc::string::String::from("Rule 2 failed")),
-                    failure_type: dfdl_core::schema::types::FailureType::ProcessingError,
+                    failure_type: dfdl_sir::types::FailureType::ProcessingError,
                 },
             ],
             ..Default::default()
@@ -1310,9 +1320,11 @@ mod tests {
     fn test_kernel_hidden_group_element_suppression_and_unparsing() {
         // Explicit imports for unparser sink and compiled sequence IR helpers.
         use dfdl_core::io::sink::VecByteSink;
+        use dfdl_hir::ir::{
+            CompiledElement, CompiledSequence, CompiledType, ResolvedProperties, TermKind,
+        };
+        use dfdl_sir::types::{LengthKind, Representation};
         use dfdl_unparser::UnparserEngine;
-        use dfdl_core::schema::types::{LengthKind, Representation};
-        use dfdl_hir::ir::{CompiledElement, CompiledSequence, CompiledType, ResolvedProperties, TermKind};
 
         // Arrange: build a sequence pairing a hidden calculated header with a visible payload element.
         let mut builder = SchemaBuilder::new();
@@ -1335,7 +1347,7 @@ mod tests {
             // Marks element hidden so `ParserEngine` omits it from the returned public infoset.
             is_hidden: true,
             // Provides value `"99"` when unparsing a public infoset lacking `HeaderSecret`.
-            output_value_calc_prop: Some(dfdl_core::schema::types::DfdlProp::parse_str("{ 99 }").unwrap()),
+            output_value_calc_prop: Some(dfdl_sir::types::DfdlProp::parse_str("{ 99 }").unwrap()),
             ..Default::default()
         };
         // Register hidden header term before adding it to `CompiledSequence`.
@@ -1476,10 +1488,10 @@ mod tests {
         // Require 4 big-endian binary bytes for `xs:int`.
         let props = dfdl_hir::ir::ResolvedProperties {
             // Binary representation reads raw bytes from `BitReader`.
-            representation: dfdl_core::schema::types::Representation::Binary,
+            representation: dfdl_sir::types::Representation::Binary,
             byte_order: ByteOrder::BigEndian,
             // Explicit 4-byte requirement exceeds the 1-byte test buffer.
-            length_kind: dfdl_core::schema::types::LengthKind::Explicit,
+            length_kind: dfdl_sir::types::LengthKind::Explicit,
             length: Some(4),
             ..Default::default()
         };
@@ -1537,10 +1549,17 @@ mod tests {
         };
         // `encoding_prop` uses a dynamic expression returning a 6-bit packed encoding.
         let props = dfdl_hir::ir::ResolvedProperties {
-            representation: dfdl_core::schema::types::Representation::Text,
+            representation: dfdl_sir::types::Representation::Text,
             // Dynamic expression yields a sub-byte (6-bit) encoding, which is disallowed dynamically.
-            encoding_prop: dfdl_core::schema::types::DfdlProp::parse_with("{ 'X-DFDL-US-ASCII-6-BIT-PACKED' }", |s| dfdl_core::encoding::EncodingKind::parse_name(s).map_err(dfdl_core::encoding::encoding_error_to_dfdl)).unwrap(),
-            length_kind: dfdl_core::schema::types::LengthKind::Explicit,
+            encoding_prop: dfdl_sir::types::DfdlProp::parse_with(
+                "{ 'X-DFDL-US-ASCII-6-BIT-PACKED' }",
+                |s| {
+                    dfdl_core::encoding::EncodingKind::parse_name(s)
+                        .map_err(dfdl_core::encoding::encoding_error_to_dfdl)
+                },
+            )
+            .unwrap(),
+            length_kind: dfdl_sir::types::LengthKind::Explicit,
             // 2-character explicit length matching `"AB"`.
             length: Some(2),
             ..Default::default()
@@ -1556,13 +1575,19 @@ mod tests {
         let doc = dfdl_core::infoset::tree::InfosetDocument::with_root(
             dfdl_core::infoset::tree::InfosetElement::simple(
                 QName::local("Field"),
-                dfdl_core::infoset::state::ElementState::Value(DfdlValue::String(alloc::string::ToString::to_string("AB"))),
+                dfdl_core::infoset::state::ElementState::Value(DfdlValue::String(
+                    alloc::string::ToString::to_string("AB"),
+                )),
             ),
         );
 
         // Act: unparse document with dynamically evaluated 6-bit encoding.
         let sink = VecByteSink::new();
-        let mut writer = BitWriter::new(sink, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
+        let mut writer = BitWriter::new(
+            sink,
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
         // Unparser evaluates `encoding_prop` before writing `"AB"` and must reject 6-bit units.
         let mut unparser = UnparserEngine::new(&schema, &mut writer);
         let res = unparser.unparse_document(&doc);
@@ -1572,7 +1597,9 @@ mod tests {
         let err_msg = alloc::format!("{}", res.unwrap_err());
         // Verify exact dynamic-encoding constraint wording.
         assert!(
-            err_msg.contains("Only encodings with byte-sized code units can be computed via expressions"),
+            err_msg.contains(
+                "Only encodings with byte-sized code units can be computed via expressions"
+            ),
             "Expected dynamic encoding error, got: {}",
             err_msg
         );
@@ -1610,14 +1637,14 @@ mod tests {
         };
         // Use `length_prop` (`Constant(64)`) in `Bits` to trigger runtime bit-width bounds check for 32-bit `xs:int`.
         let props = dfdl_hir::ir::ResolvedProperties {
-            representation: dfdl_core::schema::types::Representation::Binary,
+            representation: dfdl_sir::types::Representation::Binary,
             // Standard two's-complement binary integer encoding.
-            binary_number_rep: dfdl_core::schema::types::BinaryNumberRep::Binary,
-            length_kind: dfdl_core::schema::types::LengthKind::Explicit,
+            binary_number_rep: dfdl_sir::types::BinaryNumberRep::Binary,
+            length_kind: dfdl_sir::types::LengthKind::Explicit,
             // Interpret `length_prop` in bits rather than bytes.
-            length_units: dfdl_core::schema::types::LengthUnits::Bits,
+            length_units: dfdl_sir::types::LengthUnits::Bits,
             // 64 bits exceeds `xs:int`'s 32-bit maximum width.
-            length_prop: Some(dfdl_core::schema::types::DfdlProp::Constant(64)),
+            length_prop: Some(dfdl_sir::types::DfdlProp::Constant(64)),
             ..Default::default()
         };
         // Register root term and compile Semantic IR.
@@ -1629,7 +1656,8 @@ mod tests {
 
         // Act: parse 8-byte buffer; bit-length guard must reject 64 bits for 32-bit `xs:int`.
         let src = SliceByteSource::new(&[0xFF; 8]);
-        let mut reader = BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
+        let mut reader =
+            BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         // Execute parser; enough bytes exist (64 bits), isolating the type bit-width check.
         let mut parser = ParserEngine::new(&schema, &mut reader);
         let res_parse = parser.parse_document();
@@ -1676,43 +1704,55 @@ mod tests {
         };
         // Set `text_standard_base: 16` with 2-character explicit text length.
         let props = dfdl_hir::ir::ResolvedProperties {
-            representation: dfdl_core::schema::types::Representation::Text,
+            representation: dfdl_sir::types::Representation::Text,
             // Hexadecimal text number representation forbids signs in DFDL 1.0.
             text_standard_base: 16,
-            length_kind: dfdl_core::schema::types::LengthKind::Explicit,
+            length_kind: dfdl_sir::types::LengthKind::Explicit,
             // Width 2 accommodates `"-0"` in the parse failure check.
             length: Some(2),
             ..Default::default()
         };
         // Compile schema for `Base16Num`.
         let root_id = builder
-            .add_term_with_props(QName::local("Base16Num"), TermKind::Element(elem), props.clone())
+            .add_term_with_props(
+                QName::local("Base16Num"),
+                TermKind::Element(elem),
+                props.clone(),
+            )
             .unwrap();
         builder.set_root(root_id);
         let schema = builder.build_semantic().unwrap();
 
         // Act & Assert (Parse): leading `'-'` in base-16 text is prohibited by DFDL §13.6.
         let src = SliceByteSource::new(b"-0");
-        let mut reader = BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
+        let mut reader =
+            BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         // Execute parser against signed hexadecimal text input `"-0"`.
         let mut parser = ParserEngine::new(&schema, &mut reader);
         let res = parser.parse_document();
         // Verify parse fails with the non-base-10 leading-sign diagnostic.
         assert!(res.is_err());
-        assert!(alloc::format!("{}", res.unwrap_err()).contains("Non-base 10 representation cannot contain leading sign"));
+        assert!(alloc::format!("{}", res.unwrap_err())
+            .contains("Non-base 10 representation cannot contain leading sign"));
 
         // Act & Assert (Unparse): negative integer `-1` cannot be formatted in base 16.
         let sink = VecByteSink::new();
-        let mut writer = BitWriter::new(sink, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
+        let mut writer = BitWriter::new(
+            sink,
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
         // Bind unparser to `writer` and invoke text serialization directly with `-1`.
         let mut unparser = UnparserEngine::new(&schema, &mut writer);
         let val = DfdlValue::Int(-1);
         // Fetch compiled `SemanticTerm` directly to invoke text-value serialization helper.
         let root_term = schema.semantic_term(root_id).unwrap();
-        let res_unparse = unparser.unparse_text_value_for_type_with_trunc_for_test(&val, root_term, None, true);
+        let res_unparse =
+            unparser.unparse_text_value_for_type_with_trunc_for_test(&val, root_term, None, true);
         // Verify unparse fails with the negative-value diagnostic.
         assert!(res_unparse.is_err());
-        assert!(alloc::format!("{}", res_unparse.unwrap_err()).contains("Unable to unparse negative value"));
+        assert!(alloc::format!("{}", res_unparse.unwrap_err())
+            .contains("Unable to unparse negative value"));
     }
 
     /// Verifies that mandatory byte-alignment enforcement rejects byte-sized charsets starting on an unaligned bit offset.
@@ -1745,16 +1785,20 @@ mod tests {
             default_value: None,
         };
         let elem1_props = dfdl_hir::ir::ResolvedProperties {
-            representation: dfdl_core::schema::types::Representation::Binary,
-            length_kind: dfdl_core::schema::types::LengthKind::Explicit,
+            representation: dfdl_sir::types::Representation::Binary,
+            length_kind: dfdl_sir::types::LengthKind::Explicit,
             // Consume exactly 4 bits so the following element begins mid-byte.
             length: Some(4),
-            length_units: dfdl_core::schema::types::LengthUnits::Bits,
+            length_units: dfdl_sir::types::LengthUnits::Bits,
             ..Default::default()
         };
         // Register `fourBits` so sequence `seq` can reference it first.
         let elem1_id = builder
-            .add_term_with_props(QName::local("fourBits"), TermKind::Element(elem1), elem1_props)
+            .add_term_with_props(
+                QName::local("fourBits"),
+                TermKind::Element(elem1),
+                elem1_props,
+            )
             .unwrap();
 
         // Second element is a 3-byte ASCII string whose byte-sized charset requires byte alignment.
@@ -1768,16 +1812,16 @@ mod tests {
         };
         // `AlignmentKind::Manual` suppresses automatic alignment fill, exposing bit offset 4 to ASCII charset checks.
         let elem2_props = dfdl_hir::ir::ResolvedProperties {
-            representation: dfdl_core::schema::types::Representation::Text,
+            representation: dfdl_sir::types::Representation::Text,
             // ASCII requires 8-bit byte alignment before reading characters.
             encoding: dfdl_core::encoding::EncodingKind::Ascii,
-            length_kind: dfdl_core::schema::types::LengthKind::Explicit,
+            length_kind: dfdl_sir::types::LengthKind::Explicit,
             length: Some(3),
-            length_units: dfdl_core::schema::types::LengthUnits::Bytes,
+            length_units: dfdl_sir::types::LengthUnits::Bytes,
             // Specify 8-bit alignment, but disable automatic insertion of alignment fill bits.
             alignment: 8,
-            alignment_units: dfdl_core::schema::types::AlignmentUnits::Bits,
-            alignment_kind: dfdl_core::schema::types::AlignmentKind::Manual,
+            alignment_units: dfdl_sir::types::AlignmentUnits::Bits,
+            alignment_kind: dfdl_sir::types::AlignmentKind::Manual,
             ..Default::default()
         };
         // Register `str` as the second sequence member.
@@ -1803,7 +1847,11 @@ mod tests {
             default_value: None,
         };
         let root_id = builder
-            .add_term_with_props(QName::local("root"), TermKind::Element(root_elem), Default::default())
+            .add_term_with_props(
+                QName::local("root"),
+                TermKind::Element(root_elem),
+                Default::default(),
+            )
             .unwrap();
 
         // Compile Semantic IR with manual alignment preserved on `str`.
@@ -1812,7 +1860,8 @@ mod tests {
 
         // Act: parse 4 bytes; after `fourBits`, `str` starts at bit 5 (1-based), violating byte alignment.
         let src = SliceByteSource::new(&[0xF3, 0x34, 0x35, 0x36]);
-        let mut reader = BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
+        let mut reader =
+            BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         // `fourBits` consumes `0xF`, leaving reader at 0-based bit offset 4 before `str`.
         let mut parser = ParserEngine::new(&schema, &mut reader);
         let res = parser.parse_document();
@@ -1821,7 +1870,11 @@ mod tests {
         assert!(res.is_err());
         let err_msg = alloc::format!("{}", res.unwrap_err());
         // Verify both alignment failure reason and 1-based bit index (`5`) are reported.
-        assert!(err_msg.contains("charset not byte aligned"), "got: {}", err_msg);
+        assert!(
+            err_msg.contains("charset not byte aligned"),
+            "got: {}",
+            err_msg
+        );
         assert!(err_msg.contains("5"), "got: {}", err_msg);
     }
 
@@ -1856,16 +1909,20 @@ mod tests {
             default_value: None,
         };
         let item_props = dfdl_hir::ir::ResolvedProperties {
-            representation: dfdl_core::schema::types::Representation::Text,
+            representation: dfdl_sir::types::Representation::Text,
             // Items are delimited by the enclosing sequence's `,` separator.
-            length_kind: dfdl_core::schema::types::LengthKind::Delimited,
+            length_kind: dfdl_sir::types::LengthKind::Delimited,
             // Occurrence count inferred from stream separators up to `maxOccurs`.
-            occurs_count_kind: dfdl_core::schema::types::OccursCountKind::Implicit,
+            occurs_count_kind: dfdl_sir::types::OccursCountKind::Implicit,
             ..Default::default()
         };
         // Register `Item` element and sequence container, then compile Semantic IR.
         let item_id = builder
-            .add_term_with_props(QName::local("Item"), TermKind::Element(item_elem), item_props)
+            .add_term_with_props(
+                QName::local("Item"),
+                TermKind::Element(item_elem),
+                item_props,
+            )
             .unwrap();
 
         // Sequence enforces infix `,` with `SeparatorSuppressionPolicy::Never`.
@@ -1874,9 +1931,9 @@ mod tests {
         });
         let seq_props = dfdl_hir::ir::ResolvedProperties {
             separator_prop: Some(",".into()),
-            separator_position: dfdl_core::schema::types::SeparatorPosition::Infix,
+            separator_position: dfdl_sir::types::SeparatorPosition::Infix,
             // `Never` forbids omitting separators even for optional trailing occurrences.
-            separator_suppression_policy: dfdl_core::schema::types::SeparatorSuppressionPolicy::Never,
+            separator_suppression_policy: dfdl_sir::types::SeparatorSuppressionPolicy::Never,
             ..Default::default()
         };
         let seq_id = builder
@@ -1893,7 +1950,11 @@ mod tests {
             default_value: None,
         };
         let root_id = builder
-            .add_term_with_props(QName::local("root"), TermKind::Element(root_elem), Default::default())
+            .add_term_with_props(
+                QName::local("root"),
+                TermKind::Element(root_elem),
+                Default::default(),
+            )
             .unwrap();
 
         // Mark `root` as entry point and build Semantic IR.
@@ -1902,7 +1963,11 @@ mod tests {
 
         // Act & Assert (Case 1): only 2 occurrences `"a,b"` fails because `'never'` forbids suppressing trailing slots up to `maxOccurs (3)`.
         let src1 = SliceByteSource::new(b"a,b");
-        let mut reader1 = BitReader::new(src1, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
+        let mut reader1 = BitReader::new(
+            src1,
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
         // Execute parser on under-populated delimited sequence.
         let mut parser1 = ParserEngine::new(&schema, &mut reader1);
         let res1 = parser1.parse_document();
@@ -1914,7 +1979,11 @@ mod tests {
 
         // Act & Assert (Case 2): all 3 occurrences `"a,b,c"` satisfies `maxOccurs` and succeeds.
         let src2 = SliceByteSource::new(b"a,b,c");
-        let mut reader2 = BitReader::new(src2, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
+        let mut reader2 = BitReader::new(
+            src2,
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
         // Execute parser on fully populated 3-element delimited sequence.
         let mut parser2 = ParserEngine::new(&schema, &mut reader2);
         let res2 = parser2.parse_document();
@@ -1953,11 +2022,11 @@ mod tests {
         };
         // Configure `e1` to read exactly 1 bit in binary representation.
         let elem_props = dfdl_hir::ir::ResolvedProperties {
-            representation: dfdl_core::schema::types::Representation::Binary,
-            length_kind: dfdl_core::schema::types::LengthKind::Explicit,
+            representation: dfdl_sir::types::Representation::Binary,
+            length_kind: dfdl_sir::types::LengthKind::Explicit,
             // Single-bit payload tests sub-byte bit-limit accounting.
             length: Some(1),
-            length_units: dfdl_core::schema::types::LengthUnits::Bits,
+            length_units: dfdl_sir::types::LengthUnits::Bits,
             ..Default::default()
         };
         // Compile single-bit `e1` schema.
@@ -1969,7 +2038,8 @@ mod tests {
 
         // Act & Assert (Case 1): `bit_limit = Some(2)` leaves 1 unconsumed bit, triggering leftover-data error.
         let src = SliceByteSource::new(&[0xC0]);
-        let mut reader = BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
+        let mut reader =
+            BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         // Restrict reader to 2 significant bits inside the 1-byte backing slice.
         reader.set_bit_limit(Some(2));
         // Execute parser; consuming 1 bit leaves 1 bit unconsumed before the 2-bit limit.
@@ -1987,23 +2057,28 @@ mod tests {
 
         // Act & Assert (Case 2): `bit_limit = Some(1)` matches the 1-bit element exactly and succeeds.
         let src2 = SliceByteSource::new(&[0x80]);
-        let mut reader2 = BitReader::new(src2, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
+        let mut reader2 = BitReader::new(
+            src2,
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
         // Cap stream at exactly 1 bit so `e1` consumes the entire logical input.
         reader2.set_bit_limit(Some(1));
         let mut parser2 = ParserEngine::new(&schema, &mut reader2);
         // Zero leftover bits -> document parse completes cleanly.
         assert!(parser2.parse_document().is_ok());
     }
-
 }
 
 mod registry_integration {
     use alloc::sync::Arc;
     use dfdl_core::error::{DFDLErrorKind, DFDLResult};
-    use dfdl_expression::ExprContext;
     use dfdl_core::infoset::DfdlValue;
-    use dfdl_core::kernel::layer::{Layer, LayerParseContext, LayerParseInput, LayerRegistry, LayerUnparseContext};
+    use dfdl_core::kernel::layer::{
+        Layer, LayerParseContext, LayerParseInput, LayerRegistry, LayerUnparseContext,
+    };
     use dfdl_core::types::QName;
+    use dfdl_expression::ExprContext;
     /// Verifies end-to-end parser and unparser execution with a custom local
     /// `LayerRegistry`, and confirms an explicit empty registry strictly
     /// isolates an engine from globally registered layers.
@@ -2018,12 +2093,14 @@ mod registry_integration {
         use dfdl_core::io::sink::VecByteSink;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_parser::ParserEngine;
-        use dfdl_unparser::UnparserEngine;
-        use dfdl_hir::builder::SchemaBuilder;
-        use dfdl_core::schema::types::{DfdlProp, LengthKind, LengthUnits, Representation};
-        use dfdl_hir::ir::{CompiledElement, CompiledSequence, CompiledType, ResolvedProperties, TermKind};
         use dfdl_core::types::QName;
+        use dfdl_hir::builder::SchemaBuilder;
+        use dfdl_hir::ir::{
+            CompiledElement, CompiledSequence, CompiledType, ResolvedProperties, TermKind,
+        };
+        use dfdl_parser::ParserEngine;
+        use dfdl_sir::types::{DfdlProp, LengthKind, LengthUnits, Representation};
+        use dfdl_unparser::UnparserEngine;
 
         /// Test layer performing bitwise `0xFF` inversion on transformed streams.
         struct XorInvertLayer;
@@ -2146,8 +2223,12 @@ mod registry_integration {
             .parse_document()
             .unwrap();
         let root = parsed.root.as_ref().unwrap();
-        let dfdl_core::infoset::tree::InfosetNode::Element(leaf_el) = root.children.first().unwrap();
-        assert_eq!(leaf_el.state, ElementState::Value(DfdlValue::String("AB".into())));
+        let dfdl_core::infoset::tree::InfosetNode::Element(leaf_el) =
+            root.children.first().unwrap();
+        assert_eq!(
+            leaf_el.state,
+            ElementState::Value(DfdlValue::String("AB".into()))
+        );
 
         // Act & Assert (unparse): `"AB"` re-encodes back to the exact `0xFF`-XORed wire bytes.
         let doc = make_doc("AB");
@@ -2209,14 +2290,18 @@ mod registry_integration {
     fn test_engines_with_function_registry_and_static_aliased_validation() {
         use alloc::sync::Arc;
         use dfdl_core::expr::parse_expr;
-use dfdl_expression::{FunctionRegistry, UserDefinedFunction};
-        use dfdl_core::infoset::{InfosetDocument, InfosetElement, ElementState};
-        use dfdl_core::io::{BitOrder, BitReader, BitWriter, ByteOrder, SliceByteSource, VecByteSink};
-        use dfdl_parser::ParserEngine;
-        use dfdl_unparser::UnparserEngine;
+        use dfdl_core::infoset::{ElementState, InfosetDocument, InfosetElement};
+        use dfdl_core::io::{
+            BitOrder, BitReader, BitWriter, ByteOrder, SliceByteSource, VecByteSink,
+        };
+        use dfdl_expression::{FunctionRegistry, UserDefinedFunction};
         use dfdl_hir::builder::SchemaBuilder;
-        use dfdl_core::schema::types::{DfdlProp, LengthKind, Representation};
-        use dfdl_hir::ir::{CompiledElement, CompiledSequence, CompiledType, ResolvedProperties, TermKind};
+        use dfdl_hir::ir::{
+            CompiledElement, CompiledSequence, CompiledType, ResolvedProperties, TermKind,
+        };
+        use dfdl_parser::ParserEngine;
+        use dfdl_sir::types::{DfdlProp, LengthKind, Representation};
+        use dfdl_unparser::UnparserEngine;
 
         /// Test UDF converting its single stringified argument to ASCII/Unicode uppercase.
         struct ShoutFn;
@@ -2264,7 +2349,10 @@ use dfdl_expression::{FunctionRegistry, UserDefinedFunction};
         // Bind `custom:` to the UDF namespace and `xs:` to XML Schema for compiled schema terms.
         let ns_list = alloc::vec![
             (String::from("custom"), String::from("urn:test:engine-udfs")),
-            (String::from("xs"), String::from(dfdl_expression::functions::XSD_NS)),
+            (
+                String::from("xs"),
+                String::from(dfdl_expression::functions::XSD_NS)
+            ),
         ];
 
         // 1. `ParserEngine::with_function_registry` evaluating `dfdl:inputValueCalc="{ custom:shout('hello') }"`.
@@ -2281,10 +2369,8 @@ use dfdl_expression::{FunctionRegistry, UserDefinedFunction};
         };
         // Parse `{ custom:shout('hello') }` into an AST-backed `DfdlProp`.
         let ivc_raw = "{ custom:shout('hello') }";
-        ivc_props.input_value_calc_prop = Some(DfdlProp::expression(
-            ivc_raw,
-            parse_expr(ivc_raw).unwrap(),
-        ));
+        ivc_props.input_value_calc_prop =
+            Some(DfdlProp::expression(ivc_raw, parse_expr(ivc_raw).unwrap()));
         // Compile a single calculated string leaf `/root/msg` (`minOccurs=1, maxOccurs=1`) inside an inline sequence.
         let ivc_leaf = pb
             .add_term_with_props(
@@ -2347,7 +2433,10 @@ use dfdl_expression::{FunctionRegistry, UserDefinedFunction};
         // Assert: `/root/msg` received `"HELLO"` from `custom:shout('hello')`.
         let root_el = doc.root.as_ref().unwrap();
         let dfdl_core::infoset::InfosetNode::Element(msg_el) = &root_el.children[0];
-        assert_eq!(msg_el.state, ElementState::Value(DfdlValue::String(String::from("HELLO"))));
+        assert_eq!(
+            msg_el.state,
+            ElementState::Value(DfdlValue::String(String::from("HELLO")))
+        );
 
         // 2. `UnparserEngine::with_function_registry` evaluating `dfdl:outputValueCalc="{ custom:shout('ok') }"`.
         // Configure explicit 2-byte text representation so `"OK"` serializes as 2 ASCII bytes.
@@ -2365,10 +2454,8 @@ use dfdl_expression::{FunctionRegistry, UserDefinedFunction};
         };
         // Parse `{ custom:shout('ok') }` into `output_value_calc_prop`.
         let ovc_raw = "{ custom:shout('ok') }";
-        ovc_props.output_value_calc_prop = Some(DfdlProp::expression(
-            ovc_raw,
-            parse_expr(ovc_raw).unwrap(),
-        ));
+        ovc_props.output_value_calc_prop =
+            Some(DfdlProp::expression(ovc_raw, parse_expr(ovc_raw).unwrap()));
         // Compile a 2-byte explicit-length calculated element `/root/msg` for unparsing.
         let ovc_leaf = ub
             .add_term_with_props(
@@ -2419,10 +2506,12 @@ use dfdl_expression::{FunctionRegistry, UserDefinedFunction};
         let mut u_root_el = InfosetElement::complex(QName::local("root"));
         // Attach `/root/msg` child carrying placeholder `"xx"` to confirm OVC recomputation overrides it.
         u_root_el
-            .try_add_child(dfdl_core::infoset::InfosetNode::Element(InfosetElement::simple(
-                QName::local("msg"),
-                ElementState::Value(DfdlValue::String(String::from("xx"))),
-            )))
+            .try_add_child(dfdl_core::infoset::InfosetNode::Element(
+                InfosetElement::simple(
+                    QName::local("msg"),
+                    ElementState::Value(DfdlValue::String(String::from("xx"))),
+                ),
+            ))
             .unwrap();
         let udoc = InfosetDocument::with_root(u_root_el);
         // Unparse into an in-memory sink with `UnparserEngine::with_function_registry`.
@@ -2456,10 +2545,8 @@ use dfdl_expression::{FunctionRegistry, UserDefinedFunction};
         };
         // Attach invalid 2-arg `myfn:abs(1, 2)` expression to `input_value_calc_prop`.
         let bad_raw = "{ myfn:abs(1, 2) }";
-        bad_props.input_value_calc_prop = Some(DfdlProp::expression(
-            bad_raw,
-            parse_expr(bad_raw).unwrap(),
-        ));
+        bad_props.input_value_calc_prop =
+            Some(DfdlProp::expression(bad_raw, parse_expr(bad_raw).unwrap()));
         // Build single-root HIR and lower semantic model for static path/expression validation.
         let bad_root = sb
             .add_term_with_props(
@@ -2480,8 +2567,7 @@ use dfdl_expression::{FunctionRegistry, UserDefinedFunction};
         // Finalize HIR and lower semantic state before running `validate_query_style_paths`.
         sb.set_root(bad_root);
         let bad_hir = sb.build().unwrap();
-        let mut bad_semantic =
-            dfdl_hir::SemanticLowerer::lower_ref(&bad_hir).unwrap();
+        let mut bad_semantic = dfdl_hir::SemanticLowerer::lower_ref(&bad_hir).unwrap();
         // Assert static validation rejects the 2-arg `abs` call and preserves the `myfn:abs` QName in the error.
         // Confirms static arity errors surface during HIR validation prior to runtime parsing.
         let val_err = bad_hir

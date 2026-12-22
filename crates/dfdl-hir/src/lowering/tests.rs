@@ -78,25 +78,27 @@
 extern crate alloc;
 use alloc::vec;
 
-use dfdl_core::schema::semantic::analysis::{BitLengthBounds, EffectFlags, Presence, Requirement};
-use dfdl_core::schema::semantic::choice::{ChoiceParseDispatch, ChoiceUnparseMatch};
-use dfdl_core::schema::semantic::codec::PhysicalCodecPlan;
-use dfdl_core::schema::semantic::expr_plan::{DependencyDirection, ExprOrigin, PathDependencyKind, StaticExprType};
-use dfdl_core::schema::semantic::framing::{ContentBoundary, DelimiterKind, FramingPlan};
-use dfdl_core::schema::semantic::lowering::SemanticSchema;
-use dfdl_core::schema::semantic::sequence::{
-    separator_obligation, DefaultSynthesisKind, OccurrencePlan, OccurrenceReprState,
-    SeparatorContext, SeparatorObligation,
+use crate::ir::{
+    AlignmentKind, AlignmentUnits, BinaryBooleanRep, BinaryCalendarRep, BinaryFloatRep,
+    BinaryNumberRep, CompiledChoice, CompiledElement, CompiledSequence, CompiledTerm, CompiledType,
+    DfdlProp, LengthKind, LengthUnits, NodeId, OccursCountKind, Representation, ResolvedProperties,
+    SeparatorPosition, SeparatorSuppressionPolicy, SequenceKind, TermKind, TextNumberRep,
+    TextTrimKind,
 };
 use dfdl_core::encoding::EncodingKind;
 use dfdl_infoset::{DfdlSimpleType, DfdlValue};
 use dfdl_io::io::traits::ByteOrder;
-use crate::ir::{
-    AlignmentKind, AlignmentUnits, BinaryBooleanRep, BinaryCalendarRep, BinaryFloatRep,
-    BinaryNumberRep, CompiledChoice, CompiledElement, CompiledSequence, CompiledTerm,
-    CompiledType, DfdlProp, LengthKind, LengthUnits, NodeId, OccursCountKind, Representation,
-    ResolvedProperties, SeparatorPosition, SeparatorSuppressionPolicy, SequenceKind, TermKind,
-    TextNumberRep, TextTrimKind,
+use dfdl_sir::semantic::analysis::{BitLengthBounds, EffectFlags, Presence, Requirement};
+use dfdl_sir::semantic::choice::{ChoiceParseDispatch, ChoiceUnparseMatch};
+use dfdl_sir::semantic::codec::PhysicalCodecPlan;
+use dfdl_sir::semantic::expr_plan::{
+    DependencyDirection, ExprOrigin, PathDependencyKind, StaticExprType,
+};
+use dfdl_sir::semantic::framing::{ContentBoundary, DelimiterKind, FramingPlan};
+use dfdl_sir::semantic::lowering::SemanticSchema;
+use dfdl_sir::semantic::sequence::{
+    separator_obligation, DefaultSynthesisKind, OccurrencePlan, OccurrenceReprState,
+    SeparatorContext, SeparatorObligation,
 };
 use dfdl_types::QName;
 
@@ -207,7 +209,9 @@ fn test_physical_codec_plan_classification() {
             implicit_bits: 32,
             explicit_bits: Some(12),
             dynamic_length: false,
-            byte_order: dfdl_core::schema::semantic::expr_plan::RuntimeValue::Static(ByteOrder::LittleEndian),
+            byte_order: dfdl_sir::semantic::expr_plan::RuntimeValue::Static(
+                ByteOrder::LittleEndian
+            ),
             ..
         }
     ));
@@ -306,7 +310,10 @@ fn test_physical_codec_plan_classification() {
     packed_props.binary_number_rep = BinaryNumberRep::Bcd;
     assert!(matches!(
         super::codec::codec_from_simple_type(DfdlSimpleType::Long, &packed_props),
-        PhysicalCodecPlan::BinaryBcd { virtual_point: 0, .. }
+        PhysicalCodecPlan::BinaryBcd {
+            virtual_point: 0,
+            ..
+        }
     ));
 
     // Arrange & Assert: `BinaryMilliseconds` calendar lowers to `PhysicalCodecPlan::BinaryCalendar`.
@@ -370,7 +377,7 @@ fn test_semantic_lowering_bounds_presence_and_constant_fast_path_guards() {
         representation: Representation::Binary,
         // 1-bit alignment means every bit offset is already aligned (`pad_bits == 0`).
         alignment: 1,
-        alignment_units: dfdl_core::schema::types::AlignmentUnits::Bits,
+        alignment_units: dfdl_sir::types::AlignmentUnits::Bits,
         alignment_kind: AlignmentKind::Automatic,
         // Implicit length delegates bit width to the simple type's intrinsic size (e.g., 32 bits for `xs:int`).
         length_kind: LengthKind::Implicit,
@@ -419,7 +426,15 @@ fn test_semantic_lowering_bounds_presence_and_constant_fast_path_guards() {
 
     // Instantiate individual simple element terms (`NodeId(0..=5)`).
     // NodeId(0): required 32-bit implicit signed Int (`bit_length = Exact(32)`).
-    let t_a = simple_elem_term(0, "a", DfdlSimpleType::Int, 1, Some(1), false, clean_bin.clone());
+    let t_a = simple_elem_term(
+        0,
+        "a",
+        DfdlSimpleType::Int,
+        1,
+        Some(1),
+        false,
+        clean_bin.clone(),
+    );
     // NodeId(1): required 4-bit explicit signed Byte (`bit_length = Exact(4)`).
     let t_b = simple_elem_term(
         1,
@@ -507,7 +522,9 @@ fn test_semantic_lowering_bounds_presence_and_constant_fast_path_guards() {
     // Even though `NodeId(3)` is a 32-bit `xs:int`, evaluating `outputValueCalc` on unparse may suspend.
     let ovc_an = sem.term_analysis(NodeId(3)).unwrap();
     assert!(ovc_an.can_suspend);
-    assert!(ovc_an.local_effects.contains(EffectFlags::HAS_OUTPUT_VALUE_CALC));
+    assert!(ovc_an
+        .local_effects
+        .contains(EffectFlags::HAS_OUTPUT_VALUE_CALC));
     assert_eq!(ovc_an.constant_content_and_value_bits(), None);
 
     // Assert: `xs:hexBinary` has `Exact(32)` content bits, yet disables `constant_content_and_value_bits()`
@@ -633,7 +650,7 @@ fn test_boolean_and_float_constant_len_checks() {
         // Explicit 8-bit binary representation; width alone is constant, but rep decoding is ambiguous.
         representation: Representation::Binary,
         alignment: 1,
-        alignment_units: dfdl_core::schema::types::AlignmentUnits::Bits,
+        alignment_units: dfdl_sir::types::AlignmentUnits::Bits,
         length_kind: LengthKind::Explicit,
         length: Some(8),
         length_units: LengthUnits::Bits,
@@ -643,7 +660,15 @@ fn test_boolean_and_float_constant_len_checks() {
     bad_bool.boolean_mut().binary_boolean_true_rep = BinaryBooleanRep::Value(5);
     bad_bool.boolean_mut().binary_boolean_false_rep = BinaryBooleanRep::Value(5);
     // Lower into leaf `NodeId(0)` as a required scalar `xs:boolean`.
-    let bad_bool_term = simple_elem_term(0, "bb", DfdlSimpleType::Boolean, 1, Some(1), false, bad_bool);
+    let bad_bool_term = simple_elem_term(
+        0,
+        "bb",
+        DfdlSimpleType::Boolean,
+        1,
+        Some(1),
+        false,
+        bad_bool,
+    );
 
     // Arrange: implicit-length IBM 390 hex float (`BinaryFloatRep::Ibm390Hex`).
     // IBM hex floats use non-IEEE conversion rules and do not qualify for constant fast path.
@@ -651,14 +676,15 @@ fn test_boolean_and_float_constant_len_checks() {
         representation: Representation::Binary,
         // 1-bit alignment in bit units with implicit 32-bit float width (`binaryFloatRep="ibm390Hex"`).
         alignment: 1,
-        alignment_units: dfdl_core::schema::types::AlignmentUnits::Bits,
+        alignment_units: dfdl_sir::types::AlignmentUnits::Bits,
         length_kind: LengthKind::Implicit,
         ..Default::default()
     };
     // IBM System/390 hex float encoding precludes trivial fixed-bit constant caching.
     ibm_float.ext_mut().binary_float_rep = BinaryFloatRep::Ibm390Hex;
     // Lower into leaf `NodeId(1)` alongside `bad_bool_term` (`NodeId(0)`).
-    let ibm_float_term = simple_elem_term(1, "f", DfdlSimpleType::Float, 1, Some(1), false, ibm_float);
+    let ibm_float_term =
+        simple_elem_term(1, "f", DfdlSimpleType::Float, 1, Some(1), false, ibm_float);
 
     // Assert: both degenerate boolean and IBM float disallow constant fast path (`None`).
     // Lowering inspects boolean rep uniqueness and IEEE float compatibility before caching bit widths.
@@ -772,7 +798,8 @@ fn test_gate2_framing_plan_skip_alignment_boundaries_and_representation() {
         ..Default::default()
     };
     let def_fp = super::framing::framing_plan_from_properties(&default_props, false);
-    // 1 byte normalizes to 8 bits, with no multi-unit alignment flag set.
+    // 1 byte normalizes to 8 bits, without spuriously setting `has_explicit_multi_unit_alignment`
+    // or `implies_representation()` (which governs static empty-complex rollback).
     assert_eq!(def_fp.alignment_bits, 8);
     assert!(!def_fp.has_explicit_multi_unit_alignment);
     assert!(!def_fp.implies_representation());
@@ -815,7 +842,10 @@ fn test_gate2_framing_plan_skip_alignment_boundaries_and_representation() {
     // Offset 8 requires 24 padding bits (`32 - (8 % 32)`) to reach the 32-bit boundary.
     assert_eq!(fp.alignment_pad_bits(8), 24);
     // Verify delimiter classification and explicit bit boundary.
-    assert_eq!(fp.initiator, DelimiterKind::Static(dfdl_core::schema::semantic::framing::StaticDelimId(0)));
+    assert_eq!(
+        fp.initiator,
+        DelimiterKind::Static(dfdl_sir::semantic::framing::StaticDelimId(0))
+    );
     assert_eq!(fp.terminator, DelimiterKind::Dynamic);
     assert_eq!(fp.separator, DelimiterKind::None);
     assert_eq!(fp.content_boundary, ContentBoundary::FixedBits(48));
@@ -979,7 +1009,10 @@ fn test_gate2_choice_plan_parse_dispatch_and_unparse_upa_and_empty_branch() {
 
     // Assert: Direct dispatch resolves literal tokens, entity-decoded spaces, and numeric ranges.
     // Confirm `ChoiceDispatchKey` expression switched the choice into `Direct` mode.
-    assert!(matches!(cp.parse_dispatch, ChoiceParseDispatch::Direct { .. }));
+    assert!(matches!(
+        cp.parse_dispatch,
+        ChoiceParseDispatch::Direct { .. }
+    ));
     // Exact string key `"1"` and DFDL entity `%SP;` (`" "`) both resolve to `NodeId(0)`.
     assert_eq!(cp.lookup_dispatch_key("1"), Some(NodeId(0)));
     assert_eq!(cp.lookup_dispatch_key(" "), Some(NodeId(0)));
@@ -1012,8 +1045,16 @@ fn test_gate2_choice_plan_parse_dispatch_and_unparse_upa_and_empty_branch() {
     // and both `NodeId(3)` and its enclosing sequence `NodeId(4)` report `can_be_empty_on_unparse`.
     // Empty-branch fallback enables unparse when no branch element appears in the infoset.
     assert_eq!(cp.default_empty_branch, Some(NodeId(3)));
-    assert!(sem.term_analysis(NodeId(3)).unwrap().can_be_empty_on_unparse);
-    assert!(sem.term_analysis(NodeId(4)).unwrap().can_be_empty_on_unparse);
+    assert!(
+        sem.term_analysis(NodeId(3))
+            .unwrap()
+            .can_be_empty_on_unparse
+    );
+    assert!(
+        sem.term_analysis(NodeId(4))
+            .unwrap()
+            .can_be_empty_on_unparse
+    );
 }
 
 /// Verifies `GroupRef` chain normalization (`ResolvedGroupRef`) and extended
@@ -1050,7 +1091,15 @@ fn test_gate2_group_ref_normalization_and_extended_codecs() {
         ..Default::default()
     };
     // Leaf scalar element `NodeId(0)` terminating the `GroupRef` chain.
-    let leaf = simple_elem_term(0, "leaf", DfdlSimpleType::Int, 1, Some(1), false, clean.clone());
+    let leaf = simple_elem_term(
+        0,
+        "leaf",
+        DfdlSimpleType::Int,
+        1,
+        Some(1),
+        false,
+        clean.clone(),
+    );
     // First hop `g1 -> leaf` with no hidden/framing overrides.
     // Wraps `NodeId(0)` cleanly with default bit framing so transparency holds.
     let gref1 = CompiledTerm {
@@ -1167,10 +1216,10 @@ fn test_gate2_group_ref_normalization_and_extended_codecs() {
     // Attach Daffodil `repType` QName, its underlying simple type, and discrete enum mapping pair.
     rep_props.ext_mut().rep_type = Some(alloc::string::String::from("tns:u8"));
     rep_props.ext_mut().rep_simple_type = Some(DfdlSimpleType::UnsignedByte);
-    rep_props
-        .facets
-        .rep_values
-        .push((alloc::string::String::from("ON"), alloc::string::String::from("1")));
+    rep_props.facets.rep_values.push((
+        alloc::string::String::from("ON"),
+        alloc::string::String::from("1"),
+    ));
     let rep_plan = super::codec::codec_from_simple_type(DfdlSimpleType::String, &rep_props);
     // Effective representation follows the physical `repType` (`Binary`), not `xs:string`'s `Text`.
     // Downstream framing and alignment consult `effective_representation()` rather than logical XSD type.
@@ -1213,7 +1262,12 @@ fn test_separator_obligation_matrix() {
 
     // Sweep full Cartesian product for universal invariants (`Never`, `RepresentedNonEmpty`, `NonRepresented`).
     // Total sweep: 4 states * 3 positions * 2 required * 2 trailing * 2 complex-empty = 96 combinations.
-    for &state in &[Absent, NonRepresented, RepresentedEmpty, RepresentedNonEmpty] {
+    for &state in &[
+        Absent,
+        NonRepresented,
+        RepresentedEmpty,
+        RepresentedNonEmpty,
+    ] {
         // Test all three delimiter attachment positions (`Prefix`, `Infix`, `Postfix`).
         for &pos in &[Prefix, Infix, Postfix] {
             // Test optional vs. required member occurrence semantics.
@@ -1232,7 +1286,11 @@ fn test_separator_obligation_matrix() {
                         };
                         // `Never` suppresses only non-represented occurrences (e.g. pure IVC);
                         // even absent or empty occurrences receive a separator slot under `Never`.
-                        let expected_never = if state == NonRepresented { Suppress } else { Emit };
+                        let expected_never = if state == NonRepresented {
+                            Suppress
+                        } else {
+                            Emit
+                        };
                         // Under `Never`, all represented or absent occurrences require a separator slot.
                         assert_eq!(separator_obligation(state, ctx, Never, pos), expected_never);
                         // Non-empty represented occurrences always require a separator regardless of policy.
@@ -1248,13 +1306,21 @@ fn test_separator_obligation_matrix() {
                         );
                         // `TrailingEmptyStrict` likewise emits for every non-empty represented occurrence.
                         assert_eq!(
-                            separator_obligation(RepresentedNonEmpty, ctx, TrailingEmptyStrict, pos),
+                            separator_obligation(
+                                RepresentedNonEmpty,
+                                ctx,
+                                TrailingEmptyStrict,
+                                pos
+                            ),
                             Emit
                         );
                         // Non-represented occurrences never emit a separator under any suppression policy.
                         // Non-represented occurrences (e.g. pure `dfdl:inputValueCalc`) have no wire slot and never emit.
                         // `AnyEmpty`, `TrailingEmpty`, and `TrailingEmptyStrict` all agree on `Suppress`.
-                        assert_eq!(separator_obligation(NonRepresented, ctx, AnyEmpty, pos), Suppress);
+                        assert_eq!(
+                            separator_obligation(NonRepresented, ctx, AnyEmpty, pos),
+                            Suppress
+                        );
                         // Confirm `TrailingEmpty` suppresses non-represented items across all positions.
                         assert_eq!(
                             separator_obligation(NonRepresented, ctx, TrailingEmpty, pos),
@@ -1375,20 +1441,29 @@ fn test_separator_obligation_matrix() {
     };
     // `Prefix` and `Infix` emit for both plain and complex-empty required elements under `AnyEmpty`.
     // Prefix separators precede content regardless of whether a required element turns out empty.
-    assert_eq!(separator_obligation(RepresentedEmpty, req_plain, AnyEmpty, Prefix), Emit);
+    assert_eq!(
+        separator_obligation(RepresentedEmpty, req_plain, AnyEmpty, Prefix),
+        Emit
+    );
     assert_eq!(
         separator_obligation(RepresentedEmpty, req_complex_empty, AnyEmpty, Prefix),
         Emit
     );
     // Infix separators likewise remain mandatory for required elements even when empty.
-    assert_eq!(separator_obligation(RepresentedEmpty, req_plain, AnyEmpty, Infix), Emit);
+    assert_eq!(
+        separator_obligation(RepresentedEmpty, req_plain, AnyEmpty, Infix),
+        Emit
+    );
     assert_eq!(
         separator_obligation(RepresentedEmpty, req_complex_empty, AnyEmpty, Infix),
         Emit
     );
     // `Postfix` under `AnyEmpty` emits for simple/nillable empty, but suppresses non-nil complex empty.
     // Simple/nillable required elements retain a trailing separator slot under `AnyEmpty`.
-    assert_eq!(separator_obligation(RepresentedEmpty, req_plain, AnyEmpty, Postfix), Emit);
+    assert_eq!(
+        separator_obligation(RepresentedEmpty, req_plain, AnyEmpty, Postfix),
+        Emit
+    );
     // Non-nil complex element producing zero child bytes suppresses its postfix separator.
     assert_eq!(
         separator_obligation(RepresentedEmpty, req_complex_empty, AnyEmpty, Postfix),
@@ -1427,7 +1502,9 @@ fn test_occurrence_plan_and_sequence_plan_lowering() {
     // Arrange: parsed array `dup` (`minOccurs = 0`, `maxOccurs = 3`) with explicit default `"dflt"`,
     // `useNilForDefault = true`, `nilValue = "%ES; %NIL;"`, and expression discriminator `{fn:true()}`.
     let scalar_def_props = ResolvedProperties {
-        nil_value_prop: Some(DfdlProp::Constant(alloc::string::String::from("%ES; %NIL;"))),
+        nil_value_prop: Some(DfdlProp::Constant(alloc::string::String::from(
+            "%ES; %NIL;",
+        ))),
         discriminator: Some(alloc::string::String::from("{fn:true()}")),
         ..Default::default()
     };
@@ -1475,8 +1552,8 @@ fn test_occurrence_plan_and_sequence_plan_lowering() {
     // Prevents premature EOF abort before evaluating attached discriminators or empty-nil alternatives.
     assert!(occ_val.has_eof_statements);
     assert!(occ_val.nillable_allows_empty_at_eof);
-    // DFDL §9.4 precedence: explicit `default` value wins over `useNilForDefault` (`DefaultSynthesisKind::Value`).
-    assert_eq!(occ_val.default_synthesis, DefaultSynthesisKind::Value);
+    // DFDL §9.4.2 & §13.16 Table 43: `useNilForDefault="yes"` overrides XSD `default`/`fixed`.
+    assert_eq!(occ_val.default_synthesis, DefaultSynthesisKind::Nil);
 
     // Arrange: nillable optional scalar (`0..=1`) without default value -> synthesizes `Nil` when `useNilForDefault=true`.
     let mut nil_props = ResolvedProperties::default();
@@ -1536,7 +1613,13 @@ fn test_occurrence_plan_and_sequence_plan_lowering() {
     };
 
     // Act & Assert: lower all 5 terms and inspect `OccurrencePlan` and `SequencePlan` member flags.
-    let sem = super::lower_terms(&[parsed_elem, nil_elem, trailing_elem, empty_stmt_seq, root_seq]);
+    let sem = super::lower_terms(&[
+        parsed_elem,
+        nil_elem,
+        trailing_elem,
+        empty_stmt_seq,
+        root_seq,
+    ]);
     // Without explicit default value, `useNilForDefault = true` selects `DefaultSynthesisKind::Nil`.
     assert_eq!(
         sem.occurrence_plan(NodeId(1)).unwrap().default_synthesis,
@@ -1562,7 +1645,11 @@ fn test_occurrence_plan_and_sequence_plan_lowering() {
     assert!(sp.members[2].drop_trailing_infix_sep);
     assert!(!sp.members[2].has_following_rep_in_seq);
     // Standalone query on `emptyStmt` (`NodeId(3)`) also reports `is_empty_statement_sequence == true`.
-    assert!(sem.sequence_plan(NodeId(3)).unwrap().is_empty_statement_sequence);
+    assert!(
+        sem.sequence_plan(NodeId(3))
+            .unwrap()
+            .is_empty_statement_sequence
+    );
 }
 
 /// Verifies `TermExprPlan` pre-resolved variable slots (`VarSlot`), `outputValueCalc`
@@ -1672,7 +1759,15 @@ fn test_gate4_expr_plan_var_slots_and_suspension_plan() {
         Some(alloc::string::String::from("2")),
     ));
     // Register required scalar `plain` at `NodeId(0)`.
-    let plain = simple_elem_term(0, "plain", DfdlSimpleType::Int, 1, Some(1), false, plain_props);
+    let plain = simple_elem_term(
+        0,
+        "plain",
+        DfdlSimpleType::Int,
+        1,
+        Some(1),
+        false,
+        plain_props,
+    );
 
     // Node 1: Constant OVC `{ 42 }` -> coarse analysis marks `can_suspend`, refined is `false`.
     // Coarse `TermAnalysis::can_suspend` triggers on any `outputValueCalc`, whereas refined analysis
@@ -1687,8 +1782,15 @@ fn test_gate4_expr_plan_var_slots_and_suspension_plan() {
         ..Default::default()
     };
     // Register constant-OVC leaf at `NodeId(1)`.
-    let const_ovc =
-        simple_elem_term(1, "constOvc", DfdlSimpleType::Int, 1, Some(1), false, const_ovc_props);
+    let const_ovc = simple_elem_term(
+        1,
+        "constOvc",
+        DfdlSimpleType::Int,
+        1,
+        Some(1),
+        false,
+        const_ovc_props,
+    );
 
     // Node 2: Backward OVC `{ ../plain + 1 }` referencing preceding non-OVC `plain` -> refined is `false`.
     // Because `plain` precedes `backOvc` in document order and is not itself an OVC, `../plain`
@@ -1703,8 +1805,15 @@ fn test_gate4_expr_plan_var_slots_and_suspension_plan() {
         ..Default::default()
     };
     // Register backward-OVC leaf at `NodeId(2)`.
-    let back_ovc =
-        simple_elem_term(2, "backOvc", DfdlSimpleType::Int, 1, Some(1), false, back_ovc_props);
+    let back_ovc = simple_elem_term(
+        2,
+        "backOvc",
+        DfdlSimpleType::Int,
+        1,
+        Some(1),
+        false,
+        back_ovc_props,
+    );
 
     // Node 3: Forward OVC `{ dfdl:contentLength(../textBox, 'bytes') }` referencing offset-sensitive
     // downstream `textBox` -> refined is `true`, and `needs_unparsed_start_bits()` becomes `true`.
@@ -1721,8 +1830,15 @@ fn test_gate4_expr_plan_var_slots_and_suspension_plan() {
         ..Default::default()
     };
     // Register forward-OVC leaf at `NodeId(3)`.
-    let fwd_ovc =
-        simple_elem_term(3, "fwdOvc", DfdlSimpleType::Int, 1, Some(1), false, fwd_ovc_props);
+    let fwd_ovc = simple_elem_term(
+        3,
+        "fwdOvc",
+        DfdlSimpleType::Int,
+        1,
+        Some(1),
+        false,
+        fwd_ovc_props,
+    );
 
     // Node 4: Transitive OVC `{ ../fwdOvc + 2 }` reading backward suspendable OVC -> refined is `true`.
     // Even though `../fwdOvc` precedes `chainOvc`, `fwdOvc` is itself suspended on `textBox`, so
@@ -1737,8 +1853,15 @@ fn test_gate4_expr_plan_var_slots_and_suspension_plan() {
         ..Default::default()
     };
     // Register transitive-OVC leaf at `NodeId(4)`.
-    let chain_ovc =
-        simple_elem_term(4, "chainOvc", DfdlSimpleType::Int, 1, Some(1), false, chain_ovc_props);
+    let chain_ovc = simple_elem_term(
+        4,
+        "chainOvc",
+        DfdlSimpleType::Int,
+        1,
+        Some(1),
+        false,
+        chain_ovc_props,
+    );
 
     // Node 5: `tail` with `Text` representation (`>= 8`-bit encoding) wrapped inside `textBox`/`textSeq`.
     // Text representation introduces byte-alignment sensitivity (`content_depends_on_bit_offset = true`).
@@ -1752,7 +1875,15 @@ fn test_gate4_expr_plan_var_slots_and_suspension_plan() {
         ..Default::default()
     };
     // Register text leaf `tail` at `NodeId(5)`.
-    let tail = simple_elem_term(5, "tail", DfdlSimpleType::Int, 1, Some(1), false, tail_props);
+    let tail = simple_elem_term(
+        5,
+        "tail",
+        DfdlSimpleType::Int,
+        1,
+        Some(1),
+        false,
+        tail_props,
+    );
 
     // Node 6: Bit-packed binary sequence holding only bit-packed `plain` (`NodeId(0)`) -> offset-invariant.
     // Confirms binary containers without automatic alignment or text children remain bit-offset invariant.
@@ -1842,7 +1973,14 @@ fn test_gate4_expr_plan_var_slots_and_suspension_plan() {
         name: QName::local("rootSeq"),
         kind: TermKind::Sequence(CompiledSequence {
             // Ordered member slice fixes document order across scalar OVC nodes and trailing `textBox`.
-            members: vec![NodeId(0), NodeId(1), NodeId(2), NodeId(3), NodeId(4), NodeId(11)],
+            members: vec![
+                NodeId(0),
+                NodeId(1),
+                NodeId(2),
+                NodeId(3),
+                NodeId(4),
+                NodeId(11),
+            ],
         }),
         properties: alloc::sync::Arc::new(ResolvedProperties {
             // Manual alignment guarantees bit positions follow declaration order without auto-skip gaps.
@@ -1878,8 +2016,8 @@ fn test_gate4_expr_plan_var_slots_and_suspension_plan() {
         NodeId(9),
         // Complete compiled term slice (`NodeId(0..=11)`).
         &[
-            plain, const_ovc, back_ovc, fwd_ovc, chain_ovc, tail, bin_seq, bin_box, root_seq,
-            root, text_seq, text_box,
+            plain, const_ovc, back_ovc, fwd_ovc, chain_ovc, tail, bin_seq, bin_box, root_seq, root,
+            text_seq, text_box,
         ],
         // Pre-populated `VariableMap` with resolved slots for `$dynLen`, `$acc`, and `$tmp`.
         &vmap,
@@ -1907,7 +2045,10 @@ fn test_gate4_expr_plan_var_slots_and_suspension_plan() {
     assert_eq!(back_deps.path_refs.len(), 1);
     assert_eq!(back_deps.path_refs[0].target_nodes, vec![NodeId(0)]);
     assert_eq!(back_deps.path_refs[0].kind, PathDependencyKind::ValueRead);
-    assert_eq!(back_deps.path_refs[0].direction, DependencyDirection::Backward);
+    assert_eq!(
+        back_deps.path_refs[0].direction,
+        DependencyDirection::Backward
+    );
 
     // Forward OVC records `Forward` `ContentLength` targeting `textBox` (`NodeId(11)`),
     // and marks `uses_length_fn` + `has_forward_length_dep`.
@@ -1918,16 +2059,31 @@ fn test_gate4_expr_plan_var_slots_and_suspension_plan() {
     assert!(fwd_deps.has_forward_length_dep);
     // Resolved path ref points precisely to `textBox` (`NodeId(11)`) with `ContentLength` + `Forward`.
     assert_eq!(fwd_deps.path_refs[0].target_nodes, vec![NodeId(11)]);
-    assert_eq!(fwd_deps.path_refs[0].kind, PathDependencyKind::ContentLength);
-    assert_eq!(fwd_deps.path_refs[0].direction, DependencyDirection::Forward);
+    assert_eq!(
+        fwd_deps.path_refs[0].kind,
+        PathDependencyKind::ContentLength
+    );
+    assert_eq!(
+        fwd_deps.path_refs[0].direction,
+        DependencyDirection::Forward
+    );
 
     // 3. Refined transitive suspension reachability across `constOvc`, `backOvc`, `fwdOvc`, `chainOvc`.
     // Refined suspension propagation tracks a fixed-point closure over OVC path dependencies:
     // `constOvc` and `backOvc` depend only on already-committed data -> `false`;
     // `fwdOvc` reads ahead -> `true`; `chainOvc` reads `fwdOvc` backward -> transitively `true`.
-    assert!(!sem.term_can_suspend_refined(NodeId(1)), "constant OVC never suspends");
-    assert!(!sem.term_can_suspend_refined(NodeId(2)), "strictly backward non-OVC never suspends");
-    assert!(sem.term_can_suspend_refined(NodeId(3)), "forward OVC must suspend");
+    assert!(
+        !sem.term_can_suspend_refined(NodeId(1)),
+        "constant OVC never suspends"
+    );
+    assert!(
+        !sem.term_can_suspend_refined(NodeId(2)),
+        "strictly backward non-OVC never suspends"
+    );
+    assert!(
+        sem.term_can_suspend_refined(NodeId(3)),
+        "forward OVC must suspend"
+    );
     assert!(
         sem.term_can_suspend_refined(NodeId(4)),
         "backward reader of suspendable OVC must suspend transitively"
@@ -1981,7 +2137,7 @@ fn test_needs_unparsed_start_bits_narrowed_to_length_fns() {
         representation: Representation::Binary,
         // 1-bit manual-free alignment prevents spurious padding overhead.
         alignment: 1,
-        alignment_units: dfdl_core::schema::types::AlignmentUnits::Bits,
+        alignment_units: dfdl_sir::types::AlignmentUnits::Bits,
         alignment_kind: AlignmentKind::Automatic,
         length_kind: LengthKind::Implicit,
         ..Default::default()
@@ -1989,7 +2145,15 @@ fn test_needs_unparsed_start_bits_narrowed_to_length_fns() {
 
     // 1. Schema with OVC `{ fn:count(../item) }` (like fakeTDL) does NOT need `unparsed_start_bits`.
     // `item` (`NodeId(0)`): optional unbounded array (`0..unbounded`) of implicit 32-bit binary ints.
-    let item = simple_elem_term(0, "item", DfdlSimpleType::Int, 0, None, false, clean_bin.clone());
+    let item = simple_elem_term(
+        0,
+        "item",
+        DfdlSimpleType::Int,
+        0,
+        None,
+        false,
+        clean_bin.clone(),
+    );
     // `count` (`NodeId(1)`): OVC counts `../item` occurrences without inspecting wire bit lengths.
     let count_ovc = simple_elem_term(
         // Term ID 1: element computed purely from cardinality of `../item`.
@@ -2222,8 +2386,8 @@ fn test_needs_unparsed_start_bits_narrowed_to_length_fns() {
 /// - [DFDL 1.0 §5](https://daffodil.apache.org/docs/dfdl/#_Toc62570056) (Acyclic schema component structure)
 #[test]
 fn test_gate5a_compilation_order_bounds_and_invariant_verification() {
-    use dfdl_types::error::DFDLErrorKind;
     use crate::builder::SchemaBuilder;
+    use dfdl_types::error::DFDLErrorKind;
 
     // 1. Cyclic/dangling HIR graph fails cleanly in `SchemaBuilder::build()` before SIR lowering.
     // `seq_id` (`NodeId(0)`) lists `NodeId(0)` (itself) as a member, creating a direct 1-cycle.
@@ -2431,9 +2595,15 @@ fn test_gate5b_multi_context_group_ref_and_namespace_resolution() {
     // Bind `a` -> `urn:ns-a` and `b` -> `urn:ns-b` on `probe`.
     let ns_bindings = vec![
         // Prefix `a` mapped to distractor namespace `urn:ns-a`.
-        (alloc::string::String::from("a"), alloc::string::String::from("urn:ns-a")),
+        (
+            alloc::string::String::from("a"),
+            alloc::string::String::from("urn:ns-a"),
+        ),
         // Prefix `b` mapped to target namespace `urn:ns-b`.
-        (alloc::string::String::from("b"), alloc::string::String::from("urn:ns-b")),
+        (
+            alloc::string::String::from("b"),
+            alloc::string::String::from("urn:ns-b"),
+        ),
     ];
     // `probe` references `../b:dup` using in-scope namespace prefix `b` -> `urn:ns-b`.
     // Lexical `in_scope_namespaces` binds `b:` explicitly to `urn:ns-b` at compile time.
@@ -2630,7 +2800,10 @@ fn test_gate5b_multi_context_group_ref_and_namespace_resolution() {
     // the single `SemanticTerm` must conservatively advertise `Unknown` suspension requirement.
     let probe_ep = sem.expr_plan(NodeId(0)).unwrap();
     // Shared group membership propagates `is_multi_context = true` down to leaf `probe`.
-    assert!(probe_ep.is_multi_context, "reused group member must be marked multi-context");
+    assert!(
+        probe_ep.is_multi_context,
+        "reused group member must be marked multi-context"
+    );
     let ovc_deps = probe_ep.ovc_deps.as_ref().unwrap();
     // Confirm only a single path dependency entry (`../b:dup`) was extracted.
     assert_eq!(ovc_deps.path_refs.len(), 1);
@@ -2648,7 +2821,10 @@ fn test_gate5b_multi_context_group_ref_and_namespace_resolution() {
     );
     // `Requirement::Unknown` causes `term_can_suspend_refined` to return `true` defensively.
     // Confirms both lattice requirement and boolean helper preserve conservative suspension soundness.
-    assert_eq!(sem.term_suspension_requirement(NodeId(0)), Requirement::Unknown);
+    assert_eq!(
+        sem.term_suspension_requirement(NodeId(0)),
+        Requirement::Unknown
+    );
     assert!(sem.term_can_suspend_refined(NodeId(0)));
 }
 
@@ -2704,7 +2880,15 @@ fn test_gate5b_predicate_length_fn_and_complete_expr_inventory() {
     };
 
     // Unbounded array `item` queried by path expressions.
-    let item = simple_elem_term(0, "item", DfdlSimpleType::Int, 0, None, false, clean_bin.clone());
+    let item = simple_elem_term(
+        0,
+        "item",
+        DfdlSimpleType::Int,
+        0,
+        None,
+        false,
+        clean_bin.clone(),
+    );
     // Expression calls `dfdl:valueLength(., 'bytes')` INSIDE a path predicate!
     // Also carries an assert, assert message, and discriminator to populate `expr_inventory()`.
     // `predHolder` (`NodeId(1)`): hosts OVC with predicate `valueLength`, expression assert + message, and discriminator.
@@ -2744,7 +2928,9 @@ fn test_gate5b_predicate_length_fn_and_complete_expr_inventory() {
             // Source expression string for `ExprOrigin::Discriminator`.
             discriminator: Some(alloc::string::String::from("{ fn:true() }")),
             // Compiled AST stored inside `ExprInventory`.
-            discriminator_ast: dfdl_core::expr::parse_expr("fn:true()").ok().map(alloc::boxed::Box::new),
+            discriminator_ast: dfdl_core::expr::parse_expr("fn:true()")
+                .ok()
+                .map(alloc::boxed::Box::new),
             ..clean_bin.clone()
         },
     );
@@ -2819,11 +3005,8 @@ fn test_gate5b_predicate_length_fn_and_complete_expr_inventory() {
     assert!(sem.needs_unparsed_start_bits());
 
     // Complete `ExprId` inventory captures OVC, Assert, AssertMessage, Discriminator, and IVC.
-    let origins: alloc::vec::Vec<ExprOrigin> = sem
-        .expr_inventory()
-        .iter()
-        .map(|e| e.origin)
-        .collect();
+    let origins: alloc::vec::Vec<ExprOrigin> =
+        sem.expr_inventory().iter().map(|e| e.origin).collect();
     // Every expression-bearing DFDL property/statement on `predHolder` and `ivcOnly` must be registered.
     // Verify each distinct statement/expression slot has a first-class inventory entry.
     // Confirm `ExprOrigin::OutputValueCalc` registered for `predHolder`.
@@ -2837,7 +3020,10 @@ fn test_gate5b_predicate_length_fn_and_complete_expr_inventory() {
 
     // Parse-only IVC must NOT trigger unparse suspension (`inputValueCalc` never runs on unparse).
     // Verify both refined requirement and boolean query report non-suspension for IVC-only `NodeId(2)`.
-    assert_eq!(sem.term_suspension_requirement(NodeId(2)), Requirement::NotRequired);
+    assert_eq!(
+        sem.term_suspension_requirement(NodeId(2)),
+        Requirement::NotRequired
+    );
     assert!(!sem.term_can_suspend_refined(NodeId(2)));
 
     // `dfdl:property('byteOrder')` forces `Requirement::Unknown` on start-bit tracking
@@ -2902,7 +3088,10 @@ fn test_gate5b_predicate_length_fn_and_complete_expr_inventory() {
     )
     .unwrap();
     // Both `Requirement::Unknown` and `needs_unparsed_start_bits() == true` hold defensively.
-    assert_eq!(sem_prop.unparsed_start_bits_requirement(), Requirement::Unknown);
+    assert_eq!(
+        sem_prop.unparsed_start_bits_requirement(),
+        Requirement::Unknown
+    );
     assert!(sem_prop.needs_unparsed_start_bits());
 }
 
@@ -2966,7 +3155,10 @@ fn test_gate5c_validation_plan_statement_plan_and_unified_suspension_api() {
         .facets
         .rep_values
         // Map logical enum value `"ON"` <-> wire integer representation `1`.
-        .push((alloc::string::String::from("ON"), alloc::string::String::from("1")));
+        .push((
+            alloc::string::String::from("ON"),
+            alloc::string::String::from("1"),
+        ));
     rep_props
         .facets
         .enumeration
@@ -3215,10 +3407,10 @@ fn test_gate5b_unqualified_path_step_policies_and_clark_notation() {
 
     // Assert: Clark-notation step `{urn:alt}tag` matches `{urn:alt}tag` exclusively, ignoring unqualified policy.
     // Explicit `{uri}local` syntax bypasses any `UnqualifiedPathStepPolicy` ambiguity.
-    let clark_step = dfdl_core::types::PathStep::new(
+    let clark_step = dfdl_core::expr::path::PathStep::new(
         // Downward child axis selection matching an explicit `{uri}local` target.
-        dfdl_core::types::PathAxis::Child,
-        dfdl_core::types::StepTarget::parse("{urn:alt}tag"),
+        dfdl_core::expr::path::PathAxis::Child,
+        dfdl_core::expr::path::StepTarget::parse("{urn:alt}tag"),
         None,
         None,
     );
@@ -3278,7 +3470,15 @@ fn test_gate5b_unqualified_path_step_policies_and_clark_notation() {
         properties: alloc::sync::Arc::new(clean_bin),
     };
     // Flat schema table and empty variable context shared across all three policy lowers.
-    let terms = vec![local_tag, default_tag, alt_tag, unq_probe, prefixed_probe, seq, root];
+    let terms = vec![
+        local_tag,
+        default_tag,
+        alt_tag,
+        unq_probe,
+        prefixed_probe,
+        seq,
+        root,
+    ];
     let vmap = dfdl_core::expr::variables::VariableMap::new();
 
     // 1. `NoNamespace`: unqualified `tag` resolves strictly to no-namespace `NodeId(0)`; prefixed `alt:tag` -> `NodeId(2)`.
@@ -3294,12 +3494,26 @@ fn test_gate5b_unqualified_path_step_policies_and_clark_notation() {
     .unwrap();
     // Unqualified `../tag` matches `NodeId(0)` only.
     assert_eq!(
-        sem_no_ns.expr_plan(NodeId(3)).unwrap().ovc_deps.as_ref().unwrap().path_refs[0].target_nodes,
+        sem_no_ns
+            .expr_plan(NodeId(3))
+            .unwrap()
+            .ovc_deps
+            .as_ref()
+            .unwrap()
+            .path_refs[0]
+            .target_nodes,
         vec![NodeId(0)]
     );
     // Prefixed `../alt:tag` resolves via in-scope `"alt" -> urn:alt` to `NodeId(2)`.
     assert_eq!(
-        sem_no_ns.expr_plan(NodeId(4)).unwrap().ovc_deps.as_ref().unwrap().path_refs[0].target_nodes,
+        sem_no_ns
+            .expr_plan(NodeId(4))
+            .unwrap()
+            .ovc_deps
+            .as_ref()
+            .unwrap()
+            .path_refs[0]
+            .target_nodes,
         vec![NodeId(2)]
     );
 
@@ -3316,7 +3530,14 @@ fn test_gate5b_unqualified_path_step_policies_and_clark_notation() {
     .unwrap();
     // Unqualified `../tag` now selects `{urn:default}tag` (`NodeId(1)`), skipping `NodeId(0)`.
     assert_eq!(
-        sem_def_ns.expr_plan(NodeId(3)).unwrap().ovc_deps.as_ref().unwrap().path_refs[0].target_nodes,
+        sem_def_ns
+            .expr_plan(NodeId(3))
+            .unwrap()
+            .ovc_deps
+            .as_ref()
+            .unwrap()
+            .path_refs[0]
+            .target_nodes,
         vec![NodeId(1)]
     );
 
@@ -3334,11 +3555,17 @@ fn test_gate5b_unqualified_path_step_policies_and_clark_notation() {
     .unwrap();
     // Both no-namespace (`0`) and default-namespace (`1`) candidates are retained; `urn:alt` (`2`) stays excluded.
     assert_eq!(
-        sem_pref.expr_plan(NodeId(3)).unwrap().ovc_deps.as_ref().unwrap().path_refs[0].target_nodes,
+        sem_pref
+            .expr_plan(NodeId(3))
+            .unwrap()
+            .ovc_deps
+            .as_ref()
+            .unwrap()
+            .path_refs[0]
+            .target_nodes,
         vec![NodeId(0), NodeId(1)]
     );
 }
-
 
 /// Verifies that when a shared `GroupRef` target exceeds `MAX_COMPILE_NODE_CONTEXTS`
 /// distinct parent paths, context overflow propagates downward to descendant elements.
@@ -3561,9 +3788,15 @@ fn test_gate5b_ancestor_context_overflow_propagates_to_descendants() {
     assert!(ovc_deps.has_unknown_path_dep);
     assert!(ovc_deps.has_forward_path_dep);
     // Path direction degrades from `Backward` (in the first 17 parents) to `Unknown`.
-    assert_eq!(ovc_deps.path_refs[0].direction, DependencyDirection::Unknown);
+    assert_eq!(
+        ovc_deps.path_refs[0].direction,
+        DependencyDirection::Unknown
+    );
     // Refined suspension query reports `Unknown` -> `term_can_suspend_refined == true`.
-    assert_eq!(sem.term_suspension_requirement(probe_id), Requirement::Unknown);
+    assert_eq!(
+        sem.term_suspension_requirement(probe_id),
+        Requirement::Unknown
+    );
     assert!(sem.term_can_suspend_refined(probe_id));
 }
 
@@ -3802,8 +4035,16 @@ fn test_sparse_node_ids_return_none_and_repr_work_precomputed() {
 
     // Choice with an optional branch does not strictly require representation; all-required choice does.
     // Branch disjunction requires representation only when every alternative requires representation.
-    assert!(!sem.term_analysis(NodeId(8)).unwrap().requires_representation);
-    assert!(sem.term_analysis(NodeId(9)).unwrap().requires_representation);
+    assert!(
+        !sem.term_analysis(NodeId(8))
+            .unwrap()
+            .requires_representation
+    );
+    assert!(
+        sem.term_analysis(NodeId(9))
+            .unwrap()
+            .requires_representation
+    );
 
     // Complex element with `lengthKind="explicit"` requires representation (4 bytes) AND preserves
     // child zero-repr work (`seqAllOptAndIvc` -> `ivcElem`).
@@ -4077,7 +4318,9 @@ fn test_gate_b_direct_expr_id_handles_and_context_overflow_warning() {
     // Confirms `context_overflow` flag is preserved on `TermExprPlan` immediately after lowering.
     assert!(over_schema.expr_plan(leaf).unwrap().context_overflow);
     // Run post-lowering query-path validation pass to emit user-facing warnings onto `over_schema`.
-    over_hir.validate_query_style_paths(&mut over_schema).unwrap();
+    over_hir
+        .validate_query_style_paths(&mut over_schema)
+        .unwrap();
     // Warning text must name both the condition (`"context limit reached"`) and the overflowing node (`"leaf"`).
     // Preserving both tokens makes schema diagnostics actionable for authors of deep/reused schemas.
     assert!(
@@ -4117,10 +4360,10 @@ fn test_gate_b_direct_expr_id_handles_and_context_overflow_warning() {
 /// - [DFDL 1.0 §5](https://daffodil.apache.org/docs/dfdl/#_Toc62570056) (Schema component consistency)
 #[test]
 fn test_sir06_verify_invariants_rejects_graph_expr_codec_and_opt_mismatches() {
-    use dfdl_types::error::DFDLErrorKind;
-    use dfdl_io::io::BitOrder;
     use crate::builder::SchemaBuilder;
-    use dfdl_core::schema::semantic::{ExprId, SemanticTermKind};
+    use dfdl_io::io::BitOrder;
+    use dfdl_sir::semantic::{ExprId, SemanticTermKind};
+    use dfdl_types::error::DFDLErrorKind;
 
     // Baseline 1-bit manually aligned implicit-length binary properties.
     // 1-bit manual alignment ensures codec fast-path guards see pure 32-bit `xs:int` fields.
@@ -4241,7 +4484,9 @@ fn test_sir06_verify_invariants_rejects_graph_expr_codec_and_opt_mismatches() {
     });
     // Cross-verification against `hir.terms()` must reject the desynchronized member ID.
     assert_eq!(
-        super::verify_invariants(&bad_seq, hir.terms()).unwrap_err().kind,
+        super::verify_invariants(&bad_seq, hir.terms())
+            .unwrap_err()
+            .kind,
         DFDLErrorKind::InternalInvariant
     );
 
@@ -4257,7 +4502,9 @@ fn test_sir06_verify_invariants_rejects_graph_expr_codec_and_opt_mismatches() {
     });
     // Reject corrupted choice branch link with `InternalInvariant`.
     assert_eq!(
-        super::verify_invariants(&bad_ch, hir.terms()).unwrap_err().kind,
+        super::verify_invariants(&bad_ch, hir.terms())
+            .unwrap_err()
+            .kind,
         DFDLErrorKind::InternalInvariant
     );
 
@@ -4272,7 +4519,9 @@ fn test_sir06_verify_invariants_rejects_graph_expr_codec_and_opt_mismatches() {
     });
     // Dangling `ExprId(99_999)` exceeds `expr_inventory().len()`.
     assert_eq!(
-        super::verify_invariants(&bad_expr, hir.terms()).unwrap_err().kind,
+        super::verify_invariants(&bad_expr, hir.terms())
+            .unwrap_err()
+            .kind,
         DFDLErrorKind::InternalInvariant
     );
     // Corrupt `expr_plan_id` pool index on `SemanticTerm` directly.
@@ -4280,11 +4529,13 @@ fn test_sir06_verify_invariants_rejects_graph_expr_codec_and_opt_mismatches() {
     let mut bad_ep_pool = schema.clone();
     bad_ep_pool.mutate_semantic_term_for_test(f_id, |s| {
         // Assign an out-of-bounds index past the end of `expr_plans`.
-        s.expr_plan_id = Some(dfdl_core::schema::semantic::expr_plan::TermExprPlanId(99_999));
+        s.expr_plan_id = Some(dfdl_sir::semantic::expr_plan::TermExprPlanId(99_999));
     });
     // Dangling `TermExprPlanId(99_999)` exceeds `expr_plans.len()`.
     assert_eq!(
-        super::verify_invariants(&bad_ep_pool, hir.terms()).unwrap_err().kind,
+        super::verify_invariants(&bad_ep_pool, hir.terms())
+            .unwrap_err()
+            .kind,
         DFDLErrorKind::InternalInvariant
     );
 
@@ -4298,17 +4549,23 @@ fn test_sir06_verify_invariants_rejects_graph_expr_codec_and_opt_mismatches() {
             *codec = PhysicalCodecPlan::BinaryFloat {
                 // Single-precision 32-bit float with static IEEE format and big-endian MSB-first wire layout.
                 is_double: false,
-                float_rep: dfdl_core::schema::semantic::expr_plan::RuntimeValue::Static(BinaryFloatRep::Ieee),
+                float_rep: dfdl_sir::semantic::expr_plan::RuntimeValue::Static(
+                    BinaryFloatRep::Ieee,
+                ),
                 explicit_bits: None,
                 dynamic_length: false,
-                byte_order: dfdl_core::schema::semantic::expr_plan::RuntimeValue::Static(ByteOrder::BigEndian),
+                byte_order: dfdl_sir::semantic::expr_plan::RuntimeValue::Static(
+                    ByteOrder::BigEndian,
+                ),
                 bit_order: BitOrder::MostSignificantBitFirst,
             };
         }
     });
     // Codec-vs-type mismatch must fail loudly rather than panicking or mis-decoding at runtime.
     assert_eq!(
-        super::verify_invariants(&bad_codec, hir.terms()).unwrap_err().kind,
+        super::verify_invariants(&bad_codec, hir.terms())
+            .unwrap_err()
+            .kind,
         DFDLErrorKind::InternalInvariant
     );
 
@@ -4322,11 +4579,12 @@ fn test_sir06_verify_invariants_rejects_graph_expr_codec_and_opt_mismatches() {
     });
     // Contradictory optimization/effect state must fail invariant verification.
     assert_eq!(
-        super::verify_invariants(&bad_opt, hir.terms()).unwrap_err().kind,
+        super::verify_invariants(&bad_opt, hir.terms())
+            .unwrap_err()
+            .kind,
         DFDLErrorKind::InternalInvariant
     );
 }
-
 
 /// Verifies W01 wrapper-sequence alignment folding and W02 exhaustive negative
 /// eligibility reasons (`FixedBinaryIneligibilityReason`) for `FixedBinarySequencePlan`.
@@ -4368,9 +4626,9 @@ fn test_sir06_verify_invariants_rejects_graph_expr_codec_and_opt_mismatches() {
 /// - [DFDL 1.0 §14](https://daffodil.apache.org/docs/dfdl/#_Toc62570181) (Ordered vs. unordered sequences)
 #[test]
 fn test_w01_w02_wrapper_alignment_and_negative_eligibility_reasons() {
-    use dfdl_core::schema::semantic::sequence::FixedBinaryIneligibilityReason;
-    use dfdl_io::io::traits::BitOrder;
     use crate::builder::SchemaBuilder;
+    use dfdl_io::io::traits::BitOrder;
+    use dfdl_sir::semantic::sequence::FixedBinaryIneligibilityReason;
 
     // Helper closure constructing explicit-bit-width MSB-first big-endian binary properties.
     // All alignment defaults to 1 bit (`AlignmentUnits::Bits`) unless explicitly tightened by a wrapper.
@@ -4417,42 +4675,62 @@ fn test_w01_w02_wrapper_alignment_and_negative_eligibility_reasons() {
     //    Because `8 % 32 != 0`, inner alignment cannot be folded into outer sequence start alignment.
     let mut b = SchemaBuilder::new();
     // `b0` consumes 8 bits `[0..8)`, placing wrapper `wrap4` at cumulative bit offset 8.
-    let b0 = b.add_term_with_props(QName::local("b0"), elem("b0", DfdlSimpleType::UnsignedByte), base_bin(8)).unwrap();
+    let b0 = b
+        .add_term_with_props(
+            QName::local("b0"),
+            elem("b0", DfdlSimpleType::UnsignedByte),
+            base_bin(8),
+        )
+        .unwrap();
     // `b1` is the 8-bit leaf inside `wrap4`.
-    let b1 = b.add_term_with_props(QName::local("b1"), elem("b1", DfdlSimpleType::UnsignedByte), base_bin(8)).unwrap();
+    let b1 = b
+        .add_term_with_props(
+            QName::local("b1"),
+            elem("b1", DfdlSimpleType::UnsignedByte),
+            base_bin(8),
+        )
+        .unwrap();
     // `wrap4` demands 32-bit boundary alignment (4 bytes), failing divisibility at bit offset 8.
     // Explicitly configure 4-byte alignment on the wrapper sequence itself.
     let mut wrap4_props = base_bin(8);
     wrap4_props.alignment = 4;
     wrap4_props.alignment_units = AlignmentUnits::Bytes;
     // Register misaligned wrapper sequence at cumulative offset 8.
-    let wrap4 = b.add_term_with_props(
-        QName::local("wrap4"),
-        TermKind::Sequence(CompiledSequence { members: vec![b1] }),
-        wrap4_props,
-    ).unwrap();
+    let wrap4 = b
+        .add_term_with_props(
+            QName::local("wrap4"),
+            TermKind::Sequence(CompiledSequence { members: vec![b1] }),
+            wrap4_props,
+        )
+        .unwrap();
     // `outer` sequence concatenates `[b0 (8b), wrap4 (align 32b)]`.
-    let seq_bad = b.add_term_with_props(
-        QName::local("outer"),
-        TermKind::Sequence(CompiledSequence { members: vec![b0, wrap4] }),
-        base_bin(8),
-    ).unwrap();
+    let seq_bad = b
+        .add_term_with_props(
+            QName::local("outer"),
+            TermKind::Sequence(CompiledSequence {
+                members: vec![b0, wrap4],
+            }),
+            base_bin(8),
+        )
+        .unwrap();
     // Root complex element wrapping `outer` so full semantic lowering runs.
-    let root_bad = b.add_term_with_props(
-        QName::local("root"),
-        TermKind::Element(CompiledElement {
-            // Top-level record enclosing `outer` for case 1.
-            name: QName::local("root"),
-            // Complex sequence `seq_bad`.
-            type_ir: CompiledType::Complex(seq_bad),
-            // Required singleton root occurrence.
-            min_occurs: 1,
-            max_occurs: Some(1),
-            is_nillable: false,
-            default_value: None,
-        }),
-        base_bin(8),
-    ).unwrap();
+    let root_bad = b
+        .add_term_with_props(
+            QName::local("root"),
+            TermKind::Element(CompiledElement {
+                // Top-level record enclosing `outer` for case 1.
+                name: QName::local("root"),
+                // Complex sequence `seq_bad`.
+                type_ir: CompiledType::Complex(seq_bad),
+                // Required singleton root occurrence.
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            base_bin(8),
+        )
+        .unwrap();
     // Build schema and inspect `fixed_binary_ineligibility` on `outer`.
     b.set_root(root_bad);
     let s_bad = b.build_semantic().unwrap();
@@ -4471,48 +4749,73 @@ fn test_w01_w02_wrapper_alignment_and_negative_eligibility_reasons() {
     //    Because `16 % 16 == 0`, the wrapper requirement preserves phase and folds into outer start alignment.
     let mut b2 = SchemaBuilder::new();
     // `c0` consumes 16 bits `[0..16)`, placing `wrap2` at cumulative bit offset 16 (2-byte aligned).
-    let c0 = b2.add_term_with_props(QName::local("c0"), elem("c0", DfdlSimpleType::UnsignedShort), base_bin(16)).unwrap();
+    let c0 = b2
+        .add_term_with_props(
+            QName::local("c0"),
+            elem("c0", DfdlSimpleType::UnsignedShort),
+            base_bin(16),
+        )
+        .unwrap();
     // `c1` consumes 8 bits `[16..24)` inside `wrap2` for a combined fixed layout of 24 bits.
-    let c1 = b2.add_term_with_props(QName::local("c1"), elem("c1", DfdlSimpleType::UnsignedByte), base_bin(8)).unwrap();
+    let c1 = b2
+        .add_term_with_props(
+            QName::local("c1"),
+            elem("c1", DfdlSimpleType::UnsignedByte),
+            base_bin(8),
+        )
+        .unwrap();
     // Configure `wrap2` with 2-byte (16-bit) alignment requirement.
     // At offset 16, `16 % 16 == 0` holds whenever the outer sequence starts on a 16-bit boundary.
     let mut wrap2_props = base_bin(8);
     wrap2_props.alignment = 2;
     wrap2_props.alignment_units = AlignmentUnits::Bytes;
     // Register divisible wrapper sequence at cumulative offset 16.
-    let wrap2 = b2.add_term_with_props(
-        QName::local("wrap2"),
-        TermKind::Sequence(CompiledSequence { members: vec![c1] }),
-        wrap2_props,
-    ).unwrap();
+    let wrap2 = b2
+        .add_term_with_props(
+            QName::local("wrap2"),
+            TermKind::Sequence(CompiledSequence { members: vec![c1] }),
+            wrap2_props,
+        )
+        .unwrap();
     // `outer2` sequence concatenates `[c0 (16b), wrap2 (align 16b)]`.
-    let seq_ok = b2.add_term_with_props(
-        QName::local("outer2"),
-        TermKind::Sequence(CompiledSequence { members: vec![c0, wrap2] }),
-        base_bin(8),
-    ).unwrap();
+    let seq_ok = b2
+        .add_term_with_props(
+            QName::local("outer2"),
+            TermKind::Sequence(CompiledSequence {
+                members: vec![c0, wrap2],
+            }),
+            base_bin(8),
+        )
+        .unwrap();
     // Root complex element wrapping `outer2`.
-    let root_ok = b2.add_term_with_props(
-        QName::local("root2"),
-        TermKind::Element(CompiledElement {
-            // Top-level record enclosing `outer2` for case 2.
-            name: QName::local("root2"),
-            // Complex sequence `seq_ok`.
-            type_ir: CompiledType::Complex(seq_ok),
-            // Required singleton root occurrence.
-            min_occurs: 1,
-            max_occurs: Some(1),
-            is_nillable: false,
-            default_value: None,
-        }),
-        base_bin(8),
-    ).unwrap();
+    let root_ok = b2
+        .add_term_with_props(
+            QName::local("root2"),
+            TermKind::Element(CompiledElement {
+                // Top-level record enclosing `outer2` for case 2.
+                name: QName::local("root2"),
+                // Complex sequence `seq_ok`.
+                type_ir: CompiledType::Complex(seq_ok),
+                // Required singleton root occurrence.
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            base_bin(8),
+        )
+        .unwrap();
     // Build schema and extract folded `FixedBinarySequencePlan`.
     b2.set_root(root_ok);
     let s_ok = b2.build_semantic().unwrap();
     // Assert: wrapper alignment requirement folds into outer plan's `required_alignment_bits = 16`,
     // and total flattened bit length is `16 + 8 = 24` bits.
-    let fb_ok = s_ok.sequence_plan(seq_ok).unwrap().fixed_binary.as_ref().unwrap();
+    let fb_ok = s_ok
+        .sequence_plan(seq_ok)
+        .unwrap()
+        .fixed_binary
+        .as_ref()
+        .unwrap();
     // LCM folding promotes `required_alignment_bits` to 16 bits across the 24-bit flattened plan.
     assert_eq!(fb_ok.required_alignment_bits, 16);
     assert_eq!(fb_ok.total_bits, 24);
@@ -4526,7 +4829,8 @@ fn test_w01_w02_wrapper_alignment_and_negative_eligibility_reasons() {
                                   child_st: DfdlSimpleType,
                                   seq_kind: SequenceKind,
                                   empty: bool,
-                                  hidden: bool| -> Option<FixedBinaryIneligibilityReason> {
+                                  hidden: bool|
+     -> Option<FixedBinaryIneligibilityReason> {
         let mut bx = SchemaBuilder::new();
         // Construct empty member list, hidden-group wrapper, or single scalar leaf element.
         let seq_children = if empty {
@@ -4542,7 +4846,9 @@ fn test_w01_w02_wrapper_alignment_and_negative_eligibility_reasons() {
             let h_seq = bx
                 .add_term_with_props(
                     QName::local("hseq"),
-                    TermKind::Sequence(CompiledSequence { members: vec![h_leaf] }),
+                    TermKind::Sequence(CompiledSequence {
+                        members: vec![h_leaf],
+                    }),
                     base_bin(8),
                 )
                 .unwrap();
@@ -4551,7 +4857,9 @@ fn test_w01_w02_wrapper_alignment_and_negative_eligibility_reasons() {
             let h_elem = bx
                 .add_term_with_props(
                     QName::local("he"),
-                    TermKind::Sequence(CompiledSequence { members: vec![h_seq] }),
+                    TermKind::Sequence(CompiledSequence {
+                        members: vec![h_seq],
+                    }),
                     child_props,
                 )
                 .unwrap();
@@ -4569,7 +4877,9 @@ fn test_w01_w02_wrapper_alignment_and_negative_eligibility_reasons() {
         let s_id = bx
             .add_term_with_props(
                 QName::local("seq"),
-                TermKind::Sequence(CompiledSequence { members: seq_children }),
+                TermKind::Sequence(CompiledSequence {
+                    members: seq_children,
+                }),
                 outer_seq_props,
             )
             .unwrap();
@@ -4602,7 +4912,13 @@ fn test_w01_w02_wrapper_alignment_and_negative_eligibility_reasons() {
     // Fast-path planner rejects empty sequences because they have zero fixed-binary steps to fuse.
     assert_eq!(
         // Probe empty ordered sequence (`empty = true`).
-        make_single_seq_reason(base_bin(8), DfdlSimpleType::UnsignedByte, SequenceKind::Ordered, true, false),
+        make_single_seq_reason(
+            base_bin(8),
+            DfdlSimpleType::UnsignedByte,
+            SequenceKind::Ordered,
+            true,
+            false
+        ),
         // Expected negative code for zero-member sequences.
         Some(FixedBinaryIneligibilityReason::EmptySequence)
     );
@@ -4610,7 +4926,13 @@ fn test_w01_w02_wrapper_alignment_and_negative_eligibility_reasons() {
     // Unordered sequences cannot map to a fixed sequential bit-offset step vector.
     assert_eq!(
         // Probe unordered sequence containing one scalar byte child.
-        make_single_seq_reason(base_bin(8), DfdlSimpleType::UnsignedByte, SequenceKind::Unordered, false, false),
+        make_single_seq_reason(
+            base_bin(8),
+            DfdlSimpleType::UnsignedByte,
+            SequenceKind::Unordered,
+            false,
+            false
+        ),
         // Expected negative code for unordered sequences.
         Some(FixedBinaryIneligibilityReason::UnorderedSequence)
     );
@@ -4618,7 +4940,13 @@ fn test_w01_w02_wrapper_alignment_and_negative_eligibility_reasons() {
     // Fused fixed-binary parser emits every step into the Infoset directly without hidden-group pruning.
     assert_eq!(
         // Probe sequence wrapping a hidden group reference (`hidden = true`).
-        make_single_seq_reason(base_bin(8), DfdlSimpleType::UnsignedByte, SequenceKind::Ordered, false, true),
+        make_single_seq_reason(
+            base_bin(8),
+            DfdlSimpleType::UnsignedByte,
+            SequenceKind::Ordered,
+            false,
+            true
+        ),
         // Hidden group refs disqualify fixed-binary step fusion.
         Some(FixedBinaryIneligibilityReason::UnsupportedElementContract)
     );
@@ -4626,10 +4954,16 @@ fn test_w01_w02_wrapper_alignment_and_negative_eligibility_reasons() {
     // Asymmetric parse-only elements cannot use symmetric fixed-binary parse/unparse step fusion.
     // Build `ParseOnly` properties; fast path requires symmetric parse/unparse element contracts.
     let mut parse_only = base_bin(8);
-    parse_only.parse_unparse_policy = dfdl_core::schema::types::ParseUnparsePolicy::ParseOnly;
+    parse_only.parse_unparse_policy = dfdl_sir::types::ParseUnparsePolicy::ParseOnly;
     assert_eq!(
         // Probe element with asymmetric `ParseOnly` policy.
-        make_single_seq_reason(parse_only, DfdlSimpleType::UnsignedByte, SequenceKind::Ordered, false, false),
+        make_single_seq_reason(
+            parse_only,
+            DfdlSimpleType::UnsignedByte,
+            SequenceKind::Ordered,
+            false,
+            false
+        ),
         // Parse-only contract cannot enter fixed-binary fast path.
         Some(FixedBinaryIneligibilityReason::UnsupportedElementContract)
     );
@@ -4645,7 +4979,13 @@ fn test_w01_w02_wrapper_alignment_and_negative_eligibility_reasons() {
     // Reject `stringAsXml="true"` with `UnsupportedElementContract`.
     assert_eq!(
         // Probe XML-in-string element.
-        make_single_seq_reason(str_xml, DfdlSimpleType::String, SequenceKind::Ordered, false, false),
+        make_single_seq_reason(
+            str_xml,
+            DfdlSimpleType::String,
+            SequenceKind::Ordered,
+            false,
+            false
+        ),
         // XML subtree projection disqualifies flat scalar fusion.
         Some(FixedBinaryIneligibilityReason::UnsupportedElementContract)
     );
@@ -4656,7 +4996,13 @@ fn test_w01_w02_wrapper_alignment_and_negative_eligibility_reasons() {
     rep_t.ext_mut().rep_type = Some(alloc::string::String::from("MyRep"));
     assert_eq!(
         // Probe element carrying `dfdlx:repType`.
-        make_single_seq_reason(rep_t, DfdlSimpleType::UnsignedByte, SequenceKind::Ordered, false, false),
+        make_single_seq_reason(
+            rep_t,
+            DfdlSimpleType::UnsignedByte,
+            SequenceKind::Ordered,
+            false,
+            false
+        ),
         // Logical/physical repType mapping disqualifies fused scalar execution.
         Some(FixedBinaryIneligibilityReason::UnsupportedElementContract)
     );
@@ -4667,7 +5013,13 @@ fn test_w01_w02_wrapper_alignment_and_negative_eligibility_reasons() {
     bcd_p.binary_number_rep = BinaryNumberRep::Bcd;
     assert_eq!(
         // Probe 16-bit BCD unsigned integer element.
-        make_single_seq_reason(bcd_p, DfdlSimpleType::UnsignedShort, SequenceKind::Ordered, false, false),
+        make_single_seq_reason(
+            bcd_p,
+            DfdlSimpleType::UnsignedShort,
+            SequenceKind::Ordered,
+            false,
+            false
+        ),
         // Scalar BCD integer falls outside binary/float/packed fast codecs.
         Some(FixedBinaryIneligibilityReason::UnsupportedScalarCodec)
     );
@@ -4678,7 +5030,13 @@ fn test_w01_w02_wrapper_alignment_and_negative_eligibility_reasons() {
     lsbf_p.bit_order = BitOrder::LeastSignificantBitFirst;
     assert_eq!(
         // Probe LSBF element inside ordered sequence.
-        make_single_seq_reason(lsbf_p, DfdlSimpleType::UnsignedByte, SequenceKind::Ordered, false, false),
+        make_single_seq_reason(
+            lsbf_p,
+            DfdlSimpleType::UnsignedByte,
+            SequenceKind::Ordered,
+            false,
+            false
+        ),
         // LSBF bit order triggers `BitOrderOrAlignmentMismatch`.
         Some(FixedBinaryIneligibilityReason::BitOrderOrAlignmentMismatch)
     );
@@ -4707,9 +5065,9 @@ fn test_w01_w02_wrapper_alignment_and_negative_eligibility_reasons() {
 /// - [DFDL 1.0 §14](https://daffodil.apache.org/docs/dfdl/#_Toc62570181) (Model groups & `GroupRef` reuse)
 #[test]
 fn test_w05_diamond_dag_step_budget_cap() {
-    use dfdl_core::schema::semantic::sequence::FixedBinaryIneligibilityReason;
-    use dfdl_io::io::traits::BitOrder;
     use crate::builder::SchemaBuilder;
+    use dfdl_io::io::traits::BitOrder;
+    use dfdl_sir::semantic::sequence::FixedBinaryIneligibilityReason;
 
     // Shared 8-bit MSB-first ordered binary properties reused across every level of the DAG.
     // Explicit 8-bit width keeps every tier 100% fixed-binary eligible except for total step budget.
@@ -4759,7 +5117,9 @@ fn test_w05_diamond_dag_step_budget_cap() {
         .add_term_with_props(
             // Tier-0 leaf sequence (`1` step wide).
             QName::local("lvl0"),
-            TermKind::Sequence(CompiledSequence { members: vec![leaf] }),
+            TermKind::Sequence(CompiledSequence {
+                members: vec![leaf],
+            }),
             props.clone(),
         )
         .unwrap();
@@ -4792,7 +5152,9 @@ fn test_w05_diamond_dag_step_budget_cap() {
             .add_term_with_props(
                 // Merged tier `lvl` sequence (`2^lvl` virtual leaf steps).
                 QName::local(&alloc::format!("lvl{lvl}")),
-                TermKind::Sequence(CompiledSequence { members: vec![g1, g2] }),
+                TermKind::Sequence(CompiledSequence {
+                    members: vec![g1, g2],
+                }),
                 props.clone(),
             )
             .unwrap();
@@ -4858,13 +5220,13 @@ fn test_w05_diamond_dag_step_budget_cap() {
 /// - [DFDL 1.0 §18](https://daffodil.apache.org/docs/dfdl/#_Toc62570215) (DFDL Expression Language)
 #[test]
 fn test_w06_bound_expr_op_and_invariant_checks() {
-    use dfdl_core::schema::semantic::expr_plan::BoundExprOp;
-    use dfdl_core::expr::parse_expr;
-    use dfdl_expression::{eval_compiled_expr, eval_expr, ExprContext};
-    use dfdl_core::infoset::InfosetBuilder;
     use crate::builder::SchemaBuilder;
     use crate::ir::{CompiledChoice, TestKind};
-    use dfdl_core::types::InfosetPath;
+    use dfdl_core::expr::parse_expr;
+    use dfdl_core::infoset::InfosetBuilder;
+    use dfdl_core::expr::path::InfosetPath;
+    use dfdl_expression::{eval_compiled_expr, eval_expr, ExprContext};
+    use dfdl_sir::semantic::expr_plan::BoundExprOp;
 
     // Arrange: define `$hdrLen = 12` and register `xs:` / `dfdlx:` namespace bindings.
     // Pre-defining `$hdrLen` in `SchemaBuilder` assigns a deterministic `VarSlot` used by `VarSlotLoad`.
@@ -4877,8 +5239,14 @@ fn test_w06_bound_expr_op_and_invariant_checks() {
 
     // Bind `xs:` (XSD cast functions like `xs:string`) and `dfdlx:` (Daffodil extension `dfdlx:lookAhead`).
     let ns = vec![
-        (alloc::string::String::from("xs"), alloc::string::String::from(dfdl_expression::functions::XSD_NS)),
-        (alloc::string::String::from("dfdlx"), alloc::string::String::from(dfdl_expression::functions::DFDLX_NS)),
+        (
+            alloc::string::String::from("xs"),
+            alloc::string::String::from(dfdl_expression::functions::XSD_NS),
+        ),
+        (
+            alloc::string::String::from("dfdlx"),
+            alloc::string::String::from(dfdl_expression::functions::DFDLX_NS),
+        ),
     ];
 
     // Property set for literal length `{ 4 }` -> lowers to `BoundExprOp::Literal`.
@@ -4910,8 +5278,12 @@ fn test_w06_bound_expr_op_and_invariant_checks() {
         in_scope_namespaces: ns.clone(),
         ..Default::default()
     };
-    e_la_str_props.choice_dispatch_key = Some(alloc::string::String::from("{ xs:string(dfdlx:lookAhead(0, 8)) }"));
-    e_la_str_props.choice_dispatch_key_ast = Some(alloc::boxed::Box::new(parse_expr("xs:string(dfdlx:lookAhead(0, 8))").unwrap()));
+    e_la_str_props.choice_dispatch_key = Some(alloc::string::String::from(
+        "{ xs:string(dfdlx:lookAhead(0, 8)) }",
+    ));
+    e_la_str_props.choice_dispatch_key_ast = Some(alloc::boxed::Box::new(
+        parse_expr("xs:string(dfdlx:lookAhead(0, 8))").unwrap(),
+    ));
 
     // Property set for self-comparison discriminator `{ . eq 42 }`
     // -> lowers to `BoundExprOp::SelfEqLiteral(DfdlValue::Long(42))`.
@@ -4923,84 +5295,101 @@ fn test_w06_bound_expr_op_and_invariant_checks() {
     // Mark expression-kind discriminator testing `. eq 42` alongside choice branch key `"42"`.
     e_self_eq_props.discriminator_test_kind = TestKind::Expression;
     e_self_eq_props.discriminator = Some(alloc::string::String::from("{ . eq 42 }"));
-    e_self_eq_props.discriminator_ast = Some(alloc::boxed::Box::new(parse_expr(". eq 42").unwrap()));
+    e_self_eq_props.discriminator_ast =
+        Some(alloc::boxed::Box::new(parse_expr(". eq 42").unwrap()));
     e_self_eq_props.choice_branch_key = Some(alloc::string::String::from("42"));
 
     // Assemble elements, choice, sequence, and root, then lower to SIR.
     // `eLit`: `UnsignedInt` with literal length `{ 4 }`.
-    let l_id = b.add_term_with_props(
-        QName::local("eLit"),
-        TermKind::Element(CompiledElement {
-            // Exercises constant folding into `BoundExprOp::Literal`.
-            name: QName::local("eLit"),
-            // Unsigned 32-bit binary integer element.
-            type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedInt),
-            // Required singleton occurrence `[1..1]`, non-nillable.
-            min_occurs: 1,
-            max_occurs: Some(1),
-            is_nillable: false,
-            default_value: None,
-        }),
-        e_lit_props,
-    ).unwrap();
+    let l_id = b
+        .add_term_with_props(
+            QName::local("eLit"),
+            TermKind::Element(CompiledElement {
+                // Exercises constant folding into `BoundExprOp::Literal`.
+                name: QName::local("eLit"),
+                // Unsigned 32-bit binary integer element.
+                type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedInt),
+                // Required singleton occurrence `[1..1]`, non-nillable.
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            e_lit_props,
+        )
+        .unwrap();
     // `eVar`: `UnsignedInt` with variable-backed length `{ $hdrLen }`.
-    let v_id = b.add_term_with_props(
-        QName::local("eVar"),
-        TermKind::Element(CompiledElement {
-            // Exercises slot pre-binding into `BoundExprOp::VarSlotLoad`.
-            name: QName::local("eVar"),
-            // Unsigned 32-bit binary integer element.
-            type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedInt),
-            // Required singleton occurrence `[1..1]`, non-nillable.
-            min_occurs: 1,
-            max_occurs: Some(1),
-            is_nillable: false,
-            default_value: None,
-        }),
-        e_var_props,
-    ).unwrap();
+    let v_id = b
+        .add_term_with_props(
+            QName::local("eVar"),
+            TermKind::Element(CompiledElement {
+                // Exercises slot pre-binding into `BoundExprOp::VarSlotLoad`.
+                name: QName::local("eVar"),
+                // Unsigned 32-bit binary integer element.
+                type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedInt),
+                // Required singleton occurrence `[1..1]`, non-nillable.
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            e_var_props,
+        )
+        .unwrap();
     // `eSelf`: choice branch with key `"42"` and discriminator `{ . eq 42 }`.
-    let s_id = b.add_term_with_props(
-        QName::local("eSelf"),
-        TermKind::Element(CompiledElement {
-            // Exercises specialization into `BoundExprOp::SelfEqLiteral`.
-            name: QName::local("eSelf"),
-            // Signed 32-bit integer branch selected by `choiceBranchKey = "42"`.
-            type_ir: CompiledType::Simple(DfdlSimpleType::Int),
-            // Required singleton occurrence `[1..1]`, non-nillable.
-            min_occurs: 1,
-            max_occurs: Some(1),
-            is_nillable: false,
-            default_value: None,
-        }),
-        e_self_eq_props,
-    ).unwrap();
+    let s_id = b
+        .add_term_with_props(
+            QName::local("eSelf"),
+            TermKind::Element(CompiledElement {
+                // Exercises specialization into `BoundExprOp::SelfEqLiteral`.
+                name: QName::local("eSelf"),
+                // Signed 32-bit integer branch selected by `choiceBranchKey = "42"`.
+                type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                // Required singleton occurrence `[1..1]`, non-nillable.
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            e_self_eq_props,
+        )
+        .unwrap();
     // `ch`: Choice dispatching via `{ xs:string(dfdlx:lookAhead(0, 8)) }`.
-    let c_id = b.add_term_with_props(
-        QName::local("ch"),
-        TermKind::Choice(CompiledChoice { branches: vec![s_id] }),
-        e_la_str_props,
-    ).unwrap();
+    let c_id = b
+        .add_term_with_props(
+            QName::local("ch"),
+            TermKind::Choice(CompiledChoice {
+                branches: vec![s_id],
+            }),
+            e_la_str_props,
+        )
+        .unwrap();
     // Sequence grouping `[eLit, eVar, ch]` under `root`.
-    let seq_id = b.add_term_with_props(
-        QName::local("seq"),
-        TermKind::Sequence(CompiledSequence { members: vec![l_id, v_id, c_id] }),
-        ResolvedProperties::default(),
-    ).unwrap();
+    let seq_id = b
+        .add_term_with_props(
+            QName::local("seq"),
+            TermKind::Sequence(CompiledSequence {
+                members: vec![l_id, v_id, c_id],
+            }),
+            ResolvedProperties::default(),
+        )
+        .unwrap();
     // Complex root element wrapping `seq`.
-    let root = b.add_term_with_props(
-        QName::local("root"),
-        TermKind::Element(CompiledElement {
-            // Singleton root wrapping `seq` for complete `SemanticLowerer` specialization pass.
-            name: QName::local("root"),
-            type_ir: CompiledType::Complex(seq_id),
-            min_occurs: 1,
-            max_occurs: Some(1),
-            is_nillable: false,
-            default_value: None,
-        }),
-        ResolvedProperties::default(),
-    ).unwrap();
+    let root = b
+        .add_term_with_props(
+            QName::local("root"),
+            TermKind::Element(CompiledElement {
+                // Singleton root wrapping `seq` for complete `SemanticLowerer` specialization pass.
+                name: QName::local("root"),
+                type_ir: CompiledType::Complex(seq_id),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties::default(),
+        )
+        .unwrap();
     // Lower HIR via `SemanticLowerer::lower_ref` so `BoundExprOp` specialization executes.
     b.set_root(root);
     let hir = b.build().unwrap();
@@ -5019,7 +5408,9 @@ fn test_w06_bound_expr_op_and_invariant_checks() {
 
     // `{ xs:string(dfdlx:lookAhead(0, 8)) }` compiles to `LookAheadU64` with string cast.
     // Confirms nested `xs:string(...)` around `dfdlx:lookAhead` folds into `cast_to_string = true`.
-    let e_la = sch.term_expr_entry(c_id, ExprOrigin::ChoiceDispatchKey).unwrap();
+    let e_la = sch
+        .term_expr_entry(c_id, ExprOrigin::ChoiceDispatchKey)
+        .unwrap();
     assert_eq!(
         e_la.bound_op,
         Some(BoundExprOp::LookAheadU64 {
@@ -5033,8 +5424,13 @@ fn test_w06_bound_expr_op_and_invariant_checks() {
     );
 
     // `{ . eq 42 }` compiles to `SelfEqLiteral(Long(42))`.
-    let e_disc = sch.term_expr_entry(s_id, ExprOrigin::Discriminator).unwrap();
-    assert_eq!(e_disc.bound_op, Some(BoundExprOp::SelfEqLiteral(DfdlValue::Long(42))));
+    let e_disc = sch
+        .term_expr_entry(s_id, ExprOrigin::Discriminator)
+        .unwrap();
+    assert_eq!(
+        e_disc.bound_op,
+        Some(BoundExprOp::SelfEqLiteral(DfdlValue::Long(42)))
+    );
 
     // Differential eval parity for `LookAheadU64` + `VarSlotLoad` + `SelfEqLiteral`.
     /// Deterministic mock lookahead callback returning `(off + bits) ^ 0xAB` for differential tests.
@@ -5143,8 +5539,8 @@ fn test_w06_bound_expr_op_and_invariant_checks() {
 /// - [DFDL 1.0 §15](https://daffodil.apache.org/docs/dfdl/#_Toc62570193) (Direct choice dispatch & branch key ranges)
 #[test]
 fn test_compiled_lookahead_dispatch_and_single_byte_tag_contract() {
-    use dfdl_core::expr::parse_expr;
     use crate::builder::SchemaBuilder;
+    use dfdl_core::expr::parse_expr;
 
     // Arrange: build a single-branch `Choice` (`ext:lookAhead(8, 8)`) and a 16-bit `lookAhead(0, 16)` choice.
     let mut b = SchemaBuilder::new();
@@ -5172,11 +5568,19 @@ fn test_compiled_lookahead_dispatch_and_single_byte_tag_contract() {
         // String key `"T"` equals ASCII byte 84, testing against accidental ASCII-byte coercion.
         choice_branch_key: Some(String::from("T")),
         // Static ASCII initiator `'T'` provides redundant framing but does not imply byte-tag JIT dispatch.
-        initiator_prop: Some(dfdl_core::schema::types::DfdlProp::Constant(String::from("T"))),
+        initiator_prop: Some(dfdl_sir::types::DfdlProp::Constant(String::from("T"))),
         ..Default::default()
     };
     // Required singleton unsigned-byte branch `t` (`NodeId(0)`).
-    let br_t = simple_elem_term(0, "t", DfdlSimpleType::UnsignedByte, 1, Some(1), false, br_t_props);
+    let br_t = simple_elem_term(
+        0,
+        "t",
+        DfdlSimpleType::UnsignedByte,
+        1,
+        Some(1),
+        false,
+        br_t_props,
+    );
 
     // Branch 1 (`n`): multi-key `"68 69"` plus inclusive range `100..=105`.
     // Multiple discrete branch keys likewise forbid collapsing to a single `single_byte_tag`.
@@ -5188,7 +5592,15 @@ fn test_compiled_lookahead_dispatch_and_single_byte_tag_contract() {
         ..Default::default()
     };
     // Required singleton unsigned-byte branch `n` (`NodeId(1)`).
-    let br_num = simple_elem_term(1, "n", DfdlSimpleType::UnsignedByte, 1, Some(1), false, br_num_props);
+    let br_num = simple_elem_term(
+        1,
+        "n",
+        DfdlSimpleType::UnsignedByte,
+        1,
+        Some(1),
+        false,
+        br_num_props,
+    );
 
     // Choice dispatching at bit offset 8, reading 8 bits (`ext:lookAhead(8, 8)`).
     // Non-zero `offset_bits = 8` disqualifies JIT single-byte tag dispatch at offset 0.
@@ -5216,10 +5628,14 @@ fn test_compiled_lookahead_dispatch_and_single_byte_tag_contract() {
         properties: alloc::sync::Arc::new(ch_props),
     };
     // Insert branches and choice in matching `NodeId` order `(0, 1, 2)` and wrap in `root`.
-    b.add_term_with_props(QName::local("t"), br_t.kind, (*br_t.properties).clone()).unwrap();
-    b.add_term_with_props(QName::local("n"), br_num.kind, (*br_num.properties).clone()).unwrap();
+    b.add_term_with_props(QName::local("t"), br_t.kind, (*br_t.properties).clone())
+        .unwrap();
+    b.add_term_with_props(QName::local("n"), br_num.kind, (*br_num.properties).clone())
+        .unwrap();
     // Register choice `NodeId(2)` after both branch elements are added.
-    let ch_id = b.add_term_with_props(QName::local("ch"), ch.kind, (*ch.properties).clone()).unwrap();
+    let ch_id = b
+        .add_term_with_props(QName::local("ch"), ch.kind, (*ch.properties).clone())
+        .unwrap();
     // Root element wrapping choice `ch_id`.
     let root_id = b
         .add_term(
@@ -5295,7 +5711,8 @@ fn test_compiled_lookahead_dispatch_and_single_byte_tag_contract() {
             ..Default::default()
         },
     );
-    b16.add_term_with_props(QName::local("a"), k16.kind, (*k16.properties).clone()).unwrap();
+    b16.add_term_with_props(QName::local("a"), k16.kind, (*k16.properties).clone())
+        .unwrap();
     // Choice reading 16 bits at offset 0 (`ext:lookAhead(0, 16)`).
     let ch16_id = b16
         .add_term_with_props(
@@ -5385,8 +5802,8 @@ fn test_compiled_lookahead_dispatch_and_single_byte_tag_contract() {
 /// - [DFDL 1.0 §12.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570144) (Implicit alignment by type & representation)
 #[test]
 fn test_w07_pre_intern_implicit_alignment_arc_sharing() {
-    use alloc::sync::Arc;
     use crate::builder::SchemaBuilder;
+    use alloc::sync::Arc;
 
     // Arrange: template properties with `alignment_is_implicit = true` and `Bytes` units.
     // Leaving `alignment_is_implicit = true` asks `SchemaBuilder::build()` to derive DFDL §12.1 defaults.
@@ -5505,7 +5922,9 @@ fn test_w07_pre_intern_implicit_alignment_arc_sharing() {
         .add_term_with_props(
             // Top-level ordered sequence connecting `c1` and `c2`.
             QName::local("rseq"),
-            TermKind::Sequence(CompiledSequence { members: vec![c1, c2] }),
+            TermKind::Sequence(CompiledSequence {
+                members: vec![c1, c2],
+            }),
             ResolvedProperties::default(),
         )
         .unwrap();
@@ -5574,7 +5993,7 @@ fn test_w07_pre_intern_implicit_alignment_arc_sharing() {
 #[test]
 fn test_term_origin_namespaces_early_return_and_override() {
     use crate::builder::SchemaBuilder;
-    use dfdl_core::schema::semantic::ExprOrigin;
+    use dfdl_sir::semantic::ExprOrigin;
 
     // Bind distinct XML prefix environments: term-level `urn:term` vs. binding-site `urn:override`.
     // Simulates an element in module A inheriting an expression-valued property defined in module B.
@@ -5587,7 +6006,7 @@ fn test_term_origin_namespaces_early_return_and_override() {
     // Dynamic expression `{ 4 }` attached to `length` on both elements so `ExprOrigin::Length` exists.
     // Parsing `{ 4 }` produces a dynamic `DfdlProp` registered in `expr_inventory()`.
     // Closure parses integer constants when static, retaining expression ASTs on braced strings.
-    let len_expr = dfdl_core::schema::types::DfdlProp::parse_with("{ 4 }", |s| {
+    let len_expr = dfdl_sir::types::DfdlProp::parse_with("{ 4 }", |s| {
         // Fallback constant parser for non-braced literal integers.
         s.parse::<usize>().map_err(|_| {
             // Standard SchemaDefinition error when non-braced string fails integer parsing.
@@ -5616,7 +6035,10 @@ fn test_term_origin_namespaces_early_return_and_override() {
         .ext_mut()
         // Populate cold `binding_ns_envs` override entry keyed by property `"length"`.
         .binding_ns_envs
-        .push((dfdl_core::expr::PropertyKeyName::from("length"), override_ns.clone()));
+        .push((
+            dfdl_core::expr::PropertyKeyName::from("length"),
+            override_ns.clone(),
+        ));
 
     // Register `plain` (uses enclosing term namespaces) and `overridden` (uses `"length"` override).
     // `plain` exercises the fast early-return path when no `binding_ns_envs` override exists.
@@ -5714,7 +6136,7 @@ fn test_term_origin_namespaces_early_return_and_override() {
 /// # Scenarios Covered
 ///
 /// - Two siblings sharing `EncodingKind::Packed7Bit` (7-bit chars, 1-bit units, `Utf16Width::Variable`,
-///   `unsignaled_utf_bits = 16`, `ignore_case = true`, `truncate_specified_length_string = true`)
+///   `ignore_case = true`, `truncate_specified_length_string = true`)
 ///   deduplicate to identical `EncodingId`s and preserve all migrated framing attributes.
 /// - Mutating `s.framing.encoding_id = EncodingId(999)` or `s.ns_env_id = NamespaceEnvId(999)`
 ///   triggers `DFDLErrorKind::InternalInvariant` in `verify_self_invariants()`.
@@ -5725,14 +6147,14 @@ fn test_term_origin_namespaces_early_return_and_override() {
 /// - [DFDL 1.0 §13.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570160) (`truncateSpecifiedLengthString`)
 #[test]
 fn test_sir_encoding_pool_and_framing_migrated_fields() {
-    use dfdl_core::encoding::EncodingKind;
-    use dfdl_types::error::DFDLErrorKind;
     use crate::builder::SchemaBuilder;
-    use dfdl_core::schema::types::Utf16Width;
-    use dfdl_core::schema::semantic::{EncodingId, NamespaceEnvId};
+    use dfdl_core::encoding::EncodingKind;
+    use dfdl_sir::semantic::{EncodingId, NamespaceEnvId};
+    use dfdl_sir::types::Utf16Width;
+    use dfdl_types::error::DFDLErrorKind;
 
     // Arrange: configure sub-byte 7-bit packed encoding (`encoding_char_bits=7`, 1-bit units)
-    // and migrated framing fields (`utf16Width`, `unsignaled_utf_bits`, `ignoreCase`, `truncateSpecifiedLengthString`).
+    // and migrated framing fields (`utf16Width`, `ignoreCase`, `truncateSpecifiedLengthString`).
     // Migrating these fields into `FramingPlan` ensures runtime encoders/decoders never touch HIR.
     let mut b = SchemaBuilder::new();
     let mut sub_props = ResolvedProperties {
@@ -5752,9 +6174,8 @@ fn test_sir_encoding_pool_and_framing_migrated_fields() {
         truncate_specified_length_string: true,
         ..Default::default()
     };
-    // Configure UTF-16 variable-width surrogate handling and 16-bit unsignaled UTF tag.
+    // Configure UTF-16 variable-width surrogate handling.
     sub_props.ext_mut().utf16_width = Utf16Width::Variable;
-    sub_props.ext_mut().unsignaled_utf_bits = 16;
 
     // Two identical string siblings `s1` and `s2` exercise encoding pool deduplication.
     let e1 = b
@@ -5844,8 +6265,7 @@ fn test_sir_encoding_pool_and_framing_migrated_fields() {
     // Char bit width = 7 and encoding alignment unit = 1 bit (sub-byte packed ASCII).
     assert_eq!(fp1.encoding_char_bits, Some(7));
     assert_eq!(fp1.encoding_unit_bits, 1);
-    // UTF unsignaled bit count and delimiter/nil case-insensitivity flag survive migration.
-    assert_eq!(fp1.unsignaled_utf_bits, 16);
+    // Delimiter/nil case-insensitivity flag survives migration.
     assert!(fp1.ignore_case);
     // UTF-16 width mode (`Variable`), length units (`Characters`), explicit count (`5`), and truncate flag.
     assert_eq!(fp1.utf16_width, Utf16Width::Variable);
@@ -6004,8 +6424,14 @@ fn test_sir_namespace_pool_format_term_qname_and_overrides() {
     );
     // Assert: URI-only element resolves `"ex"` via pool -> `"ex:alpha"`; explicit keeps `"custom:beta"`.
     // Formatting reconstructs `prefix:local` consistently for XML Infoset serializer output.
-    assert_eq!(sem.format_term_qname(elem_uri_only).as_deref(), Some("ex:alpha"));
-    assert_eq!(sem.format_term_qname(elem_prefixed).as_deref(), Some("custom:beta"));
+    assert_eq!(
+        sem.format_term_qname(elem_uri_only).as_deref(),
+        Some("ex:alpha")
+    );
+    assert_eq!(
+        sem.format_term_qname(elem_prefixed).as_deref(),
+        Some("custom:beta")
+    );
 }
 
 /// Verifies SIR lowering of `newVariableInstance` variable bindings (`NviVarSpec`),
@@ -6046,9 +6472,11 @@ fn test_sir_nvi_vars_use_nil_for_default_validation_facets_and_effective_default
     // Enables nil synthesis when an optional/defaulted nillable element is omitted on unparse.
     elem_props.ext_mut().use_nil_for_default = true;
     // Attach `dfdl:newVariableInstance ref="counter" defaultValue="7"` with static literal default `"7"`.
-    elem_props
-        .new_variable_instances_compiled
-        .push((var_qn.clone(), None, Some(String::from("7"))));
+    elem_props.new_variable_instances_compiled.push((
+        var_qn.clone(),
+        None,
+        Some(String::from("7")),
+    ));
 
     // Register variable `"counter"` in builder `VariableMap` so NVI lowering can bind its `VarSlot`.
     let mut b = SchemaBuilder::new();
@@ -6099,12 +6527,16 @@ fn test_sir_nvi_vars_use_nil_for_default_validation_facets_and_effective_default
 
     // Assert: `StatementPlan.nvi_vars` retains pre-resolved variable name and `VarSlot`.
     // Checking both `var_name` and `slot` guarantees runtime NVI scoping needs zero hash lookups.
-    let nvi_vars = sem.statement_plan(e_id).unwrap().nvi_vars.as_deref().unwrap();
+    let nvi_vars = sem
+        .statement_plan(e_id)
+        .unwrap()
+        .nvi_vars
+        .as_deref()
+        .unwrap();
     assert_eq!(nvi_vars.len(), 1);
     assert_eq!(nvi_vars[0].var_name, var_qn);
     assert_eq!(nvi_vars[0].slot, expected_slot);
 }
-
 
 /// Verifies lowering of `StatementPlan` assert/discriminator descriptors, `setVariable`
 /// (`VarInitSpec`), and `newVariableInstance` (`NviVarSpec`) entries, including pre-resolved
@@ -6143,7 +6575,7 @@ fn test_sir_statement_plan_var_init_specs_and_lines() {
             // Assert 0: pattern assert with `RecoverableError` and static message.
             crate::ir::CompiledAssert {
                 // Pattern-based assertion tests regex match against physical representation.
-                test_kind: dfdl_core::schema::types::TestKind::Pattern,
+                test_kind: dfdl_sir::types::TestKind::Pattern,
                 // Raw pattern text retained for diagnostics.
                 test_expr: alloc::string::String::from("[0-9]+"),
                 // Pattern asserts carry no XPath expression AST.
@@ -6153,12 +6585,12 @@ fn test_sir_statement_plan_var_init_specs_and_lines() {
                 // Static failure diagnostic emitted if the wire text lacks ASCII digits.
                 message: Some(alloc::string::String::from("digits only")),
                 // Recoverable failure allows enclosing PoU backtracking on mismatch.
-                failure_type: dfdl_core::schema::types::FailureType::RecoverableError,
+                failure_type: dfdl_sir::types::FailureType::RecoverableError,
             },
             // Assert 1: expression assert with `ProcessingError` and no custom message.
             crate::ir::CompiledAssert {
                 // Expression-based assertion evaluates XPath against the parsed logical value.
-                test_kind: dfdl_core::schema::types::TestKind::Expression,
+                test_kind: dfdl_sir::types::TestKind::Expression,
                 // Raw braced expression preserved on the lowered `AssertPlan`.
                 test_expr: alloc::string::String::from("{ . gt 0 }"),
                 // Precompiled AST registered in `ExprInventory` under `ExprOrigin::Assert(1)`.
@@ -6166,12 +6598,12 @@ fn test_sir_statement_plan_var_init_specs_and_lines() {
                 compiled_regex: None,
                 message: None,
                 // ProcessingError aborts parse immediately unless suppressed by PoU? No, ProcessingError is fatal!
-                failure_type: dfdl_core::schema::types::FailureType::ProcessingError,
+                failure_type: dfdl_sir::types::FailureType::ProcessingError,
             },
         ],
         // Pattern discriminator commits enclosing PoU when input matches `"abc"`.
         discriminator: Some(alloc::string::String::from("abc")),
-        discriminator_test_kind: dfdl_core::schema::types::TestKind::Pattern,
+        discriminator_test_kind: dfdl_sir::types::TestKind::Pattern,
         discriminator_regex: Some(alloc::boxed::Box::new(
             dfdl_core::pattern::DfdlRegex::new("abc").unwrap(),
         )),
@@ -6230,7 +6662,7 @@ fn test_sir_statement_plan_var_init_specs_and_lines() {
     // Pattern regex is precompiled into `DfdlRegex` so runtime avoids regex recompilation.
     let disc = sp.discriminator.as_deref().unwrap();
     // Verify test kind, unescaped raw pattern string, precompiled matcher, and custom failure message.
-    assert_eq!(disc.test_kind, dfdl_core::schema::types::TestKind::Pattern);
+    assert_eq!(disc.test_kind, dfdl_sir::types::TestKind::Pattern);
     assert_eq!(disc.raw, "abc");
     assert!(disc.regex.is_some());
     assert_eq!(disc.message.as_deref(), Some("expected abc"));
@@ -6241,15 +6673,15 @@ fn test_sir_statement_plan_var_init_specs_and_lines() {
     assert_eq!(asserts.len(), 2);
     // Assert 0: pattern assert carries compiled `DfdlRegex`, `RecoverableError`, and message.
     // Pattern match failure remains recoverable within an enclosing choice or optional branch.
-    assert_eq!(asserts[0].test_kind, dfdl_core::schema::types::TestKind::Pattern);
+    assert_eq!(asserts[0].test_kind, dfdl_sir::types::TestKind::Pattern);
     assert!(asserts[0].compiled_regex.is_some());
     assert_eq!(
         asserts[0].failure_type,
-        dfdl_core::schema::types::FailureType::RecoverableError
+        dfdl_sir::types::FailureType::RecoverableError
     );
     assert_eq!(asserts[0].message.as_deref(), Some("digits only"));
     // Assert 1: expression assert retains original `{ . gt 0 }` text alongside bound AST.
-    assert_eq!(asserts[1].test_kind, dfdl_core::schema::types::TestKind::Expression);
+    assert_eq!(asserts[1].test_kind, dfdl_sir::types::TestKind::Expression);
     assert_eq!(asserts[1].test_expr, "{ . gt 0 }");
 
     // Assert: `set_vars` slots, expression handles, literal fallback strings, and schema source lines.
@@ -6423,10 +6855,7 @@ fn test_sir_escape_scheme_nil_plan_pools_and_framing_padding() {
     // Verify interned sequence separator `","` matches raw static delimiter lookup.
     // Confirms separator string was interned into the static delimiter pool without retaining HIR props.
     let seq_term = sem.semantic_term(NodeId(3)).unwrap();
-    assert_eq!(
-        sem.static_delim_raw(seq_term.framing.separator),
-        Some(",")
-    );
+    assert_eq!(sem.static_delim_raw(seq_term.framing.separator), Some(","));
 }
 
 /// Verifies pool interning and deduplication for `TextFormatPlan`, `BinaryFormatPlan`,
@@ -6492,7 +6921,9 @@ fn test_sir_format_binary_calendar_extras_pools_dedup_and_invariants() {
             binary_calendar_rep: BinaryCalendarRep::Bcd,
             // Explicit format string pattern disables implicit XML Schema date formatting.
             calendar_pattern_kind_explicit: true,
-            calendar_pattern_prop: Some(DfdlProp::Constant(alloc::string::String::from("yyyyMMdd"))),
+            calendar_pattern_prop: Some(DfdlProp::Constant(alloc::string::String::from(
+                "yyyyMMdd",
+            ))),
             calendar_time_zone_prop: Some(DfdlProp::Constant(alloc::string::String::from("UTC"))),
             ..Default::default()
         })),
@@ -6521,8 +6952,24 @@ fn test_sir_format_binary_calendar_extras_pools_dedup_and_invariants() {
 
     // Two identical `xs:date` elements (`NodeId(1)`, `NodeId(2)`) should share all format pool IDs.
     // Both `a` and `b` are mandatory singleton dates sharing identical `custom` configuration.
-    let elem_a = simple_elem_term(1, "a", DfdlSimpleType::Date, 1, Some(1), false, custom.clone());
-    let elem_b = simple_elem_term(2, "b", DfdlSimpleType::Date, 1, Some(1), false, custom.clone());
+    let elem_a = simple_elem_term(
+        1,
+        "a",
+        DfdlSimpleType::Date,
+        1,
+        Some(1),
+        false,
+        custom.clone(),
+    );
+    let elem_b = simple_elem_term(
+        2,
+        "b",
+        DfdlSimpleType::Date,
+        1,
+        Some(1),
+        false,
+        custom.clone(),
+    );
     // Non-calendar simple element that still declares calendar properties in scope.
     let elem_c = simple_elem_term(3, "c", DfdlSimpleType::Int, 1, Some(1), false, custom);
 
@@ -6595,7 +7042,10 @@ fn test_sir_format_binary_calendar_extras_pools_dedup_and_invariants() {
     assert_eq!(tf.text_pad_char, "0");
     // Explicit rounding mode `RoundUp` with 0.05 increment preserved verbatim.
     assert!(tf.text_number_rounding_explicit);
-    assert_eq!(tf.text_number_rounding_mode, TextNumberRoundingMode::RoundUp);
+    assert_eq!(
+        tf.text_number_rounding_mode,
+        TextNumberRoundingMode::RoundUp
+    );
     assert_eq!(tf.text_number_rounding_increment.as_deref(), Some("0.05"));
 
     // Verify `BinaryFormatPlan` fields (`Packed` rep, virtual decimal point, sign codes).
@@ -6670,9 +7120,14 @@ fn test_sir_lookup_dfdl_property_parity_with_hir() {
     ///
     /// A compiled `DfdlProp::Expression` preserving both raw braced text and XPath AST.
     fn parse_prop_ast<T>(raw: &str) -> DfdlProp<T> {
-        let inner = raw.trim().strip_prefix('{').unwrap().strip_suffix('}').unwrap();
+        let inner = raw
+            .trim()
+            .strip_prefix('{')
+            .unwrap()
+            .strip_suffix('}')
+            .unwrap();
         let ast = dfdl_core::expr::parse_expr(inner).unwrap();
-        DfdlProp::Expression(alloc::boxed::Box::new(dfdl_core::schema::types::DfdlPropExpr {
+        DfdlProp::Expression(alloc::boxed::Box::new(dfdl_sir::types::DfdlPropExpr {
             raw: alloc::string::String::from(raw),
             ast,
         }))
@@ -6863,9 +7318,25 @@ fn test_sir_lookup_dfdl_property_parity_with_hir() {
 
     // Lower `[def, rich, con]` and verify invariants before sweeping all 110 property keys.
     // Covering pure defaults, expression-heavy `rich`, and entity-constant `con` exercises every formatting branch.
-    let t_def = simple_elem_term(0, "def", DfdlSimpleType::String, 1, Some(1), false, ResolvedProperties::default());
+    let t_def = simple_elem_term(
+        0,
+        "def",
+        DfdlSimpleType::String,
+        1,
+        Some(1),
+        false,
+        ResolvedProperties::default(),
+    );
     let t_rich = simple_elem_term(1, "rich", DfdlSimpleType::Date, 1, Some(1), true, rich);
-    let t_const = simple_elem_term(2, "con", DfdlSimpleType::Int, 0, Some(3), false, const_props);
+    let t_const = simple_elem_term(
+        2,
+        "con",
+        DfdlSimpleType::Int,
+        0,
+        Some(3),
+        false,
+        const_props,
+    );
     let terms = vec![t_def, t_rich, t_const];
 
     // Run both self- and cross-IR invariant validators prior to the 3x110 key matrix sweep.
@@ -7182,11 +7653,16 @@ fn test_sir_lookup_dfdl_property_inherited_and_static_parity() {
     /// A compiled `DfdlProp::Expression` preserving both `raw` text and parsed XPath AST.
     fn parse_prop_expr(raw: &str) -> DfdlProp<alloc::string::String> {
         // Strip outer `{ ... }` braces before invoking the XPath 2.0 expression parser.
-        let inner = raw.trim().strip_prefix('{').unwrap().strip_suffix('}').unwrap();
+        let inner = raw
+            .trim()
+            .strip_prefix('{')
+            .unwrap()
+            .strip_suffix('}')
+            .unwrap();
         // Compile inner XPath expression into boxed AST.
         let ast = dfdl_core::expr::parse_expr(inner).unwrap();
         // Preserve raw braced string alongside precompiled AST.
-        DfdlProp::Expression(alloc::boxed::Box::new(dfdl_core::schema::types::DfdlPropExpr {
+        DfdlProp::Expression(alloc::boxed::Box::new(dfdl_sir::types::DfdlPropExpr {
             raw: alloc::string::String::from(raw),
             ast,
         }))
@@ -7242,7 +7718,8 @@ fn test_sir_lookup_dfdl_property_inherited_and_static_parity() {
         ext.escape_scheme_ref = Some(alloc::string::String::from("tns:escScheme"));
         // Raw fillByte string before byte resolution and multi-entity outputNewLine specifier.
         ext.fill_byte_raw = Some(alloc::string::String::from("*"));
-        ext.output_new_line_prop = Some(DfdlProp::Constant(alloc::string::String::from("%CR;%LF;")));
+        ext.output_new_line_prop =
+            Some(DfdlProp::Constant(alloc::string::String::from("%CR;%LF;")));
     }
 
     // Element with explicit empty delimiter strings `""` (distinct from `None` / absent delimiters)
@@ -7279,9 +7756,25 @@ fn test_sir_lookup_dfdl_property_inherited_and_static_parity() {
     };
 
     // NodeId(0): string array [1..5] with inherited/extended properties.
-    let t_elem = simple_elem_term(0, "elem_inherited", DfdlSimpleType::String, 1, Some(5), false, elem_props);
+    let t_elem = simple_elem_term(
+        0,
+        "elem_inherited",
+        DfdlSimpleType::String,
+        1,
+        Some(5),
+        false,
+        elem_props,
+    );
     // NodeId(1): scalar int with explicit empty delimiters and dynamic IVC/OVC.
-    let t_empty = simple_elem_term(1, "elem_empty_delim", DfdlSimpleType::Int, 1, Some(1), false, empty_delim_elem_props);
+    let t_empty = simple_elem_term(
+        1,
+        "elem_empty_delim",
+        DfdlSimpleType::Int,
+        1,
+        Some(1),
+        false,
+        empty_delim_elem_props,
+    );
     // NodeId(2): container sequence wrapping NodeId(0) and NodeId(1).
     let t_seq = CompiledTerm {
         id: NodeId(2),
@@ -7444,7 +7937,10 @@ fn sir_unique_format_pool_entries_and_has_term_slot() {
     let mut sem_shared = super::lower_terms(&[t0.clone(), t1]);
     let shared_count = sem_shared.unique_format_pool_entries();
     // Both `"a"` and `"b"` use default encoding only, collapsing to 1 unique encoding pool entry.
-    assert_eq!(shared_count, 1, "identical default terms should share encoding pool entry only");
+    assert_eq!(
+        shared_count, 1,
+        "identical default terms should share encoding pool entry only"
+    );
     // Allocated slot indices 0 and 1 are within bounds (`0..terms.len()`); index 2 is out of bounds.
     assert!(sem_shared.has_term_slot(NodeId(0)));
     assert!(sem_shared.has_term_slot(NodeId(1)));
@@ -7465,7 +7961,7 @@ fn sir_unique_format_pool_entries_and_has_term_slot() {
     // - `CalendarPlan`: `xs:date` calendar formatting plan
     // - `FramingPlan` / static delimiters: `[` initiator
     let distinct_props = ResolvedProperties {
-        nil_kind: dfdl_core::schema::types::NilKind::LiteralValue,
+        nil_kind: dfdl_sir::types::NilKind::LiteralValue,
         nil_value_prop: Some(DfdlProp::Constant(alloc::string::String::from("NIL"))),
         text_pad_char: alloc::string::String::from("_"),
         binary_decimal_virtual_point: 2,
@@ -7473,7 +7969,15 @@ fn sir_unique_format_pool_entries_and_has_term_slot() {
         ..Default::default()
     };
     // NodeId(1): nillable `xs:date` using the populated non-default format configuration.
-    let t2 = simple_elem_term(1, "c", DfdlSimpleType::Date, 1, Some(1), true, distinct_props);
+    let t2 = simple_elem_term(
+        1,
+        "c",
+        DfdlSimpleType::Date,
+        1,
+        Some(1),
+        true,
+        distinct_props,
+    );
     let sem_distinct = super::lower_terms(&[t0, t2]);
     // Adding distinct pool plans must strictly exceed the 1-entry shared baseline count.
     assert!(
@@ -7510,20 +8014,20 @@ fn test_pr1_hir_sir_memory_footprint_baseline() {
     extern crate std;
     use core::mem::size_of;
 
-    use dfdl_core::schema::semantic::analysis::TermAnalysis;
-    use dfdl_core::schema::semantic::calendar::CalendarPlan;
-    use dfdl_core::schema::semantic::choice::ChoicePlan;
-    use dfdl_core::schema::semantic::expr_plan::{SuspensionPlan, TermExprPlan};
-    use dfdl_core::schema::semantic::format::{
+    use crate::ir::{CompiledSchema, SimpleTypeFacets};
+    use dfdl_sir::semantic::analysis::TermAnalysis;
+    use dfdl_sir::semantic::calendar::CalendarPlan;
+    use dfdl_sir::semantic::choice::ChoicePlan;
+    use dfdl_sir::semantic::expr_plan::{SuspensionPlan, TermExprPlan};
+    use dfdl_sir::semantic::format::{
         BinaryFormatPlan, ExtendedFramingPlan, PropertyIntrospectionPlan, TextFormatPlan,
     };
-    use dfdl_core::schema::semantic::framing::{CompiledStaticDelimiter, NilPlan};
-    use dfdl_core::schema::semantic::lowering::{SchemaCapabilities, SemanticTerm, SemanticTermKind};
-    use dfdl_core::schema::semantic::sequence::{FixedBinarySequencePlan, SequencePlan};
-    use dfdl_core::schema::semantic::validation::{
+    use dfdl_sir::semantic::framing::{CompiledStaticDelimiter, NilPlan};
+    use dfdl_sir::semantic::lowering::{SchemaCapabilities, SemanticTerm, SemanticTermKind};
+    use dfdl_sir::semantic::sequence::{FixedBinarySequencePlan, SequencePlan};
+    use dfdl_sir::semantic::validation::{
         CompiledValidationPlan, LoweredValidationConstraints, StatementPlan,
     };
-    use crate::ir::{CompiledSchema, SimpleTypeFacets};
 
     // Collect HIR structure sizes for diagnostic reporting.
     let hir_sizes: [(&str, usize); 5] = [
@@ -7574,7 +8078,10 @@ fn test_pr1_hir_sir_memory_footprint_baseline() {
         // Static bit-length bounds, presence, and side-effect flags.
         ("TermAnalysis", size_of::<TermAnalysis>()),
         // Validation plan flags and optional compacted facet box.
-        ("CompiledValidationPlan", size_of::<CompiledValidationPlan>()),
+        (
+            "CompiledValidationPlan",
+            size_of::<CompiledValidationPlan>(),
+        ),
         // Deduplicated XSD facet & repValue box (budget <= 64 B).
         (
             "LoweredValidationConstraints",
@@ -7708,7 +8215,10 @@ fn test_pr5_validation_and_text_format_compaction() {
     // Arrange: populate every compacted facet vector/bound and text number pattern field.
     let mut props = ResolvedProperties::default();
     // Discrete allowed XML lexical value enumeration (`xs:enumeration`).
-    props.facets.enumeration.push(alloc::string::String::from("A"));
+    props
+        .facets
+        .enumeration
+        .push(alloc::string::String::from("A"));
     // Closed inclusive lexical numeric bounds `[1, 9]`.
     props.facets.min_inclusive = Some(alloc::string::String::from("1"));
     props.facets.max_inclusive = Some(alloc::string::String::from("9"));
@@ -7716,17 +8226,21 @@ fn test_pr5_validation_and_text_format_compaction() {
     props.facets.min_exclusive = Some(alloc::string::String::from("0"));
     props.facets.max_exclusive = Some(alloc::string::String::from("10"));
     // String repValues bidirectional mapping: logical enum `"A"` <-> physical representation `"65"`.
+    props.facets.rep_values.push((
+        alloc::string::String::from("A"),
+        alloc::string::String::from("65"),
+    ));
+    // Numeric repValues mapping: integer code `65` <-> logical enum `"A"`.
     props
         .facets
-        .rep_values
-        .push((alloc::string::String::from("A"), alloc::string::String::from("65")));
-    // Numeric repValues mapping: integer code `65` <-> logical enum `"A"`.
-    props.facets.rep_values_numeric.push((65, alloc::string::String::from("A")));
+        .rep_values_numeric
+        .push((65, alloc::string::String::from("A")));
     // Populate out-of-line text number extras: ICU pattern, lenient compiled AST, zero literal.
     props.text_number_extras_mut().text_number_pattern = Some(alloc::string::String::from("#,##0"));
     props.text_number_extras_mut().compiled_number_pattern =
         Some(crate::ir::CompiledNumberPattern::parse_lenient("#,##0"));
-    props.text_number_extras_mut().text_standard_zero_rep = Some(alloc::string::String::from("ZERO"));
+    props.text_number_extras_mut().text_standard_zero_rep =
+        Some(alloc::string::String::from("ZERO"));
 
     // Act: lower single element `"c"` and retrieve lowered validation and text-format plans.
     let elem = simple_elem_term(0, "c", DfdlSimpleType::String, 1, Some(1), false, props);
@@ -7744,8 +8258,17 @@ fn test_pr5_validation_and_text_format_compaction() {
     assert_eq!(c.min_exclusive(), Some("0"));
     assert_eq!(c.max_exclusive(), Some("10"));
     // String and numeric `repValue` lookup slices match input pairs.
-    assert_eq!(c.rep_values(), &[(alloc::string::String::from("A"), alloc::string::String::from("65"))]);
-    assert_eq!(c.rep_values_numeric(), &[(65, alloc::string::String::from("A"))]);
+    assert_eq!(
+        c.rep_values(),
+        &[(
+            alloc::string::String::from("A"),
+            alloc::string::String::from("65")
+        )]
+    );
+    assert_eq!(
+        c.rep_values_numeric(),
+        &[(65, alloc::string::String::from("A"))]
+    );
 
     // Assert: `TextFormatPlan` preserves ICU pattern string, precompiled pattern AST, and `"ZERO"` rep.
     let tf = sem.term_text_format(NodeId(0)).unwrap();
@@ -7906,7 +8429,12 @@ fn test_pr6_hir_sir_architectural_boundaries() {
         let content = fs::read_to_string(path).unwrap();
         for forbidden in ["schema::ir::", "dfdl_hir::"] {
             for (line_no, snippet) in find_non_test_pattern(&content, forbidden) {
-                ir_violations.push(alloc::format!("{}:{}: {}", path.display(), line_no, snippet));
+                ir_violations.push(alloc::format!(
+                    "{}:{}: {}",
+                    path.display(),
+                    line_no,
+                    snippet
+                ));
             }
         }
     }
@@ -7926,10 +8454,9 @@ fn test_pr6_hir_sir_architectural_boundaries() {
         hir_sem_violations
     );
 
-    // 3. Zero `DfdlProp<` fields in `PhysicalCodecPlan` in `dfdl-core/src/schema/semantic/codec.rs`:
+    // 3. Zero `DfdlProp<` fields in `PhysicalCodecPlan` in `dfdl-sir/src/semantic/codec.rs`:
     //    all dynamic codec fields must hold prebound `RuntimeValue<T>` indices instead.
-    let codec_src =
-        fs::read_to_string(crates_dir.join("dfdl-core/src/schema/semantic/codec.rs")).unwrap();
+    let codec_src = fs::read_to_string(crates_dir.join("dfdl-sir/src/semantic/codec.rs")).unwrap();
     // Slice out strictly the `pub enum PhysicalCodecPlan { ... }` declaration body.
     let enum_start = codec_src
         .find("pub enum PhysicalCodecPlan {")
@@ -7972,11 +8499,11 @@ fn test_pr6_hir_sir_architectural_boundaries() {
 /// - [DFDL 1.0 §11.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570134) (Dynamic `byteOrder`)
 #[test]
 fn test_pr4_runtime_value_and_statement_flags() {
-    use dfdl_core::schema::semantic::expr_plan::{ExprId, ExprOrigin, RuntimeValue};
-    use dfdl_core::schema::semantic::lowering::SemanticTermKind;
-    use dfdl_core::schema::semantic::validation::StatementFlags;
     use dfdl_io::io::traits::ByteOrder;
-    use dfdl_core::schema::types::DfdlPropExpr;
+    use dfdl_sir::semantic::expr_plan::{ExprId, ExprOrigin, RuntimeValue};
+    use dfdl_sir::semantic::lowering::SemanticTermKind;
+    use dfdl_sir::semantic::validation::StatementFlags;
+    use dfdl_sir::types::DfdlPropExpr;
 
     // 1. Verify `RuntimeValue::<T>::Static` vs. `Dynamic` predicates and mutators.
     // Static variant reports `is_static() == true`, returns its copied value, and has no `ExprId`.
@@ -8008,7 +8535,15 @@ fn test_pr4_runtime_value_and_statement_flags() {
         })),
         ..Default::default()
     };
-    let elem = simple_elem_term(0, "x", DfdlSimpleType::UnsignedShort, 1, Some(1), false, props);
+    let elem = simple_elem_term(
+        0,
+        "x",
+        DfdlSimpleType::UnsignedShort,
+        1,
+        Some(1),
+        false,
+        props,
+    );
     let sem = super::lower_terms(&[elem]);
     let ep = sem.expr_plan(NodeId(0)).unwrap();
     // Lowering must allocate a non-None `ExprId` for `byte_order_expr` and register its origin.
@@ -8074,7 +8609,7 @@ fn test_pr4_runtime_value_and_statement_flags() {
 /// - [DFDL 1.0 §6.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570071) (DFDL entities `%ES;`, `%WSP*;`, `%NL;`, `%HT;`, `%#rXX;`)
 #[test]
 fn test_pr3_compiled_static_delimiter_flags() {
-    use dfdl_core::schema::semantic::framing::CompiledStaticDelimiter;
+    use dfdl_sir::semantic::framing::CompiledStaticDelimiter;
 
     // Empty-string entity alternatives: two `%ES;` entries both match 0 bytes (`can_match_empty`),
     // are considered empty overall (`is_empty`), and decode statically to empty string `""`.
@@ -8171,52 +8706,69 @@ fn test_pr3_schema_capabilities_and_fill_byte_validation() {
     // Static int needs no hidden-group tracking, length-function tracking, or dynamic encoding context.
     assert!(!plain_sem.capabilities().has_hidden_groups());
     assert!(!plain_sem.capabilities().has_length_fn_exprs());
-    assert!(!plain_sem.capabilities().has_dynamic_bo_enc_or_unsignaled_utf());
+    assert!(!plain_sem
+        .capabilities()
+        .has_dynamic_bo_enc_or_unsignaled_utf());
 
     // 2. Hidden element sets `HAS_HIDDEN_GROUPS` so Infoset emission can prune hidden subtrees.
     let hidden_props = ResolvedProperties {
         is_hidden: true,
         ..Default::default()
     };
-    let hidden_elem =
-        simple_elem_term(0, "hid", DfdlSimpleType::String, 1, Some(1), false, hidden_props);
-    assert!(super::lower_terms(&[hidden_elem]).capabilities().has_hidden_groups());
+    let hidden_elem = simple_elem_term(
+        0,
+        "hid",
+        DfdlSimpleType::String,
+        1,
+        Some(1),
+        false,
+        hidden_props,
+    );
+    assert!(super::lower_terms(&[hidden_elem])
+        .capabilities()
+        .has_hidden_groups());
 
     // 3. `dfdl:valueLength` in `inputValueCalc` sets `HAS_LENGTH_FN_EXPRS`, enabling bit-length accounting.
     // Parser must record content/value start bit bounds only when length functions are present.
     let len_ast = dfdl_core::expr::parse_expr("dfdl:valueLength(../body, 'bytes')").unwrap();
     let len_props = ResolvedProperties {
         input_value_calc_prop: Some(DfdlProp::Expression(alloc::boxed::Box::new(
-            dfdl_core::schema::types::DfdlPropExpr {
+            dfdl_sir::types::DfdlPropExpr {
                 raw: alloc::string::String::from("{ dfdl:valueLength(../body, 'bytes') }"),
                 ast: len_ast,
             },
         ))),
         ..Default::default()
     };
-    let len_elem =
-        simple_elem_term(0, "len", DfdlSimpleType::Int, 1, Some(1), false, len_props);
-    assert!(super::lower_terms(&[len_elem]).capabilities().has_length_fn_exprs());
+    let len_elem = simple_elem_term(0, "len", DfdlSimpleType::Int, 1, Some(1), false, len_props);
+    assert!(super::lower_terms(&[len_elem])
+        .capabilities()
+        .has_length_fn_exprs());
 
     // 4. Dynamic `encoding` expression sets `HAS_DYNAMIC_BO_ENC_OR_UNSIGNALED_UTF` to retain encoding stack state.
     // Enables dynamic character-encoding transitions while parsing/unparsing child subtrees.
     let dyn_enc_ast = dfdl_core::expr::parse_expr("'UTF-8'").unwrap();
     let dyn_props = ResolvedProperties {
         encoding_prop: DfdlProp::Expression(alloc::boxed::Box::new(
-            dfdl_core::schema::types::DfdlPropExpr {
+            dfdl_sir::types::DfdlPropExpr {
                 raw: alloc::string::String::from("{ 'UTF-8' }"),
                 ast: dyn_enc_ast,
             },
         )),
         ..Default::default()
     };
-    let dyn_elem =
-        simple_elem_term(0, "dyn", DfdlSimpleType::String, 1, Some(1), false, dyn_props);
-    assert!(
-        super::lower_terms(&[dyn_elem])
-            .capabilities()
-            .has_dynamic_bo_enc_or_unsignaled_utf()
+    let dyn_elem = simple_elem_term(
+        0,
+        "dyn",
+        DfdlSimpleType::String,
+        1,
+        Some(1),
+        false,
+        dyn_props,
     );
+    assert!(super::lower_terms(&[dyn_elem])
+        .capabilities()
+        .has_dynamic_bo_enc_or_unsignaled_utf());
 
     // 5. Non-ASCII `fillByte` character `'é'` under 7-bit `Ascii` fails compile-time encoding check,
     //    recording `fill_byte_unmappable = Some('é')` on `FramingPlan` without runtime allocation.
@@ -8231,7 +8783,6 @@ fn test_pr3_schema_capabilities_and_fill_byte_validation() {
     let fp = super::framing::framing_plan_from_properties(&bad_fb, false);
     assert_eq!(fp.fill_byte_unmappable, Some('é'));
 }
-
 
 /// Verifies AUD-17-01 single-authority constant `length` enforcement: `length_prop: Constant(7)`
 /// alone is honored cleanly, whereas contradictory `length: Some(10)` vs. `length_prop: Constant(9)`
@@ -8250,8 +8801,8 @@ fn test_pr3_schema_capabilities_and_fill_byte_validation() {
 /// - [DFDL 1.0 §12.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570150) (`dfdl:length` property)
 #[test]
 fn test_aud_17_01_constant_length_single_authority() {
-    use dfdl_types::error::DFDLErrorKind;
     use crate::builder::SchemaBuilder;
+    use dfdl_types::error::DFDLErrorKind;
 
     // 1. Standalone HIR term setting only `length_prop: Constant(7)` (with `length: None`)
     //    must lower cleanly to `explicit_length: Some(7)` and return `"7"` via `dfdl:property`.
@@ -8331,7 +8882,6 @@ fn test_aud_17_01_constant_length_single_authority() {
     assert_eq!(err.kind, DFDLErrorKind::InternalInvariant);
 }
 
-
 /// Verifies AUD-17-02 invariant check rejecting an unbound `RuntimeValue::Dynamic(None)`
 /// inside `PhysicalCodecPlan` via `SemanticSchema::verify_self_invariants()`.
 ///
@@ -8346,11 +8896,11 @@ fn test_aud_17_01_constant_length_single_authority() {
 /// - [DFDL 1.0 §11.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570134) (Dynamic `byteOrder`)
 #[test]
 fn test_aud_17_02_runtime_value_dynamic_none_rejected() {
-    use dfdl_core::schema::semantic::expr_plan::RuntimeValue;
-    use dfdl_core::schema::semantic::lowering::SemanticTermKind;
-    use dfdl_types::error::DFDLErrorKind;
     use dfdl_io::io::traits::BitOrder;
-    use dfdl_core::schema::types::DfdlPropExpr;
+    use dfdl_sir::semantic::expr_plan::RuntimeValue;
+    use dfdl_sir::semantic::lowering::SemanticTermKind;
+    use dfdl_sir::types::DfdlPropExpr;
+    use dfdl_types::error::DFDLErrorKind;
 
     // Arrange: build valid schema with dynamic `byteOrder` expression `{ 'littleEndian' }`.
     // Dynamically controlled `byteOrder` forces `PhysicalCodecPlan::BinaryStandardInt::byte_order` into `RuntimeValue::Dynamic`.
@@ -8368,7 +8918,15 @@ fn test_aud_17_02_runtime_value_dynamic_none_rejected() {
         ..Default::default()
     };
     // Lower into a single-element `SemanticSchema`.
-    let elem = simple_elem_term(0, "x", DfdlSimpleType::UnsignedShort, 1, Some(1), false, props);
+    let elem = simple_elem_term(
+        0,
+        "x",
+        DfdlSimpleType::UnsignedShort,
+        1,
+        Some(1),
+        false,
+        props,
+    );
     let mut bad = super::lower_terms(&[elem]);
     // Act: corrupt `PhysicalCodecPlan::BinaryStandardInt::byte_order` to unbound `Dynamic(None)`,
     // which would leave runtime evaluation with no `ExprId` to resolve.
@@ -8411,19 +8969,19 @@ fn test_aud_17_02_runtime_value_dynamic_none_rejected() {
 ///    fails `verify_self_invariants()` with `InternalInvariant`.
 /// 2. `dfdl:property('length')` conservatively sets `has_length_fn_exprs()`, and clearing
 ///    capabilities or marking an `ExprInventory` entry `parsed = false` fails verification.
-/// 3. Unsignaled UTF-16 (`unsignaled_utf_bits = 16`) sets
+/// 3. Dynamic `byteOrder` (`{ 'bigEndian' }`) sets
 ///    `has_dynamic_bo_enc_or_unsignaled_utf()`, and clearing capabilities fails verification.
 ///
 /// # Normative References
 ///
-/// - [DFDL 1.0 §11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570135) (Unsignaled UTF-16 encoding)
+/// - [DFDL 1.0 §11](https://daffodil.apache.org/docs/dfdl/#_Toc62570133) (Dynamic `byteOrder` / `encoding`)
 /// - [DFDL 1.0 §14.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570192) (`hiddenGroupRef`)
 /// - [DFDL 1.0 §18.5.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570226) (`dfdl:property`)
 #[test]
 fn test_qual_17_02_schema_capabilities_edge_cases_and_mutations() {
-    use dfdl_core::schema::semantic::lowering::SchemaCapabilities;
+    use dfdl_sir::semantic::lowering::SchemaCapabilities;
+    use dfdl_sir::types::DfdlPropExpr;
     use dfdl_types::error::DFDLErrorKind;
-    use dfdl_core::schema::types::DfdlPropExpr;
 
     /// Wraps a parsed expression string and raw braced text into `DfdlProp::Expression`.
     ///
@@ -8544,23 +9102,35 @@ fn test_qual_17_02_schema_capabilities_edge_cases_and_mutations() {
         DFDLErrorKind::InternalInvariant
     );
 
-    // 3. Unsignaled UTF-16BE (`unsignaled_utf_bits = 16`) sets `HAS_DYNAMIC_BO_ENC_OR_UNSIGNALED_UTF`;
+    // 3. Dynamic `byteOrder` (`{ 'bigEndian' }`) sets `HAS_DYNAMIC_BO_ENC_OR_UNSIGNALED_UTF`;
     //    falsely clearing capability flags must fail self-invariant checks.
-    // Unsignaled UTF-16 relies on runtime byte-order state (BOM or `byteOrder`), so engines must keep
-    // dynamic encoding/byte-order context active.
-    let mut utf16_props = ResolvedProperties {
-        encoding: EncodingKind::Utf16Be,
-        encoding_prop: DfdlProp::Constant(EncodingKind::Utf16Be),
+    let bo_ast = dfdl_core::expr::parse_expr("'bigEndian'").unwrap();
+    let dyn_bo_props = ResolvedProperties {
+        byte_order_prop: DfdlProp::Expression(alloc::boxed::Box::new(
+            dfdl_sir::types::DfdlPropExpr {
+                raw: alloc::string::String::from("{ 'bigEndian' }"),
+                ast: bo_ast,
+            },
+        )),
         ..Default::default()
     };
-    utf16_props.ext_mut().unsignaled_utf_bits = 16;
-    let utf16_elem = simple_elem_term(0, "u16", DfdlSimpleType::String, 1, Some(1), false, utf16_props);
-    let mut utf16_sem = super::lower_terms(&[utf16_elem]);
-    assert!(utf16_sem.capabilities().has_dynamic_bo_enc_or_unsignaled_utf());
-    // Clearing capability flags contradicts `unsignaled_utf_bits = 16` in `FramingPlan`.
-    utf16_sem.set_capabilities_for_test(SchemaCapabilities::from_flags(false, false, false));
+    let dyn_bo_elem = simple_elem_term(
+        0,
+        "bo",
+        DfdlSimpleType::Int,
+        1,
+        Some(1),
+        false,
+        dyn_bo_props,
+    );
+    let mut dyn_bo_sem = super::lower_terms(&[dyn_bo_elem]);
+    assert!(dyn_bo_sem
+        .capabilities()
+        .has_dynamic_bo_enc_or_unsignaled_utf());
+    // Clearing capability flags contradicts `has_dynamic_byte_order == true` in `FramingPlan`.
+    dyn_bo_sem.set_capabilities_for_test(SchemaCapabilities::from_flags(false, false, false));
     assert_eq!(
-        utf16_sem.verify_self_invariants().unwrap_err().kind,
+        dyn_bo_sem.verify_self_invariants().unwrap_err().kind,
         DFDLErrorKind::InternalInvariant
     );
 }
@@ -8588,7 +9158,7 @@ fn test_qual_17_02_schema_capabilities_edge_cases_and_mutations() {
 /// - [DFDL 1.0 §18.5.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570225) (`dfdl:contentLength`)
 #[test]
 fn test_qual_17_02_property_based_lowering_invariants() {
-    use dfdl_core::schema::types::DfdlPropExpr;
+    use dfdl_sir::types::DfdlPropExpr;
 
     /// Deterministic 64-bit LCG step (`PCG`/`Knuth` constants) for reproducible fuzz generation.
     ///
@@ -8600,7 +9170,9 @@ fn test_qual_17_02_property_based_lowering_invariants() {
     ///
     /// Next pseudo-random `u64` value; callers test LSB (`& 1`) for Bernoulli feature flags.
     fn next_u64(state: &mut u64) -> u64 {
-        *state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        *state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         *state
     }
     /// Compiles an expression string and raw text into `DfdlProp::Expression`.
@@ -8621,19 +9193,17 @@ fn test_qual_17_02_property_based_lowering_invariants() {
     // Guarantees identical pseudo-random schema permutations on every test invocation.
     let mut rng = 0x5EED_1702_A1DF_0001u64;
     for case_idx in 0..36u32 {
-        // Sample 7 orthogonal boolean feature dimensions per iteration using LSBs of consecutive LCG draws:
+        // Sample 6 orthogonal boolean feature dimensions per iteration using LSBs of consecutive LCG draws:
         // - `use_hidden`: marks `e1` hidden (`is_hidden = true`)
         // - `use_len_fn`: attaches `{ dfdl:contentLength(../e0, 'bytes') }` to `e1`
         // - `use_dyn_bo`: binds dynamic `{ 'bigEndian' }` to `byteOrder`
         // - `use_dyn_enc`: binds dynamic `{ 'ASCII' }` to `encoding`
-        // - `use_unsignaled_utf`: configures `Utf16Be` with `unsignaled_utf_bits = 16`
         // - `use_dyn_len`: attaches dynamic `{ 2 }` explicit length
         // - `use_choice`: wraps `[e0, e1]` in `Choice` vs. `Sequence`
         let use_hidden = (next_u64(&mut rng) & 1) != 0;
         let use_len_fn = (next_u64(&mut rng) & 1) != 0;
         let use_dyn_bo = (next_u64(&mut rng) & 1) != 0;
         let use_dyn_enc = (next_u64(&mut rng) & 1) != 0;
-        let use_unsignaled_utf = (next_u64(&mut rng) & 1) != 0;
         let use_dyn_len = (next_u64(&mut rng) & 1) != 0;
         let use_choice = (next_u64(&mut rng) & 1) != 0;
 
@@ -8645,17 +9215,10 @@ fn test_qual_17_02_property_based_lowering_invariants() {
             } else {
                 DfdlProp::Constant(ByteOrder::BigEndian)
             },
-            // Unsignaled UTF tests exercise UTF-16BE base encoding; otherwise ASCII.
-            encoding: if use_unsignaled_utf {
-                EncodingKind::Utf16Be
-            } else {
-                EncodingKind::Ascii
-            },
+            encoding: EncodingKind::Ascii,
             // Dynamic `{ 'ASCII' }` overrides static `EncodingKind` in `encoding_prop`.
             encoding_prop: if use_dyn_enc {
                 expr_prop("'ASCII'", "{ 'ASCII' }")
-            } else if use_unsignaled_utf {
-                DfdlProp::Constant(EncodingKind::Utf16Be)
             } else {
                 DfdlProp::Constant(EncodingKind::Ascii)
             },
@@ -8681,10 +9244,6 @@ fn test_qual_17_02_property_based_lowering_invariants() {
             },
             ..Default::default()
         };
-        // Apply extension bitwidth when unsignaled UTF-16BE mode is active.
-        if use_unsignaled_utf {
-            leaf_props.ext_mut().unsignaled_utf_bits = 16;
-        }
         // Mark element `e1` hidden when `use_hidden` is set.
         if use_hidden {
             leaf_props.is_hidden = true;
@@ -8747,16 +9306,16 @@ fn test_qual_17_02_property_based_lowering_invariants() {
 
         // Assert: `SchemaCapabilities` flags match the exact sampled feature bits.
         // In particular, `has_dynamic_bo_enc_or_unsignaled_utf` must be the logical OR
-        // of dynamic `byteOrder`, dynamic `encoding`, and unsignaled UTF-16BE.
+        // of dynamic `byteOrder` and dynamic `encoding`.
         let caps = sem.capabilities();
         // Hidden-group capability tracks `is_hidden` on `e1` regardless of container kind.
         assert_eq!(caps.has_hidden_groups(), use_hidden, "case {case_idx}");
         // Length-fn capability tracks `dfdl:contentLength` inside `e1`'s IVC expression.
         assert_eq!(caps.has_length_fn_exprs(), use_len_fn, "case {case_idx}");
-        // Combined dynamic byteOrder/encoding/UTF-16 capability tracks exact boolean disjunction.
+        // Combined dynamic byteOrder/encoding capability tracks exact boolean disjunction.
         assert_eq!(
             caps.has_dynamic_bo_enc_or_unsignaled_utf(),
-            use_dyn_bo || use_dyn_enc || use_unsignaled_utf,
+            use_dyn_bo || use_dyn_enc,
             "case {case_idx}"
         );
     }

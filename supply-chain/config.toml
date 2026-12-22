@@ -4,446 +4,447 @@
 [cargo-vet]
 version = "0.10"
 
-[[exemptions.adler2]]
-version = "2.0.1"
-criteria = "safe-to-deploy"
+[imports.bytecode-alliance]
+url = "https://raw.githubusercontent.com/bytecodealliance/wasmtime/main/supply-chain/audits.toml"
+
+[imports.google]
+url = "https://raw.githubusercontent.com/google/supply-chain/main/audits.toml"
+
+[imports.mozilla]
+url = "https://raw.githubusercontent.com/mozilla/supply-chain/main/audits.toml"
+
+[policy.dfdl-core]
+criteria = ["safe-to-deploy", "security-reviewed", "panic-free"]
+dependency-criteria = { pest_derive = ["safe-to-run", "security-reviewed"] }
+
+[policy.dfdl-jit]
+criteria = ["safe-to-deploy", "security-reviewed"]
+
+[policy.dfdl-kernel]
+criteria = ["safe-to-deploy", "security-reviewed", "panic-free"]
+
+[policy.dfdl-layers]
+criteria = ["safe-to-deploy", "security-reviewed", "panic-free"]
+
+[policy.dfdl-parser]
+criteria = ["safe-to-deploy", "security-reviewed", "panic-free"]
+
+[policy.dfdl-regex]
+criteria = ["safe-to-deploy", "security-reviewed", "panic-free"]
+
+[policy.dfdl-sir]
+criteria = ["safe-to-deploy", "security-reviewed", "panic-free"]
+dependency-criteria = { pest_derive = ["safe-to-run", "security-reviewed"] }
+
+[policy.dfdl-xml]
+criteria = ["safe-to-deploy", "security-reviewed", "panic-free"]
 
 [[exemptions.allocator-api2]]
 version = "0.2.21"
-criteria = "safe-to-deploy"
+criteria = "security-reviewed"
+notes = "Host-only JIT stack (excluded from panic-free); pending security audit. LOC=3442, unsafe=214, unw=0, exp=2, pan=5, unr=1, tod=0."
 
 [[exemptions.anyhow]]
 version = "1.0.104"
-criteria = "safe-to-deploy"
+criteria = ["safe-to-deploy", "security-reviewed"]
+notes = "Host-only JIT stack (excluded from panic-free); pending security audit. LOC=2237, unsafe=106, unw=1, exp=1, pan=0, unr=0, tod=2."
 
 [[exemptions.arbitrary]]
 version = "1.5.0"
-criteria = "safe-to-deploy"
+criteria = "security-reviewed"
+notes = "Host-only JIT stack (excluded from panic-free); pending security audit. LOC=1928, unsafe=5, unw=30, exp=2, pan=1, unr=1, tod=0."
 
 [[exemptions.bitflags]]
 version = "1.3.2"
-criteria = "safe-to-deploy"
+criteria = "security-reviewed"
+notes = "Host-only JIT stack (excluded from panic-free); pending security audit. LOC=404, unsafe=1, unw=0, exp=0, pan=0, unr=0, tod=0."
 
 [[exemptions.bumpalo]]
 version = "3.20.3"
-criteria = "safe-to-deploy"
+criteria = "security-reviewed"
+notes = "Host-only JIT stack (excluded from panic-free); pending security audit. LOC=4009, unsafe=181, unw=3, exp=4, pan=6, unr=1, tod=0."
 
 [[exemptions.calendrical_calculations]]
 version = "0.2.4"
-criteria = "safe-to-deploy"
-
-[[exemptions.core_maths]]
-version = "0.1.1"
-criteria = "safe-to-deploy"
-
-[[exemptions.cranelift]]
-version = "0.137.1"
-criteria = "safe-to-deploy"
+criteria = ["safe-to-deploy", "panic-free", "security-reviewed"]
+notes = "Core no_std transitive runtime dep; pending full source panic/security audit. LOC=3362, unsafe=0, unw=0, exp=0, pan=2, unr=0, tod=0, clippy-denies=unwrap_used,expect_used,panic,indexing_slicing."
 
 [[exemptions.cranelift-assembler-x64]]
 version = "0.137.1"
-criteria = "safe-to-deploy"
+criteria = "security-reviewed"
+notes = "Host-only JIT stack (excluded from panic-free); pending security audit. LOC=2499, unsafe=2, unw=7, exp=4, pan=9, unr=3, tod=0."
 
 [[exemptions.cranelift-assembler-x64-meta]]
 version = "0.137.1"
-criteria = "safe-to-deploy"
+criteria = "security-reviewed"
+notes = "Host/feature/build-only dep (not in no_std core); pending security audit. LOC=4492, unsafe=0, unw=9, exp=4, pan=4, unr=5, tod=8."
 
 [[exemptions.cranelift-bforest]]
 version = "0.137.1"
-criteria = "safe-to-deploy"
+criteria = "security-reviewed"
+notes = "Host-only JIT stack (excluded from panic-free); pending security audit. LOC=1819, unsafe=0, unw=1, exp=2, pan=18, unr=2, tod=0."
 
 [[exemptions.cranelift-bitset]]
 version = "0.137.1"
-criteria = "safe-to-deploy"
+criteria = "security-reviewed"
+notes = "Host-only JIT stack (excluded from panic-free); pending security audit. LOC=430, unsafe=0, unw=11, exp=0, pan=0, unr=0, tod=0."
 
 [[exemptions.cranelift-codegen]]
 version = "0.137.1"
-criteria = "safe-to-deploy"
+criteria = "security-reviewed"
+notes = "Host-only JIT compiler; excluded from panic-free. LOC=90989, unsafe=4, unw=1086, exp=126, pan=129, unr=265, tod=59. build.rs runs git rev-parse and writes OUT_DIR only."
 
 [[exemptions.cranelift-codegen-meta]]
 version = "0.137.1"
-criteria = "safe-to-deploy"
-
-[[exemptions.cranelift-codegen-shared]]
-version = "0.137.1"
-criteria = "safe-to-deploy"
-
-[[exemptions.cranelift-control]]
-version = "0.137.1"
-criteria = "safe-to-deploy"
+criteria = "security-reviewed"
+notes = "Host/feature/build-only dep (not in no_std core); pending security audit. LOC=10053, unsafe=1, unw=78, exp=1, pan=23, unr=9, tod=5."
 
 [[exemptions.cranelift-entity]]
 version = "0.137.1"
-criteria = "safe-to-deploy"
+criteria = "security-reviewed"
+notes = "Host-only JIT stack (excluded from panic-free); pending security audit. LOC=1745, unsafe=4, unw=2, exp=1, pan=0, unr=0, tod=0."
 
 [[exemptions.cranelift-frontend]]
 version = "0.137.1"
-criteria = "safe-to-deploy"
+criteria = "security-reviewed"
+notes = "Host-only JIT stack (excluded from panic-free); pending security audit. LOC=2044, unsafe=0, unw=28, exp=5, pan=10, unr=0, tod=0."
 
 [[exemptions.cranelift-isle]]
 version = "0.137.1"
-criteria = "safe-to-deploy"
+criteria = "security-reviewed"
+notes = "Host/feature/build-only dep (not in no_std core); pending security audit. LOC=7951, unsafe=0, unw=69, exp=10, pan=4, unr=11, tod=2."
 
 [[exemptions.cranelift-jit]]
 version = "0.137.1"
-criteria = "safe-to-deploy"
+criteria = "security-reviewed"
+notes = "Host-only JIT runtime (RWX/W^X executable memory); excluded from panic-free. LOC=1210, unsafe=50, unw=27, exp=13, pan=8, unr=0, tod=2. Guards: JitRecordLayout::validate()."
 
 [[exemptions.cranelift-module]]
 version = "0.137.1"
-criteria = "safe-to-deploy"
+criteria = "security-reviewed"
+notes = "Host-only JIT stack (excluded from panic-free); pending security audit. LOC=1105, unsafe=0, unw=1, exp=0, pan=4, unr=0, tod=1."
 
 [[exemptions.cranelift-native]]
 version = "0.137.1"
-criteria = "safe-to-deploy"
+criteria = "security-reviewed"
+notes = "Host-only JIT stack (excluded from panic-free); pending security audit. LOC=233, unsafe=3, unw=38, exp=0, pan=0, unr=0, tod=0."
 
 [[exemptions.cranelift-srcgen]]
 version = "0.137.1"
-criteria = "safe-to-deploy"
+criteria = "security-reviewed"
+notes = "Host/feature/build-only dep (not in no_std core); pending security audit. LOC=305, unsafe=0, unw=3, exp=0, pan=0, unr=0, tod=0."
 
 [[exemptions.displaydoc]]
 version = "0.2.7"
-criteria = "safe-to-deploy"
+criteria = ["safe-to-deploy", "panic-free", "security-reviewed"]
+notes = "Proc-macro (compile-time only); pending full security audit. Exemption satisfies cargo-vet transitive propagation from dfdl-core (NOT a runtime panic-free claim)."
 
 [[exemptions.either]]
 version = "1.19.0"
-criteria = "safe-to-deploy"
-
-[[exemptions.equivalent]]
-version = "1.0.3"
-criteria = "safe-to-deploy"
+criteria = ["safe-to-deploy", "panic-free", "security-reviewed"]
+notes = "Core no_std transitive runtime dep; pending full source panic/security audit. LOC=1286, unsafe=2, unw=6, exp=0, pan=4, unr=0, tod=0."
 
 [[exemptions.fixed_decimal]]
 version = "0.7.3"
-criteria = "safe-to-deploy"
+criteria = ["safe-to-deploy", "panic-free", "security-reviewed"]
+notes = "Core no_std transitive runtime dep; pending full source panic/security audit. LOC=6617, unsafe=1, unw=338, exp=3, pan=0, unr=1, tod=0, clippy-denies=unwrap_used,expect_used,panic,indexing_slicing."
 
 [[exemptions.fnv]]
 version = "1.0.7"
-criteria = "safe-to-deploy"
+criteria = "security-reviewed"
+notes = "Host-only JIT stack (excluded from panic-free); pending security audit. LOC=0, unsafe=0, unw=0, exp=0, pan=0, unr=0, tod=0."
 
 [[exemptions.foldhash]]
 version = "0.2.0"
-criteria = "safe-to-deploy"
+criteria = "security-reviewed"
+notes = "Host-only JIT stack (excluded from panic-free); pending security audit. LOC=711, unsafe=10, unw=4, exp=0, pan=0, unr=0, tod=0."
 
 [[exemptions.gimli]]
 version = "0.33.0"
-criteria = "safe-to-deploy"
+criteria = "security-reviewed"
+notes = "Host-only JIT stack (excluded from panic-free); pending security audit. LOC=24752, unsafe=18, unw=28, exp=1, pan=18, unr=2, tod=1."
 
 [[exemptions.hashbrown]]
 version = "0.16.1"
-criteria = "safe-to-deploy"
+criteria = ["safe-to-deploy", "security-reviewed"]
+notes = "Host-only JIT stack (excluded from panic-free); pending security audit. LOC=8225, unsafe=312, unw=3, exp=1, pan=2, unr=0, tod=0."
 
 [[exemptions.hashbrown]]
 version = "0.17.1"
-criteria = "safe-to-deploy"
-
-[[exemptions.heck]]
-version = "0.5.0"
-criteria = "safe-to-deploy"
+criteria = "security-reviewed"
+notes = "Host-only JIT stack (excluded from panic-free); pending security audit. LOC=8473, unsafe=435, unw=3, exp=1, pan=2, unr=0, tod=0."
 
 [[exemptions.icu_calendar]]
 version = "2.4.0"
-criteria = "safe-to-deploy"
-
-[[exemptions.icu_calendar_data]]
-version = "2.4.0"
-criteria = "safe-to-deploy"
+criteria = ["safe-to-deploy", "panic-free", "security-reviewed"]
+notes = "Core no_std transitive runtime dep; pending full source panic/security audit. LOC=10684, unsafe=1, unw=409, exp=14, pan=21, unr=1, tod=0, clippy-denies=unwrap_used,expect_used,panic,indexing_slicing."
 
 [[exemptions.icu_datetime]]
 version = "2.4.0"
-criteria = "safe-to-deploy"
-
-[[exemptions.icu_datetime_data]]
-version = "2.4.0"
-criteria = "safe-to-deploy"
+criteria = ["safe-to-deploy", "panic-free", "security-reviewed"]
+notes = "Pending full source audit. LOC=18886, unsafe=6, unw=51, exp=1, pan=1, unr=8, tod=10, clippy-denies=unwrap_used,expect_used,panic,indexing_slicing. Active Baked provider path only; ICU4X denies unwrap/expect/panic/indexing except explicit #[allow] sites."
 
 [[exemptions.icu_decimal]]
 version = "2.4.0"
-criteria = "safe-to-deploy"
-
-[[exemptions.icu_decimal_data]]
-version = "2.4.0"
-criteria = "safe-to-deploy"
+criteria = ["safe-to-deploy", "panic-free", "security-reviewed"]
+notes = "Core no_std transitive runtime dep; pending full source panic/security audit. LOC=1269, unsafe=0, unw=4, exp=1, pan=0, unr=0, tod=0, clippy-denies=unwrap_used,expect_used,panic,indexing_slicing."
 
 [[exemptions.icu_locale_core]]
 version = "2.4.0"
-criteria = "safe-to-deploy"
-
-[[exemptions.icu_locale_fallback]]
-version = "2.4.0"
-criteria = "safe-to-deploy"
-
-[[exemptions.icu_locale_fallback_data]]
-version = "2.4.0"
-criteria = "safe-to-deploy"
+criteria = ["safe-to-deploy", "panic-free", "security-reviewed"]
+notes = "Pending full source audit. LOC=4965, unsafe=6, unw=86, exp=1, pan=7, unr=1, tod=0, clippy-denies=unwrap_used,expect_used,panic,indexing_slicing. ICU4X denies unwrap/expect/panic/indexing; 1 #[allow(clippy::unwrap_used)] in helpers.rs:374; macros/tests contribute remaining hits."
 
 [[exemptions.icu_pattern]]
 version = "0.5.1"
-criteria = "safe-to-deploy"
+criteria = ["safe-to-deploy", "panic-free", "security-reviewed"]
+notes = "Core no_std transitive runtime dep; pending full source panic/security audit. LOC=1960, unsafe=5, unw=7, exp=0, pan=0, unr=4, tod=0, clippy-denies=unwrap_used,expect_used,panic,indexing_slicing."
 
 [[exemptions.icu_plurals]]
 version = "2.4.0"
-criteria = "safe-to-deploy"
-
-[[exemptions.icu_plurals_data]]
-version = "2.4.0"
-criteria = "safe-to-deploy"
+criteria = ["safe-to-deploy", "panic-free", "security-reviewed"]
+notes = "Core no_std transitive runtime dep; pending full source panic/security audit. LOC=2823, unsafe=13, unw=14, exp=17, pan=1, unr=1, tod=0, clippy-denies=unwrap_used,expect_used,panic,indexing_slicing."
 
 [[exemptions.icu_provider]]
 version = "2.4.0"
-criteria = "safe-to-deploy"
+criteria = ["safe-to-deploy", "panic-free", "security-reviewed"]
+notes = "Pending full source audit. LOC=3299, unsafe=19, unw=11, exp=8, pan=2, unr=2, tod=0, clippy-denies=unwrap_used,expect_used,panic,indexing_slicing. ICU4X denies unwrap/expect/panic/indexing; 3 #[allow] sites (marker.rs:370, request.rs:354, buf/serde.rs:95)."
 
 [[exemptions.icu_time]]
 version = "2.4.0"
-criteria = "safe-to-deploy"
-
-[[exemptions.icu_time_data]]
-version = "2.4.0"
-criteria = "safe-to-deploy"
+criteria = ["safe-to-deploy", "panic-free", "security-reviewed"]
+notes = "Core no_std transitive runtime dep; pending full source panic/security audit. LOC=3080, unsafe=0, unw=21, exp=0, pan=0, unr=1, tod=0, clippy-denies=unwrap_used,expect_used,panic,indexing_slicing."
 
 [[exemptions.indexmap]]
 version = "2.14.2"
-criteria = "safe-to-deploy"
+criteria = ["safe-to-deploy", "security-reviewed"]
+notes = "Host-only JIT stack (excluded from panic-free); pending security audit. LOC=8484, unsafe=12, unw=41, exp=7, pan=13, unr=2, tod=0."
 
 [[exemptions.jiff]]
 version = "1.1.1"
-criteria = "safe-to-deploy"
+criteria = ["safe-to-deploy", "panic-free", "security-reviewed"]
+notes = "Phase 3 hardened (AUD-F18): jiff/std removed from dfdl-kernel so host TZ/TZDIR env & /usr/share/zoneinfo FS reads are disabled; bundled jiff-tzdb only; 64B ASCII allowlist in lookup_bundled_iana. Full source audit pending. LOC=32626, unsafe=79, unw=103, exp=81, pan=15, unr=11, tod=1."
 
 [[exemptions.jiff-core]]
 version = "1.1.1"
-criteria = "safe-to-deploy"
+criteria = ["safe-to-deploy", "panic-free", "security-reviewed"]
+notes = "Pending full source audit. LOC=7299, unsafe=1, unw=30, exp=15, pan=1, unr=2, tod=0. Core jiff math/civil/TZif parser."
 
 [[exemptions.jiff-static]]
 version = "1.1.1"
-criteria = "safe-to-deploy"
+criteria = ["safe-to-deploy", "panic-free", "security-reviewed"]
+notes = "Proc-macro (compile-time only, reads TZ file via std::fs::read at src/lib.rs:90). Exemption satisfies cargo-vet transitive propagation from jiff/dfdl-core (NOT a runtime panic-free claim)."
 
 [[exemptions.jiff-tzdb]]
 version = "1.0.0"
-criteria = "safe-to-deploy"
+criteria = "panic-free"
+notes = "Audited as [safe-to-deploy, security-reviewed] in audits.toml. Gap exemption satisfies cargo-vet transitive panic-free propagation from jiff/dfdl-core; static table indexing at lib.rs:126-127 noted."
 
 [[exemptions.libc]]
 version = "0.2.191"
-criteria = "safe-to-deploy"
+criteria = ["safe-to-deploy", "security-reviewed"]
+notes = "Host-only JIT stack (excluded from panic-free); pending security audit. LOC=115029, unsafe=788, unw=2, exp=0, pan=37, unr=0, tod=5."
 
 [[exemptions.libm]]
 version = "0.2.16"
-criteria = "safe-to-deploy"
+criteria = ["safe-to-deploy", "panic-free", "security-reviewed"]
+notes = "Core no_std transitive runtime dep; pending full source panic/security audit. LOC=10956, unsafe=55, unw=7, exp=0, pan=4, unr=6, tod=11."
 
 [[exemptions.litemap]]
 version = "0.8.3"
-criteria = "safe-to-deploy"
+criteria = ["safe-to-deploy", "panic-free", "security-reviewed"]
+notes = "Core no_std transitive runtime dep; pending full source panic/security audit. LOC=1727, unsafe=0, unw=19, exp=8, pan=4, unr=0, tod=0, clippy-denies=unwrap_used,expect_used,panic,indexing_slicing."
 
 [[exemptions.log]]
 version = "0.4.35"
-criteria = "safe-to-deploy"
+criteria = ["safe-to-deploy", "panic-free", "security-reviewed"]
+notes = "Host/optional feature dep (Cranelift + optional features). Exemption satisfies cargo-vet transitive propagation under --all-features (NOT a runtime panic-free claim)."
 
 [[exemptions.mach2]]
 version = "0.4.3"
-criteria = "safe-to-deploy"
+criteria = ["safe-to-deploy", "security-reviewed"]
+notes = "Host-only JIT stack (excluded from panic-free); pending security audit. LOC=1903, unsafe=4, unw=0, exp=0, pan=0, unr=0, tod=0."
 
 [[exemptions.mach2]]
 version = "0.6.0"
-criteria = "safe-to-deploy"
+criteria = ["safe-to-deploy", "security-reviewed"]
+notes = "Host-only JIT stack (excluded from panic-free); pending security audit. LOC=4106, unsafe=61, unw=0, exp=0, pan=0, unr=0, tod=0."
 
 [[exemptions.memchr]]
 version = "2.8.3"
-criteria = "safe-to-deploy"
+criteria = ["safe-to-deploy", "panic-free", "security-reviewed"]
+notes = "Compile-time build/proc-macro dep (excluded from runtime panic-free); pending full security audit. LOC=7539, unsafe=333, unw=8, exp=0, pan=0, unr=0, tod=0. io_os=0."
 
 [[exemptions.memmap2]]
 version = "0.9.12"
-criteria = "safe-to-deploy"
+criteria = ["safe-to-deploy", "security-reviewed"]
+notes = "Host-only JIT stack (excluded from panic-free); pending security audit. LOC=1723, unsafe=79, unw=0, exp=0, pan=0, unr=0, tod=0."
 
 [[exemptions.miniz_oxide]]
 version = "0.8.9"
-criteria = "safe-to-deploy"
+criteria = ["panic-free", "security-reviewed"]
+notes = "Phase 3 hardened (AUD-F18): heap-boxed CompressorOxide, upfront MAX_GZIP_DECOMPRESSED_BYTES cap, try_reserve_exact, zero-progress stall guard in try_deflate_raw; inflate uses decompress_to_vec_with_limit cap. Full panic audit pending. LOC=4152, forbid(unsafe_code), unw=6, exp=0, pan=1, unr=2, tod=0."
 
 [[exemptions.pest]]
 version = "2.9.2"
-criteria = "safe-to-deploy"
-
-[[exemptions.pest_derive]]
-version = "2.9.2"
-criteria = "safe-to-deploy"
+criteria = ["safe-to-deploy", "panic-free", "security-reviewed"]
+notes = "Phase 2 hardened (AUD-F09): MAX_PEST_INPUT_BYTES=65536 and pest::set_call_limit(100000) enforced across all 5 grammars (entity_parser, calendar_pattern, calendar_props, number_pattern/{mod,diagnostics}). Full source audit pending. LOC=21888, unsafe=0, unw=5, exp=17, pan=19, unr=11, tod=0."
 
 [[exemptions.pest_generator]]
 version = "2.9.2"
-criteria = "safe-to-deploy"
+criteria = ["safe-to-run", "security-reviewed"]
+notes = "Compile-time build/proc-macro dep (excluded from runtime panic-free); pending full security audit. LOC=970, unsafe=0, unw=7, exp=3, pan=6, unr=0, tod=0. io_os=2."
 
 [[exemptions.pest_meta]]
 version = "2.9.2"
-criteria = "safe-to-deploy"
+criteria = ["safe-to-run", "security-reviewed"]
+notes = "Compile-time build/proc-macro dep (excluded from runtime panic-free); pending full security audit. LOC=2120, unsafe=0, unw=46, exp=7, pan=1, unr=9, tod=0. io_os=0."
 
 [[exemptions.portable-atomic]]
 version = "1.15.0"
-criteria = "safe-to-deploy"
+criteria = ["safe-to-deploy", "panic-free", "security-reviewed"]
+notes = "Optional feature dep (not in core no_std default build). Exemption satisfies cargo-vet transitive propagation under --all-features; pending full audit."
 
 [[exemptions.portable-atomic-util]]
 version = "0.2.8"
-criteria = "safe-to-deploy"
-
-[[exemptions.potential_utf]]
-version = "0.1.6"
-criteria = "safe-to-deploy"
+criteria = ["panic-free", "security-reviewed"]
+notes = "Optional feature dep (not in core no_std default build). Exemption satisfies cargo-vet transitive propagation under --all-features; pending full audit."
 
 [[exemptions.proc-macro2]]
 version = "1.0.107"
-criteria = "safe-to-deploy"
+criteria = ["safe-to-deploy", "panic-free", "security-reviewed"]
+notes = "Proc-macro support (compile-time only); pending full security audit. Exemption satisfies cargo-vet transitive propagation from dfdl-core (NOT a runtime panic-free claim)."
 
 [[exemptions.quote]]
 version = "1.0.47"
-criteria = "safe-to-deploy"
+criteria = ["panic-free", "security-reviewed"]
+notes = "Proc-macro support (compile-time only); pending full security audit. Exemption satisfies cargo-vet transitive propagation from dfdl-core (NOT a runtime panic-free claim)."
 
 [[exemptions.regalloc2]]
 version = "0.15.2"
-criteria = "safe-to-deploy"
+criteria = "security-reviewed"
+notes = "Host-only JIT stack (excluded from panic-free); pending security audit. LOC=10440, unsafe=12, unw=81, exp=9, pan=20, unr=15, tod=2."
 
 [[exemptions.regex-syntax]]
 version = "0.8.11"
-criteria = "safe-to-deploy"
+criteria = ["safe-to-deploy", "panic-free", "security-reviewed"]
+notes = "Phase 3 hardened (AUD-F18): 64B ASCII allowlist on property names in resolve_unicode_property plus 72B cap and ParserBuilder::new().nest_limit(4) in resolve_regex_syntax_class. Full source audit pending. LOC=42482, unsafe=0, unw=75, exp=6, pan=11, unr=19, tod=0."
 
 [[exemptions.region]]
 version = "3.0.2"
-criteria = "safe-to-deploy"
+criteria = ["safe-to-deploy", "security-reviewed"]
+notes = "Host-only JIT stack (excluded from panic-free); pending security audit. LOC=1094, unsafe=41, unw=0, exp=0, pan=1, unr=2, tod=0."
 
 [[exemptions.rustc-hash]]
 version = "2.1.3"
-criteria = "safe-to-deploy"
+criteria = ["safe-to-deploy", "security-reviewed"]
+notes = "Host-only JIT stack (excluded from panic-free); pending security audit. LOC=230, unsafe=0, unw=8, exp=0, pan=0, unr=0, tod=0."
 
 [[exemptions.serde]]
 version = "1.0.230"
-criteria = "safe-to-deploy"
+criteria = ["safe-to-deploy", "panic-free", "security-reviewed"]
+notes = "Optional feature dep (not in core no_std default build). Exemption satisfies cargo-vet transitive propagation under --all-features; pending full audit."
 
 [[exemptions.serde_core]]
 version = "1.0.230"
-criteria = "safe-to-deploy"
+criteria = ["safe-to-deploy", "panic-free", "security-reviewed"]
+notes = "Optional feature dep (not in core no_std default build). Exemption satisfies cargo-vet transitive propagation under --all-features; pending full audit."
 
 [[exemptions.serde_derive]]
 version = "1.0.230"
-criteria = "safe-to-deploy"
+criteria = ["safe-to-deploy", "panic-free", "security-reviewed"]
+notes = "Proc-macro (compile-time only, optional serde feature). Exemption satisfies cargo-vet transitive propagation under --all-features (NOT a runtime panic-free claim)."
 
 [[exemptions.smallvec]]
 version = "1.16.5"
-criteria = "safe-to-deploy"
-
-[[exemptions.stable_deref_trait]]
-version = "1.2.1"
-criteria = "safe-to-deploy"
+criteria = ["safe-to-deploy", "panic-free", "security-reviewed"]
+notes = "Core no_std transitive runtime dep; pending full source panic/security audit. LOC=2853, unsafe=80, unw=29, exp=5, pan=5, unr=0, tod=0."
 
 [[exemptions.syn]]
 version = "2.0.119"
-criteria = "safe-to-deploy"
+criteria = ["safe-to-run", "security-reviewed"]
+notes = "Compile-time build/proc-macro dep (excluded from runtime panic-free); pending full security audit. LOC=41507, unsafe=67, unw=44, exp=0, pan=11, unr=31, tod=0. io_os=0."
 
 [[exemptions.syn]]
 version = "3.0.10"
-criteria = "safe-to-deploy"
+criteria = ["safe-to-deploy", "panic-free", "security-reviewed"]
+notes = "Proc-macro parser (compile-time only); pending full security audit. Exemption satisfies cargo-vet transitive propagation from dfdl-core (NOT a runtime panic-free claim)."
 
 [[exemptions.synstructure]]
 version = "0.14.0"
-criteria = "safe-to-deploy"
+criteria = ["safe-to-deploy", "panic-free", "security-reviewed"]
+notes = "Proc-macro helper (compile-time only); pending full security audit. Exemption satisfies cargo-vet transitive propagation from dfdl-core (NOT a runtime panic-free claim)."
 
 [[exemptions.target-lexicon]]
 version = "0.13.5"
-criteria = "safe-to-deploy"
+criteria = ["safe-to-deploy", "security-reviewed"]
+notes = "Host-only JIT stack (excluded from panic-free); pending security audit. LOC=1983, unsafe=0, unw=7, exp=1, pan=0, unr=0, tod=0."
 
 [[exemptions.tinystr]]
 version = "0.8.5"
-criteria = "safe-to-deploy"
+criteria = ["safe-to-deploy", "panic-free", "security-reviewed"]
+notes = "Core no_std transitive runtime dep; pending full source panic/security audit. LOC=1268, unsafe=21, unw=0, exp=0, pan=1, unr=0, tod=0, clippy-denies=unwrap_used,expect_used,panic,indexing_slicing."
 
 [[exemptions.ucd-trie]]
 version = "0.1.7"
-criteria = "safe-to-deploy"
+criteria = ["safe-to-deploy", "panic-free", "security-reviewed"]
+notes = "Pending panic-free indexing refactor. LOC=6898, unsafe=0, unw=0, exp=0, pan=0, unr=0, tod=0. 0 unwrap/expect/panic/unsafe, but contains() performs direct slice indexing (src/lib.rs:95,101,108,109) assuming valid static tables."
 
 [[exemptions.unicode-ident]]
 version = "1.0.26"
-criteria = "safe-to-deploy"
+criteria = ["safe-to-deploy", "panic-free", "security-reviewed"]
+notes = "Proc-macro helper (compile-time only); pending full security audit. Exemption satisfies cargo-vet transitive propagation from dfdl-core (NOT a runtime panic-free claim)."
 
 [[exemptions.wasmtime-internal-core]]
 version = "50.0.1"
-criteria = "safe-to-deploy"
+criteria = "security-reviewed"
+notes = "Host-only JIT stack (excluded from panic-free); pending security audit. LOC=3710, unsafe=157, unw=13, exp=13, pan=3, unr=6, tod=0."
 
 [[exemptions.wasmtime-internal-jit-icache-coherence]]
 version = "50.0.1"
-criteria = "safe-to-deploy"
-
-[[exemptions.windows-link]]
-version = "0.2.1"
-criteria = "safe-to-deploy"
+criteria = "security-reviewed"
+notes = "Host-only JIT stack (excluded from panic-free); pending security audit. LOC=229, unsafe=14, unw=2, exp=0, pan=0, unr=0, tod=0."
 
 [[exemptions.windows-sys]]
 version = "0.52.0"
-criteria = "safe-to-deploy"
+criteria = ["safe-to-deploy", "security-reviewed"]
+notes = "Host/feature/build-only dep (not in no_std core); pending security audit. LOC=384496, unsafe=3411, unw=0, exp=0, pan=0, unr=0, tod=0."
 
 [[exemptions.windows-sys]]
 version = "0.61.2"
-criteria = "safe-to-deploy"
-
-[[exemptions.windows-targets]]
-version = "0.52.6"
-criteria = "safe-to-deploy"
-
-[[exemptions.windows_aarch64_gnullvm]]
-version = "0.52.6"
-criteria = "safe-to-deploy"
-
-[[exemptions.windows_aarch64_msvc]]
-version = "0.52.6"
-criteria = "safe-to-deploy"
-
-[[exemptions.windows_i686_gnu]]
-version = "0.52.6"
-criteria = "safe-to-deploy"
-
-[[exemptions.windows_i686_gnullvm]]
-version = "0.52.6"
-criteria = "safe-to-deploy"
-
-[[exemptions.windows_i686_msvc]]
-version = "0.52.6"
-criteria = "safe-to-deploy"
-
-[[exemptions.windows_x86_64_gnu]]
-version = "0.52.6"
-criteria = "safe-to-deploy"
-
-[[exemptions.windows_x86_64_gnullvm]]
-version = "0.52.6"
-criteria = "safe-to-deploy"
-
-[[exemptions.windows_x86_64_msvc]]
-version = "0.52.6"
-criteria = "safe-to-deploy"
+criteria = ["safe-to-deploy", "security-reviewed"]
+notes = "Host/feature/build-only dep (not in no_std core); pending security audit. LOC=334260, unsafe=12530, unw=0, exp=0, pan=0, unr=0, tod=0."
 
 [[exemptions.writeable]]
 version = "0.6.4"
-criteria = "safe-to-deploy"
-
-[[exemptions.xmlparser]]
-version = "0.13.6"
-criteria = "safe-to-deploy"
+criteria = ["safe-to-deploy", "panic-free", "security-reviewed"]
+notes = "Core no_std transitive runtime dep; pending full source panic/security audit. LOC=1458, unsafe=3, unw=0, exp=2, pan=0, unr=0, tod=0, clippy-denies=unwrap_used,expect_used,panic,indexing_slicing."
 
 [[exemptions.yoke]]
 version = "0.8.4"
-criteria = "safe-to-deploy"
+criteria = ["safe-to-deploy", "panic-free", "security-reviewed"]
+notes = "Core no_std transitive runtime dep; pending full source panic/security audit. LOC=1120, unsafe=90, unw=0, exp=0, pan=0, unr=0, tod=0, clippy-denies=unwrap_used,expect_used,panic,indexing_slicing."
 
 [[exemptions.yoke-derive]]
 version = "0.8.4"
-criteria = "safe-to-deploy"
-
-[[exemptions.zerofrom]]
-version = "0.1.8"
-criteria = "safe-to-deploy"
+criteria = ["safe-to-deploy", "panic-free", "security-reviewed"]
+notes = "Proc-macro (compile-time only); denies clippy::{indexing_slicing,unwrap_used,expect_used,panic}. Exemption satisfies transitive propagation from yoke/dfdl-core."
 
 [[exemptions.zerofrom-derive]]
 version = "0.1.8"
-criteria = "safe-to-deploy"
+criteria = ["safe-to-deploy", "panic-free"]
+notes = "Audited as [safe-to-run, security-reviewed] in audits.toml. Gap exemption satisfies cargo-vet transitive propagation from zerofrom/dfdl-core (compile-time proc-macro only)."
 
 [[exemptions.zerotrie]]
 version = "0.2.5"
-criteria = "safe-to-deploy"
+criteria = ["safe-to-deploy", "panic-free", "security-reviewed"]
+notes = "Core no_std transitive runtime dep; pending full source panic/security audit. LOC=3486, deny(unsafe_code), unw=7, exp=0, pan=12, unr=5, tod=0, clippy-denies=unwrap_used,expect_used,panic,indexing_slicing."
 
 [[exemptions.zerovec]]
 version = "0.11.9"
-criteria = "safe-to-deploy"
+criteria = ["safe-to-deploy", "panic-free", "security-reviewed"]
+notes = "Core no_std transitive runtime dep; pending full source panic/security audit. LOC=8299, unsafe=229, unw=72, exp=25, pan=11, unr=11, tod=1, clippy-denies=unwrap_used,expect_used,panic,indexing_slicing."
 
 [[exemptions.zerovec-derive]]
 version = "0.11.7"
-criteria = "safe-to-deploy"
+criteria = ["safe-to-deploy", "panic-free", "security-reviewed"]
+notes = "Proc-macro (compile-time only); pending full security audit. Exemption satisfies cargo-vet transitive propagation from zerovec/dfdl-core."

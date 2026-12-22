@@ -116,9 +116,9 @@ use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::infoset::InfosetBuilder;
 use dfdl_core::io::bitstream::BitReader;
 use dfdl_core::io::traits::ByteSource;
-use dfdl_core::schema::semantic::SemanticTerm;
-use dfdl_core::schema::types::EscapeKind;
 use dfdl_core::util::{try_extend_from_slice, try_push};
+use dfdl_sir::semantic::SemanticTerm;
+use dfdl_sir::types::EscapeKind;
 
 use super::super::ParserEngine;
 
@@ -214,7 +214,7 @@ pub(super) struct SubByteEscapedDelimReq<'a> {
     /// Sub-byte `EncodingKind` used to decode each `cb`-bit integer code.
     pub(super) sub_byte_encoding: &'a dfdl_core::encoding::EncodingKind,
     /// Compiled `dfdl:escapeScheme` attached to the element being parsed.
-    pub(super) scheme: &'a dfdl_core::schema::semantic::CompiledEscapeScheme,
+    pub(super) scheme: &'a dfdl_sir::semantic::CompiledEscapeScheme,
     /// Semantic term metadata (encoding error policy, expression namespaces, term ID).
     pub(super) term: &'a SemanticTerm,
     /// Decoded character representation of `dfdl:textStringPadCharacter` (or numeric/etc. pad char).
@@ -258,7 +258,7 @@ pub(super) struct SubByteEscapedDelimReq<'a> {
 /// - [DFDL 1.0 §12.3.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570157)
 pub(super) struct ByteEscapedDelimReq<'a> {
     /// Compiled `dfdl:escapeScheme` attached to the element being parsed.
-    pub(super) scheme: &'a dfdl_core::schema::semantic::CompiledEscapeScheme,
+    pub(super) scheme: &'a dfdl_sir::semantic::CompiledEscapeScheme,
     /// Semantic term metadata (encoding reference, expression namespaces, term ID).
     pub(super) term: &'a SemanticTerm,
     /// Decoded pad character string used when `pad_raw_byte` is `None`.
@@ -310,7 +310,7 @@ pub(super) struct ByteEscapedDelimReq<'a> {
 /// - [DFDL 1.0 §13.2.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570161)
 pub(super) struct BoundedUnescapeReq<'a> {
     /// Compiled `dfdl:escapeScheme` attached to the bounded element.
-    pub(super) scheme: &'a dfdl_core::schema::semantic::CompiledEscapeScheme,
+    pub(super) scheme: &'a dfdl_sir::semantic::CompiledEscapeScheme,
     /// Semantic term metadata (encoding reference, expression namespaces, term ID).
     pub(super) term: &'a SemanticTerm,
     /// Decoded pad character string to trim before/after block markers or escape scanning.
@@ -352,7 +352,7 @@ pub(super) struct EscapeCharTextOpts<'a> {
     pub(super) extra_escaped: &'a [char],
     /// Policy governing whether `escapeCharacter` escapes only delimiters/extra chars
     /// (`Delimiters`) or any following character (`All`).
-    pub(super) policy: dfdl_core::schema::types::EscapeCharacterPolicy,
+    pub(super) policy: dfdl_sir::types::EscapeCharacterPolicy,
     /// Active delimiters that `escapeCharacter` protects when `policy` is `Delimiters`.
     /// Empty for bounded-length elements.
     pub(super) delimiters: &'a [EscapeDelimSpec],
@@ -451,7 +451,8 @@ pub(super) fn decode_trimmed_sub_byte_codes(
         // so e.g. `"000"` parses as numeric zero instead of an empty string error.
         if simple_type.is_numeric()
             && !codes.is_empty()
-            && dfdl_core::encoding::decode_sub_byte_char_strict(pad_code, sub_byte_encoding) == Some('0')
+            && dfdl_core::encoding::decode_sub_byte_char_strict(pad_code, sub_byte_encoding)
+                == Some('0')
             && start >= end
         {
             codes.get(..1).unwrap_or(&[])
@@ -490,7 +491,6 @@ pub(super) struct EscapeDelimSpec {
     /// `true` when delimiter matching ignores ASCII/Unicode letter case (`dfdl:ignoreCase="yes"`).
     ignore_case: bool,
 }
-
 
 impl<'a> ParserEngine<'a> {
     /// Evaluates `dfdl:escapeCharacter` or `dfdl:escapeEscapeCharacter` for `scheme` at `term`.
@@ -537,7 +537,7 @@ impl<'a> ParserEngine<'a> {
     /// - [DFDL 1.0 §18.5.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570223)
     fn eval_escape_char_prop_at(
         &mut self,
-        scheme: &dfdl_core::schema::semantic::CompiledEscapeScheme,
+        scheme: &dfdl_sir::semantic::CompiledEscapeScheme,
         is_escape_escape: bool,
         term: &SemanticTerm,
         builder: &InfosetBuilder,
@@ -553,11 +553,7 @@ impl<'a> ParserEngine<'a> {
                 true,
             )
         } else {
-            (
-                scheme.escape_character.as_ref(),
-                "escapeCharacter",
-                false,
-            )
+            (scheme.escape_character.as_ref(), "escapeCharacter", false)
         };
         let Some(raw) = raw_opt else {
             return Ok(None);
@@ -573,7 +569,7 @@ impl<'a> ParserEngine<'a> {
         }
         // Resolve term-scoped namespaces and look up any precompiled expression AST.
         // Prefer term-level ASTs over scheme-level ASTs so element-specific prefix bindings win.
-        let origin = dfdl_core::schema::semantic::ExprOrigin::EscapeScheme(key);
+        let origin = dfdl_sir::semantic::ExprOrigin::EscapeScheme(key);
         let ns = self.schema.term_origin_namespaces(term.id, origin);
         let precompiled = self.schema.term_expr_ast(term.id, origin).or(match key {
             "escapeCharacter" => scheme.escape_character_ast.as_deref(),
@@ -589,8 +585,7 @@ impl<'a> ParserEngine<'a> {
         // Validate DFDL entity syntax produced by the expression and decode character entities
         // (e.g., `%SP;`, `%NL;`, `%#x0A;`) before checking character count.
         dfdl_core::expr::properties::entities::validate_dfdl_property_entities_evaluated(
-            key,
-            &evaluated,
+            key, &evaluated,
         )?;
         let decoded = dfdl_core::expr::properties::decode_dfdl_character_entities(&evaluated);
         // Enforce DFDL §13.2.1 length: exactly 1 char for escapeCharacter, 0 or 1 for escapeEscapeCharacter.
@@ -657,22 +652,23 @@ impl<'a> ParserEngine<'a> {
         if let Some(t) = term_str {
             push_unique(EscapeDelimSpec {
                 text: String::from(t),
-                ignore_case: self.delim_ignore_case,
+                ignore_case: self.delim_scope.ignore_case,
             });
         }
         if let Some(s) = sep_str {
             push_unique(EscapeDelimSpec {
                 text: String::from(s),
-                ignore_case: self.delim_ignore_case,
+                ignore_case: self.delim_scope.ignore_case,
             });
         }
         // Append enclosing delimiters and terminators from innermost to outermost scope.
         // Reverse iteration walks the parser stack from closest enclosing group/sequence outward.
         for d in self
+            .delim_scope
             .in_scope_delimiters
             .iter()
             .rev()
-            .chain(self.in_scope_terminators.iter().rev())
+            .chain(self.delim_scope.in_scope_terminators.iter().rev())
         {
             push_unique(EscapeDelimSpec {
                 text: d.text.clone(),
@@ -762,7 +758,8 @@ impl<'a> ParserEngine<'a> {
             for expected in target.chars() {
                 match engine.reader.read_bits(cb) {
                     Ok(code)
-                        if dfdl_core::encoding::decode_sub_byte_char(code, sub_byte_encoding) == expected => {}
+                        if dfdl_core::encoding::decode_sub_byte_char(code, sub_byte_encoding)
+                            == expected => {}
                     _ => {
                         matched = false;
                         break;
@@ -785,13 +782,14 @@ impl<'a> ParserEngine<'a> {
 
         // Consumes `count` `cb`-bit codes and appends them to `codes` for deferred trimming/decoding.
         // Retaining raw `u64` codes preserves `%#rXX;` raw-byte pad identity until trimming runs.
-        let consume_sub_codes = |engine: &mut Self, count: usize, codes: &mut Vec<u64>| -> DFDLResult<()> {
-            for _ in 0..count {
-                let code = engine.reader.read_bits(cb)?;
-                try_push(codes, code)?;
-            }
-            Ok(())
-        };
+        let consume_sub_codes =
+            |engine: &mut Self, count: usize, codes: &mut Vec<u64>| -> DFDLResult<()> {
+                for _ in 0..count {
+                    let code = engine.reader.read_bits(cb)?;
+                    try_push(codes, code)?;
+                }
+                Ok(())
+            };
 
         // Precompute the masked raw pad code when `%#rXX;` padding is configured.
         // Masking aligns the 8-bit pad literal to the `cb`-bit sub-byte code width.
@@ -821,7 +819,7 @@ impl<'a> ParserEngine<'a> {
         };
 
         match scheme.escape_kind {
-            dfdl_core::schema::types::EscapeKind::EscapeBlock => {
+            dfdl_sir::types::EscapeKind::EscapeBlock => {
                 let bs_str = bs.unwrap_or("");
                 let be_str = be.unwrap_or("");
                 // Check whether the field begins directly with `escapeBlockStart`.
@@ -903,7 +901,8 @@ impl<'a> ParserEngine<'a> {
                                         if trim_trailing
                                             && (pad_raw_code.is_some() || !pad_decoded.is_empty())
                                         {
-                                            while !self.is_at_any_active_delimiter(sep_str, term_str)
+                                            while !self
+                                                .is_at_any_active_delimiter(sep_str, term_str)
                                                 && peek_sub_pad(self)
                                             {
                                                 consume_sub_pad(self)?;
@@ -938,33 +937,35 @@ impl<'a> ParserEngine<'a> {
                                     // immediately, then rolls back so `eec` and `be` are consumed cleanly below.
                                     let cp = self.reader.checkpoint();
                                     consume_sub_chars(self, eec_s.chars().count())?;
-                                    let is_trailing_eec =
-                                        if !be_str.is_empty() && peek_sub_str(self, eec_s) {
-                                            let cp2 = self.reader.checkpoint();
-                                            consume_sub_chars(self, eec_s.chars().count())?;
-                                            let ok = if peek_sub_str(self, be_str) {
-                                                consume_sub_chars(self, be_str.chars().count())?;
-                                                if trim_trailing
-                                                    && (pad_raw_code.is_some()
-                                                        || !pad_decoded.is_empty())
+                                    let is_trailing_eec = if !be_str.is_empty()
+                                        && peek_sub_str(self, eec_s)
+                                    {
+                                        let cp2 = self.reader.checkpoint();
+                                        consume_sub_chars(self, eec_s.chars().count())?;
+                                        let ok = if peek_sub_str(self, be_str) {
+                                            consume_sub_chars(self, be_str.chars().count())?;
+                                            if trim_trailing
+                                                && (pad_raw_code.is_some()
+                                                    || !pad_decoded.is_empty())
+                                            {
+                                                while !self
+                                                    .is_at_any_active_delimiter(sep_str, term_str)
+                                                    && peek_sub_pad(self)
                                                 {
-                                                    while !self
-                                                        .is_at_any_active_delimiter(sep_str, term_str)
-                                                        && peek_sub_pad(self)
-                                                    {
-                                                        consume_sub_pad(self)?;
-                                                    }
+                                                    consume_sub_pad(self)?;
                                                 }
-                                                self.reader.available_bits() < cb
-                                                    || self.is_at_any_active_delimiter(sep_str, term_str)
-                                            } else {
-                                                false
-                                            };
-                                            let _ = self.reader.rollback(cp2);
-                                            ok
+                                            }
+                                            self.reader.available_bits() < cb
+                                                || self
+                                                    .is_at_any_active_delimiter(sep_str, term_str)
                                         } else {
                                             false
                                         };
+                                        let _ = self.reader.rollback(cp2);
+                                        ok
+                                    } else {
+                                        false
+                                    };
                                     if is_trailing_eec {
                                         // `eec + eec` immediately before closing `escapeBlockEnd`: consume the second
                                         // `eec`, emit one literal `eec`, and let the next iteration close on `be_str`.
@@ -991,8 +992,7 @@ impl<'a> ParserEngine<'a> {
                         if !be_str.is_empty() && peek_sub_str(self, be_str) {
                             consume_sub_chars(self, be_str.chars().count())?;
                             // Consume any trailing pad units between `escapeBlockEnd` and the enclosing delimiter.
-                            if trim_trailing
-                                && (pad_raw_code.is_some() || !pad_decoded.is_empty())
+                            if trim_trailing && (pad_raw_code.is_some() || !pad_decoded.is_empty())
                             {
                                 while !self.is_at_any_active_delimiter(sep_str, term_str)
                                     && peek_sub_pad(self)
@@ -1028,7 +1028,12 @@ impl<'a> ParserEngine<'a> {
                 let ec_str = ec.as_deref().unwrap_or("");
                 // Gather active delimiters and verify none starts with `ec` or `eec` (DFDL §13.2.1).
                 let delims = self.collect_escape_delimiters(sep_str, term_str);
-                validate_escape_delim_conflicts(ec.as_deref(), eec.as_deref(), &delims, sub_byte_encoding)?;
+                validate_escape_delim_conflicts(
+                    ec.as_deref(),
+                    eec.as_deref(),
+                    &delims,
+                    sub_byte_encoding,
+                )?;
                 // Accumulate raw `cb`-bit codes first so raw-byte pad trimming (`%#rXX;`) runs before
                 // character decoding and before string-level `unescape_escape_character_text`.
                 let mut codes: Vec<u64> = Vec::new();
@@ -1060,22 +1065,23 @@ impl<'a> ParserEngine<'a> {
                         consume_sub_codes(self, ec_str.chars().count(), &mut codes)?;
                         // First check `dfdl:extraEscapedCharacters` (escaped regardless of `escapeCharacterPolicy`).
                         // Stack-allocate a 4-byte UTF-8 scratch buffer per scalar without heap allocation.
-                        if let Some(&extra_ch) = scheme.extra_escaped_characters.iter().find(|&&c| {
-                            let mut buf = [0u8; 4];
-                            peek_sub_str(self, c.encode_utf8(&mut buf))
-                        }) {
+                        if let Some(&extra_ch) =
+                            scheme.extra_escaped_characters.iter().find(|&&c| {
+                                let mut buf = [0u8; 4];
+                                peek_sub_str(self, c.encode_utf8(&mut buf))
+                            })
+                        {
                             let _ = extra_ch;
                             consume_sub_codes(self, 1, &mut codes)?;
                             continue;
                         }
                         if scheme.escape_character_policy
-                            == dfdl_core::schema::types::EscapeCharacterPolicy::Delimiters
+                            == dfdl_sir::types::EscapeCharacterPolicy::Delimiters
                         {
                             // Under `delimiters` policy, consume a whole active delimiter if present immediately after `ec`
                             // so the outer loop's `is_at_any_active_delimiter` check skips past it.
                             // Convert bit length to sub-byte character count via `checked_div(cb)`.
-                            if let Some(delim_bits) =
-                                self.peek_active_delim_bits(sep_str, term_str)
+                            if let Some(delim_bits) = self.peek_active_delim_bits(sep_str, term_str)
                             {
                                 let delim_chars = delim_bits.checked_div(cb).unwrap_or(0);
                                 for _ in 0..delim_chars {
@@ -1295,12 +1301,13 @@ impl<'a> ParserEngine<'a> {
 
         // Advances `reader` by `count` bytes, discarding the consumed byte values.
         // Used after `peek_bytes` has already verified the byte sequence.
-        let consume_bytes = |reader: &mut BitReader<dyn ByteSource + '_>, count: usize| -> DFDLResult<()> {
-            for _ in 0..count {
-                let _ = reader.read_bits(8)?;
-            }
-            Ok(())
-        };
+        let consume_bytes =
+            |reader: &mut BitReader<dyn ByteSource + '_>, count: usize| -> DFDLResult<()> {
+                for _ in 0..count {
+                    let _ = reader.read_bits(8)?;
+                }
+                Ok(())
+            };
 
         // Evaluate static or dynamic `escapeCharacter` and `escapeEscapeCharacter`.
         let ec_str_opt = self.eval_escape_char_prop_at(scheme, false, term, builder, elem_name)?;
@@ -1313,7 +1320,8 @@ impl<'a> ParserEngine<'a> {
             let eff_enc = self.eff_encoding_ref_sir(term);
             // Encode a UTF-8 marker into `eff_enc` bytes only if every scalar maps cleanly.
             let encode_if_mappable = |s: &str| -> Option<Vec<u8>> {
-                if dfdl_core::encoding::traits::Encoding::find_unmappable_char(eff_enc, s).is_some() {
+                if dfdl_core::encoding::traits::Encoding::find_unmappable_char(eff_enc, s).is_some()
+                {
                     None
                 } else {
                     Some(dfdl_core::encoding::encode_text_string(s, eff_enc))
@@ -1322,8 +1330,14 @@ impl<'a> ParserEngine<'a> {
             (
                 ec_str_opt.as_deref().and_then(encode_if_mappable),
                 eec_str_opt.as_deref().and_then(encode_if_mappable),
-                scheme.escape_block_start.as_deref().and_then(encode_if_mappable),
-                scheme.escape_block_end.as_deref().and_then(encode_if_mappable),
+                scheme
+                    .escape_block_start
+                    .as_deref()
+                    .and_then(encode_if_mappable),
+                scheme
+                    .escape_block_end
+                    .as_deref()
+                    .and_then(encode_if_mappable),
                 // Convert each extra-escaped Unicode scalar via stack-allocated UTF-8 into wire bytes.
                 scheme
                     .extra_escaped_characters
@@ -1364,7 +1378,7 @@ impl<'a> ParserEngine<'a> {
         let mut escape_char_state: Option<(Option<String>, Option<String>, Vec<EscapeDelimSpec>)> =
             None;
         match scheme.escape_kind {
-            dfdl_core::schema::types::EscapeKind::EscapeBlock => {
+            dfdl_sir::types::EscapeKind::EscapeBlock => {
                 let bs_bytes = bs_bytes_opt.as_deref().unwrap_or(&[]);
                 let be_bytes = be_bytes_opt.as_deref().unwrap_or(&[]);
                 // Check for an immediate `escapeBlockStart`.
@@ -1383,7 +1397,8 @@ impl<'a> ParserEngine<'a> {
                     let pad_cp = self.reader.checkpoint();
                     let mut skipped_pad = false;
                     // Consume leading pad byte sequences while they precede `escapeBlockStart`.
-                    while !peek_bytes(self.reader, bs_bytes) && peek_bytes(self.reader, &pad_bytes) {
+                    while !peek_bytes(self.reader, bs_bytes) && peek_bytes(self.reader, &pad_bytes)
+                    {
                         consume_bytes(self.reader, pad_bytes.len())?;
                         skipped_pad = true;
                     }
@@ -1444,7 +1459,8 @@ impl<'a> ParserEngine<'a> {
                                         consume_bytes(self.reader, be_bytes.len())?;
                                         // Only skip trailing padding if `trim_trailing` and `pad_bytes` are active.
                                         if trim_trailing && !pad_bytes.is_empty() {
-                                            while !self.is_at_any_active_delimiter(sep_str, term_str)
+                                            while !self
+                                                .is_at_any_active_delimiter(sep_str, term_str)
                                                 && peek_bytes(self.reader, &pad_bytes)
                                             {
                                                 consume_bytes(self.reader, pad_bytes.len())?;
@@ -1478,31 +1494,33 @@ impl<'a> ParserEngine<'a> {
                                     // probe closing conditions cleanly and roll back to whichever interpretation wins.
                                     let cp = self.reader.checkpoint();
                                     consume_bytes(self.reader, eec_bytes.len())?;
-                                    let is_trailing_eec =
-                                        if !be_bytes.is_empty() && peek_bytes(self.reader, eec_bytes) {
-                                            let cp2 = self.reader.checkpoint();
-                                            consume_bytes(self.reader, eec_bytes.len())?;
-                                            let ok = if peek_bytes(self.reader, be_bytes) {
-                                                consume_bytes(self.reader, be_bytes.len())?;
-                                                if trim_trailing && !pad_bytes.is_empty() {
-                                                    while !self
-                                                        .is_at_any_active_delimiter(sep_str, term_str)
-                                                        && peek_bytes(self.reader, &pad_bytes)
-                                                    {
-                                                        consume_bytes(self.reader, pad_bytes.len())?;
-                                                    }
+                                    let is_trailing_eec = if !be_bytes.is_empty()
+                                        && peek_bytes(self.reader, eec_bytes)
+                                    {
+                                        let cp2 = self.reader.checkpoint();
+                                        consume_bytes(self.reader, eec_bytes.len())?;
+                                        let ok = if peek_bytes(self.reader, be_bytes) {
+                                            consume_bytes(self.reader, be_bytes.len())?;
+                                            if trim_trailing && !pad_bytes.is_empty() {
+                                                while !self
+                                                    .is_at_any_active_delimiter(sep_str, term_str)
+                                                    && peek_bytes(self.reader, &pad_bytes)
+                                                {
+                                                    consume_bytes(self.reader, pad_bytes.len())?;
                                                 }
-                                                self.reader.is_eof()
-                                                    || self.is_at_any_active_delimiter(sep_str, term_str)
-                                            } else {
-                                                false
-                                            };
-                                            // Always roll back `cp2` so `be_bytes` remains in the stream to close later.
-                                            let _ = self.reader.rollback(cp2);
-                                            ok
+                                            }
+                                            self.reader.is_eof()
+                                                || self
+                                                    .is_at_any_active_delimiter(sep_str, term_str)
                                         } else {
                                             false
                                         };
+                                        // Always roll back `cp2` so `be_bytes` remains in the stream to close later.
+                                        let _ = self.reader.rollback(cp2);
+                                        ok
+                                    } else {
+                                        false
+                                    };
                                     if is_trailing_eec {
                                         // Escaped `eec` right before closing `escapeBlockEnd`: emit one `eec`
                                         // and leave `be_bytes` for the closing check on the next loop pass.
@@ -1511,7 +1529,9 @@ impl<'a> ParserEngine<'a> {
                                             try_push(bytes, *b)?;
                                         }
                                         continue;
-                                    } else if !be_bytes.is_empty() && peek_bytes(self.reader, be_bytes) {
+                                    } else if !be_bytes.is_empty()
+                                        && peek_bytes(self.reader, be_bytes)
+                                    {
                                         // Escaped `escapeBlockEnd`: consume and emit `be_bytes` literally.
                                         consume_bytes(self.reader, be_bytes.len())?;
                                         for b in be_bytes {
@@ -1600,7 +1620,7 @@ impl<'a> ParserEngine<'a> {
                     }
                 }
             }
-            dfdl_core::schema::types::EscapeKind::EscapeCharacter => {
+            dfdl_sir::types::EscapeKind::EscapeCharacter => {
                 let ec_bytes = ec_bytes_opt.as_deref().unwrap_or(&[]);
                 let eec_bytes_opt = eec_bytes_opt.as_deref();
                 // For single-byte encodings (`unit_bytes == 1`), build an ASCII stop-byte bitmap
@@ -1698,12 +1718,13 @@ impl<'a> ParserEngine<'a> {
                         }
 
                         if scheme.escape_character_policy
-                            == dfdl_core::schema::types::EscapeCharacterPolicy::Delimiters
+                            == dfdl_sir::types::EscapeCharacterPolicy::Delimiters
                         {
                             // Under `delimiters` policy, consume any immediately following active delimiter verbatim
                             // so the outer `is_at_any_active_delimiter` check does not terminate on the escaped delimiter.
                             // `delim_bits / 8` yields the exact byte count of the byte-aligned delimiter.
-                            if let Some(delim_bits) = self.peek_active_delim_bits(sep_str, term_str) {
+                            if let Some(delim_bits) = self.peek_active_delim_bits(sep_str, term_str)
+                            {
                                 let delim_bytes = delim_bits / 8;
                                 for _ in 0..delim_bytes {
                                     let b = self.reader.read_bits(8)? as u8;
@@ -1721,7 +1742,8 @@ impl<'a> ParserEngine<'a> {
                                     let cp = self.reader.checkpoint();
                                     consume_bytes(self.reader, eec_bytes.len())?;
                                     let mut probe_cp = self.reader.checkpoint();
-                                    while !ec_bytes.is_empty() && peek_bytes(self.reader, ec_bytes) {
+                                    while !ec_bytes.is_empty() && peek_bytes(self.reader, ec_bytes)
+                                    {
                                         consume_bytes(self.reader, ec_bytes.len())?;
                                         if peek_bytes(self.reader, eec_bytes) {
                                             consume_bytes(self.reader, eec_bytes.len())?;
@@ -2183,7 +2205,7 @@ pub(super) fn unescape_escape_character_text(raw: &str, opts: &EscapeCharTextOpt
                 // Under `delimiters` policy, `ec` only strips itself when prefixing an active delimiter
                 // or a paired `eec` parity chain; otherwise `ec` is kept literally.
                 // Longest-match (`max()`) ensures multi-char delimiters win over shorter prefix matches.
-                if policy == dfdl_core::schema::types::EscapeCharacterPolicy::Delimiters {
+                if policy == dfdl_sir::types::EscapeCharacterPolicy::Delimiters {
                     let max_delim = delimiters
                         .iter()
                         .filter_map(|d| {
@@ -2302,19 +2324,17 @@ fn validate_escape_delim_conflicts(
     // Check both `escapeCharacter` and `escapeEscapeCharacter` against every active delimiter.
     // `delim_starts_with_char` handles DFDL character-class entities (e.g. `%WSP*;`, `%NL;`)
     // as well as case-insensitive delimiter comparison under `d.ignore_case`.
-    for (prop_opt, key) in [(ec_opt, "escapeCharacter"), (eec_opt, "escapeEscapeCharacter")] {
+    for (prop_opt, key) in [
+        (ec_opt, "escapeCharacter"),
+        (eec_opt, "escapeEscapeCharacter"),
+    ] {
         let Some(ch_str) = prop_opt else {
             continue;
         };
         // Both properties are single-character strings per DFDL §13.2.1; inspect their scalar char.
         if let Some(ch) = ch_str.chars().next() {
             for d in delims {
-                if crate::delimiters::delim_starts_with_char(
-                    &d.text,
-                    ch,
-                    d.ignore_case,
-                    encoding,
-                ) {
+                if crate::delimiters::delim_starts_with_char(&d.text, ch, d.ignore_case, encoding) {
                     return Err(DFDLError::new(
                         DFDLErrorKind::SchemaDefinition,
                         &alloc::format!(

@@ -9,9 +9,10 @@ scratch/
 *.log
 
 # graft's local graph cache — regenerable, not committed (run `graft build`).
-graft/
+/graft/
 
 # OS and profiling artifacts
 .DS_Store
 profile_faketdl*.txt
 *.pcap
+GFD.240.pdf

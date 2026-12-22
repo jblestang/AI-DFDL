@@ -41,9 +41,9 @@ use alloc::string::String;
 
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::expr::variables::VariableMap;
-use dfdl_hir::properties::PropertyStore;
 use dfdl_core::infoset::value::{DfdlSimpleType, DfdlValue};
 use dfdl_core::types::QName;
+use dfdl_hir::properties::PropertyStore;
 
 /// Rejects duplicate `dfdl:setVariable` or `dfdl:newVariableInstance` declarations sharing a
 /// variable `QName` across two combined component property layers.
@@ -171,10 +171,22 @@ pub(crate) fn parse_element_default_value(
 /// - [DFDL 1.0 §7.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570090) (`dfdl:defineVariable` default values)
 /// - [DFDL 1.0 §23](https://daffodil.apache.org/docs/dfdl/#_Toc62570233) (DFDL Expression Language)
 /// - [XPath 2.0](https://www.w3.org/TR/xpath20/) (Expression evaluation semantics)
+#[cfg(test)]
 pub(crate) fn parse_default_value(
     val_str: &str,
     simple_type: DfdlSimpleType,
     vmap: Option<&VariableMap>,
+) -> Option<DfdlValue> {
+    parse_default_value_with_namespaces(val_str, simple_type, vmap, &[])
+}
+
+/// Evaluates a `dfdl:defineVariable` default literal or `{ expr }` using the declaring
+/// document's in-scope XML namespace bindings (`AUD-018`).
+pub(crate) fn parse_default_value_with_namespaces(
+    val_str: &str,
+    simple_type: DfdlSimpleType,
+    vmap: Option<&VariableMap>,
+    namespaces: &[(String, String)],
 ) -> Option<DfdlValue> {
     match dfdl_core::expr::PropertySyntax::parse(val_str) {
         // `{ expr }`: parse AST and evaluate with root infoset context (no infoset node exists
@@ -182,12 +194,9 @@ pub(crate) fn parse_default_value(
         dfdl_core::expr::PropertySyntax::Expression(body) => {
             if let Ok(ast) = dfdl_core::expr::parse_expr(body) {
                 let root_path = dfdl_core::types::InfosetPath::root();
-                let mut ctx = dfdl_expression::ExprContext::with_variable_map(
-                    None,
-                    &root_path,
-                    &[],
-                    vmap,
-                );
+                let mut ctx =
+                    dfdl_expression::ExprContext::with_variable_map(None, &root_path, &[], vmap)
+                        .with_namespaces(namespaces);
                 if let Ok(val) = dfdl_expression::eval_expr(&ast, &mut ctx) {
                     // Coerce the evaluated expression result to the variable's declared type.
                     if let Some(coerced) = simple_type.coerce_value(&val) {

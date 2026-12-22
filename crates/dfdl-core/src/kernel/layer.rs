@@ -329,9 +329,7 @@ impl LayerRegistry {
     /// Creates an empty `LayerRegistry` containing no layers.
     #[must_use]
     pub fn new() -> Self {
-        Self {
-            layers: Vec::new(),
-        }
+        Self { layers: Vec::new() }
     }
 
     /// Appends a layer plugin to this registry.
@@ -647,13 +645,17 @@ mod tests {
 
         // Act: capture a shared snapshot handle before swapping the global registry.
         let held = get_global_registry();
-        assert!(held.as_ref().is_some_and(|r| r.is_known_layer("oldCustomLayer")));
+        assert!(held
+            .as_ref()
+            .is_some_and(|r| r.is_known_layer("oldCustomLayer")));
 
         // Replace global registry with a fresh instance without `oldCustomLayer`.
         set_global_registry(build_test_layers());
 
         // Assert: held `Arc` still resolves the old layer while global lookups reflect the new one.
-        assert!(held.as_ref().is_some_and(|r| r.is_known_layer("oldCustomLayer")));
+        assert!(held
+            .as_ref()
+            .is_some_and(|r| r.is_known_layer("oldCustomLayer")));
         assert!(!is_known_layer("oldCustomLayer"));
         assert!(is_known_layer("twoByteSwap"));
     }
@@ -700,7 +702,9 @@ mod tests {
         }
         // Assert (non-overwriting branch): `reentrantLayer` built by `init_fn` is retained.
         let reg2 = get_global_registry();
-        assert!(reg2.as_ref().is_some_and(|r| r.is_known_layer("reentrantLayer")));
+        assert!(reg2
+            .as_ref()
+            .is_some_and(|r| r.is_known_layer("reentrantLayer")));
 
         // Restore standard test registry cleanly for sibling tests.
         {
@@ -709,5 +713,4 @@ mod tests {
             state.registry = Some(Arc::new(build_test_layers()));
         }
     }
-
 }

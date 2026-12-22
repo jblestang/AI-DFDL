@@ -30,8 +30,9 @@ extern crate alloc;
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
-use crate::infoset::value::DfdlValue;
-use crate::types::{InfosetPath, QName};
+use super::path::InfosetPath;
+use dfdl_infoset::value::DfdlValue;
+use dfdl_types::types::QName;
 
 /// Unary prefix operators supported in DFDL expressions.
 ///

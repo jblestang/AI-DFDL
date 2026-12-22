@@ -60,8 +60,8 @@ use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::infoset::state::ElementState;
 use dfdl_core::infoset::tree::InfosetElement;
 use dfdl_core::infoset::value::DfdlValue;
-use dfdl_core::schema::semantic::{DelimiterKind, SemanticSchema, SemanticTerm, SequencePlan};
-use dfdl_core::schema::types::{NodeId, OccursCountKind, SeparatorPosition};
+use dfdl_sir::semantic::{DelimiterKind, SemanticSchema, SemanticTerm, SequencePlan};
+use dfdl_sir::types::{NodeId, OccursCountKind, SeparatorPosition};
 
 use crate::{suspensions, UnparserEngine};
 
@@ -205,7 +205,6 @@ type TailVarSnapshot = (
     Option<DfdlValue>,
     dfdl_core::expr::variables::VariableState,
 );
-
 
 /// Request parameters for emitting synthesized missing element occurrences (`dfdl:occursCountKind`
 /// or `minOccurs` padding when infoset occurrences are absent).
@@ -423,7 +422,7 @@ mod ordered;
 mod suspension_replay;
 /// Re-export segment dependency ordering helper for unit tests.
 #[cfg(test)]
-pub(in crate) use suspension_replay::order_ready_segments;
+pub(crate) use suspension_replay::order_ready_segments;
 /// Unordered sequence unparsing and occurrence-count tracking.
 mod unordered;
 
@@ -499,11 +498,19 @@ impl<'a> UnparserEngine<'a> {
                         }
                     }
                     let elem = InfosetElement::simple(elem_name.clone(), state.clone());
-                    if is_hidden { elem.with_hidden(true) } else { elem }
+                    if is_hidden {
+                        elem.with_hidden(true)
+                    } else {
+                        elem
+                    }
                 }
                 None => {
                     let elem = InfosetElement::complex(elem_name.clone());
-                    if is_hidden { elem.with_hidden(true) } else { elem }
+                    if is_hidden {
+                        elem.with_hidden(true)
+                    } else {
+                        elem
+                    }
                 }
             };
             // Save ambient `occursIndex` state and compute 1-based predicate for array items.
@@ -550,26 +557,28 @@ impl<'a> UnparserEngine<'a> {
                                     });
                                     let start_child_cursor = self.child_cursor;
                                     self.suspend_ovc_and_capture_tail(
-eval_args,
-TailCaptureOrigin {
-    m_idx,
-    member_id,
-    writer_cp: pre_sep_cp,
-    pre_sep_cp: None,
-    write_leading_prefix_infix: true,
-    write_only_postfix: false,
-    occurs_index: occurs_idx,
-    child_elem: None,
-    parent_child_cursor: start_child_cursor,
-    leading_postfix_has_subsequent: has_subsequent_output || occ.saturating_add(1) < end_occ,
-},
-OrderedTailContinuation {
-    remaining_member_children: None,
-    remaining_synth: rem_synth,
-    remaining_omitted_slots: None,
-},
-total_element_count,
-out_segs,)?;
+                                        eval_args,
+                                        TailCaptureOrigin {
+                                            m_idx,
+                                            member_id,
+                                            writer_cp: pre_sep_cp,
+                                            pre_sep_cp: None,
+                                            write_leading_prefix_infix: true,
+                                            write_only_postfix: false,
+                                            occurs_index: occurs_idx,
+                                            child_elem: None,
+                                            parent_child_cursor: start_child_cursor,
+                                            leading_postfix_has_subsequent: has_subsequent_output
+                                                || occ.saturating_add(1) < end_occ,
+                                        },
+                                        OrderedTailContinuation {
+                                            remaining_member_children: None,
+                                            remaining_synth: rem_synth,
+                                            remaining_omitted_slots: None,
+                                        },
+                                        total_element_count,
+                                        out_segs,
+                                    )?;
                                     return Ok(true);
                                 }
                                 Some(MissingSynthSuspCtx::Unordered {
@@ -592,28 +601,30 @@ out_segs,)?;
                                         has_subsequent_output: false,
                                     });
                                     self.suspend_unordered_tail(
-eval_args,
-TailCaptureOrigin {
-    m_idx,
-    member_id,
-    writer_cp: pre_sep_cp,
-    pre_sep_cp: None,
-    write_leading_prefix_infix: true,
-    write_only_postfix: false,
-    occurs_index: occurs_idx,
-    child_elem: None,
-    parent_child_cursor: self.child_cursor,
-    leading_postfix_has_subsequent: occ.saturating_add(1) < end_occ,
-},
-UnorderedTailContinuation {
-    counts,
-    remaining_synth: rem_synth,
-    unordered_missing_m_idx: Some(m_idx),
-    run_child_loop: false,
-    start_missing_m_idx: m_idx.saturating_add(1),
-},
-total_element_count,
-out_segs,)?;
+                                        eval_args,
+                                        TailCaptureOrigin {
+                                            m_idx,
+                                            member_id,
+                                            writer_cp: pre_sep_cp,
+                                            pre_sep_cp: None,
+                                            write_leading_prefix_infix: true,
+                                            write_only_postfix: false,
+                                            occurs_index: occurs_idx,
+                                            child_elem: None,
+                                            parent_child_cursor: self.child_cursor,
+                                            leading_postfix_has_subsequent: occ.saturating_add(1)
+                                                < end_occ,
+                                        },
+                                        UnorderedTailContinuation {
+                                            counts,
+                                            remaining_synth: rem_synth,
+                                            unordered_missing_m_idx: Some(m_idx),
+                                            run_child_loop: false,
+                                            start_missing_m_idx: m_idx.saturating_add(1),
+                                        },
+                                        total_element_count,
+                                        out_segs,
+                                    )?;
                                     return Ok(true);
                                 }
                                 None => {}
@@ -665,26 +676,28 @@ out_segs,)?;
                             });
                             let start_child_cursor = self.child_cursor;
                             self.suspend_ovc_and_capture_tail(
-eval_args,
-TailCaptureOrigin {
-    m_idx,
-    member_id,
-    writer_cp,
-    pre_sep_cp: Some(pre_sep_cp),
-    write_leading_prefix_infix: false,
-    write_only_postfix: false,
-    occurs_index: occurs_idx,
-    child_elem: Some(dummy),
-    parent_child_cursor: start_child_cursor,
-    leading_postfix_has_subsequent: has_subsequent_output || occ.saturating_add(1) < end_occ,
-},
-OrderedTailContinuation {
-    remaining_member_children: None,
-    remaining_synth: rem_synth,
-    remaining_omitted_slots: None,
-},
-total_element_count,
-out_segs,)?;
+                                eval_args,
+                                TailCaptureOrigin {
+                                    m_idx,
+                                    member_id,
+                                    writer_cp,
+                                    pre_sep_cp: Some(pre_sep_cp),
+                                    write_leading_prefix_infix: false,
+                                    write_only_postfix: false,
+                                    occurs_index: occurs_idx,
+                                    child_elem: Some(dummy),
+                                    parent_child_cursor: start_child_cursor,
+                                    leading_postfix_has_subsequent: has_subsequent_output
+                                        || occ.saturating_add(1) < end_occ,
+                                },
+                                OrderedTailContinuation {
+                                    remaining_member_children: None,
+                                    remaining_synth: rem_synth,
+                                    remaining_omitted_slots: None,
+                                },
+                                total_element_count,
+                                out_segs,
+                            )?;
                             return Ok(true);
                         }
                         Some(MissingSynthSuspCtx::Unordered {
@@ -708,28 +721,29 @@ out_segs,)?;
                                 }
                             });
                             self.suspend_unordered_tail(
-eval_args,
-TailCaptureOrigin {
-    m_idx,
-    member_id,
-    writer_cp,
-    pre_sep_cp: Some(pre_sep_cp),
-    write_leading_prefix_infix: false,
-    write_only_postfix: false,
-    occurs_index: occurs_idx,
-    child_elem: Some(dummy),
-    parent_child_cursor: self.child_cursor,
-    leading_postfix_has_subsequent: occ.saturating_add(1) < end_occ,
-},
-UnorderedTailContinuation {
-    counts,
-    remaining_synth: rem_synth,
-    unordered_missing_m_idx: Some(m_idx),
-    run_child_loop: false,
-    start_missing_m_idx: m_idx.saturating_add(1),
-},
-total_element_count,
-out_segs,)?;
+                                eval_args,
+                                TailCaptureOrigin {
+                                    m_idx,
+                                    member_id,
+                                    writer_cp,
+                                    pre_sep_cp: Some(pre_sep_cp),
+                                    write_leading_prefix_infix: false,
+                                    write_only_postfix: false,
+                                    occurs_index: occurs_idx,
+                                    child_elem: Some(dummy),
+                                    parent_child_cursor: self.child_cursor,
+                                    leading_postfix_has_subsequent: occ.saturating_add(1) < end_occ,
+                                },
+                                UnorderedTailContinuation {
+                                    counts,
+                                    remaining_synth: rem_synth,
+                                    unordered_missing_m_idx: Some(m_idx),
+                                    run_child_loop: false,
+                                    start_missing_m_idx: m_idx.saturating_add(1),
+                                },
+                                total_element_count,
+                                out_segs,
+                            )?;
                             return Ok(true);
                         }
                         None => {}
@@ -768,26 +782,28 @@ out_segs,)?;
                                     });
                                     let start_child_cursor = self.child_cursor;
                                     self.suspend_ovc_and_capture_tail(
-eval_args,
-TailCaptureOrigin {
-    m_idx,
-    member_id,
-    writer_cp: post_cp.writer_cp,
-    pre_sep_cp: None,
-    write_leading_prefix_infix: false,
-    write_only_postfix: true,
-    occurs_index: occurs_idx,
-    child_elem: None,
-    parent_child_cursor: start_child_cursor,
-    leading_postfix_has_subsequent: has_subsequent_output || occ.saturating_add(1) < end_occ,
-},
-OrderedTailContinuation {
-    remaining_member_children: None,
-    remaining_synth: rem_synth,
-    remaining_omitted_slots: None,
-},
-total_element_count,
-out_segs,)?;
+                                        eval_args,
+                                        TailCaptureOrigin {
+                                            m_idx,
+                                            member_id,
+                                            writer_cp: post_cp.writer_cp,
+                                            pre_sep_cp: None,
+                                            write_leading_prefix_infix: false,
+                                            write_only_postfix: true,
+                                            occurs_index: occurs_idx,
+                                            child_elem: None,
+                                            parent_child_cursor: start_child_cursor,
+                                            leading_postfix_has_subsequent: has_subsequent_output
+                                                || occ.saturating_add(1) < end_occ,
+                                        },
+                                        OrderedTailContinuation {
+                                            remaining_member_children: None,
+                                            remaining_synth: rem_synth,
+                                            remaining_omitted_slots: None,
+                                        },
+                                        total_element_count,
+                                        out_segs,
+                                    )?;
                                     return Ok(true);
                                 }
                                 Some(MissingSynthSuspCtx::Unordered {
@@ -811,28 +827,30 @@ out_segs,)?;
                                         }
                                     });
                                     self.suspend_unordered_tail(
-eval_args,
-TailCaptureOrigin {
-    m_idx,
-    member_id,
-    writer_cp: post_cp.writer_cp,
-    pre_sep_cp: None,
-    write_leading_prefix_infix: false,
-    write_only_postfix: true,
-    occurs_index: occurs_idx,
-    child_elem: None,
-    parent_child_cursor: self.child_cursor,
-    leading_postfix_has_subsequent: occ.saturating_add(1) < end_occ,
-},
-UnorderedTailContinuation {
-    counts,
-    remaining_synth: rem_synth,
-    unordered_missing_m_idx: Some(m_idx),
-    run_child_loop: false,
-    start_missing_m_idx: m_idx.saturating_add(1),
-},
-total_element_count,
-out_segs,)?;
+                                        eval_args,
+                                        TailCaptureOrigin {
+                                            m_idx,
+                                            member_id,
+                                            writer_cp: post_cp.writer_cp,
+                                            pre_sep_cp: None,
+                                            write_leading_prefix_infix: false,
+                                            write_only_postfix: true,
+                                            occurs_index: occurs_idx,
+                                            child_elem: None,
+                                            parent_child_cursor: self.child_cursor,
+                                            leading_postfix_has_subsequent: occ.saturating_add(1)
+                                                < end_occ,
+                                        },
+                                        UnorderedTailContinuation {
+                                            counts,
+                                            remaining_synth: rem_synth,
+                                            unordered_missing_m_idx: Some(m_idx),
+                                            run_child_loop: false,
+                                            start_missing_m_idx: m_idx.saturating_add(1),
+                                        },
+                                        total_element_count,
+                                        out_segs,
+                                    )?;
                                     return Ok(true);
                                 }
                                 None => {}
@@ -847,7 +865,6 @@ out_segs,)?;
         }
         Ok(false)
     }
-
 
     /// Records a synthesized hidden-group element's default value in `self.ovc_values` keyed by
     /// its canonical infoset path.
@@ -894,7 +911,8 @@ out_segs,)?;
             occ_pred,
         ))?;
         // Store the formatted path string in `ovc_values` (tracked by `UndoMap` for rollback).
-        self.ovc_values.insert(alloc::format!("{}", path), val.clone());
+        self.ovc_values
+            .insert(alloc::format!("{}", path), val.clone());
         Ok(())
     }
 
@@ -959,7 +977,7 @@ out_segs,)?;
                         DfdlValue::DateTime(dfdl_core::infoset::CalendarDateTime::from(empty))
                     }
                     // Numeric/boolean/string simple types validate via the shared literal coercion helper.
-                    _ => dfdl_core::kernel::shared::coercion::parse_typed_literal_token_with_positive(
+                    _ => dfdl_kernel::shared::coercion::parse_typed_literal_token_with_positive(
                         &empty,
                         st,
                         positive_int,
@@ -969,7 +987,8 @@ out_segs,)?;
                             DFDLErrorKind::Unparse,
                             &alloc::format!(
                                 "Unparse Error: Invalid dfdl:occursStopValue '{}' for {:?}",
-                                first_tok, st
+                                first_tok,
+                                st
                             ),
                         )
                     })?,
@@ -1034,7 +1053,7 @@ out_segs,)?;
                         DfdlValue::DateTime(dfdl_core::infoset::CalendarDateTime::from(stop_str))
                     }
                     // All other simple types must parse cleanly into their target representation.
-                    _ => dfdl_core::kernel::shared::coercion::parse_typed_literal_token_with_positive(
+                    _ => dfdl_kernel::shared::coercion::parse_typed_literal_token_with_positive(
                         &stop_str,
                         st,
                         positive_int,
@@ -1044,7 +1063,8 @@ out_segs,)?;
                             DFDLErrorKind::Unparse,
                             &alloc::format!(
                                 "Unparse Error: Invalid dfdl:occursStopValue '{}' for {:?}",
-                                first_tok, st
+                                first_tok,
+                                st
                             ),
                         )
                     })?,
@@ -1052,10 +1072,7 @@ out_segs,)?;
                 None => DfdlValue::String(stop_str),
             }
         };
-        let stop_elem = InfosetElement::simple(
-            m_term.name.clone(),
-            ElementState::Value(stop_val),
-        );
+        let stop_elem = InfosetElement::simple(m_term.name.clone(), ElementState::Value(stop_val));
         // Suppress variable mutations and facet validation while unparsing the synthetic sentinel,
         // then always restore prior flags and raw-byte override state.
         let prev_suppress = self.suppress_stop_value_side_effects;
@@ -1135,26 +1152,27 @@ out_segs,)?;
                         if sep_is_dyn && is_suspendable_ovc_error(&err) {
                             self.rollback_for_suspension(&post_cp, true)?;
                             self.suspend_ovc_and_capture_tail(
-eval_ctx,
-TailCaptureOrigin {
-    m_idx,
-    member_id,
-    writer_cp: post_cp.writer_cp,
-    pre_sep_cp: None,
-    write_leading_prefix_infix: false,
-    write_only_postfix: true,
-    occurs_index: None,
-    child_elem: None,
-    parent_child_cursor: self.child_cursor,
-    leading_postfix_has_subsequent: false,
-},
-OrderedTailContinuation {
-    remaining_member_children: None,
-    remaining_synth: None,
-    remaining_omitted_slots: None,
-},
-total_element_count,
-segs,)?;
+                                eval_ctx,
+                                TailCaptureOrigin {
+                                    m_idx,
+                                    member_id,
+                                    writer_cp: post_cp.writer_cp,
+                                    pre_sep_cp: None,
+                                    write_leading_prefix_infix: false,
+                                    write_only_postfix: true,
+                                    occurs_index: None,
+                                    child_elem: None,
+                                    parent_child_cursor: self.child_cursor,
+                                    leading_postfix_has_subsequent: false,
+                                },
+                                OrderedTailContinuation {
+                                    remaining_member_children: None,
+                                    remaining_synth: None,
+                                    remaining_omitted_slots: None,
+                                },
+                                total_element_count,
+                                segs,
+                            )?;
                             return Ok(true);
                         }
                     }
@@ -1188,7 +1206,11 @@ segs,)?;
     ///
     /// - [DFDL 1.0 §13.14](https://daffodil.apache.org/docs/dfdl/#_Toc62570178) (Nil Value Properties)
     /// - [DFDL 1.0 §14.2.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570186) (Separator Suppression Policy `anyEmpty`)
-    pub(super) fn is_non_nil_complex_element(&self, child_elem: &InfosetElement, member_id: NodeId) -> bool {
+    pub(super) fn is_non_nil_complex_element(
+        &self,
+        child_elem: &InfosetElement,
+        member_id: NodeId,
+    ) -> bool {
         // Reject both internal `ElementState::Nil` and explicit `xsi:nil="true"` attributes.
         !child_elem.state.is_nil()
             && child_elem.nil_attribute != Some(true)
@@ -1197,5 +1219,4 @@ segs,)?;
                 .semantic_term(member_id)
                 .is_some_and(|mt| mt.complex_child_id().is_some())
     }
-
 }

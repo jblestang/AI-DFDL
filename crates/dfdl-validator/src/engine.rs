@@ -71,8 +71,8 @@ use dfdl_core::io::traits::{BitOrder, ByteOrder};
 use dfdl_core::kernel::state::{
     read_dispatch_int_key, CompactScalar, IndexedValueStore, SlotError,
 };
-use dfdl_core::schema::types::{BinaryBooleanRep, NodeId};
-use dfdl_core::schema::semantic::{ValidationCheckKind, ValidationIssue, ValidationSeverity};
+use dfdl_sir::semantic::{ValidationCheckKind, ValidationIssue, ValidationSeverity};
+use dfdl_sir::types::{BinaryBooleanRep, NodeId};
 
 use super::plan::{
     ChoiceTagSource, ScalarCheckOp, ScalarConst, ScalarRange, ValidatorOp, ValidatorPlan, WireKind,
@@ -224,6 +224,13 @@ pub enum ProcessingFailureKind {
     /// # Normative References
     /// - [DFDL 1.0 §13.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570160) — String and Character Properties
     NonAsciiChar,
+    /// Preallocated runtime capacity limit was exhausted (e.g., `tx_depth`, undo journal, or scope stack).
+    ///
+    /// Raised instead of misclassifying resource-limit exhaustion as `NoMatchingChoiceBranch` (`AUD-F08`).
+    ///
+    /// # Normative References
+    /// - [DFDL 1.0 §24](https://daffodil.apache.org/docs/dfdl/#_Toc62570234) — Implementation-Defined Limits
+    ImplementationLimit,
 }
 
 /// Structured processing failure descriptor produced without heap allocation.
@@ -568,9 +575,13 @@ fn exec_ops(
                 // short payload fails deterministically at `arr_start` before partial iteration.
                 // Note: `count == 0` is already excluded by `ValidatorPlan` (`count >= 2`), and
                 // `saturating_mul`/`saturating_add` safely clamp overflows above `total_bits`.
-                let total_span = count.saturating_mul(*elem_bit_stride);
+                // Do not count trailing inter-element alignment padding on the last element.
                 let arr_start = base_bit_offset.saturating_add(*start_bit_offset);
-                if arr_start.saturating_add(total_span) > total_bits {
+                let last_end = arr_start
+                    .saturating_add(elem_bit_stride.saturating_mul(count.saturating_sub(1)))
+                    .saturating_add(elem_op.bit_length);
+                let total_span = last_end.saturating_sub(arr_start);
+                if last_end > total_bits {
                     return Err(ProcessingFailure {
                         term_id: *term_id,
                         bit_offset: arr_start,
@@ -586,7 +597,7 @@ fn exec_ops(
                     // Record element end bit so partial failure or non-strided tail is visible.
                     *consumed_bits = (*consumed_bits).max(end);
                 }
-                // Ensure trailing alignment/stride bits on the last element count as consumed.
+                // Ensure the end of the final element (excluding trailing alignment) is consumed.
                 *consumed_bits = (*consumed_bits).max(arr_start.saturating_add(total_span));
             }
             ValidatorOp::TaggedChoice {
@@ -638,13 +649,8 @@ fn exec_ops(
                             BitOrder::LeastSignificantBitFirst => ByteOrder::LittleEndian,
                         };
                         // Extract unsigned lookahead bits and widen to `i128` for branch matching.
-                        let raw = read_bits_u64(
-                            input,
-                            abs_bit,
-                            bit_len,
-                            raw_byte_order,
-                            *bit_order,
-                        );
+                        let raw =
+                            read_bits_u64(input, abs_bit, bit_len, raw_byte_order, *bit_order);
                         i128::from(raw)
                     }
                 };
@@ -669,14 +675,11 @@ fn exec_ops(
 
                 // Transactional isolation across speculative choice execution: checkpoint both
                 // the value-slot store and diagnostic counters so a failing branch leaves no side effects.
-                let Ok(val_cp) = rt.values.checkpoint() else {
-                    // Checkpoint exhaustion (exceeding `max_tx_depth`) aborts choice evaluation.
-                    return Err(ProcessingFailure {
-                        term_id: *choice_term_id,
-                        bit_offset: *consumed_bits,
-                        kind: ProcessingFailureKind::NoMatchingChoiceBranch,
-                    });
-                };
+                let val_cp = rt.values.checkpoint().map_err(|err| ProcessingFailure {
+                    term_id: *choice_term_id,
+                    bit_offset: *consumed_bits,
+                    kind: map_slot_error_kind(err),
+                })?;
                 // Snapshot diagnostic slice length and counters before descending into the branch.
                 let issues_cp = rt.issues.len();
                 let dropped_cp = rt.issues_dropped;
@@ -693,16 +696,16 @@ fn exec_ops(
                 ) {
                     Ok(()) => {
                         // Commit retained slot writes made inside the winning branch.
-                        if rt.values.commit(val_cp).is_err() {
+                        if let Err((err, _)) = rt.values.commit(val_cp) {
                             return Err(ProcessingFailure {
                                 term_id: *choice_term_id,
                                 bit_offset: *consumed_bits,
-                                kind: ProcessingFailureKind::NoMatchingChoiceBranch,
+                                kind: map_slot_error_kind(err),
                             });
                         }
                         // Advance cursor to cover both executed ops and any trailing branch padding.
-                        *consumed_bits =
-                            branch_consumed.max(base_bit_offset.saturating_add(branch.end_bit_offset));
+                        *consumed_bits = branch_consumed
+                            .max(base_bit_offset.saturating_add(branch.end_bit_offset));
                     }
                     Err(err) => {
                         // Roll back slot writes and restore diagnostic counters before propagating failure.
@@ -791,13 +794,25 @@ fn exec_scalar(
                 let signed_i64 = ((raw.wrapping_shl(shift as u32)) as i64) >> shift;
                 // Retain decoded signed integer if referenced by a downstream `choiceDispatchKey`.
                 if let Some(slot) = sc.retain_slot {
-                    write_retained_slot(rt, sc.term_id, abs_start, slot, CompactScalar::Signed(signed_i64))?;
+                    write_retained_slot(
+                        rt,
+                        sc.term_id,
+                        abs_start,
+                        slot,
+                        CompactScalar::Signed(signed_i64),
+                    )?;
                 }
                 i128::from(signed_i64)
             } else {
                 // Unsigned integer (or zero-width degenerate case): retain raw `u64` and widen to `i128`.
                 if let Some(slot) = sc.retain_slot {
-                    write_retained_slot(rt, sc.term_id, abs_start, slot, CompactScalar::Unsigned(raw))?;
+                    write_retained_slot(
+                        rt,
+                        sc.term_id,
+                        abs_start,
+                        slot,
+                        CompactScalar::Unsigned(raw),
+                    )?;
                 }
                 i128::from(raw)
             };
@@ -863,7 +878,13 @@ fn exec_scalar(
                 // Low 32 bits hold the IEEE 754 single-precision bit pattern from `read_bits_u64`.
                 let f = f32::from_bits(raw as u32);
                 if let Some(slot) = sc.retain_slot {
-                    write_retained_slot(rt, sc.term_id, abs_start, slot, CompactScalar::Float32(f))?;
+                    write_retained_slot(
+                        rt,
+                        sc.term_id,
+                        abs_start,
+                        slot,
+                        CompactScalar::Float32(f),
+                    )?;
                 }
                 // Widen losslessly to `f64` so all downstream float facet checks share one code path.
                 f64::from(f)
@@ -871,14 +892,26 @@ fn exec_scalar(
                 // Full 64 bits hold the IEEE 754 double-precision bit pattern.
                 let f = f64::from_bits(raw);
                 if let Some(slot) = sc.retain_slot {
-                    write_retained_slot(rt, sc.term_id, abs_start, slot, CompactScalar::Float64(f))?;
+                    write_retained_slot(
+                        rt,
+                        sc.term_id,
+                        abs_start,
+                        slot,
+                        CompactScalar::Float64(f),
+                    )?;
                 }
                 f
             };
-            // Check `fixed` via bit identity (handles `-0.0` / `NaN` bit patterns) or `f64::EPSILON`.
+            // Check `fixed` carefully: `NaN` must NOT silently pass `(NaN - exp).abs() > EPSILON` (`VAL-4`).
             if let Some(ScalarConst::Float(exp)) = sc.fixed {
-                // Only flag mismatch when both bit representation and epsilon-tolerant equality fail.
-                if fval.to_bits() != exp.to_bits() && (fval - exp).abs() > f64::EPSILON {
+                let matches_fixed = if fval.is_nan() && exp.is_nan() {
+                    true
+                } else if fval.is_nan() || exp.is_nan() {
+                    false
+                } else {
+                    fval.to_bits() == exp.to_bits() || (fval - exp).abs() <= f64::EPSILON
+                };
+                if !matches_fixed {
                     rt.push_issue(
                         config.max_issues,
                         sc.term_id,
@@ -944,6 +977,21 @@ fn exec_scalar(
                         sc.term_id,
                         ValidationCheckKind::FixedValue,
                         config.xsd_fixed_severity,
+                        byte_pos,
+                    );
+                }
+            }
+            // Check optional `xs:enumeration` boolean facet membership (`VAL-6`).
+            if let Some(ref enums) = sc.enumeration {
+                if !enums
+                    .iter()
+                    .any(|e| matches!(e, ScalarConst::Bool(ev) if *ev == bval))
+                {
+                    rt.push_issue(
+                        config.max_issues,
+                        sc.term_id,
+                        ValidationCheckKind::Facet,
+                        config.xsd_enum_severity,
                         byte_pos,
                     );
                 }
@@ -1016,9 +1064,9 @@ fn exec_scalar(
                     bit_offset: abs_start,
                     kind: ProcessingFailureKind::Truncated,
                 })?;
-            // Enforce strict 7-bit US-ASCII (`0x00..=0x7F`); bytes `>= 0x80` are decoding errors.
-            // Checked prior to slot retention so malformed text never enters `IndexedValueStore`.
-            if !slice.is_ascii() {
+            // Enforce strict 7-bit US-ASCII (`0x00..=0x7F`) only under `encodingErrorPolicy="error"` (`VAL-5`).
+            // Under `replace`, bytes `>= 0x80` are tolerated without raising `NonAsciiChar`.
+            if sc.error_on_non_ascii && !slice.is_ascii() {
                 return Err(ProcessingFailure {
                     term_id: sc.term_id,
                     bit_offset: abs_start,
@@ -1086,6 +1134,22 @@ fn exec_scalar(
 /// # Errors
 /// Returns `Err(ProcessingFailure)` with `ProcessingFailureKind::NoMatchingChoiceBranch` if
 /// the bounded slot store or speculative undo journal is exhausted or invalid.
+/// Maps a [`SlotError`] to [`ProcessingFailureKind`], distinguishing resource-limit
+/// exhaustion from dispatch/lookup errors (`AUD-F08`).
+#[inline]
+const fn map_slot_error_kind(err: SlotError) -> ProcessingFailureKind {
+    match err {
+        SlotError::JournalExhausted
+        | SlotError::ScopeDepthExhausted
+        | SlotError::ScopeSavedExhausted
+        | SlotError::TxDepthExhausted => ProcessingFailureKind::ImplementationLimit,
+        SlotError::InvalidSlot(_)
+        | SlotError::InvalidCheckpoint
+        | SlotError::InvalidScope
+        | SlotError::LookupError => ProcessingFailureKind::NoMatchingChoiceBranch,
+    }
+}
+
 #[inline]
 fn write_retained_slot(
     rt: &mut ValidatorRuntime,
@@ -1097,19 +1161,7 @@ fn write_retained_slot(
     rt.values.write(slot, val).map_err(|err| ProcessingFailure {
         term_id,
         bit_offset,
-        // Map any runtime slot/journal capacity or token invariant failure to a fatal error.
-        // All `SlotError` variants denote internal capacity exhaustion or invalid state rather
-        // than wire truncation, so they surface uniformly under `NoMatchingChoiceBranch`.
-        kind: match err {
-            SlotError::InvalidSlot(_)
-            | SlotError::JournalExhausted
-            | SlotError::ScopeDepthExhausted
-            | SlotError::ScopeSavedExhausted
-            | SlotError::TxDepthExhausted
-            | SlotError::InvalidCheckpoint
-            | SlotError::InvalidScope
-            | SlotError::LookupError => ProcessingFailureKind::NoMatchingChoiceBranch,
-        },
+        kind: map_slot_error_kind(err),
     })
 }
 
@@ -1231,46 +1283,24 @@ fn decode_binary_bool(
     true_rep: BinaryBooleanRep,
     false_rep: BinaryBooleanRep,
 ) -> Option<bool> {
-    // Widen raw unsigned wire bits to `i128` for exact signed/unsigned rep comparison.
-    let raw_i128 = i128::from(raw);
-    // Build a `bit_len`-bit mask to normalize negative/signed `rep` constants onto unsigned `raw`.
-    // Guard `bit_len < 64` so `1u64 << 64` never shifts out of bounds; 64-bit fields use `u64::MAX`.
-    let mask = if bit_len < 64 {
-        1u64.wrapping_shl(bit_len as u32).wrapping_sub(1)
-    } else {
-        u64::MAX
-    };
-    // Match either the `bit_len`-masked bit pattern (handles e.g. `-1` in an 8-bit `0xFF` wire)
-    // or exact `i128` numeric equality for wide positive constants.
-    let matches_rep = |rep: i64| -> bool {
-        let masked_rep = (rep as u64) & mask;
-        raw == masked_rep || raw_i128 == i128::from(rep)
-    };
-    match (true_rep, false_rep) {
-        // Both reps explicit: value must match one or fail as `InvalidBooleanRep`.
-        (BinaryBooleanRep::Value(tv), BinaryBooleanRep::Value(fv)) => {
-            if matches_rep(tv) {
-                Some(true)
-            } else if matches_rep(fv) {
-                Some(false)
-            } else {
-                None
+    // Reject explicit reps outside the valid `bit_len` range instead of silently masking (`VAL-6`).
+    let validate_rep = |rep: BinaryBooleanRep| -> Option<Option<u64>> {
+        match rep {
+            BinaryBooleanRep::Value(v) => {
+                let u = u64::try_from(v).ok()?;
+                if bit_len < 64 && u >= (1u64 << bit_len) {
+                    return None;
+                }
+                Some(Some(u))
             }
+            BinaryBooleanRep::Empty | BinaryBooleanRep::NotSpecified => Some(None),
         }
-        // Only `true_rep` specified: matching `tv` yields `true`, any other pattern yields `false`.
-        (BinaryBooleanRep::Value(tv), BinaryBooleanRep::Empty | BinaryBooleanRep::NotSpecified) => {
-            Some(matches_rep(tv))
-        }
-        // Only `false_rep` specified: matching `fv` yields `false`, any other pattern yields `true`.
-        (BinaryBooleanRep::Empty | BinaryBooleanRep::NotSpecified, BinaryBooleanRep::Value(fv)) => {
-            Some(!matches_rep(fv))
-        }
-        // Neither rep specified: DFDL defaults to zero == `false`, non-zero == `true`.
-        (
-            BinaryBooleanRep::Empty | BinaryBooleanRep::NotSpecified,
-            BinaryBooleanRep::Empty | BinaryBooleanRep::NotSpecified,
-        ) => Some(raw != 0),
-    }
+    };
+    let t_opt = validate_rep(true_rep)?;
+    let f_opt = validate_rep(false_rep)?;
+    // Delegate boolean rep matching directly to the shared normative kernel helper.
+    dfdl_core::util::decode_binary_boolean_bits(raw, bit_len, ByteOrder::BigEndian, t_opt, f_opt)
+        .ok()
 }
 
 /// Reads `bit_len` (`0..=64`) bits safely from `input` using exact byte and bit order.
@@ -1364,6 +1394,8 @@ fn read_bits_u64(
                 // Shift accumulated result left to append the next lower-significance bit.
                 acc = (acc << 1) | u64::from(bit);
             }
+            // Apply wire byte ordering for 24/40/48/56-bit and unaligned MSBF integers (`VAL-3`).
+            acc = dfdl_core::util::order_integer_bytes(acc, bit_len, byte_order);
         }
         BitOrder::LeastSignificantBitFirst => {
             // Collect LSB-first bits into a temporary 8-byte little-endian staging buffer.

@@ -35,8 +35,8 @@
 
 use alloc::string::String;
 
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::ir::{BinaryFloatRep, BinaryNumberCheckPolicy, BinaryNumberRep, DfdlProp};
+use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 
 use super::super::keys::PropertyKey;
 use super::super::store::PropertyStore;

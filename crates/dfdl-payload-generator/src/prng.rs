@@ -20,7 +20,8 @@
 /// Designed for reproducible synthetic DFDL payload and test-corpus generation where speed,
 /// zero external dependencies, and strict panic-freedom are required. Not suitable for
 /// cryptographic use.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+// Intentionally NOT `Copy` so callers must pass `&mut FastPrng` and advance PRNG state (`AUD-017`).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FastPrng {
     /// Internal 64-bit Weyl-sequence counter updated on every [`FastPrng::next_u64`] step.
     state: u64,
@@ -187,7 +188,10 @@ impl FastPrng {
     pub fn choose<'a, T>(&mut self, slice: &'a [T]) -> Option<&'a T> {
         let len = u64::try_from(slice.len()).ok()?;
         // `checked_rem(0)` yields `None`, safely short-circuiting empty slices without panicking.
-        let idx = self.next_u64().checked_rem(len).and_then(|v| usize::try_from(v).ok())?;
+        let idx = self
+            .next_u64()
+            .checked_rem(len)
+            .and_then(|v| usize::try_from(v).ok())?;
         slice.get(idx)
     }
 }

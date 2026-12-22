@@ -71,7 +71,7 @@ const STANAG5602_CONTROL_DFDL_XSD: &str =
 /// so the CLI tool does not take a production dependency on the `dfdl-example` crate.
 fn compile_simple_schema(
     root_element: Option<&str>,
-) -> dfdl_core::DFDLResult<dfdl_core::schema::SemanticSchema> {
+) -> dfdl_core::DFDLResult<dfdl_sir::SemanticSchema> {
     let compiler = SchemaCompiler::new();
     let root = root_element.unwrap_or("SimplePacket");
     compiler.compile_str_with_resolver_and_root(
@@ -583,9 +583,21 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
-        // Compile the schema XML into the semantic IR, optionally selecting `--root`.
+        // Compile the schema XML into the semantic IR, resolving `<xs:include>`/`<xs:import>`
+        // relative to the schema file's parent directory (`AUD-017`).
         let compiler = SchemaCompiler::new();
-        match compiler.compile_str_with_root(&xml_content, root_name.as_deref()) {
+        let schema_dir = Path::new(path)
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        match compiler.compile_str_with_resolver_and_root(
+            &xml_content,
+            |loc: &str| {
+                let candidate = schema_dir.join(loc);
+                fs::read_to_string(&candidate).ok()
+            },
+            root_name.as_deref(),
+        ) {
             Ok(s) => s,
             Err(e) => {
                 eprintln!("Schema compilation failed: {:?}", e);
@@ -693,11 +705,15 @@ fn main() -> ExitCode {
         "syntax" => {
             let mut syntax_payloads = Vec::new();
             // Truncation (premature EOF) by dropping 4 trailing octets.
-            if let Ok(p) = generator.generate_syntax_anomaly(SyntaxAnomaly::Truncated { cut_bytes: 4 }) {
+            if let Ok(p) =
+                generator.generate_syntax_anomaly(SyntaxAnomaly::Truncated { cut_bytes: 4 })
+            {
                 syntax_payloads.push(p);
             }
             // Trailing garbage overflow beyond the schema-defined frame end.
-            if let Ok(p) = generator.generate_syntax_anomaly(SyntaxAnomaly::TrailingGarbage { garbage_bytes: 8 }) {
+            if let Ok(p) = generator
+                .generate_syntax_anomaly(SyntaxAnomaly::TrailingGarbage { garbage_bytes: 8 })
+            {
                 syntax_payloads.push(p);
             }
             // Anchor declared-length distortion on the detected length field, or fallback to offset 0 / width 2.
@@ -708,30 +724,43 @@ fn main() -> ExitCode {
             } else {
                 (0, 2)
             };
-            if let Ok(p) = generator.generate_syntax_anomaly(SyntaxAnomaly::DeclaredLengthMismatch {
-                field_offset: offset,
-                field_width: width,
-                delta: 16,
-            }) {
+            if let Ok(p) =
+                generator.generate_syntax_anomaly(SyntaxAnomaly::DeclaredLengthMismatch {
+                    field_offset: offset,
+                    field_width: width,
+                    delta: 16,
+                })
+            {
                 syntax_payloads.push(p);
             }
             // Fractional 3-bit shift to desynchronize byte/bit-aligned field boundaries.
-            if let Ok(p) = generator.generate_syntax_anomaly(SyntaxAnomaly::BitMisaligned { extra_bits: 3 }) {
+            if let Ok(p) =
+                generator.generate_syntax_anomaly(SyntaxAnomaly::BitMisaligned { extra_bits: 3 })
+            {
                 syntax_payloads.push(p);
             }
             // Synthesize an out-of-domain dispatch key for each `xs:choice` discriminator.
-            for (discriminator_name, valid_keys) in generator.analysis().find_choice_discriminators() {
+            for (discriminator_name, valid_keys) in
+                generator.analysis().find_choice_discriminators()
+            {
                 // If every valid choice key is ASCII digits, synthesize `max_key + 99` as `UnsignedInt`;
                 // otherwise emit a sentinel string guaranteed not to match any schema branch key.
-                let invalid_key = if valid_keys.iter().all(|s| s.chars().all(|c| c.is_ascii_digit())) {
+                let invalid_key = if valid_keys
+                    .iter()
+                    .all(|s| s.chars().all(|c| c.is_ascii_digit()))
+                {
                     let max_key = valid_keys
                         .iter()
                         .filter_map(|s| s.parse::<u64>().ok())
                         .max()
                         .unwrap_or(0);
-                    dfdl_core::infoset::value::DfdlValue::UnsignedInt((max_key.saturating_add(99)) as u32)
+                    dfdl_core::infoset::value::DfdlValue::UnsignedInt(
+                        (max_key.saturating_add(99)) as u32,
+                    )
                 } else {
-                    dfdl_core::infoset::value::DfdlValue::String("__INVALID_DISPATCH_KEY__".to_string())
+                    dfdl_core::infoset::value::DfdlValue::String(
+                        "__INVALID_DISPATCH_KEY__".to_string(),
+                    )
                 };
                 if let Ok(p) = generator.generate_syntax_anomaly(SyntaxAnomaly::WrongDispatchKey {
                     discriminator_name,
@@ -744,8 +773,19 @@ fn main() -> ExitCode {
             // Convert I/O / PCAP writer errors into `DFDLErrorKind::Unparse` to unify `report_res` type.
             let target_count = if count_explicitly_set { count } else { 0 };
             generator
-                .write_cycled_pcap(&mut file, &syntax_payloads, target_count, &net_cfg, &transport)
-                .map_err(|e| dfdl_core::error::DFDLError::new(dfdl_core::error::DFDLErrorKind::Unparse, &e.to_string()))
+                .write_cycled_pcap(
+                    &mut file,
+                    &syntax_payloads,
+                    target_count,
+                    &net_cfg,
+                    &transport,
+                )
+                .map_err(|e| {
+                    dfdl_core::error::DFDLError::new(
+                        dfdl_core::error::DFDLErrorKind::Unparse,
+                        &e.to_string(),
+                    )
+                })
         }
         // Derive the exhaustive suite and retain only `SemanticAnomaly` entries (facet/enum/range violations).
         "semantic" => {
@@ -760,18 +800,37 @@ fn main() -> ExitCode {
             // Filter out valid and syntax payloads so only semantic constraint violations remain.
             let semantic_payloads: Vec<_> = full_suite
                 .into_iter()
-                .filter(|p| matches!(p.mode, dfdl_payload_generator::PayloadMode::SemanticAnomaly(_)))
+                .filter(|p| {
+                    matches!(
+                        p.mode,
+                        dfdl_payload_generator::PayloadMode::SemanticAnomaly(_)
+                    )
+                })
                 .collect();
             // Passing `0` when `--count` is omitted writes each semantic anomaly once.
             // Convert I/O / PCAP writer errors into `DFDLErrorKind::Unparse` to unify `report_res` type.
             let target_count = if count_explicitly_set { count } else { 0 };
             generator
-                .write_cycled_pcap(&mut file, &semantic_payloads, target_count, &net_cfg, &transport)
-                .map_err(|e| dfdl_core::error::DFDLError::new(dfdl_core::error::DFDLErrorKind::Unparse, &e.to_string()))
+                .write_cycled_pcap(
+                    &mut file,
+                    &semantic_payloads,
+                    target_count,
+                    &net_cfg,
+                    &transport,
+                )
+                .map_err(|e| {
+                    dfdl_core::error::DFDLError::new(
+                        dfdl_core::error::DFDLErrorKind::Unparse,
+                        &e.to_string(),
+                    )
+                })
         }
         // Reject unsupported generation modes explicitly.
         unknown => {
-            eprintln!("Unknown mode '{}'. Supported modes: valid, exhaustive, syntax, semantic", unknown);
+            eprintln!(
+                "Unknown mode '{}'. Supported modes: valid, exhaustive, syntax, semantic",
+                unknown
+            );
             return ExitCode::FAILURE;
         }
     };
@@ -798,7 +857,10 @@ fn main() -> ExitCode {
     }
     // Distinguish budgeted runs (`--max-size` given) from unbudgeted total-byte runs.
     if let Some(budget) = max_total_size {
-        println!("   - Total capture size:      {} bytes (budget: {} bytes)", report.total_bytes, budget);
+        println!(
+            "   - Total capture size:      {} bytes (budget: {} bytes)",
+            report.total_bytes, budget
+        );
     } else {
         println!("   - Total capture size:      {} bytes", report.total_bytes);
     }
@@ -807,29 +869,49 @@ fn main() -> ExitCode {
         println!("   - Max payload size:        {} bytes", p);
     }
     // Surface exact termination reasons for automated CI/test harness inspection.
-    println!("   - Reached message limit:   {}", report.reached_message_limit);
-    println!("   - Reached size limit:      {}", report.reached_size_limit);
+    println!(
+        "   - Reached message limit:   {}",
+        report.reached_message_limit
+    );
+    println!(
+        "   - Reached size limit:      {}",
+        report.reached_size_limit
+    );
     println!("------------------------------------------------------------------");
 
     // Provide actionable stderr/stdout guidance explaining why generation stopped.
     if report.message_count == 0 && report.reached_size_limit {
         // Warn when `--max-size` was too small to fit even the 24-byte global header + first packet.
         let budget = max_total_size.unwrap_or(0);
-        eprintln!("[!] NOTE: 0 packets were written because the requested --max-size ({} bytes)", budget);
+        eprintln!(
+            "[!] NOTE: 0 packets were written because the requested --max-size ({} bytes)",
+            budget
+        );
         eprintln!("    is smaller than the minimum packet size for this schema.");
         eprintln!("    To generate packets within this budget, either:");
-        eprintln!("      1) Increase total capture size: --max-size <BYTES> (e.g. --max-size 100000)");
-        eprintln!("      2) Or limit individual payload size: --max-payload-size 500 --max-size {}", budget);
+        eprintln!(
+            "      1) Increase total capture size: --max-size <BYTES> (e.g. --max-size 100000)"
+        );
+        eprintln!(
+            "      2) Or limit individual payload size: --max-payload-size 500 --max-size {}",
+            budget
+        );
     } else if report.reached_size_limit {
         // Generation stopped cleanly after hitting the byte budget (partial packet stream emitted).
         if let Some(budget) = max_total_size {
             println!("[i] Info: Stopped generation upon reaching --max-size budget ({} bytes written, budget: {} bytes).", report.total_bytes, budget);
         } else {
-            println!("[i] Info: Stopped generation upon reaching size limit ({} bytes written).", report.total_bytes);
+            println!(
+                "[i] Info: Stopped generation upon reaching size limit ({} bytes written).",
+                report.total_bytes
+            );
         }
     } else if report.reached_message_limit {
         // Generation completed the full requested packet count without hitting any size ceiling.
-        println!("[i] Info: Successfully reached requested message count ({} packets).", report.message_count);
+        println!(
+            "[i] Info: Successfully reached requested message count ({} packets).",
+            report.message_count
+        );
     }
 
     println!("Capture is ready for inspection with Wireshark and DFDL dissectors.");

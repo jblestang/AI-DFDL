@@ -74,9 +74,9 @@ use alloc::vec::Vec;
 
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::infoset::InfosetBuilder;
-use dfdl_core::schema::semantic::{SemanticTerm, TextFormatPlan};
-use dfdl_core::schema::types::{LengthUnits, TextTrimKind, Utf16Width};
 use dfdl_core::util::{try_extend_from_slice, try_push};
+use dfdl_sir::semantic::{SemanticTerm, TextFormatPlan};
+use dfdl_sir::types::{LengthUnits, TextTrimKind, Utf16Width};
 
 use super::super::ParserEngine;
 use super::escape::{
@@ -387,15 +387,9 @@ impl<'a> ParserEngine<'a> {
             self.check_mandatory_alignment(enc)?;
             (
                 *enc == dfdl_core::encoding::EncodingKind::Utf8,
-                matches!(
-                    enc,
-                    dfdl_core::encoding::EncodingKind::Utf16Be | dfdl_core::encoding::EncodingKind::Utf16Le
-                ),
-                *enc == dfdl_core::encoding::EncodingKind::Utf16Be,
-                matches!(
-                    enc,
-                    dfdl_core::encoding::EncodingKind::Utf32Be | dfdl_core::encoding::EncodingKind::Utf32Le
-                ),
+                enc.is_utf16(),
+                enc.is_big_endian_multibyte(),
+                enc.is_utf32(),
                 enc.char_bits(),
             )
         };
@@ -404,7 +398,7 @@ impl<'a> ParserEngine<'a> {
         // xs:length or xs:maxLength facet (resolved into `dynamic_len`); unbounded implicit
         // strings are illegal in DFDL.
         if raw_len.is_none()
-            && term.framing.length_kind == dfdl_core::schema::types::LengthKind::Implicit
+            && term.framing.length_kind == dfdl_sir::types::LengthKind::Implicit
             && simple_type == dfdl_core::infoset::DfdlSimpleType::String
         {
             return Err(DFDLError::new_static(
@@ -429,9 +423,7 @@ impl<'a> ParserEngine<'a> {
         // accounts for multi-byte units like 16-bit UTF-16 or 32-bit UTF-32 in `Characters` mode).
         let byte_len = raw_len.map(|l| match term.framing.length_units {
             LengthUnits::Bits => l.saturating_add(7) / 8,
-            LengthUnits::Characters => {
-                l.saturating_mul(eff_unit_bits).saturating_add(7) / 8
-            }
+            LengthUnits::Characters => l.saturating_mul(eff_unit_bits).saturating_add(7) / 8,
             LengthUnits::Bytes => l,
         });
         // Cap preallocation at 1024 bytes so huge bogus explicit lengths fail on read before OOM.
@@ -515,7 +507,11 @@ impl<'a> ParserEngine<'a> {
         let mut used_bounded_read = false;
         // Stores `(escapeCharacter, escapeEscapeCharacter, active_delimiters)` when delimited
         // EscapeCharacter scanning defers unescaping until after byte decoding.
-        let mut delimited_escape_char_pair: Option<(Option<String>, Option<String>, Vec<EscapeDelimSpec>)> = None;
+        let mut delimited_escape_char_pair: Option<(
+            Option<String>,
+            Option<String>,
+            Vec<EscapeDelimSpec>,
+        )> = None;
         // Sub-byte encodings (1..=7 bits per char) must read packed bit-level code units directly;
         // SIR-overridden character width takes precedence over the static encoding's default.
         let sub_byte_bits = eff_char_bits.or(default_char_bits);
@@ -537,7 +533,7 @@ impl<'a> ParserEngine<'a> {
             s
         } else {
             // Byte-oriented extraction path: choose framing strategy by `lengthKind` and escape scheme.
-            if term.framing.length_kind == dfdl_core::schema::types::LengthKind::EndOfParent {
+            if term.framing.length_kind == dfdl_sir::types::LengthKind::EndOfParent {
                 // `endOfParent` is bounded by the enclosing parent's bit length, so post-read
                 // escape unescaping applies just like explicit/pattern bounded reads.
                 used_bounded_read = true;
@@ -545,12 +541,18 @@ impl<'a> ParserEngine<'a> {
             } else if let Some(char_or_byte_len) = raw_len {
                 // Explicit, prefixed, pattern, or faceted implicit length: read exact byte/char count.
                 used_bounded_read = true;
-                self.read_explicit_text_bytes(term, &layout, char_or_byte_len, byte_len, &mut bytes)?;
+                self.read_explicit_text_bytes(
+                    term,
+                    &layout,
+                    char_or_byte_len,
+                    byte_len,
+                    &mut bytes,
+                )?;
             } else if let Some(scheme) = esc_scheme.filter(|s| {
                 // DFDL §13.2.1: EscapeBlock is strictly xs:string; EscapeCharacter is preserved
                 // on non-string simple types for parser tolerance (e.g. assert.tdml::assertPatternMatch e9).
                 simple_type == dfdl_core::infoset::DfdlSimpleType::String
-                    || s.escape_kind != dfdl_core::schema::types::EscapeKind::EscapeBlock
+                    || s.escape_kind != dfdl_sir::types::EscapeKind::EscapeBlock
             }) {
                 // Delimited read with active escape scheme: `EscapeBlock` trims/unescapes inline,
                 // whereas `EscapeCharacter` returns active delimiter specs for post-decode unescaping.
@@ -607,7 +609,7 @@ impl<'a> ParserEngine<'a> {
             if let Some(scheme) = esc_scheme.filter(|s| {
                 // Apply the same xs:string-only gate for EscapeBlock on bounded payloads.
                 simple_type == dfdl_core::infoset::DfdlSimpleType::String
-                    || s.escape_kind != dfdl_core::schema::types::EscapeKind::EscapeBlock
+                    || s.escape_kind != dfdl_sir::types::EscapeKind::EscapeBlock
             }) {
                 // Unescape bounded payload (`EscapeBlock` strips outer start/end tokens;
                 // `EscapeCharacter` removes unescaped escape markers) and update trim status.
@@ -690,7 +692,10 @@ impl<'a> ParserEngine<'a> {
     /// # Normative References
     /// - [DFDL 1.0 §12.3.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570152) (Explicit Length in Bits/Characters/Bytes)
     /// - [DFDL 1.0 §13.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570163) (Sub-Byte Text Encodings)
-    fn read_sub_byte_text_payload(&mut self, req: &SubByteReadReq<'_>) -> DFDLResult<(String, bool, bool)> {
+    fn read_sub_byte_text_payload(
+        &mut self,
+        req: &SubByteReadReq<'_>,
+    ) -> DFDLResult<(String, bool, bool)> {
         // Destructure request fields to avoid borrowing `req` across `&mut self` calls.
         let SubByteReadReq {
             cb,
@@ -722,8 +727,7 @@ impl<'a> ParserEngine<'a> {
                 // overriding whatever `dfdl:lengthUnits` is declared on the schema term.
                 let effective_units = if matches!(
                     term.framing.length_kind,
-                    dfdl_core::schema::types::LengthKind::Pattern
-                        | dfdl_core::schema::types::LengthKind::EndOfParent
+                    dfdl_sir::types::LengthKind::Pattern | dfdl_sir::types::LengthKind::EndOfParent
                 ) {
                     LengthUnits::Bits
                 } else {
@@ -738,7 +742,24 @@ impl<'a> ParserEngine<'a> {
                         .checked_div(cb)
                         .unwrap_or(0),
                 };
-                let mut codes: Vec<u64> = Vec::with_capacity(num_chars);
+                // Reject wire-driven lengths exceeding available bits before preallocating (`AUD-F04`).
+                let Some(needed_bits) = num_chars.checked_mul(cb) else {
+                    return Err(DFDLError::new_static(
+                        DFDLErrorKind::Parse,
+                        "Parse Error: Sub-byte text length overflow",
+                    ));
+                };
+                if needed_bits > self.reader.available_bits() {
+                    return Err(DFDLError::new(
+                        DFDLErrorKind::Parse,
+                        &alloc::format!(
+                            "Parse Error: Insufficient text data for explicit length scalar (needed {} bits, available {})",
+                            needed_bits,
+                            self.reader.available_bits()
+                        ),
+                    ));
+                }
+                let mut codes: Vec<u64> = Vec::with_capacity(num_chars.min(1024));
                 // Read exact count of `cb`-bit code units; fail fast if stream hits EOF early.
                 for _ in 0..num_chars {
                     if self.reader.is_eof() {
@@ -750,7 +771,7 @@ impl<'a> ParserEngine<'a> {
                             ),
                         ));
                     }
-                    codes.push(self.reader.read_bits(cb)?);
+                    dfdl_core::util::try_push(&mut codes, self.reader.read_bits(cb)?)?;
                 }
                 // Consume any trailing remainder bits when bit/byte length is not divisible by `cb`
                 // so the reader advances to the exact end of the element's declared bit box.
@@ -784,7 +805,7 @@ impl<'a> ParserEngine<'a> {
             } else if let Some(scheme) = term.escape_scheme(self.schema).filter(|s| {
                 // DFDL §13.2.1: EscapeBlock applies only to xs:string; EscapeCharacter is tolerated elsewhere.
                 simple_type == dfdl_core::infoset::DfdlSimpleType::String
-                    || s.escape_kind != dfdl_core::schema::types::EscapeKind::EscapeBlock
+                    || s.escape_kind != dfdl_sir::types::EscapeKind::EscapeBlock
             }) {
                 // Delimited sub-byte payload with escape scheme handling: delegates both
                 // `cb`-bit delimiter/escape scanning and pad trimming to `read_sub_byte_delimited_escaped`.
@@ -1228,25 +1249,26 @@ impl<'a> ParserEngine<'a> {
             let eff_delim_enc = self.eff_encoding_sir(term);
             let compiled_sep = sep_str
                 .filter(|s| !s.is_empty())
-                .and_then(|s| dfdl_core::schema::semantic::CompiledDelimiter::compile(s, &eff_delim_enc));
+                .and_then(|s| dfdl_sir::semantic::CompiledDelimiter::compile(s, &eff_delim_enc));
             let compiled_term = term_str
                 .filter(|t| !t.is_empty())
-                .and_then(|t| dfdl_core::schema::semantic::CompiledDelimiter::compile(t, &eff_delim_enc));
+                .and_then(|t| dfdl_sir::semantic::CompiledDelimiter::compile(t, &eff_delim_enc));
             // Both delimiters must compile cleanly (absent or empty counts as ok) to guarantee
             // Tier 2 stop-table completeness; otherwise Tier 3 handles every character unit.
             let sep_compiled_ok = sep_str.is_none_or(|s| s.is_empty() || compiled_sep.is_some());
             let term_compiled_ok = term_str.is_none_or(|t| t.is_empty() || compiled_term.is_some());
             // Tier 2: Compiled stop-table scan supporting `%NL;`, entities, and multi-alternative UTF-8/ASCII delimiters.
             // Passing `layout.is_utf8` prevents UTF-8 continuation bytes (`0x80..=0xBF`) from entering the stop table.
-            if let Some(stop_table) = (layout.unit_bytes == 1 && sep_compiled_ok && term_compiled_ok)
-                .then(|| {
-                    self.build_compiled_stop_table(
-                        compiled_sep.as_ref(),
-                        compiled_term.as_ref(),
-                        layout.is_utf8,
-                    )
-                })
-                .flatten()
+            if let Some(stop_table) =
+                (layout.unit_bytes == 1 && sep_compiled_ok && term_compiled_ok)
+                    .then(|| {
+                        self.build_compiled_stop_table(
+                            compiled_sep.as_ref(),
+                            compiled_term.as_ref(),
+                            layout.is_utf8,
+                        )
+                    })
+                    .flatten()
             {
                 while !self.reader.is_eof() {
                     // Peek up to 4 KiB to locate the next candidate stop byte in bulk.
@@ -1304,10 +1326,9 @@ impl<'a> ParserEngine<'a> {
                     }
 
                     // Non-slice fallback for Tier 2 when `peek_bytes` yields nothing.
-                    if self.is_at_any_compiled_delimiter(
-                        compiled_sep.as_ref(),
-                        compiled_term.as_ref(),
-                    ) {
+                    if self
+                        .is_at_any_compiled_delimiter(compiled_sep.as_ref(), compiled_term.as_ref())
+                    {
                         break;
                     }
                     // Handle partial tail at EOF when remaining bits are smaller than one unit.
@@ -1333,7 +1354,8 @@ impl<'a> ParserEngine<'a> {
                 // EBCDIC, unaligned readers, or delimiters outside stop-table coverage.
                 while !self.reader.is_eof() {
                     // Check local and in-scope delimiters before consuming the next character unit.
-                    if self.is_at_any_compiled_delimiter(compiled_sep.as_ref(), compiled_term.as_ref())
+                    if self
+                        .is_at_any_compiled_delimiter(compiled_sep.as_ref(), compiled_term.as_ref())
                     {
                         break;
                     }
@@ -1412,7 +1434,7 @@ impl<'a> ParserEngine<'a> {
         if let Some(rb) = layout.pad_raw_byte {
             // Ensure raw-byte padding `%#rXX;` is valid for `eff_enc` (e.g. disallowed on multi-byte encodings
             // where a single byte cannot represent a standalone character unit).
-            dfdl_core::kernel::shared::framing::check_raw_byte_pad_encoding(rb, eff_enc)?;
+            dfdl_kernel::shared::framing::check_raw_byte_pad_encoding(rb, eff_enc)?;
             // Only trim if an escape-scheme reader did not already perform pad stripping.
             if !*already_trimmed {
                 // Record whether the untrimmed buffer was non-empty so an empty input (`""`)
@@ -1440,7 +1462,8 @@ impl<'a> ParserEngine<'a> {
                 // Numeric fields padded entirely with `"0"` bytes must preserve one `"0"` rather than trimming to `""`.
                 if simple_type.is_numeric()
                     && orig_non_empty
-                    && dfdl_core::encoding::decode_text_bytes(&[rb], eff_enc).is_ok_and(|d| d == "0")
+                    && dfdl_core::encoding::decode_text_bytes(&[rb], eff_enc)
+                        .is_ok_and(|d| d == "0")
                     && start >= end
                 {
                     *bytes = alloc::vec![rb];
@@ -1478,8 +1501,9 @@ impl<'a> ParserEngine<'a> {
         }
         // Enforce strict malformed-input checking for non-UTF-8 encodings (and HexBinary) when requested.
         // Note: `UTF-8` non-HexBinary payloads already returned or errored via `String::from_utf8` above.
+        let utf16_var = term.framing.utf16_width == dfdl_sir::common::Utf16Width::Variable;
         if term.framing.encoding_error_policy_error
-            && dfdl_core::encoding::has_malformed_input(bytes, eff_enc)
+            && dfdl_core::encoding::has_malformed_input_with_utf16_width(bytes, eff_enc, utf16_var)
         {
             return Err(DFDLError::new(
                 DFDLErrorKind::Parse,
@@ -1489,8 +1513,8 @@ impl<'a> ParserEngine<'a> {
                 ),
             ));
         }
-        // Decode final trimmed bytes into a UTF-8 `String` using the resolved charset codec.
-        // Handles `EBCDIC`, `ISO-8859-1`, `UTF-16`, `UTF-32`, `ASCII`, and `HexBinary` byte-to-char mapping.
-        dfdl_core::encoding::decode_text_bytes(bytes, eff_enc)
+        // Decode final trimmed bytes into a UTF-8 `String` using the resolved charset codec,
+        // preserving lone UTF-16 surrogates via PUA under `utf16Width="fixed"` (`AUD-F10`).
+        dfdl_core::encoding::decode_text_bytes_with_utf16_width(bytes, eff_enc, utf16_var)
     }
 }

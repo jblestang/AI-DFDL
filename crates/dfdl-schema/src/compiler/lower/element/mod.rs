@@ -62,11 +62,11 @@ mod type_resolution;
 pub(in crate::compiler::lower) mod validation;
 
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
-use dfdl_hir::properties::{PropertyScope, PropertyStore};
 use dfdl_core::infoset::value::DfdlSimpleType;
 use dfdl_hir::builder::SchemaBuilder;
-use dfdl_core::schema::types::{NodeId};
 use dfdl_hir::ir::{CompiledElement, CompiledType, TermKind};
+use dfdl_hir::properties::{PropertyScope, PropertyStore};
+use dfdl_sir::types::NodeId;
 
 use super::LowerRecursionState;
 use crate::compiler::SchemaCompiler;
@@ -112,7 +112,7 @@ pub(super) struct ResolvedValidationArgs<'a> {
     pub(super) compiled_type: &'a CompiledType,
     /// Compiled `dfdl:prefixLengthType` descriptor when `lengthKind="prefixed"` (and not computed
     /// via `inputValueCalc`), or `None` otherwise.
-    pub(super) direct_prefix_desc: Option<dfdl_core::schema::common::PrefixLengthDescriptor>,
+    pub(super) direct_prefix_desc: Option<dfdl_sir::common::PrefixLengthDescriptor>,
     /// Whether `dfdl:calendarPattern` was specified directly on the element/type rather than only
     /// inherited from a surrounding format scope.
     pub(super) elem_has_direct_pat: bool,
@@ -199,7 +199,10 @@ impl SchemaCompiler<'_> {
         let elem_ref_key = if meta.is_ref {
             meta.target_global.map(|g| {
                 (
-                    g.name.namespace.as_ref().map(|ns| alloc::string::String::from(ns.as_str())),
+                    g.name
+                        .namespace
+                        .as_ref()
+                        .map(|ns| alloc::string::String::from(ns.as_str())),
                     g.name.local_name.clone(),
                 )
             })

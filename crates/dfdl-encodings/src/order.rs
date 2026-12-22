@@ -17,4 +17,3 @@ pub enum EncodingBitOrder {
     /// Least-significant bit first (`leastSignificantBitFirst`).
     LeastSignificantBitFirst,
 }
-

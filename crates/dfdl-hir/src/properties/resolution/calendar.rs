@@ -39,10 +39,10 @@
 
 use alloc::string::String;
 
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::ir::{
     BinaryCalendarRep, CalendarCheckPolicy, CalendarFirstDayOfWeek, DfdlProp, TextJustification,
 };
+use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 
 use super::super::entities::decode_pad_character;
 use super::super::keys::PropertyKey;
@@ -159,7 +159,10 @@ pub(super) fn resolve_calendar(
         other => {
             return Err(DFDLError::new(
                 DFDLErrorKind::SchemaDefinition,
-                &alloc::format!("Schema Definition Error: Invalid calendarPatternKind property: {}", other),
+                &alloc::format!(
+                    "Schema Definition Error: Invalid calendarPatternKind property: {}",
+                    other
+                ),
             ));
         }
     };
@@ -194,11 +197,13 @@ pub(super) fn resolve_calendar(
             dfdl_core::expr::PropertySyntax::Expression(_) => {}
             // Static literal tag: trim surrounding whitespace and validate BCP-47-like subtag syntax.
             dfdl_core::expr::PropertySyntax::Literal(lit) => {
-                dfdl_core::kernel::shared::calendar::validate_calendar_language_syntax(lit.trim())?;
+                dfdl_sir::common::validate_calendar_language_syntax(lit.trim())?;
             }
             // Unclosed `{` expression delimiter is always a schema definition error.
             dfdl_core::expr::PropertySyntax::UnterminatedExpression(unterminated) => {
-                return Err(dfdl_core::expr::PropertySyntax::unterminated_error(unterminated));
+                return Err(dfdl_core::expr::PropertySyntax::unterminated_error(
+                    unterminated,
+                ));
             }
         }
     }
@@ -208,7 +213,7 @@ pub(super) fn resolve_calendar(
         .get_property_or_inherited(PropertyKey::CalendarTimeZone, parent)
         .map(String::from);
     if let Some(ref tz) = calendar_time_zone {
-        dfdl_core::kernel::shared::calendar::validate_calendar_time_zone(tz)?;
+        dfdl_sir::common::validate_calendar_time_zone(tz)?;
     }
 
     // Resolve §13.13 binary calendar encoding; defaults to `"bcd"`.
@@ -222,7 +227,10 @@ pub(super) fn resolve_calendar(
         other => {
             return Err(DFDLError::new(
                 DFDLErrorKind::SchemaDefinition,
-                &alloc::format!("Schema Definition Error: Invalid binaryCalendarRep property: {}", other),
+                &alloc::format!(
+                    "Schema Definition Error: Invalid binaryCalendarRep property: {}",
+                    other
+                ),
             ));
         }
     };
@@ -282,7 +290,10 @@ pub(super) fn resolve_calendar(
         other => {
             return Err(DFDLError::new(
                 DFDLErrorKind::SchemaDefinition,
-                &alloc::format!("Schema Definition Error: Invalid calendarCheckPolicy property: {}", other),
+                &alloc::format!(
+                    "Schema Definition Error: Invalid calendarCheckPolicy property: {}",
+                    other
+                ),
             ));
         }
     };
@@ -300,7 +311,10 @@ pub(super) fn resolve_calendar(
             other => {
                 return Err(DFDLError::new(
                     DFDLErrorKind::SchemaDefinition,
-                    &alloc::format!("Schema Definition Error: Invalid calendarFirstDayOfWeek property: {}", other),
+                    &alloc::format!(
+                        "Schema Definition Error: Invalid calendarFirstDayOfWeek property: {}",
+                        other
+                    ),
                 ));
             }
         };
@@ -424,6 +438,6 @@ pub fn validate_binary_calendar_pattern(
 /// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/) (`xs:dateTime`)
 #[inline]
 pub(crate) fn is_valid_xs_date_time(s: &str) -> bool {
-    // Delegate to the shared no-allocation Pest/calendar epoch validator in `kernel::shared::calendar`.
-    dfdl_core::kernel::shared::calendar::is_valid_xs_date_time_epoch(s)
+    // Delegate to the shared no-allocation Pest/calendar epoch validator in `dfdl_sir::common`.
+    dfdl_sir::common::is_valid_xs_date_time_epoch(s)
 }

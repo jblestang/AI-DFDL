@@ -52,7 +52,8 @@ use crate::resolver::{CachingResolver, MapResolver, SchemaResolver};
 ///
 /// - [XML Schema 1.0 Part 1](https://www.w3.org/TR/xmlschema-1/)
 /// - [DFDL 1.0 §5](https://daffodil.apache.org/docs/dfdl/#_Toc62570056)
-const HDR: &str = r#"xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/""#;
+const HDR: &str =
+    r#"xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/""#;
 
 /// Baseline `<dfdl:format>` declaration providing complete default properties.
 ///
@@ -96,7 +97,7 @@ fn compile_std(body: &str) -> DFDLResult<CompiledSchema> {
     // Using `compile_hir_str` lowers the HIR into IR terms (`CompiledSchema`) so
     // callers can assert on resolved properties, flags, and model-group shapes.
     let doc = alloc::format!("<xs:schema {HDR}>\n{FMT}\n{body}\n</xs:schema>");
-    SchemaCompiler::new().compile_hir_str(&doc)
+    SchemaCompiler::compat().compile_hir_str(&doc)
 }
 
 /// Asserts that `schema` fails compilation with `SchemaDefinition` containing `expected`.
@@ -121,13 +122,17 @@ fn compile_std(body: &str) -> DFDLResult<CompiledSchema> {
 /// - [DFDL 1.0 §2](https://daffodil.apache.org/docs/dfdl/#_Toc62570045)
 fn assert_sde(schema: &str, expected: &str, label: &str) {
     // Compile the standalone schema document through the default compiler pipeline.
-    let res = SchemaCompiler::new().compile_str(schema);
+    let res = SchemaCompiler::compat().compile_str(schema);
     // Reject schemas that unexpectedly pass validation.
     assert!(res.is_err(), "{label}: expected SDE, got Ok");
     if let Err(err) = res {
         // Confirm the error classifies strictly as a Schema Definition Error (SDE),
         // rather than a parse, I/O, or unimplemented runtime error.
-        assert_eq!(err.kind, DFDLErrorKind::SchemaDefinition, "{label}: {err:?}");
+        assert_eq!(
+            err.kind,
+            DFDLErrorKind::SchemaDefinition,
+            "{label}: {err:?}"
+        );
         let msg = alloc::format!("{err}");
         // Verify the diagnostic text identifies the specific conformance rule when requested.
         assert!(
@@ -155,7 +160,10 @@ fn assert_sde(schema: &str, expected: &str, label: &str) {
 /// # Panics
 ///
 /// Panics if the root `NodeId` is absent from `compiled` or is not an element.
-fn unwrap_root_element<'a>(compiled: &'a CompiledSchema, label: &str) -> Option<&'a CompiledElement> {
+fn unwrap_root_element<'a>(
+    compiled: &'a CompiledSchema,
+    label: &str,
+) -> Option<&'a CompiledElement> {
     // Fetch the root term from the compiled IR arena.
     let root_term = compiled.get_term(compiled.root_element_id());
     assert!(root_term.is_some(), "{label}: root term missing");
@@ -165,7 +173,10 @@ fn unwrap_root_element<'a>(compiled: &'a CompiledSchema, label: &str) -> Option<
             return Some(elem_ir);
         }
         // Fail explicitly if the root NodeId unexpectedly lowered to Sequence or Choice.
-        assert!(matches!(term.kind, TermKind::Element(_)), "{label}: root not Element");
+        assert!(
+            matches!(term.kind, TermKind::Element(_)),
+            "{label}: root not Element"
+        );
     }
     None
 }
@@ -188,7 +199,11 @@ fn unwrap_root_element<'a>(compiled: &'a CompiledSchema, label: &str) -> Option<
 /// # Panics
 ///
 /// Panics if `id` is missing from `compiled` or resolves to a non-sequence term.
-fn get_seq<'a>(compiled: &'a CompiledSchema, id: NodeId, label: &str) -> Option<&'a CompiledSequence> {
+fn get_seq<'a>(
+    compiled: &'a CompiledSchema,
+    id: NodeId,
+    label: &str,
+) -> Option<&'a CompiledSequence> {
     // Resolve the term node by ID and verify its presence.
     let term = compiled.get_term(id);
     assert!(term.is_some(), "{label}: sequence term missing");
@@ -198,7 +213,11 @@ fn get_seq<'a>(compiled: &'a CompiledSchema, id: NodeId, label: &str) -> Option<
             return Some(seq);
         }
         // Surface the actual `TermKind` if lowering reclassified the group (e.g., to Choice).
-        assert!(matches!(t.kind, TermKind::Sequence(_)), "{label}: expected Sequence, got {:?}", t.kind);
+        assert!(
+            matches!(t.kind, TermKind::Sequence(_)),
+            "{label}: expected Sequence, got {:?}",
+            t.kind
+        );
     }
     None
 }
@@ -282,7 +301,11 @@ fn test_wave_s4_p2_1_element_structural_attributes_and_ncnames() {
 
     // Global elements cannot specify `minOccurs`, `maxOccurs`, or `form`;
     // occurrence bounds and qualification form apply only to local particle declarations.
-    for global_attr in [r#"minOccurs="1""#, r#"maxOccurs="1""#, r#"form="qualified""#] {
+    for global_attr in [
+        r#"minOccurs="1""#,
+        r#"maxOccurs="1""#,
+        r#"form="qualified""#,
+    ] {
         assert_sde(
             &alloc::format!(
                 r#"<xs:schema {HDR}>{FMT}
@@ -298,17 +321,25 @@ fn test_wave_s4_p2_1_element_structural_attributes_and_ncnames() {
     let res_nillable = compile_std(
         r#"<xs:element name="root" type="xs:string" nillable="1" dfdl:nilValue="NIL"/>"#,
     );
-    assert!(res_nillable.is_ok(), "P2-1 nillable=1 failed: {res_nillable:?}");
+    assert!(
+        res_nillable.is_ok(),
+        "P2-1 nillable=1 failed: {res_nillable:?}"
+    );
     if let Ok(compiled) = res_nillable {
         // Inspect the lowered root element IR to confirm `is_nillable` reflects `"1"`.
         if let Some(elem_ir) = unwrap_root_element(&compiled, "P2-1") {
-            assert!(elem_ir.is_nillable, "P2-1 expected nillable='1' to set is_nillable=true");
+            assert!(
+                elem_ir.is_nillable,
+                "P2-1 expected nillable='1' to set is_nillable=true"
+            );
         }
     }
 
     // Invalid `nillable` literal (`"yes"` is DFDL yes/no, not XML Schema xs:boolean).
     assert_sde(
-        &alloc::format!(r#"<xs:schema {HDR}>{FMT}<xs:element name="r" type="xs:string" nillable="yes"/></xs:schema>"#),
+        &alloc::format!(
+            r#"<xs:schema {HDR}>{FMT}<xs:element name="r" type="xs:string" nillable="yes"/></xs:schema>"#
+        ),
         "Invalid boolean value",
         "P2-1 invalid nillable",
     );
@@ -454,10 +485,16 @@ fn test_wave_s4_p2_2_group_defs_docs_and_missing_restriction_base() {
         </xs:schema>"#
     );
     // Act: compile with full warning collection enabled.
-    let (res, warnings) =
-        SchemaCompiler::new().compile_str_with_resolver_root_and_warnings(&doc_schema, MapResolver::new(), None);
+    let (res, warnings) = SchemaCompiler::compat().compile_str_with_resolver_root_and_warnings(
+        &doc_schema,
+        MapResolver::new(),
+        None,
+    );
     // Assert: schema compiles cleanly and produces zero warnings.
-    assert!(res.is_ok(), "P2-2 documentation-only annotations should compile: {res:?}");
+    assert!(
+        res.is_ok(),
+        "P2-2 documentation-only annotations should compile: {res:?}"
+    );
     assert!(
         warnings.is_empty(),
         "P2-2 pure documentation should produce zero warnings, got: {warnings:?}"
@@ -616,7 +653,9 @@ fn test_wave_s4_p2_4_property_whitespace_and_define_format_integrity() {
     </xs:schema>"#;
     // Assert: chained `f:DerivedFmt` -> `f:BaseFmt` resolution succeeds via inherited prefix map.
     assert!(
-        SchemaCompiler::new().compile_str(ancestor_ns_schema).is_ok(),
+        SchemaCompiler::compat()
+            .compile_str(ancestor_ns_schema)
+            .is_ok(),
         "P2-4 expected ancestor prefix inside defineFormat ref to resolve"
     );
 }
@@ -669,7 +708,7 @@ fn test_wave_s4_p2_5_resolved_global_format_flags_and_unseparated_separator() {
     </xs:schema>"#;
 
     // Act: compile to HIR/IR so resolved schema flags and sequence terms are observable.
-    let res = SchemaCompiler::new().compile_hir_str(schema_xml);
+    let res = SchemaCompiler::compat().compile_hir_str(schema_xml);
     assert!(res.is_ok(), "P2-5 failed to compile: {res:?}");
     if let Ok(compiled) = res {
         // Assert: both extension flags from `CfgFmt` propagated to the compiled schema.
@@ -759,11 +798,11 @@ fn test_wave_s4_p2_6_document_final_terminator_enum() {
     }
 }
 
-/// P2-7: Verifies `lengthKind="endOfParent"` rejection and enclosing sequence
+/// P2-7: Verifies `lengthKind="endOfParent"` compiles cleanly (`AUD-F07`) and enclosing sequence
 /// separator/terminator encoding compatibility checks (including nested unseparated wrappers).
 ///
 /// Covers two framing/encoding rules:
-/// 1. `dfdl:lengthKind="endOfParent"` is explicitly unimplemented and emits an SDE.
+/// 1. `dfdl:lengthKind="endOfParent"` compiles cleanly per GFD.240 §12.3.7.
 /// 2. Delimiters (`dfdl:terminator` and `dfdl:separator`) on an enclosing sequence
 ///    are decoded/encoded in the surrounding character set, so any child element
 ///    (even wrapped inside an unseparated inner `<xs:sequence>`) with a
@@ -771,21 +810,22 @@ fn test_wave_s4_p2_6_document_final_terminator_enum() {
 ///
 /// # Normative References
 ///
-/// - [DFDL 1.0 §12.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570150) (`dfdl:lengthKind="endOfParent"`)
+/// - [DFDL 1.0 §12.3.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570157) (`dfdl:lengthKind="endOfParent"`)
 /// - [DFDL 1.0 §12.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570149) (Delimiter encoding compatibility)
 /// - [DFDL 1.0 §11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570135) (`dfdl:encoding` property)
 /// - [DFDL 1.0 §14.2.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570184) (Separated sequences)
 #[test]
 fn test_wave_s4_p2_7_end_of_parent_and_delimiter_encoding() {
-    // Unsupported `lengthKind="endOfParent"` must fail compilation with an explicit SDE.
-    assert_sde(
-        &alloc::format!(
-            r#"<xs:schema {HDR}>{FMT}
-            <xs:element name="r" type="xs:string" dfdl:lengthKind="endOfParent"/>
-            </xs:schema>"#
-        ),
-        "lengthKind='endOfParent' is not implemented",
-        "P2-7 endOfParent rejected",
+    // Normative `lengthKind="endOfParent"` compiles cleanly (no Daffodil NYI shim).
+    let ok_eop = SchemaCompiler::compat().compile_str(&alloc::format!(
+        r#"<xs:schema {HDR}>{FMT}
+        <xs:element name="r" type="xs:string" dfdl:lengthKind="endOfParent"/>
+        </xs:schema>"#
+    ));
+    assert!(
+        ok_eop.is_ok(),
+        "P2-7/AUD-F07 endOfParent should compile cleanly: {:?}",
+        ok_eop.err()
     );
 
     // Direct child with UTF-16BE encoding inside a UTF-8 terminated sequence must raise SDE,
@@ -899,11 +939,17 @@ fn test_wave_s4_p2_9_group_single_choice_sequence_not_reclassified() {
         </xs:group>
         <xs:element name="root"><xs:complexType><xs:group ref="seqWrappingChoice"/></xs:complexType></xs:element>"#,
     );
-    assert!(res_seq_choice.is_ok(), "P2-9 seq-wrapping-choice failed: {res_seq_choice:?}");
+    assert!(
+        res_seq_choice.is_ok(),
+        "P2-9 seq-wrapping-choice failed: {res_seq_choice:?}"
+    );
     if let Ok(compiled_sc) = res_seq_choice {
         if let Some(root_el) = unwrap_root_element(&compiled_sc, "P2-9 seq") {
             // Root element `root` uses an anonymous complexType wrapping the group ref.
-            assert!(matches!(root_el.type_ir, CompiledType::Complex(_)), "P2-9 root not complex");
+            assert!(
+                matches!(root_el.type_ir, CompiledType::Complex(_)),
+                "P2-9 root not complex"
+            );
             if let CompiledType::Complex(seq_id) = root_el.type_ir {
                 // Complex type lowers an outer synthetic wrapper sequence whose member 0 is the group body.
                 if let Some(outer_wrapper) = get_seq(&compiled_sc, seq_id, "P2-9 seq wrapper") {
@@ -938,20 +984,32 @@ fn test_wave_s4_p2_9_group_single_choice_sequence_not_reclassified() {
         </xs:group>
         <xs:element name="root"><xs:complexType><xs:group ref="directChoice"/></xs:complexType></xs:element>"#,
     );
-    assert!(res_direct_choice.is_ok(), "P2-9 direct choice failed: {res_direct_choice:?}");
+    assert!(
+        res_direct_choice.is_ok(),
+        "P2-9 direct choice failed: {res_direct_choice:?}"
+    );
     if let Ok(compiled_dc) = res_direct_choice {
         if let Some(dc_el) = unwrap_root_element(&compiled_dc, "P2-9 direct") {
             // Root element `root` again uses an anonymous complexType wrapping the group ref.
-            assert!(matches!(dc_el.type_ir, CompiledType::Complex(_)), "P2-9 direct root not complex");
+            assert!(
+                matches!(dc_el.type_ir, CompiledType::Complex(_)),
+                "P2-9 direct root not complex"
+            );
             if let CompiledType::Complex(dc_id) = dc_el.type_ir {
                 // Complex type lowers an outer wrapper sequence whose first member is the direct Choice.
                 if let Some(dc_wrapper) = get_seq(&compiled_dc, dc_id, "P2-9 direct wrapper") {
                     let first_mem = dc_wrapper.members.first();
-                    assert!(first_mem.is_some(), "P2-9 direct choice inner member missing");
+                    assert!(
+                        first_mem.is_some(),
+                        "P2-9 direct choice inner member missing"
+                    );
                     if let Some(&inner_id) = first_mem {
                         // Look up the direct group's root term inside the wrapper sequence.
                         let inner_term = compiled_dc.get_term(inner_id);
-                        assert!(inner_term.is_some(), "P2-9 direct choice inner term missing");
+                        assert!(
+                            inner_term.is_some(),
+                            "P2-9 direct choice inner term missing"
+                        );
                         if let Some(it) = inner_term {
                             // Verify direct <xs:group><xs:choice> lowers directly to `TermKind::Choice`.
                             assert!(
@@ -1083,10 +1141,13 @@ fn test_wave_s4_p2_11_unshadowed_binary_int_zero_and_dedup_checks() {
         </xs:schema>"#
     );
     // Act (default compiler): compile and capture non-fatal warnings.
-    let (res_warn, warnings) = SchemaCompiler::new()
+    let (res_warn, warnings) = SchemaCompiler::compat()
         .compile_str_with_resolver_root_and_warnings(&one_bit_signed, MapResolver::new(), None);
     // Assert: compilation succeeds with a warning noting the 2-bit signed minimum.
-    assert!(res_warn.is_ok(), "P2-11 expected 1-bit signed int warning mode to compile");
+    assert!(
+        res_warn.is_ok(),
+        "P2-11 expected 1-bit signed int warning mode to compile"
+    );
     assert!(
         warnings
             .iter()
@@ -1095,7 +1156,7 @@ fn test_wave_s4_p2_11_unshadowed_binary_int_zero_and_dedup_checks() {
     );
 
     // Act (strict compiler): enable `disallow_signed_integer_length_1bit` to escalate SDW to SDE.
-    let mut strict_compiler = SchemaCompiler::new();
+    let mut strict_compiler = SchemaCompiler::compat();
     strict_compiler.disallow_signed_integer_length_1bit = true;
     // Assert: 1-bit signed integer now fails compilation outright instead of warning.
     assert!(

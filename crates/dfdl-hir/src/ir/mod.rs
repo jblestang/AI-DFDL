@@ -4,7 +4,7 @@
 //!
 //! Provides the immutable, executable schema graph (`CompiledSchema`, `CompiledTerm`, and
 //! resolved DFDL property tables) produced by schema compilation and consumed by both static
-//! path validation and Semantic IR (SIR) lowering (`dfdl_core::schema::semantic`).
+//! path validation and Semantic IR (SIR) lowering (`dfdl_sir::semantic`).
 //!
 //! # Key Invariants
 //!
@@ -33,6 +33,8 @@ mod path_validation;
 mod properties;
 // Core HIR graph types (`CompiledSchema`, `CompiledTerm`, `TermKind`, etc.).
 pub(crate) mod schema;
+// Structural HIR and post-lowering SIR validation routines.
+pub(crate) mod validation;
 
 // Unit tests covering compiled HIR construction, property resolution, and path validation.
 #[cfg(test)]
@@ -45,7 +47,7 @@ pub(crate) mod schema;
 mod tests;
 
 // Re-export shared schema IR descriptors, delimiters, facets, and pattern types.
-pub use dfdl_core::schema::common::*;
+pub use dfdl_sir::common::*;
 // Re-export `ResolvedProperties`, `DfdlProp`, and category property sub-structs.
 pub use properties::*;
 // Re-export the core HIR graph types at `schema::ir` for builder and lowering callers.

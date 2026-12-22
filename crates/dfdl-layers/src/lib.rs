@@ -275,10 +275,25 @@ mod tests {
 
         // Assert: unbounded stream layers report None while fixed-window layers report exact byte caps.
         let empty_vars = dfdl_core::expr::variables::VariableMap::new();
-        assert_eq!(reg.get("aisPayloadArmor").map(|l| l.max_input_bytes(&empty_vars)), Some(None));
-        assert_eq!(reg.get("IPv4Checksum").map(|l| l.max_input_bytes(&empty_vars)), Some(Some(20)));
-        assert_eq!(reg.get("checkDigit").map(|l| l.max_input_bytes(&empty_vars)), Some(Some(10)));
-        assert_eq!(reg.get("gzip").map(|l| l.max_input_bytes(&empty_vars)), Some(None));
+        assert_eq!(
+            reg.get("aisPayloadArmor")
+                .map(|l| l.max_input_bytes(&empty_vars)),
+            Some(None)
+        );
+        assert_eq!(
+            reg.get("IPv4Checksum")
+                .map(|l| l.max_input_bytes(&empty_vars)),
+            Some(Some(20))
+        );
+        assert_eq!(
+            reg.get("checkDigit")
+                .map(|l| l.max_input_bytes(&empty_vars)),
+            Some(Some(10))
+        );
+        assert_eq!(
+            reg.get("gzip").map(|l| l.max_input_bytes(&empty_vars)),
+            Some(None)
+        );
         // Assert: GPS-SPS parity stub layers are registered under cfg(test).
         assert!(reg.is_known_layer("parityLayer"));
         assert!(reg.is_known_layer("parityLayerHOW"));
@@ -295,7 +310,9 @@ mod tests {
         use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
         use dfdl_core::expr::variables::VariableMap;
         use dfdl_core::infoset::value::{DfdlSimpleType, DfdlValue};
-        use dfdl_core::kernel::layer::{Layer, LayerParseContext, LayerParseInput, LayerUnparseContext};
+        use dfdl_core::kernel::layer::{
+            Layer, LayerParseContext, LayerParseInput, LayerUnparseContext,
+        };
         use dfdl_core::types::QName;
 
         /// Executes the end-to-end P1.3 layer checks, propagating `DFDLError` via `?`.
@@ -312,21 +329,38 @@ mod tests {
             };
             let empty_vars = VariableMap::new();
             let mut vmap = empty_vars.clone();
-            let mut pctx = LayerParseContext { variable_map: &mut vmap, bit_limit: None, current_position: 0 };
+            let mut pctx = LayerParseContext {
+                variable_map: &mut vmap,
+                bit_limit: None,
+                current_position: 0,
+            };
             // Parse 2-byte big-endian words and verify swapped output plus 4-byte consumption.
             let res2 = bs2.parse_wrap(&[0x00, 0x01, 0x00, 0x02], &mut pctx)?;
             match res2 {
-                LayerParseInput::Transformed { mut data, orig_consumed_bytes, .. } => {
+                LayerParseInput::Transformed {
+                    mut data,
+                    orig_consumed_bytes,
+                    ..
+                } => {
                     // Confirm each 16-bit pair was byte-swapped and all 4 input bytes were consumed.
                     assert_eq!(data, alloc::vec![0x01, 0x00, 0x02, 0x00]);
                     assert_eq!(orig_consumed_bytes, Some(4));
                     // Unparse must invert the 2-byte swap back to the original wire octets.
-                    bs2.unparse_transform(&mut data, &mut LayerUnparseContext { variable_map: &mut vmap, bit_length: 0 })?;
+                    bs2.unparse_transform(
+                        &mut data,
+                        &mut LayerUnparseContext {
+                            variable_map: &mut vmap,
+                            bit_length: 0,
+                        },
+                    )?;
                     assert_eq!(data, alloc::vec![0x00, 0x01, 0x00, 0x02]);
                 }
                 LayerParseInput::InPlace { .. } => {
                     // ByteSwapLayer must always produce a Transformed buffer rather than InPlace.
-                    return Err(DFDLError::new_static(DFDLErrorKind::InternalInvariant, "expected Transformed"));
+                    return Err(DFDLError::new_static(
+                        DFDLErrorKind::InternalInvariant,
+                        "expected Transformed",
+                    ));
                 }
             }
 
@@ -334,7 +368,11 @@ mod tests {
             let bs4 = byteswap::ByteSwapLayer {
                 word_size: byteswap::SwapWordSize::Four,
             };
-            let mut pctx4 = LayerParseContext { variable_map: &mut vmap, bit_limit: None, current_position: 0 };
+            let mut pctx4 = LayerParseContext {
+                variable_map: &mut vmap,
+                bit_limit: None,
+                current_position: 0,
+            };
             assert!(matches!(
                 bs4.parse_wrap(&[1, 2, 3, 4], &mut pctx4)?,
                 LayerParseInput::Transformed { data, .. } if data == alloc::vec![4, 3, 2, 1]
@@ -344,7 +382,13 @@ mod tests {
             let lfl = linefold::LineFoldedImfLayer;
             let long_line = b"Subject: This is a sufficiently long email header line that exceeds seventy eight characters and must fold cleanly.\r\n";
             let mut buf = long_line.to_vec();
-            lfl.unparse_transform(&mut buf, &mut LayerUnparseContext { variable_map: &mut vmap, bit_length: 0 })?;
+            lfl.unparse_transform(
+                &mut buf,
+                &mut LayerUnparseContext {
+                    variable_map: &mut vmap,
+                    bit_length: 0,
+                },
+            )?;
             // Every physical CRLF-delimited line in the folded output must respect RFC 5322's 78-octet limit.
             for seg in buf.split(|&b| b == b'\n') {
                 let trimmed = seg.strip_suffix(b"\r").unwrap_or(seg);
@@ -361,7 +405,11 @@ mod tests {
             // Non-Base64 characters (`!!`) must trigger a DFDL Parse error rather than silent skipping.
             let err_b64 = b64.parse_wrap(
                 b"YWJj!!invalid",
-                &mut LayerParseContext { variable_map: &mut vmap, bit_limit: None, current_position: 0 },
+                &mut LayerParseContext {
+                    variable_map: &mut vmap,
+                    bit_limit: None,
+                    current_position: 0,
+                },
             );
             assert!(matches!(err_b64, Err(e) if e.kind == DFDLErrorKind::Parse));
 
@@ -386,7 +434,11 @@ mod tests {
             // Missing `boundaryMark` variable definition must fail with SchemaDefinition.
             let err_missing_var = bm.parse_wrap(
                 b"abc//def",
-                &mut LayerParseContext { variable_map: &mut vmap, bit_limit: None, current_position: 0 },
+                &mut LayerParseContext {
+                    variable_map: &mut vmap,
+                    bit_limit: None,
+                    current_position: 0,
+                },
             );
             assert!(matches!(err_missing_var, Err(e) if e.kind == DFDLErrorKind::SchemaDefinition));
 
@@ -399,7 +451,11 @@ mod tests {
             );
             let err_not_found = bm.parse_wrap(
                 b"abcdef",
-                &mut LayerParseContext { variable_map: &mut bm_vmap, bit_limit: None, current_position: 0 },
+                &mut LayerParseContext {
+                    variable_map: &mut bm_vmap,
+                    bit_limit: None,
+                    current_position: 0,
+                },
             );
             assert!(matches!(err_not_found, Err(e) if e.kind == DFDLErrorKind::Parse));
 
@@ -413,9 +469,16 @@ mod tests {
             assert!(matches!(
                 bm.parse_wrap(
                     &input_u16,
-                    &mut LayerParseContext { variable_map: &mut bm_vmap, bit_limit: None, current_position: 0 },
+                    &mut LayerParseContext {
+                        variable_map: &mut bm_vmap,
+                        bit_limit: None,
+                        current_position: 0
+                    },
                 )?,
-                LayerParseInput::InPlace { bit_limit: Some(16), post_skip_bits: Some(32) }
+                LayerParseInput::InPlace {
+                    bit_limit: Some(16),
+                    post_skip_bits: Some(32)
+                }
             ));
 
             // 5. AisPayloadArmorLayer NMEA 6-bit dearmoring/armoring round-trip & invalid char rejection
@@ -423,26 +486,48 @@ mod tests {
             let armored = b"13aEOK?P00PD2wVMdLDRhgvL289?";
             let res_ais = ais_layer.parse_wrap(
                 armored,
-                &mut LayerParseContext { variable_map: &mut empty_vars.clone(), bit_limit: None, current_position: 0 },
+                &mut LayerParseContext {
+                    variable_map: &mut empty_vars.clone(),
+                    bit_limit: None,
+                    current_position: 0,
+                },
             )?;
             match res_ais {
-                LayerParseInput::Transformed { mut data, orig_consumed_bytes, data_bit_limit, .. } => {
+                LayerParseInput::Transformed {
+                    mut data,
+                    orig_consumed_bytes,
+                    data_bit_limit,
+                    ..
+                } => {
                     // Verify consumed byte count, 6-bit-per-char bit limit, and AIS message type 1 in top 6 bits.
                     assert_eq!(orig_consumed_bytes, Some(armored.len()));
                     assert_eq!(data_bit_limit, Some(armored.len() * 6));
                     assert_eq!(data.first().copied().unwrap_or(0) >> 2, 1);
                     // Rearmoring during unparse must reproduce the exact NMEA armor ASCII sequence.
-                    ais_layer.unparse_transform(&mut data, &mut LayerUnparseContext { variable_map: &mut vmap, bit_length: 0 })?;
+                    ais_layer.unparse_transform(
+                        &mut data,
+                        &mut LayerUnparseContext {
+                            variable_map: &mut vmap,
+                            bit_length: 0,
+                        },
+                    )?;
                     assert_eq!(data.as_slice(), armored);
                 }
                 LayerParseInput::InPlace { .. } => {
-                    return Err(DFDLError::new_static(DFDLErrorKind::InternalInvariant, "expected Transformed"));
+                    return Err(DFDLError::new_static(
+                        DFDLErrorKind::InternalInvariant,
+                        "expected Transformed",
+                    ));
                 }
             }
             // Characters outside the ITU-R M.1371 6-bit armor alphabet (`!`) must fail with Parse.
             let err_ais = ais_layer.parse_wrap(
                 b"!BAD!",
-                &mut LayerParseContext { variable_map: &mut vmap, bit_limit: None, current_position: 0 },
+                &mut LayerParseContext {
+                    variable_map: &mut vmap,
+                    bit_limit: None,
+                    current_position: 0,
+                },
             );
             assert!(matches!(err_ais, Err(e) if e.kind == DFDLErrorKind::Parse));
 
@@ -450,7 +535,11 @@ mod tests {
             let gps = gps_sps::GpsSpsParityLayer;
             let err_gps = gps.parse_wrap(
                 b"\x00\x00\x00\x00",
-                &mut LayerParseContext { variable_map: &mut vmap, bit_limit: None, current_position: 0 },
+                &mut LayerParseContext {
+                    variable_map: &mut vmap,
+                    bit_limit: None,
+                    current_position: 0,
+                },
             );
             assert!(matches!(err_gps, Err(e) if e.kind == DFDLErrorKind::SchemaDefinition));
             Ok(())
@@ -468,7 +557,9 @@ mod tests {
         use dfdl_core::error::DFDLErrorKind;
         use dfdl_core::expr::variables::VariableMap;
         use dfdl_core::infoset::value::{DfdlSimpleType, DfdlValue};
-        use dfdl_core::kernel::layer::{Layer, LayerParseContext, LayerParseInput, LayerUnparseContext};
+        use dfdl_core::kernel::layer::{
+            Layer, LayerParseContext, LayerParseInput, LayerUnparseContext,
+        };
         use dfdl_core::types::QName;
 
         // 1. lineFolded_IMF preserves >78-byte unbreakable lines without inserting spurious spaces.
@@ -512,7 +603,9 @@ mod tests {
             bad_vmap.define_variable(
                 QName::local("layerEncoding"),
                 DfdlSimpleType::String,
-                Some(DfdlValue::String(alloc::string::String::from("NOT-AN-ENCODING"))),
+                Some(DfdlValue::String(alloc::string::String::from(
+                    "NOT-AN-ENCODING",
+                ))),
             );
             let mut ctx_bad = LayerParseContext {
                 variable_map: &mut bad_vmap,
@@ -605,7 +698,11 @@ mod tests {
             DfdlSimpleType::String,
             Some(DfdlValue::String(alloc::string::String::from("END"))),
         );
-        vmap_non_str.define_variable(enc_name.clone(), DfdlSimpleType::Int, Some(DfdlValue::Int(42)));
+        vmap_non_str.define_variable(
+            enc_name.clone(),
+            DfdlSimpleType::Int,
+            Some(DfdlValue::Int(42)),
+        );
         let mut ctx_non_str = LayerParseContext {
             variable_map: &mut vmap_non_str,
             bit_limit: None,
@@ -629,7 +726,9 @@ mod tests {
         vmap_sub_byte.define_variable(
             enc_name,
             DfdlSimpleType::String,
-            Some(DfdlValue::String(alloc::string::String::from("X-DFDL-BITS"))),
+            Some(DfdlValue::String(alloc::string::String::from(
+                "X-DFDL-BITS",
+            ))),
         );
         let mut ctx_sub_byte = LayerParseContext {
             variable_map: &mut vmap_sub_byte,

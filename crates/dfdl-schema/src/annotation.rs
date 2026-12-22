@@ -475,7 +475,13 @@ pub fn extract_dfdl_attributes_collecting(
             // Short-form DFDL properties are prohibited on schema/restriction/complexType wrappers.
             if matches!(
                 xsd_elem_name,
-                Some("xs:schema" | "xs:restriction" | "restriction" | "xs:complexType" | "complexType")
+                Some(
+                    "xs:schema"
+                        | "xs:restriction"
+                        | "restriction"
+                        | "xs:complexType"
+                        | "complexType"
+                )
             ) {
                 let msg = alloc::format!(
                     "Schema Definition Error: Short-form DFDL property '{}' is not allowed on '{}'",
@@ -503,7 +509,9 @@ pub fn extract_dfdl_attributes_collecting(
                 ));
             }
             // Flag deprecated/vendor `daf:parseUnparsePolicy` usage for schema diagnostics.
-            if is_daf_ns(attr.name.namespace.as_deref(), attr.name.prefix) && local == "parseUnparsePolicy" {
+            if is_daf_ns(attr.name.namespace.as_deref(), attr.name.prefix)
+                && local == "parseUnparsePolicy"
+            {
                 store.meta_mut().daf_parse_unparse_policy_warn = true;
             }
             // Map legacy `textPadChar` alias onto the canonical DFDL 1.0 `textStringPadCharacter` key.
@@ -522,7 +530,13 @@ pub fn extract_dfdl_attributes_collecting(
             // Fallback branch when a namespace-unaware parser left `prefix:key` inside `local_name`.
             if matches!(
                 xsd_elem_name,
-                Some("xs:schema" | "xs:restriction" | "restriction" | "xs:complexType" | "complexType")
+                Some(
+                    "xs:schema"
+                        | "xs:restriction"
+                        | "restriction"
+                        | "xs:complexType"
+                        | "complexType"
+                )
             ) {
                 let msg = alloc::format!(
                     "Schema Definition Error: Short-form DFDL property '{}' is not allowed on '{}'",
@@ -583,10 +597,9 @@ pub fn extract_dfdl_attributes_collecting(
                 );
                 return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
             }
-            // Skip structural XSD attributes, except `ref` which specifies a `<dfdl:defineFormat>` target.
-            if prefix.is_empty() && is_known_xsd_attribute(local) && local != "ref" {
-                continue;
-            }
+            // On DFDL annotation elements (`<dfdl:format>`, etc.), do not skip arbitrary XSD
+            // attributes (`minOccurs`, `nillable`, `name`, ...); only `ref` is permitted below
+            // as a format-reference property (`AUD-018`).
             validate_known_property_name(local, false, errors, defer_errors)?;
             // Reject empty `encoding` values on annotation elements as well.
             if local == "encoding" && attr.value.trim().is_empty() {
@@ -802,12 +815,23 @@ mod tests {
             make_attr(None, "name", "myElem"),
         ];
 
-        // Act & Assert: valid annotation attributes populate the store while xmlns and `name` are ignored.
+        // Act & Assert: valid element attributes populate the store while xmlns and `name` are accepted on `xs:element`.
         let mut store = PropertyStore::new();
-        assert!(extract_dfdl_attributes(&attrs, &mut store).is_ok());
+        assert!(
+            extract_dfdl_attributes_for_element(&attrs, &mut store, Some("xs:element")).is_ok()
+        );
         assert_eq!(store.get_property("initiator"), Some("["));
         assert_eq!(store.get_property("terminator"), Some("]"));
         assert_eq!(store.get_property("repType"), Some("xs:int"));
+
+        // On DFDL annotation elements (`xsd_elem_name = None`), XSD attributes like `name` are rejected (`AUD-018`).
+        let mut store_none = PropertyStore::new();
+        assert_eq!(
+            extract_dfdl_attributes(&attrs, &mut store_none)
+                .unwrap_err()
+                .kind,
+            DFDLErrorKind::SchemaDefinition
+        );
 
         // With xsd_elem_name: invalid unknown attribute returns SchemaDefinition error.
         let bad_attrs = alloc::vec![make_attr(None, "unauthorizedAttr", "val")];
@@ -891,12 +915,17 @@ mod tests {
 
         // Act & Assert: validate_known_property_name enforces standard vs extension allowlists.
         let mut errs = alloc::vec::Vec::new();
-        assert!(validate_known_property_name("escapeCharacterPolicy", false, &mut errs, false).is_ok());
+        assert!(
+            validate_known_property_name("escapeCharacterPolicy", false, &mut errs, false).is_ok()
+        );
         assert!(validate_known_property_name("minOccurs", false, &mut errs, false).is_err());
         assert!(validate_known_property_name("alignmentKind", false, &mut errs, false).is_err());
         assert!(validate_known_property_name("alignmentKind", true, &mut errs, false).is_ok());
-        assert!(validate_known_property_name("__dfdl_element_ref", false, &mut errs, false).is_err());
-        assert!(validate_known_property_name("__dfdl_element_ref", true, &mut errs, false).is_err());
+        assert!(
+            validate_known_property_name("__dfdl_element_ref", false, &mut errs, false).is_err()
+        );
+        assert!(
+            validate_known_property_name("__dfdl_element_ref", true, &mut errs, false).is_err()
+        );
     }
 }
-

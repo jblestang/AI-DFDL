@@ -2,7 +2,7 @@
 //!
 //! Coordinates text and binary parsing for DFDL calendar simple types (`xs:date`,
 //! `xs:time`, and `xs:dateTime`) and re-exports direction-agnostic calendar
-//! primitives from `dfdl_core::kernel::shared::calendar`.
+//! primitives from `dfdl_kernel::shared::calendar`.
 //!
 //! # Architecture
 //! - `parse`: ICU/LDML pattern-driven and implicit ISO-8601 text calendar parsing.
@@ -30,9 +30,9 @@ extern crate alloc;
 mod binary;
 // Test-only calendar formatter module re-exported for round-trip unit tests.
 #[cfg(test)]
-pub(crate) use dfdl_core::kernel::shared::calendar::format;
+pub(crate) use dfdl_kernel::shared::calendar::format;
 // Shared ISO validation, localized name tables, and time zone helpers used by `parse` and `binary`.
-pub(crate) use dfdl_core::kernel::shared::calendar::{iso, locale, tz};
+pub(crate) use dfdl_kernel::shared::calendar::{iso, locale, tz};
 /// Text and ICU/LDML pattern-based calendar parsing into canonical XML Schema strings.
 mod parse;
 
@@ -54,7 +54,9 @@ pub(crate) use iso::{
     parse_tz_offset_minutes, validate_calendar_language_syntax, validate_calendar_time_zone,
 };
 // Primary compiled-pattern text calendar parser and its resolved DFDL property options.
-pub(crate) use parse::{CalendarParseOpts, parse_calendar_from_text_with_compiled_opts};
+pub(crate) use parse::{
+    parse_calendar_from_text_with_compiled_opts, CalendarParseOpts, CalendarPatternRef,
+};
 // Test-only civil-date math and uncompiled pattern parsing helpers.
 #[cfg(test)]
 pub(crate) use parse::{

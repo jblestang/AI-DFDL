@@ -25,7 +25,11 @@ use dfdl_example::{
 fn test_pcap_full_validation() {
     let (header, _) = pcap::parse_pcap_header(SAMPLE_CAT_034_048_PCAP).unwrap();
     let packets = pcap::parse_pcap_packets(SAMPLE_CAT_034_048_PCAP, &header).unwrap();
-    assert_eq!(packets.len(), 100, "PCAP should contain 100 Ethernet packets");
+    assert_eq!(
+        packets.len(),
+        100,
+        "PCAP should contain 100 Ethernet packets"
+    );
 
     let schema_record = compile_asterix_schema(Some("AsterixRecord")).unwrap();
     let schema_cat34 = compile_asterix_schema(Some("Cat034Record")).unwrap();
@@ -60,7 +64,10 @@ fn test_pcap_full_validation() {
 
     assert_eq!(cat34_count, 34, "Expected 34 Cat 034 blocks");
     assert_eq!(cat48_count, 86, "Expected 86 Cat 048 blocks");
-    assert_eq!(validated_blocks, 120, "Expected 120 validated blocks (100% pass)");
+    assert_eq!(
+        validated_blocks, 120,
+        "Expected 120 validated blocks (100% pass)"
+    );
 }
 
 /// Tests XML serialization of parsed ASTERIX infosets for schema conformance.
@@ -170,7 +177,10 @@ fn test_cat001_synthetic_record() {
     // 2. Validate polymorphic AsterixRecord schema dispatch (lookahead category 1)
     let schema_poly = compile_asterix_schema(Some("AsterixRecord")).unwrap();
     let poly_doc = parse_asterix_record(&schema_poly, &raw).unwrap();
-    assert_eq!(poly_doc.root.as_ref().unwrap().name.local_name, "AsterixRecord");
+    assert_eq!(
+        poly_doc.root.as_ref().unwrap().name.local_name,
+        "AsterixRecord"
+    );
 
     // 3. Verify XML generation contains both Cat 001 plot/track records
     let xml = infoset_to_xml(&doc);
@@ -195,10 +205,18 @@ fn test_multiple_plots_tracks_in_network_packet() {
     // and an 11-byte Cat 034 block (sector crossing message) in the SAME UDP datagram.
     let pkt13 = &packets[12];
     let udp13 = pcap::extract_udp_payload(pkt13.data).unwrap();
-    assert_eq!(udp13.len(), 427, "Packet 13 UDP payload should be 427 bytes");
+    assert_eq!(
+        udp13.len(),
+        427,
+        "Packet 13 UDP payload should be 427 bytes"
+    );
 
     let blocks = pcap::extract_asterix_blocks(udp13).unwrap();
-    assert_eq!(blocks.len(), 2, "UDP datagram should contain 2 ASTERIX Data Blocks");
+    assert_eq!(
+        blocks.len(),
+        2,
+        "UDP datagram should contain 2 ASTERIX Data Blocks"
+    );
     assert_eq!(blocks[0].category, 48);
     assert_eq!(blocks[0].length, 416);
     assert_eq!(blocks[1].category, 34);
@@ -251,12 +269,18 @@ fn test_cat002_synthetic_record() {
 
     let schema_cat2 = compile_asterix_schema(Some("Cat002Record")).unwrap();
     let doc_nm = parse_asterix_record(&schema_cat2, &raw_nm).unwrap();
-    assert_eq!(doc_nm.root.as_ref().unwrap().name.local_name, "Cat002Record");
+    assert_eq!(
+        doc_nm.root.as_ref().unwrap().name.local_name,
+        "Cat002Record"
+    );
 
     let xml_nm = infoset_to_xml(&doc_nm);
     assert!(xml_nm.contains("<northMarker>"));
     assert!(xml_nm.contains("<antennaRotationPeriod>512</antennaRotationPeriod>"));
-    assert!(!xml_nm.contains("<sectorNumber>"), "North Marker must NOT contain sectorNumber");
+    assert!(
+        !xml_nm.contains("<sectorNumber>"),
+        "North Marker must NOT contain sectorNumber"
+    );
 
     // 2. Construct Sector Crossing (msgType = 2): 12 bytes total
     let mut raw_sc = Vec::new();
@@ -276,12 +300,18 @@ fn test_cat002_synthetic_record() {
     let xml_sc = infoset_to_xml(&doc_sc);
     assert!(xml_sc.contains("<sectorCrossing>"));
     assert!(xml_sc.contains("<sectorNumber>128</sectorNumber>"));
-    assert!(!xml_sc.contains("<antennaRotationPeriod>"), "Sector Crossing must NOT contain antennaRotationPeriod");
+    assert!(
+        !xml_sc.contains("<antennaRotationPeriod>"),
+        "Sector Crossing must NOT contain antennaRotationPeriod"
+    );
 
     // 3. Polymorphic AsterixRecord schema dispatch
     let schema_poly = compile_asterix_schema(Some("AsterixRecord")).unwrap();
     let poly_doc = parse_asterix_record(&schema_poly, &raw_nm).unwrap();
-    assert_eq!(poly_doc.root.as_ref().unwrap().name.local_name, "AsterixRecord");
+    assert_eq!(
+        poly_doc.root.as_ref().unwrap().name.local_name,
+        "AsterixRecord"
+    );
 }
 
 /// Tests error handling on malformed or truncated inputs.
@@ -339,14 +369,22 @@ fn test_cat034_all_detailed_message_types() {
     let raw_gf = build_record(0xe0, 3, &[]);
     let doc_gf = parse_asterix_record(&schema_cat34, &raw_gf).unwrap();
     let xml_gf = infoset_to_xml(&doc_gf);
-    assert!(xml_gf.contains("<geographicalFiltering>"), "Expected <geographicalFiltering> in XML: {}", xml_gf);
+    assert!(
+        xml_gf.contains("<geographicalFiltering>"),
+        "Expected <geographicalFiltering> in XML: {}",
+        xml_gf
+    );
     assert!(xml_gf.contains("<messageType>3</messageType>"));
 
     // 2. Message Type 4: Jamming Strobe (FRN 4 = Sector Number, fspec1 = 0xf0)
     let raw_js = build_record(0xf0, 4, &[128u8]); // sectorNumber = 128
     let doc_js = parse_asterix_record(&schema_cat34, &raw_js).unwrap();
     let xml_js = infoset_to_xml(&doc_js);
-    assert!(xml_js.contains("<jammingStrobe>"), "Expected <jammingStrobe> in XML: {}", xml_js);
+    assert!(
+        xml_js.contains("<jammingStrobe>"),
+        "Expected <jammingStrobe> in XML: {}",
+        xml_js
+    );
     assert!(xml_js.contains("<messageType>4</messageType>"));
     assert!(xml_js.contains("<sectorNumber>128</sectorNumber>"));
 
@@ -354,7 +392,11 @@ fn test_cat034_all_detailed_message_types() {
     let raw_ss = build_record(0xf0, 5, &[64u8]); // sectorNumber = 64
     let doc_ss = parse_asterix_record(&schema_cat34, &raw_ss).unwrap();
     let xml_ss = infoset_to_xml(&doc_ss);
-    assert!(xml_ss.contains("<solarStorm>"), "Expected <solarStorm> in XML: {}", xml_ss);
+    assert!(
+        xml_ss.contains("<solarStorm>"),
+        "Expected <solarStorm> in XML: {}",
+        xml_ss
+    );
     assert!(xml_ss.contains("<messageType>5</messageType>"));
     assert!(xml_ss.contains("<sectorNumber>64</sectorNumber>"));
 
@@ -362,7 +404,11 @@ fn test_cat034_all_detailed_message_types() {
     let raw_ssr = build_record(0xf0, 6, &[32u8]); // sectorNumber = 32
     let doc_ssr = parse_asterix_record(&schema_cat34, &raw_ssr).unwrap();
     let xml_ssr = infoset_to_xml(&doc_ssr);
-    assert!(xml_ssr.contains("<ssrJammingStrobe>"), "Expected <ssrJammingStrobe> in XML: {}", xml_ssr);
+    assert!(
+        xml_ssr.contains("<ssrJammingStrobe>"),
+        "Expected <ssrJammingStrobe> in XML: {}",
+        xml_ssr
+    );
     assert!(xml_ssr.contains("<messageType>6</messageType>"));
     assert!(xml_ssr.contains("<sectorNumber>32</sectorNumber>"));
 
@@ -370,7 +416,11 @@ fn test_cat034_all_detailed_message_types() {
     let raw_ms = build_record(0xf0, 7, &[16u8]); // sectorNumber = 16
     let doc_ms = parse_asterix_record(&schema_cat34, &raw_ms).unwrap();
     let xml_ms = infoset_to_xml(&doc_ms);
-    assert!(xml_ms.contains("<modeSJammingStrobe>"), "Expected <modeSJammingStrobe> in XML: {}", xml_ms);
+    assert!(
+        xml_ms.contains("<modeSJammingStrobe>"),
+        "Expected <modeSJammingStrobe> in XML: {}",
+        xml_ms
+    );
     assert!(xml_ms.contains("<messageType>7</messageType>"));
     assert!(xml_ms.contains("<sectorNumber>16</sectorNumber>"));
 
@@ -378,7 +428,10 @@ fn test_cat034_all_detailed_message_types() {
     let raw_other = build_record(0xe0, 8, &[]);
     let doc_other = parse_asterix_record(&schema_cat34, &raw_other).unwrap();
     let xml_other = infoset_to_xml(&doc_other);
-    assert!(xml_other.contains("<otherService>"), "Expected <otherService> in XML: {}", xml_other);
+    assert!(
+        xml_other.contains("<otherService>"),
+        "Expected <otherService> in XML: {}",
+        xml_other
+    );
     assert!(xml_other.contains("<messageType>8</messageType>"));
 }
-

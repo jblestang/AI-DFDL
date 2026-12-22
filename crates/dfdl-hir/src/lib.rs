@@ -4,7 +4,7 @@
 //! property scoping/resolution (`PropertyStore`, `PropertyScope`, `PropertyMeta`),
 //! `SchemaBuilder`, static path/expression validation (calling `dfdl-expression` directly for
 //! constant folding and UDF resolution), and the `SemanticLowerer` producing immutable
-//! `dfdl_core::schema::semantic::SemanticSchema` plans.
+//! `dfdl_sir::semantic::SemanticSchema` plans.
 //!
 //! Runtime execution engines (`dfdl-parser`, `dfdl-unparser`, `dfdl-validator`, `dfdl-jit`)
 //! operate solely on `dfdl-core`'s lowered Semantic IR (SIR) and have zero normal dependency on
@@ -22,24 +22,24 @@ pub mod lowering;
 pub mod properties;
 
 pub use builder::SchemaBuilder;
+pub use dfdl_sir::types::{DfdlProp, DfdlPropExpr};
 pub use ir::{
     CompiledChoice, CompiledElement, CompiledSchema, CompiledSequence, CompiledTerm, CompiledType,
     ResolvedProperties, TermKind,
 };
-pub use dfdl_core::schema::types::{DfdlProp, DfdlPropExpr};
 pub use lowering::SemanticLowerer;
 pub use properties::{PropertyMergePolicy, PropertyMeta, PropertyScope, PropertyStore};
 
-use dfdl_core::schema::types::{LengthKind, TextPadKind, TextTrimKind};
-#[cfg(any(test, feature = "std"))]
-use dfdl_core::schema::{semantic::SemanticSchema, types::NodeId};
-#[cfg(any(test, feature = "std"))]
+#[cfg(any(test, feature = "test-helpers"))]
 use dfdl_infoset::DfdlSimpleType;
-#[cfg(any(test, feature = "std"))]
+use dfdl_sir::types::{LengthKind, TextPadKind, TextTrimKind};
+#[cfg(any(test, feature = "test-helpers"))]
+use dfdl_sir::{semantic::SemanticSchema, types::NodeId};
+#[cfg(any(test, feature = "test-helpers"))]
 use dfdl_types::QName;
 
 /// Test-helper constructing a single-root simple-element `SemanticSchema` for codec unit tests.
-#[cfg(any(test, feature = "std"))]
+#[cfg(any(test, feature = "test-helpers"))]
 #[doc(hidden)]
 #[allow(clippy::unwrap_used)]
 pub fn build_test_term_schema(
@@ -68,6 +68,8 @@ pub fn build_test_term_schema(
 /// length for a given `ResolvedProperties` configuration (DFDL §13.9).
 #[must_use]
 pub fn text_boolean_requires_equal_length(props: &ResolvedProperties) -> bool {
-    matches!(props.length_kind, LengthKind::Explicit | LengthKind::Implicit)
-        && (props.text_pad_kind == TextPadKind::None || props.text_trim_kind == TextTrimKind::None)
+    matches!(
+        props.length_kind,
+        LengthKind::Explicit | LengthKind::Implicit
+    ) && (props.text_pad_kind == TextPadKind::None || props.text_trim_kind == TextTrimKind::None)
 }

@@ -36,11 +36,11 @@
 
 use alloc::string::String;
 
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::ir::{
     DfdlProp, LengthKind, OccursCountKind, SeparatorPosition, SeparatorSuppressionPolicy,
     SequenceKind,
 };
+use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 
 use super::super::store::PropertyStore;
 
@@ -167,7 +167,10 @@ pub(super) fn resolve_groups(
             ));
         }
         other => {
-            let msg = alloc::format!("Schema Definition Error: Invalid floating property: {}", other);
+            let msg = alloc::format!(
+                "Schema Definition Error: Invalid floating property: {}",
+                other
+            );
             return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
         }
     }
@@ -176,7 +179,7 @@ pub(super) fn resolve_groups(
     let separator_raw = store.get_property("separator");
     let separator_prop = super::parse_optional_prop_str(separator_raw)?;
 
-    // Resolve separator placement relative to sequence items (`infix` by default per DFDL §14.2.2).
+    // Resolve separator placement relative to sequence items (Compat-mode fallback `"infix"`; DFDL 1.0 §10 requires explicit definition under `StrictDfdl10`).
     let sep_pos_str = store.resolve_property(parent, "separatorPosition", "infix");
     let separator_position = match sep_pos_str {
         "infix" => SeparatorPosition::Infix,
@@ -188,23 +191,49 @@ pub(super) fn resolve_groups(
         }
     };
 
-    // Resolve separator suppression policy (`never` by default per DFDL §14.2.2).
-    let sep_supp_str = store.resolve_property(parent, "separatorSuppressionPolicy", "never");
-    let separator_suppression_policy = match sep_supp_str {
-        "never" => SeparatorSuppressionPolicy::Never,
-        "trailingEmpty" => SeparatorSuppressionPolicy::TrailingEmpty,
-        "trailingEmptyStrict" => SeparatorSuppressionPolicy::TrailingEmptyStrict,
-        "anyEmpty" => SeparatorSuppressionPolicy::AnyEmpty,
-        _ => {
-            let msg = alloc::format!(
-                "Invalid separatorSuppressionPolicy property: {}",
-                sep_supp_str
-            );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+    // Resolve separator suppression policy (Compat-mode fallback `"never"`; required under `StrictDfdl10`).
+    // Also supports mapping deprecated draft property `dfdl:separatorPolicy` when
+    // `separatorSuppressionPolicy` is absent; specifying both on the same scope is an SDE.
+    let local_supp = store.get_property("separatorSuppressionPolicy");
+    let local_legacy = store.get_property("separatorPolicy");
+    if local_supp.is_some() && local_legacy.is_some() {
+        return Err(DFDLError::new_static(
+            DFDLErrorKind::SchemaDefinition,
+            "Schema Definition Error: Cannot specify both 'separatorPolicy' and 'separatorSuppressionPolicy' on the same component.",
+        ));
+    }
+    let separator_suppression_policy = if let Some(raw) =
+        local_supp.or_else(|| parent.and_then(|p| p.get_property("separatorSuppressionPolicy")))
+    {
+        match raw {
+            "never" => SeparatorSuppressionPolicy::Never,
+            "trailingEmpty" => SeparatorSuppressionPolicy::TrailingEmpty,
+            "trailingEmptyStrict" => SeparatorSuppressionPolicy::TrailingEmptyStrict,
+            "anyEmpty" => SeparatorSuppressionPolicy::AnyEmpty,
+            _ => {
+                let msg = alloc::format!("Invalid separatorSuppressionPolicy property: {}", raw);
+                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            }
         }
+    } else if let Some(raw_legacy) =
+        local_legacy.or_else(|| parent.and_then(|p| p.get_property("separatorPolicy")))
+    {
+        // Map legacy DFDL draft `separatorPolicy` values to canonical §14.2.2 semantics.
+        match raw_legacy {
+            "required" => SeparatorSuppressionPolicy::Never,
+            "suppressedAtEndLax" => SeparatorSuppressionPolicy::TrailingEmpty,
+            "suppressedAtEndStrict" => SeparatorSuppressionPolicy::TrailingEmptyStrict,
+            "suppressed" => SeparatorSuppressionPolicy::AnyEmpty,
+            _ => {
+                let msg = alloc::format!("Invalid separatorPolicy property: {}", raw_legacy);
+                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            }
+        }
+    } else {
+        SeparatorSuppressionPolicy::Never
     };
 
-    // Resolve sequence ordering semantics (`ordered` by default per DFDL §14.2.1).
+    // Resolve sequence ordering semantics (Compat-mode fallback `"ordered"`; DFDL 1.0 §10 requires explicit definition under `StrictDfdl10`).
     let seq_kind_str = store.resolve_property(parent, "sequenceKind", "ordered");
     let sequence_kind = match seq_kind_str {
         "ordered" => SequenceKind::Ordered,
@@ -215,7 +244,7 @@ pub(super) fn resolve_groups(
         }
     };
 
-    // Resolve `initiatedContent` flag (`no` -> `false` by default per DFDL §14.2.3).
+    // Resolve `initiatedContent` flag (Compat-mode fallback `"no"` -> `false`; DFDL 1.0 §10 requires explicit definition under `StrictDfdl10`).
     let initiated_content_str = store.resolve_property(parent, "initiatedContent", "no");
     let initiated_content = match initiated_content_str {
         "yes" => true,
@@ -246,7 +275,7 @@ pub(super) fn resolve_groups(
         || store.get_property("is_hidden_group") == Some("true")
         || store.get_property("is_hidden") == Some("true");
 
-    // Resolve array/optional occurrence strategy (`implicit` by default per DFDL §16.1).
+    // Resolve array/optional occurrence strategy (Compat-mode fallback `"implicit"`; DFDL 1.0 §10 requires explicit definition under `StrictDfdl10`).
     let ock_str = store.resolve_property(parent, "occursCountKind", "implicit");
     let occurs_count_kind = match ock_str {
         "fixed" => OccursCountKind::Fixed,
@@ -265,16 +294,17 @@ pub(super) fn resolve_groups(
         }
     };
 
-    // Parse local `occursCount` into either a `usize` constant or a compiled DFDL expression AST.
+    // Parse local `occursCount`: DFDL §16.1 requires `{ ... }` expression syntax.
     let occurs_count_expr = store.get_property("occursCount").map(String::from);
     let occurs_count_prop = if let Some(ref oce) = occurs_count_expr {
         Some(DfdlProp::parse_with(oce, |raw| {
-            raw.trim().parse::<usize>().map_err(|e| {
-                DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
-                    &alloc::format!("Invalid occursCount constant '{}': {}", raw, e),
-                )
-            })
+            Err(DFDLError::new(
+                DFDLErrorKind::SchemaDefinition,
+                &alloc::format!(
+                    "Schema Definition Error: dfdl:occursCount must be a DFDL expression enclosed in '{{ ... }}', found '{}'",
+                    raw
+                ),
+            ))
         })?)
     } else {
         None
@@ -314,7 +344,9 @@ pub(super) fn resolve_groups(
         .filter(|s| !s.is_empty())
         .map(String::from);
     let choice_branch_key = store.get_property("choiceBranchKey").map(String::from);
-    let choice_branch_key_ranges = store.get_property("choiceBranchKeyRanges").map(String::from);
+    let choice_branch_key_ranges = store
+        .get_property("choiceBranchKeyRanges")
+        .map(String::from);
 
     // Retain raw `occursCount` string only if `occurs_count_prop` was not populated (defensive fallback).
     let raw_occurs_count_expr_unparsed = if occurs_count_prop.is_none() {

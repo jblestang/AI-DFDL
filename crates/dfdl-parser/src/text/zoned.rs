@@ -35,8 +35,8 @@
 
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::infoset::{DfdlSimpleType, DfdlValue};
-use dfdl_core::schema::semantic::TextFormatPlan;
-use dfdl_core::schema::types::TextNumberCheckPolicy;
+use dfdl_sir::semantic::TextFormatPlan;
+use dfdl_sir::types::TextNumberCheckPolicy;
 
 /// Parses a trimmed zoned-decimal text payload into a typed `DfdlValue`.
 ///
@@ -152,7 +152,8 @@ pub(super) fn parse_zoned_text_scalar(
                 DFDLErrorKind::Parse,
                 &alloc::format!(
                     "Parse Error: Unable to parse zoned xs:decimal from text '{}': {}",
-                    val_str, e
+                    val_str,
+                    e
                 ),
             )
         }
@@ -220,7 +221,9 @@ pub(super) fn parse_zoned_text_scalar(
                     ),
                 ));
             }
-            Ok(DfdlValue::Decimal(alloc::string::ToString::to_string(int_str)))
+            Ok(DfdlValue::Decimal(alloc::string::ToString::to_string(
+                int_str,
+            )))
         }
         // Signed 32-bit integer (`xs:int`, range `[-2^31, 2^31 - 1]`).
         DfdlSimpleType::Int => {
@@ -283,7 +286,10 @@ pub(super) fn parse_zoned_text_scalar(
             let v = int_s.parse::<u64>().map_err(|_| {
                 DFDLError::new(
                     DFDLErrorKind::Parse,
-                    &alloc::format!("Parsed value {} out of range for xs:unsignedLong", zoned_str),
+                    &alloc::format!(
+                        "Parsed value {} out of range for xs:unsignedLong",
+                        zoned_str
+                    ),
                 )
             })?;
             Ok(DfdlValue::UnsignedLong(v))
@@ -294,7 +300,10 @@ pub(super) fn parse_zoned_text_scalar(
             let v = int_s.parse::<u16>().map_err(|_| {
                 DFDLError::new(
                     DFDLErrorKind::Parse,
-                    &alloc::format!("Parsed value {} out of range for xs:unsignedShort", zoned_str),
+                    &alloc::format!(
+                        "Parsed value {} out of range for xs:unsignedShort",
+                        zoned_str
+                    ),
                 )
             })?;
             Ok(DfdlValue::UnsignedShort(v))
@@ -305,7 +314,10 @@ pub(super) fn parse_zoned_text_scalar(
             let v = int_s.parse::<u8>().map_err(|_| {
                 DFDLError::new(
                     DFDLErrorKind::Parse,
-                    &alloc::format!("Parsed value {} out of range for xs:unsignedByte", zoned_str),
+                    &alloc::format!(
+                        "Parsed value {} out of range for xs:unsignedByte",
+                        zoned_str
+                    ),
                 )
             })?;
             Ok(DfdlValue::UnsignedByte(v))
@@ -365,11 +377,14 @@ fn canonicalize_decimal_leading_zeros(raw: &str) -> alloc::string::String {
     // Trim redundant leading `'0'` characters, retaining `"0"` if the entire
     // integer portion consisted of zeros.
     let trimmed_int = int_part.trim_start_matches('0');
-    let canon_int = if trimmed_int.is_empty() { "0" } else { trimmed_int };
+    let canon_int = if trimmed_int.is_empty() {
+        "0"
+    } else {
+        trimmed_int
+    };
     // Suppress negative zero (`"-0"`, `"-0.00"`) so infoset values match XSD
     // canonical decimal semantics.
-    let is_zero = canon_int == "0"
-        && frac_suffix.is_none_or(|f| f.chars().all(|c| c == '0'));
+    let is_zero = canon_int == "0" && frac_suffix.is_none_or(|f| f.chars().all(|c| c == '0'));
     // Pre-allocate at most `raw.len()` bytes (canonicalization never grows).
     let mut out = alloc::string::String::with_capacity(raw.len());
     if neg && !is_zero {

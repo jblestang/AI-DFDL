@@ -68,8 +68,8 @@ use super::super::ParserEngine;
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::infoset::{DfdlSimpleType, DfdlValue, InfosetBuilder};
 use dfdl_core::io::traits::ByteOrder;
-use dfdl_core::schema::semantic::{ExprOrigin, SemanticTerm};
-use dfdl_core::schema::types::{BinaryCalendarRep, LengthKind, LengthUnits, Representation, TextNumberRep};
+use dfdl_sir::semantic::{ExprOrigin, SemanticTerm};
+use dfdl_sir::types::{BinaryCalendarRep, LengthKind, LengthUnits, Representation, TextNumberRep};
 
 impl<'a> ParserEngine<'a> {
     /// Parses a simple scalar value using the authoritative precomputed
@@ -125,19 +125,11 @@ impl<'a> ParserEngine<'a> {
         };
         // Unwrap `RepType` so length evaluation and wire decoding operate on the physical type's plan.
         let plan = match codec {
-            dfdl_core::schema::semantic::PhysicalCodecPlan::RepType { wire_plan, .. } => {
-                wire_plan.as_ref()
-            }
+            dfdl_sir::semantic::PhysicalCodecPlan::RepType { wire_plan, .. } => wire_plan.as_ref(),
             other => other,
         };
         // Forward to the resolved-plan decoder with the unwrapped wire plan.
-        self.parse_simple_value_with_resolved_plan(
-            plan,
-            term,
-            simple_type,
-            elem_name,
-            builder,
-        )
+        self.parse_simple_value_with_resolved_plan(plan, term, simple_type, elem_name, builder)
     }
 
     /// Parses a simple scalar value directly against a pre-resolved `PhysicalCodecPlan`.
@@ -190,7 +182,7 @@ impl<'a> ParserEngine<'a> {
     /// - [XML 1.0 (Fifth Edition)](https://www.w3.org/TR/xml/) (Well-Formed XML Rules for `stringAsXml`)
     pub(crate) fn parse_simple_value_with_resolved_plan(
         &mut self,
-        plan: &dfdl_core::schema::semantic::PhysicalCodecPlan,
+        plan: &dfdl_sir::semantic::PhysicalCodecPlan,
         term: &SemanticTerm,
         simple_type: DfdlSimpleType,
         elem_name: Option<&str>,
@@ -198,9 +190,7 @@ impl<'a> ParserEngine<'a> {
     ) -> DFDLResult<(DfdlValue, usize)> {
         // Ensure `wire_plan` points to the physical wire codec even if the caller passed `RepType`.
         let wire_plan = match plan {
-            dfdl_core::schema::semantic::PhysicalCodecPlan::RepType { wire_plan, .. } => {
-                wire_plan.as_ref()
-            }
+            dfdl_sir::semantic::PhysicalCodecPlan::RepType { wire_plan, .. } => wire_plan.as_ref(),
             other => other,
         };
         // Resolve per-element dynamic overrides only when outer framing set an override, the element
@@ -210,9 +200,8 @@ impl<'a> ParserEngine<'a> {
             || (simple_type == DfdlSimpleType::Boolean
                 && term.framing.representation == Representation::Text)
             || self.schema.term_analysis(term.id).is_some_and(|a| {
-                a.local_effects.contains(
-                    dfdl_core::schema::semantic::EffectFlags::HAS_SIMPLE_DYNAMIC_OVERRIDES,
-                )
+                a.local_effects
+                    .contains(dfdl_sir::semantic::EffectFlags::HAS_SIMPLE_DYNAMIC_OVERRIDES)
             });
         // Swap `self.dynamic_overrides` with the element-scoped overrides and hold the previous state
         // so it can be restored unconditionally regardless of whether decoding succeeds or fails.
@@ -255,7 +244,8 @@ impl<'a> ParserEngine<'a> {
                         "Schema Definition Error: dfdl:lengthKind='pattern' requires ISO-8859-1 encoding for xs:hexBinary or representation='text' (DFDL-12-088R) on element '{}'",
                         target_name
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg).with_element_context());
+                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg)
+                        .with_element_context());
                 }
             }
             // Record the exact 0-based start bit of the value payload after prefix/alignment advancement.
@@ -271,7 +261,11 @@ impl<'a> ParserEngine<'a> {
                                 if err.kind == DFDLErrorKind::SchemaDefinition
                                     && !err.has_element_context() =>
                             {
-                                let msg = alloc::format!("{} on element '{}'", err.message.as_str(), name);
+                                let msg = alloc::format!(
+                                    "{} on element '{}'",
+                                    err.message.as_str(),
+                                    name
+                                );
                                 err.wrap_message(msg).with_element_context()
                             }
                             _ => err,
@@ -294,7 +288,7 @@ impl<'a> ParserEngine<'a> {
         let val = val_res?;
         // Check whether `dfdlx:runtimeProperties="stringAsXml=true"` applies via the plan or validation metadata.
         let check_xml = match wire_plan {
-            dfdl_core::schema::semantic::PhysicalCodecPlan::TextString { string_as_xml, .. } => {
+            dfdl_sir::semantic::PhysicalCodecPlan::TextString { string_as_xml, .. } => {
                 *string_as_xml
             }
             _ => term.validation().is_some_and(|v| v.string_as_xml),
@@ -371,13 +365,10 @@ impl<'a> ParserEngine<'a> {
             encoding: self.dynamic_overrides.encoding,
             ..Default::default()
         };
-        // Step 1: Probe dynamic `encoding` expression and static unsignaled UTF width (16 or 32 bits).
+        // Step 1: Probe dynamic `encoding` expression.
         let enc_origin = ExprOrigin::DynamicProperty("encoding");
         let enc_ast = self.schema.term_expr_ast(term.id, enc_origin);
-        let unsignaled = term.framing.unsignaled_utf_bits;
-        let needs_encoding = enc_ast.is_some() || unsignaled != 0;
-        // Evaluate a dynamic `encoding` expression early (before resolving `EncodingKind`) so we
-        // know whether the resulting encoding name is an unsignaled UTF variant requiring `byteOrder`.
+        let needs_encoding = enc_ast.is_some();
         let dyn_encoding_opt = if needs_encoding && overrides.encoding.is_none() {
             if let Some(ast) = enc_ast {
                 let ns = self.schema.term_origin_namespaces(term.id, enc_origin);
@@ -388,18 +379,15 @@ impl<'a> ParserEngine<'a> {
         } else {
             None
         };
-        // Check if the dynamically evaluated encoding string names unsignaled UTF-16 or UTF-32.
-        let is_unsignaled_dyn = dyn_encoding_opt
-            .as_deref()
-            .is_some_and(|e| dfdl_core::encoding::EncodingKind::unsignaled_utf_bits(e) != 0);
-        // Step 2: Determine whether `dfdl:byteOrder` must be evaluated (binary non-hex/string types,
-        // unsignaled UTF encodings, or prefixed-length elements inheriting binary byte order).
+        // Step 2: Determine whether `dfdl:byteOrder` must be evaluated (binary non-hex/string types
+        // or prefixed-length elements inheriting binary byte order).
         let bo_origin = ExprOrigin::DynamicProperty("byteOrder");
         let bo_ast = self.schema.term_expr_ast(term.id, bo_origin);
         let needs_byte_order = (term.framing.representation == Representation::Binary
-            && !matches!(simple_type, DfdlSimpleType::HexBinary | DfdlSimpleType::String)
-            || unsignaled != 0
-            || is_unsignaled_dyn
+            && !matches!(
+                simple_type,
+                DfdlSimpleType::HexBinary | DfdlSimpleType::String
+            )
             || term.prefixed_inherits_byte_order(self.schema))
             && bo_ast.is_some();
         // Step 3: Gate text-boolean and text-number dynamic properties by simple type and format plan.
@@ -453,7 +441,8 @@ impl<'a> ParserEngine<'a> {
                 let ns = self.schema.term_origin_namespaces(term.id, bo_origin);
                 let bo = self.evaluate_ast_at(ast, builder, elem_name, Some(ns))?;
                 let parsed_bo = dfdl_core::expr::properties::parse_byte_order(&bo)?;
-                if term.framing.bit_order == dfdl_core::io::traits::BitOrder::LeastSignificantBitFirst
+                if term.framing.bit_order
+                    == dfdl_core::io::traits::BitOrder::LeastSignificantBitFirst
                     && parsed_bo == ByteOrder::BigEndian
                 {
                     return Err(DFDLError::new_static(
@@ -464,13 +453,12 @@ impl<'a> ParserEngine<'a> {
                 overrides.byte_order = Some(parsed_bo);
             }
         }
-        // Finalize `encoding` either from the evaluated dynamic encoding name or by resolving a
-        // static unsignaled UTF-16/UTF-32 encoding against the effective `byteOrder`.
+        // Finalize `encoding` from the evaluated dynamic encoding name.
+        // Per GFD-R-P.240 §11 (pp. 79–80), `dfdl:byteOrder` never changes text encoding endianness.
         if needs_encoding && overrides.encoding.is_none() {
-            let bo = overrides.byte_order.unwrap_or(term.framing.byte_order);
             if let Some(dyn_encoding) = dyn_encoding_opt {
-                let parsed_kind =
-                    dfdl_core::encoding::parse_name_with_byte_order(&dyn_encoding, bo).map_err(|_| {
+                let parsed_kind = dfdl_core::encoding::EncodingKind::parse_name(&dyn_encoding)
+                    .map_err(|_| {
                         let msg = alloc::format!(
                             "Runtime Schema Definition Error: Unsupported encoding: {}",
                             dyn_encoding
@@ -486,16 +474,6 @@ impl<'a> ParserEngine<'a> {
                     return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
                 }
                 overrides.encoding = Some(parsed_kind);
-            } else if unsignaled != 0 {
-                // Disambiguate unsignaled UTF-16/UTF-32 using the effective byte order.
-                let static_enc = self.schema.encoding(term.framing.encoding_id);
-                overrides.encoding = Some(match (unsignaled, bo) {
-                    (16, ByteOrder::LittleEndian) => dfdl_core::encoding::EncodingKind::Utf16Le,
-                    (16, ByteOrder::BigEndian) => dfdl_core::encoding::EncodingKind::Utf16Be,
-                    (32, ByteOrder::LittleEndian) => dfdl_core::encoding::EncodingKind::Utf32Le,
-                    (32, ByteOrder::BigEndian) => dfdl_core::encoding::EncodingKind::Utf32Be,
-                    _ => *static_enc,
-                });
             }
         }
         // Evaluate dynamic `textBooleanTrueRep` expression when present on a boolean element.
@@ -516,7 +494,9 @@ impl<'a> ParserEngine<'a> {
         }
         // Validate text boolean representations against the effective encoding and framing rules
         // (including equal-length constraints when `lengthKind` requires fixed-width comparison).
-        if simple_type == DfdlSimpleType::Boolean && term.framing.representation == Representation::Text {
+        if simple_type == DfdlSimpleType::Boolean
+            && term.framing.representation == Representation::Text
+        {
             let tr = overrides
                 .text_boolean_true_rep
                 .as_deref()
@@ -533,9 +513,7 @@ impl<'a> ParserEngine<'a> {
                 tr,
                 fr,
                 term.framing.ignore_case,
-                dfdl_core::schema::semantic::text_boolean_requires_equal_length_from_framing(
-                    &term.framing,
-                ),
+                dfdl_sir::semantic::text_boolean_requires_equal_length_from_framing(&term.framing),
                 term.framing.length_units == LengthUnits::Characters,
                 enc,
             )?;
@@ -545,11 +523,12 @@ impl<'a> ParserEngine<'a> {
             if let Some(ast) = exp_ast {
                 let ns = self.schema.term_origin_namespaces(term.id, exp_origin);
                 let s = self.evaluate_ast_at(ast, builder, elem_name, Some(ns))?;
-                let decoded = dfdl_core::expr::properties::entities::decode_and_validate_runtime_number_prop(
-                    "textStandardExponentRep",
-                    &s,
-                    false,
-                )?;
+                let decoded =
+                    dfdl_core::expr::properties::entities::decode_and_validate_runtime_number_prop(
+                        "textStandardExponentRep",
+                        &s,
+                        false,
+                    )?;
                 overrides.text_standard_exponent_rep = Some(decoded);
             }
         }
@@ -576,7 +555,7 @@ impl<'a> ParserEngine<'a> {
             if let Some(ast) = bfr_ast {
                 let ns = self.schema.term_origin_namespaces(term.id, bfr_origin);
                 let s = self.evaluate_ast_at(ast, builder, elem_name, Some(ns))?;
-                overrides.binary_float_rep = Some(dfdl_core::expr::properties::parse_binary_float_rep(&s)?);
+                overrides.binary_float_rep = Some(dfdl_sir::common::parse_binary_float_rep(&s)?);
             }
         }
         Ok(overrides)

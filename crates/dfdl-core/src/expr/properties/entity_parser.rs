@@ -156,10 +156,9 @@ impl<'a> RawEntityToken<'a> {
                 digits,
                 has_d_prefix,
                 ..
-            } if allow_d_prefix || !has_d_prefix => digits
-                .parse::<u32>()
-                .ok()
-                .and_then(char::from_u32),
+            } if allow_d_prefix || !has_d_prefix => {
+                digits.parse::<u32>().ok().and_then(char::from_u32)
+            }
             // Delegate single-character named entities (SP, HT, LF, CR, etc.) to the table.
             Self::Named(name) => lookup_named_single_char_entity(name),
             // Escapes, raw bytes, plain slices, multi-char/class entities, and dangling `%`
@@ -359,6 +358,13 @@ pub fn parse_entity_tokens(input: &str) -> Vec<RawEntityToken<'_>> {
         };
     }
     let mut out = Vec::new();
+    // Bound Pest input length and recursion/call budget (`AUD-F09`).
+    const MAX_PEST_INPUT_BYTES: usize = 65_536;
+    const PEST_CALL_LIMIT: usize = 100_000;
+    if input.len() > MAX_PEST_INPUT_BYTES {
+        return out;
+    }
+    pest::set_call_limit(core::num::NonZeroUsize::new(PEST_CALL_LIMIT));
     // Parse with the `entity_string` grammar (`SOI ~ entity_item* ~ EOI`).
     let Ok(mut pairs) = EntityPestParser::parse(Rule::entity_string, input) else {
         return out;
@@ -406,6 +412,12 @@ pub fn parse_delim_alternatives(input: &str) -> Vec<&str> {
     }
     let mut alts = Vec::new();
     // Parse with `delim_list` so `%...;` shields internal whitespace from splitting.
+    const MAX_PEST_INPUT_BYTES: usize = 65_536;
+    const PEST_CALL_LIMIT: usize = 100_000;
+    if input.len() > MAX_PEST_INPUT_BYTES {
+        return Vec::new();
+    }
+    pest::set_call_limit(core::num::NonZeroUsize::new(PEST_CALL_LIMIT));
     let Ok(mut pairs) = EntityPestParser::parse(Rule::delim_list, input) else {
         return alts;
     };
@@ -452,6 +464,12 @@ pub fn first_delim_alternative(input: &str) -> &str {
         return trimmed;
     }
     // Run `delim_list` so `%...;` entities containing spaces (e.g. `%#x 20;`) stay intact.
+    const MAX_PEST_INPUT_BYTES: usize = 65_536;
+    const PEST_CALL_LIMIT: usize = 100_000;
+    if trimmed.len() > MAX_PEST_INPUT_BYTES {
+        return trimmed;
+    }
+    pest::set_call_limit(core::num::NonZeroUsize::new(PEST_CALL_LIMIT));
     let Ok(mut pairs) = EntityPestParser::parse(Rule::delim_list, trimmed) else {
         return trimmed;
     };
@@ -523,6 +541,12 @@ pub fn parse_delim_alt_tokens(input: &str) -> Vec<RawEntityToken<'_>> {
     }
     let mut out = Vec::new();
     // General fallback: parse via `delim_entity_string` so `%,` and arbitrary sequences work.
+    const MAX_PEST_INPUT_BYTES: usize = 65_536;
+    const PEST_CALL_LIMIT: usize = 100_000;
+    if input.len() > MAX_PEST_INPUT_BYTES {
+        return Vec::new();
+    }
+    pest::set_call_limit(core::num::NonZeroUsize::new(PEST_CALL_LIMIT));
     let Ok(mut pairs) = EntityPestParser::parse(Rule::delim_entity_string, input) else {
         return out;
     };
@@ -602,10 +626,7 @@ mod tests {
         // Assert: `%,` tokenizes as `EscapedComma` in delimiter alternative mode.
         assert_eq!(
             parse_delim_alt_tokens("%,%CR;"),
-            alloc::vec![
-                RawEntityToken::EscapedComma,
-                RawEntityToken::Named("CR"),
-            ]
+            alloc::vec![RawEntityToken::EscapedComma, RawEntityToken::Named("CR"),]
         );
         // Assert: literal spaces inside a single delimiter alternative stay inside `Plain`.
         assert_eq!(

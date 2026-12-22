@@ -294,7 +294,6 @@ pub const fn checked_div_usize(a: usize, b: usize) -> DFDLResult<usize> {
     }
 }
 
-
 /// Formats an unsigned 64-bit integer into a stack buffer without heap allocation.
 ///
 /// Writes base-10 ASCII digits right-to-left from the end of `buf` using checked division
@@ -380,9 +379,14 @@ pub fn format_i64_stack(val: i64, buf: &mut [u8; 40]) -> &str {
     }
 }
 
-
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
 mod tests {
     use super::*;
 
@@ -446,5 +450,4 @@ mod tests {
         assert_eq!(checked_div_usize(20, 4), Ok(5));
         assert!(checked_div_usize(20, 0).is_err());
     }
-
 }

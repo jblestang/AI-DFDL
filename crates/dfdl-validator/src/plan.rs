@@ -58,15 +58,13 @@ use alloc::vec::Vec;
 use dfdl_core::infoset::{DfdlSimpleType, DfdlValue};
 use dfdl_core::io::traits::{BitOrder, ByteOrder};
 use dfdl_core::kernel::state::ValueSlotId;
-use dfdl_core::schema::semantic::{
+use dfdl_sir::semantic::{
     BackendProfile, CapabilityDiagnostic, CapabilityReport, CapabilityStatus, ChoiceParseDispatch,
     CompiledValidationPlan, ExprOrigin, FramingPlan, LoweredValidationConstraints,
     PhysicalCodecPlan, RuntimeValue, SemanticSchema, SemanticTerm, SemanticTermKind,
     UnsupportedReason,
 };
-use dfdl_core::schema::types::{
-    AlignmentKind, BinaryBooleanRep, LengthKind, NodeId, OccursCountKind,
-};
+use dfdl_sir::types::{AlignmentKind, BinaryBooleanRep, LengthKind, NodeId, OccursCountKind};
 
 /// Wire decoding strategy for a validated scalar field.
 ///
@@ -224,6 +222,9 @@ pub struct ScalarCheckOp {
     /// Normative `dfdlx:repValues` allowed integer wire codes (`InvalidRepValue`
     /// processing error when a decoded `RepType` code is absent from this list).
     pub rep_values: Option<Vec<i128>>,
+    /// When `true` on `WireKind::AsciiString`, bytes `> 0x7F` raise `NonAsciiChar`
+    /// (`dfdl:encodingErrorPolicy="error"`). When `false`, replacement policy allows them.
+    pub error_on_non_ascii: bool,
 }
 
 /// Choice discriminator value source for `ValidatorOp::TaggedChoice`.
@@ -403,7 +404,8 @@ impl ValidatorPlan {
     ) -> Result<Self, CapabilityReport> {
         // Gate planning on the static PortableBinaryValidator capability analysis first
         // so unsupported DFDL features (e.g., delimiters, variables, assertions) fail early.
-        let report = schema.check_subtree_capability(root_id, BackendProfile::PortableBinaryValidator);
+        let report =
+            schema.check_subtree_capability(root_id, BackendProfile::PortableBinaryValidator);
         if !report.is_supported() {
             return Err(report);
         }
@@ -411,15 +413,17 @@ impl ValidatorPlan {
         // Assign dense ValueSlotIds only to scalar nodes referenced by parsed
         // ChoiceDispatchKey expressions; unreferenced scalars need no slot storage.
         let live_slots = collect_live_dispatch_slots(schema);
-        let root_term = schema
-            .semantic_term(root_id)
-            .ok_or_else(|| single_reason_report(root_id, "<missing>", UnsupportedReason::MissingTerm(root_id)))?;
+        let root_term = schema.semantic_term(root_id).ok_or_else(|| {
+            single_reason_report(
+                root_id,
+                "<missing>",
+                UnsupportedReason::MissingTerm(root_id),
+            )
+        })?;
         // A validator plan requires a complex root element wrapping a model group child.
         // Simple-only roots or non-element terms cannot be lowered as a structured plan.
         let child_id = match &root_term.kind {
-            // A complex root's model-group child is lowered directly; its own leadingSkip
-            // and alignment are handled as part of its framing if nested, whereas top-level
-            // root elements begin at cursor 0.
+            // Apply root element leadingSkip and alignment before lowering its model group child.
             SemanticTermKind::ComplexElement { child_id, .. } => *child_id,
             SemanticTermKind::SimpleElement { .. } => {
                 // Simple-element roots cannot host child sequences or choices in this plan;
@@ -449,14 +453,17 @@ impl ValidatorPlan {
         let mut skipped_field_count = 0usize;
         let mut checked_field_count = 0usize;
 
-        lower_term(
-            schema,
-            child_id,
-            &live_slots,
+        // DFDL §12.1: root element leadingSkip and alignment precede its model group content.
+        // Advancing `cursor` here guarantees every child op offset includes root framing.
+        if root_term.framing.leading_skip_bits > 0 {
+            cursor = cursor.saturating_add(root_term.framing.leading_skip_bits);
+        }
+        // Reject unsupported root alignment kinds (e.g. dynamic or unresolvable alignment).
+        apply_alignment(
             &mut cursor,
-            &mut ops,
-            &mut skipped_field_count,
-            &mut checked_field_count,
+            &root_term.framing,
+            root_id,
+            &root_term.name.local_name,
         )
         .map_err(|diag| CapabilityReport {
             profile: BackendProfile::PortableBinaryValidator,
@@ -466,6 +473,27 @@ impl ValidatorPlan {
             guards: alloc::vec::Vec::new(),
             reasons: alloc::vec![diag],
         })?;
+
+        let mut lower_ctx = LowerCtx {
+            schema,
+            live_slots: &live_slots,
+            cursor,
+            out_ops: ops,
+            skipped_count: skipped_field_count,
+            checked_count: checked_field_count,
+        };
+        lower_term(&mut lower_ctx, child_id, false).map_err(|diag| CapabilityReport {
+            profile: BackendProfile::PortableBinaryValidator,
+            root_term_id: root_id,
+            status: CapabilityStatus::Unsupported,
+            supported_term_count: 0,
+            guards: alloc::vec::Vec::new(),
+            reasons: alloc::vec![diag],
+        })?;
+        cursor = lower_ctx.cursor;
+        ops = lower_ctx.out_ops;
+        skipped_field_count = lower_ctx.skipped_count;
+        checked_field_count = lower_ctx.checked_count;
 
         // Derive conservative minimum and exact wire bit lengths from the top-level ops
         // and final exit cursor.
@@ -654,6 +682,9 @@ fn collect_live_dispatch_slots(schema: &SemanticSchema) -> BTreeMap<u32, ValueSl
 ///
 /// `(min_bits, exact_bits)` in bits, where `exact_bits` is `Some(min_bits)` if there
 /// are no choices or every branch ends at `exit_cursor`, and `None` otherwise.
+/// Computes `(min_bits, exact_bits)` recursively across `ops`, descending into nested
+/// `TaggedChoice` branch op lists so variable-length inner choices never yield a false
+/// `exact_wire_bits = Some(...)` (`AUD-F12`).
 fn compute_wire_bounds(ops: &[ValidatorOp], exit_cursor: usize) -> (usize, Option<usize>) {
     let mut min_bits = exit_cursor;
     let mut has_choice = false;
@@ -663,10 +694,14 @@ fn compute_wire_bounds(ops: &[ValidatorOp], exit_cursor: usize) -> (usize, Optio
             has_choice = true;
             let mut b_min = usize::MAX;
             let mut b_max = 0usize;
-            // Track the narrowest and widest branch exit offsets for this choice.
+            // Recurse into each branch's op list to capture nested variable-length choices.
             for br in branches {
-                b_min = b_min.min(br.end_bit_offset);
+                let (br_min, br_exact) = compute_wire_bounds(&br.ops, br.end_bit_offset);
+                b_min = b_min.min(br_min);
                 b_max = b_max.max(br.end_bit_offset);
+                if br_exact != Some(exit_cursor) {
+                    all_equal = false;
+                }
             }
             // Empty branch lists leave bounds untouched; non-empty choices narrow
             // min_bits and invalidate exact_wire_bits if branch lengths diverge.
@@ -745,27 +780,43 @@ fn apply_alignment(
     }
 }
 
+/// Mutable lowering state threaded through recursive `lower_term` calls.
+///
+/// Bundles the immutable semantic schema reference, live choice-dispatch slot map,
+/// current bit cursor, emitted validator instructions, and skipped/checked counters
+/// to keep `lower_term`'s signature compact and panic-free.
+struct LowerCtx<'a> {
+    /// Source semantic schema IR being lowered.
+    schema: &'a SemanticSchema,
+    /// Map from `NodeId.0` to retained `ValueSlotId` for downstream `choiceDispatchKey`.
+    live_slots: &'a BTreeMap<u32, ValueSlotId>,
+    /// Current static bit offset within the input stream.
+    cursor: usize,
+    /// Accumulated `ValidatorOp` instruction sequence.
+    out_ops: Vec<ValidatorOp>,
+    /// Count of unreferenced fields lowered to `SkipCheckedBits`.
+    skipped_count: usize,
+    /// Count of fields/arrays lowered to `CheckScalar` or `FixedArrayLoop`.
+    checked_count: usize,
+}
+
 /// Recursively lowers a semantic term (`Sequence`, `GroupRef`, `ComplexElement`,
 /// `SimpleElement`, or `Choice`) into flat `ValidatorOp` instructions.
 ///
-/// Advances `cursor` (0-based bit offset) as framing skips, alignment padding, scalar
+/// Advances `ctx.cursor` (0-based bit offset) as framing skips, alignment padding, scalar
 /// fields, arrays, and choice branches are lowered. Unreferenced, unconstrained
 /// fixed integer/`xs:hexBinary` scalars (and aligned arrays thereof) are collapsed into
 /// `ValidatorOp::SkipCheckedBits`.
 ///
 /// # Arguments
 ///
-/// * `schema` - Lowered `SemanticSchema` containing terms and expression plans.
+/// * `ctx` - Mutable [`LowerCtx`] carrying schema IR, dispatch slots, cursor, and output ops.
 /// * `node_id` - `NodeId` of the term currently being lowered.
-/// * `live_slots` - Map from `NodeId.0` to retained `ValueSlotId` for `choiceDispatchKey`.
-/// * `cursor` - Mutable 0-based bit offset updated as fields and framing are consumed.
-/// * `out_ops` - Output instruction buffer appended in parse order.
-/// * `skipped_count` - Counter incremented for each `SkipCheckedBits` op emitted.
-/// * `checked_count` - Counter incremented for each `CheckScalar` or `FixedArrayLoop` op.
+/// * `has_trailing_siblings` - `true` when subsequent siblings exist in an enclosing sequence.
 ///
 /// # Returns
 ///
-/// `Ok(())` once `node_id` and its descendants have been lowered into `out_ops`.
+/// `Ok(())` once `node_id` and its descendants have been lowered into `ctx.out_ops`.
 ///
 /// # Errors
 ///
@@ -781,57 +832,51 @@ fn apply_alignment(
 /// - [DFDL 1.0 §15](https://daffodil.apache.org/docs/dfdl/#_Toc62570193) (Choice groups)
 /// - [DFDL 1.0 §16](https://daffodil.apache.org/docs/dfdl/#_Toc62570198) (Fixed-count arrays)
 fn lower_term(
-    schema: &SemanticSchema,
+    ctx: &mut LowerCtx<'_>,
     node_id: NodeId,
-    live_slots: &BTreeMap<u32, ValueSlotId>,
-    cursor: &mut usize,
-    out_ops: &mut Vec<ValidatorOp>,
-    skipped_count: &mut usize,
-    checked_count: &mut usize,
+    has_trailing_siblings: bool,
 ) -> Result<(), CapabilityDiagnostic> {
-    let term = schema.semantic_term(node_id).ok_or_else(|| CapabilityDiagnostic {
-        term_id: node_id,
-        term_name: alloc::string::String::from("<missing>"),
-        reason: UnsupportedReason::MissingTerm(node_id),
-    })?;
+    let schema = ctx.schema;
+    let term = schema
+        .semantic_term(node_id)
+        .ok_or_else(|| CapabilityDiagnostic {
+            term_id: node_id,
+            term_name: alloc::string::String::from("<missing>"),
+            reason: UnsupportedReason::MissingTerm(node_id),
+        })?;
     let framing = &term.framing;
 
     // Resolve static occurrence count: only required singletons (1..=1) and fixed-count
     // arrays (min == max > 1 with Fixed or Implicit occursCountKind) are supported.
-    let count_for_occ = |occ: &dfdl_core::schema::semantic::OccurrencePlan| -> Result<usize, CapabilityDiagnostic> {
-        if occ.min_occurs == 1 && occ.max_occurs == Some(1) {
-            Ok(1usize)
-        } else if occ.min_occurs > 1
-            && occ.max_occurs == Some(occ.min_occurs)
-            && matches!(
-                occ.occurs_count_kind,
-                OccursCountKind::Fixed | OccursCountKind::Implicit
-            )
-        {
-            Ok(occ.min_occurs)
-        } else {
-            Err(CapabilityDiagnostic {
-                term_id: node_id,
-                term_name: term.name.local_name.clone(),
-                reason: UnsupportedReason::VariableOrDynamicOccurs,
-            })
-        }
-    };
+    let count_for_occ =
+        |occ: &dfdl_sir::semantic::OccurrencePlan| -> Result<usize, CapabilityDiagnostic> {
+            if occ.min_occurs == 1 && occ.max_occurs == Some(1) {
+                Ok(1usize)
+            } else if occ.min_occurs > 1
+                && occ.max_occurs == Some(occ.min_occurs)
+                && matches!(
+                    occ.occurs_count_kind,
+                    OccursCountKind::Fixed | OccursCountKind::Implicit
+                )
+            {
+                Ok(occ.min_occurs)
+            } else {
+                Err(CapabilityDiagnostic {
+                    term_id: node_id,
+                    term_name: term.name.local_name.clone(),
+                    reason: UnsupportedReason::VariableOrDynamicOccurs,
+                })
+            }
+        };
 
     match &term.kind {
         SemanticTermKind::Sequence(seq_plan) => {
             // Apply sequence-level alignment before lowering members sequentially.
-            apply_alignment(cursor, framing, node_id, &term.name.local_name)?;
-            for mp in &seq_plan.members {
-                lower_term(
-                    schema,
-                    mp.member_id,
-                    live_slots,
-                    cursor,
-                    out_ops,
-                    skipped_count,
-                    checked_count,
-                )?;
+            apply_alignment(&mut ctx.cursor, framing, node_id, &term.name.local_name)?;
+            let last_idx = seq_plan.members.len().saturating_sub(1);
+            for (idx, mp) in seq_plan.members.iter().enumerate() {
+                let member_has_trailing = has_trailing_siblings || idx < last_idx;
+                lower_term(ctx, mp.member_id, member_has_trailing)?;
             }
             Ok(())
         }
@@ -844,17 +889,9 @@ fn lower_term(
                 gref.immediate_target
             };
             if !gref.is_transparent {
-                apply_alignment(cursor, framing, node_id, &term.name.local_name)?;
+                apply_alignment(&mut ctx.cursor, framing, node_id, &term.name.local_name)?;
             }
-            lower_term(
-                schema,
-                target,
-                live_slots,
-                cursor,
-                out_ops,
-                skipped_count,
-                checked_count,
-            )
+            lower_term(ctx, target, has_trailing_siblings)
         }
         SemanticTermKind::ComplexElement {
             child_id,
@@ -864,21 +901,14 @@ fn lower_term(
             // Unroll fixed-count complex elements in place so each occurrence applies
             // its own leadingSkip, alignment, and child offsets statically.
             let count = count_for_occ(occurrence)?;
-            for _ in 0..count {
+            for i in 0..count {
                 // DFDL §12.1: leadingSkip precedes alignment fill on each element.
                 if framing.leading_skip_bits > 0 {
-                    *cursor = cursor.saturating_add(framing.leading_skip_bits);
+                    ctx.cursor = ctx.cursor.saturating_add(framing.leading_skip_bits);
                 }
-                apply_alignment(cursor, framing, node_id, &term.name.local_name)?;
-                lower_term(
-                    schema,
-                    *child_id,
-                    live_slots,
-                    cursor,
-                    out_ops,
-                    skipped_count,
-                    checked_count,
-                )?;
+                apply_alignment(&mut ctx.cursor, framing, node_id, &term.name.local_name)?;
+                let occ_has_trailing = has_trailing_siblings || i.saturating_add(1) < count;
+                lower_term(ctx, *child_id, occ_has_trailing)?;
             }
             Ok(())
         }
@@ -892,19 +922,19 @@ fn lower_term(
             let count = count_for_occ(occurrence)?;
             // Apply leadingSkip and alignment before the first occurrence (occurrence 0).
             if framing.leading_skip_bits > 0 {
-                *cursor = cursor.saturating_add(framing.leading_skip_bits);
+                ctx.cursor = ctx.cursor.saturating_add(framing.leading_skip_bits);
             }
-            apply_alignment(cursor, framing, node_id, &term.name.local_name)?;
+            apply_alignment(&mut ctx.cursor, framing, node_id, &term.name.local_name)?;
 
             // Check whether a downstream choiceDispatchKey requires retaining this field.
-            let retain_slot = live_slots.get(&node_id.0).copied();
+            let retain_slot = ctx.live_slots.get(&node_id.0).copied();
             let scalar_template = build_scalar_op(
                 term,
                 *simple_type,
                 framing,
                 codec,
                 validation,
-                *cursor,
+                ctx.cursor,
                 retain_slot,
             )?;
             let bit_len = scalar_template.bit_length;
@@ -923,55 +953,59 @@ fn lower_term(
             if count == 1 {
                 // Singleton scalar: emit SkipCheckedBits if skip-eligible, else CheckScalar.
                 if can_skip {
-                    out_ops.push(ValidatorOp::SkipCheckedBits {
+                    ctx.out_ops.push(ValidatorOp::SkipCheckedBits {
                         term_id: node_id,
-                        bit_offset: *cursor,
+                        bit_offset: ctx.cursor,
                         bit_length: bit_len,
                     });
-                    *skipped_count = skipped_count.saturating_add(1);
+                    ctx.skipped_count = ctx.skipped_count.saturating_add(1);
                 } else {
-                    out_ops.push(ValidatorOp::CheckScalar(scalar_template));
-                    *checked_count = checked_count.saturating_add(1);
+                    ctx.out_ops.push(ValidatorOp::CheckScalar(scalar_template));
+                    ctx.checked_count = ctx.checked_count.saturating_add(1);
                 }
-                *cursor = cursor.saturating_add(bit_len);
+                ctx.cursor = ctx.cursor.saturating_add(bit_len);
                 Ok(())
-            } else if can_skip && framing.is_aligned((*cursor).saturating_add(bit_len)) {
+            } else if can_skip && framing.is_aligned(ctx.cursor.saturating_add(bit_len)) {
                 // Fixed array where every element is skip-eligible and has zero inter-element
                 // padding: collapse the entire array into one contiguous SkipCheckedBits op.
                 let total_bits = bit_len.saturating_mul(count);
-                out_ops.push(ValidatorOp::SkipCheckedBits {
+                ctx.out_ops.push(ValidatorOp::SkipCheckedBits {
                     term_id: node_id,
-                    bit_offset: *cursor,
+                    bit_offset: ctx.cursor,
                     bit_length: total_bits,
                 });
-                *skipped_count = skipped_count.saturating_add(1);
-                *cursor = cursor.saturating_add(total_bits);
+                ctx.skipped_count = ctx.skipped_count.saturating_add(1);
+                ctx.cursor = ctx.cursor.saturating_add(total_bits);
                 Ok(())
             } else {
                 // Fixed array requiring per-element checks or inter-element alignment padding.
                 // Compute uniform per-element stride matching alignment if automatic.
-                let mut elem_end = (*cursor).saturating_add(bit_len);
+                let mut elem_end = ctx.cursor.saturating_add(bit_len);
                 apply_alignment(&mut elem_end, framing, node_id, &term.name.local_name)?;
-                let elem_stride = elem_end.saturating_sub(*cursor);
+                let elem_stride = elem_end.saturating_sub(ctx.cursor);
                 // Store 0 as the relative offset in elem_op; the runtime adds i * elem_stride
                 // to start_bit_offset on each iteration.
                 let mut rel_template = scalar_template;
                 rel_template.bit_offset = 0;
-                out_ops.push(ValidatorOp::FixedArrayLoop {
+                ctx.out_ops.push(ValidatorOp::FixedArrayLoop {
                     term_id: node_id,
                     count,
-                    start_bit_offset: *cursor,
+                    start_bit_offset: ctx.cursor,
                     elem_bit_stride: elem_stride,
                     elem_op: rel_template,
                 });
-                *checked_count = checked_count.saturating_add(1);
-                *cursor = (*cursor).saturating_add(elem_stride.saturating_mul(count));
+                ctx.checked_count = ctx.checked_count.saturating_add(1);
+                // Do NOT add trailing alignment after the last array element (DFDL §12.1).
+                ctx.cursor = ctx
+                    .cursor
+                    .saturating_add(elem_stride.saturating_mul(count.saturating_sub(1)))
+                    .saturating_add(bit_len);
                 Ok(())
             }
         }
         SemanticTermKind::Choice(choice_plan) => {
             // Align the cursor before evaluating lookahead offsets or branch starts.
-            apply_alignment(cursor, framing, node_id, &term.name.local_name)?;
+            apply_alignment(&mut ctx.cursor, framing, node_id, &term.name.local_name)?;
 
             // Resolve the integer discriminator source: either a bounded lookahead or a
             // previously retained scalar slot referenced by choiceDispatchKey.
@@ -980,28 +1014,47 @@ fn lower_term(
                     lookahead: Some(la),
                     ..
                 } => ChoiceTagSource::LookAheadBits {
-                    bit_offset: (*cursor).saturating_add(la.offset_bits),
+                    bit_offset: ctx.cursor.saturating_add(la.offset_bits),
                     bit_count: la.bit_count,
                     bit_order: la.bit_order,
                     byte_order: la.byte_order,
                 },
                 ChoiceParseDispatch::Direct { .. } => {
-                    // Locate the first parsed ChoiceDispatchKey target node and verify it
-                    // was assigned a live ValueSlotId.
-                    let target_id = schema
+                    // Locate the parsed ChoiceDispatchKey entry and ensure its AST is a direct
+                    // path or `xs:string(<path>)` with no arithmetic/operator wrapper (`VAL-2`).
+                    let entry = schema
                         .expr_plan(node_id)
                         .into_iter()
                         .flat_map(|ep| ep.expr_ids.iter().copied())
                         .filter_map(|eid| schema.expr_entry(eid))
                         .find(|e| e.origin == ExprOrigin::ChoiceDispatchKey && e.parsed)
-                        .and_then(|e| e.deps.path_refs.first())
+                        .ok_or_else(|| CapabilityDiagnostic {
+                            term_id: node_id,
+                            term_name: term.name.local_name.clone(),
+                            reason: UnsupportedReason::UnsupportedChoiceDispatch,
+                        })?;
+                    let is_direct_ast = entry
+                        .ast
+                        .as_ref()
+                        .is_some_and(dfdl_sir::semantic::capability::is_direct_dispatch_key_ast);
+                    if !is_direct_ast {
+                        return Err(CapabilityDiagnostic {
+                            term_id: node_id,
+                            term_name: term.name.local_name.clone(),
+                            reason: UnsupportedReason::UnsupportedChoiceDispatch,
+                        });
+                    }
+                    let target_id = entry
+                        .deps
+                        .path_refs
+                        .first()
                         .and_then(|pr| pr.target_nodes.first().copied())
                         .ok_or_else(|| CapabilityDiagnostic {
                             term_id: node_id,
                             term_name: term.name.local_name.clone(),
                             reason: UnsupportedReason::UnsupportedChoiceDispatch,
                         })?;
-                    let slot = live_slots.get(&target_id.0).copied().ok_or_else(|| {
+                    let slot = ctx.live_slots.get(&target_id.0).copied().ok_or_else(|| {
                         CapabilityDiagnostic {
                             term_id: node_id,
                             term_name: term.name.local_name.clone(),
@@ -1042,11 +1095,15 @@ fn lower_term(
                 let mut exact_keys = Vec::new();
                 for (k_str, &target_bid) in exact_key_map {
                     if target_bid == bp.branch_id {
-                        let parsed = k_str.trim().parse::<i128>().map_err(|_| CapabilityDiagnostic {
-                            term_id: node_id,
-                            term_name: term.name.local_name.clone(),
-                            reason: UnsupportedReason::UnsupportedChoiceDispatch,
-                        })?;
+                        let parsed =
+                            k_str
+                                .trim()
+                                .parse::<i128>()
+                                .map_err(|_| CapabilityDiagnostic {
+                                    term_id: node_id,
+                                    term_name: term.name.local_name.clone(),
+                                    reason: UnsupportedReason::UnsupportedChoiceDispatch,
+                                })?;
                         if !exact_keys.contains(&parsed) {
                             exact_keys.push(parsed);
                         }
@@ -1066,35 +1123,53 @@ fn lower_term(
                     }
                 }
 
-                // Lower each branch starting from the shared choice entry cursor.
-                let mut sub_ops = Vec::new();
-                let mut branch_cursor = *cursor;
-                lower_term(
+                // Lower each branch in an isolated cursor/op buffer starting at the shared
+                // choice entry cursor, preserving accumulated skipped/checked counts.
+                let mut branch_ctx = LowerCtx {
                     schema,
-                    bp.branch_id,
-                    live_slots,
-                    &mut branch_cursor,
-                    &mut sub_ops,
-                    skipped_count,
-                    checked_count,
-                )?;
+                    live_slots: ctx.live_slots,
+                    cursor: ctx.cursor,
+                    out_ops: Vec::new(),
+                    skipped_count: ctx.skipped_count,
+                    checked_count: ctx.checked_count,
+                };
+                lower_term(&mut branch_ctx, bp.branch_id, has_trailing_siblings)?;
+                ctx.skipped_count = branch_ctx.skipped_count;
+                ctx.checked_count = branch_ctx.checked_count;
                 branch_ops.push(ChoiceBranchOps {
                     exact_keys,
                     key_ranges,
-                    ops: sub_ops,
-                    end_bit_offset: branch_cursor,
+                    ops: branch_ctx.out_ops,
+                    end_bit_offset: branch_ctx.cursor,
                 });
             }
 
-            // Advance the parent cursor by the shortest branch exit offset; any divergence
-            // across branches causes `compute_wire_bounds` to set `exact_wire_bits = None`.
-            let common_end = branch_ops
-                .iter()
-                .map(|b| b.end_bit_offset)
-                .min()
-                .unwrap_or(*cursor);
-            *cursor = common_end;
-            out_ops.push(ValidatorOp::TaggedChoice {
+            // Variable-length choices (including nested choices) with trailing siblings cannot be
+            // represented with a single static cursor offset (`VAL-1` / `AUD-F12`).
+            let mut min_end = usize::MAX;
+            let mut max_end = 0usize;
+            let mut has_nested_var = false;
+            for b in &branch_ops {
+                let (b_min, b_exact) = compute_wire_bounds(&b.ops, b.end_bit_offset);
+                min_end = min_end.min(b_min);
+                max_end = max_end.max(b.end_bit_offset);
+                if b_exact.is_none() {
+                    has_nested_var = true;
+                }
+            }
+            if branch_ops.is_empty() {
+                min_end = ctx.cursor;
+                max_end = ctx.cursor;
+            }
+            if has_trailing_siblings && (min_end != max_end || has_nested_var) {
+                return Err(CapabilityDiagnostic {
+                    term_id: node_id,
+                    term_name: term.name.local_name.clone(),
+                    reason: UnsupportedReason::UnsupportedChoiceDispatch,
+                });
+            }
+            ctx.cursor = min_end;
+            ctx.out_ops.push(ValidatorOp::TaggedChoice {
                 choice_term_id: node_id,
                 tag_source,
                 branches: branch_ops,
@@ -1255,14 +1330,36 @@ fn build_scalar_op(
             (bits, bo, framing.bit_order, WireKind::HexBinary)
         }
         PhysicalCodecPlan::TextString {
-            fixed_bit_length, ..
+            fixed_bit_length,
+            string_as_xml,
+            ..
         } => {
+            if *string_as_xml {
+                return Err(CapabilityDiagnostic {
+                    term_id: term.id,
+                    term_name: alloc::string::String::from(label),
+                    reason: UnsupportedReason::NonBinaryRepresentation,
+                });
+            }
             // Fixed-length plain ASCII strings require a statically known bit width.
             let bits = fixed_bit_length.ok_or_else(|| CapabilityDiagnostic {
                 term_id: term.id,
                 term_name: alloc::string::String::from(label),
                 reason: UnsupportedReason::UnsupportedLengthKind(framing.length_kind),
             })?;
+            // Under `encodingErrorPolicy="replace"`, bytes >= 0x80 decode to U+FFFD; decline
+            // validator eligibility when `fixed` or `enumeration` facets must compare replaced text.
+            let has_text_constraints = vplan
+                .constraints
+                .as_deref()
+                .is_some_and(|c| c.fixed_value.is_some() || !c.enumeration().is_empty());
+            if !framing.encoding_error_policy_error && has_text_constraints {
+                return Err(CapabilityDiagnostic {
+                    term_id: term.id,
+                    term_name: alloc::string::String::from(label),
+                    reason: UnsupportedReason::NonBinaryRepresentation,
+                });
+            }
             (
                 bits,
                 framing.byte_order,
@@ -1307,11 +1404,15 @@ fn build_scalar_op(
                 let rv_strs = c.rep_values();
                 rv.reserve(rv_strs.len());
                 for (_, rep_str) in rv_strs {
-                    let parsed = rep_str.trim().parse::<i128>().map_err(|_| CapabilityDiagnostic {
-                        term_id: term.id,
-                        term_name: alloc::string::String::from(label),
-                        reason: UnsupportedReason::UnsupportedSimpleType(logical_type),
-                    })?;
+                    let parsed =
+                        rep_str
+                            .trim()
+                            .parse::<i128>()
+                            .map_err(|_| CapabilityDiagnostic {
+                                term_id: term.id,
+                                term_name: alloc::string::String::from(label),
+                                reason: UnsupportedReason::UnsupportedSimpleType(logical_type),
+                            })?;
                     rv.push(parsed);
                 }
             }
@@ -1324,14 +1425,19 @@ fn build_scalar_op(
     // Logical enumeration applies directly against parsed logical/wire representation when not RepType
     // (for RepType without separate logical enum restriction, enumeration mirrors rep_values).
     let enumeration = if !matches!(codec, PhysicalCodecPlan::RepType { .. }) {
-        if let Some(raw_enums) = constraints.map(|c| c.enumeration()).filter(|e| !e.is_empty()) {
+        if let Some(raw_enums) = constraints
+            .map(|c| c.enumeration())
+            .filter(|e| !e.is_empty())
+        {
             let mut enums = Vec::with_capacity(raw_enums.len());
             // Parse each lexical enumeration member into a WireKind-typed ScalarConst.
             for raw in raw_enums {
-                enums.push(parse_facet_const(raw, wire_kind).map_err(|()| CapabilityDiagnostic {
-                    term_id: term.id,
-                    term_name: alloc::string::String::from(label),
-                    reason: UnsupportedReason::UnsupportedSimpleType(logical_type),
+                enums.push(parse_facet_const(raw, wire_kind).map_err(|()| {
+                    CapabilityDiagnostic {
+                        term_id: term.id,
+                        term_name: alloc::string::String::from(label),
+                        reason: UnsupportedReason::UnsupportedSimpleType(logical_type),
+                    }
                 })?);
             }
             Some(enums)
@@ -1366,6 +1472,7 @@ fn build_scalar_op(
         enumeration,
         range,
         rep_values,
+        error_on_non_ascii: framing.encoding_error_policy_error,
     })
 }
 
@@ -1397,14 +1504,32 @@ fn dfdl_val_to_scalar_const(val: &DfdlValue, wire_kind: WireKind) -> Result<Scal
             DfdlValue::UnsignedInt(v) => Ok(ScalarConst::Int(i128::from(*v))),
             DfdlValue::Long(v) => Ok(ScalarConst::Int(i128::from(*v))),
             DfdlValue::UnsignedLong(v) => Ok(ScalarConst::Int(i128::from(*v))),
-            DfdlValue::String(s) => s.trim().parse::<i128>().map(ScalarConst::Int).map_err(|_| ()),
+            DfdlValue::String(s) => s
+                .trim()
+                .parse::<i128>()
+                .map(ScalarConst::Int)
+                .map_err(|_| ()),
             _ => Err(()),
         },
-        WireKind::Float32 | WireKind::Float64 => match val {
-            // Widen f32 losslessly to f64 for uniform float comparison.
+        WireKind::Float32 => match val {
+            // Match single-precision IEEE 754 rounding so `0.1f32` matches `fixed="0.1"`.
+            DfdlValue::Float(v) => Ok(ScalarConst::Float(f64::from(*v))),
+            DfdlValue::Double(v) => Ok(ScalarConst::Float(f64::from(*v as f32))),
+            DfdlValue::String(s) => s
+                .trim()
+                .parse::<f32>()
+                .map(|v| ScalarConst::Float(f64::from(v)))
+                .map_err(|_| ()),
+            _ => Err(()),
+        },
+        WireKind::Float64 => match val {
             DfdlValue::Float(v) => Ok(ScalarConst::Float(f64::from(*v))),
             DfdlValue::Double(v) => Ok(ScalarConst::Float(*v)),
-            DfdlValue::String(s) => s.trim().parse::<f64>().map(ScalarConst::Float).map_err(|_| ()),
+            DfdlValue::String(s) => s
+                .trim()
+                .parse::<f64>()
+                .map(ScalarConst::Float)
+                .map_err(|_| ()),
             _ => Err(()),
         },
         WireKind::Bool { .. } => match val {
@@ -1453,7 +1578,11 @@ fn parse_facet_const(raw: &str, wire_kind: WireKind) -> Result<ScalarConst, ()> 
     let s = raw.trim();
     match wire_kind {
         WireKind::Int { .. } => s.parse::<i128>().map(ScalarConst::Int).map_err(|_| ()),
-        WireKind::Float32 | WireKind::Float64 => s.parse::<f64>().map(ScalarConst::Float).map_err(|_| ()),
+        WireKind::Float32 => s
+            .parse::<f32>()
+            .map(|v| ScalarConst::Float(f64::from(v)))
+            .map_err(|_| ()),
+        WireKind::Float64 => s.parse::<f64>().map(ScalarConst::Float).map_err(|_| ()),
         WireKind::Bool { .. } => match s {
             // Support both canonical ("true"/"false") and numeric ("1"/"0") XSD boolean tokens.
             "true" | "1" => Ok(ScalarConst::Bool(true)),
@@ -1516,7 +1645,22 @@ fn compile_scalar_range(
                 range.max_i128_exc = Some(v.trim().parse::<i128>().map_err(|_| ())?);
             }
         }
-        WireKind::Float32 | WireKind::Float64 => {
+        WireKind::Float32 => {
+            // Parse lexical bounds as `f32` first so `0.1f32` compares identically to `min/max`.
+            if let Some(v) = facets.min_inclusive() {
+                range.min_f64_inc = Some(f64::from(v.trim().parse::<f32>().map_err(|_| ())?));
+            }
+            if let Some(v) = facets.max_inclusive() {
+                range.max_f64_inc = Some(f64::from(v.trim().parse::<f32>().map_err(|_| ())?));
+            }
+            if let Some(v) = facets.min_exclusive() {
+                range.min_f64_exc = Some(f64::from(v.trim().parse::<f32>().map_err(|_| ())?));
+            }
+            if let Some(v) = facets.max_exclusive() {
+                range.max_f64_exc = Some(f64::from(v.trim().parse::<f32>().map_err(|_| ())?));
+            }
+        }
+        WireKind::Float64 => {
             // Parse lexical floating-point bounds as IEEE 754 binary64 values.
             if let Some(v) = facets.min_inclusive() {
                 range.min_f64_inc = Some(v.trim().parse::<f64>().map_err(|_| ())?);

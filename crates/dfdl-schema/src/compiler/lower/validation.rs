@@ -66,9 +66,9 @@ use alloc::vec::Vec;
 
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::expr::{parse_expr, ExprAst};
-use dfdl_hir::properties::{PropertyStore};
 use dfdl_core::infoset::value::DfdlSimpleType;
 use dfdl_core::types::{InfosetPath, QName};
+use dfdl_hir::properties::PropertyStore;
 
 use crate::compiler::SchemaCompiler;
 use crate::xsd_ast::{XsdChoice, XsdElement, XsdSchema, XsdSequence, XsdTerm, XsdType};
@@ -217,14 +217,12 @@ fn format_infoset_path(path: &InfosetPath) -> String {
     let mut out = String::new();
     let steps = path.steps();
     // Skip a redundant leading `.` step on multi-step relative paths (e.g. `./a/b` -> `a/b`).
-    let start = if !path.is_absolute()
-        && steps.len() > 1
-        && steps.first().is_some_and(|s| s.is_self())
-    {
-        1
-    } else {
-        0
-    };
+    let start =
+        if !path.is_absolute() && steps.len() > 1 && steps.first().is_some_and(|s| s.is_self()) {
+            1
+        } else {
+            0
+        };
     // Emit leading slash for root-anchored absolute infoset paths.
     if path.is_absolute() {
         out.push('/');
@@ -373,7 +371,8 @@ fn check_expr_vars(
         };
         // Surface a schema-definition error naming both the missing variable and raw expression.
         if !found {
-            let msg = alloc::format!(
+            let msg =
+                alloc::format!(
                 "Schema Definition Error: Undefined variable '{}' referenced in expression '{}'{}",
                 vq.local_name, raw, elem_ctx
             );
@@ -547,12 +546,7 @@ fn validate_term_vars(
                 }
             }
             // Validate annotations and properties directly attached to this element.
-            validate_store_vars(
-                &el.properties,
-                parent_ns,
-                schema,
-                Some(&el.name.local_name),
-            )?;
+            validate_store_vars(&el.properties, parent_ns, schema, Some(&el.name.local_name))?;
             // Extend namespace scope with element-level declarations before descending into its type.
             let mut next_ns = parent_ns.to_vec();
             next_ns.extend_from_slice(el.properties.in_scope_namespaces());
@@ -613,8 +607,7 @@ fn validate_term_vars(
                     // Named simple type references are also encoded as `XsdType::Complex`; walk any restriction chain (`kind_tag = 2`).
                     let mut cur_ns = ns_opt;
                     let mut cur_loc = q.local_name.clone();
-                    while let Some(st) =
-                        schema.find_named_simple_type(cur_ns.as_deref(), &cur_loc)
+                    while let Some(st) = schema.find_named_simple_type(cur_ns.as_deref(), &cur_loc)
                     {
                         let key = (
                             st.name.namespace.as_deref().map(String::from),
@@ -668,9 +661,14 @@ fn validate_term_vars(
             validate_store_vars(props, parent_ns, schema, None)?;
             // Expand the referenced named group sequence (`kind_tag = 3`) if not yet visited.
             if let Some((_, gseq)) = schema.named_groups.iter().find(|(gq, _)| {
-                gq.local_name == q.local_name && (q.namespace.is_none() || gq.namespace == q.namespace)
+                gq.local_name == q.local_name
+                    && (q.namespace.is_none() || gq.namespace == q.namespace)
             }) {
-                let gkey = (q.namespace.as_deref().map(String::from), q.local_name.clone(), 3u8);
+                let gkey = (
+                    q.namespace.as_deref().map(String::from),
+                    q.local_name.clone(),
+                    3u8,
+                );
                 if visited.insert(gkey) {
                     validate_term_vars(
                         &XsdTerm::Sequence(gseq.clone()),
@@ -879,7 +877,10 @@ impl SchemaCompiler<'_> {
     ///
     /// - [DFDL 1.0 §14.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570187)
     /// - [DFDL 1.0 §18.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570221)
-    pub(crate) fn validate_polymorphic_group_expressions(&self, schema: &XsdSchema) -> DFDLResult<()> {
+    pub(crate) fn validate_polymorphic_group_expressions(
+        &self,
+        schema: &XsdSchema,
+    ) -> DFDLResult<()> {
         // Fast-path skip when the schema declares no reusable `<xs:group>` definitions.
         if schema.named_groups.is_empty() {
             return Ok(());
@@ -941,7 +942,9 @@ impl SchemaCompiler<'_> {
                         // Render simple types using their XSD primitive name (e.g. `int type`).
                         let type_desc = match kind {
                             ResolvedTargetKind::Complex => String::from("complex type"),
-                            ResolvedTargetKind::Simple(st) => alloc::format!("{} type", st.xsd_name()),
+                            ResolvedTargetKind::Simple(st) => {
+                                alloc::format!("{} type", st.xsd_name())
+                            }
                         };
                         // Include source line number when available from lowered element metadata.
                         let loc_part = match el.properties.meta().source_line {
@@ -970,7 +973,10 @@ impl SchemaCompiler<'_> {
                         }
                         let detail = alloc::format!(
                             "element {} in expression {} with {} {}",
-                            el.name.local_name, expr_str, type_desc, loc_part
+                            el.name.local_name,
+                            expr_str,
+                            type_desc,
+                            loc_part
                         );
                         // Avoid repeating identical target descriptions when multiple sites resolve to the same declaration.
                         if !details.contains(&detail) {
@@ -978,7 +984,11 @@ impl SchemaCompiler<'_> {
                         }
                     }
                     // Tag diagnostics originating from `dfdl:setVariable` value expressions for clarity.
-                    let set_var_suffix = if is_set_var { " (dfdl:setVariable)" } else { "" };
+                    let set_var_suffix = if is_set_var {
+                        " (dfdl:setVariable)"
+                    } else {
+                        ""
+                    };
                     let file_suffix = src_file
                         .as_deref()
                         .map_or_else(String::new, |f| alloc::format!(" {}", f));
@@ -1053,8 +1063,7 @@ impl SchemaCompiler<'_> {
             for scope in &scopes {
                 for m in &scope.members {
                     if let XsdTerm::Element(sibling) = m {
-                        let is_array =
-                            sibling.max_occurs.is_none() || sibling.max_occurs > Some(1);
+                        let is_array = sibling.max_occurs.is_none() || sibling.max_occurs > Some(1);
                         let is_scalar = sibling.max_occurs == Some(1);
                         let entry = multiplicity
                             .entry(sibling.name.local_name.clone())
@@ -1519,8 +1528,8 @@ fn target_kind_of(schema: &XsdSchema, el: &XsdElement) -> ResolvedTargetKind {
                     let XsdType::Complex(ref next_q) = curr else {
                         break;
                     };
-                    if let Some(next_st) =
-                        schema.find_named_simple_type(next_q.namespace.as_deref(), &next_q.local_name)
+                    if let Some(next_st) = schema
+                        .find_named_simple_type(next_q.namespace.as_deref(), &next_q.local_name)
                     {
                         curr = &next_st.xsd_type;
                     } else {

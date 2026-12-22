@@ -3,7 +3,7 @@
 //! # Module Purpose
 //!
 //! Verifies the full parser delimiter pipeline in `crate::delimiters` and the
-//! shared helpers re-exported from `dfdl_core::kernel::shared::delimiters`:
+//! shared helpers re-exported from `dfdl_kernel::shared::delimiters`:
 //! - Leading-brace unescaping and expression classification via `dfdl_core::expr::PropertySyntax`.
 //! - Whitespace-separated delimiter alternative splitting (`split_delimiter_alternatives`).
 //! - Entity and character-reference tokenization into `DelimToken` values (`parse_single_delim_tokens`).
@@ -69,13 +69,25 @@ use dfdl_hir::ir::{ResolvedProperties, TermKind};
 #[test]
 fn test_unescape_leading_brace_only() {
     // Leading `{{` unescapes to `{`; the second `{{` stays a two-character literal.
-    assert_eq!(dfdl_core::expr::PropertySyntax::parse("{{ {{ ["), dfdl_core::expr::PropertySyntax::Literal("{ {{ ["));
+    assert_eq!(
+        dfdl_core::expr::PropertySyntax::parse("{{ {{ ["),
+        dfdl_core::expr::PropertySyntax::Literal("{ {{ [")
+    );
     // Embedded `{{` with no leading brace is not unescaped.
-    assert_eq!(dfdl_core::expr::PropertySyntax::parse("a{{b"), dfdl_core::expr::PropertySyntax::Literal("a{{b"));
+    assert_eq!(
+        dfdl_core::expr::PropertySyntax::parse("a{{b"),
+        dfdl_core::expr::PropertySyntax::Literal("a{{b")
+    );
     // Bare `{{` unescapes to a single `{` literal.
-    assert_eq!(dfdl_core::expr::PropertySyntax::parse("{{"), dfdl_core::expr::PropertySyntax::Literal("{"));
+    assert_eq!(
+        dfdl_core::expr::PropertySyntax::parse("{{"),
+        dfdl_core::expr::PropertySyntax::Literal("{")
+    );
     // Plain text without braces classifies directly as a borrowed `Literal`.
-    assert_eq!(dfdl_core::expr::PropertySyntax::parse("plain"), dfdl_core::expr::PropertySyntax::Literal("plain"));
+    assert_eq!(
+        dfdl_core::expr::PropertySyntax::parse("plain"),
+        dfdl_core::expr::PropertySyntax::Literal("plain")
+    );
 }
 
 /// Verifies `match_dfdl_string_literal` with repeated `%WSP*;` character-class entities.
@@ -95,9 +107,17 @@ fn test_match_dfdl_string_literal_wsp_star() {
     // Zero-character matches for both `%WSP*;` slots.
     assert!(match_dfdl_string_literal("Z%WSP*;Z%WSP*;Z", "ZZZ", false));
     // Multi-character mixed space and horizontal-tab runs match `%WSP*;`.
-    assert!(match_dfdl_string_literal("Z%WSP*;Z%WSP*;Z", "Z   Z\tZ", false));
+    assert!(match_dfdl_string_literal(
+        "Z%WSP*;Z%WSP*;Z",
+        "Z   Z\tZ",
+        false
+    ));
     // Non-whitespace `'0'` cannot be consumed by `%WSP*;`.
-    assert!(!match_dfdl_string_literal("Z%WSP*;Z%WSP*;Z", "Z 0 Z", false));
+    assert!(!match_dfdl_string_literal(
+        "Z%WSP*;Z%WSP*;Z",
+        "Z 0 Z",
+        false
+    ));
 }
 
 /// Verifies `match_dfdl_string_literal_list` across whitespace-separated literal alternatives.
@@ -139,8 +159,13 @@ fn test_split_delimiter_alternatives_comprehensive() {
     // Standard multi-character delimiter alternatives separated by single ASCII spaces.
     let alts1 = split_delimiter_alternatives(":: || : $");
     // Strip the dummy "--" prefix from test fixtures to compare against owned `String` elements.
-    assert_eq!(alts1, alloc::vec!["--::", "--||", "--:", "--$"]
-        .iter().map(|s| &s[2..]).collect::<alloc::vec::Vec<&str>>());
+    assert_eq!(
+        alts1,
+        alloc::vec!["--::", "--||", "--:", "--$"]
+            .iter()
+            .map(|s| &s[2..])
+            .collect::<alloc::vec::Vec<&str>>()
+    );
 
     // Multi-whitespace padding between tokens plus leading and trailing spaces must yield no empty items.
     let alts2 = split_delimiter_alternatives("   first    second   third   ");
@@ -194,15 +219,17 @@ fn test_parse_single_delim_tokens_all_entities() {
         ]
     );
 
-    // Escaped percent (`%%`) and escaped comma (`%,`) coalesce with `"text"` into one `Literal`.
-    let esc_tokens = parse_single_delim_tokens("%%%,text").unwrap();
+    // Escaped percent (`%%`) coalesces with literal `",text"` into one `Literal`;
+    // invalid `%,` and `%#d...;` entities are rejected per DFDL 1.0 §6.3.1.
+    let esc_tokens = parse_single_delim_tokens("%%,text").unwrap();
     assert_eq!(
         esc_tokens,
         alloc::vec![DelimToken::Literal(b"%,text".to_vec())]
     );
+    assert!(parse_single_delim_tokens("%%%,text").is_err());
 
-    // Character references: hex (`%#x20;`), raw byte (`%#r0D;`), explicit decimal (`%#d65;`), implicit decimal (`%#66;`).
-    let cr_tokens = parse_single_delim_tokens("%#x20;%#r0D;%#d65;%#66;").unwrap();
+    // Character references: hex (`%#x20;`), raw byte (`%#r0D;`), decimal (`%#65;`, `%#66;`).
+    let cr_tokens = parse_single_delim_tokens("%#x20;%#r0D;%#65;%#66;").unwrap();
     assert_eq!(
         cr_tokens,
         alloc::vec![
@@ -212,6 +239,7 @@ fn test_parse_single_delim_tokens_all_entities() {
             DelimToken::CharRef(66),
         ]
     );
+    assert!(parse_single_delim_tokens("%#d65;").is_err());
 
     // Surrounding literal spans flush cleanly before and after an embedded `%SP;` token.
     let mixed = parse_single_delim_tokens("PREFIX_%SP;_SUFFIX").unwrap();
@@ -288,17 +316,61 @@ fn test_match_delim_tokens_against_str_variants() {
     assert!(!match_delim_tokens_against_str(&nl_token, "x", false));
 
     // Individual control and separator character entities must match only their exact codepoints.
-    assert!(match_delim_tokens_against_str(&[DelimToken::CR], "\r", false));
-    assert!(!match_delim_tokens_against_str(&[DelimToken::CR], "\n", false));
-    assert!(match_delim_tokens_against_str(&[DelimToken::LF], "\n", false));
-    assert!(!match_delim_tokens_against_str(&[DelimToken::LF], "\r", false));
-    assert!(match_delim_tokens_against_str(&[DelimToken::NEL], "\u{0085}", false));
-    assert!(match_delim_tokens_against_str(&[DelimToken::LS], "\u{2028}", false));
-    assert!(match_delim_tokens_against_str(&[DelimToken::FF], "\u{000C}", false));
-    assert!(match_delim_tokens_against_str(&[DelimToken::VT], "\u{000B}", false));
-    assert!(match_delim_tokens_against_str(&[DelimToken::SP], " ", false));
-    assert!(match_delim_tokens_against_str(&[DelimToken::HT], "\t", false));
-    assert!(match_delim_tokens_against_str(&[DelimToken::NUL], "\0", false));
+    assert!(match_delim_tokens_against_str(
+        &[DelimToken::CR],
+        "\r",
+        false
+    ));
+    assert!(!match_delim_tokens_against_str(
+        &[DelimToken::CR],
+        "\n",
+        false
+    ));
+    assert!(match_delim_tokens_against_str(
+        &[DelimToken::LF],
+        "\n",
+        false
+    ));
+    assert!(!match_delim_tokens_against_str(
+        &[DelimToken::LF],
+        "\r",
+        false
+    ));
+    assert!(match_delim_tokens_against_str(
+        &[DelimToken::NEL],
+        "\u{0085}",
+        false
+    ));
+    assert!(match_delim_tokens_against_str(
+        &[DelimToken::LS],
+        "\u{2028}",
+        false
+    ));
+    assert!(match_delim_tokens_against_str(
+        &[DelimToken::FF],
+        "\u{000C}",
+        false
+    ));
+    assert!(match_delim_tokens_against_str(
+        &[DelimToken::VT],
+        "\u{000B}",
+        false
+    ));
+    assert!(match_delim_tokens_against_str(
+        &[DelimToken::SP],
+        " ",
+        false
+    ));
+    assert!(match_delim_tokens_against_str(
+        &[DelimToken::HT],
+        "\t",
+        false
+    ));
+    assert!(match_delim_tokens_against_str(
+        &[DelimToken::NUL],
+        "\0",
+        false
+    ));
 
     // Empty-string entity (`%ES;`) consumes zero characters before matching the trailing literal.
     let es_tokens = [DelimToken::ES, DelimToken::Literal(b"abc".to_vec())];
@@ -322,14 +394,26 @@ fn test_match_delim_tokens_against_str_variants() {
 
     // `%WSP+;` requires at least one DFDL whitespace character before `"end"`.
     let wsp_plus_tok = [DelimToken::WSPPlus, DelimToken::Literal(b"end".to_vec())];
-    assert!(match_delim_tokens_against_str(&wsp_plus_tok, "   end", false));
-    assert!(match_delim_tokens_against_str(&wsp_plus_tok, " \t\n end", false));
+    assert!(match_delim_tokens_against_str(
+        &wsp_plus_tok,
+        "   end",
+        false
+    ));
+    assert!(match_delim_tokens_against_str(
+        &wsp_plus_tok,
+        " \t\n end",
+        false
+    ));
     assert!(!match_delim_tokens_against_str(&wsp_plus_tok, "end", false));
 
     // `%WSP*;` permits zero or more DFDL whitespace characters before `"end"`.
     let wsp_star_tok = [DelimToken::WSPStar, DelimToken::Literal(b"end".to_vec())];
     assert!(match_delim_tokens_against_str(&wsp_star_tok, "end", false));
-    assert!(match_delim_tokens_against_str(&wsp_star_tok, "   end", false));
+    assert!(match_delim_tokens_against_str(
+        &wsp_star_tok,
+        "   end",
+        false
+    ));
 }
 
 /// Verifies `is_dfdl_whitespace` against the DFDL §6.3.1.2 Table 2 whitespace character set.
@@ -410,7 +494,11 @@ fn test_evaluate_property_str_at_expressions_and_literals() {
 
     // Construct a parser engine backed by a small MSB-first, big-endian byte source (`"test"`).
     let source = SliceByteSource::new(b"test");
-    let mut reader = BitReader::new(source, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
+    let mut reader = BitReader::new(
+        source,
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
     let mut engine = ParserEngine::new(&schema, &mut reader);
 
     // Empty `InfosetBuilder` suffices for literal properties and constant XPath expressions.
@@ -421,15 +509,21 @@ fn test_evaluate_property_str_at_expressions_and_literals() {
     assert_eq!(res1, ";");
 
     // Leading `{{` escapes a literal `{` without triggering expression evaluation.
-    let res2 = engine.evaluate_delimiter_str("{{bracket", &info_builder).unwrap();
+    let res2 = engine
+        .evaluate_delimiter_str("{{bracket", &info_builder)
+        .unwrap();
     assert_eq!(res2, "{bracket");
 
     // Dynamic XPath string expression evaluates to its inner string value.
-    let res3 = engine.evaluate_delimiter_str("{ 'delim_val' }", &info_builder).unwrap();
+    let res3 = engine
+        .evaluate_delimiter_str("{ 'delim_val' }", &info_builder)
+        .unwrap();
     assert_eq!(res3, "delim_val");
 
     // Dynamic XPath numeric expression is coerced via `Display` to its decimal string form.
-    let res4 = engine.evaluate_delimiter_str("{ 40 + 2 }", &info_builder).unwrap();
+    let res4 = engine
+        .evaluate_delimiter_str("{ 40 + 2 }", &info_builder)
+        .unwrap();
     assert_eq!(res4, "42");
 
     // Local helper: construct a fresh UTF-8 `ParserEngine` over `bytes` and match `tokens` case-sensitively.
@@ -459,8 +553,9 @@ fn test_evaluate_property_str_at_expressions_and_literals() {
 
     // Verify interleaved literal `'X'` bytes flush around every DFDL control/whitespace entity.
     let complex_delims = parse_single_delim_tokens(
-        "X%LF;X%NEL;X%LS;X%FF;X%VT;X%SP;X%HT;X%NUL;X%ES;X%WSP*;X%WSP+;X%WSP;"
-    ).unwrap();
+        "X%LF;X%NEL;X%LS;X%FF;X%VT;X%SP;X%HT;X%NUL;X%ES;X%WSP*;X%WSP+;X%WSP;",
+    )
+    .unwrap();
     assert!(complex_delims.len() >= 12);
 
     // Control tokens (`CR`, `LF`, `NEL`) must reject both non-matching bytes and empty input at EOF.
@@ -472,16 +567,28 @@ fn test_evaluate_property_str_at_expressions_and_literals() {
     assert!(test_delim(b"", &[DelimToken::NEL]).is_err());
 
     // Sub-byte delimiter matching with `EncodingKind::Bits`: `'0'`/`'1'` bits map to 1-bit patterns.
-    let test_sub_delim = |bytes: &[u8], tokens: &[DelimToken], ignore_case: bool| -> DFDLResult<()> {
-        let src = SliceByteSource::new(bytes);
-        let mut r = BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut eng = ParserEngine::new(&schema, &mut r);
-        eng.delim_encoding = EncodingKind::Bits;
-        eng.match_single_delim_tokens_with_case(tokens, ignore_case)
-    };
+    let test_sub_delim =
+        |bytes: &[u8], tokens: &[DelimToken], ignore_case: bool| -> DFDLResult<()> {
+            let src = SliceByteSource::new(bytes);
+            let mut r =
+                BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
+            let mut eng = ParserEngine::new(&schema, &mut r);
+            eng.delim_scope.encoding = EncodingKind::Bits;
+            eng.match_single_delim_tokens_with_case(tokens, ignore_case)
+        };
     // MSB `0` matches literal `'0'` even with `ignore_case = true`; MSB `1` and empty slice fail.
-    assert!(test_sub_delim(&[0b00000000], &[DelimToken::Literal(alloc::vec![b'0'])], true).is_ok());
-    assert!(test_sub_delim(&[0b10000000], &[DelimToken::Literal(alloc::vec![b'0'])], false).is_err());
+    assert!(test_sub_delim(
+        &[0b00000000],
+        &[DelimToken::Literal(alloc::vec![b'0'])],
+        true
+    )
+    .is_ok());
+    assert!(test_sub_delim(
+        &[0b10000000],
+        &[DelimToken::Literal(alloc::vec![b'0'])],
+        false
+    )
+    .is_err());
     assert!(test_sub_delim(&[], &[DelimToken::Literal(alloc::vec![b'0'])], false).is_err());
 
     // Preceding literal text flushes into `DelimToken::Literal` before `CharRef(65)`; invalid `%#notnum;` errors.
@@ -518,7 +625,7 @@ fn test_evaluate_property_str_at_expressions_and_literals() {
         let src = SliceByteSource::new(bytes);
         let mut r = BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         let mut eng = ParserEngine::new(&schema, &mut r);
-        eng.delim_encoding = EncodingKind::Iso8859_1;
+        eng.delim_scope.encoding = EncodingKind::Iso8859_1;
         eng.match_single_delim_tokens_with_case(tokens, false)
     };
     // UTF-8 literal `0xC3 0xA9` (`'é'`) transcodes to single ISO-8859-1 byte `0xE9` when matching.
@@ -565,7 +672,11 @@ fn test_evaluate_property_str_at_expressions_and_literals() {
 
     // `match_literal_delimiter` treats empty or whitespace-only delimiter specs as no-op (`Ok(())`).
     let src_empty = SliceByteSource::new(b"");
-    let mut r_empty = BitReader::new(src_empty, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
+    let mut r_empty = BitReader::new(
+        src_empty,
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
     let mut eng_empty = ParserEngine::new(&schema, &mut r_empty);
     assert!(eng_empty.match_literal_delimiter("").is_ok());
     assert!(eng_empty.match_literal_delimiter("   ").is_ok());
@@ -590,31 +701,49 @@ fn test_evaluate_property_str_at_expressions_and_literals() {
     // Populate `in_scope_delimiters` ("LONG", 32 bits) and `in_scope_terminators` ("LONGTERMINATOR", 112 bits)
     // to test longest-match preemption against a 16-bit local separator.
     let src_long = SliceByteSource::new(b"LONGTERMINATOR");
-    let mut r_long = BitReader::new(src_long, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
+    let mut r_long = BitReader::new(
+        src_long,
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
     let mut eng_long = ParserEngine::new(&schema, &mut r_long);
-    eng_long.in_scope_delimiters.push(dfdl_core::schema::common::InScopeDelimiter::new(
-        "LONG".into(),
-        false,
-        EncodingKind::Utf8,
-    ));
-    eng_long.in_scope_terminators.push(dfdl_core::schema::common::InScopeDelimiter::new(
-        "LONGTERMINATOR".into(),
-        false,
-        EncodingKind::Utf8,
-    ));
+    eng_long
+        .delim_scope
+        .in_scope_delimiters
+        .push(dfdl_sir::common::InScopeDelimiter::new(
+            "LONG".into(),
+            false,
+            EncodingKind::Utf8,
+        ));
+    eng_long
+        .delim_scope
+        .in_scope_terminators
+        .push(dfdl_sir::common::InScopeDelimiter::new(
+            "LONGTERMINATOR".into(),
+            false,
+            EncodingKind::Utf8,
+        ));
     // 32 bits > 16 bits, so an in-scope delimiter/terminator is strictly longer.
     assert!(eng_long.is_in_scope_terminator_longer(16));
 
     // Probe `peek_one_or_more_separators_to_group_end` for empty delimiter, pure separator tail, and non-separator tail.
     let src_seps = SliceByteSource::new(b",,,");
-    let mut r_seps = BitReader::new(src_seps, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
+    let mut r_seps = BitReader::new(
+        src_seps,
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
     let mut eng_seps = ParserEngine::new(&schema, &mut r_seps);
     // Empty separator string always returns `false`; `",,,"` to EOF with `","` returns `true`.
     assert!(!eng_seps.peek_one_or_more_separators_to_group_end(""));
     assert!(eng_seps.peek_one_or_more_separators_to_group_end(","));
     // Trailing non-separator `'X'` after `",,"` causes the probe to roll back and return `false`.
     let src_bad = SliceByteSource::new(b",,X");
-    let mut r_bad = BitReader::new(src_bad, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
+    let mut r_bad = BitReader::new(
+        src_bad,
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
     let mut eng_bad = ParserEngine::new(&schema, &mut r_bad);
     assert!(!eng_bad.peek_one_or_more_separators_to_group_end(","));
 
@@ -633,30 +762,86 @@ fn test_evaluate_property_str_at_expressions_and_literals() {
 
     // Fallback path in `match_dfdl_string_literal`: unrecognized `%INVALID_ENTITY;` fails token
     // parsing and falls back to `decode_dfdl_character_entities` + literal string equality.
-    assert!(match_dfdl_string_literal("%INVALID_ENTITY;", "%INVALID_ENTITY;", false));
+    assert!(match_dfdl_string_literal(
+        "%INVALID_ENTITY;",
+        "%INVALID_ENTITY;",
+        false
+    ));
     // Case-insensitive fallback compares folded forms via `eq_unicode_ignore_case`.
-    assert!(match_dfdl_string_literal("%INVALID_ENTITY;", "%invalid_entity;", true));
-    assert!(!match_dfdl_string_literal("%INVALID_ENTITY;", "other", false));
+    assert!(match_dfdl_string_literal(
+        "%INVALID_ENTITY;",
+        "%invalid_entity;",
+        true
+    ));
+    assert!(!match_dfdl_string_literal(
+        "%INVALID_ENTITY;",
+        "other",
+        false
+    ));
     // Exact length mismatch (`"literal"` vs `"lit"`) must return `false`.
     assert!(!match_dfdl_string_literal("literal", "lit", false));
 
     // Edge cases for `match_delim_tokens_against_str`:
     // - Non-UTF-8 `Literal` bytes (`0xFF, 0xFF`) fail UTF-8 conversion and return `false`.
-    assert!(!match_delim_tokens_against_str(&[DelimToken::Literal(alloc::vec![0xFF, 0xFF])], "test", false));
+    assert!(!match_delim_tokens_against_str(
+        &[DelimToken::Literal(alloc::vec![0xFF, 0xFF])],
+        "test",
+        false
+    ));
     // - Empty `Literal` vector consumes zero bytes and allows subsequent `SP` to match `" "`.
-    assert!(match_delim_tokens_against_str(&[DelimToken::Literal(alloc::vec![]), DelimToken::SP], " ", false));
+    assert!(match_delim_tokens_against_str(
+        &[DelimToken::Literal(alloc::vec![]), DelimToken::SP],
+        " ",
+        false
+    ));
     // - Surrogate `CharRef(0xD800)` fails `char::from_u32` and returns `false`.
-    assert!(!match_delim_tokens_against_str(&[DelimToken::CharRef(0xD800)], "a", false));
+    assert!(!match_delim_tokens_against_str(
+        &[DelimToken::CharRef(0xD800)],
+        "a",
+        false
+    ));
     // - Empty input string cannot satisfy a `CharRef` token (`'a'`).
-    assert!(!match_delim_tokens_against_str(&[DelimToken::CharRef(0x61)], "", false));
+    assert!(!match_delim_tokens_against_str(
+        &[DelimToken::CharRef(0x61)],
+        "",
+        false
+    ));
     // - Control/separator tokens (`NEL`, `LS`, `FF`, `VT`, `CR`, `HT`, `NUL`) reject plain ASCII `'a'`.
-    assert!(!match_delim_tokens_against_str(&[DelimToken::NEL], "a", false));
-    assert!(!match_delim_tokens_against_str(&[DelimToken::LS], "a", false));
-    assert!(!match_delim_tokens_against_str(&[DelimToken::FF], "a", false));
-    assert!(!match_delim_tokens_against_str(&[DelimToken::VT], "a", false));
-    assert!(!match_delim_tokens_against_str(&[DelimToken::CR], "a", false));
-    assert!(!match_delim_tokens_against_str(&[DelimToken::HT], "a", false));
-    assert!(!match_delim_tokens_against_str(&[DelimToken::NUL], "a", false));
+    assert!(!match_delim_tokens_against_str(
+        &[DelimToken::NEL],
+        "a",
+        false
+    ));
+    assert!(!match_delim_tokens_against_str(
+        &[DelimToken::LS],
+        "a",
+        false
+    ));
+    assert!(!match_delim_tokens_against_str(
+        &[DelimToken::FF],
+        "a",
+        false
+    ));
+    assert!(!match_delim_tokens_against_str(
+        &[DelimToken::VT],
+        "a",
+        false
+    ));
+    assert!(!match_delim_tokens_against_str(
+        &[DelimToken::CR],
+        "a",
+        false
+    ));
+    assert!(!match_delim_tokens_against_str(
+        &[DelimToken::HT],
+        "a",
+        false
+    ));
+    assert!(!match_delim_tokens_against_str(
+        &[DelimToken::NUL],
+        "a",
+        false
+    ));
 
     // When `sep_match_len` (200 bits) exceeds all in-scope matches (max 112 bits), preemption is `false`.
     assert!(!eng_long.is_in_scope_terminator_longer(200));
@@ -668,31 +853,79 @@ fn test_evaluate_property_str_at_expressions_and_literals() {
     // Direct `evaluate_property_str_at_with_namespaces` check with `elem_name = None` and `namespaces = None`.
     let builder = InfosetBuilder::new();
     assert_eq!(
-        eng_long.evaluate_property_str_at_with_namespaces("literal", &builder, None, None).unwrap(),
+        eng_long
+            .evaluate_property_str_at_with_namespaces("literal", &builder, None, None)
+            .unwrap(),
         "literal"
     );
     assert_eq!(
-        eng_long.evaluate_property_str_at_with_namespaces("{ 'dynamic_delim' }", &builder, None, None).unwrap(),
+        eng_long
+            .evaluate_property_str_at_with_namespaces("{ 'dynamic_delim' }", &builder, None, None)
+            .unwrap(),
         "dynamic_delim"
     );
 
     // Multi-token string matching (`NL`/`WSP`/`WSPStar`/`WSPPlus` followed by `SP`) and mismatch backtracking.
     // `%NL;%SP;` consumes both CRLF (`"\r\n"`) and bare LF (`"\n"`) followed by space.
-    assert!(match_delim_tokens_against_str(&[DelimToken::NL, DelimToken::SP], "\r\n ", false));
-    assert!(match_delim_tokens_against_str(&[DelimToken::NL, DelimToken::SP], "\n ", false));
+    assert!(match_delim_tokens_against_str(
+        &[DelimToken::NL, DelimToken::SP],
+        "\r\n ",
+        false
+    ));
+    assert!(match_delim_tokens_against_str(
+        &[DelimToken::NL, DelimToken::SP],
+        "\n ",
+        false
+    ));
     // `%WSP;%SP;` matches two spaces: the first consumed by `WSP`, the second by `SP`.
-    assert!(match_delim_tokens_against_str(&[DelimToken::WSP, DelimToken::SP], "  ", false));
-    assert!(!match_delim_tokens_against_str(&[DelimToken::WSP], "", false));
+    assert!(match_delim_tokens_against_str(
+        &[DelimToken::WSP, DelimToken::SP],
+        "  ",
+        false
+    ));
+    assert!(!match_delim_tokens_against_str(
+        &[DelimToken::WSP],
+        "",
+        false
+    ));
     // `%WSP*;%SP;` backtracks `WSPStar` from greedy 1/3 spaces to 0/2 spaces so trailing `SP` succeeds.
-    assert!(match_delim_tokens_against_str(&[DelimToken::WSPStar, DelimToken::SP], " ", false));
-    assert!(match_delim_tokens_against_str(&[DelimToken::WSPStar, DelimToken::SP], "   ", false));
+    assert!(match_delim_tokens_against_str(
+        &[DelimToken::WSPStar, DelimToken::SP],
+        " ",
+        false
+    ));
+    assert!(match_delim_tokens_against_str(
+        &[DelimToken::WSPStar, DelimToken::SP],
+        "   ",
+        false
+    ));
     // `%WSP+;%SP;` consumes `'\t'` with `WSPPlus` and `' '` with `SP`; empty input fails `WSPPlus`.
-    assert!(match_delim_tokens_against_str(&[DelimToken::WSPPlus, DelimToken::SP], "\t ", false));
-    assert!(!match_delim_tokens_against_str(&[DelimToken::WSPPlus], "", false));
+    assert!(match_delim_tokens_against_str(
+        &[DelimToken::WSPPlus, DelimToken::SP],
+        "\t ",
+        false
+    ));
+    assert!(!match_delim_tokens_against_str(
+        &[DelimToken::WSPPlus],
+        "",
+        false
+    ));
     // Trailing `'X'` prevents full-string match even after `WSPPlus`, `WSPStar`, or `NL` consumes its prefix.
-    assert!(!match_delim_tokens_against_str(&[DelimToken::WSPPlus, DelimToken::SP], "  X", false));
-    assert!(!match_delim_tokens_against_str(&[DelimToken::WSPStar, DelimToken::SP], "  X", false));
-    assert!(!match_delim_tokens_against_str(&[DelimToken::NL, DelimToken::SP], "\r\nX", false));
+    assert!(!match_delim_tokens_against_str(
+        &[DelimToken::WSPPlus, DelimToken::SP],
+        "  X",
+        false
+    ));
+    assert!(!match_delim_tokens_against_str(
+        &[DelimToken::WSPStar, DelimToken::SP],
+        "  X",
+        false
+    ));
+    assert!(!match_delim_tokens_against_str(
+        &[DelimToken::NL, DelimToken::SP],
+        "\r\nX",
+        false
+    ));
 
     // Whitespace-only delimiters produce `None` on peek and no-op `Ok(())` on match; invalid entities yield `None`.
     assert_eq!(eng_long.peek_delimiter_match_length("   "), None);
@@ -702,64 +935,112 @@ fn test_evaluate_property_str_at_expressions_and_literals() {
     // Verify CRLF consumption in `%WSP;` and exact bit-position rollback of `'X'` after `\r` in `%WSP*;` / `%WSP+;`.
     let crlf_bytes = b"\r\nREST";
     let src_crlf = SliceByteSource::new(crlf_bytes);
-    let mut r_crlf = BitReader::new(src_crlf, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
+    let mut r_crlf = BitReader::new(
+        src_crlf,
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
     let mut eng_crlf = ParserEngine::new(&schema, &mut r_crlf);
-    assert!(eng_crlf.match_single_delim_tokens_with_case(&[DelimToken::WSP], false).is_ok());
+    assert!(eng_crlf
+        .match_single_delim_tokens_with_case(&[DelimToken::WSP], false)
+        .is_ok());
 
     let cr_only_bytes = b"\rX";
     let src_cr = SliceByteSource::new(cr_only_bytes);
-    let mut r_cr = BitReader::new(src_cr, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
+    let mut r_cr = BitReader::new(
+        src_cr,
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
     let mut eng_cr = ParserEngine::new(&schema, &mut r_cr);
-    assert!(eng_cr.match_single_delim_tokens_with_case(&[DelimToken::WSPStar], false).is_ok());
+    assert!(eng_cr
+        .match_single_delim_tokens_with_case(&[DelimToken::WSPStar], false)
+        .is_ok());
     // Reader must sit directly on `'X'` after rolling back the non-LF lookahead from `\r`.
     assert_eq!(eng_cr.reader.read_bits(8).unwrap() as u8, b'X');
 
     let cr_plus_bytes = b"\rX";
     let src_cr_plus = SliceByteSource::new(cr_plus_bytes);
-    let mut r_cr_plus = BitReader::new(src_cr_plus, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
+    let mut r_cr_plus = BitReader::new(
+        src_cr_plus,
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
     let mut eng_cr_plus = ParserEngine::new(&schema, &mut r_cr_plus);
-    assert!(eng_cr_plus.match_single_delim_tokens_with_case(&[DelimToken::WSPPlus], false).is_ok());
+    assert!(eng_cr_plus
+        .match_single_delim_tokens_with_case(&[DelimToken::WSPPlus], false)
+        .is_ok());
     // Same cursor invariant: `'X'` remains unread after `%WSP+;` matches isolated `\r`.
     assert_eq!(eng_cr_plus.reader.read_bits(8).unwrap() as u8, b'X');
 
     // Verify `%NL;` consumes only `\r` and leaves `'X'` unread on the bitstream.
     let cr_nl_bytes = b"\rX";
     let src_cr_nl = SliceByteSource::new(cr_nl_bytes);
-    let mut r_cr_nl = BitReader::new(src_cr_nl, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
+    let mut r_cr_nl = BitReader::new(
+        src_cr_nl,
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
     let mut eng_cr_nl = ParserEngine::new(&schema, &mut r_cr_nl);
-    assert!(eng_cr_nl.match_single_delim_tokens_with_case(&[DelimToken::NL], false).is_ok());
+    assert!(eng_cr_nl
+        .match_single_delim_tokens_with_case(&[DelimToken::NL], false)
+        .is_ok());
     // Next 8 bits on the cursor must equal `b'X'`.
     assert_eq!(eng_cr_nl.reader.read_bits(8).unwrap() as u8, b'X');
 
     // Verify `%WSP;` consumes only `\r` and leaves `'X'` unread on the bitstream.
     let cr_wsp_bytes = b"\rX";
     let src_cr_wsp = SliceByteSource::new(cr_wsp_bytes);
-    let mut r_cr_wsp = BitReader::new(src_cr_wsp, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
+    let mut r_cr_wsp = BitReader::new(
+        src_cr_wsp,
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
     let mut eng_cr_wsp = ParserEngine::new(&schema, &mut r_cr_wsp);
-    assert!(eng_cr_wsp.match_single_delim_tokens_with_case(&[DelimToken::WSP], false).is_ok());
+    assert!(eng_cr_wsp
+        .match_single_delim_tokens_with_case(&[DelimToken::WSP], false)
+        .is_ok());
     // Next 8 bits on the cursor must equal `b'X'`.
     assert_eq!(eng_cr_wsp.reader.read_bits(8).unwrap() as u8, b'X');
 
     // Multi-byte UTF-8 `CharRef(0x20AC)` (`'€'`) constructed from `&str::as_bytes()` succeeds.
     let euro_bytes = "\u{20AC}".as_bytes(); // 0xE2, 0x82, 0xAC
     let src_euro = SliceByteSource::new(euro_bytes);
-    let mut r_euro = BitReader::new(src_euro, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
+    let mut r_euro = BitReader::new(
+        src_euro,
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
     let mut eng_euro = ParserEngine::new(&schema, &mut r_euro);
-    assert!(eng_euro.match_single_delim_tokens_with_case(&[DelimToken::CharRef(0x20AC)], false).is_ok());
+    assert!(eng_euro
+        .match_single_delim_tokens_with_case(&[DelimToken::CharRef(0x20AC)], false)
+        .is_ok());
 
     // Corrupted third UTF-8 byte (`0x00` instead of `0xAC`) fails `CharRef(0x20AC)`.
     let euro_bad_bytes = b"\xE2\x82\x00";
     let src_euro_bad = SliceByteSource::new(euro_bad_bytes);
-    let mut r_euro_bad = BitReader::new(src_euro_bad, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
+    let mut r_euro_bad = BitReader::new(
+        src_euro_bad,
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
     let mut eng_euro_bad = ParserEngine::new(&schema, &mut r_euro_bad);
-    assert!(eng_euro_bad.match_single_delim_tokens_with_case(&[DelimToken::CharRef(0x20AC)], false).is_err());
+    assert!(eng_euro_bad
+        .match_single_delim_tokens_with_case(&[DelimToken::CharRef(0x20AC)], false)
+        .is_err());
 
     // Surrogate code point `0xD800` fails immediately because `char::from_u32(0xD800)` is `None`.
     let empty_bytes = b"";
     let src_empty = SliceByteSource::new(empty_bytes);
-    let mut r_empty = BitReader::new(src_empty, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
+    let mut r_empty = BitReader::new(
+        src_empty,
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
     let mut eng_empty = ParserEngine::new(&schema, &mut r_empty);
-    assert!(eng_empty.match_single_delim_tokens_with_case(&[DelimToken::CharRef(0xD800)], false).is_err());
+    assert!(eng_empty
+        .match_single_delim_tokens_with_case(&[DelimToken::CharRef(0xD800)], false)
+        .is_err());
 
     // Exhaustive malformed entity syntax checks in `parse_single_delim_tokens`:
     // non-numeric `%#...;`, `u32` overflow, invalid hex digits, unknown entity name, and truncated `%#`/`%`.
@@ -772,9 +1053,69 @@ fn test_evaluate_property_str_at_expressions_and_literals() {
 
     // `PropertySyntax::parse` distinguishes escaped `{{`, unterminated `{...`, and plain literals.
     // Escaped `{{` yields `Literal("{escaped")`.
-    assert_eq!(dfdl_core::expr::PropertySyntax::parse("{{escaped"), dfdl_core::expr::PropertySyntax::Literal("{escaped"));
+    assert_eq!(
+        dfdl_core::expr::PropertySyntax::parse("{{escaped"),
+        dfdl_core::expr::PropertySyntax::Literal("{escaped")
+    );
     // Unclosed `{` classifies as `UnterminatedExpression` preserving raw text for error reporting.
-    assert_eq!(dfdl_core::expr::PropertySyntax::parse("{unescaped"), dfdl_core::expr::PropertySyntax::UnterminatedExpression("{unescaped"));
+    assert_eq!(
+        dfdl_core::expr::PropertySyntax::parse("{unescaped"),
+        dfdl_core::expr::PropertySyntax::UnterminatedExpression("{unescaped")
+    );
     // Plain text yields `Literal("literal")`.
-    assert_eq!(dfdl_core::expr::PropertySyntax::parse("literal"), dfdl_core::expr::PropertySyntax::Literal("literal"));
+    assert_eq!(
+        dfdl_core::expr::PropertySyntax::parse("literal"),
+        dfdl_core::expr::PropertySyntax::Literal("literal")
+    );
+}
+
+/// Verifies Wave 8 parser conformance fixes:
+/// - `peek_only_separators_to_group_end` stops at unmirrored `in_scope_terminators`.
+/// - `EncodingKind::Ucs2Be` / `Ucs2Le` resolve to 16-bit BMP code units without surrogate folding.
+#[test]
+fn test_wave8_unmirrored_terminator_and_ucs2() {
+    use dfdl_hir::builder::SchemaBuilder;
+    use dfdl_hir::ir::{CompiledElement, CompiledType, ResolvedProperties, TermKind};
+    use dfdl_sir::semantic::InScopeDelimiter;
+    let mut builder = SchemaBuilder::new();
+    let root_id = builder
+        .add_term_with_props(
+            dfdl_core::types::QName::local("root"),
+            TermKind::Element(CompiledElement {
+                name: dfdl_core::types::QName::local("root"),
+                type_ir: CompiledType::Simple(dfdl_core::infoset::DfdlSimpleType::String),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties::default(),
+        )
+        .unwrap();
+    builder.set_root(root_id);
+    let schema = builder.build_semantic().unwrap();
+    let data = b",,;rest";
+    let src = SliceByteSource::new(data);
+    let mut reader = BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
+    let mut eng = ParserEngine::new(&schema, &mut reader);
+    eng.delim_scope.in_scope_terminators.push(InScopeDelimiter {
+        text: String::from(";"),
+        ignore_case: false,
+        encoding: dfdl_core::encoding::EncodingKind::Utf8,
+        compiled: None,
+        mirrored_in_delimiters: false,
+    });
+    assert!(eng.peek_only_separators_to_group_end(","));
+    // Pure lookahead: reader cursor must stay at bit 0.
+    assert_eq!(eng.reader.position().0, 0);
+
+    // UCS-2BE / UCS-2LE char width is fixed 16-bit BMP.
+    assert_eq!(
+        dfdl_core::encoding::encoding_char_width_bits(dfdl_core::encoding::EncodingKind::Ucs2Be),
+        16
+    );
+    assert_eq!(
+        dfdl_core::encoding::encoding_char_width_bits(dfdl_core::encoding::EncodingKind::Ucs2Le),
+        16
+    );
 }

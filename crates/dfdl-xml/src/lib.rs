@@ -23,6 +23,7 @@
 //! - [DFDL 1.0 §7](https://daffodil.apache.org/docs/dfdl/#_Toc62570076)
 
 #![no_std]
+#![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
 extern crate alloc;

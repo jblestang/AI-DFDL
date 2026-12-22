@@ -33,8 +33,8 @@ mod nil_checks;
 mod occurrence_checks;
 
 use dfdl_core::error::DFDLResult;
-use dfdl_hir::properties::{PropertyScope, PropertyStore};
 use dfdl_hir::ir::CompiledType;
+use dfdl_hir::properties::{PropertyScope, PropertyStore};
 
 use crate::compiler::SchemaCompiler;
 use crate::xsd_ast::{XsdElement, XsdSchema};
@@ -75,18 +75,53 @@ impl SchemaCompiler<'_> {
         elem_scope: &PropertyScope<'_>,
     ) -> DFDLResult<()> {
         // 1. Validate XML Schema value facets and static minOccurs/maxOccurs constraints.
-        self.validate_pre_resolution_facets_and_occurs(elem, compiled_type, effective_elem_props, elem_scope)?;
+        self.validate_pre_resolution_facets_and_occurs(
+            elem,
+            compiled_type,
+            effective_elem_props,
+            elem_scope,
+        )?;
         // 2. Cache input/output calculation presence; `has_ivc` relaxes physical bitstream framing rules.
-        let has_ivc = effective_elem_props.get_property("inputValueCalc").is_some();
-        let has_ovc = effective_elem_props.get_property("outputValueCalc").is_some();
+        let has_ivc = effective_elem_props
+            .get_property("inputValueCalc")
+            .is_some();
+        let has_ovc = effective_elem_props
+            .get_property("outputValueCalc")
+            .is_some();
         // 3. Validate representation, lengthKind compatibility, delimiters, and hexBinary/BLOB constraints.
-        self.validate_pre_resolution_representation_lengths(elem, compiled_type, effective_elem_props, elem_scope, has_ivc)?;
+        self.validate_pre_resolution_representation_lengths(
+            elem,
+            compiled_type,
+            effective_elem_props,
+            elem_scope,
+            has_ivc,
+        )?;
         // 4. Validate nilKind/nilValue consistency when the element is nillable.
-        Self::validate_pre_resolution_nillable(elem, compiled_type, effective_elem_props, elem_scope, has_ivc)?;
+        Self::validate_pre_resolution_nillable(
+            elem,
+            compiled_type,
+            effective_elem_props,
+            elem_scope,
+            has_ivc,
+        )?;
         // 5. Validate inputValueCalc/outputValueCalc constraints and dynamic occursCount expressions.
-        self.validate_pre_resolution_calcs_and_occurs_expr(schema, elem, compiled_type, effective_elem_props, has_ivc, has_ovc)?;
+        self.validate_pre_resolution_calcs_and_occurs_expr(
+            schema,
+            elem,
+            compiled_type,
+            effective_elem_props,
+            has_ivc,
+            has_ovc,
+        )?;
         // 6. Enforce mandatory framing properties (`lengthKind`, `representation`, symmetric skips, `length`).
-        self.validate_pre_resolution_required_lengths(schema, elem, is_ref, compiled_type, effective_elem_props, elem_scope)?;
+        self.validate_pre_resolution_required_lengths(
+            schema,
+            elem,
+            is_ref,
+            compiled_type,
+            effective_elem_props,
+            elem_scope,
+        )?;
         Ok(())
     }
 }

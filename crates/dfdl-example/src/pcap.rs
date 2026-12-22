@@ -76,7 +76,10 @@ impl fmt::Display for PcapError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::UnexpectedEof { expected, actual } => {
-                write!(f, "Unexpected EOF: expected at least {expected} bytes, found {actual}")
+                write!(
+                    f,
+                    "Unexpected EOF: expected at least {expected} bytes, found {actual}"
+                )
             }
             Self::InvalidMagic(m) => write!(f, "Invalid PCAP magic number: 0x{m:08x}"),
             Self::UnsupportedLinkType(lt) => write!(f, "Unsupported link layer type: {lt}"),
@@ -437,7 +440,9 @@ pub fn parse_pcap_packets<'a>(
 pub fn extract_udp_payload(frame: &[u8]) -> Result<&[u8], PcapError> {
     // Ethernet II header is 14 bytes: 6B dst MAC + 6B src MAC + 2B EtherType.
     if frame.len() < 14 {
-        return Err(PcapError::InvalidEthernetFrame("Frame shorter than 14 bytes"));
+        return Err(PcapError::InvalidEthernetFrame(
+            "Frame shorter than 14 bytes",
+        ));
     }
 
     // EtherType at bytes 12..14 must be 0x0800 (IPv4) in network byte order.
@@ -453,7 +458,9 @@ pub fn extract_udp_payload(frame: &[u8]) -> Result<&[u8], PcapError> {
         .get(14..)
         .ok_or(PcapError::InvalidEthernetFrame("Missing IP payload"))?;
     if ip_data.len() < 20 {
-        return Err(PcapError::InvalidIpPacket("IPv4 header shorter than 20 bytes"));
+        return Err(PcapError::InvalidIpPacket(
+            "IPv4 header shorter than 20 bytes",
+        ));
     }
 
     // Byte 0 packs IP version (high nibble) and IHL in 32-bit words (low nibble).
@@ -492,13 +499,19 @@ pub fn extract_udp_payload(frame: &[u8]) -> Result<&[u8], PcapError> {
     // Read UDP total length (header + payload, in bytes) at bytes 4..6 of UDP header.
     let udp_len = read_u16(udp_data, 4, false)? as usize;
     if udp_len < 8 {
-        return Err(PcapError::InvalidUdpDatagram("UDP length less than 8 bytes"));
+        return Err(PcapError::InvalidUdpDatagram(
+            "UDP length less than 8 bytes",
+        ));
     }
 
     // Compute exact UDP payload span [8 .. udp_len) to strip trailing Ethernet padding.
     let payload_len = match udp_len.checked_sub(8) {
         Some(l) => l,
-        None => return Err(PcapError::InvalidUdpDatagram("UDP length arithmetic underflow")),
+        None => {
+            return Err(PcapError::InvalidUdpDatagram(
+                "UDP length arithmetic underflow",
+            ))
+        }
     };
 
     let payload_end = match 8usize.checked_add(payload_len) {

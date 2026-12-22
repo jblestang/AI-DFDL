@@ -11,8 +11,8 @@
 )]
 
 use dfdl_example::{
-    compile_adexp_schema, infoset_to_xml, parse_adexp_message,
-    parse_and_validate_adexp_message, AdexpMessageView, AdexpOccurrenceError,
+    compile_adexp_schema, infoset_to_xml, parse_adexp_message, parse_and_validate_adexp_message,
+    AdexpMessageView, AdexpOccurrenceError,
 };
 
 // =========================================================================
@@ -362,7 +362,6 @@ pub const IFPL_ANNEX_F_EX2: &str = r###"-TITLE IFPL -BEGIN ADDR -FAC LIIRZEZX -F
 /// Standard EUROCONTROL ADEXP example: IFPL_ANNEX_F_EX3
 pub const IFPL_ANNEX_F_EX3: &str = r###"-TITLE IFPL-BEGIN ADDR-FAC LIIRZEZX-FAC CFMUTACT-FAC EDDAYGCD-FAC LSASFPLS-FAC LSAZZQZX-FAC LSAZZQZG-FAC LIPPZQZX-FAC LIIRZPZM-FAC LIPPZEZA-FAC EDDZYNYS-FAC LYZZEDXX-FAC EDDFYQYX-FAC EDGGZQZA-FAC LYZZEEXX-FAC EDDAYGLZ-FAC EDDXYIYT-FAC LAAAZQZX-FAC LDZOZQZY-FAC LDZOZQZX-FAC LDZOZQZQ-FAC EDUUZQZA-FAC LGMDZQZI-FAC LGGGZQZQ-FAC LGGGYKYX-FAC LGTSZTZX-FAC LGTSZAZX-FAC LGGGZQZB-FAC LGTSZPZX-FAC LYZZCGXX-FAC LYZZEBXX-END ADDR-ADEP EDDF-ADES LGTS-ARCID KIM1-ARCTYP B738-CEQPT SDGRWY-EOBD 170729-EOBT 0715-FILTIM 280832-IFPLID AT00441635-ORIGIN -NETWORKTYPE SITA -FAC FRAOXLH-SEQPT C-WKTRC M-PBN B2-REG DABHM-SEL KMGJ-SRC FPL-TTLEET 0210-RFL F330-SPEED N0417-FLTRUL I-FLTTYP S-ROUTE N0417F330 ANEKI8L ANEKI Y163 NATOR UN850 TRA UP131 RESIA Q333BABAG UN606 PEVAL DCT PETAK UL607 PINDO UM603 EDASI-ALTRNT1 LBSF-BEGIN RTEPTS-PT -PTID EDDF -FL F004 -ETO 170729073000-PT -PTID RID -FL F100 -ETO 170729073404-PT -PTID ANEKI -FL F210 -ETO 170729073856-PT -PTID NEKLO -FL F214 -ETO 170729073911-PT -PTID BADLI -FL F248 -ETO 170729074118-PT -PTID PABLA -FL F279 -ETO 170729074348-PT -PTID HERBI -FL F308 -ETO 170729074624-PT -PTID NATOR -FL F330 -ETO 170729074911-PT -PTID TITIX -FL F330 -ETO 170729075154-PT -PTID TRA -FL F330 -ETO 170729075323-PT -PTID ARGAX -FL F330 -ETO 170729080055-PT -PTID RESIA -FL F330 -ETO 170729080731-PT -PTID UNTAD -FL F330 -ETO 170729081243-PT -PTID DIKEM -FL F330 -ETO 170729081627-PT -PTID ROKIB -FL F330 -ETO 170729081824-PT -PTID BABAG -FL F330 -ETO 170729082816-PT -PTID PEVAL -FL F330 -ETO 170729082916-PT -PTID PETAK -FL F330 -ETO 170729091754-PT -PTID PINDO -FL F330 -ETO 170729093322-PT -PTID EDASI -FL F165 -ETO 170729094347-PT -PTID LGTS -FL F000 -ETO 170729095713-END RTEPTS-SID ANEKI8L-ATSRT Y163 ANEKI NATOR-ATSRT UN850 NATOR TRA-ATSRT UP131 TRA RESIA-ATSRT Q333 RESIA BABAG-ATSRT UN606 BABAG PEVAL-DCT PEVAL PETAK-ATSRT UL607 PETAK PINDO-ATSRT UM603 PINDO EDASI"###;
 
-
 #[test]
 fn test_compile_adexp_schema_all_roots() {
     let roots = ["AdexpMessage", "AdexpStream"];
@@ -379,11 +378,18 @@ fn test_ifpl_annex_e() {
     let doc = parse_adexp_message(&schema, IFPL_ANNEX_E.as_bytes())
         .unwrap_or_else(|e| panic!("Failed to parse IFPL_ANNEX_E: {:?}", e));
     let xml = infoset_to_xml(&doc);
-    assert!(xml.contains("<tag>TITLE</tag>"), "Every ADEXP message must contain TITLE");
+    assert!(
+        xml.contains("<tag>TITLE</tag>"),
+        "Every ADEXP message must contain TITLE"
+    );
     let view = AdexpMessageView::from_infoset(&doc).expect("construct AdexpMessageView");
     assert!(!view.title.is_empty(), "Title must not be empty");
     assert!(!view.fields.is_empty(), "Fields list must not be empty");
-    println!("IFPL_ANNEX_E: title={}, field_count={}", view.title, view.fields.len());
+    println!(
+        "IFPL_ANNEX_E: title={}, field_count={}",
+        view.title,
+        view.fields.len()
+    );
 }
 
 #[test]
@@ -392,11 +398,18 @@ fn test_sam_annex_e() {
     let doc = parse_adexp_message(&schema, SAM_ANNEX_E.as_bytes())
         .unwrap_or_else(|e| panic!("Failed to parse SAM_ANNEX_E: {:?}", e));
     let xml = infoset_to_xml(&doc);
-    assert!(xml.contains("<tag>TITLE</tag>"), "Every ADEXP message must contain TITLE");
+    assert!(
+        xml.contains("<tag>TITLE</tag>"),
+        "Every ADEXP message must contain TITLE"
+    );
     let view = AdexpMessageView::from_infoset(&doc).expect("construct AdexpMessageView");
     assert!(!view.title.is_empty(), "Title must not be empty");
     assert!(!view.fields.is_empty(), "Fields list must not be empty");
-    println!("SAM_ANNEX_E: title={}, field_count={}", view.title, view.fields.len());
+    println!(
+        "SAM_ANNEX_E: title={}, field_count={}",
+        view.title,
+        view.fields.len()
+    );
 }
 
 #[test]
@@ -405,11 +418,18 @@ fn test_hop_annex_e() {
     let doc = parse_adexp_message(&schema, HOP_ANNEX_E.as_bytes())
         .unwrap_or_else(|e| panic!("Failed to parse HOP_ANNEX_E: {:?}", e));
     let xml = infoset_to_xml(&doc);
-    assert!(xml.contains("<tag>TITLE</tag>"), "Every ADEXP message must contain TITLE");
+    assert!(
+        xml.contains("<tag>TITLE</tag>"),
+        "Every ADEXP message must contain TITLE"
+    );
     let view = AdexpMessageView::from_infoset(&doc).expect("construct AdexpMessageView");
     assert!(!view.title.is_empty(), "Title must not be empty");
     assert!(!view.fields.is_empty(), "Fields list must not be empty");
-    println!("HOP_ANNEX_E: title={}, field_count={}", view.title, view.fields.len());
+    println!(
+        "HOP_ANNEX_E: title={}, field_count={}",
+        view.title,
+        view.fields.len()
+    );
 }
 
 #[test]
@@ -418,11 +438,18 @@ fn test_act_annex_e() {
     let doc = parse_adexp_message(&schema, ACT_ANNEX_E.as_bytes())
         .unwrap_or_else(|e| panic!("Failed to parse ACT_ANNEX_E: {:?}", e));
     let xml = infoset_to_xml(&doc);
-    assert!(xml.contains("<tag>TITLE</tag>"), "Every ADEXP message must contain TITLE");
+    assert!(
+        xml.contains("<tag>TITLE</tag>"),
+        "Every ADEXP message must contain TITLE"
+    );
     let view = AdexpMessageView::from_infoset(&doc).expect("construct AdexpMessageView");
     assert!(!view.title.is_empty(), "Title must not be empty");
     assert!(!view.fields.is_empty(), "Fields list must not be empty");
-    println!("ACT_ANNEX_E: title={}, field_count={}", view.title, view.fields.len());
+    println!(
+        "ACT_ANNEX_E: title={}, field_count={}",
+        view.title,
+        view.fields.len()
+    );
 }
 
 #[test]
@@ -431,11 +458,18 @@ fn test_xrq_annex_e() {
     let doc = parse_adexp_message(&schema, XRQ_ANNEX_E.as_bytes())
         .unwrap_or_else(|e| panic!("Failed to parse XRQ_ANNEX_E: {:?}", e));
     let xml = infoset_to_xml(&doc);
-    assert!(xml.contains("<tag>TITLE</tag>"), "Every ADEXP message must contain TITLE");
+    assert!(
+        xml.contains("<tag>TITLE</tag>"),
+        "Every ADEXP message must contain TITLE"
+    );
     let view = AdexpMessageView::from_infoset(&doc).expect("construct AdexpMessageView");
     assert!(!view.title.is_empty(), "Title must not be empty");
     assert!(!view.fields.is_empty(), "Fields list must not be empty");
-    println!("XRQ_ANNEX_E: title={}, field_count={}", view.title, view.fields.len());
+    println!(
+        "XRQ_ANNEX_E: title={}, field_count={}",
+        view.title,
+        view.fields.len()
+    );
 }
 
 #[test]
@@ -444,11 +478,18 @@ fn test_acp_annex_e() {
     let doc = parse_adexp_message(&schema, ACP_ANNEX_E.as_bytes())
         .unwrap_or_else(|e| panic!("Failed to parse ACP_ANNEX_E: {:?}", e));
     let xml = infoset_to_xml(&doc);
-    assert!(xml.contains("<tag>TITLE</tag>"), "Every ADEXP message must contain TITLE");
+    assert!(
+        xml.contains("<tag>TITLE</tag>"),
+        "Every ADEXP message must contain TITLE"
+    );
     let view = AdexpMessageView::from_infoset(&doc).expect("construct AdexpMessageView");
     assert!(!view.title.is_empty(), "Title must not be empty");
     assert!(!view.fields.is_empty(), "Fields list must not be empty");
-    println!("ACP_ANNEX_E: title={}, field_count={}", view.title, view.fields.len());
+    println!(
+        "ACP_ANNEX_E: title={}, field_count={}",
+        view.title,
+        view.fields.len()
+    );
 }
 
 #[test]
@@ -457,11 +498,18 @@ fn test_cram_annex_e() {
     let doc = parse_adexp_message(&schema, CRAM_ANNEX_E.as_bytes())
         .unwrap_or_else(|e| panic!("Failed to parse CRAM_ANNEX_E: {:?}", e));
     let xml = infoset_to_xml(&doc);
-    assert!(xml.contains("<tag>TITLE</tag>"), "Every ADEXP message must contain TITLE");
+    assert!(
+        xml.contains("<tag>TITLE</tag>"),
+        "Every ADEXP message must contain TITLE"
+    );
     let view = AdexpMessageView::from_infoset(&doc).expect("construct AdexpMessageView");
     assert!(!view.title.is_empty(), "Title must not be empty");
     assert!(!view.fields.is_empty(), "Fields list must not be empty");
-    println!("CRAM_ANNEX_E: title={}, field_count={}", view.title, view.fields.len());
+    println!(
+        "CRAM_ANNEX_E: title={}, field_count={}",
+        view.title,
+        view.fields.len()
+    );
 }
 
 #[test]
@@ -470,11 +518,18 @@ fn test_iafp_annex_e() {
     let doc = parse_adexp_message(&schema, IAFP_ANNEX_E.as_bytes())
         .unwrap_or_else(|e| panic!("Failed to parse IAFP_ANNEX_E: {:?}", e));
     let xml = infoset_to_xml(&doc);
-    assert!(xml.contains("<tag>TITLE</tag>"), "Every ADEXP message must contain TITLE");
+    assert!(
+        xml.contains("<tag>TITLE</tag>"),
+        "Every ADEXP message must contain TITLE"
+    );
     let view = AdexpMessageView::from_infoset(&doc).expect("construct AdexpMessageView");
     assert!(!view.title.is_empty(), "Title must not be empty");
     assert!(!view.fields.is_empty(), "Fields list must not be empty");
-    println!("IAFP_ANNEX_E: title={}, field_count={}", view.title, view.fields.len());
+    println!(
+        "IAFP_ANNEX_E: title={}, field_count={}",
+        view.title,
+        view.fields.len()
+    );
 }
 
 #[test]
@@ -483,11 +538,18 @@ fn test_fsa_dep_annex_e() {
     let doc = parse_adexp_message(&schema, FSA_DEP_ANNEX_E.as_bytes())
         .unwrap_or_else(|e| panic!("Failed to parse FSA_DEP_ANNEX_E: {:?}", e));
     let xml = infoset_to_xml(&doc);
-    assert!(xml.contains("<tag>TITLE</tag>"), "Every ADEXP message must contain TITLE");
+    assert!(
+        xml.contains("<tag>TITLE</tag>"),
+        "Every ADEXP message must contain TITLE"
+    );
     let view = AdexpMessageView::from_infoset(&doc).expect("construct AdexpMessageView");
     assert!(!view.title.is_empty(), "Title must not be empty");
     assert!(!view.fields.is_empty(), "Fields list must not be empty");
-    println!("FSA_DEP_ANNEX_E: title={}, field_count={}", view.title, view.fields.len());
+    println!(
+        "FSA_DEP_ANNEX_E: title={}, field_count={}",
+        view.title,
+        view.fields.len()
+    );
 }
 
 #[test]
@@ -496,11 +558,18 @@ fn test_fsa_enroute_geo_annex_e() {
     let doc = parse_adexp_message(&schema, FSA_ENROUTE_GEO_ANNEX_E.as_bytes())
         .unwrap_or_else(|e| panic!("Failed to parse FSA_ENROUTE_GEO_ANNEX_E: {:?}", e));
     let xml = infoset_to_xml(&doc);
-    assert!(xml.contains("<tag>TITLE</tag>"), "Every ADEXP message must contain TITLE");
+    assert!(
+        xml.contains("<tag>TITLE</tag>"),
+        "Every ADEXP message must contain TITLE"
+    );
     let view = AdexpMessageView::from_infoset(&doc).expect("construct AdexpMessageView");
     assert!(!view.title.is_empty(), "Title must not be empty");
     assert!(!view.fields.is_empty(), "Fields list must not be empty");
-    println!("FSA_ENROUTE_GEO_ANNEX_E: title={}, field_count={}", view.title, view.fields.len());
+    println!(
+        "FSA_ENROUTE_GEO_ANNEX_E: title={}, field_count={}",
+        view.title,
+        view.fields.len()
+    );
 }
 
 #[test]
@@ -509,11 +578,18 @@ fn test_fsa_stay_annex_e() {
     let doc = parse_adexp_message(&schema, FSA_STAY_ANNEX_E.as_bytes())
         .unwrap_or_else(|e| panic!("Failed to parse FSA_STAY_ANNEX_E: {:?}", e));
     let xml = infoset_to_xml(&doc);
-    assert!(xml.contains("<tag>TITLE</tag>"), "Every ADEXP message must contain TITLE");
+    assert!(
+        xml.contains("<tag>TITLE</tag>"),
+        "Every ADEXP message must contain TITLE"
+    );
     let view = AdexpMessageView::from_infoset(&doc).expect("construct AdexpMessageView");
     assert!(!view.title.is_empty(), "Title must not be empty");
     assert!(!view.fields.is_empty(), "Fields list must not be empty");
-    println!("FSA_STAY_ANNEX_E: title={}, field_count={}", view.title, view.fields.len());
+    println!(
+        "FSA_STAY_ANNEX_E: title={}, field_count={}",
+        view.title,
+        view.fields.len()
+    );
 }
 
 #[test]
@@ -522,11 +598,18 @@ fn test_apr_dest_annex_e() {
     let doc = parse_adexp_message(&schema, APR_DEST_ANNEX_E.as_bytes())
         .unwrap_or_else(|e| panic!("Failed to parse APR_DEST_ANNEX_E: {:?}", e));
     let xml = infoset_to_xml(&doc);
-    assert!(xml.contains("<tag>TITLE</tag>"), "Every ADEXP message must contain TITLE");
+    assert!(
+        xml.contains("<tag>TITLE</tag>"),
+        "Every ADEXP message must contain TITLE"
+    );
     let view = AdexpMessageView::from_infoset(&doc).expect("construct AdexpMessageView");
     assert!(!view.title.is_empty(), "Title must not be empty");
     assert!(!view.fields.is_empty(), "Fields list must not be empty");
-    println!("APR_DEST_ANNEX_E: title={}, field_count={}", view.title, view.fields.len());
+    println!(
+        "APR_DEST_ANNEX_E: title={}, field_count={}",
+        view.title,
+        view.fields.len()
+    );
 }
 
 #[test]
@@ -535,11 +618,18 @@ fn test_apr_pos_annex_e() {
     let doc = parse_adexp_message(&schema, APR_POS_ANNEX_E.as_bytes())
         .unwrap_or_else(|e| panic!("Failed to parse APR_POS_ANNEX_E: {:?}", e));
     let xml = infoset_to_xml(&doc);
-    assert!(xml.contains("<tag>TITLE</tag>"), "Every ADEXP message must contain TITLE");
+    assert!(
+        xml.contains("<tag>TITLE</tag>"),
+        "Every ADEXP message must contain TITLE"
+    );
     let view = AdexpMessageView::from_infoset(&doc).expect("construct AdexpMessageView");
     assert!(!view.title.is_empty(), "Title must not be empty");
     assert!(!view.fields.is_empty(), "Fields list must not be empty");
-    println!("APR_POS_ANNEX_E: title={}, field_count={}", view.title, view.fields.len());
+    println!(
+        "APR_POS_ANNEX_E: title={}, field_count={}",
+        view.title,
+        view.fields.len()
+    );
 }
 
 #[test]
@@ -548,11 +638,18 @@ fn test_cam_annex_e() {
     let doc = parse_adexp_message(&schema, CAM_ANNEX_E.as_bytes())
         .unwrap_or_else(|e| panic!("Failed to parse CAM_ANNEX_E: {:?}", e));
     let xml = infoset_to_xml(&doc);
-    assert!(xml.contains("<tag>TITLE</tag>"), "Every ADEXP message must contain TITLE");
+    assert!(
+        xml.contains("<tag>TITLE</tag>"),
+        "Every ADEXP message must contain TITLE"
+    );
     let view = AdexpMessageView::from_infoset(&doc).expect("construct AdexpMessageView");
     assert!(!view.title.is_empty(), "Title must not be empty");
     assert!(!view.fields.is_empty(), "Fields list must not be empty");
-    println!("CAM_ANNEX_E: title={}, field_count={}", view.title, view.fields.len());
+    println!(
+        "CAM_ANNEX_E: title={}, field_count={}",
+        view.title,
+        view.fields.len()
+    );
 }
 
 #[test]
@@ -561,11 +658,18 @@ fn test_ifpl_annex_f_ex1() {
     let doc = parse_adexp_message(&schema, IFPL_ANNEX_F_EX1.as_bytes())
         .unwrap_or_else(|e| panic!("Failed to parse IFPL_ANNEX_F_EX1: {:?}", e));
     let xml = infoset_to_xml(&doc);
-    assert!(xml.contains("<tag>TITLE</tag>"), "Every ADEXP message must contain TITLE");
+    assert!(
+        xml.contains("<tag>TITLE</tag>"),
+        "Every ADEXP message must contain TITLE"
+    );
     let view = AdexpMessageView::from_infoset(&doc).expect("construct AdexpMessageView");
     assert!(!view.title.is_empty(), "Title must not be empty");
     assert!(!view.fields.is_empty(), "Fields list must not be empty");
-    println!("IFPL_ANNEX_F_EX1: title={}, field_count={}", view.title, view.fields.len());
+    println!(
+        "IFPL_ANNEX_F_EX1: title={}, field_count={}",
+        view.title,
+        view.fields.len()
+    );
 }
 
 #[test]
@@ -574,11 +678,18 @@ fn test_ifpl_annex_f_ex2() {
     let doc = parse_adexp_message(&schema, IFPL_ANNEX_F_EX2.as_bytes())
         .unwrap_or_else(|e| panic!("Failed to parse IFPL_ANNEX_F_EX2: {:?}", e));
     let xml = infoset_to_xml(&doc);
-    assert!(xml.contains("<tag>TITLE</tag>"), "Every ADEXP message must contain TITLE");
+    assert!(
+        xml.contains("<tag>TITLE</tag>"),
+        "Every ADEXP message must contain TITLE"
+    );
     let view = AdexpMessageView::from_infoset(&doc).expect("construct AdexpMessageView");
     assert!(!view.title.is_empty(), "Title must not be empty");
     assert!(!view.fields.is_empty(), "Fields list must not be empty");
-    println!("IFPL_ANNEX_F_EX2: title={}, field_count={}", view.title, view.fields.len());
+    println!(
+        "IFPL_ANNEX_F_EX2: title={}, field_count={}",
+        view.title,
+        view.fields.len()
+    );
 }
 
 #[test]
@@ -587,13 +698,19 @@ fn test_ifpl_annex_f_ex3() {
     let doc = parse_adexp_message(&schema, IFPL_ANNEX_F_EX3.as_bytes())
         .unwrap_or_else(|e| panic!("Failed to parse IFPL_ANNEX_F_EX3: {:?}", e));
     let xml = infoset_to_xml(&doc);
-    assert!(xml.contains("<tag>TITLE</tag>"), "Every ADEXP message must contain TITLE");
+    assert!(
+        xml.contains("<tag>TITLE</tag>"),
+        "Every ADEXP message must contain TITLE"
+    );
     let view = AdexpMessageView::from_infoset(&doc).expect("construct AdexpMessageView");
     assert!(!view.title.is_empty(), "Title must not be empty");
     assert!(!view.fields.is_empty(), "Fields list must not be empty");
-    println!("IFPL_ANNEX_F_EX3: title={}, field_count={}", view.title, view.fields.len());
+    println!(
+        "IFPL_ANNEX_F_EX3: title={}, field_count={}",
+        view.title,
+        view.fields.len()
+    );
 }
-
 
 #[test]
 fn test_adexp_semantic_view_and_field_lookup() {
@@ -627,7 +744,10 @@ fn test_adexp_ifpl_multiple_fac_addresses() {
 
     // Verify multiple -FAC subfields in -BEGIN ADDR ... -END ADDR list
     let fac_list = view.get_all("FAC");
-    assert!(!fac_list.is_empty(), "Must contain multiple FAC address entries");
+    assert!(
+        !fac_list.is_empty(),
+        "Must contain multiple FAC address entries"
+    );
     assert!(fac_list.contains(&"CFMUTACT"));
     assert!(fac_list.contains(&"EGZYTTTE"));
 }
@@ -684,7 +804,10 @@ fn test_adexp_unexpected_multiple_occurrences_rejection() {
     // 1. Duplicate -ARCID tag (flight identification can only occur once)
     let bad_arcid = "-TITLE SAM -ARCID AMC101 -ARCID AMC999 -ADEP EGLL -ADES LMML -EOBD 170728 -EOBT 0945 -CTOT 1240 -REGUL LMMLA01 -TAXITIME 0020 -REGCAUSE WA 84";
     let res = parse_and_validate_adexp_message(&schema, bad_arcid.as_bytes());
-    assert!(res.is_err(), "Duplicate -ARCID must be rejected by occurrence validation");
+    assert!(
+        res.is_err(),
+        "Duplicate -ARCID must be rejected by occurrence validation"
+    );
     let err_str = res.err().unwrap().to_string();
     assert!(
         err_str.contains("Unexpected multiple occurrences of tag 'ARCID'"),
@@ -715,7 +838,8 @@ fn test_adexp_unexpected_multiple_occurrences_rejection() {
     );
 
     // 4. Missing mandatory -TITLE tag
-    let doc_no_title = parse_adexp_message(&schema, b"-ARCID AMC101 -ADEP EGLL").expect("parse fields");
+    let doc_no_title =
+        parse_adexp_message(&schema, b"-ARCID AMC101 -ADEP EGLL").expect("parse fields");
     let view_no_title = AdexpMessageView::from_infoset(&doc_no_title).expect("view");
     let val_res = view_no_title.validate_occurrences();
     assert!(val_res.is_err());
@@ -766,12 +890,14 @@ fn test_adexp_title_specific_field_validation() {
     let schema = compile_adexp_schema(Some("AdexpMessage")).expect("compile schema");
 
     // SAM message requires CTOT and REGUL
-    let valid_sam = parse_and_validate_adexp_message(&schema, SAM_ANNEX_E.as_bytes()).expect("valid SAM");
+    let valid_sam =
+        parse_and_validate_adexp_message(&schema, SAM_ANNEX_E.as_bytes()).expect("valid SAM");
     assert!(valid_sam.validate_for_title().is_ok());
 
     // Incomplete SAM (missing CTOT)
     let incomplete_sam = "-TITLE SAM -ARCID AMC101 -IFPLID AA12345678 -ADEP EGLL -ADES LMML -EOBD 170728 -EOBT 0945 -REGUL LMMLA01";
-    let view_inc = parse_and_validate_adexp_message(&schema, incomplete_sam.as_bytes()).expect("parse");
+    let view_inc =
+        parse_and_validate_adexp_message(&schema, incomplete_sam.as_bytes()).expect("parse");
     let err = view_inc.validate_for_title().unwrap_err();
     assert_eq!(
         err,
@@ -863,9 +989,14 @@ fn test_adexp_structured_fields_extraction() {
     let schema = compile_adexp_schema(Some("AdexpMessage")).expect("compile schema");
 
     // 1. Structured Route Points in IFPL (Annex E)
-    let view_ifpl = parse_and_validate_adexp_message(&schema, IFPL_ANNEX_E.as_bytes()).expect("parse IFPL");
+    let view_ifpl =
+        parse_and_validate_adexp_message(&schema, IFPL_ANNEX_E.as_bytes()).expect("parse IFPL");
     let points = view_ifpl.get_route_points();
-    assert_eq!(points.len(), 25, "IFPL Annex E contains exactly 25 route points");
+    assert_eq!(
+        points.len(),
+        25,
+        "IFPL Annex E contains exactly 25 route points"
+    );
     assert_eq!(points[0].ptid, "EIDW");
     assert_eq!(points[0].fl.as_deref(), Some("F002"));
     assert_eq!(points[0].eto.as_deref(), Some("170728093200"));
@@ -882,7 +1013,8 @@ fn test_adexp_structured_fields_extraction() {
     assert_eq!(origins[0].fac, "EIDWEINU");
 
     // 2. Structured Route Points in XRQ (Annex E) with TO instead of ETO
-    let view_xrq = parse_and_validate_adexp_message(&schema, XRQ_ANNEX_E.as_bytes()).expect("parse XRQ");
+    let view_xrq =
+        parse_and_validate_adexp_message(&schema, XRQ_ANNEX_E.as_bytes()).expect("parse XRQ");
     let xrq_points = view_xrq.get_route_points();
     assert_eq!(xrq_points.len(), 2);
     assert_eq!(xrq_points[0].ptid, "GEO01");
@@ -897,7 +1029,8 @@ fn test_adexp_structured_fields_extraction() {
     assert_eq!(geos[0].longtd, "0051000E");
 
     // 3. Structured CFL in HOP (Annex E)
-    let view_hop = parse_and_validate_adexp_message(&schema, HOP_ANNEX_E.as_bytes()).expect("parse HOP");
+    let view_hop =
+        parse_and_validate_adexp_message(&schema, HOP_ANNEX_E.as_bytes()).expect("parse HOP");
     let cfls = view_hop.get_cfls();
     assert_eq!(cfls.len(), 1);
     assert_eq!(cfls[0].fl, "F190");
@@ -905,7 +1038,8 @@ fn test_adexp_structured_fields_extraction() {
     assert_eq!(cfls[0].rate.as_deref(), Some("D25"));
 
     // 4. Structured COORDATA in ACT (Annex E)
-    let view_act = parse_and_validate_adexp_message(&schema, ACT_ANNEX_E.as_bytes()).expect("parse ACT");
+    let view_act =
+        parse_and_validate_adexp_message(&schema, ACT_ANNEX_E.as_bytes()).expect("parse ACT");
     let coordatas = view_act.get_coordatas();
     assert_eq!(coordatas.len(), 1);
     assert_eq!(coordatas[0].ptid, "BNE");
@@ -913,7 +1047,8 @@ fn test_adexp_structured_fields_extraction() {
     assert_eq!(coordatas[0].tfl, "F350");
 
     // 5. Structured PART, AIRROUTE, and FLBLOCK in CRAM (Annex E)
-    let view_cram = parse_and_validate_adexp_message(&schema, CRAM_ANNEX_E.as_bytes()).expect("parse CRAM");
+    let view_cram =
+        parse_and_validate_adexp_message(&schema, CRAM_ANNEX_E.as_bytes()).expect("parse CRAM");
     let parts = view_cram.get_parts();
     assert_eq!(parts.len(), 1);
     assert_eq!(parts[0].num, "001");
@@ -948,7 +1083,8 @@ fn test_adexp_structured_fields_extraction() {
     assert_eq!(refdatas_xrq[0].recvr_fac, "EBBUZXZQ");
     assert_eq!(refdatas_xrq[0].seqnum, "012");
 
-    let view_acp = parse_and_validate_adexp_message(&schema, ACP_ANNEX_E.as_bytes()).expect("parse ACP");
+    let view_acp =
+        parse_and_validate_adexp_message(&schema, ACP_ANNEX_E.as_bytes()).expect("parse ACP");
     let refdatas_acp = view_acp.get_refdatas();
     assert_eq!(refdatas_acp.len(), 1);
     assert_eq!(refdatas_acp[0].sender_fac, "EBBUZXZQ");
@@ -1007,17 +1143,24 @@ fn test_adexp_rtepts_validations() {
     let schema = compile_adexp_schema(Some("AdexpMessage")).expect("compile schema");
 
     // 1. Positive validation on authentic messages
-    let view_ifpl = parse_and_validate_adexp_message(&schema, IFPL_ANNEX_E.as_bytes()).expect("valid IFPL");
-    let rte_pts = view_ifpl.validate_rtepts_structures().expect("valid RTEPTS");
+    let view_ifpl =
+        parse_and_validate_adexp_message(&schema, IFPL_ANNEX_E.as_bytes()).expect("valid IFPL");
+    let rte_pts = view_ifpl
+        .validate_rtepts_structures()
+        .expect("valid RTEPTS");
     assert_eq!(rte_pts.len(), 25);
 
-    let view_xrq = parse_and_validate_adexp_message(&schema, XRQ_ANNEX_E.as_bytes()).expect("valid XRQ");
+    let view_xrq =
+        parse_and_validate_adexp_message(&schema, XRQ_ANNEX_E.as_bytes()).expect("valid XRQ");
     let xrq_pts = view_xrq.validate_rtepts_structures().expect("valid RTEPTS");
     assert_eq!(xrq_pts.len(), 2);
 
     // Messages without RTEPTS pass cleanly
-    let view_hop = parse_and_validate_adexp_message(&schema, HOP_ANNEX_E.as_bytes()).expect("valid HOP");
-    let hop_pts = view_hop.validate_rtepts_structures().expect("pass with no RTEPTS");
+    let view_hop =
+        parse_and_validate_adexp_message(&schema, HOP_ANNEX_E.as_bytes()).expect("valid HOP");
+    let hop_pts = view_hop
+        .validate_rtepts_structures()
+        .expect("pass with no RTEPTS");
     assert!(hop_pts.is_empty());
 
     // 2. Negative: Forbidden non-PT field inside RTEPTS block is rejected directly by DFDL schema
@@ -1056,11 +1199,10 @@ fn test_adexp_rtepts_validations() {
     );
 
     // 7. Negative: Standalone PT outside RTEPTS is rejected directly by DFDL schema
-    let standalone_pt = "-TITLE SAM -ARCID AMC101 -ADEP EGLL -ADES LMML -PT -PTID BABAG -FL F330 -ETO 170729082816";
+    let standalone_pt =
+        "-TITLE SAM -ARCID AMC101 -ADEP EGLL -ADES LMML -PT -PTID BABAG -FL F330 -ETO 170729082816";
     assert!(
         parse_adexp_message(&schema, standalone_pt.as_bytes()).is_err(),
         "Standalone PT outside RTEPTS block must be rejected by DFDL schema parser"
     );
 }
-
-

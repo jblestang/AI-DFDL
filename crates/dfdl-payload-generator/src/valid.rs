@@ -36,12 +36,12 @@ use dfdl_core::infoset::value::{DfdlSimpleType, DfdlValue};
 use dfdl_core::io::bitstream::BitWriter;
 use dfdl_core::io::traits::{BitOrder, ByteOrder};
 use dfdl_core::io::VecByteSink;
-use dfdl_unparser::UnparserEngine;
-use dfdl_core::schema::semantic::{
+use dfdl_core::types::QName;
+use dfdl_sir::semantic::{
     CompiledValidationPlan, ContentBoundary, SemanticSchema, SemanticTerm, SemanticTermKind,
 };
-use dfdl_core::schema::types::NodeId;
-use dfdl_core::types::QName;
+use dfdl_sir::types::NodeId;
+use dfdl_unparser::UnparserEngine;
 
 use crate::prng::FastPrng;
 use crate::schema_walk::SchemaAnalysis;
@@ -144,26 +144,26 @@ pub fn stanag5602_wire_fixup(bytes: &mut [u8]) {
 /// - [DFDL 1.0 §4](https://daffodil.apache.org/docs/dfdl/#_Toc62570049) (Infoset structure)
 /// - [DFDL 1.0 §5.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570059) (Simple types)
 /// - [DFDL 1.0 §15](https://daffodil.apache.org/docs/dfdl/#_Toc62570193) (Choice resolution)
-pub struct ValidPayloadBuilder<'a> {
+pub struct ValidPayloadBuilder<'a, 'p> {
     /// Compiled Semantic IR (SIR) graph describing elements, groups, and facets.
     schema: &'a SemanticSchema,
     /// Precomputed schema analysis metadata retained for caller inspection.
     analysis: &'a SchemaAnalysis,
-    /// Deterministic PRNG driving value, branch, and random-byte generation.
-    prng: FastPrng,
+    /// Borrowed mutable deterministic PRNG so sequence calls advance caller state (`AUD-017`).
+    prng: &'p mut FastPrng,
     /// Generation constraints (branch preference, array count, bounds, size cap).
     config: GenerationConfig,
     /// Optional wire-level post-processor executed after unparsing and truncation.
     post_processor: Option<fn(&mut [u8])>,
 }
 
-impl<'a> ValidPayloadBuilder<'a> {
+impl<'a, 'p> ValidPayloadBuilder<'a, 'p> {
     /// Creates a new [`ValidPayloadBuilder`] bound to a compiled schema and analysis.
     ///
     /// # Arguments
     /// * `schema` - Lowered `SemanticSchema` whose root element will be synthesized.
     /// * `analysis` - Pre-walked [`SchemaAnalysis`] summary for the schema.
-    /// * `prng` - Deterministic [`FastPrng`] instance controlling all random choices.
+    /// * `prng` - Mutable reference to deterministic [`FastPrng`] advancing state across calls.
     /// * `config` - [`GenerationConfig`] parameters for branch, array, and size control.
     ///
     /// # Returns
@@ -171,7 +171,7 @@ impl<'a> ValidPayloadBuilder<'a> {
     pub fn new(
         schema: &'a SemanticSchema,
         analysis: &'a SchemaAnalysis,
-        prng: FastPrng,
+        prng: &'p mut FastPrng,
         config: GenerationConfig,
     ) -> Self {
         Self {
@@ -222,11 +222,11 @@ impl<'a> ValidPayloadBuilder<'a> {
     pub fn build_infoset(&mut self) -> DFDLResult<InfosetDocument> {
         // Resolve the entry element of the compiled SIR graph.
         let root_term = self.schema.root_term().ok_or_else(|| {
-                DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
-                    "Root element not found in schema graph",
-                )
-            })?;
+            DFDLError::new(
+                DFDLErrorKind::SchemaDefinition,
+                "Root element not found in schema graph",
+            )
+        })?;
 
         // A valid DFDL Infoset document must be rooted at an element, not a bare group.
         if !matches!(
@@ -598,7 +598,10 @@ impl<'a> ValidPayloadBuilder<'a> {
         let constraints = validation.constraints.as_ref();
 
         // Check for enumeration facet first; enumerated literals override numeric range synthesis.
-        if let Some(enums) = constraints.map(|c| c.enumeration()).filter(|e| !e.is_empty()) {
+        if let Some(enums) = constraints
+            .map(|c| c.enumeration())
+            .filter(|e| !e.is_empty())
+        {
             if let Some(enum_val) = self.prng.choose(enums) {
                 return self.parse_value_from_str(enum_val, simple_type);
             }
@@ -630,14 +633,18 @@ impl<'a> ValidPayloadBuilder<'a> {
             // 32-bit unsigned integer; defaults to [0..=100_000] to avoid extreme test counts/lengths.
             DfdlSimpleType::UnsignedInt => {
                 let min = min_inc.and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
-                let max = max_inc.and_then(|s| s.parse::<u64>().ok()).unwrap_or(100_000);
+                let max = max_inc
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .unwrap_or(100_000);
                 let val = self.prng.next_range_u64(min, max);
                 DfdlValue::UnsignedInt(val as u32)
             }
             // 64-bit unsigned integer; defaults to [0..=1_000_000_000].
             DfdlSimpleType::UnsignedLong => {
                 let min = min_inc.and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
-                let max = max_inc.and_then(|s| s.parse::<u64>().ok()).unwrap_or(1_000_000_000);
+                let max = max_inc
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .unwrap_or(1_000_000_000);
                 let val = self.prng.next_range_u64(min, max);
                 DfdlValue::UnsignedLong(val)
             }
@@ -650,7 +657,9 @@ impl<'a> ValidPayloadBuilder<'a> {
             }
             // 16-bit signed integer [-32768..=32767].
             DfdlSimpleType::Short => {
-                let min = min_inc.and_then(|s| s.parse::<i64>().ok()).unwrap_or(-32768);
+                let min = min_inc
+                    .and_then(|s| s.parse::<i64>().ok())
+                    .unwrap_or(-32768);
                 let max = max_inc.and_then(|s| s.parse::<i64>().ok()).unwrap_or(32767);
                 let val = self.prng.next_range_i64(min, max);
                 DfdlValue::Short(val as i16)
@@ -658,21 +667,27 @@ impl<'a> ValidPayloadBuilder<'a> {
             // 32-bit signed integer; defaults to non-negative [0..=100_000] for length-ref safety.
             DfdlSimpleType::Int => {
                 let min = min_inc.and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
-                let max = max_inc.and_then(|s| s.parse::<i64>().ok()).unwrap_or(100_000);
+                let max = max_inc
+                    .and_then(|s| s.parse::<i64>().ok())
+                    .unwrap_or(100_000);
                 let val = self.prng.next_range_i64(min, max);
                 DfdlValue::Int(val as i32)
             }
             // 64-bit signed integer; defaults to non-negative [0..=1_000_000_000].
             DfdlSimpleType::Long => {
                 let min = min_inc.and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
-                let max = max_inc.and_then(|s| s.parse::<i64>().ok()).unwrap_or(1_000_000_000);
+                let max = max_inc
+                    .and_then(|s| s.parse::<i64>().ok())
+                    .unwrap_or(1_000_000_000);
                 let val = self.prng.next_range_i64(min, max);
                 DfdlValue::Long(val)
             }
             // IEEE-754 single-precision float quantized into 1000 steps across [min, max].
             DfdlSimpleType::Float => {
                 let min = min_inc.and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.0);
-                let max = max_inc.and_then(|s| s.parse::<f32>().ok()).unwrap_or(1000.0);
+                let max = max_inc
+                    .and_then(|s| s.parse::<f32>().ok())
+                    .unwrap_or(1000.0);
                 let norm = (self.prng.next_u32().checked_rem(1000).unwrap_or(0)) as f32 / 1000.0;
                 let val = min + norm * (max - min);
                 DfdlValue::Float(val)
@@ -680,16 +695,15 @@ impl<'a> ValidPayloadBuilder<'a> {
             // IEEE-754 double-precision float quantized into 1000 steps across [min, max].
             DfdlSimpleType::Double => {
                 let min = min_inc.and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0);
-                let max = max_inc.and_then(|s| s.parse::<f64>().ok()).unwrap_or(1000.0);
-                let norm =
-                    f64::from(self.prng.next_u32().checked_rem(1000).unwrap_or(0)) / 1000.0;
+                let max = max_inc
+                    .and_then(|s| s.parse::<f64>().ok())
+                    .unwrap_or(1000.0);
+                let norm = f64::from(self.prng.next_u32().checked_rem(1000).unwrap_or(0)) / 1000.0;
                 let val = min + norm * (max - min);
                 DfdlValue::Double(val)
             }
             // Uniform 50/50 boolean selection.
-            DfdlSimpleType::Boolean => {
-                DfdlValue::Boolean(self.prng.gen_bool(0.5))
-            }
+            DfdlSimpleType::Boolean => DfdlValue::Boolean(self.prng.gen_bool(0.5)),
             // ASCII uppercase string sized from fixed framing length (or 5 chars), capped at 32.
             DfdlSimpleType::String => {
                 let len = match term.framing.content_boundary {
@@ -720,21 +734,13 @@ impl<'a> ValidPayloadBuilder<'a> {
                 DfdlValue::HexBinary(data)
             }
             // Representative ISO-8601 time literal for xs:time elements.
-            DfdlSimpleType::Time => {
-                DfdlValue::String("01:02:03".into())
-            }
+            DfdlSimpleType::Time => DfdlValue::String("01:02:03".into()),
             // Representative ISO-8601 calendar date literal for xs:date elements.
-            DfdlSimpleType::Date => {
-                DfdlValue::String("2026-11-02".into())
-            }
+            DfdlSimpleType::Date => DfdlValue::String("2026-11-02".into()),
             // Representative UTC ISO-8601 timestamp literal for xs:dateTime elements.
-            DfdlSimpleType::DateTime => {
-                DfdlValue::String("2026-11-02T12:00:00Z".into())
-            }
+            DfdlSimpleType::DateTime => DfdlValue::String("2026-11-02T12:00:00Z".into()),
             // Representative canonical xs:decimal string value.
-            DfdlSimpleType::Decimal => {
-                DfdlValue::Decimal("42.0".into())
-            }
+            DfdlSimpleType::Decimal => DfdlValue::Decimal("42.0".into()),
             // Representative canonical xs:integer / xs:nonNegativeInteger decimal string value.
             DfdlSimpleType::Integer | DfdlSimpleType::NonNegativeInteger => {
                 DfdlValue::Decimal("42".into())
@@ -757,7 +763,9 @@ impl<'a> ValidPayloadBuilder<'a> {
     fn parse_value_from_str(&self, s: &str, simple_type: DfdlSimpleType) -> DfdlValue {
         match simple_type {
             DfdlSimpleType::UnsignedByte => DfdlValue::UnsignedByte(s.parse::<u8>().unwrap_or(0)),
-            DfdlSimpleType::UnsignedShort => DfdlValue::UnsignedShort(s.parse::<u16>().unwrap_or(0)),
+            DfdlSimpleType::UnsignedShort => {
+                DfdlValue::UnsignedShort(s.parse::<u16>().unwrap_or(0))
+            }
             DfdlSimpleType::UnsignedInt => DfdlValue::UnsignedInt(s.parse::<u32>().unwrap_or(0)),
             DfdlSimpleType::UnsignedLong => DfdlValue::UnsignedLong(s.parse::<u64>().unwrap_or(0)),
             DfdlSimpleType::Byte => DfdlValue::Byte(s.parse::<i8>().unwrap_or(0)),
@@ -766,7 +774,9 @@ impl<'a> ValidPayloadBuilder<'a> {
             DfdlSimpleType::Long => DfdlValue::Long(s.parse::<i64>().unwrap_or(0)),
             DfdlSimpleType::Float => DfdlValue::Float(s.parse::<f32>().unwrap_or(0.0)),
             DfdlSimpleType::Double => DfdlValue::Double(s.parse::<f64>().unwrap_or(0.0)),
-            DfdlSimpleType::Boolean => DfdlValue::Boolean(s.eq_ignore_ascii_case("true") || s == "1"),
+            DfdlSimpleType::Boolean => {
+                DfdlValue::Boolean(s.eq_ignore_ascii_case("true") || s == "1")
+            }
             _ => DfdlValue::String(s.to_string()),
         }
     }

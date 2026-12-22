@@ -2,7 +2,7 @@
 //!
 //! This module organizes the unit and round-trip integration tests for
 //! `crate::numbers` and its sibling text-number formatting
-//! utilities in `dfdl_core::kernel::shared::numbers::format`.
+//! utilities in `dfdl_kernel::shared::numbers::format`.
 //!
 //! # Architecture
 //!
@@ -65,7 +65,7 @@ mod wave_text_numbers;
 pub(super) fn fmt(
     v: &str,
     pat: &str,
-    mode: dfdl_core::schema::types::TextNumberRoundingMode,
+    mode: dfdl_sir::types::TextNumberRoundingMode,
     inc: Option<&str>,
 ) -> alloc::string::String {
     // Wrap the raw decimal text without pre-parsing into binary float so exact digits are preserved.
@@ -143,13 +143,13 @@ pub(super) fn parse_with_props(
     props: dfdl_hir::ir::ResolvedProperties,
     input: &[u8],
 ) -> dfdl_core::error::DFDLResult<dfdl_core::infoset::InfosetDocument> {
+    use crate::ParserEngine;
     use dfdl_core::io::bitstream::BitReader;
     use dfdl_core::io::source::SliceByteSource;
     use dfdl_core::io::traits::{BitOrder, ByteOrder};
-    use crate::ParserEngine;
+    use dfdl_core::types::QName;
     use dfdl_hir::ir::{CompiledElement, CompiledType, TermKind};
     use dfdl_hir::SchemaBuilder;
-    use dfdl_core::types::QName;
 
     // Build a minimal single-element schema containing only the target simple element `"n"`.
     let mut sb = SchemaBuilder::new();
@@ -203,83 +203,8 @@ pub(super) fn parse_with_props(
 #[allow(clippy::unwrap_used, clippy::panic)]
 pub(super) fn root_val(doc: dfdl_core::infoset::InfosetDocument) -> dfdl_core::infoset::DfdlValue {
     // Only a materialized scalar value is valid for these single-element number tests.
-    match doc.root.unwrap().state {
-        dfdl_core::infoset::ElementState::Value(v) => v,
-        other => panic!("expected Value, got {:?}", other),
+    match doc.root.as_ref().unwrap().state {
+        dfdl_core::infoset::ElementState::Value(ref v) => v.clone(),
+        ref other => panic!("expected Value, got {:?}", other),
     }
-}
-
-/// Unparses a scalar `DfdlValue` using a synthetic single-element DFDL schema.
-///
-/// Mirrors `parse_with_props` by building a mandatory, non-nillable simple root element
-/// named `"n"` with simple type `st` and resolved `props`, compiling its semantic IR,
-/// wrapping `val` in an `InfosetDocument`, and running `UnparserEngine::unparse_document`.
-///
-/// # Arguments
-///
-/// * `st` - Declared `DfdlSimpleType` of the synthetic root element `"n"`.
-/// * `props` - `ResolvedProperties` governing representation, framing, and number formatting.
-/// * `val` - Scalar `DfdlValue` placed in the root element's `ElementState::Value`.
-///
-/// # Returns
-///
-/// `Ok(alloc::vec::Vec<u8>)` containing the serialized bytes in MSB-first, big-endian
-/// order on success, or `Err(DFDLError)` if unparsing fails.
-///
-/// # Panics
-///
-/// Panics if synthetic schema construction (`add_term_with_props`) or semantic compilation
-/// (`build_semantic`) returns an error.
-///
-/// # Normative References
-///
-/// - [DFDL 1.0 §12](https://daffodil.apache.org/docs/dfdl/#_Toc62570143) (framing, bit order, and byte order)
-/// - [DFDL 1.0 §13.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570165) (number representation unparsing)
-#[allow(clippy::unwrap_used, clippy::panic)]
-pub(super) fn unparse_with_props(
-    st: dfdl_core::infoset::DfdlSimpleType,
-    props: dfdl_hir::ir::ResolvedProperties,
-    val: dfdl_core::infoset::DfdlValue,
-) -> dfdl_core::error::DFDLResult<alloc::vec::Vec<u8>> {
-    use dfdl_core::infoset::{ElementState, InfosetDocument, InfosetElement};
-    use dfdl_core::io::bitstream::BitWriter;
-    use dfdl_core::io::sink::VecByteSink;
-    use dfdl_core::io::traits::{BitOrder, ByteOrder};
-    use dfdl_unparser::UnparserEngine;
-    use dfdl_hir::ir::{CompiledElement, CompiledType, TermKind};
-    use dfdl_hir::SchemaBuilder;
-    use dfdl_core::types::QName;
-
-    // Build a minimal single-element schema matching `parse_with_props` for round-trip symmetry.
-    let mut sb = SchemaBuilder::new();
-    let el = sb
-        .add_term_with_props(
-            QName::local("n"),
-            TermKind::Element(CompiledElement {
-                name: QName::local("n"),
-                type_ir: CompiledType::Simple(st),
-                min_occurs: 1,
-                max_occurs: Some(1),
-                is_nillable: false,
-                default_value: None,
-            }),
-            props,
-        )
-        .unwrap();
-    // Designate `"n"` as the document root and compile semantic plans before unparsing.
-    sb.set_root(el);
-    let sch = sb.build_semantic().unwrap();
-    // Write into an in-memory sink with big-endian, MSB-first bit ordering.
-    let mut writer = BitWriter::new(
-        VecByteSink::new(),
-        BitOrder::MostSignificantBitFirst,
-        ByteOrder::BigEndian,
-    );
-    // Construct a single-node Infoset document and extract the emitted byte buffer on success.
-    UnparserEngine::new(&sch, &mut writer)
-        .unparse_document(&InfosetDocument::with_root(InfosetElement::simple(
-            QName::local("n"),
-            ElementState::Value(val),
-        )))
-        .map(|()| writer.into_sink().into_vec())
 }

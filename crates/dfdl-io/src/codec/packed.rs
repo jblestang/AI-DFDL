@@ -84,7 +84,9 @@ use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 /// # Normative References
 ///
 /// * [DFDL 1.0 §13.7.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570169)
-pub fn parse_packed_sign_codes(sign_codes_opt: Option<&str>) -> DFDLResult<Option<(u8, u8, u8, u8)>> {
+pub fn parse_packed_sign_codes(
+    sign_codes_opt: Option<&str>,
+) -> DFDLResult<Option<(u8, u8, u8, u8)>> {
     // None means the schema omitted dfdl:binaryPackedSignCodes; callers use defaults.
     let Some(sc) = sign_codes_opt else {
         return Ok(None);
@@ -216,8 +218,8 @@ pub fn validate_packed_sign_nibble(
     let is_negative = match check_policy {
         dfdl_types::BinaryNumberCheckPolicy::Strict => {
             if !decimal_signed {
-                // Unsigned strict mode: only the unsigned nibble `u` (or `z` when value is zero) is valid.
-                if sign_nibble == u || (all_zero && sign_nibble == z) {
+                // Unsigned strict mode (DFDL §13.7.1): only the unsigned nibble `u` is valid.
+                if sign_nibble == u {
                     false
                 } else {
                     return Err(DFDLError::new(
@@ -487,12 +489,7 @@ pub fn decode_packed_decimal_with_signs(
         }
     } else {
         // Default IBM sign-nibble decoding in Lax mode.
-        decode_packed_decimal_checked(
-            bytes,
-            None,
-            dfdl_types::BinaryNumberCheckPolicy::Lax,
-            true,
-        )?
+        decode_packed_decimal_checked(bytes, None, dfdl_types::BinaryNumberCheckPolicy::Lax, true)?
     };
     // Parse unsigned magnitude as u64 first so i64::MIN (2^63) does not overflow prematurely.
     let abs_u64 = digits
@@ -507,7 +504,9 @@ pub fn decode_packed_decimal_with_signs(
                 .checked_neg()
                 .ok_or_else(|| DFDLError::arithmetic_overflow("Packed decimal integer overflow"))
         } else {
-            Err(DFDLError::arithmetic_overflow("Packed decimal integer overflow"))
+            Err(DFDLError::arithmetic_overflow(
+                "Packed decimal integer overflow",
+            ))
         }
     } else {
         // Positive values must fit in 0..=i64::MAX.
@@ -700,8 +699,7 @@ pub fn encode_packed_decimal_with_signs(
     }
 
     // Select the trailing sign nibble from custom sign codes or IBM defaults.
-    let (p, n, u, z) =
-        parse_packed_sign_codes(sign_codes_opt)?.unwrap_or((0x0C, 0x0D, 0x0F, 0x0C));
+    let (p, n, u, z) = parse_packed_sign_codes(sign_codes_opt)?.unwrap_or((0x0C, 0x0D, 0x0F, 0x0C));
     let sign_nibble = if !decimal_signed {
         u
     } else if is_zero {
@@ -900,7 +898,9 @@ pub fn decode_ibm4690_packed(bytes: &[u8]) -> DFDLResult<i64> {
                 .checked_neg()
                 .ok_or_else(|| DFDLError::arithmetic_overflow("Packed decimal integer overflow"))
         } else {
-            Err(DFDLError::arithmetic_overflow("IBM 4690 packed decimal overflow"))
+            Err(DFDLError::arithmetic_overflow(
+                "IBM 4690 packed decimal overflow",
+            ))
         }
     } else {
         // Non-negative value must fit in 0..=i64::MAX.
@@ -986,3 +986,16 @@ pub fn encode_ibm4690_packed(value: i64) -> Vec<u8> {
     encode_ibm4690_packed_digits(&digits_str, is_neg)
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Verifies strict unsigned packed decimal rejects signed-zero nibble `0x0C` (DFDL §13.7.1).
+    #[test]
+    fn test_strict_unsigned_packed_rejects_signed_zero_nibble() {
+        let policy = dfdl_types::BinaryNumberCheckPolicy::Strict;
+        assert!(validate_packed_sign_nibble(0x0F, true, None, policy, false).is_ok());
+        assert!(validate_packed_sign_nibble(0x0C, true, None, policy, false).is_err());
+        assert!(validate_packed_sign_nibble(0x0C, true, None, policy, true).is_ok());
+    }
+}

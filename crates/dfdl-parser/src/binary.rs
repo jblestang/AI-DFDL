@@ -75,7 +75,7 @@
 //!
 //! # Key Module Helpers and Collaboration
 //!
-//! - `dfdl_core::kernel::shared::binary_scalar`: shared bit-order-adjusted endianness helpers
+//! - `dfdl_kernel::shared::binary_scalar`: shared bit-order-adjusted endianness helpers
 //!   (`effective_int_byte_order_parse`, `sign_extend`, `decode_binary_standard_int_bits`,
 //!   `validate_binary_boolean_rep`, `decode_binary_boolean_bits`, and float bit reordering).
 //! - `dfdl_core::util`: packed/IBM-4690 decoders (`decode_packed_decimal_checked`,
@@ -108,15 +108,17 @@ use alloc::vec::Vec;
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::infoset::{DfdlSimpleType, DfdlValue};
 use dfdl_core::io::traits::{BitOrder, ByteOrder};
-use dfdl_core::schema::semantic::{BinaryFormatPlan, SemanticTerm};
-use dfdl_core::schema::types::{BinaryCalendarRep, BinaryFloatRep, BinaryNumberRep, LengthKind, LengthUnits};
 use dfdl_core::util::try_push;
+use dfdl_sir::semantic::{BinaryFormatPlan, SemanticTerm};
+use dfdl_sir::types::{
+    BinaryCalendarRep, BinaryFloatRep, BinaryNumberRep, LengthKind, LengthUnits,
+};
 
 use super::ParserEngine;
 
 /// Re-exported two's-complement sign-extension helper shared with sibling parser
 /// submodules (such as length-prefix and choice dispatchers).
-pub(crate) use dfdl_core::kernel::shared::binary_scalar::sign_extend;
+pub(crate) use dfdl_kernel::shared::binary_scalar::sign_extend;
 
 // Binary-representation parsing methods on `ParserEngine`.
 impl<'a> ParserEngine<'a> {
@@ -342,7 +344,8 @@ impl<'a> ParserEngine<'a> {
         if scale < 0 {
             let neg_scale = scale.unsigned_abs() as usize;
             // Reserve capacity for optional `-`, existing digits, and `|scale|` trailing zeros.
-            let mut out = String::with_capacity(digits.len().saturating_add(neg_scale).saturating_add(1));
+            let mut out =
+                String::with_capacity(digits.len().saturating_add(neg_scale).saturating_add(1));
             if is_neg {
                 out.push('-');
             }
@@ -447,7 +450,7 @@ impl<'a> ParserEngine<'a> {
             } else {
                 "Schema Definition Error"
             };
-            if eff_units == dfdl_core::schema::types::LengthUnits::Bits {
+            if eff_units == dfdl_sir::types::LengthUnits::Bits {
                 // Packed and BCD formats require a positive multiple of 4 bits (one nibble minimum).
                 if l == 0 {
                     return Err(DFDLError::new(
@@ -478,7 +481,10 @@ impl<'a> ParserEngine<'a> {
                 if rem8 == 4 {
                     let first_nibble = self.read_binary_bits(4)? as u8;
                     // Pack synthetic high pad nibble with the first real nibble into byte 0.
-                    try_push(&mut bytes, ((odd_nibble_pad & 0x0F) << 4) | (first_nibble & 0x0F))?;
+                    try_push(
+                        &mut bytes,
+                        ((odd_nibble_pad & 0x0F) << 4) | (first_nibble & 0x0F),
+                    )?;
                 }
                 // Consume the remaining whole octets.
                 for _ in 0..full_bytes {
@@ -605,7 +611,8 @@ impl<'a> ParserEngine<'a> {
                     DFDLErrorKind::Parse,
                     &alloc::format!(
                         "{}Value {} is negative, out of range for type xs:nonNegativeInteger",
-                        err_prefix, formatted
+                        err_prefix,
+                        formatted
                     ),
                 ));
             }
@@ -654,7 +661,12 @@ impl<'a> ParserEngine<'a> {
             signed_str.parse::<i128>().map_err(|_| {
                 DFDLError::new(
                     DFDLErrorKind::Parse,
-                    &alloc::format!("{}Value {} out of range for type {}", err_prefix, signed_str, xsd_type_name),
+                    &alloc::format!(
+                        "{}Value {} out of range for type {}",
+                        err_prefix,
+                        signed_str,
+                        xsd_type_name
+                    ),
                 )
             })
         };
@@ -663,13 +675,23 @@ impl<'a> ParserEngine<'a> {
             if is_neg && digits != "0" {
                 return Err(DFDLError::new(
                     DFDLErrorKind::Parse,
-                    &alloc::format!("{}Value {} is negative, out of range for type {}", err_prefix, signed_str, xsd_type_name),
+                    &alloc::format!(
+                        "{}Value {} is negative, out of range for type {}",
+                        err_prefix,
+                        signed_str,
+                        xsd_type_name
+                    ),
                 ));
             }
             digits.parse::<u64>().map_err(|_| {
                 DFDLError::new(
                     DFDLErrorKind::Parse,
-                    &alloc::format!("{}Value {} out of range for type {}", err_prefix, signed_str, xsd_type_name),
+                    &alloc::format!(
+                        "{}Value {} out of range for type {}",
+                        err_prefix,
+                        signed_str,
+                        xsd_type_name
+                    ),
                 )
             })
         };
@@ -677,33 +699,57 @@ impl<'a> ParserEngine<'a> {
         // Narrow parsed magnitude to the exact signed or unsigned XSD integer bit width.
         match simple_type {
             // 64-bit signed integer (`-2^63 ..= 2^63 - 1`).
-            DfdlSimpleType::Long => i64::try_from(parse_signed_i128()?).map(DfdlValue::Long).map_err(|_| {
-                DFDLError::new(
-                    DFDLErrorKind::Parse,
-                    &alloc::format!("{}Value {} out of range for type xs:long", err_prefix, signed_str),
-                )
-            }),
+            DfdlSimpleType::Long => i64::try_from(parse_signed_i128()?)
+                .map(DfdlValue::Long)
+                .map_err(|_| {
+                    DFDLError::new(
+                        DFDLErrorKind::Parse,
+                        &alloc::format!(
+                            "{}Value {} out of range for type xs:long",
+                            err_prefix,
+                            signed_str
+                        ),
+                    )
+                }),
             // 32-bit signed integer (`-2^31 ..= 2^31 - 1`).
-            DfdlSimpleType::Int => i32::try_from(parse_signed_i128()?).map(DfdlValue::Int).map_err(|_| {
-                DFDLError::new(
-                    DFDLErrorKind::Parse,
-                    &alloc::format!("{}Value {} out of range for type xs:int", err_prefix, signed_str),
-                )
-            }),
+            DfdlSimpleType::Int => i32::try_from(parse_signed_i128()?)
+                .map(DfdlValue::Int)
+                .map_err(|_| {
+                    DFDLError::new(
+                        DFDLErrorKind::Parse,
+                        &alloc::format!(
+                            "{}Value {} out of range for type xs:int",
+                            err_prefix,
+                            signed_str
+                        ),
+                    )
+                }),
             // 16-bit signed integer (`-32768 ..= 32767`).
-            DfdlSimpleType::Short => i16::try_from(parse_signed_i128()?).map(DfdlValue::Short).map_err(|_| {
-                DFDLError::new(
-                    DFDLErrorKind::Parse,
-                    &alloc::format!("{}Value {} out of range for type xs:short", err_prefix, signed_str),
-                )
-            }),
+            DfdlSimpleType::Short => i16::try_from(parse_signed_i128()?)
+                .map(DfdlValue::Short)
+                .map_err(|_| {
+                    DFDLError::new(
+                        DFDLErrorKind::Parse,
+                        &alloc::format!(
+                            "{}Value {} out of range for type xs:short",
+                            err_prefix,
+                            signed_str
+                        ),
+                    )
+                }),
             // 8-bit signed integer (`-128 ..= 127`).
-            DfdlSimpleType::Byte => i8::try_from(parse_signed_i128()?).map(DfdlValue::Byte).map_err(|_| {
-                DFDLError::new(
-                    DFDLErrorKind::Parse,
-                    &alloc::format!("{}Value {} out of range for type xs:byte", err_prefix, signed_str),
-                )
-            }),
+            DfdlSimpleType::Byte => i8::try_from(parse_signed_i128()?)
+                .map(DfdlValue::Byte)
+                .map_err(|_| {
+                    DFDLError::new(
+                        DFDLErrorKind::Parse,
+                        &alloc::format!(
+                            "{}Value {} out of range for type xs:byte",
+                            err_prefix,
+                            signed_str
+                        ),
+                    )
+                }),
             // 64-bit unsigned integer (`0 ..= 2^64 - 1`).
             DfdlSimpleType::UnsignedLong => Ok(DfdlValue::UnsignedLong(parse_unsigned_u64()?)),
             // 32-bit unsigned integer (`0 ..= 2^32 - 1`).
@@ -712,7 +758,11 @@ impl<'a> ParserEngine<'a> {
                 .map_err(|_| {
                     DFDLError::new(
                         DFDLErrorKind::Parse,
-                        &alloc::format!("{}Value {} out of range for type xs:unsignedInt", err_prefix, signed_str),
+                        &alloc::format!(
+                            "{}Value {} out of range for type xs:unsignedInt",
+                            err_prefix,
+                            signed_str
+                        ),
                     )
                 }),
             // 16-bit unsigned integer (`0 ..= 65535`).
@@ -721,7 +771,11 @@ impl<'a> ParserEngine<'a> {
                 .map_err(|_| {
                     DFDLError::new(
                         DFDLErrorKind::Parse,
-                        &alloc::format!("{}Value {} out of range for type xs:unsignedShort", err_prefix, signed_str),
+                        &alloc::format!(
+                            "{}Value {} out of range for type xs:unsignedShort",
+                            err_prefix,
+                            signed_str
+                        ),
                     )
                 }),
             // 8-bit unsigned integer (`0 ..= 255`).
@@ -730,16 +784,22 @@ impl<'a> ParserEngine<'a> {
                 .map_err(|_| {
                     DFDLError::new(
                         DFDLErrorKind::Parse,
-                        &alloc::format!("{}Value {} out of range for type xs:unsignedByte", err_prefix, signed_str),
+                        &alloc::format!(
+                            "{}Value {} out of range for type xs:unsignedByte",
+                            err_prefix,
+                            signed_str
+                        ),
                     )
                 }),
             // Fallback for any unexpected non-numeric simple type: narrow via `i64`.
-            _ => i64::try_from(parse_signed_i128()?).map(DfdlValue::Long).map_err(|_| {
-                DFDLError::new(
-                    DFDLErrorKind::Parse,
-                    &alloc::format!("{}Value {} out of range", err_prefix, signed_str),
-                )
-            }),
+            _ => i64::try_from(parse_signed_i128()?)
+                .map(DfdlValue::Long)
+                .map_err(|_| {
+                    DFDLError::new(
+                        DFDLErrorKind::Parse,
+                        &alloc::format!("{}Value {} out of range", err_prefix, signed_str),
+                    )
+                }),
         }
     }
 
@@ -787,12 +847,12 @@ impl<'a> ParserEngine<'a> {
     /// ```
     pub(crate) fn parse_binary_value_with_plan(
         &mut self,
-        plan: &dfdl_core::schema::semantic::PhysicalCodecPlan,
+        plan: &dfdl_sir::semantic::PhysicalCodecPlan,
         simple_type: DfdlSimpleType,
         term: &SemanticTerm,
         dynamic_len: Option<usize>,
     ) -> DFDLResult<DfdlValue> {
-        use dfdl_core::schema::semantic::PhysicalCodecPlan;
+        use dfdl_sir::semantic::PhysicalCodecPlan;
 
         // `endOfParent` always measures remaining parent scope in bits.
         let eff_units = if term.framing.length_kind == LengthKind::EndOfParent {
@@ -827,7 +887,7 @@ impl<'a> ParserEngine<'a> {
         // Compute both the schema byte order (for multi-byte strings/calendars/>64-bit decimals)
         // and the BitOrder-compensated integer byte order (for <=64-bit BitReader reads).
         let eff_byte_order = self.eff_byte_order_sir(term);
-        let int_byte_order = dfdl_core::kernel::shared::binary_scalar::effective_int_byte_order_parse(
+        let int_byte_order = dfdl_kernel::shared::binary_scalar::effective_int_byte_order_parse(
             eff_byte_order,
             self.reader.bit_order(),
         );
@@ -840,17 +900,19 @@ impl<'a> ParserEngine<'a> {
         // Exhaustively dispatch to the specialized binary codec for `wire_plan`.
         match wire_plan {
             // IBM Comp-3 packed decimal or IBM 4690 packed decimal.
-            PhysicalCodecPlan::BinaryPacked { simple_type: st, .. } => {
+            PhysicalCodecPlan::BinaryPacked {
+                simple_type: st, ..
+            } => {
                 self.parse_binary_packed_number(*st, term, dynamic_len, eff_units, rt_len_err_kind)
             }
             // Unsigned Binary Coded Decimal (2 digits per octet).
-            PhysicalCodecPlan::BinaryBcd { simple_type: st, .. } => {
-                self.parse_binary_bcd_number(*st, term, dynamic_len)
-            }
+            PhysicalCodecPlan::BinaryBcd {
+                simple_type: st, ..
+            } => self.parse_binary_bcd_number(*st, term, dynamic_len),
             // Fixed-width 1..=64-bit signed or unsigned standard binary integer.
-            PhysicalCodecPlan::BinaryStandardInt { simple_type: st, .. } => {
-                self.parse_binary_standard_int(*st, requested_bits_opt, int_byte_order)
-            }
+            PhysicalCodecPlan::BinaryStandardInt {
+                simple_type: st, ..
+            } => self.parse_binary_standard_int(*st, requested_bits_opt, int_byte_order),
             // 1..=32-bit binary boolean compared against optional true/false reps.
             PhysicalCodecPlan::BinaryBoolean { .. } => {
                 self.parse_binary_boolean(term, requested_bits_opt, int_byte_order, rt_len_err_kind)
@@ -877,23 +939,25 @@ impl<'a> ParserEngine<'a> {
                 self.parse_binary_string(term, dynamic_len)
             }
             // Arbitrary-width `xs:decimal` / `xs:integer` / `xs:nonNegativeInteger` (including >64 bits).
-            PhysicalCodecPlan::BinaryDecimalOrBigInt { simple_type: st, .. } => self
-                .parse_binary_decimal_or_integer(
-                    *st,
-                    term,
-                    dynamic_len,
-                    requested_bits_opt,
-                    (eff_byte_order, int_byte_order),
-                ),
+            PhysicalCodecPlan::BinaryDecimalOrBigInt {
+                simple_type: st, ..
+            } => self.parse_binary_decimal_or_integer(
+                *st,
+                term,
+                dynamic_len,
+                requested_bits_opt,
+                (eff_byte_order, int_byte_order),
+            ),
             // Binary epoch (`binarySeconds`/`binaryMilliseconds`) or packed/BCD calendar.
-            PhysicalCodecPlan::BinaryCalendar { simple_type: st, .. } => self
-                .parse_binary_calendar(
-                    *st,
-                    term,
-                    dynamic_len,
-                    eff_units,
-                    runtime_or_prefixed_len,
-                ),
+            PhysicalCodecPlan::BinaryCalendar {
+                simple_type: st, ..
+            } => self.parse_binary_calendar(
+                *st,
+                term,
+                dynamic_len,
+                eff_units,
+                runtime_or_prefixed_len,
+            ),
             PhysicalCodecPlan::RepType { .. } => {
                 // Already unwrapped to `wire_plan` above.
                 self.parse_binary_string(term, dynamic_len)
@@ -1106,7 +1170,8 @@ impl<'a> ParserEngine<'a> {
                 }
                 // Reject fixed-width integer requests exceeding the target XSD type's bit capacity.
                 if max_bits > 0 && (bits < min_bits || bits > max_bits) {
-                    let msg = alloc::format!(
+                    let msg =
+                        alloc::format!(
                         "{}: Length in bits {} out of range. Expected between {} and {} for {:?}",
                         int_len_err_prefix, bits, min_bits, max_bits, simple_type
                     );
@@ -1380,13 +1445,7 @@ impl<'a> ParserEngine<'a> {
         let trimmed = digits.trim_start_matches('0');
         let norm = if trimmed.is_empty() { "0" } else { trimmed };
         // BCD values are inherently unsigned (`is_neg = false`).
-        Self::decimal_digits_to_dfdl_value(
-            false,
-            norm,
-            simple_type,
-            virtual_point,
-            "Parse Error: ",
-        )
+        Self::decimal_digits_to_dfdl_value(false, norm, simple_type, virtual_point, "Parse Error: ")
     }
 
     /// Parses a fixed-width signed or unsigned standard binary integer (`1..=64` bits).
@@ -1443,12 +1502,14 @@ impl<'a> ParserEngine<'a> {
         let val_u64 = self.read_binary_bits(bits)?;
         // `decode_binary_standard_int_bits` skips byte reversal for 1-byte / <=8-bit fields,
         // applies `order_integer_bytes` for multi-byte fields, and sign-extends signed types.
-        Ok(dfdl_core::kernel::shared::binary_scalar::decode_binary_standard_int_bits(
-            val_u64,
-            simple_type,
-            bits,
-            int_byte_order,
-        ))
+        Ok(
+            dfdl_kernel::shared::binary_scalar::decode_binary_standard_int_bits(
+                val_u64,
+                simple_type,
+                bits,
+                int_byte_order,
+            ),
+        )
     }
 
     /// Parses a binary `xs:boolean` element (`1..=32` bits, defaulting to `32` when implicit).
@@ -1515,12 +1576,12 @@ impl<'a> ParserEngine<'a> {
         let default_true = BinaryFormatPlan::default().binary_boolean_true_rep;
         let default_false = BinaryFormatPlan::default().binary_boolean_false_rep;
         // Validate `binaryBooleanTrueRep` fits within `bits` unsigned integer range.
-        let true_rep = dfdl_core::kernel::shared::binary_scalar::validate_binary_boolean_rep(
+        let true_rep = dfdl_kernel::shared::binary_scalar::validate_binary_boolean_rep(
             bin_fmt.map_or(default_true, |b| b.binary_boolean_true_rep),
             bits,
         )?;
         // Validate `binaryBooleanFalseRep` fits within `bits` unsigned integer range.
-        let false_rep = dfdl_core::kernel::shared::binary_scalar::validate_binary_boolean_rep(
+        let false_rep = dfdl_kernel::shared::binary_scalar::validate_binary_boolean_rep(
             bin_fmt.map_or(default_false, |b| b.binary_boolean_false_rep),
             bits,
         )?;
@@ -1536,7 +1597,7 @@ impl<'a> ParserEngine<'a> {
         // Read raw bits and compare against true/false representations in effective byte order.
         let raw_u64 = self.read_binary_bits(bits)?;
         // Compare normalized integer against `(true_rep, false_rep)` or non-zero fallback.
-        let is_true = dfdl_core::kernel::shared::binary_scalar::decode_binary_boolean_bits(
+        let is_true = dfdl_kernel::shared::binary_scalar::decode_binary_boolean_bits(
             raw_u64,
             bits,
             int_byte_order,
@@ -1601,15 +1662,21 @@ impl<'a> ParserEngine<'a> {
             if bits != 32 {
                 let msg = alloc::format!(
                     "{}: binary xs:float must be 32 bits, got {} bits",
-                    if runtime_or_prefixed_len { "Parse Error" } else { "Schema Definition Error" },
+                    if runtime_or_prefixed_len {
+                        "Parse Error"
+                    } else {
+                        "Schema Definition Error"
+                    },
                     bits
                 );
                 return Err(DFDLError::new(rt_len_err_kind, &msg));
             }
             // Read 32 raw bits and normalize byte order before float bit reinterpretation.
             let val_u32 = self.read_binary_bits(bits)? as u32;
-            let ordered =
-                dfdl_core::kernel::shared::binary_scalar::reorder_float32_bits_parse(val_u32, int_byte_order);
+            let ordered = dfdl_kernel::shared::binary_scalar::reorder_float32_bits_parse(
+                val_u32,
+                int_byte_order,
+            );
             // Dispatch between IBM 390 hex float and IEEE-754 single precision.
             let f = match self.eff_binary_float_rep_sir(term) {
                 BinaryFloatRep::Ibm390Hex => dfdl_core::util::decode_ibm390_f32(ordered)?,
@@ -1622,15 +1689,21 @@ impl<'a> ParserEngine<'a> {
             if bits != 64 {
                 let msg = alloc::format!(
                     "{}: binary xs:double must be 64 bits, got {} bits",
-                    if runtime_or_prefixed_len { "Parse Error" } else { "Schema Definition Error" },
+                    if runtime_or_prefixed_len {
+                        "Parse Error"
+                    } else {
+                        "Schema Definition Error"
+                    },
                     bits
                 );
                 return Err(DFDLError::new(rt_len_err_kind, &msg));
             }
             // Read 64 raw bits and normalize byte order before double bit reinterpretation.
             let val_u64 = self.read_binary_bits(bits)?;
-            let ordered =
-                dfdl_core::kernel::shared::binary_scalar::reorder_float64_bits_parse(val_u64, int_byte_order);
+            let ordered = dfdl_kernel::shared::binary_scalar::reorder_float64_bits_parse(
+                val_u64,
+                int_byte_order,
+            );
             // Dispatch between IBM 390 hex double and IEEE-754 double precision.
             let d = match self.eff_binary_float_rep_sir(term) {
                 BinaryFloatRep::Ibm390Hex => dfdl_core::util::decode_ibm390_f64(ordered),
@@ -1749,12 +1822,13 @@ impl<'a> ParserEngine<'a> {
                     // Compute left shift needed if trailing chunk is sub-byte (< 8 bits).
                     let shift = 8usize.saturating_sub(chunk);
                     // Under MSB-first bit order, trailing `< 8` bits occupy the high bits of the last octet.
-                    let byte_val =
-                        if chunk < 8 && term.framing.bit_order == BitOrder::MostSignificantBitFirst {
-                            val.checked_shl(shift as u32).unwrap_or(0)
-                        } else {
-                            val
-                        };
+                    let byte_val = if chunk < 8
+                        && term.framing.bit_order == BitOrder::MostSignificantBitFirst
+                    {
+                        val.checked_shl(shift as u32).unwrap_or(0)
+                    } else {
+                        val
+                    };
                     try_push(&mut bytes, byte_val)?;
                     bits_left = bits_left.saturating_sub(chunk);
                 }
@@ -1769,12 +1843,14 @@ impl<'a> ParserEngine<'a> {
                     }
                     let val = self.read_binary_bits(chunk)? as u8;
                     // Left-align partial final chunk under MSB-first bit ordering.
-                    let byte_val =
-                        if chunk < 8 && term.framing.bit_order == BitOrder::MostSignificantBitFirst {
-                            val.checked_shl(8u32.saturating_sub(chunk as u32)).unwrap_or(0)
-                        } else {
-                            val
-                        };
+                    let byte_val = if chunk < 8
+                        && term.framing.bit_order == BitOrder::MostSignificantBitFirst
+                    {
+                        val.checked_shl(8u32.saturating_sub(chunk as u32))
+                            .unwrap_or(0)
+                    } else {
+                        val
+                    };
                     try_push(&mut bytes, byte_val)?;
                 }
             } else {
@@ -1876,7 +1952,10 @@ impl<'a> ParserEngine<'a> {
         let eff_char_bits = self.eff_encoding_char_bits_sir(term);
         let (is_utf8_enc, default_char_bits) = {
             let enc = self.eff_encoding_ref_sir(term);
-            (*enc == dfdl_core::encoding::EncodingKind::Utf8, enc.char_bits())
+            (
+                *enc == dfdl_core::encoding::EncodingKind::Utf8,
+                enc.char_bits(),
+            )
         };
         // Sub-byte encoding fast path: decode `char_bits` at a time into Unicode scalars.
         if let Some(char_bits) = eff_char_bits.or(default_char_bits) {
@@ -2057,6 +2136,17 @@ impl<'a> ParserEngine<'a> {
             }
         } else {
             // Wide path (`> 64` bits): assemble big-endian magnitude bytes in `raw_bytes`.
+            // Guard against wire-driven multi-GiB preallocation before reading (`AUD-F04`).
+            if bits > self.reader.available_bits() {
+                return Err(DFDLError::new(
+                    DFDLErrorKind::Parse,
+                    &alloc::format!(
+                        "Parse Error: Insufficient bits for binary numeric scalar (needed {}, available {})",
+                        bits,
+                        self.reader.available_bits()
+                    ),
+                ));
+            }
             let total_bytes = (bits.saturating_add(7)).checked_div(8).unwrap_or(0);
             let rem8 = bits.checked_rem(8).unwrap_or(0);
             // Number of significant bits in the most-significant byte (`1..=8`).
@@ -2067,7 +2157,7 @@ impl<'a> ParserEngine<'a> {
                 bits
             };
             let full_bytes = remaining_bits.checked_div(8).unwrap_or(0);
-            let mut raw_bytes = Vec::with_capacity(total_bytes);
+            let mut raw_bytes = Vec::with_capacity(total_bytes.min(1024));
             if eff_byte_order == ByteOrder::LittleEndian {
                 // Little-endian wire order: read least-significant full bytes first, then any
                 // high-order partial bits, and reverse to obtain big-endian byte order.
@@ -2228,7 +2318,7 @@ impl<'a> ParserEngine<'a> {
     /// bcd (pattern="yyyyMMdd", bytes=[0x20, 0x26, 0x04, 0x15])   -> "2026-04-15"
     /// packed (pattern="HHmmss", bytes=[0x12, 0x34, 0x56, 0x0C]) -> "12:34:56"
     /// ```
-    pub(in crate) fn parse_binary_calendar(
+    pub(crate) fn parse_binary_calendar(
         &mut self,
         simple_type: DfdlSimpleType,
         term: &SemanticTerm,
@@ -2303,17 +2393,21 @@ impl<'a> ParserEngine<'a> {
                         rt_len_err_kind,
                         &alloc::format!(
                             "{}: {:?} requires exact length of {} bits, got {} bits",
-                            if runtime_or_prefixed_len { "Parse Error" } else { "Schema Definition Error" },
-                            cal_rep, expected_bits, bits
+                            if runtime_or_prefixed_len {
+                                "Parse Error"
+                            } else {
+                                "Schema Definition Error"
+                            },
+                            cal_rep,
+                            expected_bits,
+                            bits
                         ),
                     ));
                 }
             }
         } else if matches!(
             cal_rep,
-            BinaryCalendarRep::Packed
-                | BinaryCalendarRep::Bcd
-                | BinaryCalendarRep::Ibm4690Packed
+            BinaryCalendarRep::Packed | BinaryCalendarRep::Bcd | BinaryCalendarRep::Ibm4690Packed
         ) {
             // Packed/BCD calendars require an explicit `dfdl:calendarPattern` and non-implicit length.
             if !cal.is_some_and(|c| c.pattern_kind_explicit) {
@@ -2326,8 +2420,7 @@ impl<'a> ParserEngine<'a> {
                 ));
             }
             // Nibble-encoded calendars have no fixed intrinsic length for `lengthKind="implicit"`.
-            if term.framing.length_kind == LengthKind::Implicit && dynamic_len.is_none()
-            {
+            if term.framing.length_kind == LengthKind::Implicit && dynamic_len.is_none() {
                 return Err(DFDLError::new(
                     DFDLErrorKind::SchemaDefinition,
                     &alloc::format!(
@@ -2403,15 +2496,13 @@ impl<'a> ParserEngine<'a> {
                     ));
                 }
                 // Comp-3 packed calendars require at least 1 digit nibble + 1 sign nibble (8 bits).
-                if eff_units == LengthUnits::Bits
-                    && cal_rep == BinaryCalendarRep::Packed
-                    && l < 8
-                {
+                if eff_units == LengthUnits::Bits && cal_rep == BinaryCalendarRep::Packed && l < 8 {
                     return Err(DFDLError::new(
                         rt_len_err_kind,
                         &alloc::format!(
                             "{}: Packed binary calendar length ({} bits) must be at least 8 bits",
-                            rt_prefix, l
+                            rt_prefix,
+                            l
                         ),
                     ));
                 }
@@ -2480,19 +2571,27 @@ impl<'a> ParserEngine<'a> {
                 )?;
             }
         } else {
-            // Delimited / `endOfParent` calendar scan: read octets until delimiter or EOF.
-            let static_term_lit = self.schema.static_delim_raw(term.framing.terminator);
+            // `endOfParent` binary calendars read straight to parent boundary / EOF without
+            // scanning for text delimiters (DFDL §12.3.7).
+            let is_end_of_parent = term.framing.length_kind == LengthKind::EndOfParent;
+            let static_term_lit = if is_end_of_parent {
+                None
+            } else {
+                self.schema.static_delim_raw(term.framing.terminator)
+            };
             loop {
                 let mut matched_in_scope = false;
-                // Prefer matching the element's own static terminator before enclosing delimiters.
-                if let Some(t) = static_term_lit {
-                    if !t.is_empty() && self.peek_literal_delimiter(t) {
+                if !is_end_of_parent {
+                    // Prefer matching the element's own static terminator before enclosing delimiters.
+                    if let Some(t) = static_term_lit {
+                        if !t.is_empty() && self.peek_literal_delimiter(t) {
+                            matched_in_scope = true;
+                        }
+                    }
+                    // Fall back to enclosing in-scope delimiters if element terminator did not match.
+                    if !matched_in_scope && self.peek_any_in_scope_delimiter() {
                         matched_in_scope = true;
                     }
-                }
-                // Fall back to enclosing in-scope delimiters if element terminator did not match.
-                if !matched_in_scope && self.peek_any_in_scope_delimiter() {
-                    matched_in_scope = true;
                 }
                 // Terminate octet scan cleanly before consuming delimiter bytes.
                 if matched_in_scope {
@@ -2523,7 +2622,8 @@ impl<'a> ParserEngine<'a> {
             BinaryCalendarRep::Packed => {
                 // Decode Comp-3 packed nibbles (rejecting negative signs) and match calendar pattern.
                 let bin_fmt = term.binary_format(self.schema);
-                let digits = Self::decode_packed_calendar_digits(bytes, odd_nibbles, bin_fmt, simple_type)?;
+                let digits =
+                    Self::decode_packed_calendar_digits(bytes, odd_nibbles, bin_fmt, simple_type)?;
                 self.parse_calendar_from_digits_sir(&digits, term, simple_type)?
             }
             BinaryCalendarRep::Ibm4690Packed => {
@@ -2542,15 +2642,14 @@ impl<'a> ParserEngine<'a> {
                         &mut stack_digits,
                     )?;
                     // Convert ASCII digit bytes `'0'..='9'` in `stack_digits` to `&str` without copying.
-                    let digit_slice = core::str::from_utf8(
-                        stack_digits.get(..digit_len).unwrap_or(&[]),
-                    )
-                    .map_err(|_| {
-                        DFDLError::new_static(
-                            DFDLErrorKind::Parse,
-                            "Parse Error: Invalid ASCII BCD digit byte",
-                        )
-                    })?;
+                    let digit_slice =
+                        core::str::from_utf8(stack_digits.get(..digit_len).unwrap_or(&[]))
+                            .map_err(|_| {
+                                DFDLError::new_static(
+                                    DFDLErrorKind::Parse,
+                                    "Parse Error: Invalid ASCII BCD digit byte",
+                                )
+                            })?;
                     self.parse_calendar_from_digits_sir(digit_slice, term, simple_type)?
                 } else {
                     // Heap fallback for unusually long (> 32-byte) BCD calendar fields.
@@ -2567,7 +2666,15 @@ impl<'a> ParserEngine<'a> {
         // Wrap canonical ISO-8601 calendar string in the requested `DfdlValue` variant.
         match simple_type {
             DfdlSimpleType::DateTime => {
-                Ok(DfdlValue::DateTime(dfdl_core::infoset::CalendarDateTime::from(s)))
+                // Apply opt-in millisecond truncation when `truncate_datetime_to_millis` is enabled.
+                let dt_str = if self.truncate_datetime_to_millis {
+                    dfdl_core::infoset::iso_calendar::truncate_iso_datetime_to_millis(&s)
+                } else {
+                    s
+                };
+                Ok(DfdlValue::DateTime(
+                    dfdl_core::infoset::CalendarDateTime::from(dt_str),
+                ))
             }
             DfdlSimpleType::Date => Ok(DfdlValue::Date(dfdl_core::infoset::CalendarDate::from(s))),
             _ => Ok(DfdlValue::Time(dfdl_core::infoset::CalendarTime::from(s))),
@@ -2695,7 +2802,10 @@ impl<'a> ParserEngine<'a> {
             let type_name = simple_type.xsd_name();
             return Err(DFDLError::new(
                 DFDLErrorKind::Parse,
-                &alloc::format!("Parse Error: Unable to parse {} from negative packed number", type_name),
+                &alloc::format!(
+                    "Parse Error: Unable to parse {} from negative packed number",
+                    type_name
+                ),
             ));
         }
         Ok(digits)

@@ -92,7 +92,10 @@ pub(in crate::element) fn validate_string_as_xml(s: &str) -> DFDLResult<()> {
                 xmlparser::Error::UnknownToken(_) => false,
             };
             let msg = if is_unexpected_char {
-                alloc::format!("Parse Error: XML parsing error: Unexpected character: {}", e)
+                alloc::format!(
+                    "Parse Error: XML parsing error: Unexpected character: {}",
+                    e
+                )
             } else {
                 alloc::format!("Parse Error: XML parsing error: {}", e)
             };

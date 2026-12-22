@@ -330,7 +330,17 @@ fn test_end_to_end_dump_files_with_include_and_root() {
         <dfdl:defineFormat name="BinFmt">
             <dfdl:format byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
                          alignment="1" alignmentUnits="bytes"
-                         lengthUnits="bytes" representation="binary"/>
+                         leadingSkip="0" trailingSkip="0"
+                         initiator="" terminator="" separator=""
+                         fillByte="%#r00;" floating="no"
+                         sequenceKind="ordered" initiatedContent="no"
+                         lengthKind="implicit" lengthUnits="bytes"
+                         representation="binary"
+                         binaryNumberRep="binary" binaryNumberCheckPolicy="lax"
+                         encodingErrorPolicy="replace" ignoreCase="no"
+                         outputNewLine="%LF;" textBidi="no"
+                         textPadKind="none" textTrimKind="none"
+                         truncateSpecifiedLengthString="no" escapeSchemeRef=""/>
         </dfdl:defineFormat>
     </xs:appinfo>
 </xs:annotation>
@@ -434,7 +444,7 @@ fn test_nillable_element_emits_xsi_namespace() {
 </xs:schema>"#;
     // Compile schema in-memory and parse exact 4-byte nil literal payload.
     // Using `SchemaCompiler::compile_str` avoids temporary files when no `xs:include` is needed.
-    let schema = SchemaCompiler::new().compile_str(schema_xml).unwrap();
+    let schema = SchemaCompiler::compat().compile_str(schema_xml).unwrap();
     let xml = parse_bytes_to_xml(&schema, b"NULL").unwrap();
     // Confirm root element receives `xmlns:xsi` declaration and self-closing `xsi:nil="true"`.
     // Note that `NullableCode` has no text children when `ElementState::Nil` is active.
@@ -473,7 +483,7 @@ fn test_missing_file_and_malformed_payload_errors() {
 <dfdl:format byteOrder="bigEndian" alignment="1" representation="binary" lengthUnits="bytes"/>
 <xs:element name="Word" type="xs:unsignedInt" dfdl:lengthKind="explicit" dfdl:length="4"/>
 </xs:schema>"#;
-    let schema = SchemaCompiler::new().compile_str(schema_xml).unwrap();
+    let schema = SchemaCompiler::compat().compile_str(schema_xml).unwrap();
     // Truncated 2-byte input for 4-byte element must fail cleanly without panicking.
     assert!(parse_bytes_to_xml(&schema, b"\x01\x02").is_err());
 }
@@ -527,7 +537,10 @@ fn test_daffodil_classpath_general_format_fallback() {
         allow_leftover_data: false,
     })
     .unwrap();
-    assert_eq!(xml, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Count>42</Count>\n");
+    assert_eq!(
+        xml,
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Count>42</Count>\n"
+    );
 
     // Clean up temporary directory.
     let _ = fs::remove_dir_all(&dir);
@@ -563,7 +576,10 @@ fn test_dump_files_with_external_variable() {
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
        xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/"
        xmlns:ex="http://example.com/vars">
-<dfdl:format byteOrder="bigEndian" alignment="1" representation="binary"/>
+<dfdl:format byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+             alignment="1" alignmentUnits="bytes" leadingSkip="0" trailingSkip="0"
+             initiator="" terminator="" separator="" fillByte="%#r00;" floating="no"
+             representation="binary" binaryNumberRep="binary" binaryNumberCheckPolicy="lax"/>
 <dfdl:defineVariable name="multiplier" type="xs:int" defaultValue="10" external="true"/>
 <xs:element name="Calculated" type="xs:int" dfdl:inputValueCalc="{ $multiplier + 1 }"/>
 </xs:schema>"#,
@@ -641,7 +657,10 @@ fn test_dump_files_with_allow_leftover_data() {
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
        xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
-<dfdl:format byteOrder="bigEndian" alignment="1" representation="binary"/>
+<dfdl:format byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+             alignment="1" alignmentUnits="bytes" leadingSkip="0" trailingSkip="0"
+             initiator="" terminator="" separator="" fillByte="%#r00;" floating="no"
+             representation="binary" binaryNumberRep="binary" binaryNumberCheckPolicy="lax"/>
 <xs:element name="ShortVal" type="xs:unsignedShort" dfdl:lengthKind="explicit" dfdl:lengthUnits="bits" dfdl:length="12"/>
 </xs:schema>"#,
     )
@@ -738,8 +757,14 @@ fn summarize_latencies_us(latencies: &mut [f64]) -> (f64, f64, f64, f64, f64, f6
     // Compute arithmetic mean across all recorded samples.
     let mean = latencies.iter().sum::<f64>() / count as f64;
     // Compute 90th and 99th percentiles via nearest-rank index truncation.
-    let p90 = latencies.get((count as f64 * 0.90) as usize).copied().unwrap_or(0.0);
-    let p99 = latencies.get((count as f64 * 0.99) as usize).copied().unwrap_or(0.0);
+    let p90 = latencies
+        .get((count as f64 * 0.90) as usize)
+        .copied()
+        .unwrap_or(0.0);
+    let p99 = latencies
+        .get((count as f64 * 0.99) as usize)
+        .copied()
+        .unwrap_or(0.0);
     // Minimum and maximum reside at the first and last positions after ascending sort.
     let min = latencies.first().copied().unwrap_or(0.0);
     let max = latencies.last().copied().unwrap_or(0.0);
@@ -749,8 +774,8 @@ fn summarize_latencies_us(latencies: &mut [f64]) -> (f64, f64, f64, f64, f64, f6
 /// Ignored micro-benchmark measuring end-to-end DFDL decode + XML serialization latency and throughput.
 ///
 /// Executes two workloads when run explicitly (`cargo test -p dfdl-dump -- --ignored --nocapture`):
-/// 1. **Dataset 1 (Conditional External Link 16 J12.7)**: If `/Volumes/NO NAME/link16ed6-daffodil.xsd`
-///    and `/Volumes/NO NAME/link16ed6-247.bin` are present on disk, compiles the 52k-line schema,
+/// 1. **Dataset 1 (Conditional External Link 16 J12.7)**: If `DFDL_BENCH_LINK16_XSD`
+///    and `DFDL_BENCH_LINK16_BIN` environment variables point to existing files, compiles the 52k-line schema,
 ///    warms up 50 iterations, and benchmarks 2,000 iterations of a 29-byte (225-bit + 7-bit pad)
 ///    payload with a 5-stage hotpath breakdown (binary parse, infoset build, hidden-group strip,
 ///    XML serialization, engine setup).
@@ -793,12 +818,17 @@ fn test_benchmark_decode_speed() {
     println!("                         dfdl-dump Decoding Speed Benchmark                      ");
     println!("================================================================================");
 
-    // 1. Benchmark with Link 16 (if available on /Volumes/NO NAME/)
-    // External Link 16 test fixtures live on an optional removable volume; skip gracefully if absent.
-    let l16_xsd = Path::new("/Volumes/NO NAME/link16ed6-daffodil.xsd");
-    let l16_bin = Path::new("/Volumes/NO NAME/link16ed6-247.bin");
+    // 1. Benchmark with Link 16 (if configured via optional environment variables)
+    // External Link 16 test fixtures are not bundled in the repository; skip gracefully when unset.
+    let l16_xsd_env = std::env::var_os("DFDL_BENCH_LINK16_XSD");
+    let l16_bin_env = std::env::var_os("DFDL_BENCH_LINK16_BIN");
+    let l16_paths = l16_xsd_env
+        .as_deref()
+        .zip(l16_bin_env.as_deref())
+        .map(|(x, b)| (Path::new(x), Path::new(b)))
+        .filter(|(x, b)| x.exists() && b.exists());
 
-    if l16_xsd.exists() && l16_bin.exists() {
+    if let Some((l16_xsd, l16_bin)) = l16_paths {
         println!("\n--- [Dataset 1]: Link 16 J12.7 (52,187-line XSD, 3-Word Tactical Payload) ---");
         let raw_data = fs::read(l16_bin).unwrap();
         // Slice first 29 bytes (232 bits) holding the 225-bit 3-word J12.7 message plus 7 zero pad bits.
@@ -813,7 +843,10 @@ fn test_benchmark_decode_speed() {
             .expect("Link16 compilation failed");
         let compile_time = t_compile_start.elapsed();
         // Print compilation time in milliseconds.
-        println!("  Schema Compilation Time   : {:.2} ms", compile_time.as_secs_f64() * 1000.0);
+        println!(
+            "  Schema Compilation Time   : {:.2} ms",
+            compile_time.as_secs_f64() * 1000.0
+        );
 
         // Link 16 schema expects `word-padding-bits=5` to align 75-bit words to 80-bit boundaries.
         let vars = vec![("word-padding-bits".to_string(), "5".to_string())];
@@ -857,7 +890,9 @@ fn test_benchmark_decode_speed() {
             let t1 = Instant::now();
             let mut builder = InfosetBuilder::new();
             builder.push_event(InfosetEvent::StartDocument).unwrap();
-            parser.parse_term(schema.root_element_id(), &mut builder).unwrap();
+            parser
+                .parse_term(schema.root_element_id(), &mut builder)
+                .unwrap();
             builder.push_event(InfosetEvent::EndDocument).unwrap();
             let t2 = Instant::now();
 
@@ -899,19 +934,49 @@ fn test_benchmark_decode_speed() {
         // Print formatted latency percentiles (`p50`, `p90`, `p99`) and min/max bounds.
         // Each sub-stage percentage is normalized against `mean_us` (total iteration mean).
         println!("  Iterations Executed       : {}", iterations);
-        println!("  Total Decoding Time       : {:.2} ms", total_bench_time.as_secs_f64() * 1000.0);
-        println!("  Mean Latency              : {:.2} µs ({:.4} ms)", mean_us, mean_us / 1000.0);
+        println!(
+            "  Total Decoding Time       : {:.2} ms",
+            total_bench_time.as_secs_f64() * 1000.0
+        );
+        println!(
+            "  Mean Latency              : {:.2} µs ({:.4} ms)",
+            mean_us,
+            mean_us / 1000.0
+        );
         println!("  Median (p50) Latency      : {:.2} µs", median_us);
         println!("  p90 Latency               : {:.2} µs", p90_us);
         println!("  p99 Latency               : {:.2} µs", p99_us);
-        println!("  Min / Max Latency         : {:.2} µs / {:.2} µs", min_us, max_us);
+        println!(
+            "  Min / Max Latency         : {:.2} µs / {:.2} µs",
+            min_us, max_us
+        );
         println!("  Throughput                : {:.0} msgs/sec", msgs_per_sec);
         println!("  --- Hotpath Latency Breakdown ---");
-        println!("  1. Binary Parsing & BitIO : {:>6.2} µs ({:>5.1}%)", avg_parse, avg_parse / mean_us * 100.0);
-        println!("  2. Infoset Tree Build     : {:>6.2} µs ({:>5.1}%)", avg_build, avg_build / mean_us * 100.0);
-        println!("  3. Strip Hidden Groups    : {:>6.2} µs ({:>5.1}%)", avg_strip, avg_strip / mean_us * 100.0);
-        println!("  4. XML Serialization      : {:>6.2} µs ({:>5.1}%)", avg_xml, avg_xml / mean_us * 100.0);
-        println!("  5. Engine Setup & Vars    : {:>6.2} µs ({:>5.1}%)", avg_setup, avg_setup / mean_us * 100.0);
+        println!(
+            "  1. Binary Parsing & BitIO : {:>6.2} µs ({:>5.1}%)",
+            avg_parse,
+            avg_parse / mean_us * 100.0
+        );
+        println!(
+            "  2. Infoset Tree Build     : {:>6.2} µs ({:>5.1}%)",
+            avg_build,
+            avg_build / mean_us * 100.0
+        );
+        println!(
+            "  3. Strip Hidden Groups    : {:>6.2} µs ({:>5.1}%)",
+            avg_strip,
+            avg_strip / mean_us * 100.0
+        );
+        println!(
+            "  4. XML Serialization      : {:>6.2} µs ({:>5.1}%)",
+            avg_xml,
+            avg_xml / mean_us * 100.0
+        );
+        println!(
+            "  5. Engine Setup & Vars    : {:>6.2} µs ({:>5.1}%)",
+            avg_setup,
+            avg_setup / mean_us * 100.0
+        );
     }
 
     // 2. Synthetic Multi-field Binary Protocol Benchmark (Standalone self-contained)
@@ -947,21 +1012,22 @@ fn test_benchmark_decode_speed() {
     </xs:complexType>
 </xs:element>
 </xs:schema>"#,
-    ).unwrap();
+    )
+    .unwrap();
 
     // 32-byte binary telemetry packet mixing signed and unsigned 8/16/32/64-bit integers.
     let payload: [u8; 32] = [
-        0xEB, 0x90,             // sync
-        0x42,                   // msgId
+        0xEB, 0x90, // sync
+        0x42, // msgId
         0x00, 0x01, 0xE2, 0x40, // sequence (123456)
         0x00, 0x00, 0x01, 0x8C, 0x12, 0x34, 0x56, 0x78, // timestamp
         0x02, 0xB6, 0x7A, 0x10, // latitude
         0xFD, 0x49, 0x85, 0xF0, // longitude
-        0x0B, 0xB8,             // altitude (3000)
-        0x01, 0xF4,             // velocity (500)
-        0x00, 0xB4,             // heading (180)
-        0x01,                   // status
-        0x12, 0x34,             // checksum
+        0x0B, 0xB8, // altitude (3000)
+        0x01, 0xF4, // velocity (500)
+        0x00, 0xB4, // heading (180)
+        0x01, // status
+        0x12, 0x34, // checksum
     ];
 
     // Compile the telemetry schema once and report compilation overhead.
@@ -970,7 +1036,10 @@ fn test_benchmark_decode_speed() {
     let t_compile = Instant::now();
     let schema = compile_schema_file(&xsd_path, None).expect("telemetry compile failed");
     let compile_duration = t_compile.elapsed();
-    println!("  Schema Compilation Time   : {:.2} ms", compile_duration.as_secs_f64() * 1000.0);
+    println!(
+        "  Schema Compilation Time   : {:.2} ms",
+        compile_duration.as_secs_f64() * 1000.0
+    );
 
     let iterations = 10_000;
     // Warmup: stabilize CPU frequency scaling and internal layer registries over 100 iterations.
@@ -995,18 +1064,32 @@ fn test_benchmark_decode_speed() {
         summarize_latencies_us(&mut latencies_us);
     // Derive message rate and effective payload bandwidth from total elapsed wall-clock seconds.
     let msgs_per_sec = iterations as f64 / total_time.as_secs_f64();
-    let mb_per_sec = (iterations as f64 * payload.len() as f64) / (1024.0 * 1024.0 * total_time.as_secs_f64());
+    let mb_per_sec =
+        (iterations as f64 * payload.len() as f64) / (1024.0 * 1024.0 * total_time.as_secs_f64());
 
     // Print summary statistics for Dataset 2.
     // Reports 10,000-iteration latency percentiles alongside message and payload byte throughput.
     println!("  Iterations Executed       : {}", iterations);
-    println!("  Total Decoding Time       : {:.2} ms", total_time.as_secs_f64() * 1000.0);
-    println!("  Mean Latency              : {:.2} µs ({:.4} ms)", mean_us, mean_us / 1000.0);
+    println!(
+        "  Total Decoding Time       : {:.2} ms",
+        total_time.as_secs_f64() * 1000.0
+    );
+    println!(
+        "  Mean Latency              : {:.2} µs ({:.4} ms)",
+        mean_us,
+        mean_us / 1000.0
+    );
     println!("  Median (p50) Latency      : {:.2} µs", median_us);
     println!("  p90 Latency               : {:.2} µs", p90_us);
     println!("  p99 Latency               : {:.2} µs", p99_us);
-    println!("  Min / Max Latency         : {:.2} µs / {:.2} µs", min_us, max_us);
-    println!("  Throughput                : {:.0} msgs/sec ({:.2} MB/sec payload)", msgs_per_sec, mb_per_sec);
+    println!(
+        "  Min / Max Latency         : {:.2} µs / {:.2} µs",
+        min_us, max_us
+    );
+    println!(
+        "  Throughput                : {:.0} msgs/sec ({:.2} MB/sec payload)",
+        msgs_per_sec, mb_per_sec
+    );
     println!("================================================================================\n");
 
     // Clean up temporary benchmark directory.
@@ -1041,21 +1124,26 @@ fn test_benchmark_decode_speed() {
 #[test]
 #[ignore]
 fn test_benchmark_pure_parse_unparse() {
-    use std::time::Instant;
     use dfdl_core::io::bitstream::BitWriter;
     use dfdl_core::io::sink::VecByteSink;
     use dfdl_unparser::UnparserEngine;
+    use std::time::Instant;
 
     println!("\n================================================================================");
     println!("             dfdl-dump Pure Parse & Unparse Benchmark (No XML Dumping)           ");
     println!("================================================================================");
 
     // 1. Link 16 J12.7 Benchmark (Exact 225 bits = 3 words * 75 bits)
-    // Skip Dataset 1 cleanly if the external tactical fixtures are unavailable.
-    let l16_xsd = Path::new("/Volumes/NO NAME/link16ed6-daffodil.xsd");
-    let l16_bin = Path::new("/Volumes/NO NAME/link16ed6-247.bin");
+    // Skip Dataset 1 cleanly unless `DFDL_BENCH_LINK16_XSD` and `DFDL_BENCH_LINK16_BIN` exist.
+    let l16_xsd_env = std::env::var_os("DFDL_BENCH_LINK16_XSD");
+    let l16_bin_env = std::env::var_os("DFDL_BENCH_LINK16_BIN");
+    let l16_paths = l16_xsd_env
+        .as_deref()
+        .zip(l16_bin_env.as_deref())
+        .map(|(x, b)| (Path::new(x), Path::new(b)))
+        .filter(|(x, b)| x.exists() && b.exists());
 
-    if l16_xsd.exists() && l16_bin.exists() {
+    if let Some((l16_xsd, l16_bin)) = l16_paths {
         println!("\n--- [Dataset 1]: Link 16 J12.7 (52,187-line XSD, Exact 225 Bits Stream) ---");
         let raw_data = fs::read(l16_bin).unwrap();
         // Truncate to 29 bytes (232 bits) holding the 225-bit message.
@@ -1102,7 +1190,11 @@ fn test_benchmark_pure_parse_unparse() {
             println!("    Root Element            : {}", r.name.local_name);
             for c in &r.children {
                 let InfosetNode::Element(ref child) = c;
-                println!("      Word/Section: {} (children: {})", child.name.local_name, child.children.len());
+                println!(
+                    "      Word/Section: {} (children: {})",
+                    child.name.local_name,
+                    child.children.len()
+                );
             }
         }
 
@@ -1138,13 +1230,26 @@ fn test_benchmark_pure_parse_unparse() {
         println!("  [Pure Parse]");
         println!("    Iterations Executed     : {}", iterations);
         println!("    Exact Input Bits        : {} bits", exact_bits);
-        println!("    Total Parse Time        : {:.2} ms", total_parse_time.as_secs_f64() * 1000.0);
-        println!("    Mean Latency            : {:.2} µs ({:.4} ms)", p_mean_us, p_mean_us / 1000.0);
+        println!(
+            "    Total Parse Time        : {:.2} ms",
+            total_parse_time.as_secs_f64() * 1000.0
+        );
+        println!(
+            "    Mean Latency            : {:.2} µs ({:.4} ms)",
+            p_mean_us,
+            p_mean_us / 1000.0
+        );
         println!("    Median (p50) Latency    : {:.2} µs", p_median_us);
         println!("    p90 Latency             : {:.2} µs", p_p90_us);
         println!("    p99 Latency             : {:.2} µs", p_p99_us);
-        println!("    Min / Max Latency       : {:.2} µs / {:.2} µs", p_min_us, p_max_us);
-        println!("    Throughput              : {:.0} msgs/sec", p_msgs_per_sec);
+        println!(
+            "    Min / Max Latency       : {:.2} µs / {:.2} µs",
+            p_min_us, p_max_us
+        );
+        println!(
+            "    Throughput              : {:.0} msgs/sec",
+            p_msgs_per_sec
+        );
 
         // Granular micro-breakdown of Link 16 parse hotpath into setup, engine parse, and finalize.
         // Manually drives `InfosetBuilder` (`StartDocument` -> `parse_term` -> `EndDocument`) to
@@ -1169,7 +1274,9 @@ fn test_benchmark_pure_parse_unparse() {
             // Measures `parse_term` event production before tree materialization or hidden stripping.
             let mut builder = InfosetBuilder::new();
             builder.push_event(InfosetEvent::StartDocument).unwrap();
-            parser.parse_term(schema.root_element_id(), &mut builder).unwrap();
+            parser
+                .parse_term(schema.root_element_id(), &mut builder)
+                .unwrap();
             builder.push_event(InfosetEvent::EndDocument).unwrap();
             let t_engine = Instant::now();
 
@@ -1192,17 +1299,29 @@ fn test_benchmark_pure_parse_unparse() {
 
         // Print 3-phase hotpath split to show setup, core parsing, and infoset finalization shares.
         println!("  --- Pure Parse Hotpath Sub-Phases ---");
-        println!("    1. Engine Setup & Variables   : {:>5.2} µs ({:>4.1}%)", avg_setup, avg_setup / p_mean_us * 100.0);
-        println!("    2. Core Engine Term Parse     : {:>5.2} µs ({:>4.1}%)", avg_engine, avg_engine / p_mean_us * 100.0);
-        println!("    3. Infoset Finalize & Strip   : {:>5.2} µs ({:>4.1}%)", avg_build, avg_build / p_mean_us * 100.0);
+        println!(
+            "    1. Engine Setup & Variables   : {:>5.2} µs ({:>4.1}%)",
+            avg_setup,
+            avg_setup / p_mean_us * 100.0
+        );
+        println!(
+            "    2. Core Engine Term Parse     : {:>5.2} µs ({:>4.1}%)",
+            avg_engine,
+            avg_engine / p_mean_us * 100.0
+        );
+        println!(
+            "    3. Infoset Finalize & Strip   : {:>5.2} µs ({:>4.1}%)",
+            avg_build,
+            avg_build / p_mean_us * 100.0
+        );
 
         // Detailed Micro-Breakdown of Core Engine Term Parse (~7.71 µs reference baseline)
         // Decomposes `avg_engine` into four orthogonal cost buckets:
         // (a) raw `BitReader` bit slicing, (b) `InfosetBuilder` event pushing,
         // (c) XPath discriminator expression evaluation, and (d) residual term dispatch/looping.
         {
-            use dfdl_core::types::QName;
             use dfdl_core::infoset::DfdlValue;
+            use dfdl_core::types::QName;
 
             // Measure A: Raw BitReader Bit Decoding (reading ~39 6-bit slices across 225 bits)
             // Models the baseline bit-extraction floor independent of schema dispatch or infoset allocation.
@@ -1215,7 +1334,9 @@ fn test_benchmark_pure_parse_unparse() {
                 // Drain all 225 bits in chunks of up to 6 bits until EOF.
                 while !reader.is_eof() {
                     let bits = 6.min(reader.remaining_bits());
-                    if bits == 0 { break; }
+                    if bits == 0 {
+                        break;
+                    }
                     let _ = reader.read_bits(bits);
                 }
                 raw_bits_times.push(t_start.elapsed().as_nanos() as f64 / 1_000.0);
@@ -1231,12 +1352,32 @@ fn test_benchmark_pure_parse_unparse() {
                 let t_start = Instant::now();
                 let mut b = InfosetBuilder::new();
                 b.push_event(InfosetEvent::StartDocument).unwrap();
-                b.push_event_with_hidden(InfosetEvent::StartElement { name: q_word.clone(), is_nil: false }, false).unwrap();
+                b.push_event_with_hidden(
+                    InfosetEvent::StartElement {
+                        name: q_word.clone(),
+                        is_nil: false,
+                    },
+                    false,
+                )
+                .unwrap();
                 // Push 39 representative scalar fields matching the Link 16 J12.7 field count.
                 for _ in 0..39 {
-                    b.push_event_with_hidden(InfosetEvent::SimpleValue { name: q_field.clone(), value: DfdlValue::UnsignedInt(42) }, false).unwrap();
+                    b.push_event_with_hidden(
+                        InfosetEvent::SimpleValue {
+                            name: q_field.clone(),
+                            value: DfdlValue::UnsignedInt(42),
+                        },
+                        false,
+                    )
+                    .unwrap();
                 }
-                b.push_event_with_hidden(InfosetEvent::EndElement { name: q_word.clone() }, false).unwrap();
+                b.push_event_with_hidden(
+                    InfosetEvent::EndElement {
+                        name: q_word.clone(),
+                    },
+                    false,
+                )
+                .unwrap();
                 b.push_event(InfosetEvent::EndDocument).unwrap();
                 builder_event_times.push(t_start.elapsed().as_nanos() as f64 / 1_000.0);
             }
@@ -1261,37 +1402,75 @@ fn test_benchmark_pure_parse_unparse() {
                 // Populate synthetic builder state matching J12.7I discriminator path lookups.
                 let mut b = InfosetBuilder::new();
                 b.push_event(InfosetEvent::StartDocument).unwrap();
-                b.push_event_with_hidden(InfosetEvent::StartElement { name: QName::local("Word_J12.7I"), is_nil: false }, false).unwrap();
-                b.push_event_with_hidden(InfosetEvent::SimpleValue { name: QName::local("WordFormat_1550-001"), value: DfdlValue::UnsignedInt(0) }, false).unwrap();
-                b.push_event_with_hidden(InfosetEvent::SimpleValue { name: QName::local("LabelJSeries_270-004"), value: DfdlValue::UnsignedInt(12) }, false).unwrap();
-                b.push_event_with_hidden(InfosetEvent::SimpleValue { name: QName::local("SublabelJSeries_271-005"), value: DfdlValue::UnsignedInt(7) }, false).unwrap();
+                b.push_event_with_hidden(
+                    InfosetEvent::StartElement {
+                        name: QName::local("Word_J12.7I"),
+                        is_nil: false,
+                    },
+                    false,
+                )
+                .unwrap();
+                b.push_event_with_hidden(
+                    InfosetEvent::SimpleValue {
+                        name: QName::local("WordFormat_1550-001"),
+                        value: DfdlValue::UnsignedInt(0),
+                    },
+                    false,
+                )
+                .unwrap();
+                b.push_event_with_hidden(
+                    InfosetEvent::SimpleValue {
+                        name: QName::local("LabelJSeries_270-004"),
+                        value: DfdlValue::UnsignedInt(12),
+                    },
+                    false,
+                )
+                .unwrap();
+                b.push_event_with_hidden(
+                    InfosetEvent::SimpleValue {
+                        name: QName::local("SublabelJSeries_271-005"),
+                        value: DfdlValue::UnsignedInt(7),
+                    },
+                    false,
+                )
+                .unwrap();
 
                 // Evaluate Disc 1 (compound J12.7I label/sublabel predicate).
                 // Context path sits on `Word_J12.7I` so child steps resolve sibling scalar elements.
                 let cur_p1 = b.try_current_path().unwrap();
-                let mut ctx1 = dfdl_expression::ExprContext::with_variable_map(None, &cur_p1, &[], None)
-                    .with_builder(&b)
-                    .with_schema(&schema)
-                    .with_namespaces(&ns_map);
+                let mut ctx1 =
+                    dfdl_expression::ExprContext::with_variable_map(None, &cur_p1, &[], None)
+                        .with_builder(&b)
+                        .with_schema(&schema)
+                        .with_namespaces(&ns_map);
                 let _ = dfdl_expression::eval_expr(&disc_ast1, &mut ctx1);
 
                 // Evaluate Disc 2 (continuation word format check).
                 // Reuses `cur_p1` context on `Word_J12.7I`; evaluates to `false` since `WordFormat` is 0.
-                let mut ctx2 = dfdl_expression::ExprContext::with_variable_map(None, &cur_p1, &[], None)
-                    .with_builder(&b)
-                    .with_schema(&schema)
-                    .with_namespaces(&ns_map);
+                let mut ctx2 =
+                    dfdl_expression::ExprContext::with_variable_map(None, &cur_p1, &[], None)
+                        .with_builder(&b)
+                        .with_schema(&schema)
+                        .with_namespaces(&ns_map);
                 let _ = dfdl_expression::eval_expr(&disc_ast2, &mut ctx2);
 
                 // Evaluate Disc 3 (`. eq 0` relative context step on leaf element).
                 // Explicitly push leaf element name onto path to mirror post-parse element assertion context.
-                b.push_event_with_hidden(InfosetEvent::SimpleValue { name: QName::local("ExerciseIndicator_385-003"), value: DfdlValue::UnsignedInt(0) }, false).unwrap();
+                b.push_event_with_hidden(
+                    InfosetEvent::SimpleValue {
+                        name: QName::local("ExerciseIndicator_385-003"),
+                        value: DfdlValue::UnsignedInt(0),
+                    },
+                    false,
+                )
+                .unwrap();
                 let mut cur_p3 = b.try_current_path().unwrap();
                 let _ = cur_p3.try_push("ExerciseIndicator_385-003");
-                let mut ctx3 = dfdl_expression::ExprContext::with_variable_map(None, &cur_p3, &[], None)
-                    .with_builder(&b)
-                    .with_schema(&schema)
-                    .with_namespaces(&ns_map);
+                let mut ctx3 =
+                    dfdl_expression::ExprContext::with_variable_map(None, &cur_p3, &[], None)
+                        .with_builder(&b)
+                        .with_schema(&schema)
+                        .with_namespaces(&ns_map);
                 let _ = dfdl_expression::eval_expr(&disc_ast3, &mut ctx3);
 
                 disc_times.push(t_start.elapsed().as_nanos() as f64 / 1_000.0);
@@ -1303,11 +1482,30 @@ fn test_benchmark_pure_parse_unparse() {
 
             // Print micro-breakdown percentages normalized to `avg_engine`.
             // Helps pinpoint whether bottlenecks sit in BitIO, InfosetBuilder, XPath eval, or dispatch.
-            println!("  --- Core Term Parse Internal Hotpath (out of {:.2} µs) ---", avg_engine);
-            println!("    a. Raw Bitstream Decoding (39 reads)   : {:>5.2} µs ({:>4.1}%)", avg_raw_bits, avg_raw_bits / avg_engine * 100.0);
-            println!("    b. Infoset Event Pushing (43 events)   : {:>5.2} µs ({:>4.1}%)", avg_builder_events, avg_builder_events / avg_engine * 100.0);
-            println!("    c. Discriminator Evaluations (4 exprs) : {:>5.2} µs ({:>4.1}%)", avg_disc, avg_disc / avg_engine * 100.0);
-            println!("    d. Sequence/Term Dispatch & Iteration  : {:>5.2} µs ({:>4.1}%)", avg_dispatch, avg_dispatch / avg_engine * 100.0);
+            println!(
+                "  --- Core Term Parse Internal Hotpath (out of {:.2} µs) ---",
+                avg_engine
+            );
+            println!(
+                "    a. Raw Bitstream Decoding (39 reads)   : {:>5.2} µs ({:>4.1}%)",
+                avg_raw_bits,
+                avg_raw_bits / avg_engine * 100.0
+            );
+            println!(
+                "    b. Infoset Event Pushing (43 events)   : {:>5.2} µs ({:>4.1}%)",
+                avg_builder_events,
+                avg_builder_events / avg_engine * 100.0
+            );
+            println!(
+                "    c. Discriminator Evaluations (4 exprs) : {:>5.2} µs ({:>4.1}%)",
+                avg_disc,
+                avg_disc / avg_engine * 100.0
+            );
+            println!(
+                "    d. Sequence/Term Dispatch & Iteration  : {:>5.2} µs ({:>4.1}%)",
+                avg_dispatch,
+                avg_dispatch / avg_engine * 100.0
+            );
         }
 
         // Test unparse capability: probe whether `UnparserEngine` supports all constructs in Link 16.
@@ -1326,11 +1524,17 @@ fn test_benchmark_pure_parse_unparse() {
             match unparser.unparse_document(&doc) {
                 Ok(()) => {
                     let out = writer.into_sink().into_vec();
-                    println!("    Unparse Verification    : Success (generated {} bytes)", out.len());
+                    println!(
+                        "    Unparse Verification    : Success (generated {} bytes)",
+                        out.len()
+                    );
                     unparse_supported = true;
                 }
                 Err(e) => {
-                    println!("    Unparse Verification    : Not supported for this schema ({})", e);
+                    println!(
+                        "    Unparse Verification    : Not supported for this schema ({})",
+                        e
+                    );
                 }
             }
         }
@@ -1361,16 +1565,35 @@ fn test_benchmark_pure_parse_unparse() {
 
             println!("  [Pure Unparse]");
             println!("    Iterations Executed     : {}", iterations);
-            println!("    Total Unparse Time      : {:.2} ms", total_unparse_time.as_secs_f64() * 1000.0);
-            println!("    Mean Latency            : {:.2} µs ({:.4} ms)", u_mean_us, u_mean_us / 1000.0);
+            println!(
+                "    Total Unparse Time      : {:.2} ms",
+                total_unparse_time.as_secs_f64() * 1000.0
+            );
+            println!(
+                "    Mean Latency            : {:.2} µs ({:.4} ms)",
+                u_mean_us,
+                u_mean_us / 1000.0
+            );
             println!("    Median (p50) Latency    : {:.2} µs", u_median_us);
             println!("    p90 Latency             : {:.2} µs", u_p90_us);
             println!("    p99 Latency             : {:.2} µs", u_p99_us);
-            println!("    Min / Max Latency       : {:.2} µs / {:.2} µs", u_min_us, u_max_us);
-            println!("    Throughput              : {:.0} msgs/sec", u_msgs_per_sec);
+            println!(
+                "    Min / Max Latency       : {:.2} µs / {:.2} µs",
+                u_min_us, u_max_us
+            );
+            println!(
+                "    Throughput              : {:.0} msgs/sec",
+                u_msgs_per_sec
+            );
             println!("  [Roundtrip Parse + Unparse]");
-            println!("    Combined Mean Latency   : {:.2} µs", p_mean_us + u_mean_us);
-            println!("    Roundtrip Throughput    : {:.0} msgs/sec", 1_000_000.0 / (p_mean_us + u_mean_us));
+            println!(
+                "    Combined Mean Latency   : {:.2} µs",
+                p_mean_us + u_mean_us
+            );
+            println!(
+                "    Roundtrip Throughput    : {:.0} msgs/sec",
+                1_000_000.0 / (p_mean_us + u_mean_us)
+            );
         }
     }
 
@@ -1378,7 +1601,9 @@ fn test_benchmark_pure_parse_unparse() {
     // Self-contained roundtrip benchmark guaranteed to execute in any environment.
     // Writes the same 12-field `TelemetryPacket` schema used in `test_benchmark_decode_speed`
     // so XML-overhead vs. pure binary parse/unparse throughput can be directly compared.
-    println!("\n--- [Dataset 2]: High-Throughput Binary Telemetry Packet (Exact 256 Bits Stream) ---");
+    println!(
+        "\n--- [Dataset 2]: High-Throughput Binary Telemetry Packet (Exact 256 Bits Stream) ---"
+    );
     let dir = unique_temp_dir("bench_telemetry_pure");
     let xsd_path = dir.join("telemetry.dfdl.xsd");
     fs::write(
@@ -1406,21 +1631,22 @@ fn test_benchmark_pure_parse_unparse() {
     </xs:complexType>
 </xs:element>
 </xs:schema>"#,
-    ).unwrap();
+    )
+    .unwrap();
 
     // Fixed 32-byte telemetry packet used for both parse and unparse bit-for-bit verification.
     let payload: [u8; 32] = [
-        0xEB, 0x90,             // sync
-        0x42,                   // msgId
+        0xEB, 0x90, // sync
+        0x42, // msgId
         0x00, 0x01, 0xE2, 0x40, // sequence (123456)
         0x00, 0x00, 0x01, 0x8C, 0x12, 0x34, 0x56, 0x78, // timestamp
         0x02, 0xB6, 0x7A, 0x10, // latitude
         0xFD, 0x49, 0x85, 0xF0, // longitude
-        0x0B, 0xB8,             // altitude (3000)
-        0x01, 0xF4,             // velocity (500)
-        0x00, 0xB4,             // heading (180)
-        0x01,                   // status
-        0x12, 0x34,             // checksum
+        0x0B, 0xB8, // altitude (3000)
+        0x01, 0xF4, // velocity (500)
+        0x00, 0xB4, // heading (180)
+        0x01, // status
+        0x12, 0x34, // checksum
     ];
 
     // Compile telemetry schema and configure exact 256-bit stream length.
@@ -1433,7 +1659,11 @@ fn test_benchmark_pure_parse_unparse() {
     let mut sample_doc = None;
     for _ in 0..100 {
         let source = SliceByteSource::new(&payload);
-        let mut reader = BitReader::new(source, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
+        let mut reader = BitReader::new(
+            source,
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
         reader.set_bit_limit(Some(exact_bits));
         let mut parser = ParserEngine::new(&schema, &mut reader);
         let doc = parser.parse_document().unwrap();
@@ -1448,11 +1678,21 @@ fn test_benchmark_pure_parse_unparse() {
     // Confirms `UnparserEngine` preserves MSB-first bit ordering and big-endian integer encoding.
     {
         let sink = VecByteSink::new();
-        let mut writer = BitWriter::new(sink, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
+        let mut writer = BitWriter::new(
+            sink,
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
         let mut unparser = UnparserEngine::new(&schema, &mut writer);
-        unparser.unparse_document(&doc).expect("telemetry unparse failed");
+        unparser
+            .unparse_document(&doc)
+            .expect("telemetry unparse failed");
         let out = writer.into_sink().into_vec();
-        assert_eq!(out.as_slice(), &payload, "Unparsed bytes must match original payload bit-for-bit");
+        assert_eq!(
+            out.as_slice(),
+            &payload,
+            "Unparsed bytes must match original payload bit-for-bit"
+        );
     }
 
     // Benchmark 10,000 pure parse iterations on the 256-bit telemetry packet.
@@ -1465,7 +1705,11 @@ fn test_benchmark_pure_parse_unparse() {
     for _ in 0..iterations {
         let t_iter = Instant::now();
         let source = SliceByteSource::new(&payload);
-        let mut reader = BitReader::new(source, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
+        let mut reader = BitReader::new(
+            source,
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
         reader.set_bit_limit(Some(exact_bits));
         let mut parser = ParserEngine::new(&schema, &mut reader);
         let _parsed = parser.parse_document().unwrap();
@@ -1478,19 +1722,33 @@ fn test_benchmark_pure_parse_unparse() {
     let (p_median_us, p_mean_us, p_p90_us, p_p99_us, p_min_us, p_max_us) =
         summarize_latencies_us(&mut parse_latencies_us);
     let p_msgs_per_sec = iterations as f64 / total_parse_time.as_secs_f64();
-    let p_mb_per_sec = (iterations as f64 * payload.len() as f64) / (1024.0 * 1024.0 * total_parse_time.as_secs_f64());
+    let p_mb_per_sec = (iterations as f64 * payload.len() as f64)
+        / (1024.0 * 1024.0 * total_parse_time.as_secs_f64());
 
     // Print pure-parse telemetry metrics (`p50`, `p90`, `p99`, min/max, msgs/sec, MB/sec).
     println!("  [Pure Parse]");
     println!("    Iterations Executed     : {}", iterations);
     println!("    Exact Input Bits        : {} bits", exact_bits);
-    println!("    Total Parse Time        : {:.2} ms", total_parse_time.as_secs_f64() * 1000.0);
-    println!("    Mean Latency            : {:.2} µs ({:.4} ms)", p_mean_us, p_mean_us / 1000.0);
+    println!(
+        "    Total Parse Time        : {:.2} ms",
+        total_parse_time.as_secs_f64() * 1000.0
+    );
+    println!(
+        "    Mean Latency            : {:.2} µs ({:.4} ms)",
+        p_mean_us,
+        p_mean_us / 1000.0
+    );
     println!("    Median (p50) Latency    : {:.2} µs", p_median_us);
     println!("    p90 Latency             : {:.2} µs", p_p90_us);
     println!("    p99 Latency             : {:.2} µs", p_p99_us);
-    println!("    Min / Max Latency       : {:.2} µs / {:.2} µs", p_min_us, p_max_us);
-    println!("    Throughput              : {:.0} msgs/sec ({:.2} MB/sec payload)", p_msgs_per_sec, p_mb_per_sec);
+    println!(
+        "    Min / Max Latency       : {:.2} µs / {:.2} µs",
+        p_min_us, p_max_us
+    );
+    println!(
+        "    Throughput              : {:.0} msgs/sec ({:.2} MB/sec payload)",
+        p_msgs_per_sec, p_mb_per_sec
+    );
 
     // Benchmark Pure Unparse across 10,000 iterations into a fresh `VecByteSink`.
     // Mirrors the parse benchmark structure so parse vs. unparse latencies are directly comparable.
@@ -1500,7 +1758,11 @@ fn test_benchmark_pure_parse_unparse() {
     for _ in 0..iterations {
         let t_iter = Instant::now();
         let sink = VecByteSink::new();
-        let mut writer = BitWriter::new(sink, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
+        let mut writer = BitWriter::new(
+            sink,
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
         let mut unparser = UnparserEngine::new(&schema, &mut writer);
         unparser.unparse_document(&doc).unwrap();
         unparse_latencies_us.push(t_iter.elapsed().as_nanos() as f64 / 1_000.0);
@@ -1512,30 +1774,50 @@ fn test_benchmark_pure_parse_unparse() {
     let (u_median_us, u_mean_us, u_p90_us, u_p99_us, u_min_us, u_max_us) =
         summarize_latencies_us(&mut unparse_latencies_us);
     let u_msgs_per_sec = iterations as f64 / total_unparse_time.as_secs_f64();
-    let u_mb_per_sec = (iterations as f64 * payload.len() as f64) / (1024.0 * 1024.0 * total_unparse_time.as_secs_f64());
+    let u_mb_per_sec = (iterations as f64 * payload.len() as f64)
+        / (1024.0 * 1024.0 * total_unparse_time.as_secs_f64());
 
     // Print pure-unparse latency percentiles and payload bandwidth.
     println!("  [Pure Unparse]");
     println!("    Iterations Executed     : {}", iterations);
     println!("    Roundtrip Bit-for-Bit   : Verified Identical");
-    println!("    Total Unparse Time      : {:.2} ms", total_unparse_time.as_secs_f64() * 1000.0);
-    println!("    Mean Latency            : {:.2} µs ({:.4} ms)", u_mean_us, u_mean_us / 1000.0);
+    println!(
+        "    Total Unparse Time      : {:.2} ms",
+        total_unparse_time.as_secs_f64() * 1000.0
+    );
+    println!(
+        "    Mean Latency            : {:.2} µs ({:.4} ms)",
+        u_mean_us,
+        u_mean_us / 1000.0
+    );
     println!("    Median (p50) Latency    : {:.2} µs", u_median_us);
     println!("    p90 Latency             : {:.2} µs", u_p90_us);
     println!("    p99 Latency             : {:.2} µs", u_p99_us);
-    println!("    Min / Max Latency       : {:.2} µs / {:.2} µs", u_min_us, u_max_us);
-    println!("    Throughput              : {:.0} msgs/sec ({:.2} MB/sec payload)", u_msgs_per_sec, u_mb_per_sec);
+    println!(
+        "    Min / Max Latency       : {:.2} µs / {:.2} µs",
+        u_min_us, u_max_us
+    );
+    println!(
+        "    Throughput              : {:.0} msgs/sec ({:.2} MB/sec payload)",
+        u_msgs_per_sec, u_mb_per_sec
+    );
 
     // Print combined parse + unparse roundtrip latency and sustained roundtrips/sec.
     println!("  [Roundtrip Parse + Unparse]");
-    println!("    Combined Mean Latency   : {:.2} µs ({:.4} ms)", p_mean_us + u_mean_us, (p_mean_us + u_mean_us) / 1000.0);
-    println!("    Roundtrip Throughput    : {:.0} roundtrips/sec", 1_000_000.0 / (p_mean_us + u_mean_us));
+    println!(
+        "    Combined Mean Latency   : {:.2} µs ({:.4} ms)",
+        p_mean_us + u_mean_us,
+        (p_mean_us + u_mean_us) / 1000.0
+    );
+    println!(
+        "    Roundtrip Throughput    : {:.0} roundtrips/sec",
+        1_000_000.0 / (p_mean_us + u_mean_us)
+    );
     println!("================================================================================\n");
 
     // Clean up temporary benchmark directory.
     let _ = fs::remove_dir_all(&dir);
 }
-
 
 /// Verifies that [`FilesystemResolver`] enforces canonical root containment against path traversal.
 ///
@@ -1655,7 +1937,8 @@ fn test_infoset_to_xml_namespaces_pua_cr_and_inf() {
         ElementState::Value(DfdlValue::Float(f32::NEG_INFINITY)),
     );
     // Sibling complex container binds its own default namespace `urn:default` (outside `<d>`'s scope).
-    let mut default_parent = InfosetElement::complex(QName::with_namespace("urn:default", "wrap", None));
+    let mut default_parent =
+        InfosetElement::complex(QName::with_namespace("urn:default", "wrap", None));
     // Include NUL (`\x00`), CR (`\r`), `U+FFFE`, and `U+FFFF` to exercise XML 1.0 / DFDL PUA rules.
     // Because `plain` has no namespace (`None`), it must explicitly emit `xmlns=""` to shadow `urn:default`.
     let local_child = InfosetElement::simple(
@@ -1663,14 +1946,19 @@ fn test_infoset_to_xml_namespaces_pua_cr_and_inf() {
         ElementState::Value(DfdlValue::String(String::from("a\x00b\rc\u{FFFE}\u{FFFF}"))),
     );
     // Wire parent-child hierarchy into the root element (`total_nodes` includes all 5 elements).
-    default_parent.children.push(InfosetNode::Element(local_child));
+    default_parent
+        .children
+        .push(InfosetNode::Element(local_child));
     root.children.push(InfosetNode::Element(child_same));
     root.children.push(InfosetNode::Element(child_neg_inf));
     root.children.push(InfosetNode::Element(default_parent));
 
     // Serialize the constructed infoset to indented XML.
     // `total_nodes = 5` counts `root`, `same`, `d`, `wrap`, and `plain`.
-    let doc = InfosetDocument { root: Some(root), total_nodes: 5 };
+    let doc = InfosetDocument {
+        root: Some(root),
+        total_nodes: 5,
+    };
     let xml = infoset_to_xml(&doc);
     // Assert prefixed root binding and inherited child prefix without duplicate `xmlns:r`.
     assert!(xml.contains("<r:root xmlns:r=\"urn:root\">"));

@@ -5,6 +5,8 @@ members = [
     "crates/dfdl-io",
     "crates/dfdl-infoset",
     "crates/dfdl-core",
+    "crates/dfdl-sir",
+    "crates/dfdl-kernel",
     "crates/dfdl-expression",
     "crates/dfdl-hir",
     "crates/dfdl-parser",
@@ -23,6 +25,7 @@ members = [
     "crates/dfdl-layers",
     "crates/dfdl-encodings",
 ]
+exclude = ["fuzz"]
 
 [workspace.lints.rust]
 missing_docs = "warn"

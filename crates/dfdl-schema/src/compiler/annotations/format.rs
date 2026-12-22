@@ -38,8 +38,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
-use dfdl_hir::properties::PropertyStore;
 use dfdl_core::types::QName;
+use dfdl_hir::properties::PropertyStore;
 use dfdl_xml::{Attribute, XmlEvent, XmlReader};
 
 use crate::annotation::{extract_dfdl_attributes, is_any_dfdl_ns, is_dfdl_ns};
@@ -153,8 +153,11 @@ impl SchemaCompiler<'_> {
                 } => {
                     let sub_local = sub_n.local_name.as_str();
                     if sub_local == "defineFormat" {
-                        // Track nested `<dfdl:defineFormat>` depth so outer loop ends at the right tag.
-                        depth = depth.saturating_add(1);
+                        // OGF GFD.240 §7.1: `<dfdl:defineFormat>` cannot be nested inside another.
+                        return Err(DFDLError::new_static(
+                            DFDLErrorKind::SchemaDefinition,
+                            "Schema Definition Error: Nested <dfdl:defineFormat> is not allowed",
+                        ));
                     } else if sub_local == "format"
                         && is_dfdl_ns(sub_n.namespace.as_deref(), sub_n.prefix.as_deref())
                     {
@@ -216,9 +219,15 @@ impl SchemaCompiler<'_> {
                     name: ref end_n, ..
                 } => {
                     if end_n.local_name == "format" && in_format {
+                        // Resolve QName properties while `<dfdl:format>` local namespaces are still active (`AUD-018`).
+                        fmt_props.update_namespaces(&reader.current_element_namespace_bindings());
+                        Self::resolve_qname_properties(reader, &mut fmt_props);
                         // Leave `<dfdl:format>` scope; subsequent `<dfdl:property>` tags are rejected.
                         in_format = false;
                     } else if end_n.local_name == "defineFormat" {
+                        // Merge `<dfdl:defineFormat>` namespace bindings before popping its scope.
+                        fmt_props.update_namespaces(&reader.current_element_namespace_bindings());
+                        Self::resolve_qname_properties(reader, &mut fmt_props);
                         // Exit when the matching `</dfdl:defineFormat>` closes depth 1 -> 0.
                         depth = depth.saturating_sub(1);
                         if depth == 0 {
@@ -236,8 +245,6 @@ impl SchemaCompiler<'_> {
                 "Schema Definition Error: <dfdl:defineFormat> must contain exactly one <dfdl:format> child element",
             ));
         }
-        // Re-resolve QName properties in case `<dfdl:property>` supplied `ref` or `escapeSchemeRef`.
-        Self::resolve_qname_properties(reader, &mut fmt_props);
         // Key the defined format by the enclosing schema's `targetNamespace` (or local).
         let fmt_qname = if let Some(tns) = target_namespace {
             QName::with_namespace(tns, fmt_name, None)
@@ -255,7 +262,6 @@ impl SchemaCompiler<'_> {
         defined_formats.push((fmt_qname, fmt_props));
         Ok(())
     }
-
 
     /// Recursively resolves any `ref` format inheritance chain on `store`.
     ///
@@ -344,7 +350,8 @@ impl SchemaCompiler<'_> {
                     // Explicit empty Clark namespace `{}` selects a no-namespace `defineFormat`.
                     defined_formats.iter().enumerate().find(|(_, (n, _))| {
                         n.local_name == clean_ref
-                            && (n.namespace.is_none() || n.namespace.as_ref().map(|ns| ns.as_str()) == Some(""))
+                            && (n.namespace.is_none()
+                                || n.namespace.as_ref().map(|ns| ns.as_str()) == Some(""))
                     })
                 } else {
                     // Non-empty qualifier may be a lexical prefix or an already-resolved namespace URI.
@@ -356,8 +363,12 @@ impl SchemaCompiler<'_> {
                     defined_formats.iter().enumerate().find(|(_, (n, _))| {
                         n.local_name == clean_ref
                             && (n.prefix.as_deref() == Some(p)
-                                || n.namespace.as_ref().map(|ns| ns.as_str() == p).unwrap_or(false)
-                                || (resolved_uri.is_some() && n.namespace.as_ref().map(|ns| ns.as_str()) == resolved_uri))
+                                || n.namespace
+                                    .as_ref()
+                                    .map(|ns| ns.as_str() == p)
+                                    .unwrap_or(false)
+                                || (resolved_uri.is_some()
+                                    && n.namespace.as_ref().map(|ns| ns.as_str()) == resolved_uri))
                     })
                 }
             } else {
@@ -370,8 +381,13 @@ impl SchemaCompiler<'_> {
                 defined_formats.iter().enumerate().find(|(_, (n, _))| {
                     n.local_name == clean_ref
                         && match default_ns {
-                            Some(def_uri) => n.namespace.as_ref().map(|ns| ns.as_str()) == Some(def_uri),
-                            None => n.namespace.is_none() || n.namespace.as_ref().map(|ns| ns.as_str()) == Some(""),
+                            Some(def_uri) => {
+                                n.namespace.as_ref().map(|ns| ns.as_str()) == Some(def_uri)
+                            }
+                            None => {
+                                n.namespace.is_none()
+                                    || n.namespace.as_ref().map(|ns| ns.as_str()) == Some("")
+                            }
                         }
                 })
             };
@@ -391,13 +407,19 @@ impl SchemaCompiler<'_> {
                 // and merge only missing properties into `store` (local properties win).
                 visited_indices.push(idx);
                 let mut resolved_fmt = fmt_store.clone();
-                self.resolve_ref_formats_bounded(&mut resolved_fmt, defined_formats, visited_indices)?;
+                self.resolve_ref_formats_bounded(
+                    &mut resolved_fmt,
+                    defined_formats,
+                    visited_indices,
+                )?;
                 visited_indices.pop();
                 store.try_extend(&resolved_fmt)?;
             } else {
                 // Format the resolved namespace URI (or raw prefix) for the missing-format error.
                 let ns_display = if let Some(p) = target_ns_or_prefix {
-                    if let Some((_, uri)) = store.in_scope_namespaces().iter().find(|(pfx, _)| pfx == p) {
+                    if let Some((_, uri)) =
+                        store.in_scope_namespaces().iter().find(|(pfx, _)| pfx == p)
+                    {
                         uri.as_str()
                     } else {
                         p
@@ -407,7 +429,8 @@ impl SchemaCompiler<'_> {
                 };
                 let msg = alloc::format!(
                     "Schema Definition Error: defineFormat {{{}}}{} not found",
-                    ns_display, clean_ref
+                    ns_display,
+                    clean_ref
                 );
                 return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
             }
@@ -523,7 +546,10 @@ impl SchemaCompiler<'_> {
             }
         }
         // Separately check `ref` conflict between component annotation attribute and short-form `dfdl:ref`.
-        if matches!(local, "element" | "sequence" | "choice" | "group" | "simpleType") {
+        if matches!(
+            local,
+            "element" | "sequence" | "choice" | "group" | "simpleType"
+        ) {
             let has_long_ref = attributes.iter().any(|a| {
                 (is_dfdl_ns(a.name.namespace.as_deref(), a.name.prefix)
                     || (a.name.namespace.is_none() && a.name.prefix.unwrap_or("").is_empty()))

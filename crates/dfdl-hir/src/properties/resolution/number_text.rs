@@ -47,16 +47,18 @@
 //! - [DFDL 1.0 §13.6.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570166) (The `textNumberPattern` Property)
 //! - [DFDL 1.0 §13.6.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570167) (Properties for `textNumberRep` = `'standard'`)
 
-pub use dfdl_core::expr::properties::validate_text_standard_distinctness;
-pub use dfdl_core::schema::semantic::validate_runtime_text_standard_distinctness_for_term;
+pub use dfdl_core::expr::properties::{
+    validate_text_standard_distinctness, TextStandardDistinctness,
+};
+pub use dfdl_sir::semantic::validate_runtime_text_standard_distinctness_for_term;
 
 use alloc::string::{String, ToString};
 
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::ir::{
     DfdlProp, TextJustification, TextNumberCheckPolicy, TextNumberRep, TextNumberRoundingMode,
     TextZonedSignStyle,
 };
+use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 
 use super::super::entities::{decode_dfdl_character_entities, decode_pad_character};
 use super::super::keys::PropertyKey;
@@ -83,7 +85,7 @@ pub(super) struct NumberTextProps {
     pub text_number_pattern: Option<String>,
     /// Validated ICU-like pattern IR compiled from `text_number_pattern`, if a pattern was supplied.
     pub compiled_number_pattern: Option<crate::ir::CompiledNumberPattern>,
-    /// Resolved `dfdl:textNumberCheckPolicy` (`Lax` by default, or `Strict`).
+    /// Resolved `dfdl:textNumberCheckPolicy` (Compat-mode fallback `Lax`, or `Strict`; required under `StrictDfdl10`).
     pub text_number_check_policy: TextNumberCheckPolicy,
     /// Resolved `dfdl:textNumberJustification` (`Left`, `Right`, or `Center`; defaults to `Right`).
     pub text_number_justification: TextJustification,
@@ -208,7 +210,10 @@ pub(super) fn resolve_number_text(
         other => {
             return Err(DFDLError::new(
                 DFDLErrorKind::SchemaDefinition,
-                &alloc::format!("Schema Definition Error: Invalid textNumberRounding property: {}", other),
+                &alloc::format!(
+                    "Schema Definition Error: Invalid textNumberRounding property: {}",
+                    other
+                ),
             ));
         }
     };
@@ -250,7 +255,10 @@ pub(super) fn resolve_number_text(
         other => {
             return Err(DFDLError::new(
                 DFDLErrorKind::SchemaDefinition,
-                &alloc::format!("Schema Definition Error: Invalid textNumberCheckPolicy property: {}", other),
+                &alloc::format!(
+                    "Schema Definition Error: Invalid textNumberCheckPolicy property: {}",
+                    other
+                ),
             ));
         }
     };
@@ -264,32 +272,31 @@ pub(super) fn resolve_number_text(
     // and `textStandardDecimalSeparator`), supporting both literal entity strings and expressions.
     // Character count is checked *after* decoding DFDL character entities (e.g., `%SP;` -> `" "`)
     // so multi-byte entity syntax that expands to one Unicode scalar is accepted.
-    let resolve_single_char_sep =
-        |prop_name: &str, sep: &str| -> DFDLResult<DfdlProp<String>> {
-            // Reject empty property strings immediately before attempting expression parsing.
-            if sep.is_empty() {
-                return Err(DFDLError::new(
+    let resolve_single_char_sep = |prop_name: &str, sep: &str| -> DFDLResult<DfdlProp<String>> {
+        // Reject empty property strings immediately before attempting expression parsing.
+        if sep.is_empty() {
+            return Err(DFDLError::new(
                     DFDLErrorKind::SchemaDefinition,
                     &alloc::format!(
                         "Schema Definition Error: Length of string must be exactly 1 character (cannot be empty) for {}",
                         prop_name
                     ),
                 ));
-            }
-            // Parse as constant or DFDL expression; constants must decode to a single Unicode scalar.
-            // Expressions bypass the literal closure and are validated at runtime per element.
-            DfdlProp::parse_with(sep, |lit| {
-                let decoded = decode_dfdl_character_entities(lit);
-                if decoded.chars().count() != 1 {
-                    let msg = alloc::format!(
+        }
+        // Parse as constant or DFDL expression; constants must decode to a single Unicode scalar.
+        // Expressions bypass the literal closure and are validated at runtime per element.
+        DfdlProp::parse_with(sep, |lit| {
+            let decoded = decode_dfdl_character_entities(lit);
+            if decoded.chars().count() != 1 {
+                let msg = alloc::format!(
                         "Schema Definition Error: Length of string must be exactly 1 character (cannot have more than one character) for {}, got '{}'",
                         prop_name, sep
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
-                }
-                Ok(decoded)
-            })
-        };
+                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            }
+            Ok(decoded)
+        })
+    };
 
     // Resolve grouping separator first because its value may suppress the default `.` decimal separator.
     let text_grp_sep_opt =
@@ -308,7 +315,11 @@ pub(super) fn resolve_number_text(
         Some(sep) => resolve_single_char_sep("textStandardDecimalSeparator", sep)?,
         None => {
             // DFDL §13.6: Omit synthetic '.' default if grouping separator already claims '.'.
-            if text_standard_grouping_separator_prop.as_constant().map(String::as_str) == Some(".") {
+            if text_standard_grouping_separator_prop
+                .as_constant()
+                .map(String::as_str)
+                == Some(".")
+            {
                 DfdlProp::constant(String::new())
             } else {
                 DfdlProp::constant(String::from("."))
@@ -363,8 +374,7 @@ pub(super) fn resolve_number_text(
 
     // DFDL §13.6.2: Decode `textStandardNaNRep` and reject empty strings when explicitly provided.
     // Entity decoding allows representations like `%SP;` while catching empty inputs like `""`.
-    let nan_rep_prop_raw =
-        store.get_property_or_inherited(PropertyKey::TextStandardNaNRep, parent);
+    let nan_rep_prop_raw = store.get_property_or_inherited(PropertyKey::TextStandardNaNRep, parent);
     let text_standard_nan_rep = nan_rep_prop_raw.map(decode_dfdl_character_entities);
     if text_standard_nan_rep.as_deref().is_some_and(str::is_empty) {
         return Err(DFDLError::new_static(
@@ -414,15 +424,15 @@ pub(super) fn resolve_number_text(
             text_standard_exponent_rep_defaulted.as_str(),
             text_exp_sep_opt.is_some(),
         ));
-        validate_text_standard_distinctness(
-            dec_arg,
-            grp_arg,
-            exp_arg,
-            text_standard_nan_rep.as_deref(),
-            text_standard_infinity_rep.as_deref(),
-            &zero_reps,
+        validate_text_standard_distinctness(&TextStandardDistinctness {
+            dec_sep: dec_arg,
+            grp_sep: grp_arg,
+            exp_rep: exp_arg,
+            nan_rep: text_standard_nan_rep.as_deref(),
+            inf_rep: text_standard_infinity_rep.as_deref(),
+            zero_reps: &zero_reps,
             ignore_case,
-        )?;
+        })?;
     }
 
     // Preserve `textStandardExponentRep` as `DfdlProp<String>`, keeping an explicit `""` distinct from `None`.
@@ -459,7 +469,10 @@ pub(super) fn resolve_number_text(
         other => {
             return Err(DFDLError::new(
                 DFDLErrorKind::SchemaDefinition,
-                &alloc::format!("Schema Definition Error: Invalid textNumberRep property: {}", other),
+                &alloc::format!(
+                    "Schema Definition Error: Invalid textNumberRep property: {}",
+                    other
+                ),
             ));
         }
     };
@@ -475,7 +488,10 @@ pub(super) fn resolve_number_text(
             other => {
                 return Err(DFDLError::new(
                     DFDLErrorKind::SchemaDefinition,
-                    &alloc::format!("Schema Definition Error: Invalid textZonedSignStyle property: {}", other),
+                    &alloc::format!(
+                        "Schema Definition Error: Invalid textZonedSignStyle property: {}",
+                        other
+                    ),
                 ));
             }
         };
@@ -508,6 +524,3 @@ pub(super) fn resolve_number_text(
         text_zoned_sign_style,
     })
 }
-
-
-

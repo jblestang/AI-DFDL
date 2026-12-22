@@ -24,11 +24,10 @@
 //! Normative reference: [DFDL 1.0 §18.5.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570224), [XPath 2.0 Functions and Operators](https://www.w3.org/TR/xpath-functions/).
 
 use super::FnCallCtx;
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::helpers::value_to_f64;
-use dfdl_infoset::value::DfdlValue;
 use dfdl_core::util::get_checked;
-
+use dfdl_infoset::value::DfdlValue;
+use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 
 /// Checks whether a finite `f64` is an exact integer, and whether it is odd, in `#![no_std]`.
 ///

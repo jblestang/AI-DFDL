@@ -47,10 +47,11 @@ use std::time::Instant;
 /// Global flag enabling heap allocation counting in the binary `#[global_allocator]`.
 ///
 /// The `CountingAlloc` wrapper in the benchmark binary inspects this flag with
-/// `Ordering::Relaxed` inside `alloc`, `alloc_zeroed`, and `realloc`. Because
-/// tracking is process-wide, callers must not run concurrent tracked workloads across
-/// multiple threads if isolated counts are required.
+/// `Ordering::Relaxed` inside `alloc`, `alloc_zeroed`, and `realloc`. Callers using
+/// [`with_alloc_tracking`] are serialized process-wide via `ALLOC_TRACKING_LOCK`.
 pub static ALLOC_TRACKING: AtomicBool = AtomicBool::new(false);
+/// Serializes concurrent calls to [`with_alloc_tracking`] so allocation counts do not interleave.
+static ALLOC_TRACKING_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// Cumulative allocation call count observed while [`ALLOC_TRACKING`] is enabled.
 ///
 /// Incremented by 1 on each `alloc`, `alloc_zeroed`, or `realloc` call while tracking
@@ -62,11 +63,22 @@ pub static ALLOC_COUNT: AtomicU64 = AtomicU64::new(0);
 /// reflecting gross requested heap bytes rather than live peak resident set size.
 pub static ALLOC_BYTES: AtomicU64 = AtomicU64::new(0);
 
+/// RAII guard guaranteeing [`ALLOC_TRACKING`] is cleared even if the tracked closure panics.
+struct TrackingGuard;
+
+impl Drop for TrackingGuard {
+    fn drop(&mut self) {
+        // Clear tracking with SeqCst before releasing the mutex or reading final counters.
+        ALLOC_TRACKING.store(false, Ordering::SeqCst);
+    }
+}
+
 /// Executes `f` while measuring heap allocation count and allocated byte volume.
 ///
-/// Resets [`ALLOC_COUNT`] and [`ALLOC_BYTES`] to zero before enabling [`ALLOC_TRACKING`],
-/// runs `f`, immediately disables tracking, and returns the closure output alongside the
-/// gross allocation count and byte total recorded during execution.
+/// Serializes concurrent callers with a process-wide mutex (recovering cleanly from
+/// mutex poisoning), resets [`ALLOC_COUNT`] and [`ALLOC_BYTES`] to zero before enabling
+/// [`ALLOC_TRACKING`], runs `f` under an RAII guard that disables tracking on exit or
+/// unwind, and returns the closure output alongside the recorded count and byte total.
 ///
 /// # Arguments
 /// - `f`: Closure to execute under active global-allocator telemetry.
@@ -79,15 +91,19 @@ pub fn with_alloc_tracking<F, R>(f: F) -> (R, u64, u64)
 where
     F: FnOnce() -> R,
 {
+    // Recover from a poisoned mutex so an earlier unwinding closure cannot wedge benchmarks.
+    let _lock = ALLOC_TRACKING_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     // Reset counters and publish the active flag with SeqCst ordering so all subsequent
     // allocations inside `f()` are strictly ordered after initialization.
     ALLOC_COUNT.store(0, Ordering::SeqCst);
     ALLOC_BYTES.store(0, Ordering::SeqCst);
     ALLOC_TRACKING.store(true, Ordering::SeqCst);
+    let guard = TrackingGuard;
     let out = f();
-    // Disable tracking with SeqCst before reading counters to prevent trailing allocations
-    // on the same thread from racing with the final snapshot.
-    ALLOC_TRACKING.store(false, Ordering::SeqCst);
+    // Explicitly drop the guard before sampling counters so tracking stops immediately.
+    drop(guard);
     let count = ALLOC_COUNT.load(Ordering::Relaxed);
     let bytes = ALLOC_BYTES.load(Ordering::Relaxed);
     (out, count, bytes)
@@ -95,7 +111,6 @@ where
 
 use dfdl_core::error::DFDLResult;
 use dfdl_core::expr::properties::PropertyBinding;
-use dfdl_hir::properties::PropertyStore;
 use dfdl_core::infoset::tree::InfosetDocument;
 use dfdl_core::infoset::{ArenaNode, ArenaValue, InfosetArena};
 use dfdl_core::io::bitstream::{BitReader, BitWriter};
@@ -103,11 +118,12 @@ use dfdl_core::io::sink::VecByteSink;
 use dfdl_core::io::source::SliceByteSource;
 use dfdl_core::io::traits::{BitOrder, ByteOrder};
 use dfdl_core::kernel::IndexedValueStore;
-use dfdl_parser::ParserEngine;
-use dfdl_unparser::UnparserEngine;
 use dfdl_hir::ir::ResolvedProperties;
-use dfdl_core::schema::semantic::{CompiledExprEntry, SemanticSchema, SemanticTerm, TermExprPlan};
+use dfdl_hir::properties::PropertyStore;
+use dfdl_parser::ParserEngine;
 use dfdl_schema::SchemaCompiler;
+use dfdl_sir::semantic::{CompiledExprEntry, SemanticSchema, SemanticTerm, TermExprPlan};
+use dfdl_unparser::UnparserEngine;
 
 use crate::{benchmark_fallible_op, compile_faketdl_schema, data, BenchmarkResult};
 
@@ -126,9 +142,16 @@ const W2B_ARRAY_XSD: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
            xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
   <xs:annotation>
     <xs:appinfo source="http://www.ogf.org/dfdl/">
-      <dfdl:format representation="binary" byteOrder="bigEndian" binaryNumberRep="binary"
+      <dfdl:format representation="binary" byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+                   binaryNumberRep="binary" binaryNumberCheckPolicy="lax"
                    alignment="1" alignmentUnits="bytes" leadingSkip="0" trailingSkip="0"
-                   lengthUnits="bytes" lengthKind="implicit" encoding="US-ASCII"/>
+                   initiator="" terminator="" separator="" fillByte="%#r00;"
+                   sequenceKind="ordered" initiatedContent="no" floating="no"
+                   encodingErrorPolicy="replace" ignoreCase="no" outputNewLine="%LF;"
+                   textBidi="no" textPadKind="none" textTrimKind="none"
+                   truncateSpecifiedLengthString="no" escapeSchemeRef=""
+                   lengthUnits="bytes" lengthKind="implicit" encoding="US-ASCII"
+                   occursCountKind="implicit"/>
     </xs:appinfo>
   </xs:annotation>
   <xs:element name="Array64">
@@ -152,14 +175,28 @@ const W2B_ARRAY_XSD: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 /// - [DFDL 1.0 §11](https://daffodil.apache.org/docs/dfdl/#_Toc62570133) (UTF-8 text representation)
 /// - [DFDL 1.0 §12.3.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570152) (`lengthKind="delimited"`)
 /// - [DFDL 1.0 §14.2.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570184) (Sequence separators and terminators)
-const W3_DELIMITED_XSD: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+const W3_DELIMITED_XSD: &str = r##"<?xml version="1.0" encoding="UTF-8"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
            xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
   <xs:annotation>
     <xs:appinfo source="http://www.ogf.org/dfdl/">
-      <dfdl:format representation="text" encoding="UTF-8" lengthKind="delimited"
-                   textNumberRep="standard" alignment="1" alignmentUnits="bytes"
-                   leadingSkip="0" trailingSkip="0" textTrimKind="none"
+      <dfdl:format representation="text" encoding="UTF-8" encodingErrorPolicy="replace"
+                   lengthKind="delimited" bitOrder="mostSignificantBitFirst"
+                   textNumberRep="standard" textNumberCheckPolicy="lax"
+                   textStandardBase="10" textNumberPattern="#,##0.###;-#,##0.###"
+                   textStandardZeroRep="" textStandardDecimalSeparator="."
+                   textStandardGroupingSeparator="," textStandardExponentRep="E"
+                   textNumberRounding="explicit" textNumberRoundingMode="roundHalfEven"
+                   textNumberRoundingIncrement="0"
+                   alignment="1" alignmentUnits="bytes"
+                   leadingSkip="0" trailingSkip="0" fillByte="%SP;"
+                   initiator="" terminator="" separator="" ignoreCase="no"
+                   outputNewLine="%LF;" textBidi="no" floating="no"
+                   sequenceKind="ordered" separatorPosition="infix"
+                   separatorSuppressionPolicy="anyEmpty"
+                   documentFinalTerminatorCanBeMissing="no"
+                   emptyValueDelimiterPolicy="both"
+                   textPadKind="none" textTrimKind="none"
                    initiatedContent="no" escapeSchemeRef=""/>
     </xs:appinfo>
   </xs:annotation>
@@ -180,7 +217,7 @@ const W3_DELIMITED_XSD: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
       </xs:sequence>
     </xs:complexType>
   </xs:element>
-</xs:schema>"#;
+</xs:schema>"##;
 
 /// Embedded DFDL schema for workload **W4**: a dynamically sized binary message driven by XPath expressions.
 ///
@@ -200,9 +237,16 @@ const W4_DYNAMIC_EXPR_XSD: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
            xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
   <xs:annotation>
     <xs:appinfo source="http://www.ogf.org/dfdl/">
-      <dfdl:format representation="binary" byteOrder="bigEndian" binaryNumberRep="binary"
+      <dfdl:format representation="binary" byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+                   binaryNumberRep="binary" binaryNumberCheckPolicy="lax"
                    alignment="1" alignmentUnits="bytes" leadingSkip="0" trailingSkip="0"
-                   lengthUnits="bytes" lengthKind="implicit" encoding="US-ASCII"/>
+                   initiator="" terminator="" separator="" fillByte="%#r00;"
+                   sequenceKind="ordered" initiatedContent="no" floating="no"
+                   encodingErrorPolicy="replace" ignoreCase="no" outputNewLine="%LF;"
+                   textBidi="no" textPadKind="none" textTrimKind="none"
+                   truncateSpecifiedLengthString="no" escapeSchemeRef=""
+                   lengthUnits="bytes" lengthKind="implicit" encoding="US-ASCII"
+                   occursCountKind="implicit"/>
     </xs:appinfo>
   </xs:annotation>
   <xs:element name="DynMsg">
@@ -236,8 +280,11 @@ const W5_CHOICE_XSD: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
            xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
   <xs:annotation>
     <xs:appinfo source="http://www.ogf.org/dfdl/">
-      <dfdl:format representation="binary" byteOrder="bigEndian" binaryNumberRep="binary"
+      <dfdl:format representation="binary" byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+                   binaryNumberRep="binary" binaryNumberCheckPolicy="lax"
                    alignment="1" alignmentUnits="bytes" leadingSkip="0" trailingSkip="0"
+                   initiator="" terminator="" separator="" fillByte="%#r00;"
+                   sequenceKind="ordered" choiceLengthKind="implicit" floating="no"
                    lengthUnits="bytes" lengthKind="implicit" encoding="US-ASCII"
                    initiatedContent="no"/>
     </xs:appinfo>
@@ -293,8 +340,16 @@ const W6_FORWARD_OVC_XSD: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
            xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
   <xs:annotation>
     <xs:appinfo source="http://www.ogf.org/dfdl/">
-      <dfdl:format representation="binary" byteOrder="bigEndian" binaryNumberRep="binary"
+      <dfdl:format representation="binary" byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+                   binaryNumberRep="binary" binaryNumberCheckPolicy="lax"
                    alignment="1" alignmentUnits="bytes" leadingSkip="0" trailingSkip="0"
+                   initiator="" terminator="" separator="" fillByte="%#r00;"
+                   sequenceKind="ordered" initiatedContent="no" floating="no"
+                   encodingErrorPolicy="replace" ignoreCase="no" outputNewLine="%LF;"
+                   textBidi="no" textPadKind="none" textTrimKind="none"
+                   documentFinalTerminatorCanBeMissing="no"
+                   emptyValueDelimiterPolicy="both"
+                   truncateSpecifiedLengthString="no" escapeSchemeRef=""
                    lengthUnits="bytes" lengthKind="implicit" encoding="UTF-8"/>
     </xs:appinfo>
   </xs:annotation>
@@ -612,7 +667,7 @@ fn build_w4_payload() -> Vec<u8> {
     let mut out = Vec::with_capacity(34);
     out.push(4); // len = 4
     out.push(8); // cnt = 8
-    // Populate 8 distinct 4-byte ASCII payload entries ("AXYZ" .. "HXYZ").
+                 // Populate 8 distinct 4-byte ASCII payload entries ("AXYZ" .. "HXYZ").
     for i in 0u8..8 {
         out.push(b'A'.saturating_add(i));
         out.extend_from_slice(b"XYZ");
@@ -962,20 +1017,14 @@ pub fn run_qualification(warmup: usize, iterations: usize) -> Result<(), String>
     for w in &workloads {
         let parse_name = format!("Parse: {}", w.label);
         let unparse_name = format!("Unparse: {}", w.label);
-        let b_parse = benchmark_fallible_op(
-            &parse_name,
-            w.input.len(),
-            warmup,
-            iterations,
-            || parse_bytes(&w.schema, &w.input),
-        )?;
-        let b_unparse = benchmark_fallible_op(
-            &unparse_name,
-            w.input.len(),
-            warmup,
-            iterations,
-            || unparse_doc(&w.schema, &w.doc),
-        )?;
+        let b_parse =
+            benchmark_fallible_op(&parse_name, w.input.len(), warmup, iterations, || {
+                parse_bytes(&w.schema, &w.input)
+            })?;
+        let b_unparse =
+            benchmark_fallible_op(&unparse_name, w.input.len(), warmup, iterations, || {
+                unparse_doc(&w.schema, &w.doc)
+            })?;
         results.push(b_parse);
         results.push(b_unparse);
     }
@@ -990,20 +1039,14 @@ pub fn run_qualification(warmup: usize, iterations: usize) -> Result<(), String>
     for w in &workloads {
         // Measure parse latency under forced-general and fused execution modes.
         let parse_name = format!("Parse: {}", w.label);
-        let b_parse_gen = benchmark_fallible_op(
-            &parse_name,
-            w.input.len(),
-            warmup,
-            iterations,
-            || parse_bytes_mode(&w.schema, &w.input, true).map(|(d, _)| d),
-        )?;
-        let b_parse_fused = benchmark_fallible_op(
-            &parse_name,
-            w.input.len(),
-            warmup,
-            iterations,
-            || parse_bytes_mode(&w.schema, &w.input, false).map(|(d, _)| d),
-        )?;
+        let b_parse_gen =
+            benchmark_fallible_op(&parse_name, w.input.len(), warmup, iterations, || {
+                parse_bytes_mode(&w.schema, &w.input, true).map(|(d, _)| d)
+            })?;
+        let b_parse_fused =
+            benchmark_fallible_op(&parse_name, w.input.len(), warmup, iterations, || {
+                parse_bytes_mode(&w.schema, &w.input, false).map(|(d, _)| d)
+            })?;
         // Measure single-invocation heap allocations and fused hit/fallback stats outside timing loops.
         let (p_gen_res, p_gen_allocs, _) =
             with_alloc_tracking(|| parse_bytes_mode(&w.schema, &w.input, true));
@@ -1036,27 +1079,20 @@ pub fn run_qualification(warmup: usize, iterations: usize) -> Result<(), String>
 
         // Measure unparse latency under forced-general and fused execution modes.
         let unparse_name = format!("Unparse: {}", w.label);
-        let b_unparse_gen = benchmark_fallible_op(
-            &unparse_name,
-            w.input.len(),
-            warmup,
-            iterations,
-            || unparse_doc_mode(&w.schema, &w.doc, true).map(|(b, _)| b),
-        )?;
-        let b_unparse_fused = benchmark_fallible_op(
-            &unparse_name,
-            w.input.len(),
-            warmup,
-            iterations,
-            || unparse_doc_mode(&w.schema, &w.doc, false).map(|(b, _)| b),
-        )?;
+        let b_unparse_gen =
+            benchmark_fallible_op(&unparse_name, w.input.len(), warmup, iterations, || {
+                unparse_doc_mode(&w.schema, &w.doc, true).map(|(b, _)| b)
+            })?;
+        let b_unparse_fused =
+            benchmark_fallible_op(&unparse_name, w.input.len(), warmup, iterations, || {
+                unparse_doc_mode(&w.schema, &w.doc, false).map(|(b, _)| b)
+            })?;
         // Measure single-invocation heap allocations and fused hit/fallback stats for unparsing.
         let (u_gen_res, u_gen_allocs, _) =
             with_alloc_tracking(|| unparse_doc_mode(&w.schema, &w.doc, true));
         let (u_fused_res, u_fused_allocs, u_fused_bytes) =
             with_alloc_tracking(|| unparse_doc_mode(&w.schema, &w.doc, false));
-        let (bytes_gen, _) =
-            u_gen_res.map_err(|e| format!("{unparse_name} gen telemetry: {e}"))?;
+        let (bytes_gen, _) = u_gen_res.map_err(|e| format!("{unparse_name} gen telemetry: {e}"))?;
         let (bytes_fused, (u_hits, u_fallbacks)) =
             u_fused_res.map_err(|e| format!("{unparse_name} fused telemetry: {e}"))?;
         // Differential check: fused unparsing must emit byte-for-byte identical wire output.
@@ -1084,9 +1120,7 @@ pub fn run_qualification(warmup: usize, iterations: usize) -> Result<(), String>
     print!("{}", format_controlled_comparison_table(&cmp_rows));
 
     // Stage [5/5]: Measure Reusable `InfosetArena` direct execution and steady-state heap allocations.
-    println!(
-        "\n[5/5] Reusable InfosetArena Direct Execution & Steady-State Allocation Telemetry:"
-    );
+    println!("\n[5/5] Reusable InfosetArena Direct Execution & Steady-State Allocation Telemetry:");
     // Pre-size shared arena (256 nodes, 4 KiB value slab) and 4 KiB output sink once before
     // iterating across workloads so steady-state runs do not trigger capacity growth.
     let mut arena = InfosetArena::with_capacity(256, 4096);
@@ -1107,13 +1141,10 @@ pub fn run_qualification(warmup: usize, iterations: usize) -> Result<(), String>
             return Err(format!("{parse_name} arena differential infoset mismatch"));
         }
         // Benchmark steady-state arena parsing and separately sample single-run heap allocations.
-        let b_arena_parse = benchmark_fallible_op(
-            &parse_name,
-            w.input.len(),
-            warmup,
-            iterations,
-            || parse_bytes_arena(&w.schema, &w.input, &mut arena),
-        )?;
+        let b_arena_parse =
+            benchmark_fallible_op(&parse_name, w.input.len(), warmup, iterations, || {
+                parse_bytes_arena(&w.schema, &w.input, &mut arena)
+            })?;
         let (p_res, p_allocs, p_bytes) =
             with_alloc_tracking(|| parse_bytes_arena(&w.schema, &w.input, &mut arena));
         p_res.map_err(|e| format!("{parse_name} arena telemetry: {e}"))?;
@@ -1123,16 +1154,15 @@ pub fn run_qualification(warmup: usize, iterations: usize) -> Result<(), String>
         unparse_arena_reused(&w.schema, &arena, &mut arena_sink)
             .map_err(|e| format!("{unparse_name} arena warmup: {e}"))?;
         if arena_sink.as_slice() != w.input.as_slice() {
-            return Err(format!("{unparse_name} arena differential wire byte mismatch"));
+            return Err(format!(
+                "{unparse_name} arena differential wire byte mismatch"
+            ));
         }
         // Benchmark steady-state arena unparsing and separately sample single-run heap allocations.
-        let b_arena_unparse = benchmark_fallible_op(
-            &unparse_name,
-            w.input.len(),
-            warmup,
-            iterations,
-            || unparse_arena_reused(&w.schema, &arena, &mut arena_sink),
-        )?;
+        let b_arena_unparse =
+            benchmark_fallible_op(&unparse_name, w.input.len(), warmup, iterations, || {
+                unparse_arena_reused(&w.schema, &arena, &mut arena_sink)
+            })?;
         let (u_res, u_allocs, u_bytes) =
             with_alloc_tracking(|| unparse_arena_reused(&w.schema, &arena, &mut arena_sink));
         u_res.map_err(|e| format!("{unparse_name} arena telemetry: {e}"))?;
@@ -1261,4 +1291,29 @@ fn format_wide_benchmark_table(results: &[BenchmarkResult]) -> String {
     }
     out.push_str(sep);
     out
+}
+
+#[cfg(test)]
+#[allow(clippy::panic)]
+mod aud022_tests {
+    use super::*;
+
+    /// Verifies `AUD-022`: `with_alloc_tracking` clears `ALLOC_TRACKING` even on unwind and
+    /// subsequent calls still run cleanly without mutex poisoning deadlocks.
+    #[test]
+    fn test_aud022_with_alloc_tracking_resets_flag_on_panic() {
+        let panicked = std::panic::catch_unwind(|| {
+            let _ = with_alloc_tracking(|| {
+                assert!(ALLOC_TRACKING.load(Ordering::SeqCst));
+                panic!("simulated workload panic");
+            });
+        });
+        assert!(panicked.is_err());
+        assert!(!ALLOC_TRACKING.load(Ordering::SeqCst));
+
+        // Follow-up call must succeed cleanly despite the prior poisoned mutex.
+        let (val, _, _) = with_alloc_tracking(|| 42usize);
+        assert_eq!(val, 42);
+        assert!(!ALLOC_TRACKING.load(Ordering::SeqCst));
+    }
 }

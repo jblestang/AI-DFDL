@@ -51,11 +51,11 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::context::ExprContext;
 use crate::helpers::*;
-use dfdl_infoset::value::DfdlValue;
 use dfdl_core::util::get_checked;
+use dfdl_infoset::value::DfdlValue;
+use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 
 /// Resolves the 0-argument context element's string value for `fn:string()` / `fn:string-length()`.
 ///
@@ -792,15 +792,17 @@ pub(super) fn eval_round_half_to_even(args: &[DfdlValue]) -> DFDLResult<DfdlValu
     // Dispatch rounding by `arg0` numeric representation while preserving or minimally widening type.
     match arg0 {
         // `xs:float` delegates to shortest-decimal IEEE-754 `f32` half-to-even rounding.
-        DfdlValue::Float(f) => Ok(DfdlValue::Float(xpath_round_half_to_even_f32(*f, precision))),
+        DfdlValue::Float(f) => Ok(DfdlValue::Float(xpath_round_half_to_even_f32(
+            *f, precision,
+        ))),
         // `xs:decimal` rounds exact base-10 digits without preserving `-0`.
-        DfdlValue::Decimal(s) => {
-            Ok(DfdlValue::Decimal(round_decimal_str_half_to_even_ex(s, precision, false)))
-        }
+        DfdlValue::Decimal(s) => Ok(DfdlValue::Decimal(round_decimal_str_half_to_even_ex(
+            s, precision, false,
+        ))),
         // `xs:double` delegates to shortest-decimal IEEE-754 `f64` half-to-even rounding.
-        DfdlValue::Double(f) => {
-            Ok(DfdlValue::Double(xpath_round_half_to_even_f64(*f, precision)))
-        }
+        DfdlValue::Double(f) => Ok(DfdlValue::Double(xpath_round_half_to_even_f64(
+            *f, precision,
+        ))),
         // `xs:byte`: stays `Byte` if in `[-128..=127]`, else widens to `Int`, `Long`, or `Decimal`.
         DfdlValue::Byte(n) => {
             let r = round_i128_half_to_even(i128::from(*n), precision);
@@ -859,7 +861,9 @@ pub(super) fn eval_round_half_to_even(args: &[DfdlValue]) -> DFDLResult<DfdlValu
         // Defensive fallback for any other numeric-classified `DfdlValue` variant.
         _ => {
             let num = value_to_f64(arg0);
-            Ok(DfdlValue::Double(xpath_round_half_to_even_f64(num, precision)))
+            Ok(DfdlValue::Double(xpath_round_half_to_even_f64(
+                num, precision,
+            )))
         }
     }
 }

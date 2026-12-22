@@ -18,10 +18,10 @@ mod tests;
 pub use dfdl_core::expr::properties::{
     decode_dfdl_character_entities, decode_pad_character, decode_tdml_dfdl_entities,
     encode_dfdl_character_entities, entities, entity_parser, has_dfdl_entities, keys,
-    parse_binary_float_rep, parse_byte_order, parse_raw_byte_entity, parsers,
-    validate_binary_calendar_pattern, validate_decode_dfdl_entities, DefinedProperties, NsEnvId,
-    PropertyBinding, PropertyKey, PropertyKeyName, PropertyNamespace,
+    parse_byte_order, parse_raw_byte_entity, parsers, validate_decode_dfdl_entities,
+    DefinedProperties, NsEnvId, PropertyBinding, PropertyKey, PropertyKeyName, PropertyNamespace,
 };
+pub use dfdl_sir::common::{parse_binary_float_rep, validate_binary_calendar_pattern};
 pub use meta::PropertyMeta;
 pub use scope::PropertyScope;
 pub use store::{PropertyMergePolicy, PropertyStore};

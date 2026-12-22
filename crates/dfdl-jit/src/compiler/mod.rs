@@ -126,9 +126,39 @@ impl JitScalar for f64 {}
 ///   `UNKNOWN_BRANCH_ERR_BASE - tag`.
 pub(super) type JitCodecFn = unsafe extern "C" fn(*const u8, usize, *mut u8, usize) -> i64;
 
+/// Owns a finalized Cranelift [`JITModule`] and explicitly unmaps its executable pages on drop.
+///
+/// `cranelift_jit::JITModule` intentionally leaks executable `mmap` allocations in its own
+/// `Drop` implementation unless [`JITModule::free_memory`] is called. Encapsulating the module
+/// in this private wrapper with zero `&self` accessors ensures both deterministic memory
+/// reclamation on drop and sound `Send` + `Sync` sharing of immutable RX code pages.
+pub(super) struct OwnedJitMemory(Option<JITModule>);
+
+impl OwnedJitMemory {
+    /// Wraps a finalized `JITModule` so its executable pages are reclaimed when dropped.
+    pub(super) const fn new(module: JITModule) -> Self {
+        Self(Some(module))
+    }
+}
+
+impl Drop for OwnedJitMemory {
+    fn drop(&mut self) {
+        if let Some(module) = self.0.take() {
+            // SAFETY: `OwnedJitMemory` is held privately inside `JitDecoder`/`JitEncoder`,
+            // entry-point function pointers never escape `&self`, and `&mut self` in `Drop`
+            // guarantees no concurrent `decode`/`encode` calls remain active.
+            unsafe { module.free_memory() };
+        }
+    }
+}
+
+// SAFETY: `JITModule` is `Send`, and `OwnedJitMemory` exposes no `&self` methods touching it.
+unsafe impl Send for OwnedJitMemory {}
+unsafe impl Sync for OwnedJitMemory {}
+
 /// Compiled JIT decoder executing native Cranelift-generated machine code.
 ///
-/// Owns the backing `JITModule` executable memory pages, the resolved `JitCodecFn`
+/// Owns the backing executable memory pages via [`OwnedJitMemory`], the resolved `JitCodecFn`
 /// entry point, the [`JitRecordLayout`] schema metadata used for bounds checks and
 /// typed host-buffer field extraction, and a copy of the raw emitted machine code
 /// for inspection or benchmarking.
@@ -137,11 +167,9 @@ pub(super) type JitCodecFn = unsafe extern "C" fn(*const u8, usize, *mut u8, usi
 /// - [DFDL 1.0 §9](https://daffodil.apache.org/docs/dfdl/#_Toc62570103) (Infoset Extraction)
 /// - [DFDL 1.0 §13.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570168) (Binary Numbers)
 pub struct JitDecoder {
-    /// Cranelift JIT module owning the executable memory allocation.
-    ///
-    /// Kept alive for the lifetime of `decode_fn` so the mapped code pages remain valid.
-    pub(super) _module: JITModule,
-    /// Function pointer to the compiled native decode entry point in `_module`.
+    /// Owned Cranelift JIT module; keeps RX code pages alive until drop and unmaps them cleanly.
+    pub(super) _memory: OwnedJitMemory,
+    /// Function pointer to the compiled native decode entry point in `_memory`.
     pub(super) decode_fn: JitCodecFn,
     /// Schema record layout metadata describing wire offsets, host offsets, arrays, and choice branches.
     pub(super) layout: JitRecordLayout,
@@ -149,7 +177,7 @@ pub struct JitDecoder {
     pub(super) raw_code: Vec<u8>,
 }
 
-// Safety: The JIT-compiled machine code is immutable and self-contained in allocated executable memory,
+// Safety: `OwnedJitMemory` is `Send + Sync` (no `&self` accessors to `JITModule`),
 // and `decode_fn` operates purely on caller-supplied buffers without shared mutable global state.
 unsafe impl Send for JitDecoder {}
 unsafe impl Sync for JitDecoder {}
@@ -201,14 +229,7 @@ impl JitDecoder {
 
         // Safety: `src` and `dst` are valid non-overlapping byte slices whose lengths satisfy
         // the JIT prologue preconditions, and `decode_fn` adheres to `JitCodecFn`.
-        let ret = unsafe {
-            (self.decode_fn)(
-                src.as_ptr(),
-                src.len(),
-                dst.as_mut_ptr(),
-                dst.len(),
-            )
-        };
+        let ret = unsafe { (self.decode_fn)(src.as_ptr(), src.len(), dst.as_mut_ptr(), dst.len()) };
 
         // Decode the signed 64-bit ABI status code into bytes consumed or a typed error.
         if ret >= 0 {
@@ -268,10 +289,7 @@ impl JitDecoder {
                 }
             }
             // Fall back to at least covering the tag byte itself if no branch matched.
-            return self
-                .layout
-                .min_wire_bytes
-                .max(tag_offset.saturating_add(1));
+            return self.layout.min_wire_bytes.max(tag_offset.saturating_add(1));
         }
         // Flat (non-choice) layouts always require `layout.min_wire_bytes`.
         self.layout.min_wire_bytes
@@ -523,11 +541,9 @@ impl JitDecoder {
 /// - [DFDL 1.0 §12.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570144) (Alignment and `dfdl:fillByte`)
 /// - [DFDL 1.0 §13.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570168) (Binary Numbers)
 pub struct JitEncoder {
-    /// Cranelift JIT module owning the executable memory allocation.
-    ///
-    /// Kept alive for the lifetime of `encode_fn` so the mapped code pages remain valid.
-    pub(super) _module: JITModule,
-    /// Function pointer to the compiled native encode entry point in `_module`.
+    /// Owned Cranelift JIT module; keeps RX code pages alive until drop and unmaps them cleanly.
+    pub(super) _memory: OwnedJitMemory,
+    /// Function pointer to the compiled native encode entry point in `_memory`.
     pub(super) encode_fn: JitCodecFn,
     /// Schema record layout metadata describing host offsets, wire offsets, fill byte, and branches.
     pub(super) layout: JitRecordLayout,
@@ -535,7 +551,7 @@ pub struct JitEncoder {
     pub(super) raw_code: Vec<u8>,
 }
 
-// Safety: The JIT-compiled machine code is immutable and self-contained in allocated executable memory,
+// Safety: `OwnedJitMemory` is `Send + Sync` (no `&self` accessors to `JITModule`),
 // and `encode_fn` operates purely on caller-supplied buffers without shared mutable global state.
 unsafe impl Send for JitEncoder {}
 unsafe impl Sync for JitEncoder {}
@@ -585,14 +601,7 @@ impl JitEncoder {
 
         // Safety: `src` and `dst` are valid non-overlapping byte slices whose lengths satisfy
         // the JIT prologue preconditions, and `encode_fn` adheres to `JitCodecFn`.
-        let ret = unsafe {
-            (self.encode_fn)(
-                src.as_ptr(),
-                src.len(),
-                dst.as_mut_ptr(),
-                dst.len(),
-            )
-        };
+        let ret = unsafe { (self.encode_fn)(src.as_ptr(), src.len(), dst.as_mut_ptr(), dst.len()) };
 
         // Decode the signed 64-bit ABI status code into bytes written or a typed error.
         if ret >= 0 {
@@ -936,7 +945,6 @@ impl JitEncoder {
 pub fn compile_record(layout: JitRecordLayout) -> JitResult<JitDecoder> {
     compile_record_with_options(layout, JitOptimizationLevel::Aggressive)
 }
-
 
 /// Scalar and register-fused bitfield Cranelift IR emitters.
 mod binary;

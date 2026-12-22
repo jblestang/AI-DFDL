@@ -180,7 +180,9 @@ impl SchemaCompiler<'_> {
             ..
         } = *args;
         // Default representation to "text" per DFDL scoping when omitted in scope.
-        let rep = elem_scope.get_property(PropertyKey::Representation).unwrap_or("text");
+        let rep = elem_scope
+            .get_property(PropertyKey::Representation)
+            .unwrap_or("text");
         // Calendar-specific checks apply only to simple calendar types (Date, Time, DateTime).
         if let CompiledType::Simple(st) = compiled_type {
             if matches!(
@@ -202,7 +204,9 @@ impl SchemaCompiler<'_> {
                 if rep == "binary" {
                     if let Some(bcr) = bin_cal_rep {
                         // BCD and IBM-4690 packed calendars have no implicit default pattern.
-                        if (bcr == "bcd" || bcr == "ibm4690Packed") && cal_pattern_kind != "explicit" {
+                        if (bcr == "bcd" || bcr == "ibm4690Packed")
+                            && cal_pattern_kind != "explicit"
+                        {
                             let msg = alloc::format!(
                                 "Schema Definition Error: calendarPatternKind must be 'explicit' when binaryCalendarRep='{}'",
                                 bcr
@@ -238,14 +242,24 @@ impl SchemaCompiler<'_> {
                             .or_else(|| tz.strip_prefix("GMT"))
                             .unwrap_or(tz);
                         // Accept `+H`, `-HH`, `+H:MM`, `-HH:MM`, etc. (1-2 hour digits, optional 2-digit minutes).
-                        let is_offset = if let Some(digits) = rest.strip_prefix('+').or_else(|| rest.strip_prefix('-')) {
+                        let is_offset = if let Some(digits) =
+                            rest.strip_prefix('+').or_else(|| rest.strip_prefix('-'))
+                        {
                             // Split on ':' to distinguish hour-only offsets from `HH:MM` offsets.
                             let parts: Vec<&str> = digits.split(':').collect();
                             match parts.as_slice() {
                                 // Hour-only offset: 1 or 2 ASCII digits (e.g. `UTC+5`, `-08`).
-                                [h] => (1..=2).contains(&h.len()) && h.chars().all(|c| c.is_ascii_digit()),
+                                [h] => {
+                                    (1..=2).contains(&h.len())
+                                        && h.chars().all(|c| c.is_ascii_digit())
+                                }
                                 // Hour-and-minute offset: 1-2 hour digits and exactly 2 minute digits (e.g. `+05:30`).
-                                [h, m] => (1..=2).contains(&h.len()) && m.len() == 2 && h.chars().all(|c| c.is_ascii_digit()) && m.chars().all(|c| c.is_ascii_digit()),
+                                [h, m] => {
+                                    (1..=2).contains(&h.len())
+                                        && m.len() == 2
+                                        && h.chars().all(|c| c.is_ascii_digit())
+                                        && m.chars().all(|c| c.is_ascii_digit())
+                                }
                                 // More than one colon or empty split cannot form a valid offset.
                                 _ => false,
                             }
@@ -257,17 +271,41 @@ impl SchemaCompiler<'_> {
                         let is_olson = tz.contains('/')
                             && tz.split('/').all(|seg| {
                                 !seg.is_empty()
-                                    && seg
-                                        .chars()
-                                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '+'))
+                                    && seg.chars().all(|c| {
+                                        c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '+')
+                                    })
                             });
                         // Accept standard UTC/GMT/Z and common North American, European, and Asia-Pacific abbreviations.
                         let is_known_abbr = matches!(
                             tz,
-                            "UTC" | "GMT" | "Z" | "EST" | "EDT" | "CST" | "CDT" | "MST" | "MDT"
-                                | "PST" | "PDT" | "HST" | "AKST" | "AKDT" | "AST" | "ADT"
-                                | "CET" | "CEST" | "EET" | "EEST" | "WET" | "WEST"
-                                | "BST" | "IST" | "JST" | "KST" | "AEST" | "AEDT"
+                            "UTC"
+                                | "GMT"
+                                | "Z"
+                                | "EST"
+                                | "EDT"
+                                | "CST"
+                                | "CDT"
+                                | "MST"
+                                | "MDT"
+                                | "PST"
+                                | "PDT"
+                                | "HST"
+                                | "AKST"
+                                | "AKDT"
+                                | "AST"
+                                | "ADT"
+                                | "CET"
+                                | "CEST"
+                                | "EET"
+                                | "EEST"
+                                | "WET"
+                                | "WEST"
+                                | "BST"
+                                | "IST"
+                                | "JST"
+                                | "KST"
+                                | "AEST"
+                                | "AEDT"
                         );
                         // Fail if the non-empty literal matches none of the recognized time-zone forms.
                         if !is_offset && !is_olson && !is_known_abbr {
@@ -287,7 +325,9 @@ impl SchemaCompiler<'_> {
                 // (unless `inputValueCalc` synthesizes the value without parsing wire bytes).
                 if resolved_props.input_value_calc_prop.is_none()
                     && cal_pattern_kind == "explicit"
-                    && elem_scope.get_property(PropertyKey::CalendarPattern).is_none()
+                    && elem_scope
+                        .get_property(PropertyKey::CalendarPattern)
+                        .is_none()
                 {
                     return Err(DFDLError::new_static(
                         DFDLErrorKind::SchemaDefinition,
@@ -298,7 +338,8 @@ impl SchemaCompiler<'_> {
                 // directly specifies a `dfdl:calendarPattern` attribute/property (even under `implicit`,
                 // a locally authored invalid pattern must still be diagnosed).
                 if cal_pattern_kind == "explicit" || elem_has_direct_pat {
-                    if let Some(cal_pattern) = effective_elem_props.get_property("calendarPattern") {
+                    if let Some(cal_pattern) = effective_elem_props.get_property("calendarPattern")
+                    {
                         // A calendar pattern must contain at least one ASCII pattern letter (not only literals/punctuation).
                         if !cal_pattern.chars().any(|c| c.is_ascii_alphabetic()) {
                             return Err(DFDLError::new_static(
@@ -311,93 +352,165 @@ impl SchemaCompiler<'_> {
                         let mut s_count: usize = 0;
                         let mut pat_chars = cal_pattern.chars().peekable();
                         while let Some(ch) = pat_chars.next() {
-                        if ch == '\'' {
-                            // Inside quotes, doubled `''` represents an escaped literal apostrophe without closing.
-                            if in_quote && pat_chars.peek() == Some(&'\'') {
-                                // Consume the second apostrophe of the `''` escape pair.
-                                let _ = pat_chars.next();
-                            } else {
-                                // Toggle literal-quote mode on an unescaped single quote.
-                                in_quote = !in_quote;
-                            }
-                            // Any quote boundary breaks a contiguous `'S'` run.
-                            s_count = 0;
-                        } else if !in_quote && ch.is_ascii_alphabetic() {
-                            // Reject ASCII letters that are not valid ICU/LDML calendar pattern symbols per DFDL §13.11:
-                            // era/year (`G,y,Y,u,U,r`), quarter/month/week (`Q,q,M,L,w,W`), day (`d,D,F,g,E,e,c`),
-                            // day-period/hour/min/sec (`a,b,B,h,H,K,k,m,s,S,A`), and time zone (`z,Z,O,v,V,X,x`).
-                            if !matches!(
-                                ch,
-                                'G' | 'y' | 'Y' | 'u' | 'U' | 'r' | 'Q' | 'q' | 'M' | 'L'
-                                    | 'w' | 'W' | 'd' | 'D' | 'F' | 'g' | 'E' | 'e' | 'c'
-                                    | 'a' | 'b' | 'B' | 'h' | 'H' | 'K' | 'k' | 'm' | 's'
-                                    | 'S' | 'A' | 'z' | 'Z' | 'O' | 'v' | 'V' | 'X' | 'x'
-                            ) {
-                                let msg = alloc::format!(
+                            if ch == '\'' {
+                                // Inside quotes, doubled `''` represents an escaped literal apostrophe without closing.
+                                if in_quote && pat_chars.peek() == Some(&'\'') {
+                                    // Consume the second apostrophe of the `''` escape pair.
+                                    let _ = pat_chars.next();
+                                } else {
+                                    // Toggle literal-quote mode on an unescaped single quote.
+                                    in_quote = !in_quote;
+                                }
+                                // Any quote boundary breaks a contiguous `'S'` run.
+                                s_count = 0;
+                            } else if !in_quote && ch.is_ascii_alphabetic() {
+                                // Reject ASCII letters that are not valid ICU/LDML calendar pattern symbols per DFDL §13.11:
+                                // era/year (`G,y,Y,u,U,r`), quarter/month/week (`Q,q,M,L,w,W`), day (`d,D,F,g,E,e,c`),
+                                // day-period/hour/min/sec (`a,b,B,h,H,K,k,m,s,S,A`), and time zone (`z,Z,O,v,V,X,x`).
+                                if !matches!(
+                                    ch,
+                                    'G' | 'y'
+                                        | 'Y'
+                                        | 'u'
+                                        | 'U'
+                                        | 'r'
+                                        | 'Q'
+                                        | 'q'
+                                        | 'M'
+                                        | 'L'
+                                        | 'w'
+                                        | 'W'
+                                        | 'd'
+                                        | 'D'
+                                        | 'F'
+                                        | 'g'
+                                        | 'E'
+                                        | 'e'
+                                        | 'c'
+                                        | 'a'
+                                        | 'b'
+                                        | 'B'
+                                        | 'h'
+                                        | 'H'
+                                        | 'K'
+                                        | 'k'
+                                        | 'm'
+                                        | 's'
+                                        | 'S'
+                                        | 'A'
+                                        | 'z'
+                                        | 'Z'
+                                        | 'O'
+                                        | 'v'
+                                        | 'V'
+                                        | 'X'
+                                        | 'x'
+                                ) {
+                                    let msg = alloc::format!(
                                     "Schema Definition Error: Invalid pattern character '{}' in dfdl:calendarPattern '{}'",
                                     ch, cal_pattern
                                 );
-                                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
-                            }
-                            // Cap consecutive `'S'` fractional-second precision at 9 digits (nanoseconds).
-                            if ch == 'S' {
-                                // Use saturating addition to avoid overflow on pathological long `'S'` runs.
-                                s_count = s_count.saturating_add(1);
-                                if s_count > 9 {
-                                    // Format the XSD type name for the diagnostic message.
-                                    let type_name = match st {
-                                        dfdl_core::infoset::DfdlSimpleType::Time => "xs:time",
-                                        dfdl_core::infoset::DfdlSimpleType::DateTime => "xs:dateTime",
-                                        dfdl_core::infoset::DfdlSimpleType::Date => "xs:date",
-                                        _ => "calendar",
-                                    };
-                                    let msg = alloc::format!(
+                                    return Err(DFDLError::new(
+                                        DFDLErrorKind::SchemaDefinition,
+                                        &msg,
+                                    ));
+                                }
+                                // Cap consecutive `'S'` fractional-second precision at 9 digits (nanoseconds).
+                                if ch == 'S' {
+                                    // Use saturating addition to avoid overflow on pathological long `'S'` runs.
+                                    s_count = s_count.saturating_add(1);
+                                    if s_count > 9 {
+                                        // Format the XSD type name for the diagnostic message.
+                                        let type_name = match st {
+                                            dfdl_core::infoset::DfdlSimpleType::Time => "xs:time",
+                                            dfdl_core::infoset::DfdlSimpleType::DateTime => {
+                                                "xs:dateTime"
+                                            }
+                                            dfdl_core::infoset::DfdlSimpleType::Date => "xs:date",
+                                            _ => "calendar",
+                                        };
+                                        let msg = alloc::format!(
                                         "Schema Definition Error: More than 9 fractional seconds unsupported in dfdl:calendarPattern for {}",
                                         type_name
                                     );
-                                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                                        return Err(DFDLError::new(
+                                            DFDLErrorKind::SchemaDefinition,
+                                            &msg,
+                                        ));
+                                    }
+                                } else {
+                                    // Non-`'S'` pattern letter resets the fractional-second run counter.
+                                    s_count = 0;
                                 }
-                            } else {
-                                // Non-`'S'` pattern letter resets the fractional-second run counter.
-                                s_count = 0;
-                            }
-                            if resolved_props.representation == dfdl_core::schema::types::Representation::Binary {
-                                // Validate binary calendar pattern once cleanly outside the per-character loop below.
-                            }
-                            // Enforce type-specific pattern restrictions per DFDL §13.11:
-                            // `xs:date` carries no time-of-day or quarter fields (`H,h,K,k,m,s,S,a,A,Q`),
-                            // while `xs:time` carries no era, year, quarter, month, day, or week fields.
-                            if *st == dfdl_core::infoset::DfdlSimpleType::Date {
-                                // Reject hour, minute, second, AM/PM, millisecond-in-day, and quarter symbols on `xs:date`.
-                                if matches!(ch, 'H' | 'h' | 'K' | 'k' | 'm' | 's' | 'S' | 'a' | 'A' | 'Q') {
-                                    let msg = alloc::format!(
+                                if resolved_props.representation
+                                    == dfdl_sir::types::Representation::Binary
+                                {
+                                    // Validate binary calendar pattern once cleanly outside the per-character loop below.
+                                }
+                                // Enforce type-specific pattern restrictions per DFDL §13.11:
+                                // `xs:date` carries no time-of-day or quarter fields (`H,h,K,k,m,s,S,a,A,Q`),
+                                // while `xs:time` carries no era, year, quarter, month, day, or week fields.
+                                if *st == dfdl_core::infoset::DfdlSimpleType::Date {
+                                    // Reject hour, minute, second, AM/PM, millisecond-in-day, and quarter symbols on `xs:date`.
+                                    if matches!(
+                                        ch,
+                                        'H' | 'h' | 'K' | 'k' | 'm' | 's' | 'S' | 'a' | 'A' | 'Q'
+                                    ) {
+                                        let msg = alloc::format!(
                                         "Schema Definition Error: Character '{}' not allowed in dfdl:calendarPattern for xs:date",
                                         ch
                                     );
-                                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
-                                }
-                            } else if *st == dfdl_core::infoset::DfdlSimpleType::Time
-                                && matches!(ch, 'G' | 'y' | 'Y' | 'u' | 'r' | 'U' | 'Q' | 'q' | 'M' | 'L' | 'd' | 'D' | 'F' | 'g' | 'E' | 'e' | 'c' | 'w' | 'W' | 'b')
-                            {
-                                // Reject calendar-date, week, and flexible day-period `'b'` symbols on `xs:time`.
-                                let msg = alloc::format!(
+                                        return Err(DFDLError::new(
+                                            DFDLErrorKind::SchemaDefinition,
+                                            &msg,
+                                        ));
+                                    }
+                                } else if *st == dfdl_core::infoset::DfdlSimpleType::Time
+                                    && matches!(
+                                        ch,
+                                        'G' | 'y'
+                                            | 'Y'
+                                            | 'u'
+                                            | 'r'
+                                            | 'U'
+                                            | 'Q'
+                                            | 'q'
+                                            | 'M'
+                                            | 'L'
+                                            | 'd'
+                                            | 'D'
+                                            | 'F'
+                                            | 'g'
+                                            | 'E'
+                                            | 'e'
+                                            | 'c'
+                                            | 'w'
+                                            | 'W'
+                                            | 'b'
+                                    )
+                                {
+                                    // Reject calendar-date, week, and flexible day-period `'b'` symbols on `xs:time`.
+                                    let msg = alloc::format!(
                                     "Schema Definition Error: Character '{}' not allowed in dfdl:calendarPattern for xs:time",
                                     ch
                                 );
-                                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                                    return Err(DFDLError::new(
+                                        DFDLErrorKind::SchemaDefinition,
+                                        &msg,
+                                    ));
+                                }
+                            } else {
+                                // Quoted characters and non-alphabetic separators reset consecutive `'S'` tracking.
+                                s_count = 0;
                             }
-                        } else {
-                            // Quoted characters and non-alphabetic separators reset consecutive `'S'` tracking.
-                            s_count = 0;
                         }
-                    }
-                    // Ensure all single-quoted literal spans in `dfdl:calendarPattern` were properly closed.
-                    if in_quote {
-                        return Err(DFDLError::new_static(
+                        // Ensure all single-quoted literal spans in `dfdl:calendarPattern` were properly closed.
+                        if in_quote {
+                            return Err(DFDLError::new_static(
                             DFDLErrorKind::SchemaDefinition,
                             "Schema Definition Error: Unclosed single quote in dfdl:calendarPattern",
                         ));
-                    }
+                        }
                     }
                 }
             }
@@ -406,7 +519,7 @@ impl SchemaCompiler<'_> {
         // 4. Reject non-decimal `dfdl:textStandardBase` (`!= 10`) on text floating-point and decimal types.
         // Per DFDL §13.6, alternative radices (e.g., base 2, 8, 16) apply only to integer text numbers.
         if resolved_props.text_standard_base != 10
-            && resolved_props.representation == dfdl_core::schema::types::Representation::Text
+            && resolved_props.representation == dfdl_sir::types::Representation::Text
         {
             if let CompiledType::Simple(ref st) = compiled_type {
                 match st {
@@ -447,7 +560,7 @@ impl SchemaCompiler<'_> {
         }
 
         // 5 & 6. Validate binary calendar representation constraints (epoch-based and packed/BCD).
-        if resolved_props.representation == dfdl_core::schema::types::Representation::Binary {
+        if resolved_props.representation == dfdl_sir::types::Representation::Binary {
             if let CompiledType::Simple(ref st) = compiled_type {
                 // Epoch-based `binaryMilliseconds` counts milliseconds from `binaryCalendarEpoch` and
                 // represents a full timestamp, so it is disallowed on date-only and time-only types.
@@ -456,7 +569,7 @@ impl SchemaCompiler<'_> {
                     dfdl_core::infoset::DfdlSimpleType::Date
                         | dfdl_core::infoset::DfdlSimpleType::Time
                 ) && resolved_props.binary_calendar_rep()
-                    == dfdl_core::schema::types::BinaryCalendarRep::BinaryMilliseconds
+                    == dfdl_sir::types::BinaryCalendarRep::BinaryMilliseconds
                 {
                     let msg = alloc::format!(
                         "Schema Definition Error: binaryCalendarRep='binaryMilliseconds' is not allowed on element '{}' of type date/time",
@@ -472,7 +585,7 @@ impl SchemaCompiler<'_> {
                     dfdl_core::infoset::DfdlSimpleType::Date
                         | dfdl_core::infoset::DfdlSimpleType::Time
                 ) && resolved_props.binary_calendar_rep()
-                    == dfdl_core::schema::types::BinaryCalendarRep::BinarySeconds
+                    == dfdl_sir::types::BinaryCalendarRep::BinarySeconds
                 {
                     let msg = alloc::format!(
                         "Schema Definition Error: binaryCalendarRep='binarySeconds' is not allowed with type {}",
@@ -486,21 +599,25 @@ impl SchemaCompiler<'_> {
                 if *st == dfdl_core::infoset::DfdlSimpleType::DateTime
                     && matches!(
                         resolved_props.binary_calendar_rep(),
-                        dfdl_core::schema::types::BinaryCalendarRep::BinarySeconds
-                            | dfdl_core::schema::types::BinaryCalendarRep::BinaryMilliseconds
+                        dfdl_sir::types::BinaryCalendarRep::BinarySeconds
+                            | dfdl_sir::types::BinaryCalendarRep::BinaryMilliseconds
                     )
                 {
                     // Distinguish 32-bit seconds from 64-bit milliseconds epoch encoding.
                     let is_sec = resolved_props.binary_calendar_rep()
-                        == dfdl_core::schema::types::BinaryCalendarRep::BinarySeconds;
+                        == dfdl_sir::types::BinaryCalendarRep::BinarySeconds;
                     // DFDL §13.13: `binarySeconds` is a 32-bit signed integer; `binaryMilliseconds` is 64-bit.
                     let expected_bits = if is_sec { 32 } else { 64 };
-                    let rep_str = if is_sec { "binarySeconds" } else { "binaryMilliseconds" };
+                    let rep_str = if is_sec {
+                        "binarySeconds"
+                    } else {
+                        "binaryMilliseconds"
+                    };
                     // Epoch integers have fixed wire widths and cannot use prefixed or regex-pattern length kinds.
                     if matches!(
                         resolved_props.length_kind,
-                        dfdl_core::schema::types::LengthKind::Prefixed
-                            | dfdl_core::schema::types::LengthKind::Pattern
+                        dfdl_sir::types::LengthKind::Prefixed
+                            | dfdl_sir::types::LengthKind::Pattern
                     ) {
                         let msg = alloc::format!(
                             "Schema Definition Error: binaryCalendarRep='{}' cannot use lengthKind='{:?}' on element '{}'",
@@ -513,7 +630,11 @@ impl SchemaCompiler<'_> {
                     let static_length = resolved_props.length.or_else(|| {
                         resolved_props.length_expr_str().and_then(|expr| {
                             // Strip optional `{...}` expression braces before attempting integer parsing.
-                            let trimmed = expr.trim().trim_start_matches('{').trim_end_matches('}').trim();
+                            let trimmed = expr
+                                .trim()
+                                .trim_start_matches('{')
+                                .trim_end_matches('}')
+                                .trim();
                             trimmed.parse::<usize>().ok()
                         })
                     });
@@ -522,7 +643,7 @@ impl SchemaCompiler<'_> {
                         // Scale non-bit units (Bytes / Characters) to bits using saturating multiplication.
                         let bits = match resolved_props.length_units {
                             // Bit lengths map 1:1.
-                            dfdl_core::schema::types::LengthUnits::Bits => explicit_len,
+                            dfdl_sir::types::LengthUnits::Bits => explicit_len,
                             // Byte and character units map to 8-bit octets via saturating multiplication.
                             _ => explicit_len.saturating_mul(8),
                         };
@@ -548,21 +669,21 @@ impl SchemaCompiler<'_> {
                     )
                     && matches!(
                         resolved_props.binary_calendar_rep(),
-                        dfdl_core::schema::types::BinaryCalendarRep::Packed
-                            | dfdl_core::schema::types::BinaryCalendarRep::Bcd
-                            | dfdl_core::schema::types::BinaryCalendarRep::Ibm4690Packed
+                        dfdl_sir::types::BinaryCalendarRep::Packed
+                            | dfdl_sir::types::BinaryCalendarRep::Bcd
+                            | dfdl_sir::types::BinaryCalendarRep::Ibm4690Packed
                     )
                 {
                     // Map the resolved enum variant back to the canonical DFDL property value for diagnostics
                     // and downstream `validate_binary_calendar_pattern` error messages.
                     let rep_name = match resolved_props.binary_calendar_rep() {
-                        dfdl_core::schema::types::BinaryCalendarRep::Packed => "packed",
-                        dfdl_core::schema::types::BinaryCalendarRep::Ibm4690Packed => "ibm4690Packed",
+                        dfdl_sir::types::BinaryCalendarRep::Packed => "packed",
+                        dfdl_sir::types::BinaryCalendarRep::Ibm4690Packed => "ibm4690Packed",
                         _ => "bcd",
                     };
                     // BCD/packed calendar lengths depend on the data layout and cannot default to `lengthKind="implicit"`;
                     // require either a non-implicit `lengthKind` or an explicit `length` / `length` expression.
-                    if resolved_props.length_kind == dfdl_core::schema::types::LengthKind::Implicit
+                    if resolved_props.length_kind == dfdl_sir::types::LengthKind::Implicit
                         && resolved_props.length.is_none()
                         && resolved_props.length_expr_str().is_none()
                     {
@@ -582,7 +703,11 @@ impl SchemaCompiler<'_> {
                     let static_length = resolved_props.length.or_else(|| {
                         resolved_props.length_expr_str().and_then(|expr| {
                             // Strip optional `{...}` expression delimiters before checking for a static integer.
-                            let trimmed = expr.trim().trim_start_matches('{').trim_end_matches('}').trim();
+                            let trimmed = expr
+                                .trim()
+                                .trim_start_matches('{')
+                                .trim_end_matches('}')
+                                .trim();
                             trimmed.parse::<usize>().ok()
                         })
                     });
@@ -591,11 +716,9 @@ impl SchemaCompiler<'_> {
                         // Convert explicit length into bits according to `resolved_props.length_units`.
                         let bits = match resolved_props.length_units {
                             // Bit lengths map 1:1 without scaling.
-                            dfdl_core::schema::types::LengthUnits::Bits => explicit_len,
+                            dfdl_sir::types::LengthUnits::Bits => explicit_len,
                             // Byte lengths scale by 8 bits per byte using saturating arithmetic.
-                            dfdl_core::schema::types::LengthUnits::Bytes => {
-                                explicit_len.saturating_mul(8)
-                            }
+                            dfdl_sir::types::LengthUnits::Bytes => explicit_len.saturating_mul(8),
                             // Fallback for any remaining length unit (e.g., Characters): scale by 8 bits.
                             _ => explicit_len.saturating_mul(8),
                         };
@@ -614,21 +737,18 @@ impl SchemaCompiler<'_> {
                     // Validate that explicit binary calendar patterns contain only digit-producing pattern tokens.
                     // Only explicit binary packed/BCD patterns require binary digit-token validation;
                     // implicit patterns or missing pattern strings are not validated here.
-                    if resolved_props.representation
-                        == dfdl_core::schema::types::Representation::Binary
+                    if resolved_props.representation == dfdl_sir::types::Representation::Binary
                         && resolved_props.calendar_pattern_kind_explicit()
                         && matches!(
                             resolved_props.binary_calendar_rep(),
-                            dfdl_core::schema::types::BinaryCalendarRep::Packed
-                                | dfdl_core::schema::types::BinaryCalendarRep::Bcd
-                                | dfdl_core::schema::types::BinaryCalendarRep::Ibm4690Packed
+                            dfdl_sir::types::BinaryCalendarRep::Packed
+                                | dfdl_sir::types::BinaryCalendarRep::Bcd
+                                | dfdl_sir::types::BinaryCalendarRep::Ibm4690Packed
                         )
                     {
                         if let Some(pat) = resolved_props.calendar_pattern_str() {
                             // Delegate full token-level validation for binary digits (`y`, `M`, `d`, `H`, `m`, `s`, etc.).
-                            dfdl_core::expr::properties::validate_binary_calendar_pattern(
-                                pat, *st, rep_name,
-                            )?;
+                            dfdl_sir::common::validate_binary_calendar_pattern(pat, *st, rep_name)?;
                         }
                     }
                 }

@@ -2,7 +2,7 @@
 //!
 //! # Architecture Role
 //!
-//! This module defines the core scalar value layer of the `dfdl-core` infoset:
+//! This module defines the core scalar value layer of the `dfdl-infoset` crate:
 //! - `DfdlSimpleType`: enumerates the 19 DFDL 1.0 §5.1 primitive simple types (`xs:string`,
 //!   fixed-width signed/unsigned integers, IEEE-754 floats, `xs:hexBinary`, ISO calendar types,
 //!   and arbitrary-precision `xs:decimal`/`xs:integer`/`xs:nonNegativeInteger`).
@@ -22,7 +22,7 @@
 //!
 //! # Normative References
 //!
-//! - [DFDL 1.0 §4.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570050) (DFDL Infoset)
+//! - [DFDL 1.0 §4.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570051) (DFDL Infoset Information Items)
 //! - [DFDL 1.0 §5.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570057) (Simple Types)
 //! - [DFDL 1.0 §13.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570159) (Simple Types Representation)
 //! - [DFDL 1.0 §13.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570168) (Binary Number Properties)
@@ -40,160 +40,9 @@ pub use crate::calendar::{
     CalendarTz, IsoStackBuf,
 };
 
-/// Primitive and built-in derived simple types supported by DFDL 1.0.
-///
-/// Each variant corresponds to an XML Schema built-in datatype permitted for DFDL simple
-/// elements, variables, and expression intermediate values. Arbitrary-precision types
-/// (`Decimal`, `Integer`, `NonNegativeInteger`) and calendar types (`DateTime`, `Date`, `Time`)
-/// are validated against XSD lexical rules and carried as canonical strings in `DfdlValue`.
-///
-/// # Normative References
-///
-/// - [DFDL 1.0 §5.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570057)
-/// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/)
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum DfdlSimpleType {
-    /// Character string scalar type (`xs:string`); preserves arbitrary Unicode text.
-    String,
-    /// 32-bit two's-complement signed integer (`xs:int`, range `[-2^31, 2^31 - 1]`).
-    Int,
-    /// 64-bit two's-complement signed integer (`xs:long`, range `[-2^63, 2^63 - 1]`).
-    Long,
-    /// 16-bit two's-complement signed integer (`xs:short`, range `[-32768, 32767]`).
-    Short,
-    /// 8-bit two's-complement signed integer (`xs:byte`, range `[-128, 127]`).
-    Byte,
-    /// 64-bit unsigned integer (`xs:unsignedLong`, range `[0, 2^64 - 1]`).
-    UnsignedLong,
-    /// 32-bit unsigned integer (`xs:unsignedInt`, range `[0, 2^32 - 1]`).
-    UnsignedInt,
-    /// 16-bit unsigned integer (`xs:unsignedShort`, range `[0, 65535]`).
-    UnsignedShort,
-    /// 8-bit unsigned integer (`xs:unsignedByte`, range `[0, 255]`).
-    UnsignedByte,
-    /// Logical boolean type (`xs:boolean`); lexical values `"true"`, `"false"`, `"1"`, `"0"`.
-    Boolean,
-    /// Single-precision 32-bit IEEE-754 binary floating-point (`xs:float`).
-    Float,
-    /// Double-precision 64-bit IEEE-754 binary floating-point (`xs:double`).
-    Double,
-    /// Raw octet sequence encoded in hexadecimal (`xs:hexBinary`).
-    HexBinary,
-    /// ISO-8601 / XSD calendar date and time with optional timezone (`xs:dateTime`).
-    DateTime,
-    /// ISO-8601 / XSD calendar date with optional timezone (`xs:date`).
-    Date,
-    /// ISO-8601 / XSD calendar time of day with optional timezone (`xs:time`).
-    Time,
-    /// Arbitrary-precision base-10 decimal (`xs:decimal`); exponent notation is disallowed.
-    Decimal,
-    /// Arbitrary-precision signed integer (`xs:integer`), derived from `xs:decimal`.
-    Integer,
-    /// Arbitrary-precision non-negative integer (`xs:nonNegativeInteger`, `>= 0`).
-    NonNegativeInteger,
-}
+pub use crate::simple_type::DfdlSimpleType;
 
 impl DfdlSimpleType {
-    /// Returns the QName-prefixed XSD lexical type name (e.g. `"xs:string"`, `"xs:int"`).
-    ///
-    /// Used in schema diagnostics, type-mismatch error messages, and XML infoset metadata.
-    ///
-    /// # Returns
-    ///
-    /// A static string literal in the `"xs:<localName>"` form defined by XML Schema 1.0 Part 2.
-    ///
-    /// # Normative References
-    ///
-    /// - [DFDL 1.0 §5.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570057)
-    /// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/)
-    #[must_use]
-    pub const fn xsd_name(&self) -> &'static str {
-        match self {
-            Self::String => "xs:string",
-            Self::Int => "xs:int",
-            Self::Long => "xs:long",
-            Self::Short => "xs:short",
-            Self::Byte => "xs:byte",
-            Self::UnsignedLong => "xs:unsignedLong",
-            Self::UnsignedInt => "xs:unsignedInt",
-            Self::UnsignedShort => "xs:unsignedShort",
-            Self::UnsignedByte => "xs:unsignedByte",
-            Self::Boolean => "xs:boolean",
-            Self::Float => "xs:float",
-            Self::Double => "xs:double",
-            Self::HexBinary => "xs:hexBinary",
-            Self::DateTime => "xs:dateTime",
-            Self::Date => "xs:date",
-            Self::Time => "xs:time",
-            Self::Decimal => "xs:decimal",
-            Self::Integer => "xs:integer",
-            Self::NonNegativeInteger => "xs:nonNegativeInteger",
-        }
-    }
-
-    /// Returns the capitalized Daffodil diagnostic type name (e.g. `"String"`, `"HexBinary"`).
-    ///
-    /// Matches Apache Daffodil's `NodeInfo.PrimType` naming convention for user-facing parser
-    /// and unparser diagnostic messages.
-    ///
-    /// # Returns
-    ///
-    /// A static PascalCase type name corresponding to this `DfdlSimpleType` variant.
-    #[must_use]
-    pub const fn display_name(&self) -> &'static str {
-        match self {
-            Self::String => "String",
-            Self::Int => "Int",
-            Self::Long => "Long",
-            Self::Short => "Short",
-            Self::Byte => "Byte",
-            Self::UnsignedLong => "UnsignedLong",
-            Self::UnsignedInt => "UnsignedInt",
-            Self::UnsignedShort => "UnsignedShort",
-            Self::UnsignedByte => "UnsignedByte",
-            Self::Boolean => "Boolean",
-            Self::Float => "Float",
-            Self::Double => "Double",
-            Self::HexBinary => "HexBinary",
-            Self::DateTime => "DateTime",
-            Self::Date => "Date",
-            Self::Time => "Time",
-            Self::Decimal => "Decimal",
-            Self::Integer => "Integer",
-            Self::NonNegativeInteger => "NonNegativeInteger",
-        }
-    }
-
-    /// Returns `true` if this primitive type is numeric according to DFDL 1.0 §5.1.
-    ///
-    /// Numeric types comprise fixed-width signed/unsigned integers (`Byte`..`Long`,
-    /// `UnsignedByte`..`UnsignedLong`), IEEE floats (`Float`, `Double`), and arbitrary-precision
-    /// numeric types (`Decimal`, `Integer`, `NonNegativeInteger`). Non-numeric types (`String`,
-    /// `Boolean`, `HexBinary`, and calendar types) return `false`.
-    ///
-    /// # Normative References
-    ///
-    /// - [DFDL 1.0 §5.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570057)
-    #[must_use]
-    pub const fn is_numeric(&self) -> bool {
-        matches!(
-            self,
-            Self::Int
-                | Self::Long
-                | Self::Short
-                | Self::Byte
-                | Self::UnsignedLong
-                | Self::UnsignedInt
-                | Self::UnsignedShort
-                | Self::UnsignedByte
-                | Self::Float
-                | Self::Double
-                | Self::Decimal
-                | Self::Integer
-                | Self::NonNegativeInteger
-        )
-    }
-
     /// Returns the default zero/empty primitive value for this simple type.
     ///
     /// Provides a well-typed fallback scalar when an element or variable requires a neutral
@@ -226,7 +75,9 @@ impl DfdlSimpleType {
             Self::Decimal | Self::Integer | Self::NonNegativeInteger => {
                 DfdlValue::Decimal(alloc::string::String::from("0"))
             }
-            Self::DateTime => DfdlValue::DateTime(CalendarDateTime::from_ymdhms(1970, 1, 1, 0, 0, 0)),
+            Self::DateTime => {
+                DfdlValue::DateTime(CalendarDateTime::from_ymdhms(1970, 1, 1, 0, 0, 0))
+            }
             Self::Date => DfdlValue::Date(CalendarDate::from_ymd(1970, 1, 1)),
             Self::Time => DfdlValue::Time(CalendarTime::from_hms(0, 0, 0)),
         }
@@ -236,7 +87,8 @@ impl DfdlSimpleType {
     ///
     /// Truncates toward zero for integer targets (`Int`, `Long`, `Short`, `Byte`, unsigned
     /// fixed-width integers, `Integer`, `NonNegativeInteger`), narrows via `as f32` for `Float`,
-    /// and rejects scientific-notation outputs when targeting `xs:decimal`.
+    /// and rejects scientific-notation outputs via `is_valid_decimal_lexical(_, false)` when
+    /// targeting `xs:decimal`.
     ///
     /// # Arguments
     ///
@@ -266,8 +118,8 @@ impl DfdlSimpleType {
                 if v == 0.0 {
                     return Some(DfdlValue::Decimal(alloc::string::String::from("0")));
                 }
-                let s = alloc::format!("{}", v);
-                // Disallow scientific notation (`allow_exponent = false`) per XSD `xs:decimal`.
+                let s = try_format_args(format_args!("{}", v))?;
+                // Disallow exponent notation (`allow_exponent = false`) per XSD `xs:decimal`.
                 is_valid_decimal_lexical(&s, false).then_some(DfdlValue::Decimal(s))
             }
             Self::Integer | Self::NonNegativeInteger => {
@@ -283,14 +135,98 @@ impl DfdlSimpleType {
                 // Values inside `(-2^52, 2^52)` fit losslessly in `i64`; larger `f64` integers
                 // have no fractional part and are formatted directly without decimal places.
                 let s = if (-4_503_599_627_370_496.0..4_503_599_627_370_496.0).contains(&t) {
-                    alloc::format!("{}", t as i64)
+                    try_format_args(format_args!("{}", t as i64))?
                 } else {
-                    alloc::format!("{:.0}", t)
+                    try_format_args(format_args!("{:.0}", t))?
                 };
                 Some(DfdlValue::Decimal(s))
             }
             // Delegate fixed-width signed/unsigned integer bounds checking to `coerce_float_to_int`.
             _ => coerce_float_to_int(v, *self),
+        }
+    }
+
+    /// Normalizes a valid XSD `xs:decimal` lexical string by stripping any leading `'+'`,
+    /// canonicalizing negative zero (`"-0"`, `"-0.0"`) to `"0"`, and trimming superfluous
+    /// leading zeros while preserving trailing fractional scale (e.g. `"+12.0"` -> `"12.0"`,
+    /// `"0012.50"` -> `"12.50"`, `"+00.5"` -> `"0.5"`, `"+00"` -> `"0"`).
+    fn canonicalize_decimal_lexical(trimmed: &str) -> Option<alloc::string::String> {
+        let no_plus = trimmed.strip_prefix('+').unwrap_or(trimmed);
+        let (is_neg, body) = match no_plus.strip_prefix('-') {
+            Some(rest) => (true, rest),
+            None => (false, no_plus),
+        };
+        let is_zero = body.bytes().all(|b| b == b'0' || b == b'.');
+        if is_neg && is_zero {
+            return try_clone_str("0");
+        }
+        let mut out = alloc::string::String::new();
+        out.try_reserve(no_plus.len()).ok()?;
+        if is_neg {
+            out.push('-');
+        }
+        if let Some((int_part, frac_part)) = body.split_once('.') {
+            if !int_part.is_empty() {
+                let trimmed_int = int_part.trim_start_matches('0');
+                out.push_str(if trimmed_int.is_empty() {
+                    "0"
+                } else {
+                    trimmed_int
+                });
+            }
+            out.push('.');
+            out.push_str(frac_part);
+        } else {
+            let trimmed_int = body.trim_start_matches('0');
+            out.push_str(if trimmed_int.is_empty() {
+                "0"
+            } else {
+                trimmed_int
+            });
+        }
+        Some(out)
+    }
+
+    /// Normalizes a valid XSD `xs:integer` lexical string per XSD 1.0 Part 2 §3.3.13.2:
+    /// strips leading `'+'`, trims superfluous leading zeros, and collapses `"-0"`/`"+00"`/`"00"`
+    /// to `"0"`.
+    fn canonicalize_integer_lexical(trimmed: &str) -> Option<alloc::string::String> {
+        let is_neg = trimmed.starts_with('-');
+        let body = trimmed.strip_prefix(['+', '-']).unwrap_or(trimmed);
+        let stripped = body.trim_start_matches('0');
+        if stripped.is_empty() {
+            return try_clone_str("0");
+        }
+        let extra = usize::from(is_neg);
+        let mut out = alloc::string::String::new();
+        out.try_reserve(stripped.len().saturating_add(extra)).ok()?;
+        if is_neg {
+            out.push('-');
+        }
+        out.push_str(stripped);
+        Some(out)
+    }
+
+    /// Converts a `DfdlValue::Decimal` string to an integral lexical string if it has no
+    /// non-zero fractional digits (e.g., `"12.0"` -> `Some("12")`, `"-0.0"` -> `Some("0")`,
+    /// `"12.5"` -> `None`) for `Decimal` -> `Integer`/`NonNegativeInteger`/fixed-int coercion (`AUD-020`).
+    fn decimal_to_integral_lexical(trimmed: &str) -> Option<alloc::string::String> {
+        if !is_valid_decimal_lexical(trimmed, false) {
+            return None;
+        }
+        let canon = Self::canonicalize_decimal_lexical(trimmed)?;
+        if let Some((int_part, frac_part)) = canon.split_once('.') {
+            if !frac_part.bytes().all(|b| b == b'0') {
+                return None;
+            }
+            let cleaned = if int_part.is_empty() || int_part == "-" {
+                "0"
+            } else {
+                int_part
+            };
+            Self::canonicalize_integer_lexical(cleaned)
+        } else {
+            Self::canonicalize_integer_lexical(&canon)
         }
     }
 
@@ -332,20 +268,66 @@ impl DfdlSimpleType {
             (Self::Float, DfdlValue::Float(_)) => Some(val.clone()),
             (Self::Double, DfdlValue::Double(_)) => Some(val.clone()),
             (Self::HexBinary, DfdlValue::HexBinary(_)) => Some(val.clone()),
-            (Self::DateTime, DfdlValue::DateTime(_)) => Some(val.clone()),
-            (Self::Date, DfdlValue::Date(_)) => Some(val.clone()),
-            (Self::Time, DfdlValue::Time(_)) => Some(val.clone()),
-            (Self::Decimal, DfdlValue::Decimal(_)) => Some(val.clone()),
-            // `Decimal` -> `Integer` must reject fractional points even if `.0`.
-            (Self::Integer, DfdlValue::Decimal(s)) => {
+            // Validate `Raw` calendar payloads on identity fast-paths so malformed raw values are rejected.
+            (Self::DateTime, DfdlValue::DateTime(dt)) => match dt {
+                CalendarDateTime::Binary(_) => Some(val.clone()),
+                CalendarDateTime::Raw(r) => is_valid_xsd_datetime(r.trim()).then(|| val.clone()),
+            },
+            (Self::Date, DfdlValue::Date(d)) => match d {
+                CalendarDate::Binary(_) => Some(val.clone()),
+                CalendarDate::Raw(r) => is_valid_xsd_date(r.trim()).then(|| val.clone()),
+            },
+            (Self::Time, DfdlValue::Time(t)) => match t {
+                CalendarTime::Binary(_) => Some(val.clone()),
+                CalendarTime::Raw(r) => is_valid_xsd_time(r.trim()).then(|| val.clone()),
+            },
+            (Self::Decimal, DfdlValue::Decimal(s)) => {
                 let t = s.trim();
-                is_valid_integer_lexical(t).then(|| DfdlValue::Decimal(alloc::string::String::from(t)))
+                if is_valid_decimal_lexical(t, false) {
+                    Self::canonicalize_decimal_lexical(t).map(DfdlValue::Decimal)
+                } else {
+                    None
+                }
             }
-            // `Decimal` -> `NonNegativeInteger` enforces non-negative integer syntax and strips `'+'`.
+            // `DfdlValue::Decimal` -> `Integer` accepts integral decimals (`"12.0"` -> `"12"`)
+            // while rejecting non-zero fractional parts (`"12.5"` -> `None`) (`AUD-020`).
+            (Self::Integer, DfdlValue::Decimal(s)) => {
+                Self::decimal_to_integral_lexical(s.trim()).map(DfdlValue::Decimal)
+            }
+            // `DfdlValue::Decimal` -> `NonNegativeInteger` accepts non-negative integral decimals
+            // and normalizes `"+12.0"` -> `"12"` and `"-0.0"` -> `"0"` (`AUD-020`).
             (Self::NonNegativeInteger, DfdlValue::Decimal(s)) => {
-                let t = s.trim();
-                is_valid_non_neg_integer_lexical(t)
-                    .then(|| DfdlValue::Decimal(alloc::string::String::from(t.strip_prefix('+').unwrap_or(t))))
+                Self::decimal_to_integral_lexical(s.trim())
+                    .filter(|i| !i.starts_with('-'))
+                    .map(DfdlValue::Decimal)
+            }
+            // `DfdlValue::Decimal` -> fixed-width integers accept integral decimals (`"12.0"` -> `12`,
+            // `"-0.0"` -> `0`) while rejecting non-zero fractional parts (`"12.5"`) or out-of-range values.
+            (
+                Self::Int
+                | Self::Long
+                | Self::Short
+                | Self::Byte
+                | Self::UnsignedLong
+                | Self::UnsignedInt
+                | Self::UnsignedShort
+                | Self::UnsignedByte,
+                DfdlValue::Decimal(s),
+            ) => {
+                let integral = Self::decimal_to_integral_lexical(s.trim())?;
+                match self {
+                    Self::Int => integral.parse::<i32>().ok().map(DfdlValue::Int),
+                    Self::Long => integral.parse::<i64>().ok().map(DfdlValue::Long),
+                    Self::Short => integral.parse::<i16>().ok().map(DfdlValue::Short),
+                    Self::Byte => integral.parse::<i8>().ok().map(DfdlValue::Byte),
+                    Self::UnsignedLong => integral.parse::<u64>().ok().map(DfdlValue::UnsignedLong),
+                    Self::UnsignedInt => integral.parse::<u32>().ok().map(DfdlValue::UnsignedInt),
+                    Self::UnsignedShort => {
+                        integral.parse::<u16>().ok().map(DfdlValue::UnsignedShort)
+                    }
+                    Self::UnsignedByte => integral.parse::<u8>().ok().map(DfdlValue::UnsignedByte),
+                    _ => None,
+                }
             }
             // Direct numeric float/double conversion avoids string round-trip precision loss.
             (target, DfdlValue::Float(f)) if target.is_numeric() => {
@@ -354,17 +336,41 @@ impl DfdlSimpleType {
             (target, DfdlValue::Double(d)) if target.is_numeric() => target.coerce_float_value(*d),
             // General lexical fallback via canonical `Display` formatting and XSD validation.
             _ => {
-                let s = alloc::string::ToString::to_string(val);
+                let s = try_format_args(format_args!("{}", val))?;
                 let trimmed = s.trim();
                 match self {
                     Self::Int => trimmed.parse::<i32>().ok().map(DfdlValue::Int),
                     Self::Long => trimmed.parse::<i64>().ok().map(DfdlValue::Long),
                     Self::Short => trimmed.parse::<i16>().ok().map(DfdlValue::Short),
                     Self::Byte => trimmed.parse::<i8>().ok().map(DfdlValue::Byte),
-                    Self::UnsignedLong => trimmed.parse::<u64>().ok().map(DfdlValue::UnsignedLong),
-                    Self::UnsignedInt => trimmed.parse::<u32>().ok().map(DfdlValue::UnsignedInt),
-                    Self::UnsignedShort => trimmed.parse::<u16>().ok().map(DfdlValue::UnsignedShort),
-                    Self::UnsignedByte => trimmed.parse::<u8>().ok().map(DfdlValue::UnsignedByte),
+                    Self::UnsignedLong => {
+                        if is_valid_non_neg_integer_lexical(trimmed) && trimmed.starts_with('-') {
+                            Some(DfdlValue::UnsignedLong(0))
+                        } else {
+                            trimmed.parse::<u64>().ok().map(DfdlValue::UnsignedLong)
+                        }
+                    }
+                    Self::UnsignedInt => {
+                        if is_valid_non_neg_integer_lexical(trimmed) && trimmed.starts_with('-') {
+                            Some(DfdlValue::UnsignedInt(0))
+                        } else {
+                            trimmed.parse::<u32>().ok().map(DfdlValue::UnsignedInt)
+                        }
+                    }
+                    Self::UnsignedShort => {
+                        if is_valid_non_neg_integer_lexical(trimmed) && trimmed.starts_with('-') {
+                            Some(DfdlValue::UnsignedShort(0))
+                        } else {
+                            trimmed.parse::<u16>().ok().map(DfdlValue::UnsignedShort)
+                        }
+                    }
+                    Self::UnsignedByte => {
+                        if is_valid_non_neg_integer_lexical(trimmed) && trimmed.starts_with('-') {
+                            Some(DfdlValue::UnsignedByte(0))
+                        } else {
+                            trimmed.parse::<u8>().ok().map(DfdlValue::UnsignedByte)
+                        }
+                    }
                     // XSD `xs:boolean` lexical space permits only `"true"`, `"false"`, `"1"`, `"0"`.
                     Self::Boolean => match trimmed {
                         "true" | "1" => Some(DfdlValue::Boolean(true)),
@@ -382,22 +388,67 @@ impl DfdlSimpleType {
                         .map(DfdlValue::Double),
                     // Preserve untrimmed lexical text when coercing any scalar to `xs:string`.
                     Self::String => Some(DfdlValue::String(s)),
-                    Self::HexBinary => decode_hex_str(trimmed).map(DfdlValue::HexBinary),
+                    // Per XPath 2.0 F&O §17.1, only `xs:string` (or `xs:hexBinary` fast-path) casts to `xs:hexBinary`.
+                    Self::HexBinary => {
+                        if matches!(val, DfdlValue::String(_)) {
+                            decode_hex_str(trimmed).map(DfdlValue::HexBinary)
+                        } else {
+                            None
+                        }
+                    }
                     // Validate ISO-8601 / XSD calendar lexical forms before wrapping.
-                    Self::DateTime => is_valid_xsd_datetime(trimmed)
-                        .then(|| DfdlValue::DateTime(CalendarDateTime::parse_or_raw(trimmed))),
-                    Self::Date => is_valid_xsd_date(trimmed)
-                        .then(|| DfdlValue::Date(CalendarDate::parse_or_raw(trimmed))),
-                    Self::Time => is_valid_xsd_time(trimmed)
-                        .then(|| DfdlValue::Time(CalendarTime::parse_or_raw(trimmed))),
+                    Self::DateTime => {
+                        if is_valid_xsd_datetime(trimmed) {
+                            CalendarDateTime::try_parse_or_raw(trimmed)
+                                .ok()
+                                .map(DfdlValue::DateTime)
+                        } else {
+                            None
+                        }
+                    }
+                    Self::Date => {
+                        if is_valid_xsd_date(trimmed) {
+                            CalendarDate::try_parse_or_raw(trimmed)
+                                .ok()
+                                .map(DfdlValue::Date)
+                        } else {
+                            None
+                        }
+                    }
+                    Self::Time => {
+                        if is_valid_xsd_time(trimmed) {
+                            CalendarTime::try_parse_or_raw(trimmed)
+                                .ok()
+                                .map(DfdlValue::Time)
+                        } else {
+                            None
+                        }
+                    }
                     // `xs:decimal` forbids scientific notation (`allow_exponent = false`).
-                    Self::Decimal => is_valid_decimal_lexical(trimmed, false)
-                        .then(|| DfdlValue::Decimal(alloc::string::String::from(trimmed))),
-                    Self::Integer => is_valid_integer_lexical(trimmed)
-                        .then(|| DfdlValue::Decimal(alloc::string::String::from(trimmed))),
-                    // Normalize `"-0"` (or `"-00"`) to `"0"` and strip optional `'+'` prefix.
-                    Self::NonNegativeInteger => is_valid_non_neg_integer_lexical(trimmed)
-                        .then(|| DfdlValue::Decimal(alloc::string::String::from(if trimmed.starts_with('-') { "0" } else { trimmed.strip_prefix('+').unwrap_or(trimmed) }))),
+                    // Normalize leading `'+'`, negative zero, and superfluous leading zeros.
+                    Self::Decimal => {
+                        if is_valid_decimal_lexical(trimmed, false) {
+                            Self::canonicalize_decimal_lexical(trimmed).map(DfdlValue::Decimal)
+                        } else {
+                            None
+                        }
+                    }
+                    // Canonicalize `xs:integer` per XSD 1.0 Part 2 §3.3.13.2.
+                    Self::Integer => {
+                        if is_valid_integer_lexical(trimmed) {
+                            Self::canonicalize_integer_lexical(trimmed).map(DfdlValue::Decimal)
+                        } else {
+                            None
+                        }
+                    }
+                    // Canonicalize `xs:nonNegativeInteger` (stripping `'+'`, leading zeros, `"-00"` -> `"0"`).
+                    Self::NonNegativeInteger => {
+                        if is_valid_non_neg_integer_lexical(trimmed) {
+                            Self::canonicalize_integer_lexical(trimmed).map(DfdlValue::Decimal)
+                        } else {
+                            None
+                        }
+                    }
                 }
             }
         }
@@ -460,7 +511,10 @@ impl DfdlSimpleType {
 /// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/)
 fn is_valid_integer_lexical(s: &str) -> bool {
     // Strip at most one leading sign character before checking for non-empty ASCII digits.
-    let body = s.strip_prefix('+').or_else(|| s.strip_prefix('-')).unwrap_or(s);
+    let body = s
+        .strip_prefix('+')
+        .or_else(|| s.strip_prefix('-'))
+        .unwrap_or(s);
     !body.is_empty() && body.chars().all(|c| c.is_ascii_digit())
 }
 
@@ -514,12 +568,13 @@ fn decode_hex_str(s: &str) -> Option<Vec<u8>> {
     if !s.len().is_multiple_of(2) || !s.is_ascii() {
         return None;
     }
-    let mut out = Vec::with_capacity(s.len() / 2);
+    let mut out = Vec::new();
+    out.try_reserve(s.len() / 2).ok()?;
     // Chunk into exact 2-byte pairs and pack high/low nibbles into each output byte.
     for &[hi_b, lo_b] in s.as_bytes().as_chunks::<2>().0 {
         let hi = char::from(hi_b).to_digit(16)? as u8;
         let lo = char::from(lo_b).to_digit(16)? as u8;
-        out.push((hi << 4) | lo);
+        dfdl_types::util::try_push(&mut out, (hi << 4) | lo).ok()?;
     }
     Some(out)
 }
@@ -614,12 +669,73 @@ pub fn coerce_float_to_int(v: f64, st: DfdlSimpleType) -> Option<DfdlValue> {
     }
 }
 
-/// Validates W3C XSD 1.0 `xs:float`/`xs:double` lexical special literals and character set.
+/// Fallibly clones a string slice without aborting on OOM.
+#[inline]
+fn try_clone_str(s: &str) -> Option<String> {
+    let mut out = String::new();
+    out.try_reserve(s.len()).ok()?;
+    out.push_str(s);
+    Some(out)
+}
+
+/// `fmt::Write` wrapper around `String` using fallible `try_reserve` on every append.
+struct FallibleString(String);
+
+impl fmt::Write for FallibleString {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        self.0.try_reserve(s.len()).map_err(|_| fmt::Error)?;
+        self.0.push_str(s);
+        Ok(())
+    }
+}
+
+/// Fallibly formats `core::fmt::Arguments` into a `String`, returning `None` on OOM.
+#[inline]
+fn try_format_args(args: fmt::Arguments<'_>) -> Option<String> {
+    let mut buf = FallibleString(String::new());
+    fmt::Write::write_fmt(&mut buf, args).ok()?;
+    Some(buf.0)
+}
+
+/// Fixed 40-byte stack formatting buffer for zero-allocation scientific float/double `Display`.
+struct StackFmtBuf {
+    buf: [u8; 40],
+    len: usize,
+}
+
+impl StackFmtBuf {
+    #[inline]
+    const fn new() -> Self {
+        Self {
+            buf: [0u8; 40],
+            len: 0,
+        }
+    }
+
+    #[inline]
+    fn as_str(&self) -> &str {
+        let slice = self.buf.get(..self.len).unwrap_or(&[]);
+        core::str::from_utf8(slice).unwrap_or("")
+    }
+}
+
+impl fmt::Write for StackFmtBuf {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        let src = s.as_bytes();
+        let end = self.len.checked_add(src.len()).ok_or(fmt::Error)?;
+        let dst = self.buf.get_mut(self.len..end).ok_or(fmt::Error)?;
+        dst.copy_from_slice(src);
+        self.len = end;
+        Ok(())
+    }
+}
+
+/// Validates W3C XSD 1.0 `xs:float`/`xs:double` lexical syntax per XML Schema 1.0 Part 2 §3.2.4/§3.2.5.
 ///
-/// Rust's `str::parse::<f64>()` accepts case-insensitive `"inf"`, `"+inf"`, `"infinity"`,
-/// and `"nan"`, whereas W3C XML Schema 1.0 Part 2 §3.2.4/§3.2.5 allows only exact `"INF"`,
-/// `"-INF"`, and `"NaN"` as non-numeric literals. This pre-check rejects non-conformant
-/// spellings before delegating numeric syntax parsing to Rust's float parser.
+/// Accepts the three exact-case special literals `"INF"`, `"-INF"`, and `"NaN"`, or any finite
+/// lexical decimal with optional scientific exponent validated by [`is_valid_decimal_lexical`].
+/// Rejects case-variant spellings (`"inf"`, `"nan"`, `"infinity"`) and malformed syntax such as
+/// `"."`, `"+"`, `"1e"`, `"1.2.3"`, or `"--1"`.
 ///
 /// # Arguments
 ///
@@ -627,21 +743,13 @@ pub fn coerce_float_to_int(v: f64, st: DfdlSimpleType) -> Option<DfdlValue> {
 ///
 /// # Returns
 ///
-/// `true` if `s` is `"INF"`, `"-INF"`, `"NaN"`, or a non-empty string of ASCII digits,
-/// signs, decimal point, and `'e'`/`'E'` exponent markers.
+/// `true` if `s` conforms to the XSD 1.0 `xs:float`/`xs:double` lexical grammar.
 ///
 /// # Normative References
 ///
 /// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/)
 pub fn is_valid_xsd_float_lexical(s: &str) -> bool {
-    // Only the three exact-case XSD special float literals are valid non-numeric tokens.
-    if matches!(s, "INF" | "-INF" | "NaN") {
-        return true;
-    }
-    // Reject empty strings and any alphabetic spellings (e.g. `"inf"`, `"nan"`, `"infinity"`).
-    !s.is_empty()
-        && s.bytes()
-            .all(|b| b.is_ascii_digit() || matches!(b, b'+' | b'-' | b'.' | b'e' | b'E'))
+    matches!(s, "INF" | "-INF" | "NaN") || is_valid_decimal_lexical(s, true)
 }
 
 /// Formats finite XSD `float`/`double` values according to XPath 2.0 `F&O §17.1.2` canonical rules.
@@ -674,29 +782,35 @@ fn write_xpath_canonical_float(f: &mut fmt::Formatter<'_>, val: f64, is_f32: boo
         };
     }
     let abs = val.abs();
-    // XPath 2.0 uses decimal notation for `1e-6 <= |val| < 1e6` and scientific notation otherwise.
-    let in_decimal_range = (1e-6_f64..1e6_f64).contains(&abs);
+    // XPath 2.0 F&O §17.1.2 uses decimal notation for `1e-6 <= |val| < 1e6` in the value's own width.
+    let in_decimal_range = if is_f32 {
+        (1e-6_f32..1e6_f32).contains(&(abs as f32))
+    } else {
+        (1e-6_f64..1e6_f64).contains(&abs)
+    };
     if in_decimal_range {
         if is_f32 {
             return write!(f, "{}", val as f32);
         }
         return write!(f, "{}", val);
     }
-    // Format with Rust's uppercase scientific notation using the original width's precision.
-    let raw = if is_f32 {
-        alloc::format!("{:E}", val as f32)
+    // Format into a stack buffer with Rust's uppercase scientific notation (zero heap alloc).
+    let mut stack = StackFmtBuf::new();
+    if is_f32 {
+        fmt::Write::write_fmt(&mut stack, format_args!("{:E}", val as f32))?;
     } else {
-        alloc::format!("{:E}", val)
-    };
+        fmt::Write::write_fmt(&mut stack, format_args!("{:E}", val))?;
+    }
+    let raw = stack.as_str();
     // Ensure canonical XPath mantissa form contains a decimal point (e.g. `"1.0E6"`, not `"1E6"`).
     if let Some((mant, exp)) = raw.split_once('E') {
         if !mant.contains('.') {
             write!(f, "{}.0E{}", mant, exp)
         } else {
-            f.write_str(&raw)
+            f.write_str(raw)
         }
     } else {
-        f.write_str(&raw)
+        f.write_str(raw)
     }
 }
 
@@ -704,11 +818,12 @@ fn write_xpath_canonical_float(f: &mut fmt::Formatter<'_>, val: f64, is_f32: boo
 ///
 /// Every simple element in the DFDL infoset, schema variable, and XPath 2.0 expression result
 /// holds a `DfdlValue`. Note that `xs:decimal`, `xs:integer`, and `xs:nonNegativeInteger` are
-/// all represented by `Decimal(String)` at runtime.
+/// all represented by `Decimal(String)` at runtime (erasing the derived `[dataType]` distinction
+/// unless retained by an enclosing schema component per GFD-R-P.240 §4.2).
 ///
 /// # Normative References
 ///
-/// - [DFDL 1.0 §4.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570050)
+/// - [DFDL 1.0 §4.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570051)
 /// - [DFDL 1.0 §5.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570057)
 #[derive(Debug, Clone, PartialEq)]
 pub enum DfdlValue {
@@ -751,6 +866,19 @@ pub enum DfdlValue {
 const _: () = assert!(core::mem::size_of::<DfdlValue>() <= 32);
 
 impl DfdlValue {
+    /// Compares two `DfdlValue` instances for bit-exact equality, equating IEEE 754 `NaN`
+    /// values with the same payload/sign bit pattern and distinguishing `-0.0` from `+0.0`.
+    ///
+    /// Used by unparser suspension fixed-point convergence checks so live `NaN` variables or
+    /// `outputValueCalc` values terminate cleanly instead of replaying forever (`AUD-F14`).
+    #[must_use]
+    pub fn bitwise_eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Float(a), Self::Float(b)) => a.to_bits() == b.to_bits(),
+            (Self::Double(a), Self::Double(b)) => a.to_bits() == b.to_bits(),
+            _ => self == other,
+        }
+    }
     /// Returns the corresponding `DfdlSimpleType` for this scalar value.
     ///
     /// Note that `DfdlValue::Decimal(_)` always maps to `DfdlSimpleType::Decimal`, even when
@@ -815,7 +943,15 @@ impl DfdlValue {
             Self::UnsignedInt(v) => Some(i128::from(*v)),
             Self::UnsignedShort(v) => Some(i128::from(*v)),
             Self::UnsignedByte(v) => Some(i128::from(*v)),
-            Self::Decimal(s) | Self::String(s) => s.trim().parse::<i128>().ok(),
+            Self::Decimal(s) => {
+                let t = s.trim();
+                t.parse::<i128>().ok().or_else(|| {
+                    DfdlSimpleType::decimal_to_integral_lexical(t)?
+                        .parse::<i128>()
+                        .ok()
+                })
+            }
+            Self::String(s) => s.trim().parse::<i128>().ok(),
             _ => None,
         }
     }
@@ -840,21 +976,37 @@ impl DfdlValue {
     #[inline]
     #[must_use]
     pub fn effective_boolean_value(&self) -> bool {
+        self.try_effective_boolean_value().unwrap_or(false)
+    }
+
+    /// Computes the XPath 2.0 Effective Boolean Value (EBV), returning a type error
+    /// (`FORG0006`) for types without a defined EBV (`xs:hexBinary`, `xs:date`, `xs:time`, `xs:dateTime`).
+    ///
+    /// # Errors
+    ///
+    /// Returns `DFDLErrorKind::ExpressionError` when `self` has no defined XPath 2.0 EBV.
+    #[inline]
+    pub fn try_effective_boolean_value(&self) -> dfdl_types::error::DFDLResult<bool> {
         match self {
-            Self::Boolean(b) => *b,
-            Self::Int(n) => *n != 0,
-            Self::Long(n) => *n != 0,
-            Self::Short(n) => *n != 0,
-            Self::Byte(n) => *n != 0,
-            Self::UnsignedLong(n) => *n != 0,
-            Self::UnsignedInt(n) => *n != 0,
-            Self::UnsignedShort(n) => *n != 0,
-            Self::UnsignedByte(n) => *n != 0,
-            Self::Float(f) => *f != 0.0 && !f.is_nan(),
-            Self::Double(d) => *d != 0.0 && !d.is_nan(),
-            Self::Decimal(s) => s.trim().chars().any(|c| c != '0' && c.is_ascii_digit()),
-            Self::String(s) => !s.is_empty(),
-            _ => false,
+            Self::Boolean(b) => Ok(*b),
+            Self::Int(n) => Ok(*n != 0),
+            Self::Long(n) => Ok(*n != 0),
+            Self::Short(n) => Ok(*n != 0),
+            Self::Byte(n) => Ok(*n != 0),
+            Self::UnsignedLong(n) => Ok(*n != 0),
+            Self::UnsignedInt(n) => Ok(*n != 0),
+            Self::UnsignedShort(n) => Ok(*n != 0),
+            Self::UnsignedByte(n) => Ok(*n != 0),
+            Self::Float(f) => Ok(*f != 0.0 && !f.is_nan()),
+            Self::Double(d) => Ok(*d != 0.0 && !d.is_nan()),
+            Self::Decimal(s) => Ok(s.trim().chars().any(|c| c != '0' && c.is_ascii_digit())),
+            Self::String(s) => Ok(!s.is_empty()),
+            Self::HexBinary(_) | Self::Date(_) | Self::Time(_) | Self::DateTime(_) => {
+                Err(dfdl_types::error::DFDLError::new_static(
+                    dfdl_types::error::DFDLErrorKind::ExpressionError,
+                    "FORG0006: Effective boolean value is not defined for this type",
+                ))
+            }
         }
     }
 
@@ -878,7 +1030,11 @@ impl DfdlValue {
             Self::Double(v) => *v < 0.0,
             Self::Decimal(s) | Self::String(s) => {
                 let t = s.trim();
-                t.starts_with('-') && t.bytes().any(|b| matches!(b, b'1'..=b'9'))
+                if !is_valid_decimal_lexical(t, true) {
+                    return false;
+                }
+                let mantissa = t.split_once(['e', 'E']).map_or(t, |(m, _)| m);
+                mantissa.starts_with('-') && mantissa.bytes().any(|b| matches!(b, b'1'..=b'9'))
             }
             _ => false,
         }
@@ -894,7 +1050,7 @@ impl DfdlValue {
 ///
 /// # Normative References
 ///
-/// - [DFDL 1.0 §4.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570050)
+/// - [DFDL 1.0 §4.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570051)
 /// - [XPath 2.0](https://www.w3.org/TR/xpath20/)
 impl fmt::Display for DfdlValue {
     /// Writes the canonical lexical representation of this scalar value to `f`.
@@ -947,7 +1103,6 @@ impl fmt::Display for DfdlValue {
         }
     }
 }
-
 
 /// Determines whether a binary integer or decimal element uses signed representation.
 ///
@@ -1060,7 +1215,6 @@ pub const fn is_binary_number_type(simple_type: crate::DfdlSimpleType) -> bool {
             | crate::DfdlSimpleType::Decimal
     )
 }
-
 
 /// External unit test suite verifying `DfdlSimpleType`, `DfdlValue`, coercion, EBV, and Display.
 #[cfg(test)]

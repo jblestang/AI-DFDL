@@ -227,8 +227,7 @@ impl<R: SchemaResolver> SchemaResolver for CachingResolver<R> {
 /// Defines `<dfdl:defineFormat name="GeneralFormat">` extending `GeneralFormatBase` with
 /// `emptyElementParsePolicy="treatAsEmpty"`, allowing standard Daffodil schemas to compile in
 /// `#![no_std]` environments without bundling external JAR or filesystem resources.
-pub const BUILTIN_GENERAL_FORMAT_XSD: &str =
-    include_str!("../assets/DFDLGeneralFormat.dfdl.xsd");
+pub const BUILTIN_GENERAL_FORMAT_XSD: &str = include_str!("../assets/DFDLGeneralFormat.dfdl.xsd");
 
 /// Compile-time embedded Apache Daffodil `DFDLGeneralFormatBase.dfdl.xsd` definition.
 ///
@@ -338,8 +337,10 @@ mod tests {
         map.add("sub.xsd", sub_xml);
 
         // Act: compile via `SchemaCompiler` wrapped with `CachingResolver`.
-        let compiler = SchemaCompiler::new();
-        let schema = compiler.compile_str_with_resolver(main_xml, CachingResolver::new(map)).unwrap();
+        let compiler = SchemaCompiler::compat();
+        let schema = compiler
+            .compile_str_with_resolver(main_xml, CachingResolver::new(map))
+            .unwrap();
         // Assert: `Root` compiles cleanly after resolving `sub.xsd`.
         assert_eq!(schema.root_term().unwrap().name.local_name, "Root");
     }

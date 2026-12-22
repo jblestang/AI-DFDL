@@ -138,17 +138,19 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::OccurrenceFrameState;
+use crate::delimiters::split_delimiter_alternatives;
+use crate::ParserEngine;
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::infoset::events::InfosetEvent;
 use dfdl_core::infoset::{DfdlSimpleType, DfdlValue, InfosetBuilder};
-use crate::delimiters::split_delimiter_alternatives;
-use crate::ParserEngine;
-use dfdl_core::schema::semantic::{parse_single_delim_tokens, DelimToken, NilPlan, SemanticTerm, TextFormatPlan};
-use dfdl_core::schema::types::{
+use dfdl_core::util::try_push;
+use dfdl_sir::semantic::{
+    parse_single_delim_tokens, DelimToken, NilPlan, SemanticTerm, TextFormatPlan,
+};
+use dfdl_sir::types::{
     AlignmentKind, LengthKind, LengthUnits, NilKind, NilValueDelimiterPolicy, Representation,
     TextTrimKind, Utf16Width,
 };
-use dfdl_core::util::try_push;
 
 /// Parameters passed to `ParserEngine::try_match_nil_logical_value` for logical nil matching.
 ///
@@ -251,9 +253,7 @@ impl<'a> ParserEngine<'a> {
         // represent a single character or raw-byte entity (no multi-char tokens or `%ES;`).
         if nil_plan.nil_kind == NilKind::LiteralCharacter {
             if let Some(nil_raw) = nil_plan.nil_value.as_deref() {
-                dfdl_core::expr::properties::validate_literal_character_nil_value(
-                    nil_raw,
-                )?;
+                dfdl_core::expr::properties::validate_literal_character_nil_value(nil_raw)?;
             }
         }
         Ok(())
@@ -320,9 +320,7 @@ impl<'a> ParserEngine<'a> {
         } = spec;
         let mut nil_matched = false;
         // Reject physical-only entities (`%WSP;`, `%NL;`, `%#rXX;`) disallowed in logicalValue.
-        dfdl_core::expr::properties::validate_logical_value_nil_value(
-            nil_raw,
-        )?;
+        dfdl_core::expr::properties::validate_logical_value_nil_value(nil_raw)?;
         // Logical nil comparison requires an XSD simple type; complex types have no typed value.
         let Some(st) = term.simple_type() else {
             return Err(DFDLError::new_static(
@@ -331,8 +329,7 @@ impl<'a> ParserEngine<'a> {
             ));
         };
         // Pre-coerce every candidate `nilValue` alternative into `DfdlValue` before touching the stream.
-        let mut logical_nil_targets: Vec<DfdlValue> =
-            Vec::with_capacity(alternatives.len());
+        let mut logical_nil_targets: Vec<DfdlValue> = Vec::with_capacity(alternatives.len());
         for alt in alternatives {
             let nil_str = alt.as_str();
             if alt == "%ES;" || nil_str.is_empty() {
@@ -345,8 +342,7 @@ impl<'a> ParserEngine<'a> {
                     }
                     // Empty hexBinary maps to an empty byte vector.
                     DfdlSimpleType::HexBinary => {
-                        logical_nil_targets
-                            .push(DfdlValue::HexBinary(Vec::new()));
+                        logical_nil_targets.push(DfdlValue::HexBinary(Vec::new()));
                     }
                     // Other XSD simple types have no valid empty logical value.
                     _ => {
@@ -361,10 +357,7 @@ impl<'a> ParserEngine<'a> {
                 }
             } else {
                 // Decode DFDL character entities (e.g., `%SP;`, `%#x00;`) then coerce to `st`.
-                let decoded =
-                    dfdl_core::expr::properties::decode_dfdl_character_entities(
-                        nil_str,
-                    );
+                let decoded = dfdl_core::expr::properties::decode_dfdl_character_entities(nil_str);
                 // Preserve `xs:positiveInteger` distinction (`minExclusive="0"`) during coercion
                 // so invalid `0` nil targets are rejected against `positiveInteger` bounds.
                 let positive_int = term
@@ -437,18 +430,14 @@ impl<'a> ParserEngine<'a> {
         }
         // Parse the simple value using the element's normal simple-type plan without emitting
         // an infoset value event yet.
-        let parse_attempt = self.parse_simple_value_with_plan(
-            term,
-            st,
-            Some(&term.name.local_name),
-            builder,
-        );
+        let parse_attempt =
+            self.parse_simple_value_with_plan(term, st, Some(&term.name.local_name), builder);
         // Always restore terminator suppression and pop temporary delimiter entries before
         // inspecting `parse_attempt` so error paths never corrupt the delimiter stacks.
         self.suppress_own_terminator = prev_suppress;
         if nil_term.is_some() {
-            let _ = self.in_scope_terminators.pop();
-            let _ = self.in_scope_delimiters.pop();
+            let _ = self.delim_scope.in_scope_terminators.pop();
+            let _ = self.delim_scope.in_scope_delimiters.pop();
         }
         match parse_attempt {
             Ok((parsed_val, val_start_bit)) => {
@@ -524,7 +513,6 @@ impl<'a> ParserEngine<'a> {
     /// - [DFDL 1.0 §6.3.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570072) (Raw Byte Entities `%#rXX;`)
     /// - [DFDL 1.0 §12.1.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570146) (Mandatory Text Alignment)
     /// - [DFDL 1.0 §13.15](https://daffodil.apache.org/docs/dfdl/#_Toc62570179) (Literal Text Nil Matching)
-    #[allow(clippy::too_many_arguments)]
     fn try_match_nil_text(
         &mut self,
         term: &SemanticTerm,
@@ -749,11 +737,7 @@ impl<'a> ParserEngine<'a> {
         let sub_bounded_len = if term.framing.length_kind == LengthKind::Implicit {
             term.implicit_string_length()
         } else {
-            self.evaluate_length_property_for_term(
-                term,
-                Some(&term.name.local_name),
-                builder,
-            )?
+            self.evaluate_length_property_for_term(term, Some(&term.name.local_name), builder)?
         };
         // For `lengthKind="prefixed"`, `evaluate_length_property_for_term` consumed the prefix;
         // anchor the content checkpoint and start bit after the prefix.
@@ -793,7 +777,8 @@ impl<'a> ParserEngine<'a> {
             // Read `num_chars` fixed-width `cb`-bit codes sequentially from the bitstream.
             for _ in 0..num_chars {
                 if let Ok(code) = self.reader.read_bits(cb) {
-                    if let Some(ch) = dfdl_core::encoding::decode_sub_byte_char_strict(code, eff_enc)
+                    if let Some(ch) =
+                        dfdl_core::encoding::decode_sub_byte_char_strict(code, eff_enc)
                     {
                         sub_s.push(ch);
                     } else {
@@ -840,7 +825,8 @@ impl<'a> ParserEngine<'a> {
                     break;
                 }
                 if let Ok(code) = self.reader.read_bits(cb) {
-                    if let Some(ch) = dfdl_core::encoding::decode_sub_byte_char_strict(code, eff_enc)
+                    if let Some(ch) =
+                        dfdl_core::encoding::decode_sub_byte_char_strict(code, eff_enc)
                     {
                         sub_s.push(ch);
                     } else {
@@ -899,15 +885,8 @@ impl<'a> ParserEngine<'a> {
     ) -> DFDLResult<Vec<u8>> {
         let mut text_bytes = Vec::new();
         let eff_enc_kind = self.eff_encoding_sir(term);
-        // Step by fixed code-unit width so delimiter peeking aligns with UTF-16/UTF-32 units.
-        let unit_bytes: usize = match eff_enc_kind {
-            // UTF-16 uses 2-byte code units (both BE and LE).
-            dfdl_core::encoding::EncodingKind::Utf16Be | dfdl_core::encoding::EncodingKind::Utf16Le => 2,
-            // UTF-32 uses 4-byte code units (both BE and LE).
-            dfdl_core::encoding::EncodingKind::Utf32Be | dfdl_core::encoding::EncodingKind::Utf32Le => 4,
-            // Single-byte and variable-byte UTF-8 encodings step 1 octet at a time.
-            _ => 1,
-        };
+        // Step by fixed code-unit width so delimiter peeking aligns with UTF-16/UCS-2/UTF-32 units.
+        let unit_bytes: usize = eff_enc_kind.code_unit_bytes().unwrap_or(1);
         // Convert byte-level code-unit size to bits for EOF availability comparison.
         let unit_bits = unit_bytes.saturating_mul(8);
         let delim_nil_term =
@@ -1002,11 +981,7 @@ impl<'a> ParserEngine<'a> {
             term.implicit_string_length()
         } else {
             // Explicit/Prefixed/Pattern/EndOfParent length evaluation (may consume prefix).
-            self.evaluate_length_property_for_term(
-                term,
-                Some(&term.name.local_name),
-                builder,
-            )?
+            self.evaluate_length_property_for_term(term, Some(&term.name.local_name), builder)?
         };
         // No bounded length available (e.g., open `EndOfParent` with no limit): return empty.
         let Some(len) = bounded_len else {
@@ -1035,18 +1010,21 @@ impl<'a> ParserEngine<'a> {
                 if eff_enc == dfdl_core::encoding::EncodingKind::Utf8 {
                     // UTF-8 characters vary from 1 to 4 bytes; read one code point per count.
                     for _ in 0..len {
-                        if self.read_utf8_char_bytes(&mut text_bytes, Some(len)).is_err() {
-                            *nil_truncated = true;
-                            break;
+                        match self.read_utf8_char_bytes(&mut text_bytes, Some(len)) {
+                            Ok(()) => {}
+                            // Propagate fatal errors (e.g., `ImplementationLimit` on `try_push`)
+                            // instead of collapsing them into silent nil truncation (`AUD-F08`).
+                            Err(e) if e.is_fatal() => return Err(e),
+                            Err(_) => {
+                                *nil_truncated = true;
+                                break;
+                            }
                         }
                     }
-                } else if matches!(
-                    eff_enc,
-                    dfdl_core::encoding::EncodingKind::Utf16Be | dfdl_core::encoding::EncodingKind::Utf16Le
-                ) {
+                } else if eff_enc.is_utf16() {
                     // UTF-16 consumes 2 bytes per code unit, or 4 bytes for surrogate pairs
                     // when `utf16Width="variable"`.
-                    let is_be = eff_enc == dfdl_core::encoding::EncodingKind::Utf16Be;
+                    let is_be = eff_enc.is_big_endian_multibyte();
                     let is_var = term.framing.utf16_width == Utf16Width::Variable;
                     for _ in 0..len {
                         let (Ok(b0), Ok(b1)) = (self.reader.read_bits(8), self.reader.read_bits(8))
@@ -1256,10 +1234,7 @@ impl<'a> ParserEngine<'a> {
                 continue;
             };
             // Alternatives without `%#rXX;` are handled by `match_nil_decoded_text_alternatives`.
-            if !tokens
-                .iter()
-                .any(|t| matches!(t, DelimToken::RawByte(_)))
-            {
+            if !tokens.iter().any(|t| matches!(t, DelimToken::RawByte(_))) {
                 continue;
             }
             let matched_raw = if nil_kind == NilKind::LiteralCharacter {
@@ -1279,8 +1254,7 @@ impl<'a> ParserEngine<'a> {
                         TextTrimKind::Head | TextTrimKind::Both | TextTrimKind::PadChar
                     ) {
                         // Trim repeated leading pad-byte sequences (e.g., multi-byte UTF-16 pad).
-                        while let Some(rest) =
-                            trimmed_bytes.strip_prefix(raw_pad_bytes.as_slice())
+                        while let Some(rest) = trimmed_bytes.strip_prefix(raw_pad_bytes.as_slice())
                         {
                             trimmed_bytes = rest;
                         }
@@ -1290,8 +1264,7 @@ impl<'a> ParserEngine<'a> {
                         TextTrimKind::Tail | TextTrimKind::Both | TextTrimKind::PadChar
                     ) {
                         // Trim repeated trailing pad-byte sequences.
-                        while let Some(rest) =
-                            trimmed_bytes.strip_suffix(raw_pad_bytes.as_slice())
+                        while let Some(rest) = trimmed_bytes.strip_suffix(raw_pad_bytes.as_slice())
                         {
                             trimmed_bytes = rest;
                         }
@@ -1399,13 +1372,7 @@ impl<'a> ParserEngine<'a> {
             // Under `LiteralCharacter` with multi-byte fixed units (UTF-16/UTF-32), drop
             // trailing partial code-unit bytes before decoding so unit alignment holds.
             let mut dec_slice: &[u8] = if nil_kind == NilKind::LiteralCharacter {
-                let unit_bytes = match eff_enc {
-                    dfdl_core::encoding::EncodingKind::Utf16Be
-                    | dfdl_core::encoding::EncodingKind::Utf16Le => 2,
-                    dfdl_core::encoding::EncodingKind::Utf32Be
-                    | dfdl_core::encoding::EncodingKind::Utf32Le => 4,
-                    _ => 1,
-                };
+                let unit_bytes = eff_enc.code_unit_bytes().unwrap_or(1);
                 if unit_bytes > 1 {
                     let aligned_len = text_bytes
                         .len()
@@ -1422,7 +1389,7 @@ impl<'a> ParserEngine<'a> {
             if nil_kind != NilKind::LiteralCharacter {
                 if let Some(rb) = pad_raw_byte {
                     // Reject raw-byte pad entities incompatible with multi-byte encodings.
-                    dfdl_core::kernel::shared::framing::check_raw_byte_pad_encoding(rb, eff_enc)?;
+                    dfdl_kernel::shared::framing::check_raw_byte_pad_encoding(rb, eff_enc)?;
                     let trim_l = matches!(
                         eff_nil_trim,
                         TextTrimKind::Head | TextTrimKind::Both | TextTrimKind::PadChar
@@ -1456,8 +1423,7 @@ impl<'a> ParserEngine<'a> {
                     };
                     // If a numeric element was padded entirely with `'0'`, retain one `'0'`
                     // so `nilValue="0"` remains distinguishable from `%ES;`.
-                    let is_numeric_zero =
-                        term.simple_type().is_some_and(|st| st.is_numeric());
+                    let is_numeric_zero = term.simple_type().is_some_and(|st| st.is_numeric());
                     dec_slice = if is_numeric_zero
                         && orig_non_empty
                         && dfdl_core::encoding::decode_text_bytes(&[rb], eff_enc)
@@ -1472,7 +1438,11 @@ impl<'a> ParserEngine<'a> {
             }
             // Check for malformed byte sequences before decoding when `encodingErrorPolicy="error"`.
             let malformed = term.framing.encoding_error_policy_error
-                && dfdl_core::encoding::has_malformed_input(dec_slice, eff_enc);
+                && dfdl_core::encoding::has_malformed_input_with_utf16_width(
+                    dec_slice,
+                    eff_enc,
+                    term.framing.utf16_width == Utf16Width::Variable,
+                );
             (
                 dfdl_core::encoding::decode_text_bytes(dec_slice, eff_enc),
                 malformed,
@@ -1500,9 +1470,7 @@ impl<'a> ParserEngine<'a> {
                     raw_str.trim_start_matches(|c: char| pad_char_str.contains(c))
                 }
                 // Trim trailing pad characters only (right padding).
-                TextTrimKind::Tail => {
-                    raw_str.trim_end_matches(|c: char| pad_char_str.contains(c))
-                }
+                TextTrimKind::Tail => raw_str.trim_end_matches(|c: char| pad_char_str.contains(c)),
                 // Trim pad characters from both ends (`Both` or `PadChar`).
                 TextTrimKind::Both | TextTrimKind::PadChar => {
                     raw_str.trim_matches(|c: char| pad_char_str.contains(c))
@@ -1533,21 +1501,15 @@ impl<'a> ParserEngine<'a> {
                 // Single DFDL whitespace character (`%WSP;`).
                 "%WSP;" => {
                     wsp_str.chars().count() == 1
-                        && wsp_str
-                            .chars()
-                            .all(crate::delimiters::is_dfdl_whitespace)
+                        && wsp_str.chars().all(crate::delimiters::is_dfdl_whitespace)
                 }
                 // One or more DFDL whitespace characters (`%WSP+;`).
                 "%WSP+;" => {
                     !wsp_str.is_empty()
-                        && wsp_str
-                            .chars()
-                            .all(crate::delimiters::is_dfdl_whitespace)
+                        && wsp_str.chars().all(crate::delimiters::is_dfdl_whitespace)
                 }
                 // Zero or more DFDL whitespace characters (`%WSP*;`).
-                "%WSP*;" => wsp_str
-                    .chars()
-                    .all(crate::delimiters::is_dfdl_whitespace),
+                "%WSP*;" => wsp_str.chars().all(crate::delimiters::is_dfdl_whitespace),
                 // Line break matching CRLF, LF, CR, NEL (`U+0085`), or LS (`U+2028`).
                 "%NL;" => matches!(trimmed_str, "\r\n" | "\n" | "\r" | "\u{0085}" | "\u{2028}"),
                 "%ES;" | "" => {
@@ -1678,11 +1640,7 @@ impl<'a> ParserEngine<'a> {
                 | LengthKind::Pattern
                 | LengthKind::EndOfParent
         ) {
-            self.evaluate_length_property_for_term(
-                term,
-                Some(&term.name.local_name),
-                builder,
-            )?
+            self.evaluate_length_property_for_term(term, Some(&term.name.local_name), builder)?
         } else {
             None
         };
@@ -1783,11 +1741,7 @@ impl<'a> ParserEngine<'a> {
                                 expected_nil.push_str(nil_str);
                             }
                             if self.match_literal_delimiter(&expected_nil).is_ok() {
-                                let consumed = self
-                                    .reader
-                                    .position()
-                                    .0
-                                    .saturating_sub(before_bits);
+                                let consumed = self.reader.position().0.saturating_sub(before_bits);
                                 // Skip remaining sub-character slack bits when `consumed < exp_bits`.
                                 let trailing_ok = match bounded_bits_opt {
                                     Some(exp_bits) if consumed < exp_bits => self
@@ -1814,8 +1768,7 @@ impl<'a> ParserEngine<'a> {
                             break;
                         }
                         // Non-zero bounded elements or non-delimited elements cannot match `%ES;`.
-                        if bounded_bits_opt.is_some_and(|b| b != 0)
-                            || !is_delim_or_implicit_complex
+                        if bounded_bits_opt.is_some_and(|b| b != 0) || !is_delim_or_implicit_complex
                         {
                             continue;
                         }
@@ -1835,19 +1788,21 @@ impl<'a> ParserEngine<'a> {
                                 nil_matched = true;
                                 break;
                             }
-                            let is_delim = self.in_scope_delimiters.iter().rev().any(|delim| {
+                            let is_delim = self.delim_scope.in_scope_delimiters.iter().rev().any(|delim| {
                                 !delim.text.is_empty()
                                     && delim.text != "%ES;"
                                     && match delim.compiled {
                                         // Use precompiled delimiter matcher when available,
                                         // otherwise fall back to literal bit-level peeking.
-                                        Some(ref compiled) => Self::peek_compiled_delimiter_bits_on(
-                                            self.reader,
-                                            &delim.encoding,
-                                            delim.ignore_case,
-                                            compiled,
-                                        )
-                                        .is_some(),
+                                        Some(ref compiled) => {
+                                            Self::peek_compiled_delimiter_bits_on(
+                                                self.reader,
+                                                &delim.encoding,
+                                                delim.ignore_case,
+                                                compiled,
+                                            )
+                                            .is_some()
+                                        }
                                         None => Self::peek_literal_delimiter_bits_on(
                                             self.reader,
                                             &delim.encoding,
@@ -1868,8 +1823,7 @@ impl<'a> ParserEngine<'a> {
                         let alt_cp = self.reader.checkpoint();
                         let before_bits = alt_cp.bit_position.0;
                         if self.match_literal_delimiter(nil_str).is_ok() {
-                            let consumed =
-                                self.reader.position().0.saturating_sub(before_bits);
+                            let consumed = self.reader.position().0.saturating_sub(before_bits);
                             // Unbounded delimited/complex binary elements must end on their own
                             // terminator (or document-final omission), EOF, or an enclosing delimiter.
                             let delim_boundary_ok =
@@ -1879,14 +1833,11 @@ impl<'a> ParserEngine<'a> {
                                     self.peek_literal_delimiter(term_eval)
                                         || self.can_omit_document_final_terminator_sir(term)
                                 } else {
-                                    self.reader.is_eof()
-                                        || self.peek_any_in_scope_delimiter()
+                                    self.reader.is_eof() || self.peek_any_in_scope_delimiter()
                                 };
                             // Require exact consumption of `bounded_bits_opt` so partial prefix
                             // matches inside fixed-length binary fields are rejected.
-                            if bounded_bits_opt.is_none_or(|b| consumed == b)
-                                && delim_boundary_ok
-                            {
+                            if bounded_bits_opt.is_none_or(|b| consumed == b) && delim_boundary_ok {
                                 nil_matched = true;
                                 break;
                             }
@@ -2046,11 +1997,10 @@ impl<'a> ParserEngine<'a> {
 
             // Phase 2: Match nil content according to `nilKind` and effective representation.
             nil_content_start_bit = self.reader.position().0;
-            let eff_nil_rep =
-                crate::element::coercion::effective_nil_representation_term(
-                    term.simple_type(),
-                    term.framing.representation,
-                );
+            let eff_nil_rep = crate::element::coercion::effective_nil_representation_term(
+                term.simple_type(),
+                term.framing.representation,
+            );
             let mut nil_span = (nil_content_start_bit, nil_content_end_bit);
             let nil_matched = if nil_kind == NilKind::LogicalValue {
                 // `LogicalValue` parses the typed simple value and updates `nil_span` directly.
@@ -2129,12 +2079,12 @@ impl<'a> ParserEngine<'a> {
                     }
                     let post_mta_pos = self.reader.position().0;
                     let term_raw = static_term.unwrap_or(&term_str);
-                    // Wrap match failure as `DFDLErrorKind::Parse` naming the raw terminator.
+                    // Preserve fatal errors (`SchemaDefinition`, `ImplementationLimit`) while
+                    // wrapping non-fatal match failures as `DFDLErrorKind::Parse` (`AUD-F08`).
                     self.match_own_terminator(&term_str).map_err(|e| {
-                        DFDLError::new(
-                            DFDLErrorKind::Parse,
-                            &alloc::format!("Terminator '{}' not found: {}", term_raw, e.message),
-                        )
+                        crate::preserve_fatal_or_parse(e, |err| {
+                            alloc::format!("Terminator '{}' not found: {}", term_raw, err.message)
+                        })
                     })?;
                     // Undo mandatory alignment if a non-empty-only terminator matched 0 bits.
                     if !term_is_empty && self.reader.position().0 == post_mta_pos {

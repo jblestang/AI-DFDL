@@ -347,8 +347,17 @@ impl TdmlRunner {
                 return true;
             }
             // Tier 0b: Upstream Daffodil tests employ "Placeholder" or "????" as wildcards for unspecified diagnostics.
-            if exp_trim.eq_ignore_ascii_case("placeholder")
-                || exp_trim.chars().all(|c| c == '?' || c.is_whitespace())
+            // Restrict to normal DFDL error kinds so `ImplementationLimit` / `InternalInvariant` can never match.
+            if (exp_trim.eq_ignore_ascii_case("placeholder")
+                || exp_trim.chars().all(|c| c == '?' || c.is_whitespace()))
+                && matches!(
+                    err.kind,
+                    DFDLErrorKind::SchemaDefinition
+                        | DFDLErrorKind::Parse
+                        | DFDLErrorKind::Unparse
+                        | DFDLErrorKind::Validation
+                        | DFDLErrorKind::ExpressionError
+                )
             {
                 return true;
             }
@@ -491,7 +500,10 @@ impl TdmlRunner {
                 ("unparse error:", is_unparse_kind),
                 ("validation error:", err.kind == DFDLErrorKind::Validation),
             ] {
-                if kind_ok && exp_lower.len() > prefix_len.len() && exp_lower.starts_with(prefix_len) {
+                if kind_ok
+                    && exp_lower.len() > prefix_len.len()
+                    && exp_lower.starts_with(prefix_len)
+                {
                     if let Some(body) = exp_trim.get(prefix_len.len()..).map(str::trim) {
                         if !body.is_empty()
                             && Self::matches_single_expected_error(err, body, ignore_case)
@@ -503,14 +515,19 @@ impl TdmlRunner {
             }
 
             // Tier 6: Tight same-error-class phrasing equivalences across DFDL engines (Daffodil vs AI-DFDL).
+            // Every bridge enforces matching `DFDLErrorKind` so SDE/Parse/Unparse/Validation errors
+            // can never cross-match (`AUD-010`).
+            let is_runtime_kind = is_parse_kind || is_unparse_kind;
             // Occurrence count lower bound: Daffodil "must appear at least N times" vs AI-DFDL "minOccurs"/"constraint".
-            if exp_lower.contains("must appear")
+            if (is_runtime_kind || err.kind == DFDLErrorKind::Validation)
+                && exp_lower.contains("must appear")
                 && (err_lower.contains("minoccurs") || err_lower.contains("constraint"))
             {
                 return true;
             }
             // Invalid regex pattern syntax: Daffodil Java/ICU regex messages vs AI-DFDL "InvalidRegex"/"regular expression".
-            if (err_lower.contains("invalidregex") || err_lower.contains("regular expression"))
+            if is_schema_def_kind
+                && (err_lower.contains("invalidregex") || err_lower.contains("regular expression"))
                 && (exp_lower.contains("unclosed")
                     || exp_lower.contains("closure")
                     || exp_lower.contains("counted")
@@ -521,40 +538,119 @@ impl TdmlRunner {
                 return true;
             }
             // Property incompatibility with `xs:float` / `xs:double` simple types.
-            if exp_lower.contains("cannot be used with")
+            if is_schema_def_kind
+                && exp_lower.contains("cannot be used with")
                 && (exp_lower.contains("float") || exp_lower.contains("double"))
-                && (err_lower.contains("not allowed for float") || err_lower.contains("not allowed for double"))
+                && (err_lower.contains("not allowed for float")
+                    || err_lower.contains("not allowed for double"))
             {
                 return true;
             }
             // Missing DFDL schema namespace/format properties in a non-DFDL XSD file.
-            if exp_lower.contains("non-dfdl schema file") && err_lower.contains("required dfdl property") {
+            if is_schema_def_kind
+                && exp_lower.contains("non-dfdl schema file")
+                && err_lower.contains("required dfdl property")
+            {
                 return true;
             }
             // Numeric/facet range violations (e.g., value outside XSD facet or integer bit width).
-            if exp_lower.contains("outside of")
+            if (is_schema_def_kind || is_runtime_kind || err.kind == DFDLErrorKind::Validation)
+                && exp_lower.contains("outside of")
                 && (exp_lower.contains("range") || exp_lower.contains("facet"))
                 && (err_lower.contains("facet") || err_lower.contains("does not fit in type"))
             {
                 return true;
             }
             // Zoned decimal and `textNumberPattern` syntax/restriction errors.
-            if (exp_lower.contains("zoned") && err_lower.contains("zoned"))
-                || ((exp_lower.contains("textnumberpattern")
-                    || exp_lower.contains("symbol may not be used")
-                    || exp_lower.contains("negative patterns"))
-                    && err_lower.contains("textnumberpattern"))
+            // Never cross-match `SchemaDefinition` errors against runtime `Parse`/`Unparse` errors.
+            // Require domain-specific diagnostic cues on both sides rather than bare keyword equality (`AUD-F19`).
+            let zoned_cues = [
+                "overpunch",
+                "sign",
+                "digit",
+                "float",
+                "double",
+                "unsigned",
+                "length",
+                "not allowed",
+                "cannot be used",
+                "invalid",
+                "supported",
+                "pattern",
+                "ebcdic",
+                "ascii",
+                "parse",
+                "unparse",
+                "character",
+            ];
+            let is_zoned_sde_expect = exp_lower.contains("cannot be used with")
+                || exp_lower.contains("invalid")
+                || exp_lower.contains("not allowed")
+                || exp_lower.contains("must be")
+                || exp_lower.contains("requires")
+                || exp_lower.contains("not supported");
+            let has_shared_zoned_cue = zoned_cues
+                .iter()
+                .any(|cue| exp_lower.contains(cue) && err_lower.contains(cue));
+            if exp_lower.contains("zoned")
+                && err_lower.contains("zoned")
+                && has_shared_zoned_cue
+                && ((is_zoned_sde_expect && is_schema_def_kind)
+                    || (!is_zoned_sde_expect && is_runtime_kind))
+            {
+                return true;
+            }
+            let tnp_diag_cues = [
+                "invalid",
+                "syntax",
+                "symbol",
+                "negative",
+                "exponent",
+                "rounding",
+                "mandatory",
+                "required",
+                "not allowed",
+                "cannot",
+                "mismatch",
+                "parse",
+                "unparse",
+                "digit",
+                "subpattern",
+                "unsupported",
+            ];
+            let is_tnp_sde_expect = exp_lower.contains("symbol may not be used")
+                || exp_lower.contains("negative patterns")
+                || exp_lower.contains("invalid")
+                || exp_lower.contains("syntax")
+                || exp_lower.contains("may either")
+                || exp_lower.contains("not both")
+                || exp_lower.contains("is mandatory")
+                || exp_lower.contains("is required");
+            if (exp_lower.contains("textnumberpattern")
+                || exp_lower.contains("symbol may not be used")
+                || exp_lower.contains("negative patterns"))
+                && err_lower.contains("textnumberpattern")
+                && tnp_diag_cues.iter().any(|cue| err_lower.contains(cue))
+                && ((is_tnp_sde_expect && is_schema_def_kind)
+                    || (!is_tnp_sde_expect && is_runtime_kind))
             {
                 return true;
             }
             // DFDL `NonEmptyStringLiteral` property errors for whitespace-sensitive string properties.
-            if exp_lower.contains("nonemptystringliteral")
-                && (err_lower.contains("whitespace") || err_lower.contains("padcharacter") || err_lower.contains("repvalues"))
+            if is_schema_def_kind
+                && exp_lower.contains("nonemptystringliteral")
+                && (err_lower.contains("whitespace")
+                    || err_lower.contains("padcharacter")
+                    || err_lower.contains("repvalues"))
             {
                 return true;
             }
             // General numeric/length out-of-range diagnostics.
-            if exp_lower.contains("out of range")
+            if (is_schema_def_kind
+                || is_runtime_kind
+                || err.kind == DFDLErrorKind::Validation
+                || err.kind == DFDLErrorKind::ImplementationLimit)
+                && exp_lower.contains("out of range")
                 && (err_lower.contains("must be greater than 0")
                     || err_lower.contains("fits in")
                     || err_lower.contains("does not fit")
@@ -563,57 +659,172 @@ impl TdmlRunner {
                 return true;
             }
             // Premature end-of-input diagnostics: Daffodil bit/byte shortage wording vs AI-DFDL "insufficient binary/text data".
-            if (exp_lower.contains("insufficient bits")
-                || exp_lower.contains("bits needed")
-                || exp_lower.contains("bytes needed")
-                || exp_lower.contains("found only")
-                || (exp_lower.contains("bit(s)") && exp_lower.contains("found")))
-                && (err_lower.contains("insufficient binary data") || err_lower.contains("insufficient text data"))
+            if is_runtime_kind
+                && (exp_lower.contains("insufficient bits")
+                    || exp_lower.contains("bits needed")
+                    || exp_lower.contains("bytes needed")
+                    || exp_lower.contains("found only")
+                    || (exp_lower.contains("bit(s)") && exp_lower.contains("found")))
+                && (err_lower.contains("insufficient binary data")
+                    || err_lower.contains("insufficient text data"))
             {
                 return true;
             }
             // Calendar year bounds (`minValidYear` / `maxValidYear`) on `xs:dateTime` / calendar parsing.
-            if (exp_lower.contains("minvalidyear") || exp_lower.contains("maxvalidyear"))
-                && (err_lower.contains("unable to parse xs:datetime")
-                    || err_lower.contains("calendar")
-                    || err_lower.contains("out of range"))
+            // Scoped to limit/runtime errors and explicit year-range wording (`AUD-010`, `AUD-F19`).
+            if (err.kind == DFDLErrorKind::ImplementationLimit || is_runtime_kind)
+                && (exp_lower.contains("minvalidyear") || exp_lower.contains("maxvalidyear"))
+                && (err_lower.contains("minvalidyear")
+                    || err_lower.contains("maxvalidyear")
+                    || err_lower.contains("valid year")
+                    || err_lower.contains("out of range")
+                    || (err_lower.contains("year")
+                        && (err_lower.contains("range")
+                            || err_lower.contains("valid")
+                            || err_lower.contains("bound")
+                            || err_lower.contains("overflow"))))
             {
                 return true;
             }
             // Unordered sequence scalar-element multiplicity violation.
-            if (exp_lower.contains("scalar element error") || exp_lower.contains("multiple instances"))
+            if is_runtime_kind
+                && (exp_lower.contains("scalar element error")
+                    || exp_lower.contains("multiple instances"))
                 && (err_lower.contains("unordered sequence") || err_lower.contains("scalar"))
             {
                 return true;
             }
             // Delimiter and separator mismatch diagnostics during sequence/element parsing.
-            if (exp_lower.contains("failed to populate") && err_lower.contains("delimiter mismatch"))
-                || (exp_lower.contains("separator") && err_lower.contains("sep for"))
+            if is_runtime_kind
+                && ((exp_lower.contains("failed to populate")
+                    && err_lower.contains("delimiter mismatch"))
+                    || (exp_lower.contains("separator") && err_lower.contains("sep for")))
             {
                 return true;
             }
             // XSD `length` / `minLength` / `maxLength` facet restriction errors.
-            if (exp_lower.contains("length-valid-restriction") || exp_lower.contains("length-minlength-maxlength"))
-                && (err.kind == DFDLErrorKind::Validation || err_lower.contains("facet length"))
+            // Require facet/restriction wording so unrelated errors mentioning `length` never match (`AUD-F19`).
+            if (is_schema_def_kind || err.kind == DFDLErrorKind::Validation)
+                && (exp_lower.contains("length-valid-restriction")
+                    || exp_lower.contains("length-minlength-maxlength"))
+                && (err_lower.contains("facet length")
+                    || err_lower.contains("minlength")
+                    || err_lower.contains("maxlength")
+                    || err_lower.contains("length facet")
+                    || err_lower.contains("cannot be combined")
+                    || err_lower.contains("restriction"))
             {
                 return true;
             }
             // Packed decimal / BCD invalid nibble diagnostics.
-            if (exp_lower.contains("invalid high nibble") || exp_lower.contains("invalid low nibble"))
-                && (err_lower.contains("nibble") || err_lower.contains("packed") || err_lower.contains("bcd"))
+            if is_runtime_kind
+                && (exp_lower.contains("invalid high nibble")
+                    || exp_lower.contains("invalid low nibble"))
+                && (err_lower.contains("nibble")
+                    || err_lower.contains("packed")
+                    || err_lower.contains("bcd"))
             {
                 return true;
             }
             // Empty `repValues` list (`NonEmptyListOfDFDLStringLiteral`).
-            if exp_lower.contains("nonemptylistofdfdlstringliteral") && err_lower.contains("repvalues") {
+            if is_schema_def_kind
+                && exp_lower.contains("nonemptylistofdfdlstringliteral")
+                && err_lower.contains("repvalues")
+            {
                 return true;
             }
             // Lexical boolean parsing error (`xs:boolean` invalid value).
-            if exp_lower.contains("is not a valid xs:boolean") && err_lower.contains("to xs:boolean") {
+            if is_runtime_kind
+                && exp_lower.contains("is not a valid xs:boolean")
+                && err_lower.contains("to xs:boolean")
+            {
                 return true;
             }
             // No tier matched the expected substring against `err`.
             false
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn placeholder_rejects_limit_and_internal_invariant() {
+        let lim = DFDLError::new_static(DFDLErrorKind::ImplementationLimit, "cap exceeded");
+        let inv = DFDLError::new_static(DFDLErrorKind::InternalInvariant, "broken invariant");
+        let sde = DFDLError::new_static(DFDLErrorKind::SchemaDefinition, "missing prop");
+        let parse = DFDLError::new_static(DFDLErrorKind::Parse, "bad byte");
+        for pat in ["Placeholder", "????"] {
+            assert!(!TdmlRunner::matches_single_expected_error(&lim, pat, true));
+            assert!(!TdmlRunner::matches_single_expected_error(&inv, pat, true));
+            assert!(TdmlRunner::matches_single_expected_error(&sde, pat, true));
+            assert!(TdmlRunner::matches_single_expected_error(&parse, pat, true));
+        }
+    }
+
+    #[test]
+    fn tier6_bridges_reject_unrelated_and_cross_class_errors() {
+        // `length-valid-restriction` must not match bare "length" mentions.
+        let unrelated_len = DFDLError::new_static(
+            DFDLErrorKind::SchemaDefinition,
+            "lengthKind must be explicit",
+        );
+        let facet_len =
+            DFDLError::new_static(DFDLErrorKind::Validation, "facet length mismatch for field");
+        assert!(!TdmlRunner::matches_single_expected_error(
+            &unrelated_len,
+            "length-valid-restriction",
+            true
+        ));
+        assert!(TdmlRunner::matches_single_expected_error(
+            &facet_len,
+            "length-valid-restriction",
+            true
+        ));
+
+        // `minValidYear` must not match generic dateTime parse failures.
+        let bad_sep = DFDLError::new_static(
+            DFDLErrorKind::Parse,
+            "Unable to parse xs:dateTime: bad separator",
+        );
+        let year_oob = DFDLError::new_static(DFDLErrorKind::Parse, "Year 10000 out of range");
+        assert!(!TdmlRunner::matches_single_expected_error(
+            &bad_sep,
+            "minValidYear",
+            true
+        ));
+        assert!(TdmlRunner::matches_single_expected_error(
+            &year_oob,
+            "minValidYear",
+            true
+        ));
+
+        // `zoned` and `textNumberPattern` must never cross-match SDE vs Parse.
+        let zoned_parse =
+            DFDLError::new_static(DFDLErrorKind::Parse, "Invalid zoned sign overpunch byte");
+        let zoned_sde = DFDLError::new_static(
+            DFDLErrorKind::SchemaDefinition,
+            "zoned cannot be used with float",
+        );
+        assert!(!TdmlRunner::matches_single_expected_error(
+            &zoned_parse,
+            "zoned cannot be used with float",
+            true
+        ));
+        assert!(!TdmlRunner::matches_single_expected_error(
+            &zoned_sde,
+            "zoned parse failure",
+            true
+        ));
+
+        let tnp_parse =
+            DFDLError::new_static(DFDLErrorKind::Parse, "textNumberPattern parse mismatch");
+        assert!(!TdmlRunner::matches_single_expected_error(
+            &tnp_parse,
+            "invalid textNumberPattern syntax",
+            true
+        ));
     }
 }

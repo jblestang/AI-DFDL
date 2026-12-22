@@ -49,13 +49,29 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
-use dfdl_hir::properties::PropertyStore;
 use dfdl_core::types::QName;
+use dfdl_hir::properties::PropertyStore;
 use dfdl_xml::{XmlEvent, XmlReader};
 
 use crate::compiler::SchemaCompiler;
 use crate::resolver::SchemaResolver;
 use crate::xsd_ast::{XsdSchema, XsdType};
+
+/// Context passed to [`SchemaCompiler::parse_schema_import_or_include`].
+pub(super) struct ImportIncludeCtx<'a, R: SchemaResolver> {
+    /// Active schema document being populated.
+    pub(super) schema: &'a mut XsdSchema,
+    /// Import/include URI resolver.
+    pub(super) resolver: &'a mut R,
+    /// Cycle-guard list of already-visited `(resolved_loc, eff_ns)` keys.
+    pub(super) visited: &'a mut Vec<String>,
+    /// Optional root schema XML string (for embedded references).
+    pub(super) root_xml: Option<&'a str>,
+    /// Enclosing `targetNamespace` for chameleon `<xs:include>`.
+    pub(super) enclosing_tns: Option<&'a str>,
+    /// Base URI/path used to resolve relative `schemaLocation` values.
+    pub(super) base_location: Option<&'a str>,
+}
 
 impl SchemaCompiler<'_> {
     /// Resolves, validates, and merges an `<xs:include>` or `<xs:import>` schema directive into `schema`.
@@ -106,18 +122,24 @@ impl SchemaCompiler<'_> {
     /// - [DFDL 1.0 §5.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570058)
     /// - [XML Schema 1.0 Part 1](https://www.w3.org/TR/xmlschema-1/)
     /// - [Apache Daffodil Layers](https://daffodil.apache.org/layers/)
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn parse_schema_import_or_include<R: SchemaResolver>(
         &self,
         local: &str,
         attributes: &[dfdl_xml::Attribute],
-        schema: &mut XsdSchema,
-        resolver: &mut R,
-        visited: &mut Vec<String>,
-        root_xml: Option<&str>,
-        enclosing_tns: Option<&str>,
-        base_location: Option<&str>,
+        ctx: &mut ImportIncludeCtx<'_, R>,
     ) -> DFDLResult<()> {
+        let ImportIncludeCtx {
+            schema,
+            resolver,
+            visited,
+            root_xml,
+            enclosing_tns,
+            base_location,
+        } = ctx;
+        let resolver: &mut R = resolver;
+        let root_xml = *root_xml;
+        let enclosing_tns = *enclosing_tns;
+        let base_location = *base_location;
         // Extract only unprefixed `namespace` and `schemaLocation` attributes as defined by XSD 1.0.
         // Prefixed extension attributes on `<xs:include>` / `<xs:import>` are ignored here.
         let ns_opt = attributes
@@ -194,10 +216,7 @@ impl SchemaCompiler<'_> {
                 alloc::format!("include|{}|{}", eff_ns, norm_loc)
             };
             // Skip already-visited `(kind, namespace, location)` triples to break cycles/diamonds.
-            if !visited
-                .iter()
-                .any(|v: &String| v == &visit_key)
-            {
+            if !visited.iter().any(|v: &String| v == &visit_key) {
                 // Record the visit key before recursing so direct and mutual cycles terminate.
                 visited.push(visit_key);
                 // Try the normalized location first, then fall back to the raw `schemaLocation`
@@ -267,15 +286,10 @@ impl SchemaCompiler<'_> {
                                     ns_opt, actual_ns
                                 ),
                             };
-                            return Err(DFDLError::new(
-                                DFDLErrorKind::SchemaDefinition,
-                                &msg,
-                            ));
+                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
                         }
                         // Defensive re-check in case `ns_opt` was resolved or validated out-of-band.
-                        if ns_opt.is_some()
-                            && ns_opt == schema.target_namespace.as_deref()
-                        {
+                        if ns_opt.is_some() && ns_opt == schema.target_namespace.as_deref() {
                             return Err(DFDLError::new_static(
                                 DFDLErrorKind::SchemaDefinition,
                                 "Schema Definition Error: xs:import cannot specify the enclosing schema's own targetNamespace; use xs:include instead",
@@ -296,8 +310,7 @@ impl SchemaCompiler<'_> {
                         // Even when a non-DFDL schema is later ignored, XSD still requires its root
                         // `targetNamespace` to match `<xs:import namespace="...">`. Peek at `<schema>` first
                         // using the compiler's XML limits so malformed XML is still bounded.
-                        let mut peek_reader =
-                            XmlReader::with_limits(&imported_xml, self.limits);
+                        let mut peek_reader = XmlReader::with_limits(&imported_xml, self.limits);
                         let mut non_dfdl_tns: Option<String> = None;
                         while let Some(ev) = peek_reader.next_event()? {
                             if let XmlEvent::StartElement {
@@ -323,8 +336,7 @@ impl SchemaCompiler<'_> {
                     // Recursively parse the resolved schema document using `resolved_loc` as its base,
                     // passing `root_xml` to catch direct self-references and `next_enclosing_tns`
                     // to preserve chameleon context down nested `<xs:include>` edges.
-                    let mut imported_reader =
-                        XmlReader::with_limits(&imported_xml, self.limits);
+                    let mut imported_reader = XmlReader::with_limits(&imported_xml, self.limits);
                     let mut imported_schema = match self.parse_schema_document_internal(
                         &mut imported_reader,
                         resolver,
@@ -346,20 +358,15 @@ impl SchemaCompiler<'_> {
                             }
                             // Annotate parse errors with the resolved schema location unless the
                             // inner message already identifies the file (e.g., from a nested import).
-                            let loc_filename = resolved_loc
-                                .rsplit('/')
-                                .next()
-                                .unwrap_or(&resolved_loc);
+                            let loc_filename =
+                                resolved_loc.rsplit('/').next().unwrap_or(&resolved_loc);
                             let err_str = err.message.as_str();
                             if err_str.contains(loc_filename) {
                                 return Err(err);
                             }
                             return Err(DFDLError::new(
                                 err.kind,
-                                &alloc::format!(
-                                    "{} at location '{}'",
-                                    err_str, resolved_loc
-                                ),
+                                &alloc::format!("{} at location '{}'", err_str, resolved_loc),
                             ));
                         }
                     };
@@ -386,15 +393,11 @@ impl SchemaCompiler<'_> {
                     }
                     // Ensure deferred validation diagnostics carry the resolved file location,
                     // avoiding duplicate suffixes when already attributed by a nested file.
-                    let loc_filename =
-                        resolved_loc.rsplit('/').next().unwrap_or(&resolved_loc);
+                    let loc_filename = resolved_loc.rsplit('/').next().unwrap_or(&resolved_loc);
                     // Attach file provenance to non-fatal validation errors deferred until post-parse.
                     for verr in &mut imported_schema.validation_errors {
                         if !verr.contains(loc_filename) {
-                            *verr = alloc::format!(
-                                "{} at location '{}'",
-                                verr, resolved_loc
-                            );
+                            *verr = alloc::format!("{} at location '{}'", verr, resolved_loc);
                         }
                     }
                     // Enforce post-parse namespace matching or apply chameleon inclusion.
@@ -410,10 +413,7 @@ impl SchemaCompiler<'_> {
                             "Schema Definition Error: Included schema targetNamespace {:?} does not match enclosing schema targetNamespace {:?}",
                             imported_schema.target_namespace, schema.target_namespace
                         );
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::SchemaDefinition,
-                            &msg,
-                        ));
+                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
                     } else if local == "include"
                         && schema.target_namespace.is_some()
                         && imported_schema.target_namespace.is_none()
@@ -422,8 +422,7 @@ impl SchemaCompiler<'_> {
                         // adopts the parent's `targetNamespace` across all its components.
                         let tns_str = schema.target_namespace.as_deref().unwrap_or("");
                         adopt_chameleon_include(&mut imported_schema, tns_str);
-                        imported_schema.target_namespace =
-                            schema.target_namespace.clone();
+                        imported_schema.target_namespace = schema.target_namespace.clone();
                     }
                     // Merge all parsed definitions, warnings, errors, and conflicts into `schema`.
                     // Colliding top-level declarations (e.g., duplicate elements or formats) are
@@ -436,10 +435,7 @@ impl SchemaCompiler<'_> {
                         "Schema Definition Error: Failed to include schema at Include Location '{}'",
                         resolved_loc
                     );
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
-                        &msg,
-                    ));
+                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
                 } else if !is_builtin_unfetched_import(ns_opt, location) {
                     // Unresolved `<xs:import>` is fatal unless the target is a built-in runtime
                     // namespace (Daffodil layers, XML 1998, or Daffodil extension namespace).
@@ -448,10 +444,7 @@ impl SchemaCompiler<'_> {
                         "Schema Definition Error: Failed to import schema at location '{}'",
                         resolved_loc
                     );
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
-                        &msg,
-                    ));
+                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
                 }
             }
         }
@@ -673,7 +666,11 @@ fn adopt_chameleon_include(imported_schema: &mut XsdSchema, tns_str: &str) {
         // Only assign `tns_ns` if the element name is unprefixed and has no explicit namespace yet.
         if should_qualify
             && el.name.prefix.is_none()
-            && el.name.namespace.as_ref().is_none_or(|n| n.as_str().is_empty())
+            && el
+                .name
+                .namespace
+                .as_ref()
+                .is_none_or(|n| n.as_str().is_empty())
         {
             el.name.set_namespace(Some(tns_ns.clone()));
         }
@@ -729,7 +726,14 @@ fn adopt_chameleon_include(imported_schema: &mut XsdSchema, tns_str: &str) {
         match term {
             crate::xsd_ast::XsdTerm::Element(el) => {
                 // Nested elements inside model groups are local (`is_top_level = false`).
-                adopt_elem(el, false, elem_form_default, tns_ns, update_props, adopt_qname);
+                adopt_elem(
+                    el,
+                    false,
+                    elem_form_default,
+                    tns_ns,
+                    update_props,
+                    adopt_qname,
+                );
             }
             crate::xsd_ast::XsdTerm::Sequence(seq) => {
                 // Update properties on nested `<xs:sequence>` and walk its member terms.

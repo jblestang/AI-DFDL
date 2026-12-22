@@ -52,10 +52,10 @@ use alloc::string::ToString;
 
 use super::super::shared::eval_round_half_to_even;
 use super::super::FnCallCtx;
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::helpers::*;
-use dfdl_infoset::value::DfdlValue;
 use dfdl_core::util::get_checked;
+use dfdl_infoset::value::DfdlValue;
+use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 
 /// Evaluates an XPath 2.0 numeric function in the `fn:` namespace.
 ///

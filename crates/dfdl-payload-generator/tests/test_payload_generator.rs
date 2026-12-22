@@ -13,8 +13,8 @@
 
 use dfdl_core::infoset::value::DfdlValue;
 use dfdl_core::io::{BitOrder, BitReader, ByteOrder, SliceByteSource};
-use dfdl_parser::ParserEngine;
 use dfdl_example::{compile_control_schema, compile_simple_schema};
+use dfdl_parser::ParserEngine;
 use dfdl_payload_generator::{
     stanag5602_wire_fixup, NetworkConfig, PayloadGenerator, PayloadMode, PcapFile, SemanticAnomaly,
     SyntaxAnomaly, TransportProtocol,
@@ -30,7 +30,10 @@ fn test_valid_payload_generation_simple_control() {
         .generate_valid()
         .expect("generate valid simple control payload");
 
-    assert!(!payload.bytes.is_empty(), "Generated payload must not be empty");
+    assert!(
+        !payload.bytes.is_empty(),
+        "Generated payload must not be empty"
+    );
     assert!(
         payload.description.contains("Valid"),
         "Payload must be described as valid"
@@ -56,32 +59,52 @@ fn test_valid_payload_generation_simple_control() {
 fn test_valid_payload_generation_stanag5602_simple() {
     let schema = compile_simple_schema(Some("SimplePacket"))
         .expect("compile stanag5602 simple packet schema");
-    let mut generator = PayloadGenerator::new(&schema, 12345)
-        .with_post_processor(stanag5602_wire_fixup);
+    let mut generator =
+        PayloadGenerator::new(&schema, 12345).with_post_processor(stanag5602_wire_fixup);
 
     let payload = generator
         .generate_valid()
         .expect("generate valid simple packet");
-    assert!(payload.bytes.len() >= 16, "Frame must be at least 16 bytes (14 header + 2 checksum)");
-    assert_eq!(payload.bytes[0], 0x49, "Byte 0 must be 0x49 ('I') for Wireshark SIMPLE sync");
-    assert_eq!(payload.bytes[1], 0x36, "Byte 1 must be 0x36 ('6') for Wireshark SIMPLE sync");
+    assert!(
+        payload.bytes.len() >= 16,
+        "Frame must be at least 16 bytes (14 header + 2 checksum)"
+    );
+    assert_eq!(
+        payload.bytes[0], 0x49,
+        "Byte 0 must be 0x49 ('I') for Wireshark SIMPLE sync"
+    );
+    assert_eq!(
+        payload.bytes[1], 0x36,
+        "Byte 1 must be 0x36 ('6') for Wireshark SIMPLE sync"
+    );
 
     // Wireshark length field check: bytes[2..4] (uint16 LE) == total frame length
     let frame_len = u16::from_le_bytes([payload.bytes[2], payload.bytes[3]]);
-    assert_eq!(frame_len as usize, payload.bytes.len(), "Frame length field must match total frame length");
+    assert_eq!(
+        frame_len as usize,
+        payload.bytes.len(),
+        "Frame length field must match total frame length"
+    );
 
     // Wireshark packet_size check: byte 10 >= 4 (words)
     let packet_size_words = payload.bytes[10];
-    assert!(packet_size_words >= 4, "Packet size words must be >= 4 (>= 8 bytes)");
+    assert!(
+        packet_size_words >= 4,
+        "Packet size words must be >= 4 (>= 8 bytes)"
+    );
 
     // Wireshark checksum check: last 2 bytes LE == sum of previous bytes
     let csum_offset = payload.bytes.len() - 2;
-    let expected_csum = u16::from_le_bytes([payload.bytes[csum_offset], payload.bytes[csum_offset + 1]]);
+    let expected_csum =
+        u16::from_le_bytes([payload.bytes[csum_offset], payload.bytes[csum_offset + 1]]);
     let mut actual_csum: u16 = 0;
     for &b in &payload.bytes[..csum_offset] {
         actual_csum = actual_csum.wrapping_add(b as u16);
     }
-    assert_eq!(expected_csum, actual_csum, "Frame checksum must equal additive sum of previous bytes");
+    assert_eq!(
+        expected_csum, actual_csum,
+        "Frame checksum must equal additive sum of previous bytes"
+    );
 
     assert_eq!(payload.mode, PayloadMode::Valid);
 }
@@ -100,7 +123,10 @@ fn test_syntactic_anomalies_truncation() {
         .generate_syntax_anomaly(SyntaxAnomaly::Truncated { cut_bytes })
         .expect("generate truncated syntax anomaly");
 
-    assert_eq!(anomaly.bytes.len(), valid_payload.bytes.len().saturating_sub(cut_bytes));
+    assert_eq!(
+        anomaly.bytes.len(),
+        valid_payload.bytes.len().saturating_sub(cut_bytes)
+    );
     assert_eq!(
         anomaly.mode,
         PayloadMode::SyntaxAnomaly(SyntaxAnomaly::Truncated { cut_bytes })
@@ -183,10 +209,7 @@ fn test_semantic_anomalies_wrong_enum() {
             .expect("generate wrong enum anomaly");
 
         assert!(!anomaly.bytes.is_empty());
-        assert_eq!(
-            anomaly.mode,
-            PayloadMode::SemanticAnomaly(anomaly_def)
-        );
+        assert_eq!(anomaly.mode, PayloadMode::SemanticAnomaly(anomaly_def));
     }
 }
 
@@ -207,10 +230,7 @@ fn test_semantic_anomalies_facet_out_of_bounds() {
             .expect("generate facet out of bounds anomaly");
 
         assert!(!anomaly.bytes.is_empty());
-        assert_eq!(
-            anomaly.mode,
-            PayloadMode::SemanticAnomaly(anomaly_def)
-        );
+        assert_eq!(anomaly.mode, PayloadMode::SemanticAnomaly(anomaly_def));
     }
 }
 
@@ -243,10 +263,7 @@ fn test_syntactic_anomalies_wrong_dispatch_key() {
         .expect("generate wrong dispatch key anomaly");
 
     assert!(!anomaly.bytes.is_empty());
-    assert_eq!(
-        anomaly.mode,
-        PayloadMode::SyntaxAnomaly(anomaly_def)
-    );
+    assert_eq!(anomaly.mode, PayloadMode::SyntaxAnomaly(anomaly_def));
 }
 
 #[test]
@@ -277,10 +294,7 @@ fn test_semantic_anomalies_wrong_constant_value() {
         .expect("generate wrong constant value anomaly");
 
     assert!(!anomaly.bytes.is_empty());
-    assert_eq!(
-        anomaly.mode,
-        PayloadMode::SemanticAnomaly(anomaly_def)
-    );
+    assert_eq!(anomaly.mode, PayloadMode::SemanticAnomaly(anomaly_def));
 }
 
 #[test]
@@ -318,7 +332,9 @@ fn test_pcap_serialization_and_parsing() {
     let payload2 = b"ANOTHER_PACKET_ANOMALY";
 
     let mut raw_pcap = Vec::new();
-    pcap_writer.write_header(&mut raw_pcap).expect("write header");
+    pcap_writer
+        .write_header(&mut raw_pcap)
+        .expect("write header");
     pcap_writer
         .write_encapsulated_packet(&mut raw_pcap, 100, 0, &net_cfg, &transport, payload1)
         .expect("write p1");
@@ -388,7 +404,9 @@ fn test_generate_valid_suite() {
 
     assert!(!valid_suite.is_empty(), "Valid suite must not be empty");
     assert!(
-        valid_suite.iter().all(|p| matches!(p.mode, PayloadMode::Valid)),
+        valid_suite
+            .iter()
+            .all(|p| matches!(p.mode, PayloadMode::Valid)),
         "All payloads in valid suite must be strictly Valid"
     );
 
@@ -451,11 +469,12 @@ fn test_export_valid_pcap_bytes() {
 fn test_generation_limits_message_count() {
     let schema = compile_control_schema(Some("SimpleTerminalStatus"))
         .expect("compile stanag5602 control schema");
-    let mut generator = PayloadGenerator::new(&schema, 1001)
-        .with_max_messages(3);
+    let mut generator = PayloadGenerator::new(&schema, 1001).with_max_messages(3);
 
     // Sequence request for 10 packets should be capped at 3
-    let seq = generator.generate_valid_sequence(10).expect("generate sequence");
+    let seq = generator
+        .generate_valid_sequence(10)
+        .expect("generate sequence");
     assert_eq!(seq.len(), 3, "Message count must be strictly capped at 3");
 
     // PCAP capture request should also respect message limit
@@ -477,12 +496,11 @@ fn test_generation_limits_message_count() {
 fn test_generation_limits_max_total_size() {
     let schema = compile_control_schema(Some("SimpleTerminalStatus"))
         .expect("compile stanag5602 control schema");
-    
+
     // Set a strict max size budget of 250 bytes
     // (PCAP header = 24 bytes, per packet ~ 16 + 42 + 28 = 86 bytes, so ~2 packets should fit)
     let max_budget = 250;
-    let mut generator = PayloadGenerator::new(&schema, 1002)
-        .with_max_total_size(max_budget);
+    let mut generator = PayloadGenerator::new(&schema, 1002).with_max_total_size(max_budget);
 
     let net_cfg = NetworkConfig::default();
     let transport = TransportProtocol::default();
@@ -491,10 +509,18 @@ fn test_generation_limits_max_total_size() {
         .write_valid_pcap(&mut pcap_buf, 100, &net_cfg, &transport)
         .expect("write constrained PCAP");
 
-    assert!(pcap_buf.len() <= max_budget, "PCAP size {} must be <= max budget {}", pcap_buf.len(), max_budget);
+    assert!(
+        pcap_buf.len() <= max_budget,
+        "PCAP size {} must be <= max budget {}",
+        pcap_buf.len(),
+        max_budget
+    );
     assert!(report.total_bytes <= max_budget);
     assert!(report.reached_size_limit);
-    assert!(report.message_count > 0, "At least one packet should fit within 250 bytes");
+    assert!(
+        report.message_count > 0,
+        "At least one packet should fit within 250 bytes"
+    );
 
     let parsed = PcapFile::parse(&pcap_buf).expect("parse size-constrained PCAP");
     assert_eq!(parsed.packets.len(), report.message_count);
@@ -504,10 +530,9 @@ fn test_generation_limits_max_total_size() {
 fn test_generation_limits_max_payload_size() {
     let schema = compile_control_schema(Some("SimpleTerminalStatus"))
         .expect("compile stanag5602 control schema");
-    
+
     let max_len = 12;
-    let mut generator = PayloadGenerator::new(&schema, 1003)
-        .with_max_payload_size(max_len);
+    let mut generator = PayloadGenerator::new(&schema, 1003).with_max_payload_size(max_len);
 
     let payload = generator.generate_valid().expect("generate payload");
     assert!(
@@ -525,8 +550,7 @@ fn test_generation_limits_budget_smaller_than_single_packet() {
 
     // Budget of 50 bytes: PCAP global header is 24 bytes, UDP packet is ~86 bytes.
     // 0 packets can fit, so report.reached_size_limit must be true, message_count == 0.
-    let mut generator = PayloadGenerator::new(&schema, 1004)
-        .with_max_total_size(50);
+    let mut generator = PayloadGenerator::new(&schema, 1004).with_max_total_size(50);
 
     let net_cfg = NetworkConfig::default();
     let transport = TransportProtocol::default();
@@ -568,10 +592,10 @@ fn test_write_exhaustive_pcap_cycling() {
 fn test_generic_i6_payload_not_corrupted_and_cyclic_schema_safe() {
     use dfdl_core::error::DFDLResult;
     use dfdl_core::infoset::value::DfdlSimpleType;
-    use dfdl_hir::builder::SchemaBuilder;
-    use dfdl_core::schema::types::{LengthKind, Representation};
-    use dfdl_hir::ir::{CompiledElement, CompiledSequence, ResolvedProperties, TermKind};
     use dfdl_core::types::QName;
+    use dfdl_hir::builder::SchemaBuilder;
+    use dfdl_hir::ir::{CompiledElement, CompiledSequence, ResolvedProperties, TermKind};
+    use dfdl_sir::types::{LengthKind, Representation};
 
     // 1. Generic fixed-string payload beginning with "I6" must not have STANAG fixup applied.
     let xsd = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
@@ -723,13 +747,16 @@ fn test_generic_i6_payload_not_corrupted_and_cyclic_schema_safe() {
     csb.set_root(cur_child);
     let deep_schema = csb.build_semantic().unwrap();
     let analysis = dfdl_payload_generator::SchemaAnalysis::analyze(&deep_schema);
+    let mut prng = dfdl_payload_generator::FastPrng::new(1);
     let mut builder = dfdl_payload_generator::ValidPayloadBuilder::new(
         &deep_schema,
         &analysis,
-        dfdl_payload_generator::FastPrng::new(1),
+        &mut prng,
         dfdl_payload_generator::GenerationConfig::default(),
     );
     let doc: DFDLResult<_> = builder.build_infoset();
-    assert!(doc.is_ok(), "deep schema infoset build must terminate cleanly");
+    assert!(
+        doc.is_ok(),
+        "deep schema infoset build must terminate cleanly"
+    );
 }
-

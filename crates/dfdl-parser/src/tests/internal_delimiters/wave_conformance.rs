@@ -150,8 +150,8 @@ use alloc::boxed::Box;
 #[test]
 fn test_wave_pu14_delimiters_escapes_nils_parser() {
     use dfdl_core::infoset::ElementState;
-    use dfdl_core::schema::common::{CompiledEscapeScheme};
-    use dfdl_core::schema::types::{EscapeKind, GenerateEscapeBlock, TextPadKind, TextTrimKind};
+    use dfdl_sir::common::CompiledEscapeScheme;
+    use dfdl_sir::types::{EscapeKind, GenerateEscapeBlock, TextPadKind, TextTrimKind};
 
     // P0-9: EscapeBlock is ignored on non-xs:string elements (e.g., xs:int).
     // Arrange: build a text-represented, delimited `xs:int` element carrying an
@@ -249,7 +249,9 @@ fn test_wave_pu14_delimiters_escapes_nils_parser() {
         ByteOrder::BigEndian,
     );
     // Parse document and extract the root element's infoset value.
-    let doc1 = ParserEngine::new(&sch1, &mut rd1_ok).parse_document().unwrap();
+    let doc1 = ParserEngine::new(&sch1, &mut rd1_ok)
+        .parse_document()
+        .unwrap();
     // Assert (P1-16): the inner `!` is preserved verbatim as `"a!x"`.
     assert_eq!(
         doc1.root.as_ref().unwrap().state,
@@ -264,11 +266,16 @@ fn test_wave_pu14_delimiters_escapes_nils_parser() {
         ByteOrder::BigEndian,
     );
     // Invoke parser and expect an error rather than silent truncation of `"tail"`.
-    let err1 = ParserEngine::new(&sch1, &mut rd1_err).parse_document().unwrap_err();
+    let err1 = ParserEngine::new(&sch1, &mut rd1_err)
+        .parse_document()
+        .unwrap_err();
     // Assert (P1-17): trailing non-pad text after `escapeBlockEnd` is a parse error.
     // Verify both the error kind (`Parse`) and the specific diagnostic reason.
     assert_eq!(err1.kind, DFDLErrorKind::Parse);
-    assert!(err1.message.as_str().contains("trailing characters after escapeBlockEnd"));
+    assert!(err1
+        .message
+        .as_str()
+        .contains("trailing characters after escapeBlockEnd"));
 
     // P1-18: raw pad trimmed BEFORE EscapeCharacter unescaping ("  / foo  " -> " foo").
     // Arrange: centered `xs:string` with space padding/trimming and `escapeCharacter="/"`.
@@ -299,7 +306,7 @@ fn test_wave_pu14_delimiters_escapes_nils_parser() {
                 length_kind: LengthKind::Delimited,
                 text_pad_kind: TextPadKind::PadChar,
                 text_trim_kind: TextTrimKind::PadChar,
-                text_string_justification: dfdl_core::schema::types::TextJustification::Center,
+                text_string_justification: dfdl_sir::types::TextJustification::Center,
                 text_pad_char: " ".into(),
                 escape_scheme: Some(alloc::boxed::Box::new(esc_ch)),
                 ..Default::default()
@@ -395,7 +402,7 @@ fn test_wave_pu14_delimiters_escapes_nils_parser() {
             ResolvedProperties {
                 representation: Representation::Text,
                 length_kind: LengthKind::Implicit,
-                length_prop: Some(dfdl_core::schema::types::DfdlProp::Constant(4)),
+                length_prop: Some(dfdl_sir::types::DfdlProp::Constant(4)),
                 length: Some(4),
                 ..Default::default()
             },
@@ -412,7 +419,10 @@ fn test_wave_pu14_delimiters_escapes_nils_parser() {
     );
     // Assert: missing implicit string length facet produces a Schema Definition Error.
     assert_eq!(
-        ParserEngine::new(&sch4, &mut rd4).parse_document().unwrap_err().kind,
+        ParserEngine::new(&sch4, &mut rd4)
+            .parse_document()
+            .unwrap_err()
+            .kind,
         DFDLErrorKind::SchemaDefinition
     );
 
@@ -459,9 +469,11 @@ fn test_wave_pu14_delimiters_escapes_nils_parser() {
         /// the end of the backing slice.
         fn read_byte(&mut self) -> DFDLResult<u8> {
             // Bounds-checked lookup avoids panicking at EOF.
-            let b = self.0.get(self.1).copied().ok_or_else(|| {
-                DFDLError::new_static(DFDLErrorKind::Parse, "EOF")
-            })?;
+            let b = self
+                .0
+                .get(self.1)
+                .copied()
+                .ok_or_else(|| DFDLError::new_static(DFDLErrorKind::Parse, "EOF"))?;
             // Advance 0-based byte index safely without wrapping.
             self.1 = self.1.saturating_add(1);
             Ok(b)
@@ -542,7 +554,7 @@ fn test_wave_pu14_delimiters_escapes_nils_parser() {
             ResolvedProperties {
                 representation: Representation::Text,
                 length_kind: LengthKind::Delimited,
-                terminator_prop: Some(dfdl_core::schema::types::DfdlProp::Constant(",".into())),
+                terminator_prop: Some(dfdl_sir::types::DfdlProp::Constant(",".into())),
                 ..Default::default()
             },
         )
@@ -594,9 +606,11 @@ fn test_wave_pu14_delimiters_escapes_nils_parser() {
     // Set root and verify `build_semantic()` catches the SDE statically.
     b6.set_root(bad_pat);
     // Act & Assert: semantic validation rejects non-ISO-8859-1 binary pattern with SDE.
-    assert_eq!(b6.build_semantic().unwrap_err().kind, DFDLErrorKind::SchemaDefinition);
+    assert_eq!(
+        b6.build_semantic().unwrap_err().kind,
+        DFDLErrorKind::SchemaDefinition
+    );
 }
-
 
 /// Regression tests for Wave PU20 (Domain 3: delimiters, escape schemes,
 /// raw-byte padding, nil handling, and parent boundary terminator inheritance).
@@ -660,15 +674,17 @@ fn test_wave_pu14_delimiters_escapes_nils_parser() {
 fn test_wave_pu20_domain3_parser() {
     use dfdl_core::encoding::EncodingKind;
     use dfdl_core::infoset::ElementState;
-    use dfdl_core::schema::common::{CompiledDelimToken, CompiledDelimiter, CompiledEscapeScheme};
-    use dfdl_core::schema::types::{DfdlProp, EscapeCharacterPolicy, EscapeKind, GenerateEscapeBlock, NilKind, TextJustification, TextTrimKind};
+    use dfdl_sir::common::{CompiledDelimToken, CompiledDelimiter, CompiledEscapeScheme};
+    use dfdl_sir::types::{
+        DfdlProp, EscapeCharacterPolicy, EscapeKind, GenerateEscapeBlock, NilKind,
+        TextJustification, TextTrimKind,
+    };
 
     // P0-7 (TDML-governed DelimitedTests.tdml::delimsCheck): %WSP*; matches non-whitespace
     // suffixes after greedy whitespace, whereas %WSP*;%NL; greedily consumes '\n' and fails.
     {
         // Arrange: compile `"ab%WSP*;c"` in UTF-8 and match against `b"ab   cd"`.
-        let compiled =
-            CompiledDelimiter::compile("ab%WSP*;c", &EncodingKind::Utf8).unwrap();
+        let compiled = CompiledDelimiter::compile("ab%WSP*;c", &EncodingKind::Utf8).unwrap();
         // Extract the single compiled token sequence (no whitespace-separated alternatives).
         let tokens = &compiled.alternatives[0];
         // Initialize reader at bit offset `0` over `"ab   cd"`.
@@ -690,8 +706,7 @@ fn test_wave_pu20_domain3_parser() {
         assert_eq!(rd.position().0, 6 * 8);
 
         // Arrange: compile `"ab%WSP*;%NL;"` where `%WSP*;` also matches `'\n'`.
-        let nl_delim =
-            CompiledDelimiter::compile("ab%WSP*;%NL;", &EncodingKind::Utf8).unwrap();
+        let nl_delim = CompiledDelimiter::compile("ab%WSP*;%NL;", &EncodingKind::Utf8).unwrap();
         // Position reader at start of `"ab   \n"` (3 spaces followed by LF).
         let mut rd2 = BitReader::new(
             SliceByteSource::new(b"ab   \n"),
@@ -700,23 +715,20 @@ fn test_wave_pu20_domain3_parser() {
         );
         // Act & Assert: greedy `%WSP*;` consumes the trailing `'\n'`, leaving no
         // newline token to satisfy `%NL;`, so matching fails.
-        assert!(
-            ParserEngine::match_compiled_tokens_on(
-                &mut rd2,
-                &EncodingKind::Utf8,
-                &nl_delim.alternatives[0],
-                false,
-                nl_delim.nl_candidates.as_deref(),
-            )
-            .is_err()
-        );
+        assert!(ParserEngine::match_compiled_tokens_on(
+            &mut rd2,
+            &EncodingKind::Utf8,
+            &nl_delim.alternatives[0],
+            false,
+            nl_delim.nl_candidates.as_deref(),
+        )
+        .is_err());
     }
 
     // P1-17: Unmappable character in non-UTF-8 delimiter compiles to Unmatchable and does not match '?'
     {
         // Arrange: `'€'` (U+20AC) has no representation in 7-bit US-ASCII.
-        let compiled =
-            CompiledDelimiter::compile("€", &EncodingKind::Ascii).unwrap();
+        let compiled = CompiledDelimiter::compile("€", &EncodingKind::Ascii).unwrap();
         // Assert: compiler emits `CompiledDelimToken::Unmatchable` rather than
         // falling back to a `?` substitution character.
         assert!(matches!(
@@ -729,16 +741,14 @@ fn test_wave_pu20_domain3_parser() {
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        assert!(
-            ParserEngine::match_compiled_tokens_on(
-                &mut rd,
-                &EncodingKind::Ascii,
-                &compiled.alternatives[0],
-                false,
-                None,
-            )
-            .is_err()
-        );
+        assert!(ParserEngine::match_compiled_tokens_on(
+            &mut rd,
+            &EncodingKind::Ascii,
+            &compiled.alternatives[0],
+            false,
+            None,
+        )
+        .is_err());
     }
 
     // P0-8 (TDML-governed DFDL-7-089R SimpleTypes.tdml::padding_escape): raw pad trimmed before unescaping
@@ -803,13 +813,18 @@ fn test_wave_pu20_domain3_parser() {
         // Set escape scheme kind, doubled-brace literal character, and delimiter policy.
         store.set_property("escapeKind", "escapeCharacter").unwrap();
         store.set_property("escapeCharacter", "{{").unwrap();
-        store.set_property("escapeCharacterPolicy", "delimiters").unwrap();
+        store
+            .set_property("escapeCharacterPolicy", "delimiters")
+            .unwrap();
         // Materialize `ResolvedProperties` and inspect the compiled escape scheme.
         let resolved = store.to_resolved_properties(None).unwrap();
         let esc = resolved.escape_scheme.as_deref().unwrap();
         // Assert (P1-21): resolved character is `"{"` and policy is `Delimiters`.
         assert_eq!(esc.escape_character.as_deref(), Some("{"));
-        assert_eq!(esc.escape_character_policy, EscapeCharacterPolicy::Delimiters);
+        assert_eq!(
+            esc.escape_character_policy,
+            EscapeCharacterPolicy::Delimiters
+        );
 
         // Arrange (P1-13): delimited `xs:string` with `terminator=","`,
         // `escapeCharacter="/"`, and `escapeCharacterPolicy="delimiters"`.
@@ -868,7 +883,9 @@ fn test_wave_pu20_domain3_parser() {
         // `textTrimKind="padChar"`, and strict `encodingErrorPolicy="error"`.
         let mut store = dfdl_hir::properties::PropertyStore::new();
         // Configure raw byte `0xFF` pad character (`%#rFF;`) and pad-char trimming.
-        store.set_property("textStringPadCharacter", "%#rFF;").unwrap();
+        store
+            .set_property("textStringPadCharacter", "%#rFF;")
+            .unwrap();
         store.set_property("textTrimKind", "padChar").unwrap();
         store.set_property("textPadKind", "padChar").unwrap();
         // Bound the field to 4 bytes and enforce strict encoding error checking.
@@ -924,7 +941,9 @@ fn test_wave_pu20_domain3_parser() {
         // activates literal-character nil validation.
         let mut fmt_store = dfdl_hir::properties::PropertyStore::new();
         // Set `nilKind` and an invalid multi-token `nilValue` before `nillable` is true.
-        fmt_store.set_property("nilKind", "literalCharacter").unwrap();
+        fmt_store
+            .set_property("nilKind", "literalCharacter")
+            .unwrap();
         fmt_store.set_property("nilValue", "nil %ES;").unwrap();
         // Non-nillable element skips `nilValue` validation during property resolution.
         assert!(fmt_store.to_resolved_properties(None).is_ok());
@@ -1024,7 +1043,9 @@ fn test_wave_pu20_domain3_parser() {
             ByteOrder::BigEndian,
         );
         // Expect `SchemaDefinition` error rather than `Parse` error or silent skip.
-        let err = ParserEngine::new(&sch2, &mut rd2).parse_document().unwrap_err();
+        let err = ParserEngine::new(&sch2, &mut rd2)
+            .parse_document()
+            .unwrap_err();
         // Assert: invalid `logicalValue` token triggers a Schema Definition Error.
         assert_eq!(err.kind, DFDLErrorKind::SchemaDefinition);
     }
@@ -1164,7 +1185,6 @@ fn test_wave_pu20_domain3_parser() {
     }
 }
 
-
 /// Regression tests for Wave PU32 (Domain 3: bounded escape-character delimiter
 /// policy, empty-matching delimiter SDEs, raw-byte entity mixing rules,
 /// complex nillable / EVDP / NVDP SDEs, and required empty simple elements).
@@ -1225,10 +1245,13 @@ fn test_wave_pu20_domain3_parser() {
 fn test_wave_pu32_domain3_parser() {
     use dfdl_core::encoding::EncodingKind;
     use dfdl_core::expr::properties::entities::validate_dfdl_property_entities;
-    use dfdl_core::infoset::ElementState;
     use dfdl_core::infoset::tree::InfosetNode;
-    use dfdl_core::schema::common::{CompiledEscapeScheme};
-    use dfdl_core::schema::types::{EmptyValueDelimiterPolicy, EscapeCharacterPolicy, EscapeKind, NilKind, NilValueDelimiterPolicy, SeparatorPosition};
+    use dfdl_core::infoset::ElementState;
+    use dfdl_sir::common::CompiledEscapeScheme;
+    use dfdl_sir::types::{
+        EmptyValueDelimiterPolicy, EscapeCharacterPolicy, EscapeKind, NilKind,
+        NilValueDelimiterPolicy, SeparatorPosition,
+    };
 
     // P1-13: bounded explicit xs:string with escapeCharacterPolicy="delimiters" in a `,`-separated
     // sequence must NOT strip `/` before `,`!
@@ -1269,7 +1292,9 @@ fn test_wave_pu32_domain3_parser() {
         let seq = b
             .add_term_with_props(
                 QName::local("seq"),
-                TermKind::Sequence(CompiledSequence { members: alloc::vec![s] }),
+                TermKind::Sequence(CompiledSequence {
+                    members: alloc::vec![s],
+                }),
                 ResolvedProperties {
                     representation: Representation::Text,
                     encoding: EncodingKind::Ascii,
@@ -1309,7 +1334,10 @@ fn test_wave_pu32_domain3_parser() {
         let doc = ParserEngine::new(&sch, &mut rd).parse_document().unwrap();
         let InfosetNode::Element(ref c0) = doc.root.unwrap().children[0];
         // Assert: `/` before `,` is preserved verbatim in `"a/,bc"`.
-        assert_eq!(c0.state, ElementState::Value(DfdlValue::String(String::from("a/,bc"))));
+        assert_eq!(
+            c0.state,
+            ElementState::Value(DfdlValue::String(String::from("a/,bc")))
+        );
     }
 
     // P1-14: Static terminator="%WSP*;" / ", %ES;" / "%WSP*;%WSP*;" on Delimited fails SDE;
@@ -1344,12 +1372,17 @@ fn test_wave_pu32_domain3_parser() {
             // Finalize root element `"e"` before semantic validation.
             b.set_root(e);
             // Act & Assert: `build_semantic` rejects zero-length delimited terminator as SDE.
-            assert_eq!(b.build_semantic().unwrap_err().kind, DFDLErrorKind::SchemaDefinition);
+            assert_eq!(
+                b.build_semantic().unwrap_err().kind,
+                DFDLErrorKind::SchemaDefinition
+            );
         }
         // Assert: concatenated `%WSP*;%WSP*;` in `separator` is also rejected as SDE.
         // Multiple consecutive `%WSP*;` tokens still collectively match zero characters.
         assert_eq!(
-            validate_dfdl_property_entities("separator", "%WSP*;%WSP*;").unwrap_err().kind,
+            validate_dfdl_property_entities("separator", "%WSP*;%WSP*;")
+                .unwrap_err()
+                .kind,
             DFDLErrorKind::SchemaDefinition
         );
         // Assert: `%ES;` as an optional initiator alternative alongside `"DATA="` is valid.
@@ -1394,12 +1427,16 @@ fn test_wave_pu32_domain3_parser() {
     {
         // Assert: mixing raw byte `%#r00;` with literal `"END"` in the same token fails SDE.
         assert_eq!(
-            validate_dfdl_property_entities("terminator", "END%#r00;").unwrap_err().kind,
+            validate_dfdl_property_entities("terminator", "END%#r00;")
+                .unwrap_err()
+                .kind,
             DFDLErrorKind::SchemaDefinition
         );
         // Assert: mixing raw byte `%#r00;` with `%NL;` in the same token fails SDE.
         assert_eq!(
-            validate_dfdl_property_entities("terminator", "%#r00;%NL;").unwrap_err().kind,
+            validate_dfdl_property_entities("terminator", "%#r00;%NL;")
+                .unwrap_err()
+                .kind,
             DFDLErrorKind::SchemaDefinition
         );
         // Assert: pure raw-byte alternative `"%#r00;%#r0A;"` separated by whitespace from `"END"` is valid.
@@ -1424,7 +1461,12 @@ fn test_wave_pu32_domain3_parser() {
             let mut b = SchemaBuilder::new();
             // Empty sequence backing the complex nillable element type.
             let seq = b
-                .add_term(QName::local("s"), TermKind::Sequence(CompiledSequence { members: alloc::vec![] }))
+                .add_term(
+                    QName::local("s"),
+                    TermKind::Sequence(CompiledSequence {
+                        members: alloc::vec![],
+                    }),
+                )
                 .unwrap();
             // Attach candidate `(nilKind, nilValue)` properties.
             let props = ResolvedProperties {
@@ -1450,13 +1492,19 @@ fn test_wave_pu32_domain3_parser() {
             // Set complex nillable `"root"` and run semantic checks.
             b.set_root(r);
             // Act & Assert: complex nillable precondition violation produces SDE.
-            assert_eq!(b.build_semantic().unwrap_err().kind, DFDLErrorKind::SchemaDefinition);
+            assert_eq!(
+                b.build_semantic().unwrap_err().kind,
+                DFDLErrorKind::SchemaDefinition
+            );
         }
 
         // EVDP Initiator/Terminator without matching delimiter -> SDE
         // Per DFDL 1.0 §9.4.2, `emptyValueDelimiterPolicy="initiator"` or `"terminator"`
         // requires the corresponding `initiator` or `terminator` delimiter to be non-empty.
-        for evdp in [EmptyValueDelimiterPolicy::Initiator, EmptyValueDelimiterPolicy::Terminator] {
+        for evdp in [
+            EmptyValueDelimiterPolicy::Initiator,
+            EmptyValueDelimiterPolicy::Terminator,
+        ] {
             // Arrange: delimited element omitting both `initiator` and `terminator`.
             let mut b = SchemaBuilder::new();
             // Register non-nillable `xs:string` `"root"` with missing required EVDP delimiter.
@@ -1484,13 +1532,19 @@ fn test_wave_pu32_domain3_parser() {
             // Set `"root"` and verify semantic validation fails for missing EVDP delimiter.
             b.set_root(r);
             // Act & Assert: missing required EVDP delimiter raises SDE.
-            assert_eq!(b.build_semantic().unwrap_err().kind, DFDLErrorKind::SchemaDefinition);
+            assert_eq!(
+                b.build_semantic().unwrap_err().kind,
+                DFDLErrorKind::SchemaDefinition
+            );
         }
 
         // NVDP Initiator/Terminator without matching delimiter -> SDE; Both with empty passes
         // Per DFDL 1.0 §13.14, `nilValueDelimiterPolicy="initiator"` or `"terminator"`
         // requires the corresponding delimiter when `nilValue` can match empty (`%ES;`).
-        for nvdp in [NilValueDelimiterPolicy::Initiator, NilValueDelimiterPolicy::Terminator] {
+        for nvdp in [
+            NilValueDelimiterPolicy::Initiator,
+            NilValueDelimiterPolicy::Terminator,
+        ] {
             // Arrange: nillable delimited element with `nilValue="%ES;"` and no delimiters.
             let mut b = SchemaBuilder::new();
             // Neither `initiator_prop` nor `terminator_prop` is provided for `nvdp`.
@@ -1520,7 +1574,10 @@ fn test_wave_pu32_domain3_parser() {
             // Set `"root"` and verify semantic validation fails for missing NVDP delimiter.
             b.set_root(r);
             // Act & Assert: missing required NVDP delimiter raises SDE.
-            assert_eq!(b.build_semantic().unwrap_err().kind, DFDLErrorKind::SchemaDefinition);
+            assert_eq!(
+                b.build_semantic().unwrap_err().kind,
+                DFDLErrorKind::SchemaDefinition
+            );
         }
     }
 
@@ -1570,10 +1627,12 @@ fn test_wave_pu32_domain3_parser() {
         // Run full document parse on 0-byte input.
         let doc = ParserEngine::new(&sch, &mut rd).parse_document().unwrap();
         // Assert: required element parses as empty string `""`.
-        assert_eq!(doc.root.unwrap().state, ElementState::Value(DfdlValue::String(String::new())));
+        assert_eq!(
+            doc.root.unwrap().state,
+            ElementState::Value(DfdlValue::String(String::new()))
+        );
     }
 }
-
 
 /// Regression tests for Wave PU38 (Domain 3: encoding-aware `delim_starts_with_char`
 /// raw-byte prefix matching across EBCDIC, UTF-16BE, UTF-8, and ISO-8859-1).
@@ -1602,24 +1661,57 @@ fn test_wave_pu32_domain3_parser() {
 /// - [DFDL 1.0 §12.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570149) (Delimiter Encoding Semantics)
 #[test]
 fn test_wave_pu38_domain3_delims() {
-    use dfdl_core::encoding::EncodingKind;
     use crate::delimiters::delim_starts_with_char;
+    use dfdl_core::encoding::EncodingKind;
 
     // EBCDIC (IBM037): byte `0x61` encodes `'/'`, whereas `0x2F` is ASCII `'/'` (control char in EBCDIC).
     // Assert positive match on EBCDIC `/` (`%#r61;`) and negative match on ASCII `/` (`%#r2F;`).
-    assert!(delim_starts_with_char("%#r61;", '/', false, &EncodingKind::Ebcdic));
-    assert!(!delim_starts_with_char("%#r2F;", '/', false, &EncodingKind::Ebcdic));
+    assert!(delim_starts_with_char(
+        "%#r61;",
+        '/',
+        false,
+        &EncodingKind::Ebcdic
+    ));
+    assert!(!delim_starts_with_char(
+        "%#r2F;",
+        '/',
+        false,
+        &EncodingKind::Ebcdic
+    ));
     // UTF-16BE: 2-byte big-endian code unit `0x00 0x2F` is `'/'`, while `0x00 0x41` is `'A'`.
     // Assert multi-byte raw entity pair `%#r00;%#r2F;` matches `'/'` and `%#r00;%#r41;` does not.
-    assert!(delim_starts_with_char("%#r00;%#r2F;", '/', false, &EncodingKind::Utf16Be));
-    assert!(!delim_starts_with_char("%#r00;%#r41;", '/', false, &EncodingKind::Utf16Be));
+    assert!(delim_starts_with_char(
+        "%#r00;%#r2F;",
+        '/',
+        false,
+        &EncodingKind::Utf16Be
+    ));
+    assert!(!delim_starts_with_char(
+        "%#r00;%#r41;",
+        '/',
+        false,
+        &EncodingKind::Utf16Be
+    ));
     // UTF-8: single byte `0xE9` is invalid UTF-8 (`false`), whereas `0xC3 0xA9` decodes to `'é'` (U+00E9).
     // Assert invalid single-byte UTF-8 sequence returns `false` and valid 2-byte UTF-8 `'é'` returns `true`.
-    assert!(!delim_starts_with_char("%#rE9;", 'é', false, &EncodingKind::Utf8));
-    assert!(delim_starts_with_char("%#rC3;%#rA9;", 'é', false, &EncodingKind::Utf8));
+    assert!(!delim_starts_with_char(
+        "%#rE9;",
+        'é',
+        false,
+        &EncodingKind::Utf8
+    ));
+    assert!(delim_starts_with_char(
+        "%#rC3;%#rA9;",
+        'é',
+        false,
+        &EncodingKind::Utf8
+    ));
     // ISO-8859-1: single byte `0xE9` directly maps to Latin-1 `'é'` (U+00E9).
     // Assert Latin-1 `0xE9` matches `'é'` in `EncodingKind::Iso8859_1`.
-    assert!(delim_starts_with_char("%#rE9;", 'é', false, &EncodingKind::Iso8859_1));
+    assert!(delim_starts_with_char(
+        "%#rE9;",
+        'é',
+        false,
+        &EncodingKind::Iso8859_1
+    ));
 }
-
-

@@ -14,20 +14,21 @@
 //!
 //! # Key Invariants
 //!
-//! - Codes `37..=63` (and any code `>= 37`) are unmapped in DFI-264-DUI-001, returning `None`
-//!   from `decode_sub_byte_char_strict` and `'\u{FFFD}'` from `decode_sub_byte_char`.
-//! - Encoding accepts `'0'..='9'`, `' '`, and ASCII letters (folding `'a'..='z'` to `'A'..='Z'`).
+//! - Codes `37..=63` (and any code `>= 37` or `>= 1 << bit_width`) are unmapped, returning
+//!   `None` from `decode_sub_byte_char_strict` and `'\u{FFFD}'` from `decode_sub_byte_char`.
+//! - Encoding accepts `'0'..='9'`, `' '`, and ASCII letters (folding `'a'..='z'` to `'A'..='Z'`
+//!   as an intentional extension; DFDL §11 `ignoreCase` applies only on parse).
 //! - Unmappable characters default to replacement code `0` (`'0'`) under `replace` policy.
+//! - Valid `bit_width` is typically `6` (width `0` yields an empty code space).
 //!
-//! Normative reference: [DFDL 1.0 §11](https://daffodil.apache.org/docs/dfdl/#_Toc62570133), [DFDL 1.0 §11.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570134), [DFDL 1.0 §11.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570140), [DFDL 1.0 §12.1.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570146), [DFDL 1.0 Appendix D](https://daffodil.apache.org/docs/dfdl/#_Toc62570252).
+//! Normative references (GFD-R-P.240): [DFDL 1.0 §11](https://daffodil.apache.org/docs/dfdl/#_Toc62570133), [DFDL 1.0 §11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570135), [DFDL 1.0 §12.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570144), [DFDL 1.0 §33 Appendix D](https://daffodil.apache.org/docs/dfdl/#_Toc62570252).
 
 extern crate alloc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use crate::error::{try_push, try_push_char, try_reserve_string, try_reserve_vec, EncodingResult};
 use crate::traits::Encoding;
-use crate::error::EncodingResult;
-use crate::error::try_push;
 
 /// Aviation DFI-264-DUI-001 character encoding handler (`X-DFDL-6-BIT-DFI-264-DUI-001`).
 ///
@@ -53,6 +54,20 @@ impl Default for Dfi264Dui001Encoding {
     /// `Dfi264Dui001Encoding { bit_width: 6 }`.
     fn default() -> Self {
         Self { bit_width: 6 }
+    }
+}
+
+impl Dfi264Dui001Encoding {
+    /// Returns the exclusive upper bound on representable code values for `self.bit_width`.
+    #[inline]
+    fn max_codes(&self) -> u64 {
+        if self.bit_width == 0 {
+            return 0;
+        }
+        u32::try_from(self.bit_width)
+            .ok()
+            .and_then(|w| 1u64.checked_shl(w))
+            .unwrap_or(u64::MAX)
     }
 }
 
@@ -93,68 +108,57 @@ impl Encoding for Dfi264Dui001Encoding {
     /// - [DFDL 1.0 §11.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570134)
     /// - [DFDL 1.0 §11.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570140)
     fn decode_text_bytes(&self, bytes: &[u8]) -> EncodingResult<String> {
-        // Reserve 1 byte per code unit; grows automatically only if U+FFFD is emitted.
-        let mut out = String::with_capacity(bytes.len());
+        let mut out = String::new();
+        try_reserve_string(&mut out, bytes.len())?;
         for &b in bytes {
-            out.push(self.decode_sub_byte_char(b as u64));
+            try_push_char(&mut out, self.decode_sub_byte_char(u64::from(b)))?;
         }
         Ok(out)
     }
 
     /// Decodes unpacked code-unit bytes into text alongside 0-based byte offset mappings.
     ///
-    /// # Arguments
-    ///
-    /// - `bytes`: Slice of unpacked per-character code-unit bytes.
-    ///
-    /// # Returns
-    ///
-    /// Tuple `(text, offsets)` where `offsets` has length `bytes.len() + 1`, `offsets[i]` is the
-    /// 0-based byte index in `bytes` for character `i`, and `offsets[bytes.len()] == bytes.len()`.
-    ///
-    /// # Normative References
-    ///
-    /// - [DFDL 1.0 §11.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570140)
+    /// On OOM, stops cleanly keeping `offsets` aligned with decoded characters.
     fn decode_text_bytes_with_offsets(&self, bytes: &[u8]) -> (String, Vec<usize>) {
-        // `decode_text_bytes` is infallible here, so `unwrap_or_default` is purely defensive.
-        let text = self.decode_text_bytes(bytes).unwrap_or_default();
-        // Record 1:1 input byte indices for each decoded character plus the end offset.
-        let mut offsets = Vec::with_capacity(bytes.len().saturating_add(1));
-        for i in 0..=bytes.len() {
-            // Ignore allocation failure since the trait signature is infallible.
-            let _ = try_push(&mut offsets, i);
+        let mut text = String::new();
+        let mut offsets = Vec::new();
+        let _ = try_reserve_string(&mut text, bytes.len());
+        let _ = try_reserve_vec(&mut offsets, bytes.len().saturating_add(1));
+        for (i, &b) in bytes.iter().enumerate() {
+            if try_push(&mut offsets, i).is_err()
+                || try_push_char(&mut text, self.decode_sub_byte_char(u64::from(b))).is_err()
+            {
+                if offsets.len() > text.chars().count() {
+                    offsets.pop();
+                }
+                return (text, offsets);
+            }
         }
+        let _ = try_push(&mut offsets, bytes.len());
         (text, offsets)
     }
 
     /// Encodes characters into unpacked DFI-264-DUI-001 code-point bytes.
-    ///
-    /// ASCII lowercase letters are folded to uppercase codes `11..=36`. Unmappable characters
-    /// are replaced with `sub_byte_replacement_code()` (`0`, representing `'0'`).
-    ///
-    /// # Arguments
-    ///
-    /// - `text`: Input string slice of Unicode scalar values to encode.
-    ///
-    /// # Returns
-    ///
-    /// `Vec<u8>` with one unpacked byte per input `char`, holding the code point in its low bits.
-    ///
-    /// # Normative References
-    ///
-    /// - [DFDL 1.0 §11.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570134)
-    /// - [DFDL 1.0 §11.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570140)
     fn encode_text_string(&self, text: &str) -> Vec<u8> {
-        // Pre-allocate one byte per input byte as an initial capacity estimate.
-        let mut out = Vec::with_capacity(text.len());
+        let mut out = Vec::new();
+        let _ = try_reserve_vec(&mut out, text.len());
         for ch in text.chars() {
-            // Fallback `(replacement, 8)` is unreachable because `char_bits()` returns `Some(self.bit_width)`.
             let (code, _) = self
                 .encode_sub_byte_char(ch)
                 .unwrap_or((self.sub_byte_replacement_code(), 8));
-            out.push(code as u8);
+            if try_push(&mut out, code as u8).is_err() {
+                break;
+            }
         }
         out
+    }
+
+    /// Returns `true` if any unpacked byte in `bytes` is unmapped in DFI-264-DUI-001.
+    #[inline]
+    fn has_malformed_input(&self, bytes: &[u8]) -> bool {
+        bytes
+            .iter()
+            .any(|&b| self.decode_sub_byte_char_strict(u64::from(b)).is_none())
     }
 
     /// Returns the first character in `text` that cannot be strictly encoded in DFI-264-DUI-001.
@@ -172,7 +176,8 @@ impl Encoding for Dfi264Dui001Encoding {
     /// - [DFDL 1.0 §11.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570134)
     #[inline]
     fn find_unmappable_char(&self, text: &str) -> Option<char> {
-        text.chars().find(|&c| self.strict_sub_byte_code(c).is_none())
+        text.chars()
+            .find(|&c| self.strict_sub_byte_code(c).is_none())
     }
 
     /// Number of bits per character code unit (`Some(self.bit_width)`, typically 6 bits).
@@ -235,6 +240,9 @@ impl Encoding for Dfi264Dui001Encoding {
     /// - [DFDL 1.0 §11.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570140)
     #[inline]
     fn decode_sub_byte_char_strict(&self, code: u64) -> Option<char> {
+        if code >= self.max_codes() {
+            return None;
+        }
         match code {
             // Codes 0..=9 map directly to ASCII digits '0'..'9'.
             0..=9 => Some((b'0'.saturating_add(code as u8)) as char),
@@ -283,7 +291,7 @@ impl Encoding for Dfi264Dui001Encoding {
     /// - [DFDL 1.0 §11.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570140)
     #[inline]
     fn strict_sub_byte_code(&self, ch: char) -> Option<u64> {
-        match ch {
+        let code = match ch {
             // Digits '0'..'9' occupy codes 0..=9.
             '0'..='9' => ch.to_digit(10).map(u64::from),
             // ASCII space occupies code 10.
@@ -294,7 +302,8 @@ impl Encoding for Dfi264Dui001Encoding {
                 up.is_ascii_uppercase()
                     .then(|| (up as u64).saturating_sub('A' as u64).saturating_add(11))
             }
-        }
+        }?;
+        (code < self.max_codes()).then_some(code)
     }
 
     /// Default replacement code point (`0`, representing `'0'`) for unmappable characters.

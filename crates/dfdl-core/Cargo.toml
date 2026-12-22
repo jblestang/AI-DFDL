@@ -2,13 +2,14 @@
 name = "dfdl-core"
 version = "0.1.0"
 edition = "2021"
+publish = false
 authors = ["DFDL Engine Developers"]
 description = "Core DFDL engine vocabulary, types, panic-free utilities, and execution kernel"
 license = "MIT OR Apache-2.0"
 
 [features]
 default = []
-std = ["dfdl-encodings/std", "dfdl-regex/std", "dfdl-types/std", "dfdl-io/std", "dfdl-infoset/std", "jiff/std"]
+std = ["dfdl-encodings/std", "dfdl-regex/std", "dfdl-types/std", "dfdl-io/std", "dfdl-infoset/std"]
 test-helpers = ["std"]
 
 [dependencies]
@@ -17,17 +18,9 @@ dfdl-infoset = { path = "../dfdl-infoset", default-features = false }
 dfdl-io = { path = "../dfdl-io", default-features = false }
 dfdl-regex = { path = "../dfdl-regex" }
 dfdl-types = { path = "../dfdl-types", default-features = false }
-icu_datetime = { version = "2.4", default-features = false, features = ["compiled_data"] }
-icu_locale_core = { version = "2.4", default-features = false, features = ["alloc"] }
-icu_locale_fallback = { version = "2.4", default-features = false, features = ["compiled_data"] }
-icu_provider = { version = "2.4", default-features = false, features = ["baked"] }
-jiff = { version = "1.1", default-features = false, features = ["alloc", "tzdb-bundle-always"] }
 pest = { version = "2.7", default-features = false }
 pest_derive = { version = "2.7", default-features = false }
 
-
-[dev-dependencies]
-dfdl-layers = { path = "../dfdl-layers", features = ["std", "test-layers"] }
 
 [lints]
 workspace = true

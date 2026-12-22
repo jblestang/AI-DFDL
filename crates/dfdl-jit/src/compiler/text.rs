@@ -126,14 +126,18 @@ pub(super) fn emit_chunked_copy(
         // Loop condition: continue while `idx_param < loop_bytes` (unsigned).
         bcx.switch_to_block(loop_header);
         let limit_val = bcx.ins().iconst(ptr_type, loop_bytes_i64);
-        let cont = bcx.ins().icmp(IntCC::UnsignedLessThan, idx_param, limit_val);
+        let cont = bcx
+            .ins()
+            .icmp(IntCC::UnsignedLessThan, idx_param, limit_val);
         bcx.ins().brif(cont, loop_body, &[], loop_exit, &[]);
 
         // Loop body: copy one unaligned 64-bit word at `idx_param` and step by 8.
         bcx.switch_to_block(loop_body);
         let cur_src = bcx.ins().iadd(src_start, idx_param);
         let cur_dst = bcx.ins().iadd(dst_start, idx_param);
-        let val = bcx.ins().load(types::I64, unaligned_mem_flags(), cur_src, 0);
+        let val = bcx
+            .ins()
+            .load(types::I64, unaligned_mem_flags(), cur_src, 0);
         bcx.ins().store(unaligned_mem_flags(), val, cur_dst, 0);
         let eight = bcx.ins().iconst(ptr_type, 8);
         let next_idx = bcx.ins().iadd(idx_param, eight);
@@ -149,13 +153,15 @@ pub(super) fn emit_chunked_copy(
     // 1. Copy 8-byte (64-bit) chunks for small payloads (skipped when loop ran).
     while rem >= 8 {
         // Guard against signed `i32` displacement overflow on load and store immediates.
-        let src_off = src_base
-            .checked_add(offset)
-            .ok_or_else(|| JitError::CompilationFailed("chunked copy src offset overflow".into()))?;
-        let dst_off = dst_base
-            .checked_add(offset)
-            .ok_or_else(|| JitError::CompilationFailed("chunked copy dst offset overflow".into()))?;
-        let val = bcx.ins().load(types::I64, unaligned_mem_flags(), src, src_off);
+        let src_off = src_base.checked_add(offset).ok_or_else(|| {
+            JitError::CompilationFailed("chunked copy src offset overflow".into())
+        })?;
+        let dst_off = dst_base.checked_add(offset).ok_or_else(|| {
+            JitError::CompilationFailed("chunked copy dst offset overflow".into())
+        })?;
+        let val = bcx
+            .ins()
+            .load(types::I64, unaligned_mem_flags(), src, src_off);
         bcx.ins().store(unaligned_mem_flags(), val, dst, dst_off);
         // Advance cursor by 8 bytes after checking `offset + 8` stays within `i32`.
         offset = offset
@@ -166,13 +172,15 @@ pub(super) fn emit_chunked_copy(
 
     // 2. Copy 4-byte (32-bit) chunk when `4 <= rem <= 7`.
     if rem >= 4 {
-        let src_off = src_base
-            .checked_add(offset)
-            .ok_or_else(|| JitError::CompilationFailed("chunked copy src offset overflow".into()))?;
-        let dst_off = dst_base
-            .checked_add(offset)
-            .ok_or_else(|| JitError::CompilationFailed("chunked copy dst offset overflow".into()))?;
-        let val = bcx.ins().load(types::I32, unaligned_mem_flags(), src, src_off);
+        let src_off = src_base.checked_add(offset).ok_or_else(|| {
+            JitError::CompilationFailed("chunked copy src offset overflow".into())
+        })?;
+        let dst_off = dst_base.checked_add(offset).ok_or_else(|| {
+            JitError::CompilationFailed("chunked copy dst offset overflow".into())
+        })?;
+        let val = bcx
+            .ins()
+            .load(types::I32, unaligned_mem_flags(), src, src_off);
         bcx.ins().store(unaligned_mem_flags(), val, dst, dst_off);
         // Advance cursor by 4 bytes so remaining `0..=3` bytes follow immediately.
         offset = offset
@@ -183,13 +191,15 @@ pub(super) fn emit_chunked_copy(
 
     // 3. Copy 2-byte (16-bit) chunk when `2 <= rem <= 3`.
     if rem >= 2 {
-        let src_off = src_base
-            .checked_add(offset)
-            .ok_or_else(|| JitError::CompilationFailed("chunked copy src offset overflow".into()))?;
-        let dst_off = dst_base
-            .checked_add(offset)
-            .ok_or_else(|| JitError::CompilationFailed("chunked copy dst offset overflow".into()))?;
-        let val = bcx.ins().load(types::I16, unaligned_mem_flags(), src, src_off);
+        let src_off = src_base.checked_add(offset).ok_or_else(|| {
+            JitError::CompilationFailed("chunked copy src offset overflow".into())
+        })?;
+        let dst_off = dst_base.checked_add(offset).ok_or_else(|| {
+            JitError::CompilationFailed("chunked copy dst offset overflow".into())
+        })?;
+        let val = bcx
+            .ins()
+            .load(types::I16, unaligned_mem_flags(), src, src_off);
         bcx.ins().store(unaligned_mem_flags(), val, dst, dst_off);
         // Advance cursor by 2 bytes, leaving at most 1 trailing byte.
         offset = offset
@@ -200,14 +210,16 @@ pub(super) fn emit_chunked_copy(
 
     // 4. Copy 1-byte (8-bit) tail when `total_bytes` is odd (`rem == 1`).
     if rem == 1 {
-        let src_off = src_base
-            .checked_add(offset)
-            .ok_or_else(|| JitError::CompilationFailed("chunked copy src offset overflow".into()))?;
-        let dst_off = dst_base
-            .checked_add(offset)
-            .ok_or_else(|| JitError::CompilationFailed("chunked copy dst offset overflow".into()))?;
+        let src_off = src_base.checked_add(offset).ok_or_else(|| {
+            JitError::CompilationFailed("chunked copy src offset overflow".into())
+        })?;
+        let dst_off = dst_base.checked_add(offset).ok_or_else(|| {
+            JitError::CompilationFailed("chunked copy dst offset overflow".into())
+        })?;
         // Single-byte unaligned load/store completes the copy.
-        let val = bcx.ins().load(types::I8, unaligned_mem_flags(), src, src_off);
+        let val = bcx
+            .ins()
+            .load(types::I8, unaligned_mem_flags(), src, src_off);
         bcx.ins().store(unaligned_mem_flags(), val, dst, dst_off);
     }
 

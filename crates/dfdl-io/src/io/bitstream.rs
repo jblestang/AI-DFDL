@@ -62,9 +62,8 @@
 //! - [DFDL 1.0 §12.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570149) — Length Properties and bit-length bounds
 //! - [DFDL 1.0 §13.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570168) — Binary Numbers
 
-
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::io::traits::{BitOrder, ByteOrder, ByteSink, ByteSource, Checkpoint};
+use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_types::BitOffset;
 
 /// Computes a right-aligned `u64` bitmask with the lowest `n` bits set to `1`.
@@ -175,7 +174,6 @@ impl<S: ByteSource> BitReader<S> {
 }
 
 impl<S: ByteSource + ?Sized> BitReader<S> {
-
     /// Marks whether this reader operates on a mid-document bounded sub-stream.
     ///
     /// When `not_doc_eof` is `true`, `is_document_eof()` and `reaches_document_eof_after_bytes()`
@@ -219,6 +217,9 @@ impl<S: ByteSource + ?Sized> BitReader<S> {
     /// # Normative References
     ///
     /// - [DFDL 1.0 §11.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570140) — Bit Order
+    ///
+    /// Prefer [`Self::try_set_bit_order`] for schema-driven transitions where DFDL 1.0 §11.4
+    /// requires byte alignment before switching bit order.
     #[inline]
     pub fn set_bit_order(&mut self, bit_order: BitOrder) {
         if bit_order != self.bit_order {
@@ -226,6 +227,30 @@ impl<S: ByteSource + ?Sized> BitReader<S> {
             let _ = self.rewind_unread_whole_bytes();
             self.bit_order = bit_order;
         }
+    }
+
+    /// Switches `dfdl:bitOrder`, enforcing DFDL 1.0 §11.4 byte-boundary alignment.
+    ///
+    /// # Arguments
+    ///
+    /// * `bit_order` - New `dfdl:bitOrder` to apply to subsequent reads.
+    ///
+    /// # Errors
+    ///
+    /// Returns `DFDLErrorKind::Parse` when switching bit order at a non-byte-aligned bit offset.
+    ///
+    /// # Normative References
+    ///
+    /// - [DFDL 1.0 §11.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570140) — Bit Order
+    pub fn try_set_bit_order(&mut self, bit_order: BitOrder) -> DFDLResult<()> {
+        if bit_order != self.bit_order && !self.position().0.is_multiple_of(8) {
+            return Err(DFDLError::new_static(
+                DFDLErrorKind::Parse,
+                "Parse Error: dfdl:bitOrder may only change on a byte boundary",
+            ));
+        }
+        self.set_bit_order(bit_order);
+        Ok(())
     }
 
     /// Rewinds whole unread bytes buffered in `bit_buf` back onto `self.source`, keeping
@@ -837,7 +862,9 @@ impl<S: ByteSource + ?Sized> BitReader<S> {
         if self.bits_in_buf > 0 {
             // Never discard past an active `bit_limit` inside a partially bounded byte.
             let drop_bits = match self.bit_limit {
-                Some(limit) => self.bits_in_buf.min(limit.saturating_sub(self.position().0)),
+                Some(limit) => self
+                    .bits_in_buf
+                    .min(limit.saturating_sub(self.position().0)),
                 None => self.bits_in_buf,
             };
             if drop_bits == self.bits_in_buf {
@@ -1008,7 +1035,8 @@ impl<S: ByteSource + ?Sized> BitReader<S> {
         self.bit_order = cp.bit_order;
         self.bit_buf = 0;
         self.bits_in_buf = 0;
-        self.source.set_position(BitOffset(byte_pos.saturating_mul(8)))?;
+        self.source
+            .set_position(BitOffset(byte_pos.saturating_mul(8)))?;
         // Replay any sub-byte bit offset so `bits_in_buf` holds the remaining bits of that byte.
         if rem_bits > 0 {
             let _ = self.read_bits(rem_bits)?;
@@ -1307,9 +1335,36 @@ impl<W: ByteSink + ?Sized> BitWriter<W> {
     /// # Normative References
     ///
     /// - [DFDL 1.0 §11.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570140) — Bit Order
+    ///
+    /// Callers switching `bit_order` MUST be byte-aligned (`bits_in_buf == 0`); prefer
+    /// [`Self::try_set_bit_order`] for schema-driven transitions per DFDL 1.0 §11.4.
     #[inline]
     pub fn set_bit_order(&mut self, bit_order: BitOrder) {
         self.bit_order = bit_order;
+    }
+
+    /// Switches `dfdl:bitOrder`, enforcing DFDL 1.0 §11.4 byte-boundary alignment.
+    ///
+    /// # Arguments
+    ///
+    /// * `bit_order` - New `dfdl:bitOrder` to apply to subsequent writes.
+    ///
+    /// # Errors
+    ///
+    /// Returns `DFDLErrorKind::Unparse` when switching bit order with staged sub-byte bits.
+    ///
+    /// # Normative References
+    ///
+    /// - [DFDL 1.0 §11.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570140) — Bit Order
+    pub fn try_set_bit_order(&mut self, bit_order: BitOrder) -> DFDLResult<()> {
+        if bit_order != self.bit_order && !self.position().0.is_multiple_of(8) {
+            return Err(DFDLError::new_static(
+                DFDLErrorKind::Unparse,
+                "Unparse Error: dfdl:bitOrder may only change on a byte boundary",
+            ));
+        }
+        self.set_bit_order(bit_order);
+        Ok(())
     }
 
     /// Returns the current 0-based logical bit position written so far, including `bit_offset_base`
@@ -1564,12 +1619,12 @@ impl<W: ByteSink + ?Sized> BitWriter<W> {
         Ok(())
     }
 
-    /// Flushes any partial sub-byte buffer by emitting `8 - bits_in_buf` fill bits set to `pad_bit`
-    /// (`0` or `1`) to reach the next whole-byte boundary.
+    /// Pads the active partial byte to the next byte boundary using bit-position-corresponding
+    /// bits from `fill_byte` per DFDL 1.0 §12.1.3.
     ///
     /// # Arguments
     ///
-    /// * `pad_bit` - Fill bit value (`0` writes zero bits; any non-zero value writes `1` bits).
+    /// * `fill_byte` - 8-bit `dfdl:fillByte` value whose corresponding bit positions fill the gap.
     ///
     /// # Errors
     ///
@@ -1577,20 +1632,31 @@ impl<W: ByteSink + ?Sized> BitWriter<W> {
     ///
     /// # Normative References
     ///
-    /// - [DFDL 1.0 §12.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570144) — Aligned Data and fill bytes
-    pub fn flush_align(&mut self, pad_bit: u8) -> DFDLResult<()> {
+    /// - [DFDL 1.0 §12.1.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570144) — `dfdl:fillByte`
+    pub fn flush_align_fill_byte(&mut self, fill_byte: u8) -> DFDLResult<()> {
         if self.bits_in_buf > 0 {
-            // Compute remaining bits (`1..=7`) needed to complete the active byte.
             let pad_count = 8usize.saturating_sub(self.bits_in_buf);
-            // Fill either with all zeros or all ones (`bit_mask_u64(pad_count)`).
-            let pad_val = if pad_bit == 0 {
-                0u64
-            } else {
-                bit_mask_u64(pad_count)
+            let mask = bit_mask_u64(pad_count);
+            // Bit position correspondence: MSBF trailing bits are the low `pad_count` bits;
+            // LSBF trailing bits are shifted right by `bits_in_buf`.
+            let pad_val = match self.bit_order {
+                BitOrder::MostSignificantBitFirst => u64::from(fill_byte) & mask,
+                BitOrder::LeastSignificantBitFirst => {
+                    (u64::from(fill_byte) >> self.bits_in_buf) & mask
+                }
             };
             self.write_bits(pad_val, pad_count)?;
         }
         Ok(())
+    }
+
+    /// Pads the active partial byte to the next byte boundary using repeated `0` (`pad_bit == 0`)
+    /// or `1` (`pad_bit != 0`) fill bits.
+    ///
+    /// Delegates to [`Self::flush_align_fill_byte`].
+    pub fn flush_align(&mut self, pad_bit: u8) -> DFDLResult<()> {
+        let fill_byte = if pad_bit == 0 { 0x00 } else { 0xFF };
+        self.flush_align_fill_byte(fill_byte)
     }
 
     /// Flushes any unwritten sub-byte bits into `sink` using `0` pad bits.
@@ -1749,9 +1815,8 @@ mod tests {
     fn test_bitstream_lookahead_and_limits() {
         // Arrange: 18-byte buffer allowing >128-bit lookahead tests.
         let data = [
-            0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88,
-            0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x00,
-            0x12, 0x34,
+            0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE,
+            0xFF, 0x00, 0x12, 0x34,
         ];
         let src = SliceByteSource::new(&data);
         let mut reader =
@@ -1767,7 +1832,9 @@ mod tests {
 
         // Read > 64 bits returns ImplementationLimit error
         let err_read_large = reader.read_bits(65);
-        assert!(matches!(err_read_large, Err(ref e) if e.kind == DFDLErrorKind::ImplementationLimit));
+        assert!(
+            matches!(err_read_large, Err(ref e) if e.kind == DFDLErrorKind::ImplementationLimit)
+        );
 
         // Act & Assert: lookahead preserves `position()` across 16-bit, offset, and 72-bit windows.
         // Lookahead <= 64 bits with 0 offset
@@ -1788,7 +1855,9 @@ mod tests {
         // Assert: lookahead > 128 bits fails with `ImplementationLimit`; past EOF fails with `Parse`.
         // Lookahead > 128 bits returns ImplementationLimit error
         let err_la_overflow = reader.lookahead_bits(0, 129);
-        assert!(matches!(err_la_overflow, Err(ref e) if e.kind == DFDLErrorKind::ImplementationLimit));
+        assert!(
+            matches!(err_la_overflow, Err(ref e) if e.kind == DFDLErrorKind::ImplementationLimit)
+        );
 
         // Lookahead beyond stream end returns Parse error (insufficient bits)
         let err_la_insufficient = reader.lookahead_bits(64, 128);
@@ -1802,7 +1871,10 @@ mod tests {
             reader.skip_bits(offset).unwrap();
             let expected = reader.read_bits(bits).unwrap() as u128;
             reader.rollback(cp).unwrap();
-            assert_eq!(got, expected, "MSBF lookahead mismatch for ({offset}, {bits})");
+            assert_eq!(
+                got, expected,
+                "MSBF lookahead mismatch for ({offset}, {bits})"
+            );
         }
 
         // Verify aligned LSBF sub-byte, cross-byte, and 64-bit fast path parity vs skip+read
@@ -1818,7 +1890,10 @@ mod tests {
             lsbf_reader.skip_bits(offset).unwrap();
             let expected = lsbf_reader.read_bits(bits).unwrap() as u128;
             lsbf_reader.rollback(cp).unwrap();
-            assert_eq!(got, expected, "LSBF lookahead mismatch for ({offset}, {bits})");
+            assert_eq!(
+                got, expected,
+                "LSBF lookahead mismatch for ({offset}, {bits})"
+            );
         }
     }
 
@@ -1859,7 +1934,9 @@ mod tests {
 
         // Write > 64 bits returns ImplementationLimit error
         let err_write_large = writer.write_bits(1, 65);
-        assert!(matches!(err_write_large, Err(ref e) if e.kind == DFDLErrorKind::ImplementationLimit));
+        assert!(
+            matches!(err_write_large, Err(ref e) if e.kind == DFDLErrorKind::ImplementationLimit)
+        );
 
         // Act & Assert: aligned bulk `write_bytes` delegates cleanly to `VecByteSink`.
         // Test write_bytes aligned
@@ -1869,7 +1946,10 @@ mod tests {
             ByteOrder::BigEndian,
         );
         aligned_writer.write_bytes(b"hello world").unwrap();
-        assert_eq!(aligned_writer.into_sink().into_vec().as_slice(), b"hello world");
+        assert_eq!(
+            aligned_writer.into_sink().into_vec().as_slice(),
+            b"hello world"
+        );
 
         // Act & Assert: unaligned `write_bytes` packs bit-shifted bytes between sub-byte writes.
         // Test write_bytes unaligned
@@ -1883,7 +1963,10 @@ mod tests {
         unaligned_writer.write_bits(0b11100, 5).unwrap();
         // 3 bits (101) + 8 bits (10101010) + 8 bits (01010101) + 5 bits (11100) = 24 bits (3 bytes)
         // 101_10101 010_01010 101_11100 = 0xB5, 0x4A, 0xBC
-        assert_eq!(unaligned_writer.into_sink().into_vec().as_slice(), &[0xB5, 0x4A, 0xBC]);
+        assert_eq!(
+            unaligned_writer.into_sink().into_vec().as_slice(),
+            &[0xB5, 0x4A, 0xBC]
+        );
     }
 
     /// Verifies sub-byte bit extraction order for both MSBF and LSBF within a single byte.
@@ -1895,7 +1978,11 @@ mod tests {
         // Read 5 bits: 0b01001 (9), bits_in_buf becomes 1
         // Read 1 bit : 0b0 (0), bits_in_buf becomes 0
         let data_msbf = [0b1101_0010u8];
-        let mut r_msbf = BitReader::new(SliceByteSource::new(&data_msbf), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
+        let mut r_msbf = BitReader::new(
+            SliceByteSource::new(&data_msbf),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
         assert_eq!(r_msbf.read_bits(2).unwrap(), 0b11);
         assert_eq!(r_msbf.read_bits(5).unwrap(), 0b01001);
         assert_eq!(r_msbf.read_bits(1).unwrap(), 0b0);
@@ -1908,7 +1995,11 @@ mod tests {
         // Read 3 bits: 0b100 (4)
         // Read 3 bits: 0b110 (6)
         let data_lsbf = [0b1101_0010u8];
-        let mut r_lsbf = BitReader::new(SliceByteSource::new(&data_lsbf), BitOrder::LeastSignificantBitFirst, ByteOrder::LittleEndian);
+        let mut r_lsbf = BitReader::new(
+            SliceByteSource::new(&data_lsbf),
+            BitOrder::LeastSignificantBitFirst,
+            ByteOrder::LittleEndian,
+        );
         assert_eq!(r_lsbf.read_bits(2).unwrap(), 0b10);
         assert_eq!(r_lsbf.read_bits(3).unwrap(), 0b100);
         assert_eq!(r_lsbf.read_bits(3).unwrap(), 0b110);
@@ -1964,8 +2055,7 @@ mod tests {
         // Reading 61 bits starting from an unaligned 3-bit offset across the 64-bit accumulator refill seam
         assert_eq!(r.read_bits(3).unwrap(), 0b000);
         let wide61 = r.read_bits(61).unwrap();
-        let expected_wide61 =
-            ((0x0Fu64 & 0x1F) << 56) | 0x12_3456_789A_BCDEu64;
+        let expected_wide61 = ((0x0Fu64 & 0x1F) << 56) | 0x12_3456_789A_BCDEu64;
         assert_eq!(wide61, expected_wide61);
         assert!(r.is_byte_aligned());
         assert_eq!(r.position().0, 88);
@@ -1996,12 +2086,16 @@ mod tests {
         // Arrange: 17-byte payload (> 2 chunks of 7 bytes) + 64-bit integer written unaligned.
         // MSBF: 3 bits + 64 bits + 17 bytes slice + 5 bits align = 200 bits (25 bytes), roundtrip via BitReader
         let payload_bytes: [u8; 17] = [
-            0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF,
-            0x10, 0x32, 0x54, 0x76, 0x98, 0xBA, 0xDC, 0xFE, 0x5A,
+            0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF, 0x10, 0x32, 0x54, 0x76, 0x98, 0xBA,
+            0xDC, 0xFE, 0x5A,
         ];
         let val64 = 0xDEAD_BEEF_CAFE_BABEu64;
         // Act (MSBF): write 3-bit prefix, split 64-bit value, 17-byte payload, and align.
-        let mut w_msb = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
+        let mut w_msb = BitWriter::new(
+            VecByteSink::new(),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
         w_msb.write_bits(0b101, 3).unwrap();
         w_msb.write_bits(val64, 64).unwrap();
         w_msb.write_bytes(&payload_bytes).unwrap();
@@ -2022,7 +2116,11 @@ mod tests {
 
         // Act (LSBF): repeat identical unaligned write sequence under LSBF ordering.
         // LSBF: same pattern in LSBF
-        let mut w_lsb = BitWriter::new(VecByteSink::new(), BitOrder::LeastSignificantBitFirst, ByteOrder::LittleEndian);
+        let mut w_lsb = BitWriter::new(
+            VecByteSink::new(),
+            BitOrder::LeastSignificantBitFirst,
+            ByteOrder::LittleEndian,
+        );
         w_lsb.write_bits(0b101, 3).unwrap();
         w_lsb.write_bits(val64, 64).unwrap();
         w_lsb.write_bytes(&payload_bytes).unwrap();
@@ -2091,7 +2189,11 @@ mod tests {
         // Sub-case 1 (P0-2): failed `read_bits` leaves remaining 2 buffered bits intact.
         // P0-2: BitReader::read_bits does not consume buffered bits when insufficient bits remain.
         let src_ab = SliceByteSource::new(&[0b1010_1011]);
-        let mut r_6 = BitReader::new(src_ab, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
+        let mut r_6 = BitReader::new(
+            src_ab,
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
         assert_eq!(r_6.read_bits(6).unwrap(), 0b101010);
         assert_eq!(r_6.position().0, 6);
         assert!(r_6.read_bits(6).is_err());
@@ -2138,7 +2240,6 @@ mod tests {
         sub_w.flush().unwrap();
         let raw = sub_w.into_sink().into_vec();
         assert_eq!(raw, alloc::vec![0b0001_1010, 0x0B]);
-
     }
 
     /// Verifies that an unaligned `BitReader::read_bytes` failure on short input rolls back
@@ -2160,5 +2261,51 @@ mod tests {
         assert_eq!(r.read_bits(5).unwrap(), 0b0_1011);
         assert_eq!(r.read_bits(8).unwrap(), 0xCD);
     }
-}
 
+    /// Verifies `try_set_bit_order` enforces DFDL §11.4 byte-boundary alignment and
+    /// `flush_align_fill_byte` applies bit-position correspondence for both MSBF and LSBF.
+    #[test]
+    fn test_try_set_bit_order_and_flush_align_fill_byte() {
+        let mut r = BitReader::new(
+            SliceByteSource::new(&[0xAB, 0xCD]),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        assert!(r
+            .try_set_bit_order(BitOrder::LeastSignificantBitFirst)
+            .is_ok());
+        assert_eq!(r.read_bits(3).unwrap(), 0b011);
+        assert!(r
+            .try_set_bit_order(BitOrder::MostSignificantBitFirst)
+            .is_err());
+
+        let mut w_msb = BitWriter::new(
+            VecByteSink::new(),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        assert!(w_msb
+            .try_set_bit_order(BitOrder::LeastSignificantBitFirst)
+            .is_ok());
+        assert!(w_msb
+            .try_set_bit_order(BitOrder::MostSignificantBitFirst)
+            .is_ok());
+        // Write 3 high bits `110` then fill remaining 5 low bits from 0xAB (1010_1011 -> 0_1011).
+        w_msb.write_bits(0b110, 3).unwrap();
+        assert!(w_msb
+            .try_set_bit_order(BitOrder::LeastSignificantBitFirst)
+            .is_err());
+        w_msb.flush_align_fill_byte(0xAB).unwrap();
+        assert_eq!(w_msb.into_sink().into_vec(), alloc::vec![0b1100_1011]);
+
+        let mut w_lsb = BitWriter::new(
+            VecByteSink::new(),
+            BitOrder::LeastSignificantBitFirst,
+            ByteOrder::LittleEndian,
+        );
+        // Write 3 low bits `110` then fill remaining 5 high bits from 0xAB (1010_1011 -> 1010_1).
+        w_lsb.write_bits(0b110, 3).unwrap();
+        w_lsb.flush_align_fill_byte(0xAB).unwrap();
+        assert_eq!(w_lsb.into_sink().into_vec(), alloc::vec![0b1010_1110]);
+    }
+}

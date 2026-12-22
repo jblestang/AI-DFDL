@@ -30,20 +30,20 @@ while [[ $# -gt 0 ]]; do
             shift
             ;;
         --html)
-            FORMAT_FLAGS+=("--html")
+            FORMAT_FLAGS=("--html")
             shift
             ;;
         --open)
-            FORMAT_FLAGS+=("--html" "--open")
+            FORMAT_FLAGS=("--html" "--open")
             OPEN_BROWSER=1
             shift
             ;;
         --lcov)
-            FORMAT_FLAGS+=("--lcov")
+            FORMAT_FLAGS=("--lcov")
             shift
             ;;
         --json)
-            FORMAT_FLAGS+=("--json")
+            FORMAT_FLAGS=("--json")
             shift
             ;;
         -h|--help)
@@ -58,8 +58,15 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+REPORT_KIND="summary"
 if [[ ${#FORMAT_FLAGS[@]} -eq 0 ]]; then
     FORMAT_FLAGS=("--summary-only")
+elif [[ " ${FORMAT_FLAGS[*]} " =~ " --html " ]]; then
+    REPORT_KIND="html"
+elif [[ " ${FORMAT_FLAGS[*]} " =~ " --lcov " ]]; then
+    REPORT_KIND="lcov"
+elif [[ " ${FORMAT_FLAGS[*]} " =~ " --json " ]]; then
+    REPORT_KIND="json"
 fi
 
 # Vérification de l'installation de cargo-llvm-cov
@@ -76,34 +83,62 @@ echo "AI-DFDL — Calcul de Couverture de Code"
 echo "Mode sélectionné : ${MODE}"
 echo "=============================================================================="
 
+# Builds format-specific output path flags compatible with `cargo-llvm-cov` (`AUD-F19`).
+build_output_flags() {
+    local dir="$1"
+    OUT_FLAGS=()
+    case "${REPORT_KIND}" in
+        html)
+            OUT_FLAGS=("--output-dir" "${dir}")
+            ;;
+        lcov)
+            OUT_FLAGS=("--output-path" "${dir}/lcov.info")
+            ;;
+        json)
+            OUT_FLAGS=("--output-path" "${dir}/coverage.json")
+            ;;
+        summary)
+            ;;
+    esac
+}
+
 case "${MODE}" in
     unit)
         OUTPUT_DIR="target/llvm-cov/unit"
         mkdir -p "${OUTPUT_DIR}"
+        build_output_flags "${OUTPUT_DIR}"
         echo "Exécution des tests unitaires du workspace..."
-        cargo llvm-cov --workspace "${EXCLUDES[@]}" "${FORMAT_FLAGS[@]}" --output-dir "${OUTPUT_DIR}"
+        cargo llvm-cov --workspace "${EXCLUDES[@]}" "${FORMAT_FLAGS[@]}" ${OUT_FLAGS[@]+"${OUT_FLAGS[@]}"} \
+            -- --skip test_apache_daffodil_official_tdml_suite --skip test_dfdlschema_jpeg
         ;;
     conformance)
         OUTPUT_DIR="target/llvm-cov/conformance"
         mkdir -p "${OUTPUT_DIR}"
-        echo "Exécution de la suite officielle de conformance Apache Daffodil TDML (4 336 tests)..."
-        cargo llvm-cov test test_apache_daffodil_official_tdml_suite \
+        build_output_flags "${OUTPUT_DIR}"
+        echo "Exécution de la suite officielle de conformance Apache Daffodil TDML (4 687 tests)..."
+        cargo llvm-cov clean --profraw-only
+        cargo llvm-cov test -p dfdl-tests --lib tests::tdml_core::test_apache_daffodil_official_tdml_suite \
             --release \
-            "${EXCLUDES[@]}" \
+            --no-report \
+            -- --exact
+        cargo llvm-cov report \
+            --release \
+            --ignore-filename-regex 'crates/dfdl-tests/' \
             "${FORMAT_FLAGS[@]}" \
-            --output-dir "${OUTPUT_DIR}" \
-            -- --ignored
+            ${OUT_FLAGS[@]+"${OUT_FLAGS[@]}"}
         ;;
     all|combined)
         OUTPUT_DIR="target/llvm-cov/combined"
         mkdir -p "${OUTPUT_DIR}"
+        build_output_flags "${OUTPUT_DIR}"
         echo "Exécution combinée des tests unitaires et de la conformance TDML..."
         cargo llvm-cov test \
+            --workspace \
             --release \
             "${EXCLUDES[@]}" \
             "${FORMAT_FLAGS[@]}" \
-            --output-dir "${OUTPUT_DIR}" \
-            -- --include-ignored
+            ${OUT_FLAGS[@]+"${OUT_FLAGS[@]}"} \
+            -- --skip test_dfdlschema_jpeg
         ;;
 esac
 

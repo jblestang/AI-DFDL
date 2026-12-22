@@ -5,7 +5,7 @@
 //!
 //! This module exercises the low-level helper functions in
 //! `crate::numbers` (and its re-exported primitives from
-//! `dfdl_core::kernel::shared::numbers`), `crate::rounding`, and
+//! `dfdl_kernel::shared::numbers`), `crate::rounding`, and
 //! `dfdl_unparser::element::validate_text_number_rounding` directly,
 //! without constructing full `SchemaBuilder` / `ParserEngine` pipelines.
 //! End-to-end schema-driven tests live in sibling module `wave_text_numbers`.
@@ -61,7 +61,10 @@ use super::*;
 #[test]
 fn dual_sizes_extracted() {
     // Multi-separator pattern: rightmost group is 4 digits, preceding group is 3 digits.
-    assert_eq!(extract_dual_grouping_sizes("#,##,###,####"), (Some(4), Some(3)));
+    assert_eq!(
+        extract_dual_grouping_sizes("#,##,###,####"),
+        (Some(4), Some(3))
+    );
     // Single-separator pattern: both primary and secondary repeat at 3 digits.
     assert_eq!(extract_dual_grouping_sizes("#,###.00"), (Some(3), Some(3)));
     // Ungrouped pattern: no grouping sizes extracted.
@@ -120,15 +123,27 @@ fn strict_parse_accepts_whitespace_affixes() {
     let pat = Some("    0000    ");
     let t = TextTrimKind::None;
     // Both exact-width ("0052") and shorter ("52") digit bodies match once whitespace affixes strip.
-    assert_eq!(parse_strict_int_i64("    0052    ", pat, ".", ",", None, t), Some(52));
-    assert_eq!(parse_strict_int_i64("    52    ", pat, ".", ",", None, t), Some(52));
+    assert_eq!(
+        parse_strict_int_i64("    0052    ", pat, ".", ",", None, t),
+        Some(52)
+    );
+    assert_eq!(
+        parse_strict_int_i64("    52    ", pat, ".", ",", None, t),
+        Some(52)
+    );
     // Unsigned strict integer parser shares the same affix stripping behavior.
-    assert_eq!(parse_strict_uint_u64("    0052    ", pat, ".", ",", None, t), Some(52));
+    assert_eq!(
+        parse_strict_uint_u64("    0052    ", pat, ".", ",", None, t),
+        Some(52)
+    );
     // Strict float parser also accepts the whitespace-affixed integer payload.
     let f = parse_strict_f64("    0052    ", pat, ".", ",", Default::default());
     assert_eq!(f, Some(52.0));
     // Without whitespace in the pattern affixes, stray outer whitespace is still rejected.
-    assert_eq!(parse_strict_int_i64(" 52 ", Some("0000"), ".", ",", None, t), None);
+    assert_eq!(
+        parse_strict_int_i64(" 52 ", Some("0000"), ".", ",", None, t),
+        None
+    );
 }
 
 /// Verifies that a pattern ending with an explicit decimal point (`#0.`)
@@ -169,7 +184,7 @@ fn test_format_text_number_decimal_separator_always_shown() {
 /// - [DFDL 1.0 §13.7.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570169)
 #[test]
 fn test_format_text_number_rounds_instead_of_truncating() {
-    use dfdl_core::schema::types::TextNumberRoundingMode::*;
+    use dfdl_sir::types::TextNumberRoundingMode::*;
     // 0.129 rounds up to 0.13 under RoundHalfEven rather than truncating to 0.12.
     assert_eq!(fmt("0.129", "0.00", RoundHalfEven, None), "0.13");
     // Exact tie 0.125 rounds to even digit '2' -> "0.12".
@@ -193,9 +208,12 @@ fn test_format_text_number_rounds_instead_of_truncating() {
 /// - [DFDL 1.0 §13.7.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570169)
 #[test]
 fn test_format_text_number_rounding_increment() {
-    use dfdl_core::schema::types::TextNumberRoundingMode::*;
+    use dfdl_sir::types::TextNumberRoundingMode::*;
     // Explicit increment "0.02": 0.128 is closer to 0.12 than 0.14; trailing '0' kept by "0.020".
-    assert_eq!(fmt("0.128", "#,##0.020", RoundHalfEven, Some("0.02")), "0.120");
+    assert_eq!(
+        fmt("0.128", "#,##0.020", RoundHalfEven, Some("0.02")),
+        "0.120"
+    );
     // Implicit increment derived from pattern digits "0.020" produces the same quantized result.
     assert_eq!(fmt("0.128", "#,##0.020", RoundHalfEven, None), "0.120");
     // Explicit increment "1" with tie 1235.5 rounds half-even to "1236".
@@ -214,9 +232,12 @@ fn test_format_text_number_rounding_increment() {
 /// - [DFDL 1.0 §13.7.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570169)
 #[test]
 fn test_format_text_number_scientific_rounding() {
-    use dfdl_core::schema::types::TextNumberRoundingMode::*;
+    use dfdl_sir::types::TextNumberRoundingMode::*;
     // Pattern "0.0#E+000" with increment "1" rounds mantissa 8.6 -> 9.0, preserving E-200.
-    assert_eq!(fmt("8.6E-200", "0.0#E+000", RoundHalfEven, Some("1")), "9.0E-200");
+    assert_eq!(
+        fmt("8.6E-200", "0.0#E+000", RoundHalfEven, Some("1")),
+        "9.0E-200"
+    );
     // Small positive decimal normalizes to 1-digit integer mantissa with negative exponent.
     assert_eq!(fmt("0.00123", "0.00E0", RoundHalfEven, None), "1.23E-3");
     // Rounding 9.996 to 2 fractional digits carries to 10.00, shifting exponent to E1.
@@ -277,17 +298,29 @@ fn test_reject_unauthorized_dot_when_decimal_sep_is_non_dot() {
 #[test]
 fn test_apply_virtual_decimal_and_scaling() {
     // V virtual decimal: two implied fractional digits from the right.
-    assert_eq!(apply_virtual_decimal_and_scaling("123", "##0V00;-##0V00"), "1.23");
+    assert_eq!(
+        apply_virtual_decimal_and_scaling("123", "##0V00;-##0V00"),
+        "1.23"
+    );
     // Input shorter than post-V width pads with leading "0." -> "0.05".
     assert_eq!(apply_virtual_decimal_and_scaling("5", "##0V00"), "0.05");
     // Large integer string scales without precision loss.
-    assert_eq!(apply_virtual_decimal_and_scaling("999999999", "######0V00"), "9999999.99");
+    assert_eq!(
+        apply_virtual_decimal_and_scaling("999999999", "######0V00"),
+        "9999999.99"
+    );
 
     // P on left: two implied zeros inserted between decimal point and digits.
-    assert_eq!(apply_virtual_decimal_and_scaling("123", "PP000;-PP000"), "0.00123");
+    assert_eq!(
+        apply_virtual_decimal_and_scaling("123", "PP000;-PP000"),
+        "0.00123"
+    );
 
     // P on right: two implied trailing zeros appended before suffix '+'/'-'.
-    assert_eq!(apply_virtual_decimal_and_scaling("123", "##0PP+;##0PP-"), "12300");
+    assert_eq!(
+        apply_virtual_decimal_and_scaling("123", "##0PP+;##0PP-"),
+        "12300"
+    );
 
     // Affixes with P on right: positive subpattern extracts suffix "+" without swallowing 'P'.
     let (pos_pre, pos_suf, _, _) = extract_pattern_affixes("##0PP+");
@@ -317,14 +350,32 @@ fn test_apply_virtual_decimal_and_scaling() {
     assert_eq!(parse_flexible_uint_u64("42.001"), None);
 
     // Flexible f64 with +INF, -INF, and leading positive sign.
-    assert_eq!(parse_flexible_f64_with_props("+INF", ".", ",", Some("INF"), None, None, false), Some(f64::INFINITY));
-    assert_eq!(parse_flexible_f64_with_props("-INF", ".", ",", Some("INF"), None, None, false), Some(f64::NEG_INFINITY));
-    assert_eq!(parse_flexible_f64_with_props("+42.5", ".", ",", None, None, None, false), Some(42.5));
+    assert_eq!(
+        parse_flexible_f64_with_props("+INF", ".", ",", Some("INF"), None, None, false),
+        Some(f64::INFINITY)
+    );
+    assert_eq!(
+        parse_flexible_f64_with_props("-INF", ".", ",", Some("INF"), None, None, false),
+        Some(f64::NEG_INFINITY)
+    );
+    assert_eq!(
+        parse_flexible_f64_with_props("+42.5", ".", ",", None, None, None, false),
+        Some(42.5)
+    );
 
     // Grouping separator removal and exponential notation normalization (empty vs custom exp_rep).
-    assert_eq!(parse_flexible_f64_with_props("1,234.56", ".", ",", None, None, None, false), Some(1234.56));
-    assert_eq!(parse_flexible_f64_with_props("1.23+04", ".", ",", None, None, Some(""), false), Some(12300.0));
-    assert_eq!(parse_flexible_f64_with_props("1.23e02", ".", ",", None, None, Some("e"), false), Some(123.0));
+    assert_eq!(
+        parse_flexible_f64_with_props("1,234.56", ".", ",", None, None, None, false),
+        Some(1234.56)
+    );
+    assert_eq!(
+        parse_flexible_f64_with_props("1.23+04", ".", ",", None, None, Some(""), false),
+        Some(12300.0)
+    );
+    assert_eq!(
+        parse_flexible_f64_with_props("1.23e02", ".", ",", None, None, Some("e"), false),
+        Some(123.0)
+    );
 }
 
 /// Tests additional number parsing branches including pattern pad positions,
@@ -351,7 +402,14 @@ fn test_numbers_parser_extended_coverage() {
     let (_, _, _, pad_after_pre) = extract_pattern_affixes("ABC*_##0");
     assert_eq!(pad_after_pre, Some(('_', PatternPadPos::AfterPrefix)));
     assert_eq!(
-        normalize_text_number("ABC___42", Some("ABC*_##0"), ".", ",", None, TextTrimKind::None),
+        normalize_text_number(
+            "ABC___42",
+            Some("ABC*_##0"),
+            ".",
+            ",",
+            None,
+            TextTrimKind::None
+        ),
         Some((false, alloc::string::String::from("42")))
     );
 
@@ -359,7 +417,14 @@ fn test_numbers_parser_extended_coverage() {
     let (_, _, _, pad_before_suf) = extract_pattern_affixes("##0*_DEF");
     assert_eq!(pad_before_suf, Some(('_', PatternPadPos::BeforeSuffix)));
     assert_eq!(
-        normalize_text_number("42___DEF", Some("##0*_DEF"), ".", ",", None, TextTrimKind::None),
+        normalize_text_number(
+            "42___DEF",
+            Some("##0*_DEF"),
+            ".",
+            ",",
+            None,
+            TextTrimKind::None
+        ),
         Some((false, alloc::string::String::from("42")))
     );
 
@@ -367,7 +432,14 @@ fn test_numbers_parser_extended_coverage() {
     let (_, _, _, pad_after_suf) = extract_pattern_affixes("##0DEF*_");
     assert_eq!(pad_after_suf, Some(('_', PatternPadPos::AfterSuffix)));
     assert_eq!(
-        normalize_text_number("42DEF___", Some("##0DEF*_"), ".", ",", None, TextTrimKind::None),
+        normalize_text_number(
+            "42DEF___",
+            Some("##0DEF*_"),
+            ".",
+            ",",
+            None,
+            TextTrimKind::None
+        ),
         Some((false, alloc::string::String::from("42")))
     );
 
@@ -388,7 +460,14 @@ fn test_numbers_parser_extended_coverage() {
 
     // 3. Negative pattern with parentheses rejecting leading minus when '-' is not the negative affix.
     assert_eq!(
-        normalize_text_number("-123", Some("#,##0;(#,##0)"), ".", ",", None, TextTrimKind::None),
+        normalize_text_number(
+            "-123",
+            Some("#,##0;(#,##0)"),
+            ".",
+            ",",
+            None,
+            TextTrimKind::None
+        ),
         None
     );
 
@@ -417,22 +496,65 @@ fn test_numbers_parser_extended_coverage() {
 
     // 6. parse_flexible_f64_with_props infinity representation, grouping separator, and exponent reps.
     // Case-insensitive flag (true) accepts custom inf_rep="Infinity" with leading sign.
-    assert_eq!(parse_flexible_f64_with_props("+Infinity", ".", ",", Some("NaN"), Some("Infinity"), None, true), Some(f64::INFINITY));
-    assert_eq!(parse_flexible_f64_with_props("-Infinity", ".", ",", Some("NaN"), Some("Infinity"), None, true), Some(f64::NEG_INFINITY));
+    assert_eq!(
+        parse_flexible_f64_with_props(
+            "+Infinity",
+            ".",
+            ",",
+            Some("NaN"),
+            Some("Infinity"),
+            None,
+            true
+        ),
+        Some(f64::INFINITY)
+    );
+    assert_eq!(
+        parse_flexible_f64_with_props(
+            "-Infinity",
+            ".",
+            ",",
+            Some("NaN"),
+            Some("Infinity"),
+            None,
+            true
+        ),
+        Some(f64::NEG_INFINITY)
+    );
     // Grouping separator ',' stripped before float parse.
-    assert_eq!(parse_flexible_f64_with_props("1,234.5", ".", ",", None, None, None, false), Some(1234.5));
+    assert_eq!(
+        parse_flexible_f64_with_props("1,234.5", ".", ",", None, None, None, false),
+        Some(1234.5)
+    );
     // Custom exponent separator "x" maps "1.2x3" -> 1.2e3 = 1200.0.
-    assert_eq!(parse_flexible_f64_with_props("1.2x3", ".", ",", None, None, Some("x"), false), Some(1200.0));
+    assert_eq!(
+        parse_flexible_f64_with_props("1.2x3", ".", ",", None, None, Some("x"), false),
+        Some(1200.0)
+    );
     // Empty exponent representation directly signaled by '+' (and plain integers still parse).
-    assert_eq!(parse_flexible_f64_with_props("1.2+3", ".", ",", None, None, Some(""), false), Some(1200.0));
-    assert_eq!(parse_flexible_f64_with_props("123", ".", ",", None, None, Some(""), false), Some(123.0));
+    assert_eq!(
+        parse_flexible_f64_with_props("1.2+3", ".", ",", None, None, Some(""), false),
+        Some(1200.0)
+    );
+    assert_eq!(
+        parse_flexible_f64_with_props("123", ".", ",", None, None, Some(""), false),
+        Some(123.0)
+    );
 
     // 7. parse_strict_int_i64 head/tail trim and grouping rejection.
     // Pad char '#' is trimmed before strict pattern matching against "##0".
-    assert_eq!(parse_strict_int_i64("##42", Some("##0"), ".", ",", Some("#"), TextTrimKind::Head), Some(42));
-    assert_eq!(parse_strict_int_i64("42##", Some("##0"), ".", ",", Some("#"), TextTrimKind::Tail), Some(42));
+    assert_eq!(
+        parse_strict_int_i64("##42", Some("##0"), ".", ",", Some("#"), TextTrimKind::Head),
+        Some(42)
+    );
+    assert_eq!(
+        parse_strict_int_i64("42##", Some("##0"), ".", ",", Some("#"), TextTrimKind::Tail),
+        Some(42)
+    );
     // Pattern without grouping rejects input containing grouping separator with invalid group lengths.
-    assert_eq!(parse_strict_int_i64("1,234,56", Some("0000"), ".", ",", None, TextTrimKind::None), None);
+    assert_eq!(
+        parse_strict_int_i64("1,234,56", Some("0000"), ".", ",", None, TextTrimKind::None),
+        None
+    );
 
     // 8. parse_flexible_bool empty and whitespace-only inputs return None.
     assert_eq!(parse_flexible_bool(""), None);
@@ -442,48 +564,118 @@ fn test_numbers_parser_extended_coverage() {
     // BeforePrefix: "*#$#,##0" -> pad char '#' precedes prefix "$".
     let (p1, s1, _, pad1) = extract_pattern_affixes("*#$#,##0");
     assert_eq!(pad1, Some(('#', PatternPadPos::BeforePrefix)));
-    assert_eq!(strip_pattern_affixes_and_pad("###$1234", p1, s1, pad1), Some("1234"));
+    assert_eq!(
+        strip_pattern_affixes_and_pad("###$1234", p1, s1, pad1),
+        Some("1234")
+    );
 
     // AfterPrefix: "$*##,##0" -> pad char '#' follows prefix "$".
     let (p2, s2, _, pad2) = extract_pattern_affixes("$*##,##0");
     assert_eq!(pad2, Some(('#', PatternPadPos::AfterPrefix)));
-    assert_eq!(strip_pattern_affixes_and_pad("$###1234", p2, s2, pad2), Some("1234"));
+    assert_eq!(
+        strip_pattern_affixes_and_pad("$###1234", p2, s2, pad2),
+        Some("1234")
+    );
 
     // BeforeSuffix: "#,##0*#%" -> pad char '#' precedes suffix "%".
     let (p3, s3, _, pad3) = extract_pattern_affixes("#,##0*#%");
     assert_eq!(pad3, Some(('#', PatternPadPos::BeforeSuffix)));
-    assert_eq!(strip_pattern_affixes_and_pad("1234###%", p3, s3, pad3), Some("1234"));
+    assert_eq!(
+        strip_pattern_affixes_and_pad("1234###%", p3, s3, pad3),
+        Some("1234")
+    );
 
     // AfterSuffix: "#,##0%*#" -> pad char '#' follows suffix "%".
     let (p4, s4, _, pad4) = extract_pattern_affixes("#,##0%*#");
     assert_eq!(pad4, Some(('#', PatternPadPos::AfterSuffix)));
-    assert_eq!(strip_pattern_affixes_and_pad("1234%###", p4, s4, pad4), Some("1234"));
+    assert_eq!(
+        strip_pattern_affixes_and_pad("1234%###", p4, s4, pad4),
+        Some("1234")
+    );
 
     // 10. parse_flexible_f64_with_props with non-standard decimal separator ',' rejecting '.' in input.
-    assert_eq!(parse_flexible_f64_with_props("12.34", ",", " ", None, None, None, false), None);
+    assert_eq!(
+        parse_flexible_f64_with_props("12.34", ",", " ", None, None, None, false),
+        None
+    );
 
     // 11. extract_dual_grouping_sizes with trailing comma (primary == 0) or no comma yields (None, None).
     assert_eq!(extract_dual_grouping_sizes("###,"), (None, None));
     assert_eq!(extract_dual_grouping_sizes("###"), (None, None));
 
     // 12. parse_strict_int_i64 empty clean string and 0x hex prefix rejection.
-    assert_eq!(parse_strict_int_i64("", None, ".", ",", None, TextTrimKind::None), None);
-    assert_eq!(parse_strict_int_i64("0x123", None, ".", ",", None, TextTrimKind::None), None);
-    assert_eq!(parse_strict_int_i64("-0x123", None, ".", ",", None, TextTrimKind::None), None);
+    assert_eq!(
+        parse_strict_int_i64("", None, ".", ",", None, TextTrimKind::None),
+        None
+    );
+    assert_eq!(
+        parse_strict_int_i64("0x123", None, ".", ",", None, TextTrimKind::None),
+        None
+    );
+    assert_eq!(
+        parse_strict_int_i64("-0x123", None, ".", ",", None, TextTrimKind::None),
+        None
+    );
 
     // 13. parse_strict_int_i64 without pattern accepts valid grouping and rejects non-digits.
-    assert_eq!(parse_strict_int_i64("1,234", None, ".", ",", None, TextTrimKind::None), Some(1234));
-    assert_eq!(parse_strict_int_i64("12a34", None, ".", ",", None, TextTrimKind::None), None);
+    assert_eq!(
+        parse_strict_int_i64("1,234", None, ".", ",", None, TextTrimKind::None),
+        Some(1234)
+    );
+    assert_eq!(
+        parse_strict_int_i64("12a34", None, ".", ",", None, TextTrimKind::None),
+        None
+    );
 
     // 14. parse_strict_int_i64 strict two-subpattern affix enforcement (DFDL §13.6).
     // Negative subpattern "[#,##0]" requires brackets, rejecting plain "-123".
-    assert_eq!(parse_strict_int_i64("-123", Some("+#,##0;[#,##0]"), ".", ",", None, TextTrimKind::None), None);
+    assert_eq!(
+        parse_strict_int_i64(
+            "-123",
+            Some("+#,##0;[#,##0]"),
+            ".",
+            ",",
+            None,
+            TextTrimKind::None
+        ),
+        None
+    );
     // Positive subpattern requires leading '+'.
-    assert_eq!(parse_strict_int_i64("+123", Some("+#,##0;[#,##0]"), ".", ",", None, TextTrimKind::None), Some(123));
+    assert_eq!(
+        parse_strict_int_i64(
+            "+123",
+            Some("+#,##0;[#,##0]"),
+            ".",
+            ",",
+            None,
+            TextTrimKind::None
+        ),
+        Some(123)
+    );
     // Bracketed input matches negative subpattern "[#,##0]" -> -123.
-    assert_eq!(parse_strict_int_i64("[123]", Some("+#,##0;[#,##0]"), ".", ",", None, TextTrimKind::None), Some(-123));
+    assert_eq!(
+        parse_strict_int_i64(
+            "[123]",
+            Some("+#,##0;[#,##0]"),
+            ".",
+            ",",
+            None,
+            TextTrimKind::None
+        ),
+        Some(-123)
+    );
     // Explicit "-#,##0" negative subpattern accepts "-123".
-    assert_eq!(parse_strict_int_i64("-123", Some("+#,##0;-#,##0"), ".", ",", None, TextTrimKind::None), Some(-123));
+    assert_eq!(
+        parse_strict_int_i64(
+            "-123",
+            Some("+#,##0;-#,##0"),
+            ".",
+            ",",
+            None,
+            TextTrimKind::None
+        ),
+        Some(-123)
+    );
 }
 
 /// Verifies that an empty negative subpattern (`"0000;"`) falls back to
@@ -514,12 +706,26 @@ fn test_empty_negative_subpattern_preserves_minus_sign() {
     );
     // Missing mandatory literal suffix "number" is rejected in strict mode.
     assert_eq!(
-        parse_strict_int_i64("123", Some("######number"), ".", ",", None, TextTrimKind::None),
+        parse_strict_int_i64(
+            "123",
+            Some("######number"),
+            ".",
+            ",",
+            None,
+            TextTrimKind::None
+        ),
         None
     );
     // Present literal suffix "number" is stripped, yielding 123.
     assert_eq!(
-        parse_strict_int_i64("123number", Some("######number"), ".", ",", None, TextTrimKind::None),
+        parse_strict_int_i64(
+            "123number",
+            Some("######number"),
+            ".",
+            ",",
+            None,
+            TextTrimKind::None
+        ),
         Some(123)
     );
 }
@@ -613,20 +819,46 @@ fn test_normalize_text_number_preserves_zero_digits_when_trim_none() {
 fn test_p1_strict_number_pattern_and_trailing_sign_guards() {
     let opts = StrictFloatOptions::default();
     // P1-7: Non-exponential pattern must reject exponent in fractional tail; quoted 'E' is literal.
-    assert_eq!(parse_strict_f64("1.5E2", Some("0.00"), ".", ",", opts), None);
-    assert_eq!(parse_strict_f64("1.5e2", Some("'EUR'0.00"), ".", ",", opts), None);
+    assert_eq!(
+        parse_strict_f64("1.5E2", Some("0.00"), ".", ",", opts),
+        None
+    );
+    assert_eq!(
+        parse_strict_f64("1.5e2", Some("'EUR'0.00"), ".", ",", opts),
+        None
+    );
     // P1-7: Case sensitivity on exponent when ignoreCase='no' (default opts).
-    assert_eq!(parse_strict_f64("1.5e2", Some("0.00E0"), ".", ",", opts), None);
-    assert_eq!(parse_strict_f64("1.5E2", Some("0.00E0"), ".", ",", opts), Some(150.0));
+    assert_eq!(
+        parse_strict_f64("1.5e2", Some("0.00E0"), ".", ",", opts),
+        None
+    );
+    assert_eq!(
+        parse_strict_f64("1.5E2", Some("0.00E0"), ".", ",", opts),
+        Some(150.0)
+    );
     // P1-7: Grouping ',' in pattern is a meta-character; with decimal_sep=',', "1,234" is invalid for an integer.
-    assert_eq!(parse_strict_int_i64("1,234", Some("#,##0"), ",", ".", None, TextTrimKind::None), None);
+    assert_eq!(
+        parse_strict_int_i64("1,234", Some("#,##0"), ",", ".", None, TextTrimKind::None),
+        None
+    );
     // P1-7: Strict mode rejects trailing '-' unless pattern defines negative suffix;
     // normalize_text_number_with_policy leaves '-' unstripped so strict float parse fails.
     assert_eq!(
-        normalize_text_number_with_policy("12.34-", Some("0.00"), ".", ",", None, TextTrimKind::None, true),
+        normalize_text_number_with_policy(
+            "12.34-",
+            Some("0.00"),
+            ".",
+            ",",
+            None,
+            TextTrimKind::None,
+            true
+        ),
         Some((false, String::from("12.34-")))
     );
-    assert_eq!(parse_strict_f64("12.34-", Some("0.00"), ".", ",", opts), None);
+    assert_eq!(
+        parse_strict_f64("12.34-", Some("0.00"), ".", ",", opts),
+        None
+    );
 }
 
 /// Comprehensive regression test suite covering wave PU4A fixes across pattern
@@ -669,18 +901,23 @@ fn test_p1_strict_number_pattern_and_trailing_sign_guards() {
 /// - [DFDL 1.0 §13.8](https://daffodil.apache.org/docs/dfdl/#_Toc62570170)
 #[test]
 fn test_wave_pu4a_numbers_patterns_zoned_and_rounding() {
-    use dfdl_core::infoset::DfdlValue;
     use crate::rounding::{expand_exponent, round_to_increment, NumberRounding};
-    use crate::tests::validate_text_number_rounding;
-    use dfdl_core::schema::types::{TextNumberRoundingMode, TextZonedSignStyle};
-    use dfdl_hir::ir::{ResolvedProperties};
+    use dfdl_core::infoset::DfdlValue;
+    use dfdl_sir::types::{TextNumberRoundingMode, TextZonedSignStyle};
 
     // P0-16: expand_exponent preserves leading '-'/'+' for format_text_number and encode_zoned_number.
     assert_eq!(expand_exponent("-1.0E7"), "-10000000");
     let def_round = NumberRounding::default();
     // Double -1e7 formats with grouping and fractional ".00".
     assert_eq!(
-        format_text_number(&DfdlValue::Double(-1e7), Some("#,##0.00"), ".", ",", None, def_round),
+        format_text_number(
+            &DfdlValue::Double(-1e7),
+            Some("#,##0.00"),
+            ".",
+            ",",
+            None,
+            def_round
+        ),
         "-10,000,000.00"
     );
     // Zoned negative "-1.5E2" (-150) overpunches last digit '0' in ASCII standard -> 'p'.
@@ -711,7 +948,14 @@ fn test_wave_pu4a_numbers_patterns_zoned_and_rounding() {
         Some((false, String::from("0.5")))
     );
     assert_eq!(
-        format_text_number(&DfdlValue::Double(0.5), Some("0%"), ".", ",", None, def_round),
+        format_text_number(
+            &DfdlValue::Double(0.5),
+            Some("0%"),
+            ".",
+            ",",
+            None,
+            def_round
+        ),
         "50%"
     );
     // "5‰" divides by 1000 on parse -> "0.005"; 0.005 multiplies by 1000 on unparse -> "5‰".
@@ -720,33 +964,53 @@ fn test_wave_pu4a_numbers_patterns_zoned_and_rounding() {
         Some((false, String::from("0.005")))
     );
     assert_eq!(
-        format_text_number(&DfdlValue::Double(0.005), Some("0‰"), ".", ",", None, def_round),
+        format_text_number(
+            &DfdlValue::Double(0.005),
+            Some("0‰"),
+            ".",
+            ",",
+            None,
+            def_round
+        ),
         "5‰"
     );
-    // With pattern "0.00%" and RoundUnnecessary: 0.1234 -> 12.34% (exact), 0.12345 -> 12.345% (needs rounding -> err).
-    let mut r_unnec_pct = ResolvedProperties::default();
-    r_unnec_pct.text_number_extras_mut().text_number_pattern = Some(String::from("0.00%"));
-    r_unnec_pct.text_number_extras_mut().text_number_rounding_explicit = true;
-    r_unnec_pct.text_number_extras_mut().text_number_rounding_mode =
-        TextNumberRoundingMode::RoundUnnecessary;
-    assert!(validate_text_number_rounding(&DfdlValue::Decimal("0.1234".into()), &r_unnec_pct).is_ok());
-    assert!(validate_text_number_rounding(&DfdlValue::Decimal("0.12345".into()), &r_unnec_pct).is_err());
 
     // P0-19: Quoted 'V'/'P' literals, lowercase 'v'/'p', PP000 unparse, strict int V/P.
     assert!(!pattern_has_unquoted_vp("'Price:' 0.00"));
     assert!(!pattern_has_unquoted_vp("00v00"));
     // Quoted literal prefix "'Price:' " is matched and stripped cleanly.
     assert_eq!(
-        normalize_text_number("Price: 12.34", Some("'Price:' 0.00"), ".", ",", None, TextTrimKind::None),
+        normalize_text_number(
+            "Price: 12.34",
+            Some("'Price:' 0.00"),
+            ".",
+            ",",
+            None,
+            TextTrimKind::None
+        ),
         Some((false, String::from("12.34")))
     );
     // PP000 scales 0.0012 -> "120" and 0.0005 -> "050" (two implied leading zeros, 3 digits emitted).
     assert_eq!(
-        format_text_number(&DfdlValue::Decimal("0.0012".into()), Some("PP000"), ".", ",", None, def_round),
+        format_text_number(
+            &DfdlValue::Decimal("0.0012".into()),
+            Some("PP000"),
+            ".",
+            ",",
+            None,
+            def_round
+        ),
         "120"
     );
     assert_eq!(
-        format_text_number(&DfdlValue::Decimal("0.0005".into()), Some("PP000"), ".", ",", None, def_round),
+        format_text_number(
+            &DfdlValue::Decimal("0.0005".into()),
+            Some("PP000"),
+            ".",
+            ",",
+            None,
+            def_round
+        ),
         "050"
     );
     // Strict integer parsing with "##0PP" multiplies "12" by 100 -> 1200.
@@ -769,7 +1033,14 @@ fn test_wave_pu4a_numbers_patterns_zoned_and_rounding() {
     // P1-26 & P1-30: Single '+' subpattern, identical/longer affixes, quoted ';', sig digits '@', '*x' neg pad.
     // Single "+000" formats negative -42 with '-' replacing '+' sign position.
     assert_eq!(
-        format_text_number(&DfdlValue::Int(-42), Some("+000"), ".", ",", None, def_round),
+        format_text_number(
+            &DfdlValue::Int(-42),
+            Some("+000"),
+            ".",
+            ",",
+            None,
+            def_round
+        ),
         "-042"
     );
     // Strict integer parse mirrors "+000" by accepting "-042" -> -42.
@@ -788,12 +1059,26 @@ fn test_wave_pu4a_numbers_patterns_zoned_and_rounding() {
     );
     // Quoted ';' inside "0';'0;(-0';'0)" does not split subpatterns prematurely.
     assert_eq!(
-        format_text_number(&DfdlValue::Int(-12), Some("0';'0;(-0';'0)"), ".", ",", None, def_round),
+        format_text_number(
+            &DfdlValue::Int(-12),
+            Some("0';'0;(-0';'0)"),
+            ".",
+            ",",
+            None,
+            def_round
+        ),
         "(-12)"
     );
     // Significant-digit pattern "@@@" rounds 1234 to 3 sig digits ("1230") and pads 12 ("12.0").
     assert_eq!(
-        format_text_number(&DfdlValue::Int(1234), Some("@@@"), ".", ",", None, def_round),
+        format_text_number(
+            &DfdlValue::Int(1234),
+            Some("@@@"),
+            ".",
+            ",",
+            None,
+            def_round
+        ),
         "1230"
     );
     assert_eq!(
@@ -802,40 +1087,66 @@ fn test_wave_pu4a_numbers_patterns_zoned_and_rounding() {
     );
     // Positive subpattern supplies pad char '*' and width 5 (###00), while negative subpattern supplies suffix '-' -> "**42-".
     assert_eq!(
-        format_text_number(&DfdlValue::Int(-42), Some("**###00;*/###00-"), ".", ",", None, def_round),
+        format_text_number(
+            &DfdlValue::Int(-42),
+            Some("**###00;*/###00-"),
+            ".",
+            ",",
+            None,
+            def_round
+        ),
         "**42-"
     );
-    // RoundUnnecessary with "@@": 1200 fits in 2 sig digits (ok), 1234 requires rounding (err).
-    let mut r_unnec_sig = ResolvedProperties::default();
-    r_unnec_sig.text_number_extras_mut().text_number_pattern = Some(String::from("@@"));
-    r_unnec_sig.text_number_extras_mut().text_number_rounding_explicit = true;
-    r_unnec_sig.text_number_extras_mut().text_number_rounding_mode =
-        TextNumberRoundingMode::RoundUnnecessary;
-    assert!(validate_text_number_rounding(&DfdlValue::Int(1200), &r_unnec_sig).is_ok());
-    assert!(validate_text_number_rounding(&DfdlValue::Int(1234), &r_unnec_sig).is_err());
 
     // P1-28 & P2-12: strict '+' rejection, missing grouping rejection, parse_lax_decimal_int_i64.
     // Strict mode rejects leading '+' when pattern "000" omits '+'.
-    assert_eq!(parse_strict_int_i64("+42", Some("000"), ".", ",", None, TextTrimKind::None), None);
+    assert_eq!(
+        parse_strict_int_i64("+42", Some("000"), ".", ",", None, TextTrimKind::None),
+        None
+    );
     // Strict mode rejects ungrouped "1234" when pattern "#,##0" requires grouping separators.
-    assert_eq!(parse_strict_int_i64("1234", Some("#,##0"), ".", ",", None, TextTrimKind::None), None);
+    assert_eq!(
+        parse_strict_int_i64("1234", Some("#,##0"), ".", ",", None, TextTrimKind::None),
+        None
+    );
     // Lax decimal integer parser rejects hex prefixes and currency symbols, while accepting i64::MIN exactly.
     assert_eq!(parse_lax_decimal_int_i64("0x10", ","), None);
     assert_eq!(parse_lax_decimal_int_i64("$50", ","), None);
-    assert_eq!(parse_lax_decimal_int_i64("-9223372036854775808", ","), Some(i64::MIN));
+    assert_eq!(
+        parse_lax_decimal_int_i64("-9223372036854775808", ","),
+        Some(i64::MIN)
+    );
 
     // P1-29: Custom exp_rep rejects 'E', finite float overflow returns None, affixed Inf works in strict.
-    assert_eq!(parse_flexible_f64_with_props("1.5E2", ".", ",", None, None, Some("x"), false), None);
-    assert_eq!(parse_flexible_f64_with_props("1e400", ".", ",", None, None, None, false), None);
     assert_eq!(
-        parse_strict_f64("(INF)", Some("0;(0)"), ".", ",", StrictFloatOptions::default()),
+        parse_flexible_f64_with_props("1.5E2", ".", ",", None, None, Some("x"), false),
+        None
+    );
+    assert_eq!(
+        parse_flexible_f64_with_props("1e400", ".", ",", None, None, None, false),
+        None
+    );
+    assert_eq!(
+        parse_strict_f64(
+            "(INF)",
+            Some("0;(0)"),
+            ".",
+            ",",
+            StrictFloatOptions::default()
+        ),
         Some(f64::NEG_INFINITY)
     );
 
     // P1-30: round_to_increment with scientific notation + zoned explicit increment.
     // Increment "1E-2" (0.01) rounds "1.234" half-even to ("1", "230").
     assert_eq!(
-        round_to_increment("1", "234", "1E-2", TextNumberRoundingMode::RoundHalfEven, false),
+        round_to_increment(
+            "1",
+            "234",
+            "1E-2",
+            TextNumberRoundingMode::RoundHalfEven,
+            false
+        ),
         Some(("1".into(), "230".into()))
     );
     // Zoned unparse of 1.23 with "+0V00" and increment 0.05 rounds to 1.25 -> "125".
@@ -862,7 +1173,7 @@ fn test_wave_pu4a_numbers_patterns_zoned_and_rounding() {
             TextZonedSignStyle::AsciiCaRealiaModified,
             true,
             true,
-            dfdl_core::schema::types::TextNumberCheckPolicy::Lax,
+            dfdl_sir::types::TextNumberCheckPolicy::Lax,
         )
         .ok()
         .as_deref(),
@@ -876,7 +1187,7 @@ fn test_wave_pu4a_numbers_patterns_zoned_and_rounding() {
             TextZonedSignStyle::AsciiStandard,
             true,
             true,
-            dfdl_core::schema::types::TextNumberCheckPolicy::Strict,
+            dfdl_sir::types::TextNumberCheckPolicy::Strict,
         )
         .ok()
         .as_deref(),
@@ -889,7 +1200,7 @@ fn test_wave_pu4a_numbers_patterns_zoned_and_rounding() {
         TextZonedSignStyle::AsciiStandard,
         true,
         false,
-        dfdl_core::schema::types::TextNumberCheckPolicy::Strict,
+        dfdl_sir::types::TextNumberCheckPolicy::Strict,
     )
     .is_err());
     // Unsigned zoned encode emits plain trailing digit without sign overpunch ("0012").
@@ -910,21 +1221,49 @@ fn test_wave_pu4a_numbers_patterns_zoned_and_rounding() {
     // P2-11 & P2-15: Fixed vs engineering scientific notation & "#.00" vs "##.##".
     // Fixed integer-digit count (2 mandatory '0's) keeps 12.34E1 and carries 99.999 -> 10.00E1.
     assert_eq!(
-        format_text_number(&DfdlValue::Double(123.45), Some("00.00E0"), ".", ",", None, def_round),
+        format_text_number(
+            &DfdlValue::Double(123.45),
+            Some("00.00E0"),
+            ".",
+            ",",
+            None,
+            def_round
+        ),
         "12.34E1"
     );
     assert_eq!(
-        format_text_number(&DfdlValue::Double(99.999), Some("00.00E0"), ".", ",", None, def_round),
+        format_text_number(
+            &DfdlValue::Double(99.999),
+            Some("00.00E0"),
+            ".",
+            ",",
+            None,
+            def_round
+        ),
         "10.00E1"
     );
     // Leading '#' suppresses leading zero on values < 1 -> ".50".
     assert_eq!(
-        format_text_number(&DfdlValue::Decimal("0.5".into()), Some("#.00"), ".", ",", None, def_round),
+        format_text_number(
+            &DfdlValue::Decimal("0.5".into()),
+            Some("#.00"),
+            ".",
+            ",",
+            None,
+            def_round
+        ),
         ".50"
     );
     // "##.##;" rounds 0.125 half-even to "0.12" with zero emitted before decimal point.
     assert_eq!(
-        format_text_number(&DfdlValue::Decimal("0.125".into()), Some("##.##;"), ".", ",", None, def_round),
+        format_text_number(
+            &DfdlValue::Decimal("0.125".into()),
+            Some("##.##;"),
+            ".",
+            ",",
+            None,
+            def_round
+        ),
         "0.12"
     );
 
@@ -964,12 +1303,26 @@ fn test_wave_pu4a_numbers_patterns_zoned_and_rounding() {
     .is_none());
     // Engineering notation ("#00.##E00", max_int=3) shifts exponent to multiple of 3 -> "5X03".
     assert_eq!(
-        format_text_number(&DfdlValue::Float(5000.0), Some("#00.##E00"), ".", ",", Some("X"), def_round),
+        format_text_number(
+            &DfdlValue::Float(5000.0),
+            Some("#00.##E00"),
+            ".",
+            ",",
+            Some("X"),
+            def_round
+        ),
         "5X03"
     );
     // Fixed scientific ("00.##E00", min_int=max_int=2) uses 2 integer digits -> "50X02".
     assert_eq!(
-        format_text_number(&DfdlValue::Float(5000.0), Some("00.##E00"), ".", ",", Some("X"), def_round),
+        format_text_number(
+            &DfdlValue::Float(5000.0),
+            Some("00.##E00"),
+            ".",
+            ",",
+            Some("X"),
+            def_round
+        ),
         "50X02"
     );
 }

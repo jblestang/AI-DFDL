@@ -349,7 +349,11 @@ pub trait SemanticValueView {
     /// # Errors
     /// Returns `SlotError::InvalidSlot` if `slot` is out of range, or `SlotError::LookupError`
     /// on tree lookup failures.
-    fn read_slot_scoped(&self, slot: ValueSlotId, filter: SlotScopeFilter) -> Result<SlotValue, SlotError>;
+    fn read_slot_scoped(
+        &self,
+        slot: ValueSlotId,
+        filter: SlotScopeFilter,
+    ) -> Result<SlotValue, SlotError>;
 
     /// Reads `slot` together with its binding `ScopeId` and 1-based `occursIndex` provenance.
     ///
@@ -406,9 +410,9 @@ pub fn read_dispatch_int_key<V: SemanticValueView>(
         SlotValue::Value(CompactScalar::Unsigned(v)) => Ok(Some(i128::from(v))),
         SlotValue::Value(CompactScalar::Signed(v)) => Ok(Some(i128::from(v))),
         // Booleans, floats, byte ranges, and unset slots fall back to canonical string/XPath dispatch.
-        SlotValue::Value(_)
-        | SlotValue::Unavailable
-        | SlotValue::UnsupportedRepresentation => Ok(None),
+        SlotValue::Value(_) | SlotValue::Unavailable | SlotValue::UnsupportedRepresentation => {
+            Ok(None)
+        }
     }
 }
 
@@ -441,9 +445,9 @@ pub fn read_non_negative_usize<V: SemanticValueView>(
         // Guard against negative counts; DFDL requires non-negative integer occursCount values.
         SlotValue::Value(CompactScalar::Signed(v)) if v >= 0 => Ok(usize::try_from(v).ok()),
         // Non-integral, negative, unavailable, or unsupported values defer to general evaluation.
-        SlotValue::Value(_)
-        | SlotValue::Unavailable
-        | SlotValue::UnsupportedRepresentation => Ok(None),
+        SlotValue::Value(_) | SlotValue::Unavailable | SlotValue::UnsupportedRepresentation => {
+            Ok(None)
+        }
     }
 }
 
@@ -850,7 +854,8 @@ impl IndexedValueStore {
             return Err(SlotError::ScopeSavedExhausted);
         }
         if needs_scope_save {
-            self.scope_saved.push((slot, prev_val, prev_scope, prev_occ));
+            self.scope_saved
+                .push((slot, prev_val, prev_scope, prev_occ));
         }
         // Record the pre-write tuple in `undo_log` whenever any speculative transaction is open.
         if in_tx {
@@ -918,7 +923,10 @@ impl IndexedValueStore {
     /// # Normative References
     /// - [DFDL 1.0 §9.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570108) — Points of Uncertainty
     #[inline]
-    pub fn commit(&mut self, cp: SemanticCheckpoint) -> Result<(), (SlotError, SemanticCheckpoint)> {
+    pub fn commit(
+        &mut self,
+        cp: SemanticCheckpoint,
+    ) -> Result<(), (SlotError, SemanticCheckpoint)> {
         // Validate store ownership, active generation, and strict LIFO transaction ordering.
         if cp.store_id != self.store_id
             || cp.generation != self.generation
@@ -950,7 +958,10 @@ impl IndexedValueStore {
     /// # Normative References
     /// - [DFDL 1.0 §9.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570108) — Points of Uncertainty
     #[inline]
-    pub fn rollback(&mut self, cp: SemanticCheckpoint) -> Result<(), (SlotError, SemanticCheckpoint)> {
+    pub fn rollback(
+        &mut self,
+        cp: SemanticCheckpoint,
+    ) -> Result<(), (SlotError, SemanticCheckpoint)> {
         // Verify token provenance, LIFO order, and monotonic watermarks before mutating state.
         if cp.store_id != self.store_id
             || cp.generation != self.generation
@@ -1018,7 +1029,11 @@ impl SemanticValueView for IndexedValueStore {
     /// # Errors
     /// Returns `SlotError::InvalidSlot` if `slot` exceeds `slot_count()`.
     #[inline]
-    fn read_slot_scoped(&self, slot: ValueSlotId, filter: SlotScopeFilter) -> Result<SlotValue, SlotError> {
+    fn read_slot_scoped(
+        &self,
+        slot: ValueSlotId,
+        filter: SlotScopeFilter,
+    ) -> Result<SlotValue, SlotError> {
         // Bounds-check the slot index against the preallocated flat table.
         let Ok(slot_idx) = usize::try_from(slot.0) else {
             return Err(SlotError::InvalidSlot(slot));
@@ -1242,9 +1257,10 @@ impl SemanticValueView for InfosetBuilderView<'_> {
         // Map populated simple values to `CompactScalar`; nil/empty/absent elements are unavailable.
         match &el.state {
             ElementState::Value(dv) => Ok(dfdl_value_to_slot_value(dv)),
-            ElementState::Empty | ElementState::Nil | ElementState::NoValue | ElementState::Absent => {
-                Ok(SlotValue::Unavailable)
-            }
+            ElementState::Empty
+            | ElementState::Nil
+            | ElementState::NoValue
+            | ElementState::Absent => Ok(SlotValue::Unavailable),
         }
     }
 
@@ -1253,7 +1269,11 @@ impl SemanticValueView for InfosetBuilderView<'_> {
     /// # Errors
     /// Propagates any `SlotError` returned by `read_slot`.
     #[inline]
-    fn read_slot_scoped(&self, slot: ValueSlotId, _filter: SlotScopeFilter) -> Result<SlotValue, SlotError> {
+    fn read_slot_scoped(
+        &self,
+        slot: ValueSlotId,
+        _filter: SlotScopeFilter,
+    ) -> Result<SlotValue, SlotError> {
         self.read_slot(slot)
     }
 
@@ -1355,7 +1375,9 @@ mod tests {
         );
 
         // Seed baseline slot and cursor state outside any speculative transaction.
-        store.write(ValueSlotId(0), CompactScalar::Unsigned(42)).unwrap();
+        store
+            .write(ValueSlotId(0), CompactScalar::Unsigned(42))
+            .unwrap();
         store.set_occurs_index(2);
         store.set_bit_pos(32);
 
@@ -1363,14 +1385,20 @@ mod tests {
         // Committing the inner checkpoint merges its writes into the outer transaction's undo log
         // without discarding records until the outermost transaction commits.
         let cp_outer = store.checkpoint().unwrap();
-        store.write(ValueSlotId(0), CompactScalar::Signed(-7)).unwrap();
-        store.write(ValueSlotId(1), CompactScalar::Bool(true)).unwrap();
+        store
+            .write(ValueSlotId(0), CompactScalar::Signed(-7))
+            .unwrap();
+        store
+            .write(ValueSlotId(1), CompactScalar::Bool(true))
+            .unwrap();
         store.set_occurs_index(9);
         store.set_bit_pos(96);
 
         // Open nested inner checkpoint and overwrite slot 1, then commit inner.
         let cp_inner = store.checkpoint().unwrap();
-        store.write(ValueSlotId(1), CompactScalar::Bool(false)).unwrap();
+        store
+            .write(ValueSlotId(1), CompactScalar::Bool(false))
+            .unwrap();
         store.commit(cp_inner).unwrap();
         assert_eq!(
             store.read_slot(ValueSlotId(1)),
@@ -1402,7 +1430,9 @@ mod tests {
         let cp_bound = store.checkpoint().unwrap();
         let log_cap = store.undo_log.capacity();
         for _ in 0..4 {
-            store.write(ValueSlotId(2), CompactScalar::Unsigned(1)).unwrap();
+            store
+                .write(ValueSlotId(2), CompactScalar::Unsigned(1))
+                .unwrap();
         }
         assert_eq!(
             store.write(ValueSlotId(2), CompactScalar::Unsigned(2)),
@@ -1463,7 +1493,9 @@ mod tests {
         let mut store = IndexedValueStore::with_capacity(2);
         let outer_slot = ValueSlotId(0);
         let item_slot = ValueSlotId(1);
-        store.write(outer_slot, CompactScalar::Unsigned(99)).unwrap();
+        store
+            .write(outer_slot, CompactScalar::Unsigned(99))
+            .unwrap();
 
         // Act & Assert: occurrence 1 writes item_slot inside scope 1; outer_slot remains visible
         // under `AnyActive` but hidden under `CurrentScopeOnly`.
@@ -1521,7 +1553,10 @@ mod tests {
         store.rollback(cp).unwrap();
         assert_eq!(store.current_scope(), ScopeId::ROOT);
         let restored = store.read_slot_with_provenance(outer_slot).unwrap();
-        assert_eq!(restored.value, SlotValue::Value(CompactScalar::Unsigned(99)));
+        assert_eq!(
+            restored.value,
+            SlotValue::Value(CompactScalar::Unsigned(99))
+        );
         assert_eq!(restored.occurs_index, 1);
         assert_eq!(restored.scope, ScopeId::ROOT);
 
@@ -1567,7 +1602,9 @@ mod tests {
 
         // Act & Assert: ScopeSavedExhausted (RT-02): second distinct slot write in non-root scope fails atomically.
         // Slot 0 consumes the single `max_scope_saved = 1` entry, so slot 1 cannot be saved and remains `Unavailable`.
-        store.write(ValueSlotId(0), CompactScalar::Unsigned(10)).unwrap();
+        store
+            .write(ValueSlotId(0), CompactScalar::Unsigned(10))
+            .unwrap();
         assert_eq!(
             store.write(ValueSlotId(1), CompactScalar::Unsigned(20)),
             Err(SlotError::ScopeSavedExhausted)
@@ -1578,16 +1615,16 @@ mod tests {
         store.pop_scope(s2).unwrap();
         let stale_scope = s1;
         store.reset();
-        assert_eq!(store.pop_scope(stale_scope).unwrap_err().0, SlotError::InvalidScope);
+        assert_eq!(
+            store.pop_scope(stale_scope).unwrap_err().0,
+            SlotError::InvalidScope
+        );
 
         // Act & Assert: commit with unclosed inner scope fails with InvalidScope, and tx depth cap is enforced (RT-02, RT-05).
         // `sc_in_tx` remains open on the scope stack, preventing premature commit of `cp1`.
         let cp1 = store.checkpoint().unwrap();
         let sc_in_tx = store.push_scope(4).unwrap();
-        assert_eq!(
-            store.commit(cp1).unwrap_err().0,
-            SlotError::InvalidScope
-        );
+        assert_eq!(store.commit(cp1).unwrap_err().0, SlotError::InvalidScope);
         // Clean up inner scope and reset before exercising the `max_tx_depth` cap.
         let _ = store.pop_scope(sc_in_tx);
         store.reset();
@@ -1674,7 +1711,10 @@ mod tests {
             tree_view.read_slot(ValueSlotId(0)),
             Ok(SlotValue::Value(CompactScalar::Unsigned(7)))
         );
-        assert_eq!(tree_view.read_slot(ValueSlotId(1)), Ok(SlotValue::Unavailable));
+        assert_eq!(
+            tree_view.read_slot(ValueSlotId(1)),
+            Ok(SlotValue::Unavailable)
+        );
         assert_eq!(
             tree_view.read_slot(ValueSlotId(2)),
             Ok(SlotValue::UnsupportedRepresentation)
@@ -1694,7 +1734,10 @@ mod tests {
             read_dispatch_int_key(&tree_view, ValueSlotId(0)),
             read_dispatch_int_key(&store, ValueSlotId(0))
         );
-        assert_eq!(read_dispatch_int_key(&tree_view, ValueSlotId(0)), Ok(Some(7)));
+        assert_eq!(
+            read_dispatch_int_key(&tree_view, ValueSlotId(0)),
+            Ok(Some(7))
+        );
 
         // Assert: axis/navigation errors preserve Err(SlotError::LookupError) instead of Unavailable.
         // Both `parent::wrongRoot/tag` (mismatched parent name) and `../../tag` (above root) are invalid paths.
@@ -1715,7 +1758,13 @@ mod tests {
             },
         ];
         let err_view = InfosetBuilderView::with_bindings(&builder, &err_bindings, 1, 8);
-        assert_eq!(err_view.read_slot(ValueSlotId(0)), Err(SlotError::LookupError));
-        assert_eq!(err_view.read_slot(ValueSlotId(1)), Err(SlotError::LookupError));
+        assert_eq!(
+            err_view.read_slot(ValueSlotId(0)),
+            Err(SlotError::LookupError)
+        );
+        assert_eq!(
+            err_view.read_slot(ValueSlotId(1)),
+            Err(SlotError::LookupError)
+        );
     }
 }

@@ -38,23 +38,38 @@ Currently targeted initial release profile: **Extended Profile** with bare-metal
 | **DFDL §10–19, 23** | Remaining Facets & Extensions | Implemented | Section Q | Verified Unit & Integration |
 | **DFDL §22, App F**| Hardening, Interop & Conformance | Implemented (active TDML validation) | Section R | Fuzzing, Hardening & Conformance |
 
-## 4. Known Conformance Gaps & Deferred Features (Explicitly Tracked)
+## 4. Mandatory vs Optional vs Extension vs Documented Limitations
+
+| Category | Feature / Behavior | Status & Notes |
+| :--- | :--- | :--- |
+| **Mandatory (GFD.240)** | Core §5–§19 parsing/unparsing, `lengthKind="endOfParent"` (§12.3.7), `encodingErrorPolicy="error"` (§11.1), `emptyValueDelimiterPolicy="none"` (§12.3.1), `calendarCenturyStart` (§13.11), `utf16Width="fixed"` lone surrogates via disjoint PUA `U+E800..=U+EFFF` (§11.1), `StrictDfdl10` Appendix G property validation | Implemented and verified; `fn:trace` intentionally rejected per GFD.240 §23.5.2. |
+| **Optional / Tunable** | `MissingPropertyPolicy::Compat` (legacy schemas), `truncate_datetime_to_millis` (opt-in JVM ICU4J `XMLGregorianCalendar` compatibility), `SchemaCompiler::with_disallow_extensions(true)`, `ParserEngine::set_reference_year` | Explicit opt-in tunables; default behavior follows GFD.240. |
+| **Proprietary Extensions (`dfdlx:*`)** | `dfdlx:repType` / `repValues`, `dfdlx:layer` (`gzip`, `base64`, `lineFold`, `ipv4Checksum`, `ais`, `byteswap`, `fixedLength`, `checkDigit`, `boundaryMark`), `dfdlx:lookAhead`, `dfdlx:trace`, `dfdlx:emptyElementParsePolicy` | Rejected when `SchemaCompiler::with_disallow_extensions(true)` is enabled. |
+| **Documented Limitations** | Slice-only in-memory I/O (`ByteSource`/`ByteSink`), root `<xs:choice>` forward-reference `outputValueCalc` suspensions, 38-digit `xs:decimal` expression arithmetic (`ArithmeticOverflow` on >38-digit `idiv`), IBM hex float (`ibm390Hex`) partial/deferred items, host-only Cranelift `dfdl-jit`, JVM `ServiceLoader` / `CustomSpiValidator` plugins | See [OPERATIONAL_LIMITS.md](OPERATIONAL_LIMITS.md) for exact bounds and sizing formulas. |
+
+## 5. Known Conformance Gaps & Deferred Features (Explicitly Tracked)
 
 - Floating-point encodings other than IEEE 754 float/double (e.g., IBM hex float).
-- Tightening remaining negative-test compatibility bridges in `dfdl-tests/src/tdml.rs::matches_expected_error` (circular `defineFormat` cycle matching removed after adding real SDE detection in `dfdl-schema`; narrowed bridges remain tracked specifically for `literal-character-nils.tdml::{text_03, text_04}`, `Aligned_Data.tdml::encodingAlignmentUtf32be`, `Entities.tdml::emptyStringEntityTermInExpressionDelimited_01`, `WhiteSpace.tdml::redefinedFormat`, `repType.tdml::primitiveRep_invalid_01`, and `parseUnparseModeTest.tdml::unparse2`).
-- Extending DFDL §20 segmented `DataOutputStream` unparser suspensions (`dfdl-core/src/kernel/unparser/mod.rs`) beyond forward/chained `outputValueCalc` sequences (e.g., deferred cross-choice/alignment suspensions).
+- Remaining narrowed negative-test compatibility bridges in [`crates/dfdl-tests/src/tdml/error_match.rs`](crates/dfdl-tests/src/tdml/error_match.rs): Tier-0b (`Placeholder` / `????`) rejects `ImplementationLimit` and `InternalInvariant`, and all Tier-6 bridges enforce matching `DFDLErrorKind` plus domain-specific diagnostic cues (`AUD-F19`). Upstream TDML defects are cataloged in [`crates/dfdl-tests/src/tdml/upstream_defects.rs`](crates/dfdl-tests/src/tdml/upstream_defects.rs) and [`crates/dfdl-tests/UPSTREAM_TDML_DEFECTS.md`](crates/dfdl-tests/UPSTREAM_TDML_DEFECTS.md).
+- `xs:dateTime` / `xs:time` fractional seconds preserve full sub-millisecond precision (up to 9 digits) by default per GFD.240 §13.11 / XSD 1.0; opt-in millisecond truncation for JVM `XMLGregorianCalendar` / Apache Daffodil compatibility is controlled by the `truncate_datetime_to_millis` engine tunable (`truncateDateTimeToMillis` in TDML).
+- Extending DFDL §20 segmented `DataOutputStream` unparser suspensions (`crates/dfdl-unparser/src/suspensions.rs`) beyond forward/chained `outputValueCalc` sequences (e.g., deferred cross-choice/alignment suspensions).
 - Arbitrary-precision `xs:integer` / `xs:nonNegativeInteger` >64-bit parsing and infoset representation are **implemented** (`DfdlSimpleType::Decimal` + `DfdlValue::Decimal(String)` with `fraction_digits = 0`, verified for 128-bit binary and 30-digit text values).
-- Packed decimal / BCD / IBM 390 zoned decimal formats **are implemented** (`dfdl-core/src/kernel/parser/numbers.rs`, `calendar.rs`, `unparser/element.rs`) alongside standalone DFDL §19 regular expressions (`crates/dfdl-regex` with `StartPrefilter` + reusable `RegexScratch`), `Arc`-interned `QName` / `ResolvedProperties`, memoized `measure_element_content_bits_with_cache`, and a 64-bit `BitReader` shift-register accumulator.
+- Packed decimal / BCD / IBM 390 zoned decimal formats **are implemented** (`crates/dfdl-parser/src/numbers/mod.rs`, `crates/dfdl-parser/src/calendar/`, `crates/dfdl-unparser/src/element/`) alongside standalone DFDL §19 regular expressions (`crates/dfdl-regex` with `StartPrefilter` + reusable `RegexScratch`), `Arc`-interned `QName` / `ResolvedProperties`, memoized content-length measurement, a 64-bit `BitReader` shift-register accumulator, `crates/dfdl-tests/tests/escape_scheme_conformance.rs` (23 tests covering skipped `escapeScheme.tdml`), `crates/dfdl-tests/tests/differential_backend_parity.rs` (27 schemas, 950 vectors across `ParserEngine`, `DirectArenaParser`, `PortableValidator`, `JitDecoder`/`JitEncoder`, `UnparserEngine`, and `unparse_arena`), and `fuzz/` (6 libFuzzer targets incl. `fuzz_differential_parity`) + `crates/dfdl-tests/tests/fuzz_smoke.rs` (7 tests).
 
-## 5. Apache Daffodil Official TDML Test Suite Results
+## 6. Apache Daffodil Official TDML Test Suite & Coverage Baseline
 
-Test Execution Benchmark across discovered official Apache Daffodil TDML test cases (`dfdl-tests::tests::test_apache_daffodil_official_tdml_suite`, 193 suites executed across 197 discovered files):
+Test Execution Benchmark across discovered official Apache Daffodil TDML test cases (`dfdl-tests::tests::tdml_core::test_apache_daffodil_official_tdml_suite`, 188 suites executed across 190 discovered files, 2 known malformed XML files skipped):
 
-- **Total Test Cases Evaluated**: 4,336
-- **Passing**: 4,334 (100.0% rounded; subject to legacy negative-error compatibility heuristics in §4)
-- **Failing**: 2 (`choiceNest2` in `choiceNests.tdml`, `dfdlSelfReferencingExpression2` in `expressions.tdml` — both error-message substring diffs)
+- **Total Test Cases Evaluated**: 4,687
+- **Passing (strict)**: 4,608 (98.3%)
+- **XFailed (cataloged upstream defects / JVM SPI / ICU4J millisecond fixtures / §12.3.7 & §13.11 updates)**: 79 (1.7%)
+- **Failing**: 0 (0.0%)
 - **Schema Compilation Rejections**: 0
 - **Parse / Unparse / Infoset Verification Failures**: 0
+
+**Fresh `cargo-llvm-cov` Coverage Baseline (2026-12-22, `scripts/coverage.sh`):**
+- **Unit (`./scripts/coverage.sh unit`, `--workspace --skip test_apache_daffodil_official_tdml_suite --skip test_dfdlschema_jpeg`)**: **78.24% regions** / **79.78% functions** / **77.67% lines**
+- **Conformance (pure, `./scripts/coverage.sh conformance`, 4,687 TDML tests, `--release`)**: **61.73% regions** / **62.56% functions** / **61.16% lines**
 - **Key Specifications Verified**:
   - DFDL §9.5 & §15: `dfdl:discriminator` evaluation across types and terms (simple types, complex types, group references, sequences, and choices), handling both `pattern` regex lookahead/peeking with Unicode general categories (`\p{L}`) and `expression` evaluation.
   - DFDL §9.5.1: Point-of-uncertainty resolution and commitment on choice branches, enabling correct backtracking upon speculative discriminator failure and hard failure upon post-commit parsing errors.

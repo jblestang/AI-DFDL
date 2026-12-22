@@ -65,11 +65,12 @@ use crate::error::{JitError, JitResult};
 use crate::layout::JitRecordLayout;
 use crate::optimizer::{JitOptimizationLevel, JitOptimizer, OptimizedOp};
 
-use super::binary::{emit_decode_field, emit_decode_fused_bitfields, emit_encode_field, emit_encode_fused_bitfields};
-use super::text::emit_chunked_copy;
-use super::{
-    unaligned_mem_flags, JitCodecFn, JitDecoder, JitEncoder, UNKNOWN_BRANCH_ERR_BASE,
+use super::binary::{
+    emit_decode_field, emit_decode_fused_bitfields, emit_encode_field, emit_encode_fused_bitfields,
+    FusedBitfieldGroup,
 };
+use super::text::emit_chunked_copy;
+use super::{unaligned_mem_flags, JitCodecFn, JitDecoder, JitEncoder, UNKNOWN_BRANCH_ERR_BASE};
 
 /// Builds the Cranelift ABI signature for `extern "C" fn(*const u8, usize, *mut u8, usize) -> i64`
 /// matching `ptr_type` for both pointer arguments and `usize` length parameters.
@@ -177,8 +178,8 @@ pub fn compile_record_with_options(
         .map_err(|e| JitError::CompilationFailed(e.to_string()))?;
 
     // Probe the host CPU/OS ISA and finalize the TargetIsa with our compilation flags.
-    let isa_builder = cranelift_native::builder()
-        .map_err(|e| JitError::CompilationFailed(e.to_string()))?;
+    let isa_builder =
+        cranelift_native::builder().map_err(|e| JitError::CompilationFailed(e.to_string()))?;
     let isa = isa_builder
         .finish(settings::Flags::new(flag_builder))
         .map_err(|e| JitError::CompilationFailed(e.to_string()))?;
@@ -235,7 +236,11 @@ pub fn compile_record_with_options(
         };
         let src_len = match params.get(1) {
             Some(&p) => p,
-            None => return Err(JitError::CompilationFailed("missing src_len param".to_string())),
+            None => {
+                return Err(JitError::CompilationFailed(
+                    "missing src_len param".to_string(),
+                ))
+            }
         };
         let dst = match params.get(2) {
             Some(&p) => p,
@@ -243,7 +248,11 @@ pub fn compile_record_with_options(
         };
         let dst_len = match params.get(3) {
             Some(&p) => p,
-            None => return Err(JitError::CompilationFailed("missing dst_len param".to_string())),
+            None => {
+                return Err(JitError::CompilationFailed(
+                    "missing dst_len param".to_string(),
+                ))
+            }
         };
 
         // 1. Length checks
@@ -254,13 +263,15 @@ pub fn compile_record_with_options(
             // Standard mode: verify `src_len >= layout.min_wire_bytes` before checking `dst_len`.
             let min_src = bcx.ins().iconst(ptr_type, layout.min_wire_bytes as i64);
             let is_short = bcx.ins().icmp(IntCC::UnsignedLessThan, src_len, min_src);
-            bcx.ins().brif(is_short, fail_short_block, &[], check_dst_block, &[]);
+            bcx.ins()
+                .brif(is_short, fail_short_block, &[], check_dst_block, &[]);
 
             // Verify `dst_len >= layout.record_size` so host record stores cannot overrun `dst`.
             bcx.switch_to_block(check_dst_block);
             let min_dst = bcx.ins().iconst(ptr_type, layout.record_size as i64);
             let is_small = bcx.ins().icmp(IntCC::UnsignedLessThan, dst_len, min_dst);
-            bcx.ins().brif(is_small, fail_small_block, &[], decode_body_block, &[]);
+            bcx.ins()
+                .brif(is_small, fail_small_block, &[], decode_body_block, &[]);
         }
 
         bcx.switch_to_block(decode_body_block);
@@ -276,14 +287,18 @@ pub fn compile_record_with_options(
             // Always verify the tag byte itself is within `src_len` before loading it, even in
             // Aggressive mode (a short buffer or tag located past `min_wire_bytes` must not OOB-read).
             let load_tag_block = bcx.create_block();
-            let need_tag = bcx.ins().iconst(ptr_type, i64::from(tag_offset).saturating_add(1));
+            let need_tag = bcx
+                .ins()
+                .iconst(ptr_type, i64::from(tag_offset).saturating_add(1));
             let is_tag_short = bcx.ins().icmp(IntCC::UnsignedLessThan, src_len, need_tag);
             bcx.ins()
                 .brif(is_tag_short, fail_short_block, &[], load_tag_block, &[]);
 
             // Load the 1-byte choice discriminator tag from `src[tag_offset]` via unaligned access.
             bcx.switch_to_block(load_tag_block);
-            let tag = bcx.ins().load(types::I8, unaligned_mem_flags(), src, tag_offset);
+            let tag = bcx
+                .ins()
+                .load(types::I8, unaligned_mem_flags(), src, tag_offset);
 
             // Pre-allocate the unknown-tag trap block and one target basic block per branch
             // so both jump-table and linear-chain dispatchers can reference every branch target.
@@ -309,8 +324,7 @@ pub fn compile_record_with_options(
             let span = max_tag.saturating_sub(min_tag);
             // Emit an O(1) `br_table` only for >4 branches with compact 1-byte tags (span <= 64),
             // keeping the jump table at most 65 entries (~520 bytes of pointers) in `.rodata`.
-            let use_jump_table =
-                layout.choice_branches.len() > 4 && max_tag <= 255 && span <= 64;
+            let use_jump_table = layout.choice_branches.len() > 4 && max_tag <= 255 && span <= 64;
 
             if use_jump_table {
                 // Zero-extend `tag` to 32 bits and subtract `min_tag`. Using an unsigned
@@ -353,8 +367,7 @@ pub fn compile_record_with_options(
                     let after_branch = bcx.create_block();
                     let tag_target = bcx.ins().iconst(types::I8, branch.tag_value as i64);
                     let matches = bcx.ins().icmp(IntCC::Equal, tag, tag_target);
-                    bcx.ins()
-                        .brif(matches, branch_body, &[], after_branch, &[]);
+                    bcx.ins().brif(matches, branch_body, &[], after_branch, &[]);
                     next_check_block = after_branch;
                 }
 
@@ -475,9 +488,9 @@ pub fn compile_record_with_options(
     // matches `JitCodecFn` (`(*const u8, usize, *mut u8, usize) -> i64`) in C calling convention.
     let decode_fn = unsafe { core::mem::transmute::<*const u8, JitCodecFn>(code) };
 
-    // Package the module (keeping executable pages alive) alongside metadata and machine bytes.
+    // Package the module (keeping executable pages alive and reclaiming them on drop).
     Ok(JitDecoder {
-        _module: module,
+        _memory: super::OwnedJitMemory::new(module),
         decode_fn,
         layout,
         raw_code,
@@ -535,8 +548,8 @@ pub fn compile_encoder_with_options(
         .map_err(|e| JitError::CompilationFailed(e.to_string()))?;
 
     // Detect host CPU features and build the Cranelift target ISA.
-    let isa_builder = cranelift_native::builder()
-        .map_err(|e| JitError::CompilationFailed(e.to_string()))?;
+    let isa_builder =
+        cranelift_native::builder().map_err(|e| JitError::CompilationFailed(e.to_string()))?;
     let isa = isa_builder
         .finish(settings::Flags::new(flag_builder))
         .map_err(|e| JitError::CompilationFailed(e.to_string()))?;
@@ -593,7 +606,11 @@ pub fn compile_encoder_with_options(
         };
         let src_len = match params.get(1) {
             Some(&p) => p,
-            None => return Err(JitError::CompilationFailed("missing src_len param".to_string())),
+            None => {
+                return Err(JitError::CompilationFailed(
+                    "missing src_len param".to_string(),
+                ))
+            }
         };
         let dst = match params.get(2) {
             Some(&p) => p,
@@ -601,7 +618,11 @@ pub fn compile_encoder_with_options(
         };
         let dst_len = match params.get(3) {
             Some(&p) => p,
-            None => return Err(JitError::CompilationFailed("missing dst_len param".to_string())),
+            None => {
+                return Err(JitError::CompilationFailed(
+                    "missing dst_len param".to_string(),
+                ))
+            }
         };
 
         // 1. Length checks
@@ -612,13 +633,15 @@ pub fn compile_encoder_with_options(
             // Standard mode: verify host record `src_len >= layout.record_size` before reading `src`.
             let min_src = bcx.ins().iconst(ptr_type, layout.record_size as i64);
             let is_short = bcx.ins().icmp(IntCC::UnsignedLessThan, src_len, min_src);
-            bcx.ins().brif(is_short, fail_short_block, &[], check_dst_block, &[]);
+            bcx.ins()
+                .brif(is_short, fail_short_block, &[], check_dst_block, &[]);
 
             // Verify wire output capacity `dst_len >= layout.min_wire_bytes` before writing `dst`.
             bcx.switch_to_block(check_dst_block);
             let min_dst = bcx.ins().iconst(ptr_type, layout.min_wire_bytes as i64);
             let is_small = bcx.ins().icmp(IntCC::UnsignedLessThan, dst_len, min_dst);
-            bcx.ins().brif(is_small, fail_small_block, &[], encode_body_block, &[]);
+            bcx.ins()
+                .brif(is_small, fail_small_block, &[], encode_body_block, &[]);
         }
 
         bcx.switch_to_block(encode_body_block);
@@ -647,21 +670,36 @@ pub fn compile_encoder_with_options(
                 // Check destination buffer capacity for this specific branch (`dst_len >= branch.min_wire_bytes`).
                 // Required even under Aggressive optimization because the wrapper only guarantees `layout.min_wire_bytes`.
                 let branch_min_dst = bcx.ins().iconst(ptr_type, branch.min_wire_bytes as i64);
-                let is_branch_small = bcx.ins().icmp(IntCC::UnsignedLessThan, dst_len, branch_min_dst);
+                let is_branch_small =
+                    bcx.ins()
+                        .icmp(IntCC::UnsignedLessThan, dst_len, branch_min_dst);
                 let branch_encode_block = bcx.create_block();
-                bcx.ins().brif(is_branch_small, fail_small_block, &[], branch_encode_block, &[]);
+                bcx.ins().brif(
+                    is_branch_small,
+                    fail_small_block,
+                    &[],
+                    branch_encode_block,
+                    &[],
+                );
 
                 bcx.switch_to_block(branch_encode_block);
 
                 // Pre-fill wire buffer bytes with schema `fillByte` before writing tag or fields
                 // so alignment gaps, skipped bits, and unused trailing regions have deterministic octets.
-                emit_fill_wire_bytes(&mut bcx, ptr_type, dst, branch.min_wire_bytes, layout.fill_byte)?;
+                emit_fill_wire_bytes(
+                    &mut bcx,
+                    ptr_type,
+                    dst,
+                    branch.min_wire_bytes,
+                    layout.fill_byte,
+                )?;
 
                 // Write the 1-byte wire choice discriminator tag at `dst[tag_bit_offset / 8]`.
                 let tag_offset = i32::try_from(branch.tag_bit_offset / 8)
                     .map_err(|_| JitError::CompilationFailed("tag offset overflows i32".into()))?;
                 let tag_val = bcx.ins().iconst(types::I8, branch.tag_value as i64);
-                bcx.ins().store(unaligned_mem_flags(), tag_val, dst, tag_offset);
+                bcx.ins()
+                    .store(unaligned_mem_flags(), tag_val, dst, tag_offset);
 
                 // Build and lower the branch-specific encode plan into `dst`.
                 let plan = JitOptimizer::optimize_fields_and_arrays(
@@ -694,7 +732,13 @@ pub fn compile_encoder_with_options(
         } else {
             // Flat sequence: pre-fill `dst[0..layout.min_wire_bytes]` with `layout.fill_byte`
             // prior to emitting field/array writes so any framing gaps are initialized.
-            emit_fill_wire_bytes(&mut bcx, ptr_type, dst, layout.min_wire_bytes, layout.fill_byte)?;
+            emit_fill_wire_bytes(
+                &mut bcx,
+                ptr_type,
+                dst,
+                layout.min_wire_bytes,
+                layout.fill_byte,
+            )?;
             // Encode flat fields & arrays via optimizer plan.
             let plan = JitOptimizer::optimize_fields_and_arrays(
                 &layout.fields,
@@ -754,9 +798,9 @@ pub fn compile_encoder_with_options(
     // matches `JitCodecFn` (`(*const u8, usize, *mut u8, usize) -> i64`) in C calling convention.
     let encode_fn = unsafe { core::mem::transmute::<*const u8, JitCodecFn>(code) };
 
-    // Return the `JitEncoder` owning the `JITModule` so executable pages remain valid for its lifetime.
+    // Return the `JitEncoder` owning the finalized `JITModule` and reclaiming its pages on drop.
     Ok(JitEncoder {
-        _module: module,
+        _memory: super::OwnedJitMemory::new(module),
         encode_fn,
         layout,
         raw_code,
@@ -821,7 +865,9 @@ fn emit_fill_wire_bytes(
         // Loop condition: continue while `idx_param < loop_bytes`.
         bcx.switch_to_block(loop_header);
         let limit_val = bcx.ins().iconst(ptr_type, loop_bytes_i64);
-        let cont = bcx.ins().icmp(IntCC::UnsignedLessThan, idx_param, limit_val);
+        let cont = bcx
+            .ins()
+            .icmp(IntCC::UnsignedLessThan, idx_param, limit_val);
         bcx.ins().brif(cont, loop_body, &[], loop_exit, &[]);
 
         // Loop body: write one unaligned 8-byte fill word at `dst + idx_param` with constant
@@ -846,7 +892,8 @@ fn emit_fill_wire_bytes(
                 // Guard against exceeding Cranelift's signed 32-bit `Offset32` immediate range.
                 let off_i32 = i32::try_from(offset)
                     .map_err(|_| JitError::CompilationFailed("fill offset overflows i32".into()))?;
-                bcx.ins().store(unaligned_mem_flags(), word_val, dst, off_i32);
+                bcx.ins()
+                    .store(unaligned_mem_flags(), word_val, dst, off_i32);
             }
             offset = offset.saturating_add(8);
         }
@@ -859,7 +906,8 @@ fn emit_fill_wire_bytes(
             // Convert each tail byte cursor to `i32` for Cranelift `store` offset encoding.
             let off_i32 = i32::try_from(offset)
                 .map_err(|_| JitError::CompilationFailed("fill offset overflows i32".into()))?;
-            bcx.ins().store(unaligned_mem_flags(), byte_val, dst, off_i32);
+            bcx.ins()
+                .store(unaligned_mem_flags(), byte_val, dst, off_i32);
             offset = offset.saturating_add(1);
         }
     }
@@ -926,15 +974,14 @@ fn emit_decode_op(
             fields,
         } => {
             // Unpack all bitfields within `[start_byte .. start_byte + word_bytes]` from a single word load.
-            emit_decode_fused_bitfields(
-                bcx,
-                src,
-                dst,
-                *start_byte,
-                *word_bytes,
-                *byte_order,
+            let group = FusedBitfieldGroup {
+                start_byte: *start_byte,
+                word_bytes: *word_bytes,
+                byte_order: *byte_order,
                 fields,
-            )?;
+                min_wire_bytes,
+            };
+            emit_decode_fused_bitfields(bcx, src, dst, &group)?;
         }
         // Fixed-count byte-aligned scalar array decoded via a counted Cranelift loop.
         OptimizedOp::ScalarArrayLoop(arr) => {
@@ -1006,15 +1053,14 @@ fn emit_encode_op(
             fields,
         } => {
             // Combine all sub-byte bitfields into one register word and store at `dst[start_byte]`.
-            emit_encode_fused_bitfields(
-                bcx,
-                src,
-                dst,
-                *start_byte,
-                *word_bytes,
-                *byte_order,
+            let group = FusedBitfieldGroup {
+                start_byte: *start_byte,
+                word_bytes: *word_bytes,
+                byte_order: *byte_order,
                 fields,
-            )?;
+                min_wire_bytes,
+            };
+            emit_encode_fused_bitfields(bcx, src, dst, &group)?;
         }
         // Fixed-count byte-aligned scalar array encoded via a counted Cranelift loop.
         OptimizedOp::ScalarArrayLoop(arr) => {

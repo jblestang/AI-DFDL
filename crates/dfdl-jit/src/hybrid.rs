@@ -56,10 +56,9 @@ use dfdl_core::io::sink::VecByteSink;
 use dfdl_core::io::source::SliceByteSource;
 use dfdl_core::io::traits::{BitOrder, ByteOrder};
 use dfdl_parser::ParserEngine;
+use dfdl_sir::semantic::{SemanticSchema, SemanticTermKind};
+use dfdl_sir::types::NodeId;
 use dfdl_unparser::UnparserEngine;
-use dfdl_core::schema::semantic::{SemanticSchema, SemanticTermKind};
-use dfdl_core::schema::types::NodeId;
-use dfdl_core::types::QName;
 
 use crate::compiler::{
     compile_encoder_with_options, compile_record_with_options, JitDecoder, JitEncoder,
@@ -209,7 +208,8 @@ impl<'a> HybridRuntime<'a> {
             let branch_count = layout.choice_branches.len();
             // Step 2: Compile the native wire-to-host decoder (cloning `layout` for the encoder pass).
             let decoder =
-                match compile_record_with_options(layout.clone(), JitOptimizationLevel::Aggressive) {
+                match compile_record_with_options(layout.clone(), JitOptimizationLevel::Aggressive)
+                {
                     Ok(d) => d,
                     Err(err) => {
                         reports.push(SubtreeEligibility {
@@ -238,8 +238,7 @@ impl<'a> HybridRuntime<'a> {
                     }
                 };
             // Step 4: Check whether whole-document infoset fast paths can bypass `ParserEngine` / `UnparserEngine`.
-            let direct_doc_eligible =
-                is_direct_doc_eligible(schema, term.id, decoder.layout());
+            let direct_doc_eligible = is_direct_doc_eligible(schema, term.id, decoder.layout());
             reports.push(SubtreeEligibility {
                 node_id: term.id,
                 name,
@@ -363,14 +362,20 @@ impl<'a> HybridRuntime<'a> {
         // Fast path: root is JIT-compiled, flat-doc eligible, and wire input matches fixed record width.
         if let Some(Some(compiled)) = self.subtrees.get(root_id.0 as usize) {
             if compiled.direct_doc_eligible && input.len() == compiled.decoder.min_wire_bytes() {
-                if let Some(doc) = try_jit_parse_flat_doc(self.schema, root_id, &compiled.decoder, input)? {
+                if let Some(doc) =
+                    try_jit_parse_flat_doc(self.schema, root_id, &compiled.decoder, input)?
+                {
                     return Ok(doc);
                 }
             }
         }
         // Fallback path: wrap `input` in an MSB-first, big-endian `BitReader` and invoke the interpreter.
         let source = SliceByteSource::new(input);
-        let mut reader = BitReader::new(source, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
+        let mut reader = BitReader::new(
+            source,
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
         ParserEngine::new(self.schema, &mut reader).parse_document()
     }
 
@@ -438,7 +443,11 @@ impl<'a> HybridRuntime<'a> {
 /// # Normative References
 /// - [DFDL 1.0 §9](https://daffodil.apache.org/docs/dfdl/#_Toc62570103) (The DFDL Infoset)
 /// - [DFDL 1.0 §14](https://daffodil.apache.org/docs/dfdl/#_Toc62570181) (Sequence Groups)
-fn is_direct_doc_eligible(schema: &SemanticSchema, root_id: NodeId, layout: &JitRecordLayout) -> bool {
+fn is_direct_doc_eligible(
+    schema: &SemanticSchema,
+    root_id: NodeId,
+    layout: &JitRecordLayout,
+) -> bool {
     // Choice-based records carry a 4-byte discriminant header and branch variants, so they skip direct doc mode.
     if !layout.choice_branches.is_empty() {
         return false;
@@ -493,36 +502,6 @@ fn is_direct_doc_eligible(schema: &SemanticSchema, root_id: NodeId, layout: &Jit
         && layout.arrays.iter().all(|a| !a.name.contains('.'))
 }
 
-/// Looks up the full [`QName`] (preserving XML namespace URI and prefix) for a direct
-/// sequence child of `root_id` matching `local_name`.
-///
-/// # Arguments
-/// - `schema`: Compiled [`SemanticSchema`] owning `root_id`.
-/// - `root_id`: [`NodeId`] of the complex root element.
-/// - `local_name`: Unqualified local element name to match against the root sequence's direct members.
-///
-/// # Returns
-/// `Some(&QName)` for the first matching direct child element, or `None` if `root_id`
-/// does not resolve to a sequence containing an element with `local_name`.
-///
-/// # Normative References
-/// - [DFDL 1.0 §9.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570108) (Infoset Information Items and Element QNames)
-fn direct_child_qname<'a>(schema: &'a SemanticSchema, root_id: NodeId, local_name: &str) -> Option<&'a QName> {
-    let root_term = schema.semantic_term(root_id)?;
-    let seq_id = root_term.complex_child_id()?;
-    let SemanticTermKind::Sequence(ref seq) = schema.semantic_term(seq_id)?.kind else {
-        return None;
-    };
-    // Scan direct sequence members in declaration order for the matching element local name.
-    seq.members.iter().find_map(|mp| {
-        let mterm = schema.semantic_term(mp.member_id)?;
-        if mterm.is_element() && mterm.name.local_name == local_name {
-            return Some(&mterm.name);
-        }
-        None
-    })
-}
-
 /// Attempts to parse `input` into a flat [`InfosetDocument`] using precompiled `decoder`.
 ///
 /// Allocates a temporary host record buffer of `decoder.record_size()` bytes, runs native
@@ -561,7 +540,8 @@ fn try_jit_parse_flat_doc(
     let Some(seq_id) = root_term.complex_child_id() else {
         return Ok(None);
     };
-    let Some(SemanticTermKind::Sequence(ref seq)) = schema.semantic_term(seq_id).map(|t| &t.kind) else {
+    let Some(SemanticTermKind::Sequence(ref seq)) = schema.semantic_term(seq_id).map(|t| &t.kind)
+    else {
         return Ok(None);
     };
 
@@ -571,27 +551,41 @@ fn try_jit_parse_flat_doc(
         .decode(input, &mut dst)
         .map_err(|_| DFDLError::new_static(DFDLErrorKind::Parse, "JIT decode failed"))?;
 
-    // Construct the root complex element and populate direct children in schema sequence order.
+    // Construct the root complex element and populate direct children in schema sequence order
+    // using positional layout cursors so duplicate sibling local names stay distinct (`JIT-4`).
     let mut root_el = InfosetElement::complex(root_term.name.clone());
+    // `field_cursor` tracks scalar slots (plus unrolled non-loop array slots); `array_cursor` tracks arrays.
+    let mut field_cursor = 0usize;
+    let mut array_cursor = 0usize;
+    let fields = decoder.fields();
+    let arrays = decoder.arrays();
     for mp in &seq.members {
         let Some(mterm) = schema.semantic_term(mp.member_id) else {
             return Ok(None);
         };
-        let Some(st) = mterm.simple_type() else {
+        // Reject complex/group members here; flat direct binding only handles simple elements.
+        let SemanticTermKind::SimpleElement {
+            simple_type: st,
+            occurrence,
+            ..
+        } = &mterm.kind
+        else {
             return Ok(None);
         };
-        // Preserve namespace-qualified `QName` metadata from the direct sequence member.
-        let qn = direct_child_qname(schema, root_id, &mterm.name.local_name)
-            .cloned()
-            .unwrap_or_else(|| mterm.name.clone());
-        // Check whether this member was lowered as a fixed-count array (`0..arr.count`) or scalar field.
-        if let Some(arr) = decoder
-            .arrays()
-            .iter()
-            .find(|a| a.name == mterm.name.local_name)
-        {
+        // Cardinality mirrors JIT layout lowering: fixed arrays with count > 1 lower into `arrays`.
+        let is_array = occurrence.min_occurs > 1 || occurrence.max_occurs.is_none_or(|m| m > 1);
+        let qn = mterm.name.clone();
+        // Match by schema cardinality first so a scalar `x` and array `x` never cross-bind (`JIT-4`).
+        if is_array {
+            // Confirm cursor name matches the schema member to fail closed on any layout mismatch.
+            let Some(arr) = arrays
+                .get(array_cursor)
+                .filter(|a| a.name == mterm.name.local_name)
+            else {
+                return Ok(None);
+            };
             for idx in 0..arr.count {
-                let Some(val) = read_array_dfdl_value(decoder, &dst, arr.name.as_str(), idx, st) else {
+                let Some(val) = read_array_meta_value(dst.as_slice(), arr, idx, *st) else {
                     return Ok(None);
                 };
                 root_el.try_add_child(InfosetNode::Element(InfosetElement::simple(
@@ -599,13 +593,25 @@ fn try_jit_parse_flat_doc(
                     ElementState::Value(val),
                 )))?;
             }
-        } else if let Some(val) = read_field_dfdl_value(decoder, &dst, mterm.name.local_name.as_str(), st) {
+            // Non-loop arrays also appended `arr.count` unrolled field entries in `layout.fields`.
+            if !arr.is_loop_eligible() {
+                field_cursor = field_cursor.saturating_add(arr.count);
+            }
+            array_cursor = array_cursor.saturating_add(1);
+        } else if let Some(field) = fields
+            .get(field_cursor)
+            .filter(|f| f.name == mterm.name.local_name)
+        {
+            let Some(val) = read_field_meta_value(dst.as_slice(), field, *st) else {
+                return Ok(None);
+            };
             root_el.try_add_child(InfosetNode::Element(InfosetElement::simple(
                 qn,
                 ElementState::Value(val),
             )))?;
+            field_cursor = field_cursor.saturating_add(1);
         } else {
-            // Missing or unsupported field in decoded buffer: abort direct fast path.
+            // Missing or mismatched field/array in decoded buffer: abort direct fast path.
             return Ok(None);
         }
     }
@@ -613,100 +619,267 @@ fn try_jit_parse_flat_doc(
     Ok(Some(InfosetDocument::with_root(root_el)))
 }
 
-/// Reads a single scalar or `xs:hexBinary` field from decoded host record buffer `dst`
-/// and converts it into a [`DfdlValue`] matching `st`.
-///
-/// # Arguments
-/// - `decoder`: Compiled [`JitDecoder`] holding field offsets and slot widths.
-/// - `dst`: Host record byte buffer populated by [`JitDecoder::decode`].
-/// - `name`: Local element name of the target field in `decoder`.
-/// - `st`: Expected [`DfdlSimpleType`] governing host slot width and [`DfdlValue`] variant.
-///
-/// # Returns
-/// `Some(DfdlValue)` if `name` exists in `dst` with matching host slot width and `st` is
-/// one of the supported JIT scalar/binary types (`Boolean`, signed/unsigned 8-64 bit integers,
-/// `Float`, `Double`, `HexBinary`); otherwise `None`.
-///
-/// # Normative References
-/// - [DFDL 1.0 §5](https://daffodil.apache.org/docs/dfdl/#_Toc62570056) (DFDL Simple Types)
-fn read_field_dfdl_value(
-    decoder: &JitDecoder,
+/// Reads an unaligned primitive `T` at `off` from `buf` after verifying exact slot width and bounds.
+#[inline]
+fn read_scalar_at<T: crate::compiler::JitScalar>(
+    buf: &[u8],
+    off: usize,
+    slot_size: usize,
+) -> Option<T> {
+    if core::mem::size_of::<T>() != slot_size {
+        return None;
+    }
+    let end = off.checked_add(slot_size)?;
+    let _ = buf.get(off..end)?;
+    // Safety: `end <= buf.len()`, `size_of::<T>() == slot_size`, and `T: JitScalar` accepts any bit pattern.
+    let ptr = unsafe { buf.as_ptr().add(off).cast::<T>() };
+    Some(unsafe { core::ptr::read_unaligned(ptr) })
+}
+
+/// Writes an unaligned primitive `T` at `off` into `buf` after verifying exact slot width and bounds.
+#[inline]
+fn write_scalar_at<T: crate::compiler::JitScalar>(
+    buf: &mut [u8],
+    off: usize,
+    slot_size: usize,
+    val: T,
+) -> bool {
+    if core::mem::size_of::<T>() != slot_size {
+        return false;
+    }
+    let Some(end) = off.checked_add(slot_size) else {
+        return false;
+    };
+    if buf.len() < end {
+        return false;
+    }
+    // Safety: `end <= buf.len()`, `size_of::<T>() == slot_size`, and `write_unaligned` allows any alignment.
+    let ptr = unsafe { buf.as_mut_ptr().add(off).cast::<T>() };
+    unsafe { core::ptr::write_unaligned(ptr, val) };
+    true
+}
+
+/// Returns `true` if integer `val` fits without truncation in a `bits`-wide wire field (`JIT-6`).
+#[inline]
+fn signed_fits_bits(val: i64, bits: usize) -> bool {
+    if bits == 0 || bits >= 64 {
+        return bits == 64;
+    }
+    // `bits` is strictly in 1..=63 so `half` is in 1..=2^62 and `saturating_neg()` cannot overflow.
+    let half = 1i128 << bits.saturating_sub(1);
+    let v = i128::from(val);
+    v >= half.saturating_neg() && v < half
+}
+
+/// Returns `true` if unsigned integer `val` fits without truncation in a `bits`-wide wire field (`JIT-6`).
+#[inline]
+fn unsigned_fits_bits(val: u64, bits: usize) -> bool {
+    if bits == 0 || bits >= 64 {
+        return bits == 64;
+    }
+    val < (1u64 << bits)
+}
+
+/// Reads a single scalar or `xs:hexBinary` value directly using its positional [`JitFieldMeta`].
+fn read_field_meta_value(
     dst: &[u8],
-    name: &str,
+    field: &crate::layout::JitFieldMeta,
     st: DfdlSimpleType,
 ) -> Option<DfdlValue> {
+    let off = field.dst_offset;
+    let sz = field.dst_size;
     match st {
-        // Booleans are stored as 1-byte unsigned integers in the host layout (`0` = false, non-zero = true).
-        DfdlSimpleType::Boolean => decoder.get_value::<u8>(dst, name).map(|v| DfdlValue::Boolean(v != 0)),
-        DfdlSimpleType::Byte => decoder.get_value::<i8>(dst, name).map(DfdlValue::Byte),
-        DfdlSimpleType::UnsignedByte => decoder.get_value::<u8>(dst, name).map(DfdlValue::UnsignedByte),
-        DfdlSimpleType::Short => decoder.get_value::<i16>(dst, name).map(DfdlValue::Short),
-        DfdlSimpleType::UnsignedShort => decoder.get_value::<u16>(dst, name).map(DfdlValue::UnsignedShort),
-        DfdlSimpleType::Int => decoder.get_value::<i32>(dst, name).map(DfdlValue::Int),
-        DfdlSimpleType::UnsignedInt => decoder.get_value::<u32>(dst, name).map(DfdlValue::UnsignedInt),
-        DfdlSimpleType::Long => decoder.get_value::<i64>(dst, name).map(DfdlValue::Long),
-        DfdlSimpleType::UnsignedLong => decoder.get_value::<u64>(dst, name).map(DfdlValue::UnsignedLong),
-        DfdlSimpleType::Float => decoder.get_value::<f32>(dst, name).map(DfdlValue::Float),
-        DfdlSimpleType::Double => decoder.get_value::<f64>(dst, name).map(DfdlValue::Double),
-        // `xs:hexBinary` fields are copied from their fixed-size slice in `dst`.
-        DfdlSimpleType::HexBinary => decoder
-            .get_bytes(dst, name)
-            .map(|b| DfdlValue::HexBinary(b.to_vec())),
+        DfdlSimpleType::Boolean => {
+            read_scalar_at::<u8>(dst, off, sz).map(|v| DfdlValue::Boolean(v != 0))
+        }
+        DfdlSimpleType::Byte => read_scalar_at::<i8>(dst, off, sz).map(DfdlValue::Byte),
+        DfdlSimpleType::UnsignedByte => {
+            read_scalar_at::<u8>(dst, off, sz).map(DfdlValue::UnsignedByte)
+        }
+        DfdlSimpleType::Short => read_scalar_at::<i16>(dst, off, sz).map(DfdlValue::Short),
+        DfdlSimpleType::UnsignedShort => {
+            read_scalar_at::<u16>(dst, off, sz).map(DfdlValue::UnsignedShort)
+        }
+        DfdlSimpleType::Int => read_scalar_at::<i32>(dst, off, sz).map(DfdlValue::Int),
+        DfdlSimpleType::UnsignedInt => {
+            read_scalar_at::<u32>(dst, off, sz).map(DfdlValue::UnsignedInt)
+        }
+        DfdlSimpleType::Long => read_scalar_at::<i64>(dst, off, sz).map(DfdlValue::Long),
+        DfdlSimpleType::UnsignedLong => {
+            read_scalar_at::<u64>(dst, off, sz).map(DfdlValue::UnsignedLong)
+        }
+        DfdlSimpleType::Float => read_scalar_at::<f32>(dst, off, sz).map(DfdlValue::Float),
+        DfdlSimpleType::Double => read_scalar_at::<f64>(dst, off, sz).map(DfdlValue::Double),
+        DfdlSimpleType::HexBinary => {
+            let end = off.checked_add(sz)?;
+            dst.get(off..end).map(|b| DfdlValue::HexBinary(b.to_vec()))
+        }
         _ => None,
     }
 }
 
-/// Reads element `idx` (0-based) from a fixed-count scalar array in decoded host record
-/// buffer `dst` and converts it into a [`DfdlValue`] matching `st`.
-///
-/// Note that `HexBinary` is intentionally excluded here because `JitDecoder::get_array_value`
-/// operates strictly on fixed-stride [`crate::compiler::JitScalar`] primitives.
-///
-/// # Arguments
-/// - `decoder`: Compiled [`JitDecoder`] holding array descriptors and element strides.
-/// - `dst`: Host record byte buffer populated by [`JitDecoder::decode`].
-/// - `name`: Local element name of the fixed-count array.
-/// - `idx`: Zero-based element index within `0..arr.count`.
-/// - `st`: Expected [`DfdlSimpleType`] of each array occurrence.
-///
-/// # Returns
-/// `Some(DfdlValue)` when `name` resolves, `idx` is in bounds, element stride matches `st`,
-/// and `st` is a supported scalar primitive; otherwise `None`.
-///
-/// # Normative References
-/// - [DFDL 1.0 §5](https://daffodil.apache.org/docs/dfdl/#_Toc62570056) (DFDL Simple Types)
-/// - [DFDL 1.0 §16](https://daffodil.apache.org/docs/dfdl/#_Toc62570198) (Arrays and `occursCount`)
-fn read_array_dfdl_value(
-    decoder: &JitDecoder,
+/// Reads element `idx` of a fixed-count scalar array directly using its positional [`JitArrayMeta`].
+fn read_array_meta_value(
     dst: &[u8],
-    name: &str,
+    arr: &crate::layout::JitArrayMeta,
     idx: usize,
     st: DfdlSimpleType,
 ) -> Option<DfdlValue> {
+    if idx >= arr.count {
+        return None;
+    }
+    let off = arr
+        .dst_base_offset
+        .checked_add(idx.checked_mul(arr.dst_elem_stride)?)?;
+    let sz = arr.dst_elem_stride;
     match st {
-        // Booleans are unpacked from `u8` array slots (`0` = false, non-zero = true).
-        DfdlSimpleType::Boolean => decoder
-            .get_array_value::<u8>(dst, name, idx)
-            .map(|v| DfdlValue::Boolean(v != 0)),
-        DfdlSimpleType::Byte => decoder.get_array_value::<i8>(dst, name, idx).map(DfdlValue::Byte),
-        DfdlSimpleType::UnsignedByte => decoder
-            .get_array_value::<u8>(dst, name, idx)
-            .map(DfdlValue::UnsignedByte),
-        DfdlSimpleType::Short => decoder.get_array_value::<i16>(dst, name, idx).map(DfdlValue::Short),
-        DfdlSimpleType::UnsignedShort => decoder
-            .get_array_value::<u16>(dst, name, idx)
-            .map(DfdlValue::UnsignedShort),
-        DfdlSimpleType::Int => decoder.get_array_value::<i32>(dst, name, idx).map(DfdlValue::Int),
-        DfdlSimpleType::UnsignedInt => decoder
-            .get_array_value::<u32>(dst, name, idx)
-            .map(DfdlValue::UnsignedInt),
-        DfdlSimpleType::Long => decoder.get_array_value::<i64>(dst, name, idx).map(DfdlValue::Long),
-        DfdlSimpleType::UnsignedLong => decoder
-            .get_array_value::<u64>(dst, name, idx)
-            .map(DfdlValue::UnsignedLong),
-        DfdlSimpleType::Float => decoder.get_array_value::<f32>(dst, name, idx).map(DfdlValue::Float),
-        DfdlSimpleType::Double => decoder.get_array_value::<f64>(dst, name, idx).map(DfdlValue::Double),
+        DfdlSimpleType::Boolean => {
+            read_scalar_at::<u8>(dst, off, sz).map(|v| DfdlValue::Boolean(v != 0))
+        }
+        DfdlSimpleType::Byte => read_scalar_at::<i8>(dst, off, sz).map(DfdlValue::Byte),
+        DfdlSimpleType::UnsignedByte => {
+            read_scalar_at::<u8>(dst, off, sz).map(DfdlValue::UnsignedByte)
+        }
+        DfdlSimpleType::Short => read_scalar_at::<i16>(dst, off, sz).map(DfdlValue::Short),
+        DfdlSimpleType::UnsignedShort => {
+            read_scalar_at::<u16>(dst, off, sz).map(DfdlValue::UnsignedShort)
+        }
+        DfdlSimpleType::Int => read_scalar_at::<i32>(dst, off, sz).map(DfdlValue::Int),
+        DfdlSimpleType::UnsignedInt => {
+            read_scalar_at::<u32>(dst, off, sz).map(DfdlValue::UnsignedInt)
+        }
+        DfdlSimpleType::Long => read_scalar_at::<i64>(dst, off, sz).map(DfdlValue::Long),
+        DfdlSimpleType::UnsignedLong => {
+            read_scalar_at::<u64>(dst, off, sz).map(DfdlValue::UnsignedLong)
+        }
+        DfdlSimpleType::Float => read_scalar_at::<f32>(dst, off, sz).map(DfdlValue::Float),
+        DfdlSimpleType::Double => read_scalar_at::<f64>(dst, off, sz).map(DfdlValue::Double),
         _ => None,
+    }
+}
+
+/// Writes a single scalar or `xs:hexBinary` value directly using its positional [`JitFieldMeta`],
+/// rejecting sub-byte integer overflows so the interpreter raises `DFDLErrorKind::Unparse` (`JIT-6`).
+fn write_field_meta_value(
+    src: &mut [u8],
+    field: &crate::layout::JitFieldMeta,
+    st: DfdlSimpleType,
+    val: &DfdlValue,
+) -> bool {
+    let off = field.dst_offset;
+    let sz = field.dst_size;
+    let bits = field.wire_bit_length;
+    match (st, val) {
+        (DfdlSimpleType::Boolean, DfdlValue::Boolean(b)) => {
+            write_scalar_at::<u8>(src, off, sz, u8::from(*b))
+        }
+        (DfdlSimpleType::Byte, DfdlValue::Byte(v)) if signed_fits_bits(i64::from(*v), bits) => {
+            write_scalar_at::<i8>(src, off, sz, *v)
+        }
+        (DfdlSimpleType::UnsignedByte, DfdlValue::UnsignedByte(v))
+            if unsigned_fits_bits(u64::from(*v), bits) =>
+        {
+            write_scalar_at::<u8>(src, off, sz, *v)
+        }
+        (DfdlSimpleType::Short, DfdlValue::Short(v)) if signed_fits_bits(i64::from(*v), bits) => {
+            write_scalar_at::<i16>(src, off, sz, *v)
+        }
+        (DfdlSimpleType::UnsignedShort, DfdlValue::UnsignedShort(v))
+            if unsigned_fits_bits(u64::from(*v), bits) =>
+        {
+            write_scalar_at::<u16>(src, off, sz, *v)
+        }
+        (DfdlSimpleType::Int, DfdlValue::Int(v)) if signed_fits_bits(i64::from(*v), bits) => {
+            write_scalar_at::<i32>(src, off, sz, *v)
+        }
+        (DfdlSimpleType::UnsignedInt, DfdlValue::UnsignedInt(v))
+            if unsigned_fits_bits(u64::from(*v), bits) =>
+        {
+            write_scalar_at::<u32>(src, off, sz, *v)
+        }
+        (DfdlSimpleType::Long, DfdlValue::Long(v)) if signed_fits_bits(*v, bits) => {
+            write_scalar_at::<i64>(src, off, sz, *v)
+        }
+        (DfdlSimpleType::UnsignedLong, DfdlValue::UnsignedLong(v))
+            if unsigned_fits_bits(*v, bits) =>
+        {
+            write_scalar_at::<u64>(src, off, sz, *v)
+        }
+        (DfdlSimpleType::Float, DfdlValue::Float(v)) => write_scalar_at::<f32>(src, off, sz, *v),
+        (DfdlSimpleType::Double, DfdlValue::Double(v)) => write_scalar_at::<f64>(src, off, sz, *v),
+        (DfdlSimpleType::HexBinary, DfdlValue::HexBinary(b)) if b.len() == sz => {
+            let Some(end) = off.checked_add(sz) else {
+                return false;
+            };
+            let Some(dst_slice) = src.get_mut(off..end) else {
+                return false;
+            };
+            dst_slice.copy_from_slice(b);
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Writes element `idx` of a fixed-count scalar array directly using its positional [`JitArrayMeta`],
+/// rejecting sub-byte integer overflows so the interpreter raises `DFDLErrorKind::Unparse` (`JIT-6`).
+fn write_array_meta_value(
+    src: &mut [u8],
+    arr: &crate::layout::JitArrayMeta,
+    idx: usize,
+    st: DfdlSimpleType,
+    val: &DfdlValue,
+) -> bool {
+    if idx >= arr.count {
+        return false;
+    }
+    let Some(off) = idx
+        .checked_mul(arr.dst_elem_stride)
+        .and_then(|d| arr.dst_base_offset.checked_add(d))
+    else {
+        return false;
+    };
+    let sz = arr.dst_elem_stride;
+    let bits = arr.wire_bit_stride;
+    match (st, val) {
+        (DfdlSimpleType::Boolean, DfdlValue::Boolean(b)) => {
+            write_scalar_at::<u8>(src, off, sz, u8::from(*b))
+        }
+        (DfdlSimpleType::Byte, DfdlValue::Byte(v)) if signed_fits_bits(i64::from(*v), bits) => {
+            write_scalar_at::<i8>(src, off, sz, *v)
+        }
+        (DfdlSimpleType::UnsignedByte, DfdlValue::UnsignedByte(v))
+            if unsigned_fits_bits(u64::from(*v), bits) =>
+        {
+            write_scalar_at::<u8>(src, off, sz, *v)
+        }
+        (DfdlSimpleType::Short, DfdlValue::Short(v)) if signed_fits_bits(i64::from(*v), bits) => {
+            write_scalar_at::<i16>(src, off, sz, *v)
+        }
+        (DfdlSimpleType::UnsignedShort, DfdlValue::UnsignedShort(v))
+            if unsigned_fits_bits(u64::from(*v), bits) =>
+        {
+            write_scalar_at::<u16>(src, off, sz, *v)
+        }
+        (DfdlSimpleType::Int, DfdlValue::Int(v)) if signed_fits_bits(i64::from(*v), bits) => {
+            write_scalar_at::<i32>(src, off, sz, *v)
+        }
+        (DfdlSimpleType::UnsignedInt, DfdlValue::UnsignedInt(v))
+            if unsigned_fits_bits(u64::from(*v), bits) =>
+        {
+            write_scalar_at::<u32>(src, off, sz, *v)
+        }
+        (DfdlSimpleType::Long, DfdlValue::Long(v)) if signed_fits_bits(*v, bits) => {
+            write_scalar_at::<i64>(src, off, sz, *v)
+        }
+        (DfdlSimpleType::UnsignedLong, DfdlValue::UnsignedLong(v))
+            if unsigned_fits_bits(*v, bits) =>
+        {
+            write_scalar_at::<u64>(src, off, sz, *v)
+        }
+        (DfdlSimpleType::Float, DfdlValue::Float(v)) => write_scalar_at::<f32>(src, off, sz, *v),
+        (DfdlSimpleType::Double, DfdlValue::Double(v)) => write_scalar_at::<f64>(src, off, sz, *v),
+        _ => false,
     }
 }
 
@@ -749,19 +922,30 @@ fn try_jit_unparse_flat_doc(
         return None;
     };
 
-    // Zero-initialize host staging buffer and walk `doc_root.children` sequentially via `cursor`.
+    // Zero-initialize host staging buffer and walk `doc_root.children` + positional layout cursors (`JIT-4`).
     let mut src = vec![0u8; encoder.record_size()];
     let mut cursor = 0usize;
+    let mut field_cursor = 0usize;
+    let mut array_cursor = 0usize;
     let children = &doc_root.children;
+    let fields = encoder.fields();
+    let arrays = encoder.arrays();
 
     for mp in &seq.members {
         let mterm = schema.semantic_term(mp.member_id)?;
-        let st = mterm.simple_type()?;
-        if let Some(arr) = encoder
-            .arrays()
-            .iter()
-            .find(|a| a.name == mterm.name.local_name)
-        {
+        let SemanticTermKind::SimpleElement {
+            simple_type: st,
+            occurrence,
+            ..
+        } = &mterm.kind
+        else {
+            return None;
+        };
+        let is_array = occurrence.min_occurs > 1 || occurrence.max_occurs.is_none_or(|m| m > 1);
+        if is_array {
+            let arr = arrays
+                .get(array_cursor)
+                .filter(|a| a.name == mterm.name.local_name)?;
             // Consume exactly `arr.count` consecutive child elements matching the array's local name.
             for idx in 0..arr.count {
                 let InfosetNode::Element(el) = children.get(cursor)?;
@@ -772,12 +956,19 @@ fn try_jit_unparse_flat_doc(
                 let ElementState::Value(ref val) = el.state else {
                     return None;
                 };
-                if !write_array_dfdl_value(encoder, &mut src, arr.name.as_str(), idx, st, val) {
+                if !write_array_meta_value(&mut src, arr, idx, *st, val) {
                     return None;
                 }
                 cursor = cursor.saturating_add(1);
             }
+            if !arr.is_loop_eligible() {
+                field_cursor = field_cursor.saturating_add(arr.count);
+            }
+            array_cursor = array_cursor.saturating_add(1);
         } else {
+            let field = fields
+                .get(field_cursor)
+                .filter(|f| f.name == mterm.name.local_name)?;
             // Consume a single scalar or `xs:hexBinary` child element matching the field's local name.
             let InfosetNode::Element(el) = children.get(cursor)?;
             if el.name.local_name != mterm.name.local_name {
@@ -786,10 +977,11 @@ fn try_jit_unparse_flat_doc(
             let ElementState::Value(ref val) = el.state else {
                 return None;
             };
-            if !write_field_dfdl_value(encoder, &mut src, mterm.name.local_name.as_str(), st, val) {
+            if !write_field_meta_value(&mut src, field, *st, val) {
                 return None;
             }
             cursor = cursor.saturating_add(1);
+            field_cursor = field_cursor.saturating_add(1);
         }
     }
 
@@ -802,110 +994,4 @@ fn try_jit_unparse_flat_doc(
     let mut wire = vec![0u8; encoder.min_wire_bytes()];
     encoder.encode(&src, &mut wire).ok()?;
     Some(wire)
-}
-
-/// Writes a single scalar or `xs:hexBinary` [`DfdlValue`] into host record buffer `src`
-/// at the slot assigned to `name`.
-///
-/// # Arguments
-/// - `encoder`: Compiled [`JitEncoder`] holding host field offsets and slot widths.
-/// - `src`: Mutable host record staging buffer (at least `encoder.record_size()` bytes).
-/// - `name`: Local element name of the target field in `encoder`.
-/// - `st`: Expected [`DfdlSimpleType`] from the schema.
-/// - `val`: Runtime [`DfdlValue`] from the infoset element; must match `st`.
-///
-/// # Returns
-/// `true` if `(st, val)` is a supported matching pair and [`JitEncoder::set_value`] /
-/// [`JitEncoder::set_bytes`] succeeded (including exact byte-length match for `HexBinary`);
-/// `false` otherwise.
-///
-/// # Normative References
-/// - [DFDL 1.0 §5](https://daffodil.apache.org/docs/dfdl/#_Toc62570056) (DFDL Simple Types)
-fn write_field_dfdl_value(
-    encoder: &JitEncoder,
-    src: &mut [u8],
-    name: &str,
-    st: DfdlSimpleType,
-    val: &DfdlValue,
-) -> bool {
-    match (st, val) {
-        // Normalize `bool` to `0u8` or `1u8` in the 1-byte host boolean slot.
-        (DfdlSimpleType::Boolean, DfdlValue::Boolean(b)) => {
-            encoder.set_value::<u8>(src, name, u8::from(*b))
-        }
-        (DfdlSimpleType::Byte, DfdlValue::Byte(v)) => encoder.set_value::<i8>(src, name, *v),
-        (DfdlSimpleType::UnsignedByte, DfdlValue::UnsignedByte(v)) => {
-            encoder.set_value::<u8>(src, name, *v)
-        }
-        (DfdlSimpleType::Short, DfdlValue::Short(v)) => encoder.set_value::<i16>(src, name, *v),
-        (DfdlSimpleType::UnsignedShort, DfdlValue::UnsignedShort(v)) => {
-            encoder.set_value::<u16>(src, name, *v)
-        }
-        (DfdlSimpleType::Int, DfdlValue::Int(v)) => encoder.set_value::<i32>(src, name, *v),
-        (DfdlSimpleType::UnsignedInt, DfdlValue::UnsignedInt(v)) => {
-            encoder.set_value::<u32>(src, name, *v)
-        }
-        (DfdlSimpleType::Long, DfdlValue::Long(v)) => encoder.set_value::<i64>(src, name, *v),
-        (DfdlSimpleType::UnsignedLong, DfdlValue::UnsignedLong(v)) => {
-            encoder.set_value::<u64>(src, name, *v)
-        }
-        (DfdlSimpleType::Float, DfdlValue::Float(v)) => encoder.set_value::<f32>(src, name, *v),
-        (DfdlSimpleType::Double, DfdlValue::Double(v)) => encoder.set_value::<f64>(src, name, *v),
-        // `set_bytes` requires `b.len() == field.dst_size`, rejecting oversized/undersized slices.
-        (DfdlSimpleType::HexBinary, DfdlValue::HexBinary(b)) => encoder.set_bytes(src, name, b),
-        _ => false,
-    }
-}
-
-/// Writes element `idx` (0-based) of a fixed-count scalar array into host record buffer `src`.
-///
-/// # Arguments
-/// - `encoder`: Compiled [`JitEncoder`] holding array base offsets and element strides.
-/// - `src`: Mutable host record staging buffer (at least `encoder.record_size()` bytes).
-/// - `name`: Local element name of the fixed-count array.
-/// - `idx`: Zero-based element index within `0..arr.count`.
-/// - `st`: Expected [`DfdlSimpleType`] of each array occurrence.
-/// - `val`: Runtime [`DfdlValue`] from the infoset element; must match `st`.
-///
-/// # Returns
-/// `true` if `(st, val)` is a supported scalar pair, `idx` is in bounds, and
-/// [`JitEncoder::set_array_value`] succeeded; `false` otherwise (including `HexBinary` arrays
-/// or type mismatches).
-///
-/// # Normative References
-/// - [DFDL 1.0 §5](https://daffodil.apache.org/docs/dfdl/#_Toc62570056) (DFDL Simple Types)
-/// - [DFDL 1.0 §16](https://daffodil.apache.org/docs/dfdl/#_Toc62570198) (Arrays and `occursCount`)
-fn write_array_dfdl_value(
-    encoder: &JitEncoder,
-    src: &mut [u8],
-    name: &str,
-    idx: usize,
-    st: DfdlSimpleType,
-    val: &DfdlValue,
-) -> bool {
-    match (st, val) {
-        // Normalize `bool` to `0u8` or `1u8` in the 1-byte host array element slot.
-        (DfdlSimpleType::Boolean, DfdlValue::Boolean(b)) => {
-            encoder.set_array_value::<u8>(src, name, idx, u8::from(*b))
-        }
-        (DfdlSimpleType::Byte, DfdlValue::Byte(v)) => encoder.set_array_value::<i8>(src, name, idx, *v),
-        (DfdlSimpleType::UnsignedByte, DfdlValue::UnsignedByte(v)) => {
-            encoder.set_array_value::<u8>(src, name, idx, *v)
-        }
-        (DfdlSimpleType::Short, DfdlValue::Short(v)) => encoder.set_array_value::<i16>(src, name, idx, *v),
-        (DfdlSimpleType::UnsignedShort, DfdlValue::UnsignedShort(v)) => {
-            encoder.set_array_value::<u16>(src, name, idx, *v)
-        }
-        (DfdlSimpleType::Int, DfdlValue::Int(v)) => encoder.set_array_value::<i32>(src, name, idx, *v),
-        (DfdlSimpleType::UnsignedInt, DfdlValue::UnsignedInt(v)) => {
-            encoder.set_array_value::<u32>(src, name, idx, *v)
-        }
-        (DfdlSimpleType::Long, DfdlValue::Long(v)) => encoder.set_array_value::<i64>(src, name, idx, *v),
-        (DfdlSimpleType::UnsignedLong, DfdlValue::UnsignedLong(v)) => {
-            encoder.set_array_value::<u64>(src, name, idx, *v)
-        }
-        (DfdlSimpleType::Float, DfdlValue::Float(v)) => encoder.set_array_value::<f32>(src, name, idx, *v),
-        (DfdlSimpleType::Double, DfdlValue::Double(v)) => encoder.set_array_value::<f64>(src, name, idx, *v),
-        _ => false,
-    }
 }

@@ -66,9 +66,9 @@ use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::infoset::state::ElementState;
 use dfdl_core::infoset::tree::{InfosetDocument, InfosetElement, InfosetNode};
 use dfdl_core::infoset::value::{DfdlSimpleType, DfdlValue};
-use dfdl_core::schema::semantic::{SemanticSchema, SemanticTermKind};
-use dfdl_core::schema::types::NodeId;
 use dfdl_core::types::QName;
+use dfdl_sir::semantic::{SemanticSchema, SemanticTermKind};
+use dfdl_sir::types::NodeId;
 use dfdl_xml::{XmlEvent, XmlReader};
 
 use super::TdmlRunner;
@@ -88,6 +88,9 @@ struct InfosetVerifyOptions {
     ///
     /// When `false` (default), sign bits on zero must match strictly.
     allow_unsigned_zero: bool,
+    /// When `true`, truncates `xs:dateTime` fractional seconds to millisecond precision
+    /// exclusively for `DAFFODIL-3086` cases (`AUD-010`). Defaults to `false` (exact).
+    truncate_datetime_millis: bool,
 }
 
 /// Parallel tree of `xsi:type` expectations extracted from expected TDML XML.
@@ -239,6 +242,18 @@ fn root_start_tag_has_empty_xmlns(xml: &str) -> bool {
     tag.contains("xmlns=\"\"") || tag.contains("xmlns=''")
 }
 
+/// Recursive context passed to `TdmlRunner::compare_infoset_elements_inner`.
+struct CompareElementCtx<'a> {
+    schema: Option<&'a SemanticSchema>,
+    schema_cands: &'a [NodeId],
+    check_namespaces: bool,
+    is_root: bool,
+    has_expected_root_ns: bool,
+    expected_root_has_explicit_empty_xmlns: bool,
+    expected_types: Option<&'a ExpectedTypeNode>,
+    opts: InfosetVerifyOptions,
+}
+
 impl TdmlRunner {
     /// Verifies a parsed `InfosetDocument` against expected TDML XML without
     /// schema metadata or root-namespace constraints (unit-test convenience).
@@ -267,6 +282,24 @@ impl TdmlRunner {
             None,
             None,
             InfosetVerifyOptions::default(),
+        )
+    }
+
+    /// Test-only helper exercising the opt-in `xs:dateTime` millisecond truncation comparator.
+    #[cfg(test)]
+    pub(super) fn verify_infoset_truncating_datetime_millis(
+        doc: &InfosetDocument,
+        expected_xml: &str,
+    ) -> bool {
+        Self::verify_infoset_internal(
+            doc,
+            expected_xml,
+            None,
+            None,
+            InfosetVerifyOptions {
+                truncate_datetime_millis: true,
+                ..Default::default()
+            },
         )
     }
 
@@ -333,6 +366,7 @@ impl TdmlRunner {
             InfosetVerifyOptions {
                 ignore_root_ns: true,
                 allow_unsigned_zero: false,
+                truncate_datetime_millis: false,
             },
         )
     }
@@ -367,6 +401,28 @@ impl TdmlRunner {
             InfosetVerifyOptions {
                 ignore_root_ns: false,
                 allow_unsigned_zero: true,
+                truncate_datetime_millis: false,
+            },
+        )
+    }
+
+    /// Verifies an `InfosetDocument` against expected TDML XML using `schema`, truncating
+    /// `xs:dateTime` fractional seconds to 3 digits strictly for `DAFFODIL-3086` tests.
+    pub(super) fn verify_infoset_with_schema_truncating_datetime_millis(
+        doc: &InfosetDocument,
+        expected_xml: &str,
+        schema: &SemanticSchema,
+        expected_root_ns: Option<&str>,
+    ) -> bool {
+        Self::verify_infoset_internal(
+            doc,
+            expected_xml,
+            Some(schema),
+            expected_root_ns,
+            InfosetVerifyOptions {
+                ignore_root_ns: false,
+                allow_unsigned_zero: false,
+                truncate_datetime_millis: true,
             },
         )
     }
@@ -438,14 +494,16 @@ impl TdmlRunner {
                 return Self::compare_infoset_elements_inner(
                     actual_root,
                     expected_root,
-                    schema,
-                    &root_cands,
-                    check_namespaces,
-                    true,
-                    expected_root_ns.is_some(),
-                    expected_root_has_explicit_empty_xmlns,
-                    expected_types.as_ref(),
-                    opts,
+                    &CompareElementCtx {
+                        schema,
+                        schema_cands: &root_cands,
+                        check_namespaces,
+                        is_root: true,
+                        has_expected_root_ns: expected_root_ns.is_some(),
+                        expected_root_has_explicit_empty_xmlns,
+                        expected_types: expected_types.as_ref(),
+                        opts,
+                    },
                 );
             }
         }
@@ -596,7 +654,11 @@ impl TdmlRunner {
         let (raw_int, raw_frac) = body.split_once('.').unwrap_or((body, ""));
         // Strip leading zeros from integer digits, defaulting empty (e.g. `.5` or `00`) to `"0"`.
         let int_trimmed = raw_int.trim_start_matches('0');
-        let int_norm = if int_trimmed.is_empty() { "0" } else { int_trimmed };
+        let int_norm = if int_trimmed.is_empty() {
+            "0"
+        } else {
+            int_trimmed
+        };
         // Strip insignificant trailing zeros from fractional digits.
         let frac_norm = raw_frac.trim_end_matches('0');
         // Zero is always canonicalized without a negative sign or decimal point.
@@ -663,10 +725,7 @@ impl TdmlRunner {
     ///
     /// # Normative References
     /// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/)
-    fn normalize_calendar_impl(
-        s: &str,
-        max_frac_digits: Option<usize>,
-    ) -> alloc::string::String {
+    fn normalize_calendar_impl(s: &str, max_frac_digits: Option<usize>) -> alloc::string::String {
         let trimmed = s.trim();
         // Canonicalize UTC shorthand `Z` to explicit `+00:00` offset.
         let with_tz = if let Some(stem) = trimmed.strip_suffix('Z') {
@@ -703,31 +762,17 @@ impl TdmlRunner {
     }
 
     /// Compares an actual `f32`/`f64` runtime value (promoted to `f64`) against an
-    /// expected XML lexical floating-point string.
+    /// expected XML lexical floating-point string with strict ULP tolerance (`<= 4` ULPs).
     ///
     /// Enforces case-sensitive XSD special literals (`"NaN"`, `"INF"`, `"+INF"`,
     /// `"-INF"`), rejects non-XSD spellings (`"nan"`, `"Infinity"`), checks
-    /// signed zero unless `allow_unsigned_zero` is set, checks exact `f32`/`f64`
-    /// equality, and falls back to relative tolerance `rel_tol * max(|a|, |e|)`.
-    ///
-    /// # Arguments
-    /// * `actual` - Actual floating-point value (with `f32` widened to `f64`).
-    /// * `expected_str` - Expected lexical value string from TDML XML.
-    /// * `is_f32` - `true` for `xs:float` (compares via `f32` cast), `false` for `xs:double`.
-    /// * `rel_tol` - Relative error tolerance (e.g. `1e-6` for `f32`, `1e-14` for `f64`).
-    /// * `allow_unsigned_zero` - When `true`, allows `+0.0` to match `-0.0`.
-    ///
-    /// # Returns
-    /// `true` if `actual` matches `expected_str` under XSD/TDML float rules.
-    ///
-    /// # Normative References
-    /// - [DFDL 1.0 §5](https://daffodil.apache.org/docs/dfdl/#_Toc62570056)
-    /// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/)
+    /// signed zero unless `allow_unsigned_zero` is set, and compares finite
+    /// same-sign values within `max_ulps` IEEE-754 Units in the Last Place (`AUD-010`).
     fn float_matches_expected(
         actual: f64,
         expected_str: &str,
         is_f32: bool,
-        rel_tol: f64,
+        max_ulps: u64,
         allow_unsigned_zero: bool,
     ) -> bool {
         let trimmed = expected_str.trim();
@@ -747,7 +792,7 @@ impl TdmlRunner {
         ) {
             return false;
         }
-        // Parse finite expected value as `f64` for zero and relative-error checks.
+        // Parse finite expected value at native precision (`f32` or `f64`).
         let Ok(e_f) = trimmed.parse::<f64>() else {
             return false;
         };
@@ -755,25 +800,35 @@ impl TdmlRunner {
         if actual == 0.0 && e_f == 0.0 {
             return allow_unsigned_zero || actual.is_sign_negative() == e_f.is_sign_negative();
         }
-        // Non-zero values never match zero because `rel_tol * scale` is non-zero.
+        // Non-zero values never match zero.
         if actual == 0.0 || e_f == 0.0 {
             return false;
         }
-        // Compare at native `f32` precision for `xs:float` or `f64` for `xs:double`.
+        // Compare same-sign finite IEEE-754 bit representations within `max_ulps`.
         if is_f32 {
-            // Re-parse at `f32` so decimal rounding matches `xs:float` representation.
             if let Ok(e_f32) = trimmed.parse::<f32>() {
-                if (actual as f32) == e_f32 {
+                let a_f32 = actual as f32;
+                if a_f32 == e_f32 {
                     return true;
                 }
+                if a_f32.is_finite()
+                    && e_f32.is_finite()
+                    && a_f32.is_sign_negative() == e_f32.is_sign_negative()
+                {
+                    return u64::from(a_f32.to_bits().abs_diff(e_f32.to_bits())) <= max_ulps;
+                }
             }
+            false
         } else if actual == e_f {
-            return true;
+            true
+        } else if actual.is_finite()
+            && e_f.is_finite()
+            && actual.is_sign_negative() == e_f.is_sign_negative()
+        {
+            actual.to_bits().abs_diff(e_f.to_bits()) <= max_ulps
+        } else {
+            false
         }
-        // Fall back to relative tolerance scaled by the larger magnitude.
-        // Symmetric scaling avoids favoring either operand near precision boundaries.
-        let scale = actual.abs().max(e_f.abs());
-        (actual - e_f).abs() <= rel_tol * scale
     }
 
     /// Recursively compares two `InfosetElement` trees without schema context.
@@ -791,21 +846,26 @@ impl TdmlRunner {
     ///
     /// # Normative References
     /// - [DFDL 1.0 §4](https://daffodil.apache.org/docs/dfdl/#_Toc62570049)
-    pub(super) fn compare_infoset_elements(actual: &InfosetElement, expected: &InfosetElement) -> bool {
+    pub(super) fn compare_infoset_elements(
+        actual: &InfosetElement,
+        expected: &InfosetElement,
+    ) -> bool {
         // Infer namespace checking from whether `expected` declares any namespace.
         let check_namespaces = Self::infoset_has_any_namespace(expected);
         // Delegate to the full comparator without schema or root-xmlns metadata.
         Self::compare_infoset_elements_inner(
             actual,
             expected,
-            None,
-            &[],
-            check_namespaces,
-            true,
-            false,
-            false,
-            None,
-            InfosetVerifyOptions::default(),
+            &CompareElementCtx {
+                schema: None,
+                schema_cands: &[],
+                check_namespaces,
+                is_root: true,
+                has_expected_root_ns: false,
+                expected_root_has_explicit_empty_xmlns: false,
+                expected_types: None,
+                opts: InfosetVerifyOptions::default(),
+            },
         )
     }
 
@@ -853,19 +913,21 @@ impl TdmlRunner {
     /// - [DFDL 1.0 §4.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570051)
     /// - [DFDL 1.0 §13.15](https://daffodil.apache.org/docs/dfdl/#_Toc62570179)
     /// - [DFDL 1.0 §14.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570192)
-    #[allow(clippy::too_many_arguments)]
     fn compare_infoset_elements_inner(
         actual: &InfosetElement,
         expected: &InfosetElement,
-        schema: Option<&SemanticSchema>,
-        schema_cands: &[NodeId],
-        check_namespaces: bool,
-        is_root: bool,
-        has_expected_root_ns: bool,
-        expected_root_has_explicit_empty_xmlns: bool,
-        expected_types: Option<&ExpectedTypeNode>,
-        opts: InfosetVerifyOptions,
+        ctx: &CompareElementCtx<'_>,
     ) -> bool {
+        let CompareElementCtx {
+            schema,
+            schema_cands,
+            check_namespaces,
+            is_root,
+            has_expected_root_ns,
+            expected_root_has_explicit_empty_xmlns,
+            expected_types,
+            opts,
+        } = *ctx;
         let debug = std::env::var("TDML_DEBUG_COMPARE").is_ok();
         // Step 1: Element local names must always match exactly.
         if actual.name.local_name != expected.name.local_name {
@@ -893,7 +955,8 @@ impl TdmlRunner {
                     // Actual has a namespace while expected omits one: permit unless the
                     // expected root explicitly undeclared `xmlns=""` or expects a root NS.
                     (Some(_), None) => {
-                        !(is_root && (has_expected_root_ns || expected_root_has_explicit_empty_xmlns))
+                        !(is_root
+                            && (has_expected_root_ns || expected_root_has_explicit_empty_xmlns))
                     }
                     // Actual has no namespace while expected has one: allow only for
                     // unqualified local children inheriting the root's default namespace
@@ -901,10 +964,7 @@ impl TdmlRunner {
                     (None, Some(e_ns)) => {
                         !is_root
                             && !has_expected_root_ns
-                            && sch
-                                .root_term()
-                                .and_then(|t| t.name.namespace.as_ref())
-                                == Some(e_ns)
+                            && sch.root_term().and_then(|t| t.name.namespace.as_ref()) == Some(e_ns)
                     }
                 };
                 if !ns_ok {
@@ -978,11 +1038,11 @@ impl TdmlRunner {
                         // For simple values, confirm the candidate's schema simple type
                         // accepts the runtime `DfdlValue`; non-value states match structurally.
                         let val_ok = match actual.state {
-                            ElementState::Value(ref a_val) => term
-                                .simple_type()
-                                .is_some_and(|expected_st| {
+                            ElementState::Value(ref a_val) => {
+                                term.simple_type().is_some_and(|expected_st| {
                                     value_matches_expected_simple_type(a_val, expected_st)
-                                }),
+                                })
+                            }
                             _ => true,
                         };
                         if val_ok {
@@ -1022,20 +1082,20 @@ impl TdmlRunner {
                 // Fast path: identical lexical strings require no type-specific normalization.
                 if a_str != e_str {
                     let matched = match a_val {
-                        // Single-precision float: compare with `f32` precision and `1e-6` tol.
+                        // Single-precision float: compare within 4 IEEE-754 ULPs (`AUD-010`).
                         DfdlValue::Float(af) => Self::float_matches_expected(
                             f64::from(*af),
                             &e_str,
                             true,
-                            1e-6_f64,
+                            4,
                             opts.allow_unsigned_zero,
                         ),
-                        // Double-precision float: compare with `f64` precision and `1e-14` tol.
+                        // Double-precision float: compare within 4 IEEE-754 ULPs (`AUD-010`).
                         DfdlValue::Double(ad) => Self::float_matches_expected(
                             *ad,
                             &e_str,
                             false,
-                            1e-14_f64,
+                            4,
                             opts.allow_unsigned_zero,
                         ),
                         // Decimals (including integer/nonNegativeInteger) compare canonically.
@@ -1058,7 +1118,8 @@ impl TdmlRunner {
                                             // Map XML-forbidden C0 controls `[0x00, 0x1F]` (except
                                             // TAB `0x09`, LF `0x0A`, CR `0x0D`) into `U+E000..=U+E01F`.
                                             if u <= 0x1F && u != 0x09 && u != 0x0A && u != 0x0D {
-                                                char::from_u32(u.saturating_add(0xE000)).unwrap_or(c)
+                                                char::from_u32(u.saturating_add(0xE000))
+                                                    .unwrap_or(c)
                                             } else if u == 0xFFFE {
                                                 // Map non-character `U+FFFE` per DFDL §4.1.2.1.
                                                 '\u{F0FE}'
@@ -1087,10 +1148,16 @@ impl TdmlRunner {
                                 }
                             }
                         }
-                        // `xs:dateTime` compares to millisecond precision per Daffodil `DAFFODIL-3086`.
+                        // `xs:dateTime` compares exact fractional digits by default; truncate to
+                        // 3 digits only for explicitly scoped `DAFFODIL-3086` cases (`AUD-010`).
                         DfdlValue::DateTime(_) => {
-                            Self::normalize_calendar_millis(&a_str)
-                                == Self::normalize_calendar_millis(&e_str)
+                            if opts.truncate_datetime_millis {
+                                Self::normalize_calendar_millis(&a_str)
+                                    == Self::normalize_calendar_millis(&e_str)
+                            } else {
+                                Self::normalize_calendar_exact(&a_str)
+                                    == Self::normalize_calendar_exact(&e_str)
+                            }
                         }
                         // `xs:date` and `xs:time` preserve full fractional-second precision.
                         DfdlValue::Date(_) | DfdlValue::Time(_) => {
@@ -1137,7 +1204,9 @@ impl TdmlRunner {
                                 _ => None,
                             })
                             .collect();
-                        if let Some(exp_inner) = inner_expected.first().filter(|_| inner_expected.len() == 1) {
+                        if let Some(exp_inner) =
+                            inner_expected.first().filter(|_| inner_expected.len() == 1)
+                        {
                             // Parse the actual string value as XML and compare subtrees directly.
                             if let Ok(parsed_doc) = Self::parse_infoset_xml(xml_str) {
                                 if let Some(ref actual_inner) = parsed_doc.root {
@@ -1162,7 +1231,11 @@ impl TdmlRunner {
                     InfosetNode::Element(e) => !e.is_hidden,
                 });
                 // When schema is known, only simple elements may match an empty scalar.
-                let state_ok = if schema.is_some() { !schema_is_complex } else { true };
+                let state_ok = if schema.is_some() {
+                    !schema_is_complex
+                } else {
+                    true
+                };
                 if !state_ok || !is_empty_scalar || expected_has_visible_children {
                     if debug {
                         eprintln!(
@@ -1188,7 +1261,11 @@ impl TdmlRunner {
                     InfosetNode::Element(e) => !e.is_hidden,
                 });
                 // When schema is known, require a simple element for empty-scalar equivalence.
-                let state_ok = if schema.is_some() { !schema_is_complex } else { true };
+                let state_ok = if schema.is_some() {
+                    !schema_is_complex
+                } else {
+                    true
+                };
                 if !state_ok || !is_empty_scalar || actual_has_visible_children {
                     if debug {
                         eprintln!(
@@ -1298,14 +1375,16 @@ impl TdmlRunner {
             if !Self::compare_infoset_elements_inner(
                 a_child,
                 e_child,
-                schema,
-                &child_cands,
-                check_namespaces,
-                false,
-                has_expected_root_ns,
-                expected_root_has_explicit_empty_xmlns,
-                child_type,
-                opts,
+                &CompareElementCtx {
+                    schema,
+                    schema_cands: &child_cands,
+                    check_namespaces,
+                    is_root: false,
+                    has_expected_root_ns,
+                    expected_root_has_explicit_empty_xmlns,
+                    expected_types: child_type,
+                    opts,
+                },
             ) {
                 return false;
             }
@@ -1337,7 +1416,7 @@ impl TdmlRunner {
             if let ElementState::Value(dfdl_core::infoset::value::DfdlValue::String(ref mut s)) =
                 elem.state
             {
-                *s = dfdl_core::util::remap_pua_to_raw_chars(s);
+                *s = dfdl_core::util::remap_pua_to_raw_chars_legacy(s);
             }
             // Descend into all child elements (including any hidden nodes if present).
             for child in &mut elem.children {
@@ -1488,7 +1567,9 @@ impl TdmlRunner {
                         // Nilled elements may contain XML indentation whitespace only, never data.
                         if top.state == ElementState::Nil
                             && !content
-                                .trim_matches(|c: char| c == ' ' || c == '\t' || c == '\r' || c == '\n')
+                                .trim_matches(|c: char| {
+                                    c == ' ' || c == '\t' || c == '\r' || c == '\n'
+                                })
                                 .is_empty()
                         {
                             return Err(DFDLError::new_static(
@@ -1648,4 +1729,3 @@ impl TdmlRunner {
         Ok((InfosetDocument::with_root(root), root_type))
     }
 }
-

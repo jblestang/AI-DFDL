@@ -11,15 +11,15 @@
 //! - **Strict error policy enforcement**: `MalformedInput` and `UnmappableChar` are raised
 //!   only when `dfdl:encodingErrorPolicy="error"`; `"replace"` mode substitutes the codec's
 //!   replacement character instead.
-//! - **OOM-safe buffering**: Codecs grow output and offset vectors through `try_push` and
-//!   `try_extend_from_slice` (`Vec::try_reserve`), surfacing allocator exhaustion as
-//!   `EncodingError::AllocationFailed` instead of panicking.
+//! - **OOM-safe buffering**: Codecs grow output and offset buffers through `try_push`,
+//!   `try_push_char`, `try_reserve_string`, `try_reserve_vec`, and `try_extend_from_slice`
+//!   (`try_reserve`), surfacing allocator exhaustion as `EncodingError::AllocationFailed`
+//!   in fallible APIs (and stopping cleanly without panicking in infallible trait methods).
 //!
 //! # Normative References
 //! - [DFDL 1.0 §7.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570077) — Processing Errors
-//! - [DFDL 1.0 §11](https://daffodil.apache.org/docs/dfdl/#_Toc62570133) — Character Encoding (`dfdl:encoding`)
-//! - [DFDL 1.0 §11.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570134) — Encoding Name Resolution
-//! - [DFDL 1.0 §11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570135) — `dfdl:encodingErrorPolicy`
+//! - [DFDL 1.0 §11](https://daffodil.apache.org/docs/dfdl/#_Toc62570133) — Properties Common to Content and Framing (`dfdl:encoding`)
+//! - [DFDL 1.0 §11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570135) — Character Encoding and Decoding Errors (`dfdl:encodingErrorPolicy`)
 
 extern crate alloc;
 use alloc::string::String;
@@ -35,7 +35,7 @@ use crate::EncodingKind;
 /// in `#![no_std]` + `alloc` contexts.
 ///
 /// # Normative References
-/// - [DFDL 1.0 §11.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570134) — `dfdl:encoding`
+/// - [DFDL 1.0 §11](https://daffodil.apache.org/docs/dfdl/#_Toc62570133) — `dfdl:encoding`
 /// - [DFDL 1.0 §11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570135) — `dfdl:encodingErrorPolicy`
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EncodingError {
@@ -155,3 +155,24 @@ pub(crate) fn try_extend_from_slice<T: Clone>(vec: &mut Vec<T>, items: &[T]) -> 
     Ok(())
 }
 
+/// Reserves capacity for at least `additional` bytes in `s` without panicking on OOM.
+#[inline]
+pub(crate) fn try_reserve_string(s: &mut String, additional: usize) -> EncodingResult<()> {
+    s.try_reserve(additional)
+        .map_err(|_| EncodingError::AllocationFailed)
+}
+
+/// Appends a single Unicode scalar `ch` onto `s` using fallible UTF-8 byte reservation.
+#[inline]
+pub(crate) fn try_push_char(s: &mut String, ch: char) -> EncodingResult<()> {
+    try_reserve_string(s, ch.len_utf8())?;
+    s.push(ch);
+    Ok(())
+}
+
+/// Reserves capacity for at least `additional` elements in `vec` without panicking on OOM.
+#[inline]
+pub(crate) fn try_reserve_vec<T>(vec: &mut Vec<T>, additional: usize) -> EncodingResult<()> {
+    vec.try_reserve(additional)
+        .map_err(|_| EncodingError::AllocationFailed)
+}

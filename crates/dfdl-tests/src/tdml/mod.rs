@@ -38,7 +38,6 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-
 /// Direction and execution kind of an individual TDML test case.
 ///
 /// Corresponds to `<tdml:parserTestCase>` and `<tdml:unparserTestCase>` elements within a
@@ -122,6 +121,8 @@ pub(super) struct SchemaCacheKey {
     pub(super) escalate_warnings: bool,
     /// Tunable permitting implicit XPath expression result coercion in DFDL expressions.
     pub(super) allow_expression_result_coercion: bool,
+    /// Tunable truncating parsed `xs:dateTime` fractional seconds to milliseconds.
+    pub(super) truncate_datetime_to_millis: bool,
     /// Tunable enabling strict compile-time delimiter encoding validation.
     pub(super) check_delimiter_encoding: bool,
     /// List of schema definition warning IDs suppressed via `suppressSchemaDefinitionWarnings`.

@@ -96,7 +96,7 @@ use crate::resolver::MapResolver;
 /// - [DFDL 1.0 §8.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570100) (Schema Definition Errors)
 fn assert_sde_contains(schema: &str, expected_substr: &str, label: &str) {
     // Arrange: construct a default compiler instance with standard settings.
-    let compiler = SchemaCompiler::new();
+    let compiler = SchemaCompiler::compat();
     // Act: compile the single-document schema string without external imports.
     let res = compiler.compile_str(schema);
     // Assert: verify compilation failed before unwrapping the error payload.
@@ -161,9 +161,10 @@ fn assert_sde_with_resolver_contains(
     label: &str,
 ) {
     // Arrange: instantiate a compiler using default tunables.
-    let compiler = SchemaCompiler::new();
+    let compiler = SchemaCompiler::compat();
     // Act: run multi-file compilation collecting both the Result and any non-fatal warnings.
-    let (res, _warns) = compiler.compile_str_with_resolver_root_and_warnings(schema, resolver, root);
+    let (res, _warns) =
+        compiler.compile_str_with_resolver_root_and_warnings(schema, resolver, root);
     // Assert: ensure the multi-file schema failed with a SchemaDefinition error.
     assert!(
         res.is_err(),
@@ -225,7 +226,7 @@ fn assert_sde_with_resolver_contains(
 #[test]
 fn test_wave_s2_p0_4_pure_xsd_import_vs_non_dfdl_annotation_warning() {
     // Arrange: shared compiler instance for both import sub-cases.
-    let compiler = SchemaCompiler::new();
+    let compiler = SchemaCompiler::compat();
 
     // 1. Valid pure-XSD schema with no dfdl: namespace at all defines a reusable global simpleType.
     // Populate resolver with `pure_types.xsd` exporting `ShortCode` and `pureItem` in `urn:pure`.
@@ -270,7 +271,9 @@ fn test_wave_s2_p0_4_pure_xsd_import_vs_non_dfdl_annotation_warning() {
     );
     // Ensure `schema_doc::imports` did not mistakenly classify `pure_types.xsd` as non-DFDL.
     assert!(
-        !warns.iter().any(|w| w.contains("Non-DFDL Schema file ignored")),
+        !warns
+            .iter()
+            .any(|w| w.contains("Non-DFDL Schema file ignored")),
         "pure-XSD import must not be ignored as non-DFDL: {:?}",
         warns
     );
@@ -293,17 +296,19 @@ fn test_wave_s2_p0_4_pure_xsd_import_vs_non_dfdl_annotation_warning() {
         <xs:element name="root" type="xs:string"/>
     </xs:schema>"#;
     // Act: compile and capture warnings emitted during import ingestion.
-    let (ann_res, ann_warns) = compiler.compile_str_with_resolver_root_and_warnings(
-        main_ann,
-        attr_resolver,
-        Some("root"),
-    );
+    let (ann_res, ann_warns) =
+        compiler.compile_str_with_resolver_root_and_warnings(main_ann, attr_resolver, Some("root"));
     // Assert: compilation succeeds and warns that the non-DFDL schema file was ignored.
     // Because `root` does not depend on `urn:otherann`, skipping `other_ann.xsd` is non-fatal.
-    assert!(ann_res.is_ok(), "non-DFDL schema should be warned & ignored");
+    assert!(
+        ann_res.is_ok(),
+        "non-DFDL schema should be warned & ignored"
+    );
     // Check that the exact Daffodil-compatible ignore warning text was emitted.
     assert!(
-        ann_warns.iter().any(|w| w.contains("Non-DFDL Schema file ignored")),
+        ann_warns
+            .iter()
+            .any(|w| w.contains("Non-DFDL Schema file ignored")),
         "expected Non-DFDL Schema file ignored warning, got: {:?}",
         ann_warns
     );
@@ -386,7 +391,7 @@ fn test_wave_s2_p0_5_chameleon_include_full_adoption() {
     // Act: lower the schema into HIR starting from `hostRoot`.
     // Using `compile_hir_str_with_resolver_and_root` preserves lowered `CompiledTerm` metadata
     // (`name.namespace` and `properties.encoding`) for direct inspection.
-    let compiler = SchemaCompiler::new();
+    let compiler = SchemaCompiler::compat();
     let compiled = compiler
         .compile_hir_str_with_resolver_and_root(main, resolver, Some("hostRoot"))
         .unwrap();
@@ -405,7 +410,10 @@ fn test_wave_s2_p0_5_chameleon_include_full_adoption() {
     );
     // Included doc's own encoding (US-ASCII) should govern chameleonElem rather than leaking UTF-8.
     // Document format properties stay scoped to the file where the component was declared.
-    assert_eq!(leaf.properties.encoding, dfdl_core::encoding::EncodingKind::Ascii);
+    assert_eq!(
+        leaf.properties.encoding,
+        dfdl_core::encoding::EncodingKind::Ascii
+    );
     // Locate `localWithForm` and assert explicit `form="qualified"` also adopts `urn:chameleon:host`.
     // Also exercises `dfdl:setVariable ref="vChamp"` resolving `vChamp` in the adopted namespace.
     let form_elem = compiled
@@ -454,7 +462,11 @@ fn test_wave_s2_p0_6_unresolved_element_ref_raises_sde() {
         </xs:element>
     </xs:schema>"#;
     // Assert: missing prefixed global element raises SDE with explicit reference error.
-    assert_sde_contains(missing_ref, "Unable to resolve element reference", "P0-6 missing ref");
+    assert_sde_contains(
+        missing_ref,
+        "Unable to resolve element reference",
+        "P0-6 missing ref",
+    );
 
     // Global exists in urn:a, but referencing element has unprefixed ref with no default xmlns.
     // Case 2: `target` lives in `urn:a`, whereas `ref="target"` resolves to `{}` because no `xmlns="..."` is set.
@@ -472,11 +484,12 @@ fn test_wave_s2_p0_6_unresolved_element_ref_raises_sde() {
     </xs:schema>"#;
     // Act & Assert: compile with explicit root `tns:root` and verify unprefixed `ref="target"` fails.
     // Specifying `Some("tns:root")` guarantees `tns:root` is lowered rather than `tns:target`.
-    let cross_res = SchemaCompiler::new().compile_str_with_root(cross_ns, Some("tns:root"));
+    let cross_res = SchemaCompiler::compat().compile_str_with_root(cross_ns, Some("tns:root"));
     // Verify lowering rejects `{}` `target` instead of falling back to `{urn:a}target` or `xs:string`.
     assert!(cross_res.is_err(), "P0-6 no cross-ns unprefixed ref");
     assert!(
-        alloc::format!("{}", cross_res.unwrap_err()).contains("Unable to resolve element reference"),
+        alloc::format!("{}", cross_res.unwrap_err())
+            .contains("Unable to resolve element reference"),
         "P0-6 expected unresolved element ref error"
     );
 }
@@ -517,7 +530,9 @@ fn test_wave_s2_p0_7_element_ref_propagates_nillable() {
     </xs:schema>"#;
     // Act: lower to HIR and inspect the lowered `nilItem` element term.
     // `nilKind="literalValue"` with `nilValue="-"` and `nilValueDelimiterPolicy="none"` is valid.
-    let compiled = SchemaCompiler::new().compile_hir_str_with_root(ok_schema, Some("root")).unwrap();
+    let compiled = SchemaCompiler::compat()
+        .compile_hir_str_with_root(ok_schema, Some("root"))
+        .unwrap();
     let item_term = compiled
         .terms()
         .iter()
@@ -546,8 +561,11 @@ fn test_wave_s2_p0_7_element_ref_propagates_nillable() {
     </xs:schema>"#;
     // Act & Assert: lowering `root` validates `badNilItem` via its ref and rejects empty `nilValue`.
     // Per DFDL 1.0 §13.15, `nilKind="literalCharacter"` requires a non-empty character value when `nillable="true"`.
-    let bad_res = SchemaCompiler::new().compile_str_with_root(bad_nil, Some("root"));
-    assert!(bad_res.is_err(), "nillable global via ref with empty literalCharacter nilValue must fail");
+    let bad_res = SchemaCompiler::compat().compile_str_with_root(bad_nil, Some("root"));
+    assert!(
+        bad_res.is_err(),
+        "nillable global via ref with empty literalCharacter nilValue must fail"
+    );
 }
 
 /// P0-8: Verifies that a named `<xs:simpleType>` restricting either an unknown
@@ -581,7 +599,11 @@ fn test_wave_s2_p0_8_simple_type_invalid_base_raises_sde() {
         <xs:element name="root" type="tns:BadBase"/>
     </xs:schema>"#;
     // Assert: fails with explicit unknown/non-simple base type SDE.
-    assert_sde_contains(unknown_base, "unknown or non-simple base type", "P0-8 unknown base");
+    assert_sde_contains(
+        unknown_base,
+        "unknown or non-simple base type",
+        "P0-8 unknown base",
+    );
 
     // Case 2: Simple type restricts an existing global `xs:complexType` (`tns:SomeCT`), which is illegal.
     let complex_base = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
@@ -598,7 +620,11 @@ fn test_wave_s2_p0_8_simple_type_invalid_base_raises_sde() {
         <xs:element name="root" type="tns:BadRestrictComplex"/>
     </xs:schema>"#;
     // Assert: fails with the same base-type validation SDE.
-    assert_sde_contains(complex_base, "unknown or non-simple base type", "P0-8 complex base");
+    assert_sde_contains(
+        complex_base,
+        "unknown or non-simple base type",
+        "P0-8 complex base",
+    );
 }
 
 /// P0-9: Verifies that recursive schema component cycles across `complexType`
@@ -650,7 +676,11 @@ fn test_wave_s2_p0_9_circular_type_elem_ref_and_group_ref_raise_sde() {
         </xs:element>
     </xs:schema>"#;
     // Assert: element-reference cycle detector reports circular element reference.
-    assert_sde_contains(cyclic_elem_ref, "Circular element reference", "P0-9 cyclic element ref");
+    assert_sde_contains(
+        cyclic_elem_ref,
+        "Circular element reference",
+        "P0-9 cyclic element ref",
+    );
 
     // Cross-element mutual group recursion: elem A -> grp G -> elem B -> grp G.
     // Case 3: Group `G` defines an inline complex element `holder` that re-references `tns:G`.
@@ -781,7 +811,7 @@ fn test_wave_s2_p0_10_recursive_cos_element_consistent() {
     </xs:schema>"#;
     // Assert: consistent nested same-QName elements compile cleanly.
     // Both `x` declarations share `(None, "x")` and type `xs:string`, so no conflict is raised.
-    assert!(SchemaCompiler::new().compile_str(valid_same).is_ok());
+    assert!(SchemaCompiler::compat().compile_str(valid_same).is_ok());
 }
 
 /// P0-19: Verifies that a root schema document's top-level `<dfdl:format>`
@@ -834,7 +864,7 @@ fn test_wave_s2_p0_19_root_format_does_not_leak_to_imports() {
     </xs:schema>"#;
     // Act: lower the schema starting at `root` and look up the imported child term `impLeaf`.
     // Document formats are tracked per source document so `importer`'s format stays local.
-    let compiled = SchemaCompiler::new()
+    let compiled = SchemaCompiler::compat()
         .compile_hir_str_with_resolver_and_root(importer, resolver, Some("root"))
         .unwrap();
     // Find `impLeaf` among lowered HIR terms to check its effective resolved properties.
@@ -985,7 +1015,11 @@ fn test_wave_s2_p0_21_group_ref_full_overlap_and_ref_preservation() {
         </xs:element>
     </xs:schema>"#;
     // Assert: full property-key overlap detection rejects the duplicate `alignment` property.
-    assert_sde_contains(overlap_non_legacy, "alignment", "P0-21 GroupRef overlap on alignment");
+    assert_sde_contains(
+        overlap_non_legacy,
+        "alignment",
+        "P0-21 GroupRef overlap on alignment",
+    );
 
     // Global group's own dfdl:ref resolved property (separator=";") must be preserved across GroupRef.
     // Case 2: Global sequence uses `dfdl:ref="tns:SemiFmt"` to supply `separator=";"` for its children.
@@ -1008,7 +1042,9 @@ fn test_wave_s2_p0_21_group_ref_full_overlap_and_ref_preservation() {
     </xs:schema>"#;
     // Act: compile to HIR and inspect the lowered sequence's resolved `separator` property.
     // Match `TermKind::Sequence(_)` to inspect the expanded group sequence's `PropertyStore`.
-    let compiled = SchemaCompiler::new().compile_hir_str(grp_with_ref).unwrap();
+    let compiled = SchemaCompiler::compat()
+        .compile_hir_str(grp_with_ref)
+        .unwrap();
     let seq_sep = compiled.terms().iter().find_map(|t| match t.kind {
         TermKind::Sequence(_) => t.properties.separator_str(),
         _ => None,
@@ -1051,7 +1087,11 @@ fn test_wave_s2_p0_22_dfdl_length_overlap_element_and_simple_type_raises_sde() {
         <xs:element name="root" type="tns:Len5" dfdl:length="6"/>
     </xs:schema>"#;
     // Act & Assert: compiler rejects overlapping `dfdl:length` across element and simpleType.
-    assert_sde_contains(schema, "length", "P0-22 dfdl:length overlap with simpleType");
+    assert_sde_contains(
+        schema,
+        "length",
+        "P0-22 dfdl:length overlap with simpleType",
+    );
 }
 
 /// P1-5: Verifies strict validation of `<xs:include>` and `<xs:import>`
@@ -1090,7 +1130,11 @@ fn test_wave_s2_p1_5_include_and_import_attribute_validation() {
         <xs:element name="root" type="xs:string"/>
     </xs:schema>"#;
     // Assert: missing `schemaLocation` fails with SDE naming `schemaLocation`.
-    assert_sde_contains(inc_no_loc, "schemaLocation", "P1-5 include missing schemaLocation");
+    assert_sde_contains(
+        inc_no_loc,
+        "schemaLocation",
+        "P1-5 include missing schemaLocation",
+    );
 
     // xs:include with namespace attribute
     // Case 2: Forbidden `namespace` attribute on `<xs:include>`.
@@ -1113,7 +1157,11 @@ fn test_wave_s2_p1_5_include_and_import_attribute_validation() {
         <xs:element name="root" type="xs:string"/>
     </xs:schema>"#;
     // Assert: empty-string namespace attribute is rejected before attempting resolution.
-    assert_sde_contains(imp_empty_ns, "cannot be empty", "P1-5 import empty namespace");
+    assert_sde_contains(
+        imp_empty_ns,
+        "cannot be empty",
+        "P1-5 import empty namespace",
+    );
 
     // src-import.1.2: no-namespace schema importing without namespace attribute
     // Case 4: Enclosing schema has no `targetNamespace`, so `<xs:import>` must provide `namespace`.
@@ -1136,7 +1184,11 @@ fn test_wave_s2_p1_5_include_and_import_attribute_validation() {
         <xs:element name="root" type="xs:string"/>
     </xs:schema>"#;
     // Assert: importing one's own `targetNamespace` is rejected even when `schemaLocation` is omitted.
-    assert_sde_contains(imp_own_ns, "own targetNamespace", "P1-5 import own targetNamespace");
+    assert_sde_contains(
+        imp_own_ns,
+        "own targetNamespace",
+        "P1-5 import own targetNamespace",
+    );
 
     // xs:import with unresolvable non-builtin schemaLocation
     // Case 6: Missing external `schemaLocation` file fails instead of silently skipping.
@@ -1147,7 +1199,11 @@ fn test_wave_s2_p1_5_include_and_import_attribute_validation() {
         <xs:element name="root" type="xs:string"/>
     </xs:schema>"#;
     // Assert: unresolvable `schemaLocation` for non-builtin namespaces raises SDE.
-    assert_sde_contains(imp_missing_loc, "Failed to import schema", "P1-5 unresolvable import location");
+    assert_sde_contains(
+        imp_missing_loc,
+        "Failed to import schema",
+        "P1-5 unresolvable import location",
+    );
 }
 
 /// P1-6: Verifies that duplicate global definitions declared across two
@@ -1321,7 +1377,11 @@ fn test_wave_s2_p1_9_strict_qname_scoping_and_shadowing() {
             <xs:element ref="ghost:item"/>
         </xs:sequence></xs:complexType></xs:element>
     </xs:schema>"#;
-    assert_sde_contains(undecl_elem_ref, "Undeclared namespace prefix 'ghost'", "P1-9 element ref");
+    assert_sde_contains(
+        undecl_elem_ref,
+        "Undeclared namespace prefix 'ghost'",
+        "P1-9 element ref",
+    );
 
     // Subcase 1b: Undeclared `ghost` prefix on `<xs:group ref="ghost:grp"/>`.
     let undecl_group_ref = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
@@ -1331,7 +1391,11 @@ fn test_wave_s2_p1_9_strict_qname_scoping_and_shadowing() {
             <xs:group ref="ghost:grp"/>
         </xs:sequence></xs:complexType></xs:element>
     </xs:schema>"#;
-    assert_sde_contains(undecl_group_ref, "Undeclared namespace prefix 'ghost'", "P1-9 group ref");
+    assert_sde_contains(
+        undecl_group_ref,
+        "Undeclared namespace prefix 'ghost'",
+        "P1-9 group ref",
+    );
 
     // Subcase 1c: Undeclared `ghost` prefix on `dfdl:hiddenGroupRef="ghost:hgrp"`.
     let undecl_hgr = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
@@ -1341,7 +1405,11 @@ fn test_wave_s2_p1_9_strict_qname_scoping_and_shadowing() {
             <xs:sequence dfdl:hiddenGroupRef="ghost:hgrp"/>
         </xs:complexType></xs:element>
     </xs:schema>"#;
-    assert_sde_contains(undecl_hgr, "Undeclared namespace prefix 'ghost'", "P1-9 hiddenGroupRef");
+    assert_sde_contains(
+        undecl_hgr,
+        "Undeclared namespace prefix 'ghost'",
+        "P1-9 hiddenGroupRef",
+    );
 
     // Subcase 1d: Undeclared `ghost` prefix on `<dfdl:setVariable ref="ghost:v"/>`.
     let undecl_set_var = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
@@ -1353,7 +1421,11 @@ fn test_wave_s2_p1_9_strict_qname_scoping_and_shadowing() {
             </xs:appinfo></xs:annotation>
         </xs:element>
     </xs:schema>"#;
-    assert_sde_contains(undecl_set_var, "Undeclared namespace prefix 'ghost'", "P1-9 setVariable ref");
+    assert_sde_contains(
+        undecl_set_var,
+        "Undeclared namespace prefix 'ghost'",
+        "P1-9 setVariable ref",
+    );
 
     // 2. Inner shadowed xmlns prefix (`xmlns:p="urn:inner"` shadowing `xmlns:p="urn:outer"`).
     // Arrange: `inner.dfdl.xsd` defines `{urn:inner}InnerType` restricting `xs:int`.
@@ -1376,7 +1448,7 @@ fn test_wave_s2_p1_9_strict_qname_scoping_and_shadowing() {
     </xs:schema>"#;
     // Act & Assert: `p:InnerType` resolves to `urn:inner`'s `xs:int` restriction, while `p:root` selects `{urn:outer}root`.
     // Notice `p` on `target_root` uses the root `<xs:schema>` binding (`urn:outer`), whereas `type="p:InnerType"` uses the element's shadowed `xmlns:p`.
-    let compiled_shadow = SchemaCompiler::new()
+    let compiled_shadow = SchemaCompiler::compat()
         .compile_hir_str_with_resolver_and_root(shadow_schema, shadow_res, Some("p:root"))
         .unwrap();
     // Inspect the root term's lowered IR type to confirm `p:InnerType` (`xs:int`) was resolved.
@@ -1406,20 +1478,16 @@ fn test_wave_s2_p1_9_strict_qname_scoping_and_shadowing() {
     </xs:schema>"#;
     // Assert: `{}localOnly` and `b:shared` resolve cleanly, whereas `{}shared` fails namespace matching.
     // Clark notation `{}localOnly` explicitly requires an empty namespace URI (`None`).
-    assert!(
-        SchemaCompiler::new()
-            .compile_str_with_resolver_and_root(root_main, root_res.clone(), Some("{}localOnly"))
-            .is_ok()
-    );
+    assert!(SchemaCompiler::compat()
+        .compile_str_with_resolver_and_root(root_main, root_res.clone(), Some("{}localOnly"))
+        .is_ok());
     // Prefixed `b:shared` maps `b` via the root schema's `xmlns:b="urn:nsb"` declaration.
-    assert!(
-        SchemaCompiler::new()
-            .compile_str_with_resolver_and_root(root_main, root_res.clone(), Some("b:shared"))
-            .is_ok()
-    );
+    assert!(SchemaCompiler::compat()
+        .compile_str_with_resolver_and_root(root_main, root_res.clone(), Some("b:shared"))
+        .is_ok());
     // `{}shared` must fail rather than falling back to local-name-only matching against `{urn:nsb}shared`.
     assert!(
-        SchemaCompiler::new()
+        SchemaCompiler::compat()
             .compile_str_with_resolver_and_root(root_main, root_res, Some("{}shared"))
             .is_err(),
         "empty-namespace target_root must not match urn:nsb element"
@@ -1442,7 +1510,9 @@ fn test_wave_s2_p1_9_strict_qname_scoping_and_shadowing() {
         </element>
     </schema>"#;
     // Act & Assert: compile and verify `VariableMap` records `{urn:varhost}myVar`.
-    let compiled_var = SchemaCompiler::new().compile_str(default_xsd_var).unwrap();
+    let compiled_var = SchemaCompiler::compat()
+        .compile_str(default_xsd_var)
+        .unwrap();
     assert!(
         compiled_var
             .variable_map()
@@ -1511,7 +1581,7 @@ fn test_wave_s2_p1_16_cross_component_variable_distinctness() {
     </xs:schema>"#;
     // Act & Assert: combining element ref and global element detects the duplicate `setVariable`.
     // Also confirms `compile_str_with_root` locates `tns:root` and evaluates combined variable statements.
-    let err_elem_ref_dup = SchemaCompiler::new()
+    let err_elem_ref_dup = SchemaCompiler::compat()
         .compile_str_with_root(elem_ref_dup, Some("tns:root"))
         .unwrap_err();
     // Verify the exact DFDL SDE diagnostic message for duplicate `setVariable` assignments.
@@ -1542,7 +1612,11 @@ fn test_wave_s2_p1_16_cross_component_variable_distinctness() {
         </xs:element>
     </xs:schema>"#;
     // Assert: element + simpleType variable combination rejects duplicate `setVariable`.
-    assert_sde_contains(elem_st_dup, "Variables set by setVariable must be distinct", "P1-16 elem+simpleType");
+    assert_sde_contains(
+        elem_st_dup,
+        "Variables set by setVariable must be distinct",
+        "P1-16 elem+simpleType",
+    );
 
     // 3. Group ref + global group declaring newVariableInstance on same variable -> SDE.
     // Arrange: both `<xs:group ref="tns:G"/>` and `<xs:group name="G">` create a `newVariableInstance` for `tns:v`.
@@ -1570,7 +1644,11 @@ fn test_wave_s2_p1_16_cross_component_variable_distinctness() {
         </xs:element>
     </xs:schema>"#;
     // Assert: group ref + global group rejects duplicate `newVariableInstance` declarations.
-    assert_sde_contains(grp_nvi_dup, "newVariableInstances must all be distinct", "P1-16 groupRef+group nvi");
+    assert_sde_contains(
+        grp_nvi_dup,
+        "newVariableInstances must all be distinct",
+        "P1-16 groupRef+group nvi",
+    );
 
     // 4. Same local variable name in TWO distinct namespaces on the same element must succeed.
     // Arrange: `other_v.dfdl.xsd` defines `{urn:otherv}v` while host defines `{urn:mainv}v`.
@@ -1601,7 +1679,7 @@ fn test_wave_s2_p1_16_cross_component_variable_distinctness() {
     </xs:schema>"#;
     // Act & Assert: namespace-aware QName comparison allows `{urn:mainv}v` and `{urn:otherv}v` together.
     assert!(
-        SchemaCompiler::new()
+        SchemaCompiler::compat()
             .compile_str_with_resolver(distinct_ns_vars, ns_res)
             .is_ok(),
         "same local variable name in distinct namespaces must be allowed"
@@ -1664,7 +1742,7 @@ fn test_wave_s2_p1_17_global_doc_format_precedence_and_calc_rejection() {
     </xs:schema>"#;
     // Act: lower to HIR starting at `root` and locate the lowered `globalStr` term.
     // Lowering resolves `gd:globalStr` against `global_decl.dfdl.xsd`'s `doc_formats` scope.
-    let compiled = SchemaCompiler::new()
+    let compiled = SchemaCompiler::compat()
         .compile_hir_str_with_resolver_and_root(referencing, resolver, Some("root"))
         .unwrap();
     // Find `globalStr` in the flat lowered term table to verify its effective encoding.

@@ -36,14 +36,14 @@
 
 extern crate alloc;
 
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
-use dfdl_core::infoset::events::InfosetEvent;
-use dfdl_core::infoset::InfosetBuilder;
 use crate::element::coercion::{
     coerce_and_validate_ivc_value_with_positive, validate_expression_result_coercion,
 };
 use crate::{ParserEngine, ValidationMode};
-use dfdl_core::schema::semantic::{ExprOrigin, SemanticTerm, SemanticTermKind};
+use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::infoset::events::InfosetEvent;
+use dfdl_core::infoset::InfosetBuilder;
+use dfdl_sir::semantic::{ExprOrigin, SemanticTerm, SemanticTermKind};
 
 impl<'a> ParserEngine<'a> {
     /// Evaluates `dfdl:inputValueCalc` when configured on `term`, returning `Ok(true)` if handled.
@@ -96,8 +96,9 @@ impl<'a> ParserEngine<'a> {
         is_hidden: bool,
     ) -> DFDLResult<bool> {
         // Prefer the precompiled SIR AST; fall back to parsing raw framing text when lowering deferred it.
-        let ivc_ast_opt = if let Some(sir_ast) =
-            self.schema.term_expr_ast(term.id, ExprOrigin::InputValueCalc)
+        let ivc_ast_opt = if let Some(sir_ast) = self
+            .schema
+            .term_expr_ast(term.id, ExprOrigin::InputValueCalc)
         {
             // Borrow the compiled AST directly from Schema IR without cloning.
             Some(alloc::borrow::Cow::Borrowed(sir_ast))
@@ -141,15 +142,16 @@ impl<'a> ParserEngine<'a> {
                     };
                     // Evaluate the IVC expression with `term.id` active; `None` lets
                     // `with_expr_context` resolve prefix bindings from `term_namespaces(term.id)`.
-                    self.with_expr_context(
-                        builder,
-                        &current_path,
-                        Some(term.id),
-                        None,
-                        |ctx| dfdl_expression::eval_expr(&ast, ctx),
-                    )
+                    self.with_expr_context(builder, &current_path, Some(term.id), None, |ctx| {
+                        dfdl_expression::eval_expr(&ast, ctx)
+                    })
                 }
                 .map_err(|e| {
+                    // Never downgrade fatal non-SDE errors (`ImplementationLimit`, `TypeError`,
+                    // `InternalInvariant`) into backtrackable `Parse` errors (`AUD-F03`).
+                    if e.is_fatal() && e.kind != DFDLErrorKind::SchemaDefinition {
+                        return e;
+                    }
                     // Attach the element name for diagnostics unless the error message already names it.
                     let err_str = alloc::format!("{}", e);
                     let with_elem = if err_str.contains(&term.name.local_name) {
@@ -201,8 +203,9 @@ impl<'a> ParserEngine<'a> {
                         }
                         // `xs:positiveInteger` is lowered as `Integer`/`NonNegativeInteger` plus a
                         // `minExclusive="0"` facet, so pass that flag to enforce `> 0` bounds.
-                        let is_pos_int =
-                            term.facets().is_some_and(|f| f.min_exclusive.as_deref() == Some("0"));
+                        let is_pos_int = term
+                            .facets()
+                            .is_some_and(|f| f.min_exclusive.as_deref() == Some("0"));
                         coerce_and_validate_ivc_value_with_positive(
                             &raw_val,
                             simple_type,
@@ -232,11 +235,11 @@ impl<'a> ParserEngine<'a> {
                             &value,
                             &term.name,
                             None,
-                            &mut self.validation_errors,
-                        );
+                            &mut self.diagnostics.errors,
+                        )?;
                         // Track any diagnostics dropped if the validation vector hit capacity.
-                        self.validation_errors_dropped =
-                            self.validation_errors_dropped.saturating_add(dropped);
+                        self.diagnostics.errors_dropped =
+                            self.diagnostics.errors_dropped.saturating_add(dropped);
                     }
                     if check_fixed {
                         if let Some(st) = term.simple_type() {
@@ -248,10 +251,10 @@ impl<'a> ParserEngine<'a> {
                                 st,
                                 &term.name,
                                 None,
-                                &mut self.validation_errors,
+                                &mut self.diagnostics.errors,
                             ) {
-                                self.validation_errors_dropped =
-                                    self.validation_errors_dropped.saturating_add(1);
+                                self.diagnostics.errors_dropped =
+                                    self.diagnostics.errors_dropped.saturating_add(1);
                             }
                         }
                     }

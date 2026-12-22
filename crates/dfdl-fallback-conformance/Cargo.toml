@@ -8,3 +8,6 @@ publish = false
 
 [dev-dependencies]
 dfdl-tests = { path = "../dfdl-tests" }
+
+[lints]
+workspace = true

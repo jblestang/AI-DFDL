@@ -97,7 +97,10 @@ impl fmt::Display for JitError {
             }
             // Compile-time schema feature gap diagnostic.
             Self::UnsupportedSchema(msg) => {
-                write!(f, "JIT Compilation Error: unsupported schema feature: {msg}")
+                write!(
+                    f,
+                    "JIT Compilation Error: unsupported schema feature: {msg}"
+                )
             }
             // Compile-time Cranelift backend or offset-bounds diagnostic.
             Self::CompilationFailed(msg) => {
@@ -105,7 +108,10 @@ impl fmt::Display for JitError {
             }
             // Runtime choice-dispatch failure showing both hex and decimal tag values.
             Self::UnknownBranch { tag } => {
-                write!(f, "JIT Decode Error: unknown choice branch discriminator: 0x{tag:X} ({tag})")
+                write!(
+                    f,
+                    "JIT Decode Error: unknown choice branch discriminator: 0x{tag:X} ({tag})"
+                )
             }
         }
     }
@@ -113,4 +119,3 @@ impl fmt::Display for JitError {
 
 // Uses default `std::error::Error` implementation (no inner `source()` error).
 impl std::error::Error for JitError {}
-

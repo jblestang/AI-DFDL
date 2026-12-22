@@ -19,29 +19,29 @@
 //! - **Panic-free allocation**: Queue and stack growth use `try_reserve` (`try_enqueue_event`
 //!   and `try_push`), surfacing `DFDLErrorKind::ImplementationLimit` on OOM instead of panicking.
 //! - **Infoset state mapping**: `ElementState::Absent` nodes emit no events; `Value`, `Empty`,
-//!   and `Nil` emit leaf value events; and `NoValue` emits `StartElement` (`is_nil: false`),
+//!   and `Nil` emit leaf value events; and `NoValue` emits `StartElement` (setting `is_nil` from
+//!   `elem.nil_attribute == Some(true)` and suppressing children when nilled per GFD-R-P.240 §4.2),
 //!   child subtrees in occurrence order, and `EndElement`. Hidden-group filtering is not
 //!   performed here—callers requiring stripped output should call
 //!   `InfosetDocument::strip_hidden_in_place` prior to serialization.
 //!
-//! # Normative References
+//! # Normative References (GFD-R-P.240)
 //!
-//! - [DFDL 1.0 §4](https://daffodil.apache.org/docs/dfdl/#_Toc62570049) (The DFDL Infoset)
-//! - [DFDL 1.0 §4.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570050) (Information Items)
-//! - [DFDL 1.0 §4.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570051) (Element Information Item)
-//! - [DFDL 1.0 §4.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570054) (Document Information Item)
+//! - [DFDL 1.0 §4](https://daffodil.apache.org/docs/dfdl/#_Toc62570049) (The DFDL Information Set)
+//! - [DFDL 1.0 §4.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570050) ("No Value")
+//! - [DFDL 1.0 §4.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570051) (Information Items: Document & Element)
+//! - [DFDL 1.0 §4.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570054) (DFDL Information Item Order)
 //! - [DFDL 1.0 §9.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570108) (Element representation states)
 //! - [DFDL 1.0 §13.15](https://daffodil.apache.org/docs/dfdl/#_Toc62570179) (Nil value properties)
-//! - [DFDL 1.0 §24](https://daffodil.apache.org/docs/dfdl/#_Toc62570234) (Implementation limits)
 //! - [XML 1.0 (Fifth Edition)](https://www.w3.org/TR/xml/)
 
 extern crate alloc;
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::events::{InfosetEvent, InfosetSource};
 use crate::state::ElementState;
+use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_types::util::try_push;
 
 use super::{InfosetDocument, InfosetElement, InfosetNode};
@@ -219,21 +219,25 @@ impl InfosetTreeSource {
                     // Absent occurrences are omitted from the serialized Infoset event stream.
                     ElementState::Absent => {}
                     ElementState::NoValue => {
-                        // Non-nilled complex container: emit opening event, then schedule exit and children.
+                        // Complex container: propagate `xsi:nil="true"` and omit children when nilled
+                        // per GFD-R-P.240 §4.2 (p. 21).
+                        let is_nil = elem.nil_attribute == Some(true);
                         try_enqueue_event(
                             events,
                             InfosetEvent::StartElement {
                                 name: elem.name.clone(),
-                                is_nil: false,
+                                is_nil,
                             },
                         )?;
                         // Push `Exit` before children so `EndElement` pops after the last child completes.
                         try_push(&mut stack, FlattenFrame::Exit(elem))?;
-                        // Push children in reverse order so LIFO `pop()` visits them left-to-right.
-                        for child in elem.children.iter().rev() {
-                            match child {
-                                InfosetNode::Element(ref sub) => {
-                                    try_push(&mut stack, FlattenFrame::Enter(sub))?;
+                        if !is_nil {
+                            // Push children in reverse order so LIFO `pop()` visits them left-to-right.
+                            for child in elem.children.iter().rev() {
+                                match child {
+                                    InfosetNode::Element(ref sub) => {
+                                        try_push(&mut stack, FlattenFrame::Enter(sub))?;
+                                    }
                                 }
                             }
                         }

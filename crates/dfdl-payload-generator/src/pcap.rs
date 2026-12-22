@@ -4,10 +4,10 @@
 //! RFC 768 standards for Ethernet, IPv4, and UDP encapsulation of synthetic DFDL payloads.
 //!
 //! # Architecture & Format Invariants
-//! - **Global header (24 octets):** Native host-endian fields (`magic`, `version_major = 2`,
+//! - **Global header (24 octets):** Explicit little-endian fields (`magic`, `version_major = 2`,
 //!   `version_minor = 4`, `thiszone = 0`, `sigfigs = 0`, `snaplen`, `link_type`) written by
-//!   [`PcapWriter::write_header`] and parsed by [`PcapFile::parse`].
-//! - **Packet record header (16 octets):** Native host-endian `ts_sec`, `ts_usec`, `incl_len`,
+//!   [`PcapWriter::write_header`] and parsed (accepting LE or swapped BE magic) by [`PcapFile::parse`].
+//! - **Packet record header (16 octets):** Explicit little-endian `ts_sec`, `ts_usec`, `incl_len`,
 //!   and `orig_len`, immediately followed by `incl_len = min(data.len(), snaplen)` frame bytes.
 //! - **Encapsulated wire frames:** Network-order (big-endian) 14-byte Ethernet II header,
 //!   20-byte IPv4 header (IHL = 5, protocol = 17), and 8-byte UDP header, limiting UDP payloads
@@ -174,13 +174,14 @@ impl PcapWriter {
         //   [16..20] snaplen       (max captured octets per packet)
         //   [20..24] network       (LinkType code)
         let mut hdr = [0u8; 24];
-        let magic = magic::TCPDUMP_MICROSECOND.to_ne_bytes();
-        let v_major = 2u16.to_ne_bytes();
-        let v_minor = 4u16.to_ne_bytes();
-        let thiszone = 0i32.to_ne_bytes();
-        let sigfigs = 0u32.to_ne_bytes();
-        let snaplen = self.snaplen.to_ne_bytes();
-        let network = (self.link_type as u32).to_ne_bytes();
+        // Serialize global header in deterministic little-endian byte order (`AUD-017`).
+        let magic = magic::TCPDUMP_MICROSECOND.to_le_bytes();
+        let v_major = 2u16.to_le_bytes();
+        let v_minor = 4u16.to_le_bytes();
+        let thiszone = 0i32.to_le_bytes();
+        let sigfigs = 0u32.to_le_bytes();
+        let snaplen = self.snaplen.to_le_bytes();
+        let network = (self.link_type as u32).to_le_bytes();
 
         // Populate each header field via bounds-checked slices to avoid panicking indexing.
         if let Some(dest) = hdr.get_mut(0..4) {
@@ -233,18 +234,18 @@ impl PcapWriter {
         let incl_len = (data.len() as u32).min(self.snaplen);
         let orig_len = data.len() as u32;
 
-        // Encode 16-octet packet record header in native host byte order matching the global header.
+        // Encode 16-octet packet record header in explicit little-endian matching the global header.
         if let Some(dest) = pkt_hdr.get_mut(0..4) {
-            dest.copy_from_slice(&ts_sec.to_ne_bytes());
+            dest.copy_from_slice(&ts_sec.to_le_bytes());
         }
         if let Some(dest) = pkt_hdr.get_mut(4..8) {
-            dest.copy_from_slice(&ts_usec.to_ne_bytes());
+            dest.copy_from_slice(&ts_usec.to_le_bytes());
         }
         if let Some(dest) = pkt_hdr.get_mut(8..12) {
-            dest.copy_from_slice(&incl_len.to_ne_bytes());
+            dest.copy_from_slice(&incl_len.to_le_bytes());
         }
         if let Some(dest) = pkt_hdr.get_mut(12..16) {
-            dest.copy_from_slice(&orig_len.to_ne_bytes());
+            dest.copy_from_slice(&orig_len.to_le_bytes());
         }
 
         // Write header first, then emit exactly `incl_len` payload bytes.
@@ -364,8 +365,8 @@ impl PcapWriter {
         frame.extend_from_slice(&ip_total_len.to_be_bytes());
         frame.extend_from_slice(&0x0001u16.to_be_bytes()); // Identification
         frame.extend_from_slice(&0x4000u16.to_be_bytes()); // Flags (Don't Fragment)
-        frame.push(64);   // TTL = 64
-        frame.push(17);   // Protocol = 17 (UDP)
+        frame.push(64); // TTL = 64
+        frame.push(17); // Protocol = 17 (UDP)
         frame.extend_from_slice(&0x0000u16.to_be_bytes()); // Placeholder checksum
         frame.extend_from_slice(&config.src_ip);
         frame.extend_from_slice(&config.dst_ip);
@@ -377,7 +378,8 @@ impl PcapWriter {
             0
         };
         // Patch the 16-bit IPv4 header checksum at bytes `[10..12]` within the IPv4 header.
-        if let Some(dest) = frame.get_mut(ip_start.saturating_add(10)..ip_start.saturating_add(12)) {
+        if let Some(dest) = frame.get_mut(ip_start.saturating_add(10)..ip_start.saturating_add(12))
+        {
             dest.copy_from_slice(&ip_cksum.to_be_bytes());
         }
 
@@ -395,12 +397,17 @@ impl PcapWriter {
         let udp_cksum = Self::compute_udp_checksum(
             &config.src_ip,
             &config.dst_ip,
-            if let Some(udp_data) = frame.get(udp_start..) { udp_data } else { &[] },
+            if let Some(udp_data) = frame.get(udp_start..) {
+                udp_data
+            } else {
+                &[]
+            },
         );
         // Per RFC 768, a computed UDP checksum of `0x0000` is transmitted as `0xFFFF`
         // because `0x0000` signals "no checksum generated" over IPv4.
         let final_cksum = if udp_cksum == 0 { 0xFFFF } else { udp_cksum };
-        if let Some(dest) = frame.get_mut(udp_start.saturating_add(6)..udp_start.saturating_add(8)) {
+        if let Some(dest) = frame.get_mut(udp_start.saturating_add(6)..udp_start.saturating_add(8))
+        {
             dest.copy_from_slice(&final_cksum.to_be_bytes());
         }
 
@@ -488,13 +495,17 @@ impl PcapWriter {
         //   [9]      Protocol (17 = UDP)
         //   [10..12] UDP length (header + payload, in octets)
         // Pseudo-header: Source IP (2 words)
-        let s1 = ((*src_ip.first().unwrap_or(&0) as u32) << 8) | (*src_ip.get(1).unwrap_or(&0) as u32);
-        let s2 = ((*src_ip.get(2).unwrap_or(&0) as u32) << 8) | (*src_ip.get(3).unwrap_or(&0) as u32);
+        let s1 =
+            ((*src_ip.first().unwrap_or(&0) as u32) << 8) | (*src_ip.get(1).unwrap_or(&0) as u32);
+        let s2 =
+            ((*src_ip.get(2).unwrap_or(&0) as u32) << 8) | (*src_ip.get(3).unwrap_or(&0) as u32);
         sum = sum.saturating_add(s1).saturating_add(s2);
 
         // Pseudo-header: Destination IP (2 words)
-        let d1 = ((*dst_ip.first().unwrap_or(&0) as u32) << 8) | (*dst_ip.get(1).unwrap_or(&0) as u32);
-        let d2 = ((*dst_ip.get(2).unwrap_or(&0) as u32) << 8) | (*dst_ip.get(3).unwrap_or(&0) as u32);
+        let d1 =
+            ((*dst_ip.first().unwrap_or(&0) as u32) << 8) | (*dst_ip.get(1).unwrap_or(&0) as u32);
+        let d2 =
+            ((*dst_ip.get(2).unwrap_or(&0) as u32) << 8) | (*dst_ip.get(3).unwrap_or(&0) as u32);
         sum = sum.saturating_add(d1).saturating_add(d2);
 
         // Pseudo-header: Zero (1 byte) + Protocol UDP 17 (1 byte)
@@ -581,7 +592,7 @@ pub struct PcapFile {
 impl PcapFile {
     /// Parses a raw PCAP byte slice into a structured [`PcapFile`].
     ///
-    /// Decodes the 24-octet global header using native endianness (`from_ne_bytes`), then
+    /// Decodes the 24-octet global header using little-endian (or swapped big-endian magic), then
     /// iterates through 16-octet packet record headers and `incl_len`-sized payloads. Any
     /// truncated trailing record header or incomplete trailing payload terminates parsing cleanly.
     ///
@@ -607,29 +618,50 @@ impl PcapFile {
             ));
         }
 
-        // Decode global header fields in native host byte order (skipping `thiszone`/`sigfigs`).
-        let magic = u32::from_ne_bytes(
-            bytes.get(0..4)
+        // Decode global header fields in explicit little-endian byte order, auto-detecting
+        // byte-swapped big-endian PCAP files via `0xd4c3_b2a1` / `0x4d3c_b2a1` (`AUD-017`).
+        let raw_magic = bytes
+            .get(0..4)
+            .and_then(|s| s.try_into().ok())
+            .unwrap_or_default();
+        let magic_le = u32::from_le_bytes(raw_magic);
+        let is_be = matches!(magic_le, 0xd4c3_b2a1 | 0x4d3c_b2a1);
+        let read_u16 = |b: [u8; 2]| {
+            if is_be {
+                u16::from_be_bytes(b)
+            } else {
+                u16::from_le_bytes(b)
+            }
+        };
+        let read_u32 = |b: [u8; 4]| {
+            if is_be {
+                u32::from_be_bytes(b)
+            } else {
+                u32::from_le_bytes(b)
+            }
+        };
+        let magic = read_u32(raw_magic);
+        let version_major = read_u16(
+            bytes
+                .get(4..6)
                 .and_then(|s| s.try_into().ok())
                 .unwrap_or_default(),
         );
-        let version_major = u16::from_ne_bytes(
-            bytes.get(4..6)
+        let version_minor = read_u16(
+            bytes
+                .get(6..8)
                 .and_then(|s| s.try_into().ok())
                 .unwrap_or_default(),
         );
-        let version_minor = u16::from_ne_bytes(
-            bytes.get(6..8)
+        let snaplen = read_u32(
+            bytes
+                .get(16..20)
                 .and_then(|s| s.try_into().ok())
                 .unwrap_or_default(),
         );
-        let snaplen = u32::from_ne_bytes(
-            bytes.get(16..20)
-                .and_then(|s| s.try_into().ok())
-                .unwrap_or_default(),
-        );
-        let link_type = u32::from_ne_bytes(
-            bytes.get(20..24)
+        let link_type = read_u32(
+            bytes
+                .get(20..24)
                 .and_then(|s| s.try_into().ok())
                 .unwrap_or_default(),
         );
@@ -638,24 +670,27 @@ impl PcapFile {
         let mut offset = 24usize;
 
         // Parse sequential 16-byte packet headers followed by `incl_len` payload bytes.
-        // Packet record header layout (native endian):
+        // Packet record header layout (matching global header endianness):
         //   [0..4]   ts_sec   (Unix seconds)
         //   [4..8]   ts_usec  (microsecond offset)
         //   [8..12]  incl_len (captured octets present in file)
         //   [12..16] orig_len (original wire octets before snaplen truncation)
         while offset.saturating_add(16) <= bytes.len() {
-            let ts_sec = u32::from_ne_bytes(
-                bytes.get(offset..offset.saturating_add(4))
+            let ts_sec = read_u32(
+                bytes
+                    .get(offset..offset.saturating_add(4))
                     .and_then(|s| s.try_into().ok())
                     .unwrap_or_default(),
             );
-            let ts_usec = u32::from_ne_bytes(
-                bytes.get(offset.saturating_add(4)..offset.saturating_add(8))
+            let ts_usec = read_u32(
+                bytes
+                    .get(offset.saturating_add(4)..offset.saturating_add(8))
                     .and_then(|s| s.try_into().ok())
                     .unwrap_or_default(),
             );
-            let incl_len = u32::from_ne_bytes(
-                bytes.get(offset.saturating_add(8)..offset.saturating_add(12))
+            let incl_len = read_u32(
+                bytes
+                    .get(offset.saturating_add(8)..offset.saturating_add(12))
                     .and_then(|s| s.try_into().ok())
                     .unwrap_or_default(),
             ) as usize;
@@ -668,7 +703,8 @@ impl PcapFile {
                 break;
             }
 
-            let data = bytes.get(offset..offset.saturating_add(incl_len))
+            let data = bytes
+                .get(offset..offset.saturating_add(incl_len))
                 .unwrap_or(&[])
                 .to_vec();
             offset = offset.saturating_add(incl_len);
@@ -709,6 +745,51 @@ mod tests {
         assert!(
             matches!(res, Err(ref err) if err.kind() == io::ErrorKind::InvalidInput),
             "payload > 65507 bytes must fail with InvalidInput, got {res:?}"
+        );
+    }
+
+    /// Verifies `AUD-017`: PCAP headers serialize in deterministic little-endian byte order
+    /// (`[0xd4, 0xc3, 0xb2, 0xa1]`) and `PcapFile::parse` decodes both LE and BE captures.
+    #[test]
+    #[allow(clippy::expect_used)]
+    fn test_aud017_pcap_explicit_little_endian_header_and_be_parse() {
+        let writer = PcapWriter::new(LinkType::Ethernet);
+        let mut buf = Vec::new();
+        writer.write_header(&mut buf).expect("write header");
+        writer
+            .write_packet(&mut buf, 10, 20, &[1, 2, 3])
+            .expect("write packet");
+        // Verify deterministic little-endian magic on wire regardless of host endianness.
+        assert_eq!(buf.get(0..4), Some([0xd4, 0xc3, 0xb2, 0xa1].as_slice()));
+        let parsed = PcapFile::parse(&buf).expect("parse LE");
+        assert_eq!(parsed.magic, magic::TCPDUMP_MICROSECOND);
+        assert_eq!(parsed.version_major, 2);
+        assert_eq!(parsed.version_minor, 4);
+        assert_eq!(parsed.packets.len(), 1);
+        assert_eq!(
+            parsed.packets.first().map(|p| p.data.as_slice()),
+            Some([1u8, 2, 3].as_slice())
+        );
+
+        // Verify swapped big-endian PCAP capture decodes cleanly as well.
+        let mut be = Vec::new();
+        be.extend_from_slice(&magic::TCPDUMP_MICROSECOND.to_be_bytes());
+        be.extend_from_slice(&2u16.to_be_bytes());
+        be.extend_from_slice(&4u16.to_be_bytes());
+        be.extend_from_slice(&0i32.to_be_bytes());
+        be.extend_from_slice(&0u32.to_be_bytes());
+        be.extend_from_slice(&65_535u32.to_be_bytes());
+        be.extend_from_slice(&(LinkType::Ethernet as u32).to_be_bytes());
+        be.extend_from_slice(&10u32.to_be_bytes());
+        be.extend_from_slice(&20u32.to_be_bytes());
+        be.extend_from_slice(&3u32.to_be_bytes());
+        be.extend_from_slice(&3u32.to_be_bytes());
+        be.extend_from_slice(&[4, 5, 6]);
+        let parsed_be = PcapFile::parse(&be).expect("parse BE");
+        assert_eq!(parsed_be.version_major, 2);
+        assert_eq!(
+            parsed_be.packets.first().map(|p| p.data.as_slice()),
+            Some([4u8, 5, 6].as_slice())
         );
     }
 }

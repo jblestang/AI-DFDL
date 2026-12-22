@@ -87,9 +87,9 @@ use alloc::vec::Vec;
 
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::infoset::value::DfdlValue;
+use dfdl_core::types::QName;
 use dfdl_hir::builder::SchemaBuilder;
 use dfdl_hir::ir::CompiledSchema;
-use dfdl_core::types::QName;
 
 use crate::compiler::SchemaCompiler;
 use crate::xsd_ast::XsdSchema;
@@ -106,6 +106,7 @@ pub mod validation;
 /// Re-exports layer-name validation used by external schema diagnostics and runtime dispatch.
 pub use helpers::is_known_layer;
 /// Crate-internal helper to parse a DFDL `defaultValue` / `fixed` literal or constant expression.
+#[cfg(test)]
 pub(crate) use helpers::parse_default_value;
 
 /// Tracks active declarations during IR lowering so recursive `group`,
@@ -292,7 +293,8 @@ impl SchemaCompiler<'_> {
                 // When an explicit root is requested, only fail immediately on circular
                 // defineFormat chains or when compiling the whole schema (no target_root),
                 // deferring missing-ref errors in unused format definitions.
-                if target_root.is_none() || err.code == Some(dfdl_core::DFDLErrorCode::CircularDefineFormat)
+                if target_root.is_none()
+                    || err.code == Some(dfdl_core::DFDLErrorCode::CircularDefineFormat)
                 {
                     return Err(err);
                 }
@@ -301,7 +303,8 @@ impl SchemaCompiler<'_> {
         // Validate DFDL character-entity syntax in the schema-level format and per-doc formats.
         schema.global_format.validate_property_entities()?;
         // Each imported/included schema document may carry its own `doc_formats` scope;
-        // enforce the same `inputValueCalc`/`outputValueCalc` prohibition and entity checks.
+        // enforce the same `inputValueCalc`/`outputValueCalc` prohibition, entity checks,
+        // and post-merge `dfdl:ref` resolution now that all `defined_formats` are merged.
         for (_, doc_fmt) in &schema.doc_formats {
             if doc_fmt.get_property("inputValueCalc").is_some()
                 || doc_fmt.get_property("outputValueCalc").is_some()
@@ -312,6 +315,16 @@ impl SchemaCompiler<'_> {
                 ));
             }
             doc_fmt.validate_property_entities()?;
+            if doc_fmt.get_property("ref").is_some() {
+                let mut probe = doc_fmt.clone();
+                if let Err(err) = self.resolve_ref_formats(&mut probe, &schema.defined_formats) {
+                    if target_root.is_none()
+                        || err.code == Some(dfdl_core::DFDLErrorCode::CircularDefineFormat)
+                    {
+                        return Err(err);
+                    }
+                }
+            }
         }
 
         // Phase 3a: Pre-register all `dfdl:defineVariable` declarations with `None`
@@ -338,16 +351,21 @@ impl SchemaCompiler<'_> {
             let mut progress = false;
             for (i, var_def) in schema.defined_variables.iter().enumerate() {
                 // Skip variables whose default value was already resolved in an earlier pass.
-                if resolved_defaults.get(i).and_then(|opt| opt.as_ref()).is_some() {
+                if resolved_defaults
+                    .get(i)
+                    .and_then(|opt| opt.as_ref())
+                    .is_some()
+                {
                     continue;
                 }
                 if let Some(ref def_str) = var_def.default_value {
                     // Attempt evaluation against the current `variable_map`; returns `None`
                     // if a referenced dependency has not been resolved yet or fails coercion.
-                    if let Some(val) = parse_default_value(
+                    if let Some(val) = helpers::parse_default_value_with_namespaces(
                         def_str,
                         var_def.var_type,
                         Some(&builder.variable_map),
+                        &var_def.namespaces,
                     ) {
                         // Overwrite the pre-registered variable entry with its concrete default.
                         builder.define_variable_full(
@@ -375,7 +393,8 @@ impl SchemaCompiler<'_> {
         // `ReadDefault` so runtime `setVariable` / read-state checks behave per DFDL §7.4.
         for v in &mut builder.variable_map.variables {
             if v.state.get() == dfdl_core::expr::variables::VariableState::Read {
-                v.state.set(dfdl_core::expr::variables::VariableState::ReadDefault);
+                v.state
+                    .set(dfdl_core::expr::variables::VariableState::ReadDefault);
                 // Keep the top frame of `instance_stack` synchronized with `v.state`.
                 if let Some((_, top_state)) = v.instance_stack.last_mut() {
                     top_state.set(dfdl_core::expr::variables::VariableState::ReadDefault);
@@ -403,7 +422,11 @@ impl SchemaCompiler<'_> {
                 // Leaf variable reference `$pfx:name` or `$name`.
                 dfdl_core::expr::ExprAst::Variable(q) => out.push(q.clone()),
                 // Conditional `if (cond) then then_expr else else_expr`.
-                dfdl_core::expr::ExprAst::IfThenElse { cond, then_expr, else_expr } => {
+                dfdl_core::expr::ExprAst::IfThenElse {
+                    cond,
+                    then_expr,
+                    else_expr,
+                } => {
                     collect_expr_vars(cond, out);
                     collect_expr_vars(then_expr, out);
                     collect_expr_vars(else_expr, out);
@@ -448,10 +471,7 @@ impl SchemaCompiler<'_> {
         ///   declarations win over outer schema bindings.
         /// - Variables declared with `namespace: None` only match unprefixed references
         ///   when no default namespace binding is active.
-        fn resolve_var_index(
-            q: &QName,
-            schema: &XsdSchema,
-        ) -> Option<usize> {
+        fn resolve_var_index(q: &QName, schema: &XsdSchema) -> Option<usize> {
             // If prefix is present, resolve against root schema namespaces; fall back to schema
             // variables matching that namespace and local name.
             let resolved_ns = if let Some(ref pfx) = q.prefix {
@@ -476,10 +496,9 @@ impl SchemaCompiler<'_> {
             };
             // Match both namespace URI (or lack thereof) and local name.
             if let Some(ns) = resolved_ns {
-                schema
-                    .defined_variables
-                    .iter()
-                    .position(|v| v.name.local_name == q.local_name && v.name.namespace.as_deref() == Some(ns))
+                schema.defined_variables.iter().position(|v| {
+                    v.name.local_name == q.local_name && v.name.namespace.as_deref() == Some(ns)
+                })
             } else {
                 schema
                     .defined_variables
@@ -593,7 +612,9 @@ impl SchemaCompiler<'_> {
                             let mut visiting = Vec::new();
                             let mut done = Vec::new();
                             // Classify expression failure as unset upstream var vs circular reference.
-                            if let Some(fail) = inspect_var_dep(i, schema, &mut visiting, &mut done)? {
+                            if let Some(fail) =
+                                inspect_var_dep(i, schema, &mut visiting, &mut done)?
+                            {
                                 match fail {
                                     // An upstream dependency exists but declared no `defaultValue`.
                                     DepFailure::Unset(unset_name) => {
@@ -601,7 +622,10 @@ impl SchemaCompiler<'_> {
                                             "Runtime Schema Definition Error: Variable '{}' has no value. It was not set, and has no default value.",
                                             unset_name
                                         );
-                                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                                        return Err(DFDLError::new(
+                                            DFDLErrorKind::SchemaDefinition,
+                                            &msg,
+                                        ));
                                     }
                                     // Cyclic dependency chain among `defineVariable` defaults.
                                     DepFailure::Circular => {
@@ -609,7 +633,10 @@ impl SchemaCompiler<'_> {
                                             "Runtime Schema Definition Error: Variable ${} is part of a circular definition.",
                                             var_def.name.local_name
                                         );
-                                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                                        return Err(DFDLError::new(
+                                            DFDLErrorKind::SchemaDefinition,
+                                            &msg,
+                                        ));
                                     }
                                 }
                             }
@@ -656,10 +683,9 @@ impl SchemaCompiler<'_> {
                 let clean_r = parsed_r.local_name.as_str();
                 // Explicit `{ns}local` Clark notation: require exact namespace URI match.
                 if parsed_r.namespace.is_some() {
-                    schema
-                        .top_level_elements
-                        .iter()
-                        .find(|e| e.name.local_name == clean_r && e.name.namespace == parsed_r.namespace)
+                    schema.top_level_elements.iter().find(|e| {
+                        e.name.local_name == clean_r && e.name.namespace == parsed_r.namespace
+                    })
                 // Prefixed `pfx:local`: resolve prefix via innermost binding in `global_format`.
                 } else if let Some(ref pfx) = parsed_r.prefix {
                     // Use `rfind` so the innermost `xmlns:pfx` declaration shadows outer bindings.
@@ -670,10 +696,10 @@ impl SchemaCompiler<'_> {
                         .rfind(|(p, _)| p == pfx)
                         .map(|(_, u)| u.as_str());
                     if let Some(ns_uri) = resolved_pfx_ns {
-                        schema
-                            .top_level_elements
-                            .iter()
-                            .find(|e| e.name.local_name == clean_r && e.name.namespace.as_deref() == Some(ns_uri))
+                        schema.top_level_elements.iter().find(|e| {
+                            e.name.local_name == clean_r
+                                && e.name.namespace.as_deref() == Some(ns_uri)
+                        })
                     } else {
                         // Prefix was not bound in `global_format`; fall back to `QName::matches`.
                         schema
@@ -687,7 +713,9 @@ impl SchemaCompiler<'_> {
                     schema
                         .top_level_elements
                         .iter()
-                        .find(|e| e.name.matches(&parsed_r) && e.name.namespace.as_deref() == main_ns)
+                        .find(|e| {
+                            e.name.matches(&parsed_r) && e.name.namespace.as_deref() == main_ns
+                        })
                         // 2. Exact QName match across imported/no-namespace elements.
                         .or_else(|| {
                             schema
@@ -697,12 +725,10 @@ impl SchemaCompiler<'_> {
                         })
                         // 3. Local-name match within `targetNamespace` (for bindings where prefix differs).
                         .or_else(|| {
-                            schema
-                                .top_level_elements
-                                .iter()
-                                .find(|e| {
-                                    e.name.local_name == clean_r && e.name.namespace.as_deref() == main_ns
-                                })
+                            schema.top_level_elements.iter().find(|e| {
+                                e.name.local_name == clean_r
+                                    && e.name.namespace.as_deref() == main_ns
+                            })
                         })
                         // 4. Unqualified local-name fallback across all declared global elements.
                         .or_else(|| {
@@ -875,8 +901,7 @@ impl SchemaCompiler<'_> {
         builder.set_root(root_id);
 
         // Phase 7: Determine `unqualifiedPathStepPolicy` for XPath step resolution.
-        let policy_str = resolved_schema_global_format
-            .get_property("unqualifiedPathStepPolicy");
+        let policy_str = resolved_schema_global_format.get_property("unqualifiedPathStepPolicy");
         let policy = if let Some(p) = policy_str {
             // Explicit `dfdl:unqualifiedPathStepPolicy` property overrides compiler defaults.
             match p {
@@ -885,13 +910,21 @@ impl SchemaCompiler<'_> {
                 // Unqualified steps resolve exclusively in the schema's default namespace.
                 "defaultNamespace" => dfdl_core::types::UnqualifiedPathStepPolicy::DefaultNamespace,
                 // Unqualified steps try the default namespace first, then no-namespace elements.
-                "preferDefaultNamespace" => dfdl_core::types::UnqualifiedPathStepPolicy::PreferDefaultNamespace,
+                "preferDefaultNamespace" => {
+                    dfdl_core::types::UnqualifiedPathStepPolicy::PreferDefaultNamespace
+                }
                 // Unknown string values fall back to the compiler's configured policy.
                 _ => self.unqualified_path_step_policy,
             }
         } else if !self.unqualified_path_step_policy_explicit
-            && self.unqualified_path_step_policy == dfdl_core::types::UnqualifiedPathStepPolicy::NoNamespace
-            && (schema.target_namespace.is_some() || schema.global_format.in_scope_namespaces().iter().any(|(p, _)| p.is_empty()))
+            && self.unqualified_path_step_policy
+                == dfdl_core::types::UnqualifiedPathStepPolicy::NoNamespace
+            && (schema.target_namespace.is_some()
+                || schema
+                    .global_format
+                    .in_scope_namespaces()
+                    .iter()
+                    .any(|(p, _)| p.is_empty()))
         {
             // Per Daffodil compatibility: when compiling schemas with a default/target namespace,
             // default unqualified path step resolution to preferDefaultNamespace so unqualified
@@ -915,6 +948,8 @@ impl SchemaCompiler<'_> {
                 .get_property("allowExpressionResultCoercion")
                 .is_some_and(|v| v.eq_ignore_ascii_case("false") || v.eq_ignore_ascii_case("no"));
         builder.set_disallow_expression_result_coercion(disallow_coercion);
+        // Propagate opt-in `xs:dateTime` millisecond truncation tunable (`truncateDateTimeToMillis`).
+        builder.set_truncate_datetime_to_millis(self.truncate_datetime_to_millis);
         // Propagate strict 1-bit signed integer restriction and maximum `occursCount` guard.
         builder.set_disallow_signed_integer_length_1bit(self.disallow_signed_integer_length_1bit);
         builder.set_max_occurs_bounds(self.max_occurs_bounds);
@@ -928,12 +963,7 @@ impl SchemaCompiler<'_> {
         // warnings for unused definitions not reachable from `root_elem`.
         if target_root.is_some() {
             let reachable = Self::collect_reachable_def_names(schema, root_elem);
-            Self::collect_unused_component_expr_warnings(
-                schema,
-                root_elem,
-                &reachable,
-                builder,
-            );
+            Self::collect_unused_component_expr_warnings(schema, root_elem, &reachable, builder);
         }
 
         // Snapshot accumulated warnings before `core::mem::take(builder).build()` consumes
@@ -991,9 +1021,7 @@ impl SchemaCompiler<'_> {
                 ExprAst::Path(p) => {
                     let steps = p.steps();
                     // Look specifically for relative paths whose first step ascends to parent (`..`).
-                    if !p.is_absolute()
-                        && p.steps().first().is_some_and(|s| s.is_parent())
-                    {
+                    if !p.is_absolute() && p.steps().first().is_some_and(|s| s.is_parent()) {
                         // Step index 1 (0-based) names the sibling element within the unordered sequence.
                         if let Some(step) = steps.get(1) {
                             let name = step.local_name();
@@ -1023,7 +1051,7 @@ impl SchemaCompiler<'_> {
         }
         // Scan all lowered terms for sequences marked `SequenceKind::Unordered`.
         for term in compiled.terms().iter() {
-            if term.properties.sequence_kind == dfdl_core::schema::types::SequenceKind::Unordered {
+            if term.properties.sequence_kind == dfdl_sir::types::SequenceKind::Unordered {
                 if let dfdl_hir::ir::TermKind::Sequence(ref seq) = term.kind {
                     // Check each direct member term in the unordered sequence.
                     for &mid in &seq.members {
@@ -1378,7 +1406,13 @@ impl SchemaCompiler<'_> {
 
         // Seed with the root element's local name, then traverse the full reachable subgraph.
         push_name(&root_elem.name.local_name, &mut names);
-        walk_elem(schema, root_elem, &mut names, &mut visited_refs, &collect_props);
+        walk_elem(
+            schema,
+            root_elem,
+            &mut names,
+            &mut visited_refs,
+            &collect_props,
+        );
         names
     }
 
@@ -1429,7 +1463,11 @@ impl SchemaCompiler<'_> {
         /// - For unused global elements (`top_level_elem_ctx == true`), relative paths on
         ///   `length`, `occursCount`, `inputValueCalc`, and `outputValueCalc` are skipped
         ///   because those properties are not evaluated independently at global scope.
-        fn scan_props(props: &PropertyStore, top_level_elem_ctx: bool, builder: &mut SchemaBuilder) {
+        fn scan_props(
+            props: &PropertyStore,
+            top_level_elem_ctx: bool,
+            builder: &mut SchemaBuilder,
+        ) {
             // DFDL properties whose runtime values may be `{ ... }` XPath expressions.
             const ALL_EXPR_KEYS: &[&str] = &[
                 "terminator",
@@ -1445,7 +1483,8 @@ impl SchemaCompiler<'_> {
                 if let Some(val) = props.get_property(key) {
                     let trimmed = val.trim();
                     // Only inspect `{ ... }` expressions; static literal values require no path compilation.
-                    if let Some(inner) = trimmed.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
+                    if let Some(inner) = trimmed.strip_prefix('{').and_then(|s| s.strip_suffix('}'))
+                    {
                         let inner_t = inner.trim();
                         // Only path-containing expressions trigger the unused-component warning.
                         if !inner_t.contains('/') {
@@ -1506,8 +1545,7 @@ impl SchemaCompiler<'_> {
                 ) {
                     let mut w = Vec::new();
                     element::validation::rep_type_and_facets::check_facets_contradict_warnings(
-                        &rp,
-                        &mut w,
+                        &rp, &mut w,
                     );
                     for msg in w {
                         builder.add_warning(msg);

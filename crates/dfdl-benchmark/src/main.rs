@@ -152,8 +152,8 @@ use dfdl_benchmark::{
     format_comparison_table, parse_faketdl, roundtrip_faketdl, unparse_faketdl, validate_infoset,
     workloads, FakeTdlFile, FakeTdlMessage,
 };
-use dfdl_validator::{PortableValidator, ValidatorConfig, ValidatorPlan};
 use dfdl_schema::SchemaCompiler;
+use dfdl_validator::{PortableValidator, ValidatorConfig, ValidatorPlan};
 
 /// Self-contained 64-byte (`512`-bit) FakeTDL Track DFDL schema for `PortableValidator` (Gate 7A).
 ///
@@ -188,9 +188,14 @@ use dfdl_schema::SchemaCompiler;
 const VALIDATOR_FAKETDL_TRACK_XSD: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
            xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
-    <dfdl:format representation="binary" byteOrder="bigEndian" alignment="1"
-                 alignmentUnits="bytes" leadingSkip="0" trailingSkip="0"
-                 encoding="US-ASCII" lengthUnits="bytes" binaryNumberRep="binary"
+    <dfdl:format representation="binary" byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+                 alignment="1" alignmentUnits="bytes" leadingSkip="0" trailingSkip="0"
+                 initiator="" terminator="" separator="" fillByte="%#r00;"
+                 sequenceKind="ordered" initiatedContent="no" floating="no"
+                 encoding="US-ASCII" encodingErrorPolicy="error" ignoreCase="no"
+                 outputNewLine="%LF;" textBidi="no" textPadKind="none" textTrimKind="none"
+                 truncateSpecifiedLengthString="no" escapeSchemeRef=""
+                 lengthUnits="bytes" binaryNumberRep="binary" binaryNumberCheckPolicy="lax"
                  binaryFloatRep="ieee" binaryBooleanFalseRep="0" binaryBooleanTrueRep="1"
                  lengthKind="implicit"/>
     <xs:simpleType name="PointTypeEnum">
@@ -293,8 +298,8 @@ fn run() -> Result<(), String> {
     let msg_schema =
         compile_faketdl_schema("fakeTDL").map_err(|e| format!("compile 'fakeTDL': {e}"))?;
     // Root element `fakeTDLFile` represents a sequence of concatenated FakeTDL messages.
-    let file_schema = compile_faketdl_schema("fakeTDLFile")
-        .map_err(|e| format!("compile 'fakeTDLFile': {e}"))?;
+    let file_schema =
+        compile_faketdl_schema("fakeTDLFile").map_err(|e| format!("compile 'fakeTDLFile': {e}"))?;
     // Report combined AST compilation time in milliseconds.
     println!(
         "      Compiled AST schemas in {:.2} ms\n",
@@ -346,7 +351,9 @@ fn run() -> Result<(), String> {
     .map_err(|e| format!("arena roundtrip test_msg_01: {e}"))?;
     // Verify the arena unparser emits the exact 64 input bytes bit-for-bit.
     if arena_sink.as_slice() != data::TEST_MSG_01_DAT {
-        return Err(String::from("InfosetArena test_msg_01 binary roundtrip mismatch"));
+        return Err(String::from(
+            "InfosetArena test_msg_01 binary roundtrip mismatch",
+        ));
     }
     // Materialize an `InfosetDocument` view from the populated arena to check structural parity.
     let msg_arena_doc = msg_arena
@@ -354,7 +361,9 @@ fn run() -> Result<(), String> {
         .map_err(|e| format!("msg_arena to_document: {e}"))?;
     // Differential parity gate: arena infoset tree must match the interpreted Raw DFDL tree.
     if msg_arena_doc != msg_doc {
-        return Err(String::from("InfosetArena test_msg_01 infoset parity mismatch"));
+        return Err(String::from(
+            "InfosetArena test_msg_01 infoset parity mismatch",
+        ));
     }
 
     // Repeat direct arena roundtrip verification on the 192-byte multi-message `fakeTDLFile`.
@@ -367,7 +376,9 @@ fn run() -> Result<(), String> {
     .map_err(|e| format!("arena roundtrip test_file_01: {e}"))?;
     // Verify all 192 serialized bytes match `TEST_FILE_01_DAT` verbatim.
     if arena_sink.as_slice() != data::TEST_FILE_01_DAT {
-        return Err(String::from("InfosetArena test_file_01 binary roundtrip mismatch"));
+        return Err(String::from(
+            "InfosetArena test_file_01 binary roundtrip mismatch",
+        ));
     }
     // Materialize the 3-record `InfosetDocument` from `file_arena` for differential comparison.
     let file_arena_doc = file_arena
@@ -375,21 +386,23 @@ fn run() -> Result<(), String> {
         .map_err(|e| format!("file_arena to_document: {e}"))?;
     // Confirm the arena-backed parser produces the exact same multi-record tree as Raw DFDL.
     if file_arena_doc != file_doc {
-        return Err(String::from("InfosetArena test_file_01 infoset parity mismatch"));
+        return Err(String::from(
+            "InfosetArena test_file_01 infoset parity mismatch",
+        ));
     }
     println!("  [PASS] InfosetArena: test_msg_01.dat (64B) & test_file_01.dat (192B) direct parity verified");
 
     // Validate Native Rust codec parity on the 64-byte single-message asset.
-    let native_msg =
-        FakeTdlMessage::decode(data::TEST_MSG_01_DAT).map_err(|e| format!("native test_msg_01: {e}"))?;
+    let native_msg = FakeTdlMessage::decode(data::TEST_MSG_01_DAT)
+        .map_err(|e| format!("native test_msg_01: {e}"))?;
     // Confirm hand-written encoder reproduces the 64-byte Track wire representation verbatim.
     if native_msg.encode().as_slice() != data::TEST_MSG_01_DAT {
         return Err(String::from("native test_msg_01 binary mismatch"));
     }
 
     // Validate Native Rust codec parity on the 192-byte three-message batch asset.
-    let native_file =
-        FakeTdlFile::decode(data::TEST_FILE_01_DAT).map_err(|e| format!("native test_file_01: {e}"))?;
+    let native_file = FakeTdlFile::decode(data::TEST_FILE_01_DAT)
+        .map_err(|e| format!("native test_file_01: {e}"))?;
     // Confirm hand-written multi-message encoder reproduces all 192 wire bytes verbatim.
     if native_file.encode().as_slice() != data::TEST_FILE_01_DAT {
         return Err(String::from("native test_file_01 binary mismatch"));
@@ -400,8 +413,12 @@ fn run() -> Result<(), String> {
         .compile_str(VALIDATOR_FAKETDL_TRACK_XSD)
         .map_err(|e| format!("compile validator Track schema: {e}"))?;
     // Lower the compiled Semantic IR into a fixed-offset `ValidatorPlan` or fail on capability gap.
-    let val_plan = ValidatorPlan::compile(&val_schema)
-        .map_err(|rep| format!("validator capability rejected schema: {:?}", rep.first_reason()))?;
+    let val_plan = ValidatorPlan::compile(&val_schema).map_err(|rep| {
+        format!(
+            "validator capability rejected schema: {:?}",
+            rep.first_reason()
+        )
+    })?;
     // Capture checked vs skip-checked field counts to confirm plan pruning in diagnostic output.
     let val_skipped = val_plan.skipped_field_count();
     let val_checked = val_plan.checked_field_count();
@@ -420,9 +437,11 @@ fn run() -> Result<(), String> {
     let mut bad_track = [0u8; 64];
     bad_track.copy_from_slice(data::TEST_MSG_01_DAT);
     bad_track[42] = b'Z'; // Invalid pointType enumeration byte
-    // Confirm the validator flags the out-of-enumeration `PointTypeEnum` byte as invalid.
+                          // Confirm the validator flags the out-of-enumeration `PointTypeEnum` byte as invalid.
     if portable_validator.validate(&bad_track).is_valid {
-        return Err(String::from("PortableValidator failed to reject invalid pointType byte"));
+        return Err(String::from(
+            "PortableValidator failed to reject invalid pointType byte",
+        ));
     }
     println!(
         "  [PASS] Portable Validator: 64B Track verified ({val_checked} checked, {val_skipped} skip-checked fields)"
@@ -439,34 +458,55 @@ fn run() -> Result<(), String> {
     // Stage [3/5]: Measure Raw DFDL interpreted AST engine across parse, unparse, and roundtrip.
     println!("[3/5] Running Raw DFDL (Interpreted AST) benchmarks ({warmup} warmup, {iterations} iters)...");
     // 64B Track: binary -> InfosetDocument via `ParserEngine`.
-    let b_raw_msg_parse = benchmark_fallible_op("Raw DFDL parse (64B Track)", 64, warmup, iterations, || {
-        parse_faketdl(&msg_schema, data::TEST_MSG_01_DAT)
-    })?;
+    let b_raw_msg_parse =
+        benchmark_fallible_op("Raw DFDL parse (64B Track)", 64, warmup, iterations, || {
+            parse_faketdl(&msg_schema, data::TEST_MSG_01_DAT)
+        })?;
 
     // 64B Track: validated `InfosetDocument` -> binary via `UnparserEngine`.
-    let b_raw_msg_unparse = benchmark_fallible_op("Raw DFDL unparse (64B Track)", 64, warmup, iterations, || {
-        unparse_faketdl(&msg_schema, &msg_doc)
-    })?;
+    let b_raw_msg_unparse = benchmark_fallible_op(
+        "Raw DFDL unparse (64B Track)",
+        64,
+        warmup,
+        iterations,
+        || unparse_faketdl(&msg_schema, &msg_doc),
+    )?;
 
     // 64B Track: end-to-end parse + unparse latency.
-    let b_raw_msg_rt = benchmark_fallible_op("Raw DFDL roundtrip (64B Track)", 64, warmup, iterations, || {
-        roundtrip_faketdl(&msg_schema, data::TEST_MSG_01_DAT)
-    })?;
+    let b_raw_msg_rt = benchmark_fallible_op(
+        "Raw DFDL roundtrip (64B Track)",
+        64,
+        warmup,
+        iterations,
+        || roundtrip_faketdl(&msg_schema, data::TEST_MSG_01_DAT),
+    )?;
 
     // 192B Multi-message file: binary -> InfosetDocument across all 3 records.
-    let b_raw_file_parse = benchmark_fallible_op("Raw DFDLFile parse (192B Multi)", 192, warmup, iterations, || {
-        parse_faketdl(&file_schema, data::TEST_FILE_01_DAT)
-    })?;
+    let b_raw_file_parse = benchmark_fallible_op(
+        "Raw DFDLFile parse (192B Multi)",
+        192,
+        warmup,
+        iterations,
+        || parse_faketdl(&file_schema, data::TEST_FILE_01_DAT),
+    )?;
 
     // 192B Multi-message file: `InfosetDocument` -> binary across all 3 records.
-    let b_raw_file_unparse = benchmark_fallible_op("Raw DFDLFile unparse (192B Multi)", 192, warmup, iterations, || {
-        unparse_faketdl(&file_schema, &file_doc)
-    })?;
+    let b_raw_file_unparse = benchmark_fallible_op(
+        "Raw DFDLFile unparse (192B Multi)",
+        192,
+        warmup,
+        iterations,
+        || unparse_faketdl(&file_schema, &file_doc),
+    )?;
 
     // 192B Multi-message file: end-to-end parse + unparse latency.
-    let b_raw_file_rt = benchmark_fallible_op("Raw DFDLFile roundtrip (192B Multi)", 192, warmup, iterations, || {
-        roundtrip_faketdl(&file_schema, data::TEST_FILE_01_DAT)
-    })?;
+    let b_raw_file_rt = benchmark_fallible_op(
+        "Raw DFDLFile roundtrip (192B Multi)",
+        192,
+        warmup,
+        iterations,
+        || roundtrip_faketdl(&file_schema, data::TEST_FILE_01_DAT),
+    )?;
 
     // Stage [3b/5]: Measure Reusable `InfosetArena` direct parse/unparse/roundtrip across 64B and 192B.
     // Unlike Raw DFDL, `msg_arena`, `file_arena`, and `arena_sink` are cleared and reused in-place
@@ -509,7 +549,13 @@ fn run() -> Result<(), String> {
         192,
         warmup,
         iterations,
-        || dfdl_benchmark::parse_faketdl_arena(&file_schema, data::TEST_FILE_01_DAT, &mut file_arena),
+        || {
+            dfdl_benchmark::parse_faketdl_arena(
+                &file_schema,
+                data::TEST_FILE_01_DAT,
+                &mut file_arena,
+            )
+        },
     )?;
     // 192B Multi-message file: pre-populated `file_arena` -> reusable `arena_sink`.
     let b_arena_file_unparse = benchmark_fallible_op(
@@ -555,34 +601,52 @@ fn run() -> Result<(), String> {
     )?;
 
     // 64B Track: hand-written native Rust struct decoding.
-    let b_native_msg_decode = benchmark_fallible_op("Native decode (64B Track)", 64, warmup, iterations, || {
-        FakeTdlMessage::decode(data::TEST_MSG_01_DAT)
-    })?;
+    let b_native_msg_decode =
+        benchmark_fallible_op("Native decode (64B Track)", 64, warmup, iterations, || {
+            FakeTdlMessage::decode(data::TEST_MSG_01_DAT)
+        })?;
 
     // `FakeTdlMessage::encode` is infallible, so benchmark via `benchmark_op`.
-    let b_native_msg_encode = benchmark_op("Native encode (64B Track)", 64, warmup, iterations, || {
-        native_msg.encode()
-    });
+    let b_native_msg_encode =
+        benchmark_op("Native encode (64B Track)", 64, warmup, iterations, || {
+            native_msg.encode()
+        });
 
     // 64B Track: native decode + re-encode roundtrip baseline.
-    let b_native_msg_rt = benchmark_fallible_op("Native roundtrip (64B Track)", 64, warmup, iterations, || {
-        FakeTdlMessage::decode(data::TEST_MSG_01_DAT).map(|msg| msg.encode())
-    })?;
+    let b_native_msg_rt = benchmark_fallible_op(
+        "Native roundtrip (64B Track)",
+        64,
+        warmup,
+        iterations,
+        || FakeTdlMessage::decode(data::TEST_MSG_01_DAT).map(|msg| msg.encode()),
+    )?;
 
     // 192B Multi-message file: hand-written native Rust file decoding.
-    let b_native_file_decode = benchmark_fallible_op("NativeFile decode (192B Multi)", 192, warmup, iterations, || {
-        FakeTdlFile::decode(data::TEST_FILE_01_DAT)
-    })?;
+    let b_native_file_decode = benchmark_fallible_op(
+        "NativeFile decode (192B Multi)",
+        192,
+        warmup,
+        iterations,
+        || FakeTdlFile::decode(data::TEST_FILE_01_DAT),
+    )?;
 
     // `FakeTdlFile::encode` is infallible, so benchmark via `benchmark_op`.
-    let b_native_file_encode = benchmark_op("NativeFile encode (192B Multi)", 192, warmup, iterations, || {
-        native_file.encode()
-    });
+    let b_native_file_encode = benchmark_op(
+        "NativeFile encode (192B Multi)",
+        192,
+        warmup,
+        iterations,
+        || native_file.encode(),
+    );
 
     // 192B Multi-message file: native decode + re-encode roundtrip baseline.
-    let b_native_file_rt = benchmark_fallible_op("NativeFile roundtrip (192B Multi)", 192, warmup, iterations, || {
-        FakeTdlFile::decode(data::TEST_FILE_01_DAT).map(|file| file.encode())
-    })?;
+    let b_native_file_rt = benchmark_fallible_op(
+        "NativeFile roundtrip (192B Multi)",
+        192,
+        warmup,
+        iterations,
+        || FakeTdlFile::decode(data::TEST_FILE_01_DAT).map(|file| file.encode()),
+    )?;
 
     // Stage [5/5]: Emit formatted per-tier results and pairwise Raw-vs-Fast-Path comparison tables.
     println!("\n[5/5] Benchmark Results & Performance Gap Summary:\n");
@@ -613,7 +677,10 @@ fn run() -> Result<(), String> {
 
     // Table 2: Gate 7A Portable Binary Validator single-slice metrics.
     println!("\n--- Portable Binary Validator Performance (Zero Infoset Tree) ---");
-    print!("{}", format_benchmark_table(std::slice::from_ref(&b_val_msg)));
+    print!(
+        "{}",
+        format_benchmark_table(std::slice::from_ref(&b_val_msg))
+    );
 
     // Table 3: Hand-written Native Rust codec baseline metrics.
     println!("\n--- Native Rust Codec Performance ---");
@@ -634,19 +701,59 @@ fn run() -> Result<(), String> {
         // Raw AST parse vs zero-infoset Gate 7A validation on 64B Track.
         ("Parse -> Portable Validator", &b_raw_msg_parse, &b_val_msg),
         // Raw AST vs hand-written Native Rust codecs (64B single Track and 192B 3-record File).
-        ("Parse / Decode (64B Track)", &b_raw_msg_parse, &b_native_msg_decode),
-        ("Unparse / Encode (64B Track)", &b_raw_msg_unparse, &b_native_msg_encode),
+        (
+            "Parse / Decode (64B Track)",
+            &b_raw_msg_parse,
+            &b_native_msg_decode,
+        ),
+        (
+            "Unparse / Encode (64B Track)",
+            &b_raw_msg_unparse,
+            &b_native_msg_encode,
+        ),
         ("Roundtrip (64B Track)", &b_raw_msg_rt, &b_native_msg_rt),
-        ("File Parse / Decode (192B)", &b_raw_file_parse, &b_native_file_decode),
-        ("File Unparse / Encode (192B)", &b_raw_file_unparse, &b_native_file_encode),
+        (
+            "File Parse / Decode (192B)",
+            &b_raw_file_parse,
+            &b_native_file_decode,
+        ),
+        (
+            "File Unparse / Encode (192B)",
+            &b_raw_file_unparse,
+            &b_native_file_encode,
+        ),
         ("File Roundtrip (192B)", &b_raw_file_rt, &b_native_file_rt),
         // Raw AST vs reusable `InfosetArena` direct execution across 64B and 192B workloads.
-        ("Arena Parse / Raw (64B Track)", &b_raw_msg_parse, &b_arena_msg_parse),
-        ("Arena Unparse / Raw (64B Track)", &b_raw_msg_unparse, &b_arena_msg_unparse),
-        ("Arena Roundtrip / Raw (64B Track)", &b_raw_msg_rt, &b_arena_msg_rt),
-        ("Arena File Parse / Raw (192B)", &b_raw_file_parse, &b_arena_file_parse),
-        ("Arena File Unparse / Raw (192B)", &b_raw_file_unparse, &b_arena_file_unparse),
-        ("Arena File Roundtrip / Raw (192B)", &b_raw_file_rt, &b_arena_file_rt),
+        (
+            "Arena Parse / Raw (64B Track)",
+            &b_raw_msg_parse,
+            &b_arena_msg_parse,
+        ),
+        (
+            "Arena Unparse / Raw (64B Track)",
+            &b_raw_msg_unparse,
+            &b_arena_msg_unparse,
+        ),
+        (
+            "Arena Roundtrip / Raw (64B Track)",
+            &b_raw_msg_rt,
+            &b_arena_msg_rt,
+        ),
+        (
+            "Arena File Parse / Raw (192B)",
+            &b_raw_file_parse,
+            &b_arena_file_parse,
+        ),
+        (
+            "Arena File Unparse / Raw (192B)",
+            &b_raw_file_unparse,
+            &b_arena_file_unparse,
+        ),
+        (
+            "Arena File Roundtrip / Raw (192B)",
+            &b_raw_file_rt,
+            &b_arena_file_rt,
+        ),
     ];
     print!("{}", format_comparison_table(&comparison_pairs));
 

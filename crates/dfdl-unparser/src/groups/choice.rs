@@ -19,7 +19,7 @@
 //! - [DFDL 1.0 §15](https://daffodil.apache.org/docs/dfdl/#_Toc62570193)
 //! - [DFDL 1.0 §15.1.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570197)
 
-use dfdl_core::schema::types::NodeId;
+use dfdl_sir::types::NodeId;
 
 use crate::UnparserEngine;
 
@@ -108,7 +108,7 @@ impl<'a> UnparserEngine<'a> {
     /// - [DFDL 1.0 §17](https://daffodil.apache.org/docs/dfdl/#_Toc62570212)
     pub(crate) fn element_can_default_complex(
         &self,
-        term: &dfdl_core::schema::semantic::SemanticTerm,
+        term: &dfdl_sir::semantic::SemanticTerm,
     ) -> bool {
         // Only `ComplexElement` terms carry an inner sequence/choice `NodeId`.
         if let Some(cid) = term.complex_child_id() {
@@ -116,7 +116,7 @@ impl<'a> UnparserEngine<'a> {
             let has_ivc = term
                 .analysis
                 .local_effects
-                .contains(dfdl_core::schema::semantic::EffectFlags::HAS_INPUT_VALUE_CALC);
+                .contains(dfdl_sir::semantic::EffectFlags::HAS_INPUT_VALUE_CALC);
             // Defaulting succeeds iff IVC is absent and the inner model group can be empty.
             return !has_ivc && self.branch_can_be_empty(cid);
         }

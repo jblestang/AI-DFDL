@@ -503,8 +503,6 @@ pub fn strip_property_prefix(s: &str) -> &str {
     }
 }
 
-
-
 /// Representation of a property key: either a normative `PropertyKey` or a custom dynamic string.
 ///
 /// Enables zero-allocation storage for all standard DFDL and Daffodil extension properties

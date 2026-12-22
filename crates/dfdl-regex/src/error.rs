@@ -169,7 +169,11 @@ impl RegexError {
     /// A [`RegexError`] with [`RegexErrorKind::InvalidUnicodeProperty`] and `Some(offset)`.
     #[must_use]
     pub fn unicode_property(message: impl Into<String>, offset: usize) -> Self {
-        Self::new(RegexErrorKind::InvalidUnicodeProperty, message, Some(offset))
+        Self::new(
+            RegexErrorKind::InvalidUnicodeProperty,
+            message,
+            Some(offset),
+        )
     }
 
     /// Creates an invalid lookbehind error at an optional byte offset.
@@ -220,7 +224,9 @@ impl RegexError {
         // Format using Java PatternSyntaxException-style "near index <offset>" wording.
         Self::new(
             RegexErrorKind::NestingLimitExceeded,
-            alloc::format!("Regular expression nesting exceeds limit of {limit} near index {offset}"),
+            alloc::format!(
+                "Regular expression nesting exceeds limit of {limit} near index {offset}"
+            ),
             Some(offset),
         )
     }

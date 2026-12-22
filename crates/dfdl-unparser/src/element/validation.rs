@@ -91,11 +91,60 @@ use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::infoset::value::DfdlValue;
 #[cfg(test)]
 use dfdl_hir::ir::ResolvedProperties;
-use dfdl_core::schema::semantic::{CompiledNumberPattern, SemanticSchema, SemanticTerm};
-use dfdl_core::schema::types::{
-    BinaryNumberRep, LengthKind, LengthUnits, Representation, TextNumberRep,
-    TextNumberRoundingMode,
+use dfdl_sir::semantic::{CompiledNumberPattern, SemanticSchema, SemanticTerm};
+use dfdl_sir::types::{
+    BinaryNumberRep, LengthKind, LengthUnits, Representation, TextNumberRep, TextNumberRoundingMode,
 };
+
+/// Configuration for [`validate_text_number_rounding_core`].
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy)]
+pub struct TextNumberRoundingSpec<'a> {
+    /// Whether `dfdl:textNumberRounding="explicit"` is active on this term.
+    pub rounding_explicit: bool,
+    /// Configured `dfdl:textNumberRoundingMode`.
+    pub rounding_mode: TextNumberRoundingMode,
+    /// Numeric radix (`dfdl:textStandardBase`).
+    pub text_standard_base: u32,
+    /// Standard vs. zoned text number representation.
+    pub text_number_rep: TextNumberRep,
+    /// Optional raw `dfdl:textNumberPattern` string.
+    pub pat_opt: Option<&'a str>,
+    /// Optional pre-compiled pattern IR.
+    pub compiled_pat_opt: Option<&'a CompiledNumberPattern>,
+    /// Optional explicit rounding increment (`dfdl:textNumberRoundingIncrement`).
+    pub rounding_increment_opt: Option<&'a str>,
+}
+
+/// Configuration for [`validate_unparse_value_core`] and binary integer bit-bound checks.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy)]
+pub struct UnparseValueValidationSpec {
+    /// Optional XSD `maxLength` facet bound in bytes for `xs:hexBinary`.
+    pub max_hex_binary_length_in_bytes: Option<usize>,
+    /// Physical representation (`Binary` vs `Text`).
+    pub representation: Representation,
+    /// Binary numeric format (`Binary`, `Bcd`, `Packed`, `Ibm4690Packed`).
+    pub binary_number_rep: BinaryNumberRep,
+    /// Text numeric format (`Standard` vs `Zoned`).
+    pub text_number_rep: TextNumberRep,
+    /// Sign flag governing `xs:decimal` in binary and zoned text formats.
+    pub decimal_signed: bool,
+    /// Base-10 virtual decimal exponent for binary `xs:decimal`.
+    pub binary_decimal_virtual_point: i32,
+    /// Radix (`2`, `8`, `10`, `16`) for standard text integers.
+    pub text_standard_base: u32,
+    /// Length determination mode (`Explicit`, `Implicit`, `Delimited`, etc.).
+    pub length_kind: LengthKind,
+    /// Statically resolved `dfdl:length` when `Some`.
+    pub explicit_length: Option<usize>,
+    /// Units (`Bits`, `Bytes`, `Characters`) of `explicit_length`.
+    pub length_units: LengthUnits,
+    /// Whether this `xs:hexBinary` element uses blob URI representation.
+    pub is_blob: bool,
+    /// Whether `dfdl:outputValueCalc` is present on this element.
+    pub has_output_value_calc: bool,
+}
 
 /// Validates `dfdl:textNumberRoundingMode="roundUnnecessary"` using lowered SIR `TextFormatPlan` fields.
 ///
@@ -137,20 +186,15 @@ pub(crate) fn validate_text_number_rounding_sir(
     // Forward all lowered rounding and pattern fields into the shared core validator.
     validate_text_number_rounding_core(
         val,
-        // Whether `dfdl:textNumberRounding="explicit"` is active on this term.
-        tf.text_number_rounding_explicit,
-        // Rounding mode (`RoundUnnecessary` triggers exactness checks).
-        tf.text_number_rounding_mode,
-        // Numeric radix (`10` for decimal; non-10 skipped unless `Zoned`).
-        tf.text_standard_base,
-        // Standard vs. zoned text number representation.
-        tf.text_number_rep,
-        // Raw `dfdl:textNumberPattern` string for diagnostics and lenient fallback.
-        tf.text_number_pattern.as_deref(),
-        // Pre-compiled pattern IR avoiding runtime pattern re-parsing.
-        tf.compiled_number_pattern.as_deref(),
-        // Optional explicit rounding increment (`dfdl:textNumberRoundingIncrement`).
-        tf.text_number_rounding_increment.as_deref(),
+        &TextNumberRoundingSpec {
+            rounding_explicit: tf.text_number_rounding_explicit,
+            rounding_mode: tf.text_number_rounding_mode,
+            text_standard_base: tf.text_standard_base,
+            text_number_rep: tf.text_number_rep,
+            pat_opt: tf.text_number_pattern.as_deref(),
+            compiled_pat_opt: tf.compiled_number_pattern.as_deref(),
+            rounding_increment_opt: tf.text_number_rounding_increment.as_deref(),
+        },
     )
 }
 
@@ -186,20 +230,15 @@ pub fn validate_text_number_rounding(
     // Extract rounding and pattern settings from `ResolvedProperties` and validate.
     validate_text_number_rounding_core(
         val,
-        // Whether `dfdl:textNumberRounding="explicit"` is active on the test property bag.
-        props.text_number_rounding_explicit(),
-        // Active `dfdl:textNumberRoundingMode` (only `RoundUnnecessary` enforces exactness).
-        props.text_number_rounding_mode(),
-        // Text number radix (`2`, `8`, `10`, `16`) from `dfdl:textStandardBase`.
-        props.text_standard_base,
-        // Standard vs. zoned text number encoding (`dfdl:textNumberRep`).
-        props.text_number_rep,
-        // Optional raw `dfdl:textNumberPattern` string.
-        props.text_number_pattern(),
-        // Optional pre-compiled pattern IR for fast slot/scaling inspection.
-        props.compiled_number_pattern(),
-        // Optional explicit rounding increment (`dfdl:textNumberRoundingIncrement`).
-        props.text_number_rounding_increment(),
+        &TextNumberRoundingSpec {
+            rounding_explicit: props.text_number_rounding_explicit(),
+            rounding_mode: props.text_number_rounding_mode(),
+            text_standard_base: props.text_standard_base,
+            text_number_rep: props.text_number_rep,
+            pat_opt: props.text_number_pattern(),
+            compiled_pat_opt: props.compiled_number_pattern(),
+            rounding_increment_opt: props.text_number_rounding_increment(),
+        },
     )
 }
 
@@ -259,18 +298,20 @@ pub fn validate_text_number_rounding(
 ///
 /// - [DFDL 1.0 §13.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570165)
 /// - [DFDL 1.0 §13.6.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570166) (`textNumberPattern` ICU syntax, `V`, `P`, `@`, `%`, `‰`)
-#[allow(clippy::too_many_arguments)]
 #[doc(hidden)]
 pub fn validate_text_number_rounding_core(
     val: &DfdlValue,
-    rounding_explicit: bool,
-    rounding_mode: TextNumberRoundingMode,
-    text_standard_base: u32,
-    text_number_rep: TextNumberRep,
-    pat_opt: Option<&str>,
-    compiled_pat_opt: Option<&CompiledNumberPattern>,
-    rounding_increment_opt: Option<&str>,
+    spec: &TextNumberRoundingSpec<'_>,
 ) -> DFDLResult<()> {
+    let TextNumberRoundingSpec {
+        rounding_explicit,
+        rounding_mode,
+        text_standard_base,
+        text_number_rep,
+        pat_opt,
+        compiled_pat_opt,
+        rounding_increment_opt,
+    } = *spec;
     // DFDL §13.6.3 / T2-P1-4: textNumberRoundingMode applies only when textNumberRounding="explicit".
     // Also skip non-base-10 standard text numbers (which format integers in radix 2/8/16 without
     // ICU decimal rounding), while still checking zoned numbers regardless of `textStandardBase`
@@ -304,7 +345,7 @@ pub fn validate_text_number_rounding_core(
     // Expand scientific notation (e.g. "1.25E-3" -> "0.00125", including Rust's `e` formatting
     // for very large/small `f32`/`f64`) so digit positions align directly with decimal-point
     // pattern slots, and split sign from unsigned magnitude.
-    let expanded = dfdl_core::kernel::shared::rounding::expand_exponent(&val_str);
+    let expanded = dfdl_kernel::shared::rounding::expand_exponent(&val_str);
     // Preserve sign flag for directed rounding checks inside `round_to_increment`.
     let is_neg = expanded.trim().starts_with('-');
     // Strip at most one leading `'+'` or `'-'` after trimming surrounding whitespace.
@@ -317,23 +358,23 @@ pub fn validate_text_number_rounding_core(
     // Resolve pre-compiled pattern metadata (falling back to lenient parsing of `pat_opt`).
     // Apply `%` (+2) or `‰` (+3) affix scaling by shifting the decimal point right before
     // counting integer/fractional precision.
-    let compiled_pat_cow = dfdl_core::kernel::shared::numbers::resolve_compiled_pattern(
-        pat_opt,
-        compiled_pat_opt,
-    );
+    let compiled_pat_cow =
+        dfdl_kernel::shared::numbers::resolve_compiled_pattern(pat_opt, compiled_pat_opt);
     let compiled_pat_opt = compiled_pat_cow.as_deref();
     // Pattern affixes `%` (`scale_pow10 == 2`) and `‰` (`scale_pow10 == 3`) multiply the logical
     // value by 100 or 1000 during unparse before pattern slot fitting.
     let scale_pow10 = compiled_pat_opt.map_or(0, |c| c.scale_pow10);
     // Shift decimal digits right by `scale_pow10` when `%`/`‰` scaling applies; otherwise borrow-clone.
     let scaled_unsigned = if scale_pow10 > 0 {
-        dfdl_core::kernel::shared::numbers::scale_decimal_str_pow10(raw_unsigned, scale_pow10)
+        dfdl_kernel::shared::numbers::scale_decimal_str_pow10(raw_unsigned, scale_pow10)
     } else {
         alloc::string::String::from(raw_unsigned)
     };
     // Split at the decimal point and trim trailing fractional zeros because trailing zeros
     // never require rounding regardless of pattern precision.
-    let (int_part, frac_part) = scaled_unsigned.split_once('.').unwrap_or((&scaled_unsigned, ""));
+    let (int_part, frac_part) = scaled_unsigned
+        .split_once('.')
+        .unwrap_or((&scaled_unsigned, ""));
     // Canonicalize fractional tail by removing insignificant trailing `'0'` digits.
     let trimmed_frac = frac_part.trim_end_matches('0');
 
@@ -349,7 +390,9 @@ pub fn validate_text_number_rounding_core(
         // - Otherwise: compare against the unscaled decimal `(orig_i, orig_f)`.
         let (check_i, check_f) = if let Some(e_idx) =
             // Only apply mantissa grouping when `E` is present and `@` significant-digit mode is absent.
-            body_opt.filter(|b| !b.contains('@')).and_then(|b| b.find('E'))
+            body_opt
+                .filter(|b| !b.contains('@'))
+                .and_then(|b| b.find('E'))
         {
             // Extract mantissa sub-pattern before 'E' and count `0` (required) vs `#` (optional) slots.
             let sci_body = body_opt.unwrap_or("");
@@ -389,7 +432,10 @@ pub fn validate_text_number_rounding_core(
             // `max_int > min_int`, e.g., `1200` under `###E0` yields mantissa `1.2` -> `1200`
             // scaled to `1.2E3` vs. `0.12` -> `120E-3` depending on `max_int`).
             if int_part.bytes().all(|b| b == b'0') && frac_part.bytes().all(|b| b == b'0') {
-                (alloc::string::String::from("0"), alloc::string::String::new())
+                (
+                    alloc::string::String::from("0"),
+                    alloc::string::String::new(),
+                )
             } else {
                 // Concatenate integer and fractional digits to locate the first non-zero significant digit.
                 let all_digs = alloc::format!("{}{}", int_part, frac_part);
@@ -445,7 +491,7 @@ pub fn validate_text_number_rounding_core(
         // canonicalized integer/fractional parts: any mismatch proves `val` is not an exact
         // multiple of `inc`, so rounding would be required.
         let check_tf = check_f.trim_end_matches('0');
-        if let Some((ri, rf)) = dfdl_core::kernel::shared::rounding::round_to_increment(
+        if let Some((ri, rf)) = dfdl_kernel::shared::rounding::round_to_increment(
             // Integer digits of the normalized value or mantissa.
             &check_i,
             // Un-trimmed fractional digits of the normalized value or mantissa.
@@ -453,7 +499,7 @@ pub fn validate_text_number_rounding_core(
             // Explicit increment string (e.g. `"0.05"` or `"1E-2"`).
             inc,
             // Any mode preserves exact multiples of `inc`; `RoundHalfEven` is canonical.
-            dfdl_core::schema::types::TextNumberRoundingMode::RoundHalfEven,
+            dfdl_sir::types::TextNumberRoundingMode::RoundHalfEven,
             // Original sign flag for directed-mode consistency.
             is_neg,
         ) {
@@ -486,9 +532,7 @@ pub fn validate_text_number_rounding_core(
         // No compiled pattern available: only `Zoned` enforces its implicit integer-only `"+0"` pattern.
         _ => {
             // Implicit zoned default pattern `"+0"` cannot represent any non-zero fractional digit.
-            if text_number_rep == TextNumberRep::Zoned
-                && !trimmed_frac.is_empty()
-            {
+            if text_number_rep == TextNumberRep::Zoned && !trimmed_frac.is_empty() {
                 let msg = alloc::format!(
                     "Unparse Error: rounding is required for value '{}' with zoned pattern '+0' but textNumberRoundingMode is 'roundUnnecessary'",
                     val_str
@@ -506,7 +550,11 @@ pub fn validate_text_number_rounding_core(
         // the total count of `@` and `#` placeholders before any `E`.
         let mant_pat = body.split('E').next().unwrap_or(body);
         // Require at least 1 significant digit slot even for degenerate patterns.
-        let max_sig = mant_pat.chars().filter(|&c| c == '@' || c == '#').count().max(1);
+        let max_sig = mant_pat
+            .chars()
+            .filter(|&c| c == '@' || c == '#')
+            .count()
+            .max(1);
         // Concatenate integer and non-zero-trimmed fractional digits to measure significant span.
         let all_digs = alloc::format!("{}{}", int_part, trimmed_frac);
         match (
@@ -540,7 +588,10 @@ pub fn validate_text_number_rounding_core(
         let p_left = body.chars().take_while(|c| *c == 'P').count();
         let p_right = body.chars().rev().take_while(|c| *c == 'P').count();
         // Count total representable digit slots (`0`..`9` or `#`) in the pattern body.
-        let digit_slots = body.chars().filter(|c| c.is_ascii_digit() || *c == '#').count();
+        let digit_slots = body
+            .chars()
+            .filter(|c| c.is_ascii_digit() || *c == '#')
+            .count();
         if p_left > 0 {
             // Total encoded fractional scale is `p_left` implicit zeros + `digit_slots` stored digits.
             trimmed_frac.len() > p_left.saturating_add(digit_slots)
@@ -593,7 +644,9 @@ pub fn validate_text_number_rounding_core(
         match (first_nz, last_nz) {
             (Some(s), Some(e)) => {
                 // Compute normalized base-10 exponent and resulting integer digit count in mantissa.
-                let raw_exp = (int_part.len() as i64).saturating_sub(s as i64).saturating_sub(1);
+                let raw_exp = (int_part.len() as i64)
+                    .saturating_sub(s as i64)
+                    .saturating_sub(1);
                 // Match engineering grouping (`1 + (raw_exp mod max_int)`) or fixed `min_int`.
                 let int_slots = if allow_zero_int_sci {
                     0
@@ -700,29 +753,20 @@ pub(crate) fn validate_unparse_value_sir(
     validate_unparse_value_core(
         val,
         st,
-        max_hex_binary_length_in_bytes,
-        // Physical representation (`Binary` vs `Text`) from element framing plan.
-        term.framing.representation,
-        // Binary encoding (`Binary`, `Bcd`, `Packed`, `Ibm4690Packed`).
-        binary_number_rep,
-        // Text encoding (`Standard` vs `Zoned`).
-        text_number_rep,
-        // Sign flag governing `xs:decimal` in binary and zoned text formats.
-        decimal_signed,
-        // Base-10 virtual decimal exponent for binary `xs:decimal`.
-        binary_decimal_virtual_point,
-        // Radix (`2`, `8`, `10`, `16`) for standard text integers.
-        text_standard_base,
-        // Length determination mode (`Explicit`, `Delimited`, `Implicit`, etc.).
-        term.framing.length_kind,
-        // Statically resolved `dfdl:length` when `Some`.
-        term.framing.explicit_length,
-        // Units (`Bits`, `Bytes`, `Characters`) of `explicit_length`.
-        term.framing.length_units,
-        // Blob URI mode flag for `xs:hexBinary`.
-        is_blob,
-        // Whether `dfdl:outputValueCalc` allows unsigned bit patterns in signed fields.
-        has_ovc,
+        &UnparseValueValidationSpec {
+            max_hex_binary_length_in_bytes,
+            representation: term.framing.representation,
+            binary_number_rep,
+            text_number_rep,
+            decimal_signed,
+            binary_decimal_virtual_point,
+            text_standard_base,
+            length_kind: term.framing.length_kind,
+            explicit_length: term.framing.explicit_length,
+            length_units: term.framing.length_units,
+            is_blob,
+            has_output_value_calc: has_ovc,
+        },
     )
 }
 
@@ -761,29 +805,20 @@ pub fn validate_unparse_value(
     validate_unparse_value_core(
         val,
         st,
-        max_hex_binary_length_in_bytes,
-        // Physical representation (`Binary` vs. `Text`).
-        props.representation,
-        // Binary numeric format (`Binary`, `Bcd`, `Packed`, `Ibm4690Packed`).
-        props.binary_number_rep,
-        // Text numeric format (`Standard` vs. `Zoned`).
-        props.text_number_rep,
-        // Whether `dfdl:decimalSigned="yes"` is configured.
-        props.decimal_signed,
-        // Virtual decimal exponent for binary `xs:decimal` scaling.
-        props.binary_decimal_virtual_point,
-        // Radix (`2`, `8`, `10`, `16`) for standard text integers.
-        props.text_standard_base,
-        // Length determination mode (`Explicit`, `Implicit`, `Delimited`, etc.).
-        props.length_kind,
-        // Explicit `dfdl:length` magnitude in `length_units`.
-        props.length,
-        // Units (`Bits`, `Bytes`, `Characters`) of `props.length`.
-        props.length_units,
-        // Whether this `xs:hexBinary` element uses blob URI representation.
-        props.is_blob(),
-        // Whether `dfdl:outputValueCalc` is present on this element.
-        props.output_value_calc_prop.is_some(),
+        &UnparseValueValidationSpec {
+            max_hex_binary_length_in_bytes,
+            representation: props.representation,
+            binary_number_rep: props.binary_number_rep,
+            text_number_rep: props.text_number_rep,
+            decimal_signed: props.decimal_signed,
+            binary_decimal_virtual_point: props.binary_decimal_virtual_point,
+            text_standard_base: props.text_standard_base,
+            length_kind: props.length_kind,
+            explicit_length: props.length,
+            length_units: props.length_units,
+            is_blob: props.is_blob(),
+            has_output_value_calc: props.output_value_calc_prop.is_some(),
+        },
     )
 }
 
@@ -861,24 +896,25 @@ pub fn validate_unparse_value(
 /// - [DFDL 1.0 §13.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570168)
 /// - [DFDL 1.0 §13.15](https://daffodil.apache.org/docs/dfdl/#_Toc62570179)
 /// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/)
-#[allow(clippy::too_many_arguments)]
 #[doc(hidden)]
 pub fn validate_unparse_value_core(
     val: &DfdlValue,
     st: &dfdl_core::infoset::DfdlSimpleType,
-    max_hex_binary_length_in_bytes: Option<usize>,
-    representation: Representation,
-    binary_number_rep: BinaryNumberRep,
-    text_number_rep: TextNumberRep,
-    decimal_signed: bool,
-    binary_decimal_virtual_point: i32,
-    text_standard_base: u32,
-    length_kind: LengthKind,
-    explicit_length: Option<usize>,
-    length_units: LengthUnits,
-    is_blob: bool,
-    has_output_value_calc: bool,
+    spec: &UnparseValueValidationSpec,
 ) -> DFDLResult<()> {
+    let UnparseValueValidationSpec {
+        max_hex_binary_length_in_bytes,
+        representation,
+        binary_number_rep,
+        text_number_rep,
+        decimal_signed,
+        text_standard_base,
+        length_kind,
+        explicit_length,
+        length_units,
+        is_blob,
+        ..
+    } = *spec;
     // Guard 1: Binary-Coded Decimal (BCD) has no sign nibble and only encodes non-negative numbers.
     // Applies exclusively to binary integer and decimal types (`is_binary_number_type`), leaving
     // non-numeric types unaffected even if `binaryNumberRep="bcd"` is inherited in scope.
@@ -1053,21 +1089,7 @@ pub fn validate_unparse_value_core(
         | (dfdl_core::infoset::DfdlSimpleType::Double, DfdlValue::Double(_))
         | (dfdl_core::infoset::DfdlSimpleType::String, DfdlValue::String(_)) => {
             // Even native-typed integers must fit into narrow explicit binary bit widths (e.g., 5-bit `xs:int`).
-            check_explicit_binary_int_bit_bounds_core(
-                val,
-                st,
-                // Binary representation and encoding required for bit-bounds eligibility.
-                representation,
-                binary_number_rep,
-                // Explicit length parameters defining field bit width.
-                length_kind,
-                explicit_length,
-                length_units,
-                // Signedness, decimal scale, and OVC bit-pattern rules.
-                decimal_signed,
-                binary_decimal_virtual_point,
-                has_output_value_calc,
-            )?;
+            check_explicit_binary_int_bit_bounds_core(val, st, spec)?;
             // Fast-path validation succeeded; skip the per-type slow-path match below.
             return Ok(());
         }
@@ -1283,10 +1305,7 @@ pub fn validate_unparse_value_core(
             if val.is_negative() {
                 return Err(DFDLError::new(
                     DFDLErrorKind::Unparse,
-                    &alloc::format!(
-                        "Unparse Error: Value {} is not a valid xs:unsignedInt",
-                        val
-                    ),
+                    &alloc::format!("Unparse Error: Value {} is not a valid xs:unsignedInt", val),
                 ));
             }
             // Check exact `u32` capacity when `val` converts to `i128`.
@@ -1483,7 +1502,10 @@ pub fn validate_unparse_value_core(
                     // Emit Unparse Error containing the invalid trimmed `xs:double` literal.
                     return Err(DFDLError::new(
                         DFDLErrorKind::Unparse,
-                        &alloc::format!("Unparse Error: Value {} is not a valid xs:double", trimmed),
+                        &alloc::format!(
+                            "Unparse Error: Value {} is not a valid xs:double",
+                            trimmed
+                        ),
                     ));
                 }
             }
@@ -1567,7 +1589,10 @@ pub fn validate_unparse_value_core(
                                 ),
                             ));
                         // Any RFC 3986 scheme other than `file:` (e.g. `http:`, `https:`) is disallowed.
-                        } else if scheme.chars().all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '-' || c == '.') {
+                        } else if scheme
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '-' || c == '.')
+                        {
                             // Report non-file URI scheme violation.
                             return Err(DFDLError::new(
                                 DFDLErrorKind::Unparse,
@@ -1725,7 +1750,10 @@ pub fn validate_unparse_value_core(
                     // Reject non-canonical boolean spellings such as `"TRUE"` or `"yes"`.
                     return Err(DFDLError::new(
                         DFDLErrorKind::Unparse,
-                        &alloc::format!("Unparse Error: Value '{}' is not a valid xs:boolean", trimmed),
+                        &alloc::format!(
+                            "Unparse Error: Value '{}' is not a valid xs:boolean",
+                            trimmed
+                        ),
                     ));
                 }
             }
@@ -1737,7 +1765,10 @@ pub fn validate_unparse_value_core(
                     // Reject numbers other than `0`/`1` or incompatible variants.
                     return Err(DFDLError::new(
                         DFDLErrorKind::Unparse,
-                        &alloc::format!("Unparse Error: Value '{}' is not a valid xs:boolean", trimmed),
+                        &alloc::format!(
+                            "Unparse Error: Value '{}' is not a valid xs:boolean",
+                            trimmed
+                        ),
                     ));
                 }
             }
@@ -1773,7 +1804,10 @@ pub fn validate_unparse_value_core(
                     if !is_valid_xs_time(clean) {
                         return Err(DFDLError::new(
                             DFDLErrorKind::Unparse,
-                            &alloc::format!("Unparse Error: Value '{}' is not a valid xs:time", clean),
+                            &alloc::format!(
+                                "Unparse Error: Value '{}' is not a valid xs:time",
+                                clean
+                            ),
                         ));
                     }
                 }
@@ -1782,7 +1816,10 @@ pub fn validate_unparse_value_core(
                     if !is_valid_xs_date(clean, allow_year_zero) {
                         return Err(DFDLError::new(
                             DFDLErrorKind::Unparse,
-                            &alloc::format!("Unparse Error: Value '{}' is not a valid xs:date", clean),
+                            &alloc::format!(
+                                "Unparse Error: Value '{}' is not a valid xs:date",
+                                clean
+                            ),
                         ));
                     }
                 }
@@ -1792,7 +1829,10 @@ pub fn validate_unparse_value_core(
                     // Reject invalid combined `dateTtime` strings.
                     return Err(DFDLError::new(
                         DFDLErrorKind::Unparse,
-                        &alloc::format!("Unparse Error: Value '{}' is not a valid xs:dateTime", clean),
+                        &alloc::format!(
+                            "Unparse Error: Value '{}' is not a valid xs:dateTime",
+                            clean
+                        ),
                     ));
                 }
                 // Valid `DateTime` falls through with no error.
@@ -1861,7 +1901,7 @@ pub fn validate_unparse_value_core(
             } else {
                 // `xs:decimal`: pass `allow_exponent = true` because infoset strings or formatted
                 // scientific decimals may include `e`/`E` before unparsing.
-                if !dfdl_core::kernel::shared::coercion::is_valid_decimal_lexical(trimmed, true) {
+                if !dfdl_kernel::shared::coercion::is_valid_decimal_lexical(trimmed, true) {
                     // Reject malformed decimal strings (e.g., multiple dots, bare signs, alphabetic text).
                     return Err(DFDLError::new(
                         DFDLErrorKind::Unparse,
@@ -1878,21 +1918,7 @@ pub fn validate_unparse_value_core(
     }
 
     // Final stage: enforce explicit binary integer/decimal bit-width limits when applicable.
-    check_explicit_binary_int_bit_bounds_core(
-        val,
-        st,
-        // Binary representation and encoding required for bit-bounds eligibility.
-        representation,
-        binary_number_rep,
-        // Explicit length parameters defining field bit width.
-        length_kind,
-        explicit_length,
-        length_units,
-        // Signedness, decimal scale, and OVC bit-pattern rules.
-        decimal_signed,
-        binary_decimal_virtual_point,
-        has_output_value_calc,
-    )?;
+    check_explicit_binary_int_bit_bounds_core(val, st, spec)?;
     // All representation, type, lexical, and binary bit-bounds checks passed.
     Ok(())
 }
@@ -1951,19 +1977,22 @@ pub fn validate_unparse_value_core(
 /// - [DFDL 1.0 §12.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570150)
 /// - [DFDL 1.0 §13.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570168)
 /// - [DFDL 1.0 §17](https://daffodil.apache.org/docs/dfdl/#_Toc62570212)
-#[allow(clippy::too_many_arguments)]
 fn check_explicit_binary_int_bit_bounds_core(
     val: &DfdlValue,
     st: &dfdl_core::infoset::DfdlSimpleType,
-    representation: Representation,
-    binary_number_rep: BinaryNumberRep,
-    length_kind: LengthKind,
-    explicit_length: Option<usize>,
-    length_units: LengthUnits,
-    decimal_signed: bool,
-    binary_decimal_virtual_point: i32,
-    has_output_value_calc: bool,
+    spec: &UnparseValueValidationSpec,
 ) -> DFDLResult<()> {
+    let UnparseValueValidationSpec {
+        representation,
+        binary_number_rep,
+        length_kind,
+        explicit_length,
+        length_units,
+        decimal_signed,
+        binary_decimal_virtual_point,
+        has_output_value_calc,
+        ..
+    } = *spec;
     // Only two's-complement / unsigned binary integers with explicit length have variable bit bounds.
     // Text, BCD, Packed, and variable-length elements do not enforce fixed N-bit integer capacity here.
     if representation != Representation::Binary
@@ -2004,7 +2033,8 @@ fn check_explicit_binary_int_bit_bounds_core(
                     DFDLErrorKind::Unparse,
                     &alloc::format!(
                         "Unparse Error: Value {} cannot fit in binary number {} bit(s)",
-                        val, bits
+                        val,
+                        bits
                     ),
                 )
             })?;
@@ -2019,7 +2049,8 @@ fn check_explicit_binary_int_bit_bounds_core(
                         DFDLErrorKind::Unparse,
                         &alloc::format!(
                             "Unparse Error: Value {} cannot fit in binary number {} bit(s)",
-                            val, bits
+                            val,
+                            bits
                         ),
                     )
                 })?;
@@ -2048,7 +2079,8 @@ fn check_explicit_binary_int_bit_bounds_core(
                 DFDLErrorKind::Unparse,
                 &alloc::format!(
                     "Unparse Error: Value {} cannot fit in unsigned binary number {} bit(s)",
-                    val, bits
+                    val,
+                    bits
                 ),
             ));
         }
@@ -2061,14 +2093,17 @@ fn check_explicit_binary_int_bit_bounds_core(
                 DFDLErrorKind::Unparse,
                 &alloc::format!(
                     "Unparse Error: Value {} cannot fit in signed binary number {} bit(s)",
-                    val, bits
+                    val,
+                    bits
                 ),
             ));
         }
     } else {
         // Compute half-range `2^(bits - 1)` safely for `2 <= bits < 64` (shift amount `1..=62`
         // cannot overflow `i128`, and `checked_shl` + `unwrap_or(0)` avoids panics).
-        let half = 1_i128.checked_shl((bits.saturating_sub(1)) as u32).unwrap_or(0);
+        let half = 1_i128
+            .checked_shl((bits.saturating_sub(1)) as u32)
+            .unwrap_or(0);
         // Two's-complement minimum is `-2^(bits - 1)`.
         let min_val = 0_i128.saturating_sub(half);
         // Signed two's-complement N-bit range is [-2^(N-1), 2^(N-1) - 1], except for OVC
@@ -2090,7 +2125,8 @@ fn check_explicit_binary_int_bit_bounds_core(
                 DFDLErrorKind::Unparse,
                 &alloc::format!(
                     "Unparse Error: Value {} cannot fit in signed binary number {} bit(s)",
-                    val, bits
+                    val,
+                    bits
                 ),
             ));
         }
@@ -2117,7 +2153,7 @@ fn check_explicit_binary_int_bit_bounds_core(
 fn is_valid_xs_time(clean: &str) -> bool {
     // Delegate to the shared ISO-8601 / XSD time parser in `kernel::shared::calendar`,
     // discarding parsed components since unparse validation only checks lexical validity.
-    dfdl_core::kernel::shared::calendar::parse_xsd_time_str(clean).is_some()
+    dfdl_kernel::shared::calendar::parse_xsd_time_str(clean).is_some()
 }
 
 /// Validates whether `clean` conforms to the XSD `xs:date` lexical representation.
@@ -2141,7 +2177,7 @@ fn is_valid_xs_time(clean: &str) -> bool {
 fn is_valid_xs_date(clean: &str, allow_year_zero: bool) -> bool {
     // Delegate to the shared ISO-8601 / XSD date parser in `kernel::shared::calendar`
     // with the caller's proleptic year-zero policy.
-    dfdl_core::kernel::shared::calendar::parse_xsd_date_str(clean, allow_year_zero).is_some()
+    dfdl_kernel::shared::calendar::parse_xsd_date_str(clean, allow_year_zero).is_some()
 }
 
 /// Validates whether `clean` conforms to the XSD `xs:dateTime` lexical representation.
@@ -2165,5 +2201,5 @@ fn is_valid_xs_date(clean: &str, allow_year_zero: bool) -> bool {
 fn is_valid_xs_date_time(clean: &str, allow_year_zero: bool) -> bool {
     // Delegate to the shared ISO-8601 / XSD dateTime parser in `kernel::shared::calendar`
     // with the caller's proleptic year-zero policy.
-    dfdl_core::kernel::shared::calendar::parse_xsd_datetime_str(clean, allow_year_zero).is_some()
+    dfdl_kernel::shared::calendar::parse_xsd_datetime_str(clean, allow_year_zero).is_some()
 }

@@ -20,7 +20,7 @@ const JIT_FAKETDL_TRACK_XSD: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
     <dfdl:format representation="binary" byteOrder="bigEndian" alignment="1"
                  alignmentUnits="bytes" leadingSkip="0" trailingSkip="0"
                  encoding="US-ASCII" lengthUnits="bytes" binaryNumberRep="binary"
-                 binaryFloatRep="ieee" binaryBooleanFalseRep="0" binaryBooleanTrueRep="1"
+                 binaryFloatRep="ieee" binaryBooleanFalseRep="0" binaryBooleanTrueRep=""
                  fillByte="X" lengthKind="implicit"/>
     <xs:element name="fakeTDL">
         <xs:complexType>
@@ -97,16 +97,23 @@ fn test_dump_and_compare_assembly() {
         Err(JitError::UnsupportedSchema(_))
     ));
 
-    let schema = SchemaCompiler::new()
+    let schema = SchemaCompiler::compat()
         .compile_str(JIT_FAKETDL_TRACK_XSD)
         .expect("jit track schema");
     let decoder = JitCompiler::compile(&schema, Some("fakeTDL")).expect("JIT decode compile");
-    let encoder = JitCompiler::compile_encoder(&schema, Some("fakeTDL")).expect("JIT encode compile");
+    let encoder =
+        JitCompiler::compile_encoder(&schema, Some("fakeTDL")).expect("JIT encode compile");
 
     let decode_code = decoder.machine_code();
     let encode_code = encoder.machine_code();
-    assert!(!decode_code.is_empty(), "JIT decode machine code must be non-empty");
-    assert!(!encode_code.is_empty(), "JIT encode machine code must be non-empty");
+    assert!(
+        !decode_code.is_empty(),
+        "JIT decode machine code must be non-empty"
+    );
+    assert!(
+        !encode_code.is_empty(),
+        "JIT encode machine code must be non-empty"
+    );
 
     println!("JIT Decode machine code size: {} bytes", decode_code.len());
     println!("JIT Encode machine code size: {} bytes", encode_code.len());

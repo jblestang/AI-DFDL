@@ -4,14 +4,11 @@
 
 pub use dfdl_types::util::*;
 
-
 /// Re-export exact arbitrary-precision decimal string scaling for `dfdl:binaryDecimalVirtualPoint` (§13.7.1).
 pub use crate::codec::decimal::scale_decimal_string_exact;
 /// Internal arbitrary-precision decimal comparison and non-negative integral parsing helpers.
 #[doc(hidden)]
-pub use crate::codec::decimal::{
-    cmp_decimal_str_arbitrary, parse_non_neg_integral_decimal,
-};
+pub use crate::codec::decimal::{cmp_decimal_str_arbitrary, parse_non_neg_integral_decimal};
 /// Re-export IBM System/390 hexadecimal floating-point (`ibm390`) codecs (§13.8).
 pub use crate::codec::ibm390::{
     decode_ibm390_f32, decode_ibm390_f64, encode_ibm390_f32, encode_ibm390_f64,
@@ -19,21 +16,86 @@ pub use crate::codec::ibm390::{
 /// Re-export Comp-3 packed decimal, BCD, and IBM 4690 packed binary-number codecs (§13.7.1).
 pub use crate::codec::packed::{
     decode_ibm4690_packed, decode_ibm4690_packed_str, decode_packed_decimal,
-    decode_packed_decimal_checked, decode_packed_decimal_with_signs, encode_bcd,
-    encode_bcd_digits, encode_ibm4690_packed, encode_ibm4690_packed_digits,
-    encode_packed_decimal, encode_packed_decimal_with_signs, parse_packed_sign_codes,
-    validate_packed_sign_nibble,
-};
-/// Re-export XML 1.0 Private Use Area (PUA) control-character remapping functions (§22).
-pub use crate::infoset::pua::{remap_pua_to_raw_chars, remap_raw_chars_to_pua};
-/// Internal DFDL §13.7 binary number signedness, virtual point, and type classification helpers.
-#[doc(hidden)]
-pub use crate::infoset::value::{
-    effective_binary_signed, effective_virtual_point, is_binary_number_type,
+    decode_packed_decimal_checked, decode_packed_decimal_with_signs, encode_bcd, encode_bcd_digits,
+    encode_ibm4690_packed, encode_ibm4690_packed_digits, encode_packed_decimal,
+    encode_packed_decimal_with_signs, parse_packed_sign_codes, validate_packed_sign_nibble,
 };
 /// Re-export arbitrary-width (`1..=64` bit) integer byte-order swapping helpers (§13.7.1.4).
 pub use crate::io::byte_order::{order_integer_bytes, order_integer_bytes_unparse};
+/// Re-export XML 1.0 Private Use Area (PUA) control-character remapping functions (§22).
+pub use dfdl_infoset::pua::{
+    remap_pua_to_raw_chars, remap_pua_to_raw_chars_legacy, remap_raw_chars_to_pua,
+};
+/// Internal DFDL §13.7 binary number signedness, virtual point, and type classification helpers.
+#[doc(hidden)]
+pub use dfdl_infoset::value::{
+    effective_binary_signed, effective_virtual_point, is_binary_number_type,
+};
 
+/// Decodes a binary `xs:boolean` from raw bits against pre-validated `true_rep` and `false_rep`.
+///
+/// Applies `dfdl:byteOrder` reordering first via `order_integer_bytes`, then compares the
+/// unsigned integer value against the four combinations of `(true_rep, false_rep)`:
+/// - Both specified: must equal `true_rep` or `false_rep`, otherwise raises a Parse Error.
+/// - Only `true_rep`: `true` iff equal to `true_rep`.
+/// - Only `false_rep`: `true` iff not equal to `false_rep`.
+/// - Neither specified: `true` iff non-zero (`ordered != 0`).
+///
+/// # Arguments
+///
+/// - `raw_u64`: Raw bit pattern read from `BitReader::read_bits(bits)`.
+/// - `bits`: Field width in bits (`1..=64`).
+/// - `int_byte_order`: Effective byte order normalized via `effective_int_byte_order_parse`.
+/// - `true_rep`: Optional validated `dfdl:binaryBooleanTrueRep` value.
+/// - `false_rep`: Optional validated `dfdl:binaryBooleanFalseRep` value.
+///
+/// # Returns
+///
+/// Decoded `bool` value on match.
+///
+/// # Errors
+///
+/// Returns `crate::error::DFDLErrorKind::Parse` when both `true_rep` and `false_rep` are specified and the
+/// wire integer matches neither.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §13.10](https://daffodil.apache.org/docs/dfdl/#_Toc62570172) (Binary Boolean Properties)
+#[inline]
+pub fn decode_binary_boolean_bits(
+    raw_u64: u64,
+    bits: usize,
+    int_byte_order: crate::io::ByteOrder,
+    true_rep: Option<u64>,
+    false_rep: Option<u64>,
+) -> crate::error::DFDLResult<bool> {
+    // Reorder multi-byte binary boolean values according to effective byte order.
+    let ordered = order_integer_bytes(raw_u64, bits, int_byte_order);
+    match (true_rep, false_rep) {
+        // Both reps configured: require exact match against one of the two values.
+        (Some(t), Some(f)) => {
+            if ordered == t {
+                Ok(true)
+            } else if ordered == f {
+                Ok(false)
+            } else {
+                Err(crate::error::DFDLError::new(
+                    crate::error::DFDLErrorKind::Parse,
+                    &alloc::format!(
+                        "Parse Error: Unable to parse xs:boolean: Binary boolean value {} matches neither binaryBooleanTrueRep ({}) nor binaryBooleanFalseRep ({})",
+                        ordered, t, f
+                    ),
+                ))
+            }
+        }
+        // Only true_rep configured: any other bit pattern evaluates to false.
+        (Some(t), None) => Ok(ordered == t),
+        // Only false_rep configured: any other bit pattern evaluates to true.
+        (None, Some(f)) => Ok(ordered != f),
+        // Neither rep configured: standard C-style non-zero truthiness.
+        (None, None) => Ok(ordered != 0),
+    }
+}
 
 /// Unit test suite for panic-free utilities, stack formatters, and re-exported DFDL codecs.
 ///
@@ -44,10 +106,6 @@ pub use crate::io::byte_order::{order_integer_bytes, order_integer_bytes_unparse
 mod tests {
     use super::*;
     use alloc::vec;
-
-
-
-
 
     /// Verifies Comp-3 packed decimal encoding and decoding roundtrips, sign nibbles, and digit validation.
     ///
@@ -170,44 +228,81 @@ mod tests {
         use crate::io::ByteOrder;
 
         // BigEndian should always leave the raw bit pattern intact regardless of bit length
-        assert_eq!(order_integer_bytes(0x1234, 16, ByteOrder::BigEndian), 0x1234);
-        assert_eq!(order_integer_bytes(0x123456, 24, ByteOrder::BigEndian), 0x123456);
+        assert_eq!(
+            order_integer_bytes(0x1234, 16, ByteOrder::BigEndian),
+            0x1234
+        );
+        assert_eq!(
+            order_integer_bytes(0x123456, 24, ByteOrder::BigEndian),
+            0x123456
+        );
 
         // Sub-byte or single byte values remain unchanged under LittleEndian
         assert_eq!(order_integer_bytes(0x05, 4, ByteOrder::LittleEndian), 0x05);
         assert_eq!(order_integer_bytes(0x7F, 8, ByteOrder::LittleEndian), 0x7F);
 
         // 16-bit (2-byte) reversal: 0x1234 -> 0x3412
-        assert_eq!(order_integer_bytes(0x1234, 16, ByteOrder::LittleEndian), 0x3412);
+        assert_eq!(
+            order_integer_bytes(0x1234, 16, ByteOrder::LittleEndian),
+            0x3412
+        );
         // Round-trip property: applying reversal twice returns original value
         assert_eq!(
-            order_integer_bytes(order_integer_bytes(0x1234, 16, ByteOrder::LittleEndian), 16, ByteOrder::LittleEndian),
+            order_integer_bytes(
+                order_integer_bytes(0x1234, 16, ByteOrder::LittleEndian),
+                16,
+                ByteOrder::LittleEndian
+            ),
             0x1234
         );
 
         // 24-bit (3-byte) reversal: 0x123456 -> 0x563412
-        assert_eq!(order_integer_bytes(0x123456, 24, ByteOrder::LittleEndian), 0x563412);
+        assert_eq!(
+            order_integer_bytes(0x123456, 24, ByteOrder::LittleEndian),
+            0x563412
+        );
 
         // 32-bit (4-byte) reversal: 0x12345678 -> 0x78563412
-        assert_eq!(order_integer_bytes(0x12345678, 32, ByteOrder::LittleEndian), 0x78563412);
+        assert_eq!(
+            order_integer_bytes(0x12345678, 32, ByteOrder::LittleEndian),
+            0x78563412
+        );
 
         // 40-bit (5-byte) reversal: 0x123456789A -> 0x9A78563412
-        assert_eq!(order_integer_bytes(0x123456789A, 40, ByteOrder::LittleEndian), 0x9A78563412);
+        assert_eq!(
+            order_integer_bytes(0x123456789A, 40, ByteOrder::LittleEndian),
+            0x9A78563412
+        );
 
         // 48-bit (6-byte) reversal: 0x123456789ABC -> 0xBC9A78563412
-        assert_eq!(order_integer_bytes(0x123456789ABC, 48, ByteOrder::LittleEndian), 0xBC9A78563412);
+        assert_eq!(
+            order_integer_bytes(0x123456789ABC, 48, ByteOrder::LittleEndian),
+            0xBC9A78563412
+        );
 
         // 56-bit (7-byte) reversal: 0x123456789ABCDE -> 0xDEBC9A78563412
-        assert_eq!(order_integer_bytes(0x123456789ABCDE, 56, ByteOrder::LittleEndian), 0xDEBC9A78563412);
+        assert_eq!(
+            order_integer_bytes(0x123456789ABCDE, 56, ByteOrder::LittleEndian),
+            0xDEBC9A78563412
+        );
 
         // 64-bit (8-byte) reversal: 0x123456789ABCDEF0 -> 0xF0DEBC9A78563412
-        assert_eq!(order_integer_bytes(0x123456789ABCDEF0, 64, ByteOrder::LittleEndian), 0xF0DEBC9A78563412);
+        assert_eq!(
+            order_integer_bytes(0x123456789ABCDEF0, 64, ByteOrder::LittleEndian),
+            0xF0DEBC9A78563412
+        );
 
         // Non-byte-multiple LittleEndian MSBF integers and unparse inverse roundtrips
         assert_eq!(order_integer_bytes(0x101, 9, ByteOrder::LittleEndian), 384);
-        assert_eq!(order_integer_bytes_unparse(384, 9, ByteOrder::LittleEndian), 0x101);
+        assert_eq!(
+            order_integer_bytes_unparse(384, 9, ByteOrder::LittleEndian),
+            0x101
+        );
         assert_eq!(order_integer_bytes(0x201, 10, ByteOrder::LittleEndian), 384);
-        assert_eq!(order_integer_bytes_unparse(384, 10, ByteOrder::LittleEndian), 0x201);
+        assert_eq!(
+            order_integer_bytes_unparse(384, 10, ByteOrder::LittleEndian),
+            0x201
+        );
     }
 
     /// Verifies checked arithmetic overflow, `try_extend_from_slice`, decimal error branches,
@@ -282,7 +377,8 @@ mod tests {
         let pua = remap_raw_chars_to_pua(raw);
         let back = remap_pua_to_raw_chars(&pua);
         assert_eq!(back, raw);
-        assert_eq!(remap_pua_to_raw_chars("\u{E07F}"), "\x7F");
+        assert_eq!(remap_pua_to_raw_chars("\u{E07F}"), "\u{E07F}");
+        assert_eq!(remap_pua_to_raw_chars_legacy("\u{E07F}"), "\x7F");
 
         // get_slice_checked overflow
         assert!(get_slice_checked(&[1, 2], usize::MAX, 1).is_err());
@@ -303,18 +399,29 @@ mod tests {
         assert_eq!(v_ext, [10, 20, 30]);
 
         // Packed decimal integer overflow
-        let huge_packed = [0x99, 0x99, 0x99, 0x99, 0x99, 0x99, 0x99, 0x99, 0x99, 0x99, 0x99, 0x9C];
+        let huge_packed = [
+            0x99, 0x99, 0x99, 0x99, 0x99, 0x99, 0x99, 0x99, 0x99, 0x99, 0x99, 0x9C,
+        ];
         assert!(decode_packed_decimal(&huge_packed).is_err());
 
         // IBM 4690 integer overflow
         let mut huge_ibm = alloc::vec![0x0D];
-        huge_ibm.extend_from_slice(&[0x99, 0x99, 0x99, 0x99, 0x99, 0x99, 0x99, 0x99, 0x99, 0x99, 0x99]);
+        huge_ibm.extend_from_slice(&[
+            0x99, 0x99, 0x99, 0x99, 0x99, 0x99, 0x99, 0x99, 0x99, 0x99, 0x99,
+        ]);
         assert!(decode_ibm4690_packed(&huge_ibm).is_err());
 
-        // Legal XML 1.0 C1 control characters (0x80..=0x9F) remain unmapped; PUA U+E080..=U+E09F still decode to C1.
+        // Legal XML 1.0 C1 control characters (0x80..=0x9F) remain unmapped; strict inverse preserves literal PUA, while legacy inverse decodes U+E080..=U+E09F.
         let c1_raw = "\u{0080}\u{0085}\u{009F}";
         assert_eq!(remap_raw_chars_to_pua(c1_raw), c1_raw);
-        assert_eq!(remap_pua_to_raw_chars("\u{E080}\u{E085}\u{E09F}"), c1_raw);
+        assert_eq!(
+            remap_pua_to_raw_chars("\u{E080}\u{E085}\u{E09F}"),
+            "\u{E080}\u{E085}\u{E09F}"
+        );
+        assert_eq!(
+            remap_pua_to_raw_chars_legacy("\u{E080}\u{E085}\u{E09F}"),
+            c1_raw
+        );
 
         // Verifies zero-padding branch in encode_bcd when target length exceeds byte length.
         let pad_bcd = encode_bcd(42, Some(4)).unwrap();
@@ -327,20 +434,34 @@ mod tests {
         // Verifies checked_div_usize error on division by zero.
         assert!(checked_div_usize(42, 0).is_err());
 
-        // Verifies PUA codepoint 0xE07F mapping back to ASCII DEL character (0x7F).
-        assert_eq!(remap_pua_to_raw_chars("\u{E07F}"), "\x7F");
+        // Verifies legacy PUA codepoint 0xE07F mapping back to ASCII DEL character (0x7F).
+        assert_eq!(remap_pua_to_raw_chars_legacy("\u{E07F}"), "\x7F");
 
         // Verifies standard ASCII characters pass through unchanged in PUA remapping.
         assert_eq!(remap_raw_chars_to_pua("Hello, World!"), "Hello, World!");
         assert_eq!(remap_pua_to_raw_chars("Hello, World!"), "Hello, World!");
 
         // Verifies XML-illegal U+FFFE and U+FFFF round-trip via U+F0FE and U+F0FF.
-        assert_eq!(remap_raw_chars_to_pua("\u{FFFE}\u{FFFF}"), "\u{F0FE}\u{F0FF}");
-        assert_eq!(remap_pua_to_raw_chars("\u{F0FE}\u{F0FF}"), "\u{FFFE}\u{FFFF}");
+        assert_eq!(
+            remap_raw_chars_to_pua("\u{FFFE}\u{FFFF}"),
+            "\u{F0FE}\u{F0FF}"
+        );
+        assert_eq!(
+            remap_pua_to_raw_chars("\u{F0FE}\u{F0FF}"),
+            "\u{FFFE}\u{FFFF}"
+        );
 
-        // P1-1: Strict packed sign codes on unsigned zero & Lax custom sign precedence
+        // Strict packed sign codes on unsigned zero reject signed `0x0C` (DFDL §13.7.1).
         assert!(validate_packed_sign_nibble(
             0x0C,
+            true,
+            Some("C D F C"),
+            dfdl_types::BinaryNumberCheckPolicy::Strict,
+            false,
+        )
+        .is_err());
+        assert!(validate_packed_sign_nibble(
+            0x0F,
             true,
             Some("C D F C"),
             dfdl_types::BinaryNumberCheckPolicy::Strict,
@@ -359,26 +480,22 @@ mod tests {
             .kind,
             crate::error::DFDLErrorKind::SchemaDefinition
         );
-        assert!(
-            !validate_packed_sign_nibble(
-                0x0A,
-                false,
-                Some("A B F A"),
-                dfdl_types::BinaryNumberCheckPolicy::Lax,
-                true,
-            )
-            .unwrap()
-        );
-        assert!(
-            validate_packed_sign_nibble(
-                0x0B,
-                false,
-                Some("A B F A"),
-                dfdl_types::BinaryNumberCheckPolicy::Lax,
-                true,
-            )
-            .unwrap()
-        );
+        assert!(!validate_packed_sign_nibble(
+            0x0A,
+            false,
+            Some("A B F A"),
+            dfdl_types::BinaryNumberCheckPolicy::Lax,
+            true,
+        )
+        .unwrap());
+        assert!(validate_packed_sign_nibble(
+            0x0B,
+            false,
+            Some("A B F A"),
+            dfdl_types::BinaryNumberCheckPolicy::Lax,
+            true,
+        )
+        .unwrap());
     }
 
     /// Verifies custom zero-sign nibbles (`0` and `E`) are accepted only when the decoded magnitude is zero.
@@ -389,8 +506,14 @@ mod tests {
     #[test]
     fn test_wave_pu46_packed_zero_sign_codes() {
         // Zero-value packed bytes with matching custom zero-sign nibbles (`0` and `E`) decode to `0`.
-        assert_eq!(decode_packed_decimal_with_signs(&[0x00], Some("C D F 0")).unwrap(), 0);
-        assert_eq!(decode_packed_decimal_with_signs(&[0x0E], Some("C D F E")).unwrap(), 0);
+        assert_eq!(
+            decode_packed_decimal_with_signs(&[0x00], Some("C D F 0")).unwrap(),
+            0
+        );
+        assert_eq!(
+            decode_packed_decimal_with_signs(&[0x0E], Some("C D F E")).unwrap(),
+            0
+        );
         // Non-zero magnitude (`1`) with the zero-only sign nibble `E` must be rejected.
         assert!(decode_packed_decimal_with_signs(&[0x1E], Some("C D F E")).is_err());
     }

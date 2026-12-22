@@ -212,8 +212,8 @@ impl JitOptimizer {
             };
 
             // A field is byte-aligned iff both its 0-based bit offset and bit length divide by 8.
-            let is_byte_aligned = field.wire_bit_offset.is_multiple_of(8)
-                && field.wire_bit_length.is_multiple_of(8);
+            let is_byte_aligned =
+                field.wire_bit_offset.is_multiple_of(8) && field.wire_bit_length.is_multiple_of(8);
 
             if is_byte_aligned {
                 // Convert bit coordinates to 0-based byte coordinates for word/chunk dispatch.
@@ -247,7 +247,12 @@ impl JitOptimizer {
                 // Try to fuse consecutive sub-byte bitfields into a single enclosing word.
                 // Anchor the enclosing wire word at the byte containing the first bitfield's MSB.
                 let start_byte = field.wire_bit_offset / 8;
+                let start_bit = start_byte.saturating_mul(8);
                 let byte_order = field.byte_order;
+                // Seed `running_max_end_bit` with `field[0]` so out-of-order subsequent fields
+                // with a smaller `end_bit` can never shrink the validated span below `field[0]`.
+                let mut running_max_end_bit =
+                    field.wire_bit_offset.saturating_add(field.wire_bit_length);
                 let mut group = vec![field.clone()];
                 let mut next_idx = idx.saturating_add(1);
 
@@ -260,18 +265,23 @@ impl JitOptimizer {
                     let next_is_aligned = next_field.wire_bit_offset.is_multiple_of(8)
                         && next_field.wire_bit_length.is_multiple_of(8);
 
-                    // Stop fusion at byte-aligned fields, byte-order changes, or Booleans.
+                    // Stop fusion at byte-aligned fields, byte-order changes, Booleans,
+                    // or out-of-order fields starting before `start_byte`.
                     if next_is_aligned
                         || next_field.byte_order != byte_order
                         || next_field.simple_type
                             == dfdl_core::infoset::value::DfdlSimpleType::Boolean
+                        || next_field.wire_bit_offset < start_bit
                     {
                         break;
                     }
 
-                    // Measure total bit span from `start_byte * 8` through the end of `next_field`.
-                    let next_end_bit = next_field.wire_bit_offset.saturating_add(next_field.wire_bit_length);
-                    let span_bits = next_end_bit.saturating_sub(start_byte.saturating_mul(8));
+                    // Measure total bit span across the entire group including `field[0]` and `next_field`.
+                    let next_end_bit = next_field
+                        .wire_bit_offset
+                        .saturating_add(next_field.wire_bit_length);
+                    let candidate_max_end = running_max_end_bit.max(next_end_bit);
+                    let span_bits = candidate_max_end.saturating_sub(start_bit);
 
                     // Enclosing word must fit in a single 64-bit general-purpose register (<= 64 bits).
                     if span_bits <= 64 {
@@ -289,6 +299,7 @@ impl JitOptimizer {
 
                         // Only fuse if the widened word load/store stays within validated wire bounds.
                         if start_byte.saturating_add(candidate_word) <= min_wire_bytes {
+                            running_max_end_bit = candidate_max_end;
                             group.push(next_field.clone());
                             next_idx = next_idx.saturating_add(1);
                             continue;
@@ -297,16 +308,10 @@ impl JitOptimizer {
                     break;
                 }
 
-                // Emit `FusedBitfields` only when at least 2 bitfields share the enclosing word;
-                // a single isolated bitfield falls back to `Scalar` to avoid fusion overhead.
+                // Emit `FusedBitfields` only when at least 2 bitfields share the enclosing word
+                // and the final power-of-two load/store width fits strictly within `min_wire_bytes`.
                 if group.len() > 1 {
-                    // Compute the minimal word size enclosing all bitfields in the group.
-                    let max_end_bit = group
-                        .iter()
-                        .map(|f| f.wire_bit_offset.saturating_add(f.wire_bit_length))
-                        .max()
-                        .unwrap_or(0);
-                    let total_span_bits = max_end_bit.saturating_sub(start_byte.saturating_mul(8));
+                    let total_span_bits = running_max_end_bit.saturating_sub(start_bit);
                     let span_bytes = total_span_bits.div_ceil(8);
 
                     // Select the smallest power-of-two register width covering `span_bytes`.
@@ -320,12 +325,21 @@ impl JitOptimizer {
                         8
                     };
 
-                    ops.push(OptimizedOp::FusedBitfields {
-                        start_byte,
-                        word_bytes,
-                        byte_order,
-                        fields: group,
-                    });
+                    if total_span_bits <= 64
+                        && start_byte.saturating_add(word_bytes) <= min_wire_bytes
+                    {
+                        ops.push(OptimizedOp::FusedBitfields {
+                            start_byte,
+                            word_bytes,
+                            byte_order,
+                            fields: group,
+                        });
+                    } else {
+                        // Fail closed to standalone scalar ops if the widened word would exceed bounds.
+                        for f in group {
+                            ops.push(OptimizedOp::Scalar(f));
+                        }
+                    }
                     idx = next_idx;
                 } else {
                     // Single non-fusible sub-byte field: emit as standalone `Scalar`.
@@ -375,7 +389,13 @@ mod tests {
     ///
     /// # Returns
     /// A populated [`JitFieldMeta`] configured as `DfdlSimpleType::UnsignedInt`.
-    fn make_field(name: &str, bit_off: usize, bit_len: usize, dst_off: usize, dst_sz: usize) -> JitFieldMeta {
+    fn make_field(
+        name: &str,
+        bit_off: usize,
+        bit_len: usize,
+        dst_off: usize,
+        dst_sz: usize,
+    ) -> JitFieldMeta {
         JitFieldMeta {
             name: name.to_string(),
             simple_type: DfdlSimpleType::UnsignedInt,
@@ -395,14 +415,17 @@ mod tests {
     fn test_optimizer_coalesces_chunked_bytes() {
         // Arrange: 5-byte (40-bit) unsigned field followed immediately by a 2-byte (16-bit) field.
         let fields = vec![
-            make_field("fieldA", 0, 40, 0, 5), // 5 bytes
+            make_field("fieldA", 0, 40, 0, 5),  // 5 bytes
             make_field("fieldB", 40, 16, 5, 2), // 2 bytes
         ];
         // Act: plan under `Standard` optimization across a 7-byte wire and record footprint.
         let plan = JitOptimizer::optimize_fields(&fields, 7, 7, JitOptimizationLevel::Standard);
         // Assert: 5-byte field uses `ChunkedBytes` and 2-byte field uses `Scalar`.
         assert_eq!(plan.ops.len(), 2);
-        assert!(matches!(plan.ops[0], OptimizedOp::ChunkedBytes { length: 5, .. }));
+        assert!(matches!(
+            plan.ops[0],
+            OptimizedOp::ChunkedBytes { length: 5, .. }
+        ));
         assert!(matches!(plan.ops[1], OptimizedOp::Scalar(_)));
     }
 
@@ -421,12 +444,42 @@ mod tests {
         // Assert: all three fields coalesce into one 1-byte `FusedBitfields` op at `start_byte = 0`.
         assert_eq!(plan.ops.len(), 1);
         match &plan.ops[0] {
-            OptimizedOp::FusedBitfields { start_byte, word_bytes, fields, .. } => {
+            OptimizedOp::FusedBitfields {
+                start_byte,
+                word_bytes,
+                fields,
+                ..
+            } => {
                 assert_eq!(*start_byte, 0);
                 assert_eq!(*word_bytes, 1);
                 assert_eq!(fields.len(), 3);
             }
             _ => panic!("Expected FusedBitfields op"),
+        }
+    }
+
+    /// Regression test for `AUD-004`: unsorted sub-byte fields in a 3-byte wire layout must
+    /// never fuse into a 4-byte `FusedBitfields` load/store that reads or writes out of bounds.
+    #[test]
+    fn test_aud004_unsorted_bitfields_never_widen_past_min_wire_bytes() {
+        // Arrange: exact 3-byte counterexample where `f0` spans bits 4..24 (3 bytes, rounded word = 4)
+        // and out-of-order `f1` spans bits 0..4 (1 byte).
+        let fields = vec![make_field("f0", 4, 20, 0, 4), make_field("f1", 0, 4, 4, 1)];
+        // Act: run aggressive optimizer with `min_wire_bytes = 3`.
+        let plan = JitOptimizer::optimize_fields(&fields, 3, 8, JitOptimizationLevel::Aggressive);
+        // Assert: no `FusedBitfields` op may exceed `min_wire_bytes`.
+        for op in &plan.ops {
+            if let OptimizedOp::FusedBitfields {
+                start_byte,
+                word_bytes,
+                ..
+            } = op
+            {
+                assert!(
+                    start_byte.saturating_add(*word_bytes) <= 3,
+                    "FusedBitfields ({start_byte} + {word_bytes}) exceeds min_wire_bytes=3"
+                );
+            }
         }
     }
 }

@@ -93,8 +93,10 @@ use alloc::vec::Vec;
 
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::infoset::value::DfdlValue;
-use dfdl_core::schema::semantic::{PhysicalCodecPlan, SemanticTerm, TextFormatPlan};
-use dfdl_core::schema::types::{LengthKind, LengthUnits, NilKind, Representation, TextPadKind, TextTrimKind};
+use dfdl_sir::semantic::{PhysicalCodecPlan, SemanticTerm, TextFormatPlan};
+use dfdl_sir::types::{
+    LengthKind, LengthUnits, NilKind, Representation, TextPadKind, TextTrimKind,
+};
 
 use super::UnparserEngine;
 use crate::{element, framing, write_fill_padding};
@@ -188,11 +190,9 @@ impl<'a> UnparserEngine<'a> {
         match nil_kind {
             NilKind::LiteralCharacter => {
                 // DFDL §13.15: `literalCharacter` requires single-character tokens and disallows `%ES;`.
-                dfdl_core::expr::properties::validate_literal_character_nil_value(
-                    nil_val,
-                )?;
+                dfdl_core::expr::properties::validate_literal_character_nil_value(nil_val)?;
                 // `xs:string` forces text nil representation and `xs:hexBinary` forces binary.
-                let eff_rep = dfdl_core::kernel::shared::coercion::effective_nil_representation_term(
+                let eff_rep = dfdl_kernel::shared::coercion::effective_nil_representation_term(
                     simple_type_opt,
                     term.framing.representation,
                 );
@@ -237,7 +237,7 @@ impl<'a> UnparserEngine<'a> {
                                 } else {
                                     // Implicit binary length derives from the simple type's byte width.
                                     simple_type_opt.and_then(|st| {
-                                        dfdl_core::kernel::shared::coercion::implicit_binary_nil_bytes_term(
+                                        dfdl_kernel::shared::coercion::implicit_binary_nil_bytes_term(
                                             st, term, self.schema,
                                         )
                                         .map(|b| b.saturating_mul(8))
@@ -249,7 +249,7 @@ impl<'a> UnparserEngine<'a> {
                 // Determine how many whole copies of the first `nilValue` character to emit.
                 // Evaluates to `0` when explicit length is `0`, `1` for unbounded text, or
                 // `floor(target_width / char_width)` for fixed/implicit text and binary elements.
-                let target_len = dfdl_core::kernel::shared::coercion::literal_character_repeat_count_term(
+                let target_len = dfdl_kernel::shared::coercion::literal_character_repeat_count_term(
                     explicit_len,
                     simple_type_opt,
                     term,
@@ -286,17 +286,15 @@ impl<'a> UnparserEngine<'a> {
                 // alternative as a typed value using the element's normal physical
                 // representation (valid for simple elements only).
                 // Reject physical-only entities (`%WSP;`, `%NL;`, `%#rXX;`) and empty literals.
-                dfdl_core::expr::properties::validate_logical_value_nil_value(
-                    nil_val,
-                )?;
+                dfdl_core::expr::properties::validate_logical_value_nil_value(nil_val)?;
                 // Split whitespace-delimited `nilValue` alternatives and select the first
                 // entry for unparsing, decoding any DFDL character entities (e.g. `%ES;`).
-                let alts =
-                    dfdl_core::kernel::shared::delimiters::split_delimiter_alternatives(nil_val);
+                let alts = dfdl_kernel::shared::delimiters::split_delimiter_alternatives(nil_val);
                 let first_alt = alts.first().map(String::as_str).unwrap_or(nil_val);
                 // Decode character entities (`%ES;` -> `""`, `%SP;` -> `" "`, etc.) before
                 // lexical-to-typed coercion into `DfdlValue`.
-                let decoded = dfdl_core::expr::properties::decode_dfdl_character_entities(first_alt);
+                let decoded =
+                    dfdl_core::expr::properties::decode_dfdl_character_entities(first_alt);
                 // Reject complex elements: `logicalValue` compares against a typed scalar.
                 if is_complex {
                     return Err(DFDLError::new_static(
@@ -315,7 +313,7 @@ impl<'a> UnparserEngine<'a> {
                 // `xs:positiveInteger` sign/range constraints when applicable).
                 // If parsing fails, the schema's `nilValue` is incompatible with the type.
                 let Some(typed_val) =
-                    dfdl_core::kernel::shared::coercion::parse_typed_literal_token_with_positive(
+                    dfdl_kernel::shared::coercion::parse_typed_literal_token_with_positive(
                         &decoded,
                         st,
                         term.is_positive_integer(),
@@ -343,9 +341,9 @@ impl<'a> UnparserEngine<'a> {
                 // DFDL §13.15: `nilKind="literalValue"` emits only the first whitespace-separated
                 // `nilValue` alternative when unparsing (multiple alternatives apply to parsing).
                 let first_alt =
-                    dfdl_core::kernel::shared::delimiters::first_delimiter_alternative(nil_val);
+                    dfdl_kernel::shared::delimiters::first_delimiter_alternative(nil_val);
                 // `xs:string` uses text representation and `xs:hexBinary` uses binary.
-                let eff_rep = dfdl_core::kernel::shared::coercion::effective_nil_representation_term(
+                let eff_rep = dfdl_kernel::shared::coercion::effective_nil_representation_term(
                     simple_type_opt,
                     term.framing.representation,
                 );
@@ -354,29 +352,17 @@ impl<'a> UnparserEngine<'a> {
                 // because raw-byte entities represent literal wire octets rather than Unicode.
                 if framing::delimiter_has_raw_byte_entity(first_alt) {
                     let raw_bytes = self.encode_unparse_delimiter_bytes(first_alt, term)?;
-                    return self.unparse_bounded_nil_bytes(
-                        &raw_bytes,
-                        &dummy_val,
-                        eff_rep,
-                        term,
-                        None,
-                    );
+                    return self
+                        .unparse_bounded_nil_bytes(&raw_bytes, &dummy_val, eff_rep, term, None);
                 }
                 // Byte-aligned binary nil literals (no sub-byte character width): encode
                 // delimiter tokens directly to bytes and enforce binary length bounds.
                 // Sub-byte character encodings (e.g. packed 5/6/7-bit or BCD text) intentionally
                 // skip this branch and use the bit-level character encoder below.
-                if eff_rep == Representation::Binary
-                    && self.eff_encoding_char_bits(term).is_none()
+                if eff_rep == Representation::Binary && self.eff_encoding_char_bits(term).is_none()
                 {
                     let bytes = self.encode_unparse_delimiter_bytes(first_alt, term)?;
-                    return self.unparse_bounded_nil_bytes(
-                        &bytes,
-                        &dummy_val,
-                        eff_rep,
-                        term,
-                        None,
-                    );
+                    return self.unparse_bounded_nil_bytes(&bytes, &dummy_val, eff_rep, term, None);
                 }
                 // Resolve DFDL entities and dynamic delimiter expressions to a Unicode string.
                 let decoded = self.resolve_delimiter_string(nil_val, term)?.into_owned();
@@ -400,21 +386,20 @@ impl<'a> UnparserEngine<'a> {
                         let nil_bits = decoded.chars().count().saturating_mul(cb);
                         // Convert explicit `dfdl:length` to bits for upper-bound and fill checks.
                         // Non-explicit length kinds leave `explicit_bits` as `None` (no fill padding).
-                        let explicit_bits =
-                            if eff_len_kind == LengthKind::Explicit {
-                                self.resolve_explicit_length(term)?.map(|len| {
-                                    match term.framing.length_units {
-                                        // Bit length is already in bit units.
-                                        LengthUnits::Bits => len,
-                                        // Byte length scales to 8 bits per byte.
-                                        LengthUnits::Bytes => len.saturating_mul(8),
-                                        // Character length scales by the sub-byte character bit width `cb`.
-                                        LengthUnits::Characters => len.saturating_mul(cb),
-                                    }
-                                })
-                            } else {
-                                None
-                            };
+                        let explicit_bits = if eff_len_kind == LengthKind::Explicit {
+                            self.resolve_explicit_length(term)?.map(|len| {
+                                match term.framing.length_units {
+                                    // Bit length is already in bit units.
+                                    LengthUnits::Bits => len,
+                                    // Byte length scales to 8 bits per byte.
+                                    LengthUnits::Bytes => len.saturating_mul(8),
+                                    // Character length scales by the sub-byte character bit width `cb`.
+                                    LengthUnits::Characters => len.saturating_mul(cb),
+                                }
+                            })
+                        } else {
+                            None
+                        };
                         // Reject oversized nil literals: nil values cannot be truncated.
                         if let Some(limit_bits) = explicit_bits {
                             if nil_bits > limit_bits {
@@ -437,12 +422,7 @@ impl<'a> UnparserEngine<'a> {
                         // Write sub-byte characters and optional trailing fill bits inside a closure
                         // so bit-order restoration runs even if writing returns an error.
                         let write_res = (|| -> DFDLResult<()> {
-                            self.write_sub_byte_text(
-                                &decoded,
-                                &eff_enc,
-                                cb,
-                                enc_err_policy,
-                            )?;
+                            self.write_sub_byte_text(&decoded, &eff_enc, cb, enc_err_policy)?;
                             // Fill remaining bits up to `explicit_bits` with `dfdl:fillByte`.
                             if let Some(limit_bits) = explicit_bits {
                                 if limit_bits > nil_bits {
@@ -465,15 +445,12 @@ impl<'a> UnparserEngine<'a> {
                     }
                     // Byte-aligned complex nil literal: complex elements lack simple-type
                     // `textPadKind` / justification rules, so encode text bytes and pad with `fillByte`.
-                    let encoded =
-                        dfdl_core::encoding::encode_text_string(&decoded, self.eff_encoding_ref(term));
-                    return self.unparse_bounded_nil_bytes(
-                        &encoded,
-                        &dummy_val,
-                        eff_rep,
-                        term,
-                        None,
+                    let encoded = dfdl_core::encoding::encode_text_string(
+                        &decoded,
+                        self.eff_encoding_ref(term),
                     );
+                    return self
+                        .unparse_bounded_nil_bytes(&encoded, &dummy_val, eff_rep, term, None);
                 }
                 // Byte-aligned simple element: delegate to text padding/justification helper with
                 // truncation (`allow_truncate = false`) and escaping (`is_escaped = false`) disabled
@@ -557,128 +534,124 @@ impl<'a> UnparserEngine<'a> {
             .max(1);
         // Resolve `(target_bytes_opt, trailing_unused_bits)` from `lengthKind` and `lengthUnits`.
         // `trailing_unused_bits` captures non-octet-aligned bit remainders (`len % 8`) for `Bits` units.
-        let (target_bytes_opt, trailing_unused_bits) =
-            if eff_len_kind == LengthKind::Explicit {
-                match self.resolve_explicit_length(term)? {
+        let (target_bytes_opt, trailing_unused_bits) = if eff_len_kind == LengthKind::Explicit {
+            match self.resolve_explicit_length(term)? {
+                Some(len) => match term.framing.length_units {
+                    // Split explicit bit lengths into whole target octets plus `0..=7` fill bits.
+                    LengthUnits::Bits => (Some(len / 8), len % 8),
+                    // Byte units map directly with no trailing bit remainder.
+                    LengthUnits::Bytes => (Some(len), 0),
+                    LengthUnits::Characters => {
+                        // Character units scale by `char_width` in text representation; binary keeps 1:1 byte scale.
+                        let mult = if eff_rep == Representation::Text {
+                            char_width
+                        } else {
+                            1
+                        };
+                        (Some(len.saturating_mul(mult)), 0)
+                    }
+                },
+                // Dynamic/unresolved explicit length absent: fall back to unbounded emission.
+                None => (None, 0),
+            }
+        } else if eff_len_kind == LengthKind::Implicit {
+            if eff_rep == Representation::Text {
+                // Implicit text length derives from XSD `maxLength` / `length` facets.
+                match term.implicit_string_length() {
                     Some(len) => match term.framing.length_units {
-                        // Split explicit bit lengths into whole target octets plus `0..=7` fill bits.
+                        // Split bit-measured implicit lengths into whole bytes + trailing bits.
                         LengthUnits::Bits => (Some(len / 8), len % 8),
-                        // Byte units map directly with no trailing bit remainder.
+                        // Byte-measured implicit lengths map 1:1.
                         LengthUnits::Bytes => (Some(len), 0),
-                        LengthUnits::Characters => {
-                            // Character units scale by `char_width` in text representation; binary keeps 1:1 byte scale.
-                            let mult = if eff_rep == Representation::Text {
-                                char_width
-                            } else {
-                                1
-                            };
-                            (Some(len.saturating_mul(mult)), 0)
-                        }
+                        // Character-measured implicit lengths scale by encoding character width.
+                        LengthUnits::Characters => (Some(len.saturating_mul(char_width)), 0),
                     },
-                    // Dynamic/unresolved explicit length absent: fall back to unbounded emission.
+                    // Unconstrained implicit string (no `length`/`maxLength` facet).
                     None => (None, 0),
                 }
-            } else if eff_len_kind == LengthKind::Implicit {
-                if eff_rep == Representation::Text {
-                    // Implicit text length derives from XSD `maxLength` / `length` facets.
-                    match term.implicit_string_length() {
-                        Some(len) => match term.framing.length_units {
-                            // Split bit-measured implicit lengths into whole bytes + trailing bits.
-                            LengthUnits::Bits => (Some(len / 8), len % 8),
-                            // Byte-measured implicit lengths map 1:1.
-                            LengthUnits::Bytes => (Some(len), 0),
-                            // Character-measured implicit lengths scale by encoding character width.
-                            LengthUnits::Characters => {
-                                (Some(len.saturating_mul(char_width)), 0)
-                            }
-                        },
-                        // Unconstrained implicit string (no `length`/`maxLength` facet).
-                        None => (None, 0),
-                    }
-                } else {
-                    // Implicit binary length comes from fixed-width numeric/boolean/calendar storage size.
-                    (
-                        simple_type_opt.and_then(|st| {
-                            dfdl_core::kernel::shared::coercion::implicit_binary_nil_bytes_term(
-                                st, term, self.schema,
-                            )
-                        }),
-                        0,
-                    )
-                }
-            } else if matches!(
-                eff_len_kind,
-                LengthKind::Delimited
-                    | LengthKind::Prefixed
-                    | LengthKind::Pattern
-                    | LengthKind::EndOfParent
-            ) {
-                // Variable-length kinds apply minimum output padding only on simple elements:
-                // - Text with `padChar`: XSD facets for `String`/`HexBinary`, `textOutputMinLength` otherwise.
-                // - Binary `HexBinary`: XSD `minLength` / `length` facets.
-                let min_len = if is_complex {
-                    // Complex elements do not inherit simple-type minimum output padding.
-                    0
-                } else if eff_rep == Representation::Text {
-                    if eff_pad_kind == TextPadKind::PadChar {
-                        if matches!(dummy_val, DfdlValue::String(_) | DfdlValue::HexBinary(_)) {
-                            // Strings and hexBinary use XSD `minLength` or `length` facets when padding is enabled.
-                            self.eff_facets_min_length(term)
-                                .or_else(|| self.eff_facets_length(term))
-                                .unwrap_or(0)
-                        } else {
-                            // Numeric, boolean, and calendar simple types use `dfdl:textOutputMinLength`.
-                            term.framing.text_output_min_length
-                        }
-                    } else {
-                        // `TextPadKind::None` disables minimum output padding.
-                        0
-                    }
-                } else if matches!(dummy_val, DfdlValue::HexBinary(_)) {
-                    // Binary `xs:hexBinary` may specify XSD `minLength` / `length` facets.
-                    self.eff_facets_min_length(term)
-                        .or_else(|| self.eff_facets_length(term))
-                        .unwrap_or(0)
-                } else {
-                    // Other binary simple types with variable length kinds have no minimum padding target.
-                    0
-                };
-                if min_len > 0 {
-                    // DFDL §13.2.1: `textOutputMinLength` / string minimum lengths for delimited,
-                    // pattern, and endOfParent non-hexBinary text elements are measured in characters.
-                    let min_len_in_chars = eff_rep == Representation::Text
-                        && !matches!(dummy_val, DfdlValue::HexBinary(_))
-                        && matches!(
-                            eff_len_kind,
-                            LengthKind::Delimited | LengthKind::Pattern | LengthKind::EndOfParent
-                        );
-                    let b = if min_len_in_chars {
-                        // Multiply character-based minimum length by encoding byte width.
-                        min_len.saturating_mul(char_width)
-                    } else {
-                        // Otherwise convert `min_len` according to the term's `dfdl:lengthUnits`.
-                        match term.framing.length_units {
-                            // Round odd bit counts up to cover whole bytes before fill-padding.
-                            LengthUnits::Bits => min_len.div_ceil(8),
-                            LengthUnits::Bytes => min_len,
-                            LengthUnits::Characters => min_len.saturating_mul(char_width),
-                        }
-                    };
-                    (Some(b), 0)
-                } else {
-                    // Zero minimum length imposes no target byte floor.
-                    (None, 0)
-                }
             } else {
-                // Unsupported or non-bounded length kinds emit bytes without a target bound.
-                (None, 0)
+                // Implicit binary length comes from fixed-width numeric/boolean/calendar storage size.
+                (
+                    simple_type_opt.and_then(|st| {
+                        dfdl_kernel::shared::coercion::implicit_binary_nil_bytes_term(
+                            st,
+                            term,
+                            self.schema,
+                        )
+                    }),
+                    0,
+                )
+            }
+        } else if matches!(
+            eff_len_kind,
+            LengthKind::Delimited
+                | LengthKind::Prefixed
+                | LengthKind::Pattern
+                | LengthKind::EndOfParent
+        ) {
+            // Variable-length kinds apply minimum output padding only on simple elements:
+            // - Text with `padChar`: XSD facets for `String`/`HexBinary`, `textOutputMinLength` otherwise.
+            // - Binary `HexBinary`: XSD `minLength` / `length` facets.
+            let min_len = if is_complex {
+                // Complex elements do not inherit simple-type minimum output padding.
+                0
+            } else if eff_rep == Representation::Text {
+                if eff_pad_kind == TextPadKind::PadChar {
+                    if matches!(dummy_val, DfdlValue::String(_) | DfdlValue::HexBinary(_)) {
+                        // Strings and hexBinary use XSD `minLength` or `length` facets when padding is enabled.
+                        self.eff_facets_min_length(term)
+                            .or_else(|| self.eff_facets_length(term))
+                            .unwrap_or(0)
+                    } else {
+                        // Numeric, boolean, and calendar simple types use `dfdl:textOutputMinLength`.
+                        term.framing.text_output_min_length
+                    }
+                } else {
+                    // `TextPadKind::None` disables minimum output padding.
+                    0
+                }
+            } else if matches!(dummy_val, DfdlValue::HexBinary(_)) {
+                // Binary `xs:hexBinary` may specify XSD `minLength` / `length` facets.
+                self.eff_facets_min_length(term)
+                    .or_else(|| self.eff_facets_length(term))
+                    .unwrap_or(0)
+            } else {
+                // Other binary simple types with variable length kinds have no minimum padding target.
+                0
             };
+            if min_len > 0 {
+                // DFDL §13.2.1: `textOutputMinLength` / string minimum lengths for delimited,
+                // pattern, and endOfParent non-hexBinary text elements are measured in characters.
+                let min_len_in_chars = eff_rep == Representation::Text
+                    && !matches!(dummy_val, DfdlValue::HexBinary(_))
+                    && matches!(
+                        eff_len_kind,
+                        LengthKind::Delimited | LengthKind::Pattern | LengthKind::EndOfParent
+                    );
+                let b = if min_len_in_chars {
+                    // Multiply character-based minimum length by encoding byte width.
+                    min_len.saturating_mul(char_width)
+                } else {
+                    // Otherwise convert `min_len` according to the term's `dfdl:lengthUnits`.
+                    match term.framing.length_units {
+                        // Round odd bit counts up to cover whole bytes before fill-padding.
+                        LengthUnits::Bits => min_len.div_ceil(8),
+                        LengthUnits::Bytes => min_len,
+                        LengthUnits::Characters => min_len.saturating_mul(char_width),
+                    }
+                };
+                (Some(b), 0)
+            } else {
+                // Zero minimum length imposes no target byte floor.
+                (None, 0)
+            }
+        } else {
+            // Unsupported or non-bounded length kinds emit bytes without a target bound.
+            (None, 0)
+        };
 
         // Exact-target length kinds (`Explicit` and `Implicit`) forbid overflowing the target width.
-        let is_exact_target = matches!(
-            eff_len_kind,
-            LengthKind::Explicit | LengthKind::Implicit
-        );
+        let is_exact_target = matches!(eff_len_kind, LengthKind::Explicit | LengthKind::Implicit);
         if let Some(target_bytes) = target_bytes_opt {
             if is_exact_target {
                 // Compare total bits so sub-byte `trailing_unused_bits` still count toward capacity
@@ -703,10 +676,7 @@ impl<'a> UnparserEngine<'a> {
                 // to satisfy a larger fixed/implicit byte width.
                 if eff_rep == Representation::Binary
                     && !is_complex
-                    && matches!(
-                        eff_len_kind,
-                        LengthKind::Explicit | LengthKind::Implicit
-                    )
+                    && matches!(eff_len_kind, LengthKind::Explicit | LengthKind::Implicit)
                 {
                     return Err(DFDLError::new(
                         DFDLErrorKind::Unparse,
@@ -772,5 +742,4 @@ impl<'a> UnparserEngine<'a> {
         }
         Ok(())
     }
-
 }

@@ -46,15 +46,13 @@
 //! - [DFDL 1.0 §24](https://daffodil.apache.org/docs/dfdl/#_Toc62570234) — Schema definition error reporting
 //! - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/#regexs) — W3C XML Schema regular expressions baseline
 
+use crate::ast::{AnchorKind, AstNode, Flags, LookaroundKind, ParsedPattern, QuantifierKind};
+use crate::error::{RegexError, RegexWarning};
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use crate::ast::{
-    AnchorKind, AstNode, Flags, LookaroundKind, ParsedPattern, QuantifierKind,
-};
-use crate::error::{RegexError, RegexWarning};
 mod char_class;
 mod escape;
 
@@ -420,7 +418,10 @@ impl<'a> Parser<'a> {
     fn parse_atom(&mut self, flags: &mut Flags) -> Result<AstNode, RegexError> {
         let offset = self.pos;
         let ch = self.peek_char().ok_or_else(|| {
-            RegexError::syntax(format!("Unexpected end of pattern at {offset}"), Some(offset))
+            RegexError::syntax(
+                format!("Unexpected end of pattern at {offset}"),
+                Some(offset),
+            )
         })?;
 
         match ch {
@@ -597,9 +598,12 @@ impl<'a> Parser<'a> {
     /// # Normative References
     ///
     /// - [DFDL 1.0 §19](https://daffodil.apache.org/docs/dfdl/#_Toc62570229) — Strict brace quantifier syntax
-    fn parse_brace_quantifier(&mut self, brace_offset: usize) -> Result<(u32, Option<u32>), RegexError> {
+    fn parse_brace_quantifier(
+        &mut self,
+        brace_offset: usize,
+    ) -> Result<(u32, Option<u32>), RegexError> {
         let _ = self.next_char(); // consume '{'
-        // Minimum repetition count must begin immediately after `{` with >= 1 ASCII digit.
+                                  // Minimum repetition count must begin immediately after `{` with >= 1 ASCII digit.
         let Some(min) = self.read_decimal_u32() else {
             return Err(RegexError::syntax(
                 format!("Illegal repetition near index {brace_offset}"),
@@ -966,7 +970,10 @@ impl<'a> Parser<'a> {
         // First character must be an ASCII letter (rejects empty `<>` and leading digits).
         if !first.is_ascii_alphabetic() {
             return Err(RegexError::syntax(
-                format!("Invalid capturing group name starting with '{first}' near index {}", self.pos),
+                format!(
+                    "Invalid capturing group name starting with '{first}' near index {}",
+                    self.pos
+                ),
                 Some(self.pos),
             ));
         }
@@ -983,7 +990,10 @@ impl<'a> Parser<'a> {
                 let _ = self.next_char();
             } else {
                 return Err(RegexError::syntax(
-                    format!("Invalid character '{ch}' in capturing group name near index {}", self.pos),
+                    format!(
+                        "Invalid character '{ch}' in capturing group name near index {}",
+                        self.pos
+                    ),
                     Some(self.pos),
                 ));
             }
@@ -1066,7 +1076,9 @@ impl<'a> Parser<'a> {
                 '-' => {
                     if !enabling {
                         return Err(RegexError::syntax(
-                            format!("Invalid duplicate '-' in inline flags near index {flag_offset}"),
+                            format!(
+                                "Invalid duplicate '-' in inline flags near index {flag_offset}"
+                            ),
                             Some(flag_offset),
                         ));
                     }

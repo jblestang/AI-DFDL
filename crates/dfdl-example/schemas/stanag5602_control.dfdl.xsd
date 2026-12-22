@@ -29,6 +29,11 @@
         calendarPatternKind="explicit"
         calendarPattern="hhmmss"
         calendarTimeZone="UTC"
+        calendarCheckPolicy="strict"
+        calendarFirstDayOfWeek="Sunday"
+        calendarDaysInFirstWeek="4"
+        calendarCenturyStart="53"
+        calendarLanguage="en"
         initiatedContent="no"
         sequenceKind="ordered"
         floating="no"
@@ -36,7 +41,23 @@
         trailingSkip="0"
         textBidi="no"
         encodingErrorPolicy="replace"
-        truncateSpecifiedLengthString="no"/>
+        truncateSpecifiedLengthString="no"
+        initiator=""
+        terminator=""
+        separator=""
+        fillByte="%#r00;"
+        ignoreCase="no"
+        outputNewLine="%LF;"
+        occursCountKind="implicit"
+        choiceLengthKind="implicit"
+        binaryNumberCheckPolicy="lax"
+        binaryBooleanTrueRep="1"
+        binaryBooleanFalseRep="0"
+        textPadKind="none"
+        textTrimKind="none"
+        documentFinalTerminatorCanBeMissing="no"
+        emptyValueDelimiterPolicy="both"
+        escapeSchemeRef=""/>
     </xs:appinfo>
   </xs:annotation>
 

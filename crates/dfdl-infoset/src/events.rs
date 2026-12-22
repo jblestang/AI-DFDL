@@ -14,14 +14,14 @@
 //! - Simple elements are emitted as a single leaf event (`SimpleValue`,
 //!   `EmptyValue`, or `NilValue`) rather than `StartElement`/`EndElement` pairs.
 //!
-//! # Normative References
+//! # Normative References (GFD-R-P.240)
 //!
-//! - [DFDL 1.0 §4.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570051)
-//! - [DFDL 1.0 §4.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570054)
+//! - [DFDL 1.0 §4.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570051) (Information Items: Document & Element)
+//! - [DFDL 1.0 §4.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570054) (DFDL Information Item Order)
 //! - [DFDL 1.0 §13.15](https://daffodil.apache.org/docs/dfdl/#_Toc62570179)
 
-use dfdl_types::error::DFDLResult;
 use crate::value::DfdlValue;
+use dfdl_types::error::DFDLResult;
 use dfdl_types::QName;
 
 /// Low-allocation streaming event representation for DFDL Infoset streams.
@@ -139,7 +139,10 @@ mod tests {
         // Assert: confirm equality on unit variants and variant shapes on payload variants.
         assert_eq!(ev1, InfosetEvent::StartDocument);
         assert_eq!(ev2, InfosetEvent::EndDocument);
-        assert!(matches!(ev3, InfosetEvent::StartElement { is_nil: false, .. }));
+        assert!(matches!(
+            ev3,
+            InfosetEvent::StartElement { is_nil: false, .. }
+        ));
         assert!(matches!(ev4, InfosetEvent::EndElement { .. }));
         assert!(matches!(ev5, InfosetEvent::SimpleValue { .. }));
         assert!(matches!(ev6, InfosetEvent::EmptyValue { .. }));

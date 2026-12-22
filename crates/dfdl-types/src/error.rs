@@ -485,8 +485,9 @@ impl From<dfdl_xml::XmlError> for DFDLError {
         // namespace and DTD violations are treated as SchemaDefinition errors.
         let kind = match err.kind {
             dfdl_xml::XmlErrorKind::Parse => DFDLErrorKind::Parse,
-            dfdl_xml::XmlErrorKind::NamespaceViolation
-            | dfdl_xml::XmlErrorKind::DisallowedDtd => DFDLErrorKind::SchemaDefinition,
+            dfdl_xml::XmlErrorKind::NamespaceViolation | dfdl_xml::XmlErrorKind::DisallowedDtd => {
+                DFDLErrorKind::SchemaDefinition
+            }
             dfdl_xml::XmlErrorKind::LimitExceeded => DFDLErrorKind::ImplementationLimit,
             dfdl_xml::XmlErrorKind::InternalInvariant => DFDLErrorKind::InternalInvariant,
         };

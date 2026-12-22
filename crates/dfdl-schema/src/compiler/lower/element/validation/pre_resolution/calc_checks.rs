@@ -27,10 +27,10 @@
 //! - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/) (Built-in simple datatypes)
 
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
-use dfdl_core::expr::{PropertyKey};
-use dfdl_hir::properties::{PropertyStore};
+use dfdl_core::expr::PropertyKey;
 use dfdl_core::infoset::value::DfdlSimpleType;
 use dfdl_hir::ir::CompiledType;
+use dfdl_hir::properties::PropertyStore;
 
 use crate::compiler::SchemaCompiler;
 use crate::xsd_ast::{XsdElement, XsdSchema};
@@ -164,7 +164,9 @@ impl SchemaCompiler<'_> {
                                 PropertyKey::AllowExpressionResultCoercion,
                                 Some(&schema.global_format),
                             )
-                            .is_some_and(|v| v.eq_ignore_ascii_case("false") || v.eq_ignore_ascii_case("no"));
+                            .is_some_and(|v| {
+                                v.eq_ignore_ascii_case("false") || v.eq_ignore_ascii_case("no")
+                            });
 
                     /// Lightweight static result type inferred from unambiguous expression AST roots.
                     enum ExprResultHint {
@@ -240,7 +242,9 @@ impl SchemaCompiler<'_> {
                     // Enforce strict expression-to-element type compatibility based on the inferred AST hint.
                     match expr_result_hint(&ast) {
                         // Reject implicit `String -> Boolean` coercion when coercion is disabled.
-                        Some(ExprResultHint::String) if disallow_coercion && *st == DfdlSimpleType::Boolean => {
+                        Some(ExprResultHint::String)
+                            if disallow_coercion && *st == DfdlSimpleType::Boolean =>
+                        {
                             let msg = alloc::format!(
                                 "Schema Definition Error: Expression result type String must be manually cast to Boolean on element '{}'",
                                 elem.name.local_name
@@ -248,7 +252,9 @@ impl SchemaCompiler<'_> {
                             return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
                         }
                         // Reject implicit `Int -> String` coercion when coercion is disabled.
-                        Some(ExprResultHint::Int) if disallow_coercion && *st == DfdlSimpleType::String => {
+                        Some(ExprResultHint::Int)
+                            if disallow_coercion && *st == DfdlSimpleType::String =>
+                        {
                             let msg = alloc::format!(
                                 "Schema Definition Error: Expression result type Int must be manually cast to String on element '{}'",
                                 elem.name.local_name

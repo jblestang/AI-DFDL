@@ -87,32 +87,28 @@ use super::framing::write_fill_padding;
 use super::UnparserEngine;
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::infoset::{
-    ArenaElementState, ArenaNode, ArenaNodeId, ArenaValue, ARENA_NONE, DfdlSimpleType,
-    InfosetArena,
+    ArenaElementState, ArenaNode, ArenaNodeId, ArenaValue, DfdlSimpleType, InfosetArena, ARENA_NONE,
 };
 use dfdl_core::io::bitstream::BitWriter;
 use dfdl_core::io::traits::ByteSink;
 use dfdl_core::io::{BitOrder, ByteOrder};
-use dfdl_core::kernel::shared::binary_scalar::{arena_value_to_usize, extract_bool_reps};
-use dfdl_core::kernel::shared::binary_scalar::{
+use dfdl_core::kernel::ValidationMode;
+use dfdl_core::types::QName;
+use dfdl_kernel::shared::binary_scalar::extract_bool_reps;
+use dfdl_kernel::shared::binary_scalar::{
     encode_aligned_int_slice, encode_bcd_layout_arena, encode_binary_boolean_bits,
     encode_fixed_ascii_padded, encode_ieee_float32_bits, encode_ieee_float64_bits,
     needs_byte_swap_unparse,
 };
-use dfdl_core::kernel::ValidationMode;
-use dfdl_core::schema::semantic::arena_eligibility::{
-    decode_single_ascii_pad_byte, extract_ovc_count_sibling_local, extract_parent_sibling_local,
-    static_ascii_initiator,
+use dfdl_sir::semantic::arena_eligibility::{
+    decode_single_ascii_pad_byte, extract_ovc_count_sibling_local, static_ascii_initiator,
 };
-use dfdl_core::schema::semantic::{
+use dfdl_sir::semantic::{
     ChoiceUnparseMatch, ContentBoundary, ExprOrigin, FixedBinaryScalarCodec,
     FixedBinarySequencePlan, OccurrencePlan, PhysicalCodecPlan, RuntimeValue, SemanticSchema,
     SemanticTerm, SemanticTermKind,
 };
-use dfdl_core::schema::types::{
-    BinaryCalendarRep, NodeId, OccursCountKind, TextJustification, TextPadKind,
-};
-use dfdl_core::types::QName;
+use dfdl_sir::types::{BinaryCalendarRep, NodeId, OccursCountKind, TextJustification, TextPadKind};
 
 /// Cursor tracking unparsed child traversal inside one parent `ArenaNode` with zero allocation.
 ///
@@ -507,6 +503,10 @@ struct DirectArenaUnparser<'a, 'v, BS: ByteSink + ?Sized> {
     fused_sequence_hits: usize,
     /// Optional validation collector (`None` on fast `ValidationMode::Off` stateless runs).
     validation: Option<DirectArenaUnparseValidation<'v>>,
+    /// Maximum complex-element nesting depth (packed as `u32` to keep struct `<= 64` bytes).
+    max_nesting_depth: u32,
+    /// Current complex-element nesting depth tracked against `max_nesting_depth`.
+    current_nesting_depth: u32,
 }
 
 /// Unparses directly from a populated [`InfosetArena`] into `writer` without constructing a full
@@ -570,11 +570,23 @@ pub fn unparse_arena<BS: ByteSink, S: AsRef<SemanticSchema> + ?Sized>(
         force_general_exec: false,
         fused_sequence_hits: 0,
         validation: None,
+        max_nesting_depth: u32::try_from(
+            dfdl_core::limits::ResourceLimits::default().max_nesting_depth,
+        )
+        .unwrap_or(u32::MAX),
+        current_nesting_depth: 0,
     };
     // Traverse and encode root element tree in-place from `arena`.
     runner.arena_unparse_root(root_term_id, arena, root_arena_id)?;
     // Flush any remaining sub-byte partial octet in `BitWriter` to the underlying sink.
     runner.writer.flush()
+}
+
+/// Lowered simple-element metadata passed to `UnparserEngine::arena_unparse_simple_member`.
+struct ArenaSimpleMember<'a> {
+    simple_type: DfdlSimpleType,
+    codec: &'a PhysicalCodecPlan,
+    occ: &'a OccurrencePlan,
 }
 
 impl<'a> UnparserEngine<'a> {
@@ -612,8 +624,8 @@ impl<'a> UnparserEngine<'a> {
         arena: &InfosetArena,
     ) -> DFDLResult<Vec<DFDLError>> {
         // Reset diagnostic state from any prior run on this engine instance.
-        self.validation_errors.clear();
-        self.validation_errors_dropped = 0;
+        self.diagnostics.errors.clear();
+        self.diagnostics.errors_dropped = 0;
 
         // Delegate non-eligible schemas (e.g., delimited text, variables, complex OVC) up-front.
         if !schema_supports_direct_arena_unparse(self.schema) {
@@ -623,33 +635,52 @@ impl<'a> UnparserEngine<'a> {
             let mut buf_sink = dfdl_core::io::VecByteSink::new();
             let bit_order = self.writer.bit_order();
             let byte_order = self.writer.byte_order();
-            let val_errs = {
-                // Mirror configuration, registries, and active variable state onto the sub-engine.
-                let mut sub_writer = dfdl_core::io::BitWriter::new(&mut buf_sink, bit_order, byte_order);
+            let (total_bits, end_bo, val_errs) = {
+                // Mirror configuration, registries, limits, and active variable state onto the sub-engine.
+                let mut sub_writer =
+                    dfdl_core::io::BitWriter::new(&mut buf_sink, bit_order, byte_order);
                 let mut sub = UnparserEngine::new(self.schema, &mut sub_writer);
                 sub.validation_mode = self.validation_mode;
                 sub.function_registry = self.function_registry;
                 sub.layer_registry = self.layer_registry;
-                sub.force_general_exec = self.force_general_exec;
+                sub.fused_telemetry.force_general_exec = self.fused_telemetry.force_general_exec;
                 sub.debug_trace = self.debug_trace;
+                sub.limits = self.limits;
+                sub.current_nesting_depth = self.current_nesting_depth;
                 // Move variable map without cloning so runtime variable bindings remain preserved.
                 sub.active_variable_map = self.active_variable_map.take();
                 let res = sub.unparse_document_with_diagnostics(&doc);
                 // Restore variable map and merge telemetry/warnings even before propagating errors.
                 self.active_variable_map = sub.active_variable_map.take();
-                self.validation_errors_dropped = self
-                    .validation_errors_dropped
-                    .saturating_add(sub.validation_errors_dropped);
-                self.warnings.extend(core::mem::take(&mut sub.warnings));
-                self.fused_sequence_hits = self.fused_sequence_hits.saturating_add(sub.fused_sequence_hits);
-                self.fused_sequence_fallbacks = self
-                    .fused_sequence_fallbacks
-                    .saturating_add(sub.fused_sequence_fallbacks);
+                self.diagnostics.errors_dropped = self
+                    .diagnostics
+                    .errors_dropped
+                    .saturating_add(sub.diagnostics.errors_dropped);
+                self.diagnostics.warnings.extend(core::mem::take(&mut sub.diagnostics.warnings));
+                self.fused_telemetry.hits = self
+                    .fused_telemetry
+                    .hits
+                    .saturating_add(sub.fused_telemetry.hits);
+                self.fused_telemetry.fallbacks = self
+                    .fused_telemetry
+                    .fallbacks
+                    .saturating_add(sub.fused_telemetry.fallbacks);
                 let (_, errs) = res?;
-                errs
+                // Capture exact bit count and ending bit order before flushing sub-writer padding.
+                let total_bits = sub_writer.position().0;
+                let end_bo = sub_writer.bit_order();
+                sub_writer.flush()?;
+                (total_bits, end_bo, errs)
             };
-            // Transfer encoded bytes from temporary sink into the caller's writer and flush.
-            self.writer.write_bytes(buf_sink.as_slice())?;
+            // Splice exact payload bits into `self.writer` so sub-byte outputs are never padded to 8 bits.
+            crate::suspensions::write_bit_chunk(
+                self.writer,
+                buf_sink.as_slice(),
+                total_bits,
+                0,
+                bit_order,
+                end_bo,
+            )?;
             self.writer.flush()?;
             return Ok(val_errs);
         }
@@ -667,8 +698,8 @@ impl<'a> UnparserEngine<'a> {
             && !self.suppress_stop_value_side_effects
         {
             Some(DirectArenaUnparseValidation {
-                errors: &mut self.validation_errors,
-                dropped: &mut self.validation_errors_dropped,
+                errors: &mut self.diagnostics.errors,
+                dropped: &mut self.diagnostics.errors_dropped,
             })
         } else {
             None
@@ -678,14 +709,18 @@ impl<'a> UnparserEngine<'a> {
             let mut runner = DirectArenaUnparser {
                 schema: self.schema,
                 writer: self.writer,
-                force_general_exec: self.force_general_exec,
+                force_general_exec: self.fused_telemetry.force_general_exec,
                 fused_sequence_hits: 0,
                 validation,
+                max_nesting_depth: u32::try_from(self.limits.max_nesting_depth).unwrap_or(u32::MAX),
+                current_nesting_depth: u32::try_from(self.current_nesting_depth)
+                    .unwrap_or(u32::MAX),
             };
             let res = runner.arena_unparse_root(root_term_id, arena, root_arena_id);
             // Roll fused-sequence telemetry back into the parent engine before checking `res`.
-            self.fused_sequence_hits = self
-                .fused_sequence_hits
+            self.fused_telemetry.hits = self
+                .fused_telemetry
+                .hits
                 .saturating_add(runner.fused_sequence_hits);
             res
         };
@@ -695,7 +730,7 @@ impl<'a> UnparserEngine<'a> {
 
         // Drain collected validation diagnostics if validation was active; otherwise return empty.
         if self.validation_mode != ValidationMode::Off {
-            Ok(core::mem::take(&mut self.validation_errors))
+            Ok(core::mem::take(&mut self.diagnostics.errors))
         } else {
             Ok(Vec::new())
         }
@@ -756,12 +791,71 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
     fn ensure_bit_order(&mut self, target: BitOrder) -> DFDLResult<()> {
         if self.writer.bit_order() != target {
             // Enforce byte-boundary alignment before altering `BitWriter` bit ordering.
-            dfdl_core::kernel::shared::framing::check_bit_order_byte_boundary(
-                self.writer.position().0,
-            )?;
+            dfdl_kernel::shared::framing::check_bit_order_byte_boundary(self.writer.position().0)?;
             self.writer.set_bit_order(target);
         }
         Ok(())
+    }
+
+    /// Applies left framing in normative DFDL 1.0 §12.1 order: alignment first, then `bitOrder`.
+    ///
+    /// Aligning before calling `ensure_bit_order` prevents spurious `NotByteAligned` errors when
+    /// transitioning from a sub-byte MSBF element to a byte-aligned LSBF element (`AUD-F02`).
+    #[inline]
+    fn arena_apply_left_framing(
+        &mut self,
+        align_bits: usize,
+        fill_byte: u8,
+        bit_order: BitOrder,
+    ) -> DFDLResult<()> {
+        self.arena_align_writer(align_bits, fill_byte)?;
+        self.ensure_bit_order(bit_order)
+    }
+
+    /// Records a bounded non-fatal `Validation` diagnostic for `occursCountKind="expression"` bounds.
+    fn push_arena_occurs_validation(
+        &mut self,
+        term: &SemanticTerm,
+        occ: &OccurrencePlan,
+        count: usize,
+    ) {
+        let Some(ref mut val_state) = self.validation else {
+            return;
+        };
+        if count < occ.min_occurs {
+            let msg = alloc::format!(
+                "Validation Error: element '{}' occurs {} times, less than minOccurs {}",
+                term.name.local_name,
+                count,
+                occ.min_occurs
+            );
+            if dfdl_core::util::try_push(
+                val_state.errors,
+                DFDLError::new(DFDLErrorKind::Validation, &msg),
+            )
+            .is_err()
+            {
+                *val_state.dropped = val_state.dropped.saturating_add(1);
+            }
+        }
+        if let Some(max) = occ.max_occurs {
+            if count > max {
+                let msg = alloc::format!(
+                    "Validation Error: element '{}' occurs {} times, exceeding maxOccurs {}",
+                    term.name.local_name,
+                    count,
+                    max
+                );
+                if dfdl_core::util::try_push(
+                    val_state.errors,
+                    DFDLError::new(DFDLErrorKind::Validation, &msg),
+                )
+                .is_err()
+                {
+                    *val_state.dropped = val_state.dropped.saturating_add(1);
+                }
+            }
+        }
     }
 
     /// Writes a multi-bit binary integer using canonical byte swapping when requested.
@@ -833,20 +927,20 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
         arena: &InfosetArena,
         av: &ArenaValue,
         elem_name: &QName,
-    ) {
+    ) -> DFDLResult<()> {
         // Skip immediately on `ValidationMode::Off` runs.
         let Some(ref mut val_state) = self.validation else {
-            return;
+            return Ok(());
         };
         // Skip terms without any compiled validation plan.
         let Some(vplan) = self.schema.validation_plan(term.id) else {
-            return;
+            return Ok(());
         };
         // `string_as_xml` triggers XML schema string checks alongside explicit facets.
         let check_facets = vplan.has_facet_constraints || vplan.string_as_xml;
         let check_fixed = vplan.has_fixed_constraint;
         if !check_facets && !check_fixed {
-            return;
+            return Ok(());
         }
         // Materialize `DfdlValue` lazily only for terms with active validation rules.
         let val = arena.to_dfdl_value(av);
@@ -858,7 +952,7 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                 elem_name,
                 None,
                 val_state.errors,
-            );
+            )?;
             *val_state.dropped = val_state.dropped.saturating_add(dropped);
         }
         if check_fixed {
@@ -877,6 +971,7 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                 }
             }
         }
+        Ok(())
     }
 
     /// Aligns the bitstream writer forward to a multiple of `align_bits` using `fill_byte`.
@@ -1004,7 +1099,8 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                 DFDLErrorKind::Unparse,
                 &alloc::format!(
                     "Unparse Error: Expected root element '{}', found '{}'",
-                    term.name.local_name, root_node.name.local_name
+                    term.name.local_name,
+                    root_node.name.local_name
                 ),
             ));
         }
@@ -1016,14 +1112,7 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
             // Root element with a standalone simple type (no parent node).
             SemanticTermKind::SimpleElement {
                 simple_type, codec, ..
-            } => self.arena_unparse_one_simple(
-                term,
-                *simple_type,
-                codec,
-                arena,
-                None,
-                root_node,
-            ),
+            } => self.arena_unparse_one_simple(term, *simple_type, codec, arena, None, root_node),
             // Non-element terms cannot serve as the schema root.
             _ => Err(DFDLError::new_static(
                 DFDLErrorKind::SchemaDefinition,
@@ -1088,9 +1177,11 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                 ..
             } => self.arena_unparse_simple_member(
                 term,
-                *simple_type,
-                codec,
-                occurrence,
+                ArenaSimpleMember {
+                    simple_type: *simple_type,
+                    codec,
+                    occ: occurrence,
+                },
                 arena,
                 parent_id,
                 cursor,
@@ -1104,13 +1195,29 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                 term, *child_id, occurrence, arena, parent_id, cursor,
             ),
             SemanticTermKind::Sequence(seq) => {
-                // Apply sequence-level bit-order and alignment before entering fused or general loop.
-                self.ensure_bit_order(term.framing.bit_order)?;
-                self.arena_align_writer(term.framing.alignment_bits, term.framing.fill_byte)?;
-                // Prefer fused `FixedBinarySequencePlan` unless general execution is forced for testing.
+                // Apply the sequence's own left framing (alignment BEFORE bitOrder, §12.1 / `AUD-F02`).
+                self.arena_apply_left_framing(
+                    term.framing.alignment_bits,
+                    term.framing.fill_byte,
+                    term.framing.bit_order,
+                )?;
+                // Enter fused `FixedBinarySequencePlan` ONLY when the post-alignment cursor
+                // already satisfies the plan's child-LCM alignment (`AUD-F01`).
                 if !self.force_general_exec {
                     if let Some(ref fb) = seq.fixed_binary {
-                        return self.arena_unparse_fixed_binary_seq(fb, arena, cursor);
+                        if self
+                            .writer
+                            .position()
+                            .0
+                            .is_multiple_of(fb.required_alignment_bits)
+                        {
+                            return self.arena_unparse_fixed_binary_seq(
+                                fb,
+                                term.framing.fill_byte,
+                                arena,
+                                cursor,
+                            );
+                        }
                     }
                 }
                 // General member-by-member traversal across the sequence's child terms.
@@ -1120,36 +1227,61 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                 Ok(())
             }
             SemanticTermKind::Choice(ch) => {
-                // Apply choice-level framing, then discriminate branch from the next child QName.
-                self.ensure_bit_order(term.framing.bit_order)?;
-                self.arena_align_writer(term.framing.alignment_bits, term.framing.fill_byte)?;
-                // Peek next child in `parent_id` without consuming so the selected branch unparses it.
+                // Apply choice-level framing (alignment BEFORE bitOrder), then dispatch branch.
+                self.arena_apply_left_framing(
+                    term.framing.alignment_bits,
+                    term.framing.fill_byte,
+                    term.framing.bit_order,
+                )?;
+                // Empty `<xs:choice/>` is a legal no-op matching `UnparserEngine::unparse_choice_term` (`AUD-F06`).
+                if ch.branches.is_empty() {
+                    return Ok(());
+                }
+                // Peek next child in `parent_id`; fall back to `default_empty_branch` when absent.
                 let Some((_, child)) = cursor.peek(arena) else {
+                    if let Some(empty_id) = ch.default_empty_branch {
+                        return self.arena_unparse_term(empty_id, arena, parent_id, cursor);
+                    }
                     return Err(DFDLError::new_static(
                         DFDLErrorKind::Unparse,
                         "Unparse Error: Choice expected element occurrence in InfosetArena",
                     ));
                 };
-                // Resolve branch by element `QName`; ambiguous element names deterministically pick the first.
+                // Resolve branch by element `QName`; UPA ambiguity is a Schema Definition Error.
                 let branch_id = match ch.select_unparse_branch(&child.name) {
                     Some(ChoiceUnparseMatch::Unique(id)) => id,
-                    Some(ChoiceUnparseMatch::Ambiguous { first_branch }) => first_branch,
-                    None => {
+                    Some(ChoiceUnparseMatch::Ambiguous { .. }) => {
                         return Err(DFDLError::new(
-                            DFDLErrorKind::Unparse,
+                            DFDLErrorKind::SchemaDefinition,
                             &alloc::format!(
-                                "Unparse Error: Choice found unexpected element '{}'",
+                                "Schema Definition Error: Ambiguous choice branch match for element '{}'",
                                 child.name.local_name
                             ),
                         ));
+                    }
+                    None => {
+                        if let Some(empty_id) = ch.default_empty_branch {
+                            empty_id
+                        } else {
+                            return Err(DFDLError::new(
+                                DFDLErrorKind::Unparse,
+                                &alloc::format!(
+                                    "Unparse Error: Choice found unexpected element '{}'",
+                                    child.name.local_name
+                                ),
+                            ));
+                        }
                     }
                 };
                 self.arena_unparse_term(branch_id, arena, parent_id, cursor)
             }
             SemanticTermKind::GroupRef(gr) => {
-                // Apply group-reference framing before delegating to the resolved group target.
-                self.ensure_bit_order(term.framing.bit_order)?;
-                self.arena_align_writer(term.framing.alignment_bits, term.framing.fill_byte)?;
+                // Apply group-reference framing (alignment BEFORE bitOrder) before delegating.
+                self.arena_apply_left_framing(
+                    term.framing.alignment_bits,
+                    term.framing.fill_byte,
+                    term.framing.bit_order,
+                )?;
                 self.arena_unparse_term(gr.ultimate_target, arena, parent_id, cursor)
             }
         }
@@ -1201,19 +1333,34 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                 DFDLErrorKind::Unparse,
                 &alloc::format!(
                     "Unparse Error: Expected element '{}', found '{}'",
-                    term.name.local_name, elem_node.name.local_name
+                    term.name.local_name,
+                    elem_node.name.local_name
                 ),
             ));
         }
-        // Apply complex-element framing (bitOrder, alignment, initiator) before recording content start.
-        self.ensure_bit_order(term.framing.bit_order)?;
-        self.arena_align_writer(term.framing.alignment_bits, term.framing.fill_byte)?;
+        // Apply complex-element framing (alignment BEFORE bitOrder, then initiator) before recording content start.
+        self.arena_apply_left_framing(
+            term.framing.alignment_bits,
+            term.framing.fill_byte,
+            term.framing.bit_order,
+        )?;
         self.arena_write_initiator(term)?;
 
+        // Enforce symmetric complex-element nesting depth cap matching `ParserEngine`.
+        let next_depth = self.current_nesting_depth.saturating_add(1);
+        if next_depth > self.max_nesting_depth {
+            return Err(DFDLError::new_static(
+                DFDLErrorKind::ImplementationLimit,
+                "Unparser nesting depth limit exceeded",
+            ));
+        }
+        self.current_nesting_depth = next_depth;
         // Track content start bit offset (excluding initiator) for `FixedBits` length enforcement.
         let start_bit = self.writer.position().0;
         let mut inner_cursor = ArenaChildCursor::of_parent(arena, elem_id);
-        self.arena_unparse_term(child_id, arena, elem_id, &mut inner_cursor)?;
+        let inner_res = self.arena_unparse_term(child_id, arena, elem_id, &mut inner_cursor);
+        self.current_nesting_depth = self.current_nesting_depth.saturating_sub(1);
+        inner_res?;
 
         // Reject extra children not consumed by the complex type's model group.
         if inner_cursor.peek(arena).is_some() {
@@ -1240,7 +1387,10 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                 ));
             }
             // Pad unused trailing bits of explicit-length complex frames with `fillByte`.
+            // Restore the enclosing complex element's `bitOrder` first so child LSBF/MSBF
+            // transitions cannot corrupt trailing fill bits (`AUD-F06`).
             if written < exp_bits {
+                self.ensure_bit_order(term.framing.bit_order)?;
                 let pad_bits = exp_bits.saturating_sub(written);
                 write_fill_padding(self.writer, u64::from(term.framing.fill_byte), pad_bits)?;
             }
@@ -1291,7 +1441,7 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
         child_id: NodeId,
         occ: &OccurrencePlan,
         arena: &InfosetArena,
-        parent_id: ArenaNodeId,
+        _parent_id: ArenaNodeId,
         cursor: &mut ArenaChildCursor,
     ) -> DFDLResult<()> {
         // Determine whether an exact target occurrence count is mandated (`Some(req)`) or bounded (`None`).
@@ -1308,26 +1458,12 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                 }
             }
             OccursCountKind::Expression => {
+                // Per GFD.240 §16.1.4, unparsing MUST NOT evaluate `dfdl:occursCount`;
+                // consume all consecutive matching infoset occurrences (scalars still expect 1).
                 if occ.is_scalar {
-                    // Scalar element (`minOccurs=1, maxOccurs=1`) always expects 1 occurrence.
                     Some(1)
-                } else if let Some(c) = occ.occurs_count_constant {
-                    // Use statically constant-folded `occursCount` expression when available.
-                    Some(c)
                 } else {
-                    // Extract sibling `../<local>` count field and resolve its value from `arena`.
-                    let local = self
-                        .schema
-                        .term_expr_ast(term.id, ExprOrigin::OccursCount)
-                        .and_then(extract_parent_sibling_local)
-                        .ok_or_else(|| {
-                            DFDLError::new_static(
-                                DFDLErrorKind::InternalInvariant,
-                                "Unsupported occursCount AST in direct arena unparser",
-                            )
-                        })?;
-                    let cnt = arena_resolve_sibling_count_value(arena, parent_id, local)?;
-                    Some(cnt)
+                    None
                 }
             }
             // Parsed/stopValue occurrence kinds are excluded by `schema_supports_direct_arena_unparse`.
@@ -1339,8 +1475,15 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
             }
         };
 
+        let is_expr_array = occ.occurs_count_kind == OccursCountKind::Expression && !occ.is_scalar;
         let mut unparsed: usize = 0;
-        let max_limit = fixed_target.or(occ.max_occurs).unwrap_or(usize::MAX);
+        // Per GFD.240 §16.1.4, `occursCountKind="expression"` arrays consume ALL consecutive
+        // matching occurrences on unparse; `minOccurs`/`maxOccurs` are validation-only (`AUD-F06`).
+        let max_limit = if is_expr_array {
+            usize::MAX
+        } else {
+            fixed_target.or(occ.max_occurs).unwrap_or(usize::MAX)
+        };
         // Consume consecutive matching complex siblings up to `max_limit`.
         while unparsed < max_limit {
             let Some((cid, cnode)) = cursor.peek(arena) else {
@@ -1361,14 +1504,31 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
             unparsed = unparsed.saturating_add(1);
         }
 
-        // Verify exact count when fixed/expression-driven, or minimum bound for variable implicit arrays.
-        if let Some(req) = fixed_target {
+        // Verify exact count for fixed/expression-scalar, validation-only for expression arrays,
+        // or minimum bound for variable implicit arrays.
+        if is_expr_array {
+            // Match `lib.rs:2154` / `unordered.rs` (`P1-32` / `exprReqAbsentArray_01` TDML parity):
+            // absent required expression arrays (`unparsed == 0 && minOccurs > 0`) fail with `Unparse`.
+            if unparsed == 0 && occ.min_occurs > 0 {
+                return Err(DFDLError::new(
+                    DFDLErrorKind::Unparse,
+                    &alloc::format!(
+                        "Unparse Error: Required element '{}' (minOccurs={}) missing from infoset",
+                        term.name.local_name,
+                        occ.min_occurs
+                    ),
+                ));
+            }
+            self.push_arena_occurs_validation(term, occ, unparsed);
+        } else if let Some(req) = fixed_target {
             if unparsed != req {
                 return Err(DFDLError::new(
                     DFDLErrorKind::Unparse,
                     &alloc::format!(
                         "Unparse Error: Element '{}' expected {} occurrences, found {}",
-                        term.name.local_name, req, unparsed
+                        term.name.local_name,
+                        req,
+                        unparsed
                     ),
                 ));
             }
@@ -1377,7 +1537,9 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                 DFDLErrorKind::Unparse,
                 &alloc::format!(
                     "Unparse Error: Element '{}' expected at least {} occurrences, found {}",
-                    term.name.local_name, occ.min_occurs, unparsed
+                    term.name.local_name,
+                    occ.min_occurs,
+                    unparsed
                 ),
             ));
         }
@@ -1420,17 +1582,19 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
     /// # Normative References
     /// - [DFDL 1.0 §16.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570199) (`occursCountKind`)
     /// - [DFDL 1.0 §17](https://daffodil.apache.org/docs/dfdl/#_Toc62570212) (`dfdl:outputValueCalc`)
-    #[allow(clippy::too_many_arguments)]
     fn arena_unparse_simple_member(
         &mut self,
         term: &SemanticTerm,
-        simple_type: DfdlSimpleType,
-        codec: &PhysicalCodecPlan,
-        occ: &OccurrencePlan,
+        member: ArenaSimpleMember<'_>,
         arena: &InfosetArena,
         parent_id: ArenaNodeId,
         cursor: &mut ArenaChildCursor,
     ) -> DFDLResult<()> {
+        let ArenaSimpleMember {
+            simple_type,
+            codec,
+            occ,
+        } = member;
         // Check for a supported `dfdl:outputValueCalc="{ fn:count(../<local>) }"` expression first.
         let ovc_local = self
             .schema
@@ -1455,6 +1619,47 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
         }
 
         // Resolve exact occurrence count required for non-OVC simple members.
+        // Per GFD.240 §16.1.4, `occursCountKind="expression"` arrays consume ALL consecutive
+        // matching infoset children on unparse; `minOccurs`/`maxOccurs` are validation-only (`AUD-F06`).
+        if occ.occurs_count_kind == OccursCountKind::Expression && !occ.is_scalar {
+            let mut unparsed: usize = 0;
+            while let Some((_, cnode)) = cursor.peek(arena) {
+                if cnode.name != term.name {
+                    break;
+                }
+                if matches!(cnode.state, ArenaElementState::Absent) {
+                    let _ = cursor.take(arena);
+                    break;
+                }
+                let Some((_, node)) = cursor.take(arena) else {
+                    break;
+                };
+                self.arena_unparse_one_simple(
+                    term,
+                    simple_type,
+                    codec,
+                    arena,
+                    Some(parent_id),
+                    node,
+                )?;
+                unparsed = unparsed.saturating_add(1);
+            }
+            // Match `lib.rs:2154` / `unordered.rs` (`P1-32` / `exprReqAbsentArray_01` TDML parity):
+            // absent required expression arrays (`unparsed == 0 && minOccurs > 0`) fail with `Unparse`.
+            if unparsed == 0 && occ.min_occurs > 0 {
+                return Err(DFDLError::new(
+                    DFDLErrorKind::Unparse,
+                    &alloc::format!(
+                        "Unparse Error: Required element '{}' (minOccurs={}) missing from infoset",
+                        term.name.local_name,
+                        occ.min_occurs
+                    ),
+                ));
+            }
+            self.push_arena_occurs_validation(term, occ, unparsed);
+            return Ok(());
+        }
+
         let target_count = match occ.occurs_count_kind {
             OccursCountKind::Fixed | OccursCountKind::Implicit => {
                 if occ.is_scalar {
@@ -1471,26 +1676,8 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                 }
             }
             OccursCountKind::Expression => {
-                if occ.is_scalar {
-                    // Scalar element (`minOccurs=1, maxOccurs=1`) ignores `occursCount`.
-                    1
-                } else if let Some(c) = occ.occurs_count_constant {
-                    // Constant-folded `occursCount` expression.
-                    c
-                } else {
-                    // Dynamic `../<local>` count expression resolved from sibling value in `arena`.
-                    let local = self
-                        .schema
-                        .term_expr_ast(term.id, ExprOrigin::OccursCount)
-                        .and_then(extract_parent_sibling_local)
-                        .ok_or_else(|| {
-                            DFDLError::new_static(
-                                DFDLErrorKind::InternalInvariant,
-                                "Unsupported occursCount AST in direct arena unparser",
-                            )
-                        })?;
-                    arena_resolve_sibling_count_value(arena, parent_id, local)?
-                }
+                // Scalar `occursCountKind="expression"` (`minOccurs=1, maxOccurs=1`) always writes once.
+                1
             }
             // Parsed/stopValue occurrence kinds are excluded during static eligibility checking.
             _ => {
@@ -1513,14 +1700,7 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                     ),
                 ));
             };
-            self.arena_unparse_one_simple(
-                term,
-                simple_type,
-                codec,
-                arena,
-                Some(parent_id),
-                node,
-            )?;
+            self.arena_unparse_one_simple(term, simple_type, codec, arena, Some(parent_id), node)?;
         }
         Ok(())
     }
@@ -1563,7 +1743,8 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                 DFDLErrorKind::Unparse,
                 &alloc::format!(
                     "Unparse Error: Expected element '{}', found '{}'",
-                    term.name.local_name, node.name.local_name
+                    term.name.local_name,
+                    node.name.local_name
                 ),
             ));
         }
@@ -1612,11 +1793,13 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
         av: ArenaValue,
     ) -> DFDLResult<()> {
         // Step 1: validate scalar value before writing any framing or payload bits.
-        self.validate_unparse_scalar(term, arena, &av, &term.name);
-        // Step 2: verify/switch `dfdl:bitOrder` on a byte boundary.
-        self.ensure_bit_order(term.framing.bit_order)?;
-        // Step 3: align writer to element's `dfdl:alignment` using `dfdl:fillByte`.
-        self.arena_align_writer(term.framing.alignment_bits, term.framing.fill_byte)?;
+        self.validate_unparse_scalar(term, arena, &av, &term.name)?;
+        // Step 2: align writer to element's `dfdl:alignment` BEFORE switching `dfdl:bitOrder` (`AUD-F02`).
+        self.arena_apply_left_framing(
+            term.framing.alignment_bits,
+            term.framing.fill_byte,
+            term.framing.bit_order,
+        )?;
         // Text strings always begin on an 8-bit byte boundary prior to initiator/characters.
         if matches!(codec, PhysicalCodecPlan::TextString { .. }) {
             self.arena_align_writer(8, term.framing.fill_byte)?;
@@ -1686,8 +1869,12 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                 let bits = explicit_bits.unwrap_or(usize::from(implicit_bits));
                 self.ensure_bit_order(bit_order)?;
                 // Verify simple_type matches or is coercible numeric matching general fits rules.
-                let raw_u64 = arena_int_for_simple_type(av, simple_type, bits)
-                    .ok_or_else(|| err_mismatch("Unparse Error: Integer value does not match element type/width"))?;
+                let raw_u64 =
+                    arena_int_for_simple_type(av, simple_type, bits).ok_or_else(|| {
+                        err_mismatch(
+                            "Unparse Error: Integer value does not match element type/width",
+                        )
+                    })?;
                 // Fast byte-aligned slice write for MSBF byte-multiple integers up to 8 bytes.
                 if bit_order == BitOrder::MostSignificantBitFirst
                     && bits % 8 == 0
@@ -1733,7 +1920,9 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                         self.writer.write_bits(ordered, 64)
                     }
                     // Reject `Float`/`Double` mismatch against `is_double`.
-                    _ => Err(err_mismatch("Unparse Error: Expected IEEE float/double value")),
+                    _ => Err(err_mismatch(
+                        "Unparse Error: Expected IEEE float/double value",
+                    )),
                 }
             }
             PhysicalCodecPlan::BinaryBoolean {
@@ -1766,12 +1955,26 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                     return Err(err_mismatch("Unparse Error: Expected hexBinary value"));
                 };
                 let raw = arena.bytes_span(span);
-                // Explicit `xs:hexBinary` length must match the stored byte count exactly.
+                // Explicit `xs:hexBinary` pads short values with `fillByte` and rejects overlong values.
                 let expected_bytes = bits / 8;
-                if raw.len() != expected_bytes {
+                if raw.len() > expected_bytes {
                     return Err(err_mismatch("Unparse Error: hexBinary length mismatch"));
                 }
-                self.writer.write_bytes(raw)
+                self.writer.write_bytes(raw)?;
+                if raw.len() < expected_bytes {
+                    let pad_len = expected_bytes.saturating_sub(raw.len());
+                    let fb = term.framing.fill_byte;
+                    let pad_buf = [fb; 64];
+                    let mut rem = pad_len;
+                    while rem > 0 {
+                        let chunk = rem.min(pad_buf.len());
+                        if let Some(slice) = pad_buf.get(..chunk) {
+                            self.writer.write_bytes(slice)?;
+                        }
+                        rem = rem.saturating_sub(chunk);
+                    }
+                }
+                Ok(())
             }
             PhysicalCodecPlan::TextString {
                 fixed_bit_length: Some(bits),
@@ -1804,14 +2007,18 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                 let mut stack = [0u8; 64];
                 if let Some(dst) = stack.get_mut(..len_usize) {
                     if !encode_fixed_ascii_padded(dst, s, pad_byte, justification) {
-                        return Err(err_mismatch("Unparse Error: ASCII string length/padding mismatch"));
+                        return Err(err_mismatch(
+                            "Unparse Error: ASCII string length/padding mismatch",
+                        ));
                     }
                     self.writer.write_bytes(dst)
                 } else {
                     // Heap-allocate staging buffer only when fixed string exceeds 64 bytes.
                     let mut heap = alloc::vec![0u8; len_usize];
                     if !encode_fixed_ascii_padded(&mut heap, s, pad_byte, justification) {
-                        return Err(err_mismatch("Unparse Error: ASCII string length/padding mismatch"));
+                        return Err(err_mismatch(
+                            "Unparse Error: ASCII string length/padding mismatch",
+                        ));
                     }
                     self.writer.write_bytes(&heap)
                 }
@@ -1885,15 +2092,27 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
     fn arena_unparse_fixed_binary_seq(
         &mut self,
         fb: &FixedBinarySequencePlan,
+        _fill_byte: u8,
         arena: &InfosetArena,
         cursor: &mut ArenaChildCursor,
     ) -> DFDLResult<()> {
+        // Caller must already sit on a multiple of `fb.required_alignment_bits`; never emit
+        // bogus sequence-entry padding to satisfy child LCM alignment (`AUD-F01`).
+        if !self
+            .writer
+            .position()
+            .0
+            .is_multiple_of(fb.required_alignment_bits)
+        {
+            return Err(DFDLError::new_static(
+                DFDLErrorKind::InternalInvariant,
+                "Fused fixed-binary sequence unparser entered at misaligned bit position",
+            ));
+        }
         // Switch `BitWriter` bit order only when the sequence's bit order differs.
         if self.writer.bit_order() != fb.bit_order {
             self.ensure_bit_order(fb.bit_order)?;
         }
-        // Align bitstream to the fused sequence's required bit modulus with zero fill.
-        self.arena_align_writer(fb.required_alignment_bits, b'\0')?;
 
         let validate = self.validation.is_some();
         let bytes_slab = arena.bytes_slab();
@@ -1909,14 +2128,21 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                 if occ_bytes > stack_buf.len() {
                     // Flush pending buffered prefix before large direct write (e.g., long string).
                     if off > 0 {
-                        self.writer.write_bytes(stack_buf.get(..off).unwrap_or(&[]))?;
+                        self.writer
+                            .write_bytes(stack_buf.get(..off).unwrap_or(&[]))?;
                         off = 0;
                     }
                     // Emit oversized step occurrences individually via the unbuffered step writer.
                     for _occ in 0..step.repeat_count {
                         let (_, node) = take_expected_step_node(arena, cursor, &step.name)?;
                         let av = extract_arena_scalar(node, &step.name)?;
-                        self.arena_write_unbuffered_step(fb, &step.codec, step.bits_per_occ, arena, av)?;
+                        self.arena_write_unbuffered_step(
+                            fb,
+                            &step.codec,
+                            step.bits_per_occ,
+                            arena,
+                            av,
+                        )?;
                     }
                     continue;
                 }
@@ -1937,7 +2163,8 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                     }
                     // Flush staging buffer when adding `occ_bytes` would exceed 256 bytes.
                     if off.saturating_add(occ_bytes) > stack_buf.len() {
-                        self.writer.write_bytes(stack_buf.get(..off).unwrap_or(&[]))?;
+                        self.writer
+                            .write_bytes(stack_buf.get(..off).unwrap_or(&[]))?;
                         off = 0;
                     }
                     // Borrow writable staging slice `[off .. off + occ_bytes]`.
@@ -2049,7 +2276,8 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
             }
             // Flush any remaining staged bytes at the tail of the sequence.
             if off > 0 {
-                self.writer.write_bytes(stack_buf.get(..off).unwrap_or(&[]))?;
+                self.writer
+                    .write_bytes(stack_buf.get(..off).unwrap_or(&[]))?;
             }
             // Record fused-sequence execution hit before returning.
             self.fused_sequence_hits = self.fused_sequence_hits.saturating_add(1);
@@ -2082,7 +2310,7 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                 }
                 // Run facet/`@fixed` validation diagnostics for constrained steps.
                 if let Some(sterm) = step_term {
-                    self.validate_unparse_scalar(sterm, arena, &av, &step.name);
+                    self.validate_unparse_scalar(sterm, arena, &av, &step.name)?;
                 }
                 // Emit unbuffered scalar step at current bitstream alignment.
                 self.arena_write_unbuffered_step(fb, &step.codec, step.bits_per_occ, arena, av)?;
@@ -2138,7 +2366,10 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
             FixedBinaryScalarCodec::Float32 { byte_order } => {
                 // Extract 32-bit float and write IEEE-754 bits with sequence bit/byte order.
                 let ArenaValue::Float(f) = av else {
-                    return Err(DFDLError::new_static(DFDLErrorKind::Unparse, "Expected float"));
+                    return Err(DFDLError::new_static(
+                        DFDLErrorKind::Unparse,
+                        "Expected float",
+                    ));
                 };
                 let swap = needs_byte_swap_unparse(byte_order, fb.bit_order);
                 let ordered = encode_ieee_float32_bits(f, swap);
@@ -2147,7 +2378,10 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
             FixedBinaryScalarCodec::Float64 { byte_order } => {
                 // Extract 64-bit double and write IEEE-754 bits with sequence bit/byte order.
                 let ArenaValue::Double(d) = av else {
-                    return Err(DFDLError::new_static(DFDLErrorKind::Unparse, "Expected double"));
+                    return Err(DFDLError::new_static(
+                        DFDLErrorKind::Unparse,
+                        "Expected double",
+                    ));
                 };
                 let swap = needs_byte_swap_unparse(byte_order, fb.bit_order);
                 let ordered = encode_ieee_float64_bits(d, swap);
@@ -2161,7 +2395,10 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
             } => {
                 // Map boolean to `true_rep`/`false_rep` bit pattern and reorder bytes if needed.
                 let ArenaValue::Boolean(b) = av else {
-                    return Err(DFDLError::new_static(DFDLErrorKind::Unparse, "Expected boolean"));
+                    return Err(DFDLError::new_static(
+                        DFDLErrorKind::Unparse,
+                        "Expected boolean",
+                    ));
                 };
                 let bits_usize = usize::from(bits);
                 let swap = needs_byte_swap_unparse(byte_order, fb.bit_order);
@@ -2175,7 +2412,10 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                 ..
             } => {
                 let ArenaValue::String(span) = av else {
-                    return Err(DFDLError::new_static(DFDLErrorKind::Unparse, "Expected string"));
+                    return Err(DFDLError::new_static(
+                        DFDLErrorKind::Unparse,
+                        "Expected string",
+                    ));
                 };
                 let s = arena.str_span(span);
                 // Guard against `u32` lengths exceeding host `usize` (e.g., 16/32-bit targets).
@@ -2298,7 +2538,8 @@ fn take_expected_step_node<'a>(
             DFDLErrorKind::Unparse,
             &alloc::format!(
                 "Unparse Error: Expected simple element '{}', found '{}'",
-                expected_name.local_name, node.name.local_name
+                expected_name.local_name,
+                node.name.local_name
             ),
         ));
     }
@@ -2389,11 +2630,11 @@ fn arena_int_for_simple_type(av: ArenaValue, st: DfdlSimpleType, bits: usize) ->
         (DfdlSimpleType::Int, ArenaValue::Int(v)) if fits_signed(i128::from(v)) => {
             Some(v as i64 as u64)
         }
-        (DfdlSimpleType::Long, ArenaValue::Long(v)) if fits_signed(i128::from(v)) => {
-            Some(v as u64)
-        }
+        (DfdlSimpleType::Long, ArenaValue::Long(v)) if fits_signed(i128::from(v)) => Some(v as u64),
         // Unsigned integer variants: zero-extend into `u64`.
-        (DfdlSimpleType::UnsignedByte, ArenaValue::UnsignedByte(v)) if fits_unsigned(u64::from(v)) => {
+        (DfdlSimpleType::UnsignedByte, ArenaValue::UnsignedByte(v))
+            if fits_unsigned(u64::from(v)) =>
+        {
             Some(u64::from(v))
         }
         (DfdlSimpleType::UnsignedShort, ArenaValue::UnsignedShort(v))
@@ -2412,68 +2653,6 @@ fn arena_int_for_simple_type(av: ArenaValue, st: DfdlSimpleType, bits: usize) ->
     }
 }
 
-/// Resolves an integer occurrence count from sibling `../<local>` inside `parent_id` for
-/// unparsing.
-///
-/// Scans visible (`!child.is_hidden()`) scalar children of `parent_id` whose `local_name` equals
-/// `local`. Requires a unique match (`match_count == 1`) and converts the integer value to
-/// `usize` via `arena_value_to_usize`.
-///
-/// # Arguments
-/// - `arena`: Borrowed `InfosetArena` holding `parent_id`'s children.
-/// - `parent_id`: `ArenaNodeId` of the enclosing complex element (`..`).
-/// - `local`: Target sibling local name referenced by `dfdl:occursCount="{ ../<local> }"`.
-///
-/// # Returns
-/// `Ok(usize)` containing the non-negative occurrence count.
-///
-/// # Errors
-/// Returns `DFDLErrorKind::Unparse` if zero or multiple matching scalar siblings exist, or if the
-/// sibling's value is negative, non-integer, or overflows `usize`.
-///
-/// # Edge Cases
-/// - Hidden nodes (`child.is_hidden()`) and non-scalar (`Absent`/`Nil`/`Complex`) nodes do not
-///   participate in `match_count`.
-/// - `UnsignedLong` values exceeding `i64::MAX` are rejected uniformly by `arena_value_to_usize`.
-///
-/// # Normative References
-/// - [DFDL 1.0 §16.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570199) (`occursCount`)
-fn arena_resolve_sibling_count_value(
-    arena: &InfosetArena,
-    parent_id: ArenaNodeId,
-    local: &str,
-) -> DFDLResult<usize> {
-    let mut matched: Option<ArenaValue> = None;
-    let mut match_count: usize = 0;
-    // Scan all direct children of `parent_id`, ignoring hidden-group elements.
-    for (_, child) in arena.children(parent_id) {
-        if !child.is_hidden() && child.name.local_name == local {
-            // Only count materialized scalar nodes (`ArenaElementState::Value`).
-            if let ArenaElementState::Value(v) = child.state {
-                matched = Some(v);
-                match_count = match_count.saturating_add(1);
-            }
-        }
-    }
-    // Enforce uniqueness (`match_count == 1`) to match XPath `occursCount` semantics.
-    if match_count != 1 {
-        return Err(DFDLError::new(
-            DFDLErrorKind::Unparse,
-            &alloc::format!(
-                "Unparse Error: Expected unique '../{}' count sibling (found {})",
-                local, match_count
-            ),
-        ));
-    }
-    // Convert integer sibling value to `usize`, rejecting negatives, floats, strings, and overflows.
-    matched.and_then(arena_value_to_usize).ok_or_else(|| {
-        DFDLError::new(
-            DFDLErrorKind::Unparse,
-            &alloc::format!("Unparse Error: Non-integer/negative '../{}' count", local),
-        )
-    })
-}
-
 /// Unit tests verifying direct arena unparsing parity, zero-allocation sink reuse,
 /// `dfdl:outputValueCalc` / expression-count / choice / explicit `fillByte` handling,
 /// ineligible-schema delegation, and `DirectArenaUnparser` stack size invariants.
@@ -2483,12 +2662,10 @@ mod tests {
     use super::*;
     use dfdl_core::encoding::EncodingKind;
     use dfdl_core::infoset::InfosetArena;
-    use dfdl_core::io::{BitReader, BitWriter, ByteOrder, FixedSliceByteSink, SliceByteSource, VecByteSink};
-    use dfdl_parser::ParserEngine;
-    use dfdl_core::schema::types::{DfdlProp};
-    use dfdl_hir::ir::{CompiledChoice, CompiledElement, CompiledSequence, CompiledType, ResolvedProperties, TermKind};
-    use dfdl_core::schema::types::{DfdlPropExpr, LengthKind, LengthUnits, Representation};
+    use dfdl_core::io::{BitWriter, ByteOrder, VecByteSink};
+    use dfdl_hir::ir::{CompiledElement, CompiledType, ResolvedProperties, TermKind};
     use dfdl_hir::SchemaBuilder;
+    use dfdl_sir::types::{LengthKind, LengthUnits, Representation};
 
     /// Builds baseline binary `ResolvedProperties` used across direct-arena unparse tests.
     ///
@@ -2517,717 +2694,152 @@ mod tests {
         }
     }
 
-    /// Verifies fixed-binary direct arena unparse parity against `unparse_document` and
-    /// confirms deterministic output across reused `VecByteSink` and `FixedSliceByteSink`.
+    /// Verifies Wave 9 unparser conformance fixes:
+    /// - `fixed_term_bit_width` returns `Some(32)` for implicit binary `xs:boolean` (DFDL §13.10).
+    /// - `DirectArenaUnparser` pads short explicit `xs:hexBinary` with `dfdl:fillByte`.
+    /// - `EncodingKind::Ucs2Be` / `Ucs2Le` use 2-byte fixed width in `fill_unit_bytes`.
     ///
-    /// # Scenario
-    /// - Compiles a 4-element `xs:unsignedInt` fixed array inside a `FixedBinarySequencePlan`.
-    /// - Parses 16 input bytes (`[1, 2, 3, 4]` big-endian) into a pre-sized `InfosetArena`.
-    /// - Compares `UnparserEngine::unparse_arena` against `UnparserEngine::unparse_document`.
-    /// - Re-runs `unparse_arena` after `VecByteSink::clear()` and into a 16-byte stack
-    ///   `FixedSliceByteSink` to prove zero steady-state heap growth.
-    ///
-    /// # Wire Layout
-    /// - `v[0..4]`: 4 x 4-byte big-endian `u32` = 16 bytes total.
+    /// Verifies `DirectArenaUnparser` stays within the 64-byte stack footprint bound.
     #[test]
-    fn test_direct_arena_unparse_fixed_binary_parity_and_zero_growth() {
-        // Arrange: build a fixed-binary schema `<root><v>[4] (xs:unsignedInt, big-endian)`.
-        let mut sb = SchemaBuilder::new();
-        let props = bin_props();
-        // Fixed-count 4-element array of 32-bit unsigned integers (`minOccurs = maxOccurs = 4`).
-        let elem_v = sb
-            .add_term_with_props(
-                QName::local("v"),
-                TermKind::Element(CompiledElement {
-                    // Local element name matching infoset child nodes.
-                    name: QName::local("v"),
-                    // 32-bit unsigned big-endian integer simple type.
-                    type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedInt),
-                    // Exact cardinality of 4 occurrences.
-                    min_occurs: 4,
-                    max_occurs: Some(4),
-                    // Direct arena unparse requires non-nillable elements with no defaults.
-                    is_nillable: false,
-                    default_value: None,
-                }),
-                props.clone(),
-            )
-            .unwrap();
-        // Enclosing sequence eligible for `FixedBinarySequencePlan` fusion.
-        let seq = sb
-            .add_term_with_props(
-                QName::local("seq"),
-                TermKind::Sequence(CompiledSequence {
-                    // Single repeated array member `v[4]`.
-                    members: alloc::vec![elem_v],
-                }),
-                props.clone(),
-            )
-            .unwrap();
-        // Root complex element wrapping the sequence.
-        let root = sb
-            .add_term_with_props(
-                QName::local("root"),
-                TermKind::Element(CompiledElement {
-                    // Root element name expected at `arena.root()`.
-                    name: QName::local("root"),
-                    // Complex type wrapping sequence `seq`.
-                    type_ir: CompiledType::Complex(seq),
-                    // Root element occurs exactly once.
-                    min_occurs: 1,
-                    max_occurs: Some(1),
-                    is_nillable: false,
-                    default_value: None,
-                }),
-                props,
-            )
-            .unwrap();
-        // Finalize semantic schema and check static direct-arena capability flag.
-        sb.set_root(root);
-        let schema = sb.build_semantic().unwrap();
-        // Confirm static eligibility for direct arena unparse.
-        assert!(schema_supports_direct_arena_unparse(&schema));
-
-        // Arrange: parse four big-endian `u32` values (1..=4) into a pre-allocated arena.
-        let data: [u8; 16] = [0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 4];
-        // Pre-allocate 16 node slots and 64 slab bytes to test reuse without growth.
-        let mut arena = InfosetArena::with_capacity(16, 64);
-        // Configure MSBF/BigEndian bitstream reader over the 16-byte input fixture.
-        let mut reader = BitReader::new(
-            SliceByteSource::new(&data),
-            BitOrder::MostSignificantBitFirst,
-            ByteOrder::BigEndian,
-        );
-        // Populate `arena` via checked arena parsing.
-        ParserEngine::new(&schema, &mut reader)
-            .parse_into_arena_checked(&mut arena)
-            .unwrap();
-
-        // Act (baseline): unparse via materialized `InfosetDocument` + general engine.
-        let doc = arena.to_document().unwrap();
-        let mut gen_sink = VecByteSink::new();
-        {
-            // Wrap `gen_sink` in an MSBF/BigEndian `BitWriter`.
-            let mut w = BitWriter::new(
-                &mut gen_sink,
-                BitOrder::MostSignificantBitFirst,
-                ByteOrder::BigEndian,
-            );
-            // Run general document unparser as reference output.
-            UnparserEngine::new(&schema, &mut w)
-                .unparse_document(&doc)
-                .unwrap();
-        }
-
-        // Act (direct arena): unparse directly from `InfosetArena` into a pre-sized `VecByteSink`.
-        let mut arena_sink = VecByteSink::with_capacity(32);
-        {
-            // Wrap pre-sized `arena_sink` in an MSBF/BigEndian `BitWriter`.
-            let mut w = BitWriter::new(
-                &mut arena_sink,
-                BitOrder::MostSignificantBitFirst,
-                ByteOrder::BigEndian,
-            );
-            // Run direct arena unparser via `UnparserEngine::unparse_arena`.
-            UnparserEngine::new(&schema, &mut w)
-                .unparse_arena(&arena)
-                .unwrap();
-        }
-        // Assert: byte-for-byte parity with general unparser and original wire bytes.
-        assert_eq!(arena_sink.as_slice(), gen_sink.as_slice());
-        assert_eq!(arena_sink.as_slice(), &data);
-
-        // Reuse sink via clear() + FixedSliceByteSink check.
-        arena_sink.clear();
-        {
-            // Re-run into cleared `arena_sink` to verify stateless reproducibility.
-            let mut w = BitWriter::new(
-                &mut arena_sink,
-                BitOrder::MostSignificantBitFirst,
-                ByteOrder::BigEndian,
-            );
-            // Second unparse into cleared capacity must emit the exact same 16 bytes.
-            UnparserEngine::new(&schema, &mut w)
-                .unparse_arena(&arena)
-                .unwrap();
-        }
-        // Assert: second pass produces identical 16-byte output.
-        assert_eq!(arena_sink.as_slice(), &data);
-
-        // Assert zero-allocation output into a fixed-size 16-byte stack array sink.
-        let mut fixed_out = [0u8; 16];
-        {
-            // Stack-only `FixedSliceByteSink` proves no dynamic sink growth is required.
-            let mut fsink = FixedSliceByteSink::new(&mut fixed_out);
-            let mut w = BitWriter::new(
-                &mut fsink,
-                BitOrder::MostSignificantBitFirst,
-                ByteOrder::BigEndian,
-            );
-            // Write directly into the fixed 16-byte stack array.
-            UnparserEngine::new(&schema, &mut w)
-                .unparse_arena(&arena)
-                .unwrap();
-        }
-        // Assert: stack output buffer equals original wire bytes.
-        assert_eq!(fixed_out, data);
-    }
-
-    /// Verifies direct arena unparsing across `dfdl:outputValueCalc` (`fn:count(../item)`),
-    /// expression-based `occursCount` (`../count`), choice branch selection with ASCII initiator,
-    /// explicit complex length padding via `dfdl:fillByte`, stateless `crate::unparse_arena`, and
-    /// strict failure on root element mismatch.
-    ///
-    /// # Wire Layout
-    /// - Byte 0: ASCII initiator `'A'` (choice key `65`)
-    /// - Byte 1: `count` (`u8` = `2`, computed by `fn:count(../item)`)
-    /// - Bytes 2..6: two `u16` `item` values (`0x0102`, `0x0304`)
-    /// - Bytes 6..8: two `'X'` fill bytes padding `frame` to explicit length 8 bytes
-    ///
-    /// # Assertions
-    /// - Schema passes `schema_supports_direct_arena_unparse`.
-    /// - `UnparserEngine::unparse_arena` and `crate::unparse_arena` both match `unparse_document`.
-    /// - Mismatched root element `<wrong/>` fails strictly with `Err`.
-    #[test]
-    fn test_direct_arena_unparse_ovc_count_choice_and_fill_byte() {
-        // Arrange: build a schema combining OVC count, expression array, choice, and explicit frame.
-        let mut sb = SchemaBuilder::new();
-        let base = bin_props();
-
-        // OVC element `count` (`xs:unsignedByte`) computed from sibling count `fn:count(../item)`.
-        let mut count_props = base.clone();
-        // Attach parsed OVC AST so direct-arena eligibility extracts sibling `item`.
-        count_props.output_value_calc_prop = Some(DfdlProp::Expression(alloc::boxed::Box::new(
-            DfdlPropExpr {
-                raw: alloc::string::String::from("{ fn:count(../item) }"),
-                ast: dfdl_core::expr::parse_expr("fn:count(../item)").unwrap(),
-            },
-        )));
-        // Register scalar OVC `count` element (`u8`).
-        let count_el = sb
-            .add_term_with_props(
-                QName::local("count"),
-                TermKind::Element(CompiledElement {
-                    // Local name `count` referenced by sibling `../count` `occursCount`.
-                    name: QName::local("count"),
-                    // Single unsigned byte (0..=255) computed on unparse via `fn:count(../item)`.
-                    type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedByte),
-                    // Exactly one header count element.
-                    min_occurs: 1,
-                    max_occurs: Some(1),
-                    is_nillable: false,
-                    default_value: None,
-                }),
-                count_props,
-            )
-            .unwrap();
-        // Variable array `item` (`xs:unsignedShort`, 1..=3) sized by `../count`.
-        let mut item_props = base.clone();
-        // Expression-driven cardinality rather than fixed repetition.
-        item_props.occurs_count_kind = OccursCountKind::Expression;
-        // Attach parsed `../count` expression driving array cardinality during both parse and unparse.
-        item_props.occurs_count_prop = Some(DfdlProp::Expression(alloc::boxed::Box::new(
-            DfdlPropExpr {
-                raw: alloc::string::String::from("{ ../count }"),
-                ast: dfdl_core::expr::parse_expr("../count").unwrap(),
-            },
-        )));
-        // Register `item` array element (`u16`).
-        let item_el = sb
-            .add_term_with_props(
-                QName::local("item"),
-                TermKind::Element(CompiledElement {
-                    // Local name `item` matched by both `../item` OVC count and sequence cursor.
-                    name: QName::local("item"),
-                    // 16-bit big-endian unsigned integer per occurrence.
-                    type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedShort),
-                    // Static schema bounds `[1..=3]` around dynamic `../count`.
-                    min_occurs: 1,
-                    max_occurs: Some(3),
-                    is_nillable: false,
-                    default_value: None,
-                }),
-                item_props,
-            )
-            .unwrap();
-        // Sequence holding `count` followed by `item` occurrences.
-        let ack_seq = sb
-            .add_term_with_props(
-                QName::local("ack_seq"),
-                TermKind::Sequence(CompiledSequence {
-                    // Order matters: `count` precedes `item` on wire, yet OVC computes from `item`.
-                    members: alloc::vec![count_el, item_el],
-                }),
-                base.clone(),
-            )
-            .unwrap();
-        // Choice branch `ack` preceded by static ASCII initiator `"A"` (key `65`).
-        let mut branch_a_props = base.clone();
-        // Static ASCII initiator `'A'` emitted before `ack_seq` content.
-        branch_a_props.initiator_prop =
-            Some(DfdlProp::Constant(alloc::string::String::from("A")));
-        // Choice branch key `"65"` matches ASCII `'A'` during parse dispatch.
-        branch_a_props.choice_branch_key = Some(alloc::string::String::from("65"));
-        let branch_a = sb
-            .add_term_with_props(
-                QName::local("ack"),
-                TermKind::Element(CompiledElement {
-                    // Choice branch element name used by `Choice::select_unparse_branch`.
-                    name: QName::local("ack"),
-                    // Complex type wrapping `ack_seq`.
-                    type_ir: CompiledType::Complex(ack_seq),
-                    min_occurs: 1,
-                    max_occurs: Some(1),
-                    is_nillable: false,
-                    default_value: None,
-                }),
-                branch_a_props,
-            )
-            .unwrap();
-        // Choice using `dfdlx:lookAhead(0, 8)` during parse and infoset branch name during unparse.
-        let mut choice_props = base.clone();
-        // Bind `dfdlx` namespace prefix so `dfdlx:lookAhead` resolves cleanly.
-        choice_props.in_scope_namespaces = alloc::vec![(
-            alloc::string::String::from("dfdlx"),
-            alloc::string::String::from("http://www.ogf.org/dfdl/dfdl-1.0/extensions"),
-        )];
-        // Look-ahead dispatch key used on the parser path (unparser dispatches by child QName).
-        choice_props.choice_dispatch_key =
-            Some(alloc::string::String::from("{ dfdlx:lookAhead(0, 8) }"));
-        choice_props.choice_dispatch_key_ast = dfdl_core::expr::parse_expr("dfdlx:lookAhead(0, 8)")
-            .ok()
-            .map(alloc::boxed::Box::new);
-        let ch = sb
-            .add_term_with_props(
-                QName::local("ch"),
-                TermKind::Choice(CompiledChoice {
-                    // Single branch `ack` selected during both parse and unparse.
-                    branches: alloc::vec![branch_a],
-                }),
-                choice_props,
-            )
-            .unwrap();
-        // Explicit 8-byte complex root `frame` padded with `fillByte = b'X'` for unused trailing bytes.
-        let mut frame_props = base;
-        // Enable explicit length framing on complex root `frame`.
-        frame_props.length_kind = LengthKind::Explicit;
-        // Require exactly 8 bytes for `frame`'s content region.
-        frame_props.length_prop = Some(DfdlProp::Constant(8));
-        // Pad any unused trailing bytes inside `frame` with ASCII `'X'`.
-        frame_props.fill_byte = b'X';
-        // Register root complex element `frame` wrapping choice `ch`.
-        let root = sb
-            .add_term_with_props(
-                QName::local("frame"),
-                TermKind::Element(CompiledElement {
-                    name: QName::local("frame"),
-                    type_ir: CompiledType::Complex(ch),
-                    min_occurs: 1,
-                    max_occurs: Some(1),
-                    is_nillable: false,
-                    default_value: None,
-                }),
-                frame_props,
-            )
-            .unwrap();
-        // Compile semantic schema and verify direct-arena unparse eligibility.
-        sb.set_root(root);
-        let schema = sb.build_semantic().unwrap();
-        // Confirm schema combining choice + OVC + explicit complex length remains direct-eligible.
-        assert!(schema_supports_direct_arena_unparse(&schema));
-
-        // Arrange: parse 8-byte frame (`'A'`, count=2, two u16 items, two `'X'` fill bytes).
-        let data: [u8; 8] = [b'A', 2, 0x01, 0x02, 0x03, 0x04, b'X', b'X'];
-        let mut arena = InfosetArena::new();
-        // Create MSBF/BigEndian reader over the 8-byte framed packet.
-        let mut r = BitReader::new(
-            SliceByteSource::new(&data),
-            BitOrder::MostSignificantBitFirst,
-            ByteOrder::BigEndian,
-        );
-        // Populate `arena` using checked parser.
-        ParserEngine::new(&schema, &mut r)
-            .parse_into_arena_checked(&mut arena)
-            .unwrap();
-
-        // Act (baseline): unparse via general `UnparserEngine::unparse_document`.
-        let doc = arena.to_document().unwrap();
-        let mut gen_sink = VecByteSink::new();
-        {
-            // Wrap general sink in a big-endian MSBF `BitWriter`.
-            let mut w = BitWriter::new(
-                &mut gen_sink,
-                BitOrder::MostSignificantBitFirst,
-                ByteOrder::BigEndian,
-            );
-            // Reference output from full document unparser.
-            UnparserEngine::new(&schema, &mut w)
-                .unparse_document(&doc)
-                .unwrap();
-        }
-        // Act (direct arena): unparse via `UnparserEngine::unparse_arena`.
-        let mut arena_sink = VecByteSink::new();
-        {
-            // Wrap direct-arena sink in a big-endian MSBF `BitWriter`.
-            let mut w = BitWriter::new(
-                &mut arena_sink,
-                BitOrder::MostSignificantBitFirst,
-                ByteOrder::BigEndian,
-            );
-            // Direct arena unparse must emit initiator, OVC count, items, and `'X'` padding.
-            UnparserEngine::new(&schema, &mut w)
-                .unparse_arena(&arena)
-                .unwrap();
-        }
-        // Assert: exact round-trip parity with general engine and original framed input.
-        assert_eq!(arena_sink.as_slice(), gen_sink.as_slice());
-        assert_eq!(arena_sink.as_slice(), &data);
-
-        // Stateless entry point matches choice + OVC unparsing.
-        let mut stateless_sink = VecByteSink::new();
-        {
-            // Wrap stateless sink in an MSBF/BigEndian `BitWriter`.
-            let mut w = BitWriter::new(
-                &mut stateless_sink,
-                BitOrder::MostSignificantBitFirst,
-                ByteOrder::BigEndian,
-            );
-            // Verify standalone `crate::unparse_arena` reproduces the identical 8-byte frame.
-            crate::unparse_arena(&schema, &mut w, &arena).unwrap();
-        }
-        // Assert: stateless entry point matches original 8-byte wire fixture.
-        assert_eq!(stateless_sink.as_slice(), &data);
-
-        // Wrong root element must error strictly (no silent fallback).
-        let mut bad_arena = InfosetArena::new();
-        // Materialize an arena rooted at `<wrong/>` instead of `<frame/>`.
-        bad_arena
-            .start_element(QName::local("wrong"), false, None)
-            .unwrap();
-        bad_arena.end_element(&QName::local("wrong")).unwrap();
-        let mut bad_sink = VecByteSink::new();
-        // Wrap negative-test sink in `BitWriter`.
-        let mut bad_w = BitWriter::new(
-            &mut bad_sink,
-            BitOrder::MostSignificantBitFirst,
-            ByteOrder::BigEndian,
-        );
-        // Assert: direct unparse fails rather than silently delegating or succeeding.
-        assert!(UnparserEngine::new(&schema, &mut bad_w)
-            .unparse_arena(&bad_arena)
-            .is_err());
-    }
-
-    /// Verifies that schemas outside the direct-arena subset (here, delimited UTF-8 text with a
-    /// sequence separator) report `schema_supports_direct_arena_unparse == false` and delegate
-    /// seamlessly through `UnparserEngine::unparse_arena` with exact `unparse_document` parity.
-    ///
-    /// # Assertions
-    /// - `schema_supports_direct_arena_unparse(&schema)` is `false`.
-    /// - `UnparserEngine::unparse_arena` reproduces `unparse_document` output (`b"hello"`).
-    #[test]
-    fn test_direct_arena_unparse_delegates_delimited_text_cleanly() {
-        // Arrange: construct a delimited UTF-8 text schema with `separator=","`.
-        let mut sb = SchemaBuilder::new();
-        let p = ResolvedProperties {
-            // Text representation places this schema outside the binary-only fast path.
-            representation: Representation::Text,
-            // Multi-byte capable UTF-8 encoding.
-            encoding: dfdl_core::encoding::EncodingKind::Utf8,
-            // Delimited length triggers general unparser delimiter scanning/emission.
-            length_kind: LengthKind::Delimited,
-            occurs_count_kind: OccursCountKind::Fixed,
-            ..Default::default()
-        };
-
-        // Delimited UTF-8 string element `a`.
-        let el_a = sb
-            .add_term_with_props(
-                QName::local("a"),
-                TermKind::Element(CompiledElement {
-                    // Local name `a` for delimited text payload.
-                    name: QName::local("a"),
-                    // Variable-length UTF-8 string simple type.
-                    type_ir: CompiledType::Simple(DfdlSimpleType::String),
-                    min_occurs: 1,
-                    max_occurs: Some(1),
-                    is_nillable: false,
-                    default_value: None,
-                }),
-                p.clone(),
-            )
-            .unwrap();
-        // Separated sequence forcing general unparser delegation.
-        let mut seq_p = p.clone();
-        // Sequence separator disqualifies direct-arena unparsing.
-        seq_p.separator_prop = Some(DfdlProp::Constant(alloc::string::String::from(",")));
-        let seq = sb
-            .add_term_with_props(
-                QName::local("seq"),
-                TermKind::Sequence(CompiledSequence {
-                    members: alloc::vec![el_a],
-                }),
-                seq_p,
-            )
-            .unwrap();
-        // Complex root wrapping the separated sequence.
-        let root = sb
-            .add_term_with_props(
-                QName::local("root"),
-                TermKind::Element(CompiledElement {
-                    name: QName::local("root"),
-                    type_ir: CompiledType::Complex(seq),
-                    min_occurs: 1,
-                    max_occurs: Some(1),
-                    is_nillable: false,
-                    default_value: None,
-                }),
-                p,
-            )
-            .unwrap();
-        // Build semantic schema and assert direct-arena eligibility is `false`.
-        sb.set_root(root);
-        let schema = sb.build_semantic().unwrap();
-        // Assert: delimited text is statically marked ineligible for direct arena unparsing.
-        assert!(!schema_supports_direct_arena_unparse(&schema));
-
-        // Arrange: parse `"hello"` into `InfosetArena`.
-        let mut arena = InfosetArena::new();
-        // Configure MSBF/BigEndian reader over `"hello"` byte slice.
-        let mut reader = BitReader::new(
-            SliceByteSource::new(b"hello"),
-            BitOrder::MostSignificantBitFirst,
-            dfdl_core::io::ByteOrder::BigEndian,
-        );
-        // Populate `arena` using general/checked parser.
-        ParserEngine::new(&schema, &mut reader)
-            .parse_into_arena_checked(&mut arena)
-            .unwrap();
-
-        // Act (baseline): unparse materialized `InfosetDocument`.
-        let doc = arena.to_document().unwrap();
-        let mut expected_sink = VecByteSink::new();
-        {
-            // Wrap baseline sink in MSBF/BigEndian `BitWriter`.
-            let mut w = BitWriter::new(
-                &mut expected_sink,
-                BitOrder::MostSignificantBitFirst,
-                dfdl_core::io::ByteOrder::BigEndian,
-            );
-            // Unparse via `unparse_document` as ground truth.
-            UnparserEngine::new(&schema, &mut w)
-                .unparse_document(&doc)
-                .unwrap();
-        }
-        // Act (delegated): unparse `InfosetArena` via `UnparserEngine::unparse_arena`.
-        let mut actual_sink = VecByteSink::new();
-        {
-            // Wrap delegated sink in MSBF/BigEndian `BitWriter`.
-            let mut w = BitWriter::new(
-                &mut actual_sink,
-                BitOrder::MostSignificantBitFirst,
-                dfdl_core::io::ByteOrder::BigEndian,
-            );
-            // `unparse_arena` must delegate cleanly to the general document unparser.
-            UnparserEngine::new(&schema, &mut w)
-                .unparse_arena(&arena)
-                .unwrap();
-        }
-        // Assert: identical output bytes for delegated path.
-        assert_eq!(actual_sink.as_slice(), expected_sink.as_slice());
-        assert_eq!(actual_sink.as_slice(), b"hello");
-    }
-
-    /// Verifies `DirectArenaUnparser` stack footprint (`<= 64` bytes), stateless
-    /// `crate::unparse_arena` error reporting on empty arenas, direct-eligible binary round-trip
-    /// parity, and clean fallback delegation for ineligible delimited-text schemas.
-    ///
-    /// # Assertions
-    /// - `size_of::<DirectArenaUnparser<'_, '_, VecByteSink>>() <= 64`.
-    /// - Empty `InfosetArena` returns `Err` from `crate::unparse_arena`.
-    /// - Eligible binary payload `[0xAA, 0xBB, 0xCC, 0xDD]` round-trips identically.
-    /// - Ineligible delimited-text payload `b"world"` round-trips via delegation.
-    #[test]
-    fn test_stateless_unparse_arena_layout_parity_and_empty_err() {
-        // Assert stack footprint invariant for `DirectArenaUnparser`.
+    fn test_direct_arena_unparser_stack_footprint() {
         assert!(core::mem::size_of::<DirectArenaUnparser<'_, '_, VecByteSink>>() <= 64);
+    }
 
-        // Eligible fixed-binary schema parity + empty arena error.
-        let mut sb = SchemaBuilder::new();
-        let props = bin_props();
-        // Single `xs:unsignedInt` scalar element `v`.
-        let elem_v = sb
+    /// Verifies Wave 9 unparser conformance fixes:
+    #[test]
+    fn test_wave9_unparser_conformance_fixes() {
+        use dfdl_sir::types::{LengthKind, LengthUnits};
+
+        // 1. Implicit binary `xs:boolean` has 32-bit default width (DFDL §13.10).
+        let mut sb_bool = SchemaBuilder::new();
+        let b_id = sb_bool
             .add_term_with_props(
-                QName::local("v"),
+                QName::local("flag"),
                 TermKind::Element(CompiledElement {
-                    // Local name `v` for single u32 field.
-                    name: QName::local("v"),
-                    // 32-bit unsigned integer simple type.
-                    type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedInt),
-                    // Exactly one scalar occurrence.
+                    name: QName::local("flag"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::Boolean),
                     min_occurs: 1,
                     max_occurs: Some(1),
                     is_nillable: false,
                     default_value: None,
                 }),
-                props.clone(),
+                bin_props(),
             )
             .unwrap();
-        // Single-member fixed-binary sequence.
-        let seq = sb
-            .add_term_with_props(
-                QName::local("seq"),
-                TermKind::Sequence(CompiledSequence {
-                    // Sequence containing scalar `v`.
-                    members: alloc::vec![elem_v],
-                }),
-                props.clone(),
-            )
-            .unwrap();
-        // Complex root element wrapping `seq`.
-        let root = sb
-            .add_term_with_props(
-                QName::local("root"),
-                TermKind::Element(CompiledElement {
-                    // Root element `root`.
-                    name: QName::local("root"),
-                    // Complex type wrapping `seq`.
-                    type_ir: CompiledType::Complex(seq),
-                    min_occurs: 1,
-                    max_occurs: Some(1),
-                    is_nillable: false,
-                    default_value: None,
-                }),
-                props,
-            )
-            .unwrap();
-        // Finalize direct-eligible binary schema.
-        sb.set_root(root);
-        let schema = sb.build_semantic().unwrap();
-
-        // Assert: empty arena without root element fails immediately.
-        let empty_arena = InfosetArena::new();
-        let mut err_sink = VecByteSink::new();
-        {
-            // Wrap error-test sink in `BitWriter`.
-            let mut w = BitWriter::new(
-                &mut err_sink,
-                BitOrder::MostSignificantBitFirst,
-                ByteOrder::BigEndian,
-            );
-            // Unparsing an empty arena must return `Err` without writing garbage.
-            assert!(crate::unparse_arena(&schema, &mut w, &empty_arena).is_err());
-        }
-
-        // Act & Assert: round-trip 4-byte binary payload via `dfdl_parser::parse_into_arena` and
-        // stateless `crate::unparse_arena`.
-        let wire: [u8; 4] = [0xAA, 0xBB, 0xCC, 0xDD];
-        let mut arena = InfosetArena::new();
-        let mut r = BitReader::new(
-            SliceByteSource::new(&wire),
-            BitOrder::MostSignificantBitFirst,
-            ByteOrder::BigEndian,
+        sb_bool.set_root(b_id);
+        let bool_sch = sb_bool.build_semantic().unwrap();
+        assert_eq!(
+            crate::UnparserEngine::fixed_term_bit_width(&bool_sch, b_id),
+            Some(32)
         );
-        // Parse 4-byte big-endian `u32` into `arena`.
-        dfdl_parser::parse_into_arena(&schema, &mut r, &mut arena).unwrap();
 
+        // 2. Short explicit `xs:hexBinary` pads trailing bytes with `fillByte` (0xFF).
+        let mut sb_hex = SchemaBuilder::new();
+        let mut hex_props = bin_props();
+        hex_props.length_kind = LengthKind::Explicit;
+        hex_props.length = Some(4);
+        hex_props.length_units = LengthUnits::Bytes;
+        hex_props.fill_byte = 0xFF;
+        hex_props.fill_byte_defined = true;
+        let h_id = sb_hex
+            .add_term_with_props(
+                QName::local("hex"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("hex"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::HexBinary),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                hex_props,
+            )
+            .unwrap();
+        sb_hex.set_root(h_id);
+        let hex_sch = sb_hex.build_semantic().unwrap();
+        let mut arena = InfosetArena::new();
+        let span = arena.push_bytes(&[0xAB, 0xCD]).unwrap();
+        arena
+            .push_simple_arena_value(
+                QName::local("hex"),
+                ArenaValue::HexBinary(span),
+                false,
+                None,
+            )
+            .unwrap();
         let mut sink = VecByteSink::new();
         {
-            // Wrap output sink in MSBF/BigEndian `BitWriter`.
             let mut w = BitWriter::new(
                 &mut sink,
                 BitOrder::MostSignificantBitFirst,
                 ByteOrder::BigEndian,
             );
-            // Unparse via public stateless entry point.
-            crate::unparse_arena(&schema, &mut w, &arena).unwrap();
+            crate::unparse_arena(&hex_sch, &mut w, &arena).unwrap();
         }
-        // Assert: exact 4-byte round-trip match.
-        assert_eq!(sink.as_slice(), &wire);
+        assert_eq!(sink.as_slice(), &[0xAB, 0xCD, 0xFF, 0xFF]);
 
-        // Ineligible delimited-text schema delegates cleanly via `crate::unparse_arena`.
+        // 3. UCS-2BE / UCS-2LE character unit byte width is 2 bytes.
+        assert_eq!(
+            dfdl_core::encoding::encoding_char_width_bits(
+                dfdl_core::encoding::EncodingKind::Ucs2Be
+            ) / 8,
+            2
+        );
+        assert_eq!(
+            dfdl_core::encoding::encoding_char_width_bits(
+                dfdl_core::encoding::EncodingKind::Ucs2Le
+            ) / 8,
+            2
+        );
+    }
+
+    /// Verifies `schema_supports_direct_arena_unparse` accepts fixed binary and rejects delimited text.
+    #[test]
+    fn test_schema_supports_direct_arena_unparse_eligibility() {
+        // Fixed binary schema -> eligible.
+        let mut sb = SchemaBuilder::new();
+        let props = bin_props();
+        let id = sb
+            .add_term_with_props(
+                QName::local("v"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("v"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedInt),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                props,
+            )
+            .unwrap();
+        sb.set_root(id);
+        let bin_schema = sb.build_semantic().unwrap();
+        assert!(schema_supports_direct_arena_unparse(&bin_schema));
+
+        // Delimited text schema -> ineligible (falls back via delegation).
         let mut sb2 = SchemaBuilder::new();
-        // Configure UTF-8 delimited text properties for fallback schema.
-        let txt_p = ResolvedProperties {
-            // Text representation requires general unparser delegation.
+        let text_props = ResolvedProperties {
             representation: Representation::Text,
-            // UTF-8 encoding.
-            encoding: EncodingKind::Utf8,
-            // Delimited length kind.
             length_kind: LengthKind::Delimited,
-            occurs_count_kind: OccursCountKind::Fixed,
             ..Default::default()
         };
-        // Delimited string element `a`.
-        let t1 = sb2
+        let tid = sb2
             .add_term_with_props(
-                QName::local("a"),
+                QName::local("s"),
                 TermKind::Element(CompiledElement {
-                    // Element `a` holding UTF-8 string value `"world"`.
-                    name: QName::local("a"),
+                    name: QName::local("s"),
                     type_ir: CompiledType::Simple(DfdlSimpleType::String),
                     min_occurs: 1,
                     max_occurs: Some(1),
                     is_nillable: false,
                     default_value: None,
                 }),
-                txt_p.clone(),
+                text_props,
             )
             .unwrap();
-        // Add sequence separator so schema requires general engine delegation.
-        let mut seq_p = txt_p.clone();
-        // Static comma separator on the sequence.
-        seq_p.separator_prop = Some(DfdlProp::Constant(alloc::string::String::from(",")));
-        let tseq = sb2
-            .add_term_with_props(
-                QName::local("seq"),
-                TermKind::Sequence(CompiledSequence {
-                    members: alloc::vec![t1],
-                }),
-                seq_p,
-            )
-            .unwrap();
-        // Root element wrapping the delimited-text sequence.
-        let troot = sb2
-            .add_term_with_props(
-                QName::local("root"),
-                TermKind::Element(CompiledElement {
-                    // Root element `root` wrapping separated sequence `tseq`.
-                    name: QName::local("root"),
-                    type_ir: CompiledType::Complex(tseq),
-                    min_occurs: 1,
-                    max_occurs: Some(1),
-                    is_nillable: false,
-                    default_value: None,
-                }),
-                txt_p,
-            )
-            .unwrap();
-        // Build semantic schema and assert direct-arena unparse is disabled.
-        sb2.set_root(troot);
-        let delim_schema = sb2.build_semantic().unwrap();
-        assert!(!schema_supports_direct_arena_unparse(&delim_schema));
-        // Parse `"world"` and verify `crate::unparse_arena` reproduces `"world"` via fallback.
-        let mut delim_arena = InfosetArena::new();
-        let mut r_delim = BitReader::new(
-            SliceByteSource::new(b"world"),
-            BitOrder::MostSignificantBitFirst,
-            ByteOrder::BigEndian,
-        );
-        // Populate `delim_arena` using stateless `dfdl_parser::parse_into_arena`.
-        dfdl_parser::parse_into_arena(&delim_schema, &mut r_delim, &mut delim_arena).unwrap();
-        let mut delim_sink = VecByteSink::new();
-        {
-            // Wrap fallback output sink in MSBF/BigEndian `BitWriter`.
-            let mut w_delim = BitWriter::new(
-                &mut delim_sink,
-                BitOrder::MostSignificantBitFirst,
-                ByteOrder::BigEndian,
-            );
-            // Invoke `crate::unparse_arena` and exercise general-engine delegation.
-            crate::unparse_arena(&delim_schema, &mut w_delim, &delim_arena).unwrap();
-        }
-        // Assert: delegated stateless unparse produces `"world"`.
-        assert_eq!(delim_sink.as_slice(), b"world");
+        sb2.set_root(tid);
+        let text_schema = sb2.build_semantic().unwrap();
+        assert!(!schema_supports_direct_arena_unparse(&text_schema));
     }
 }

@@ -159,11 +159,7 @@ impl fmt::Display for NativeCodecError {
                 write!(f, "invalid BCD byte: 0x{byte:02X}")
             }
             Self::InvalidPointType { byte } => {
-                write!(
-                    f,
-                    "invalid point type: 0x{byte:02X} ('{}')",
-                    *byte as char
-                )
+                write!(f, "invalid point type: 0x{byte:02X} ('{}')", *byte as char)
             }
             Self::InvalidQuality { byte } => {
                 write!(f, "invalid quality: 0x{byte:02X} ('{}')", *byte as char)
@@ -1131,10 +1127,12 @@ impl AckMessage {
         let mut b4 = [0u8; 4];
         for _ in 0..count {
             let end = offset.saturating_add(4);
-            let item_slice = bytes.get(offset..end).ok_or(NativeCodecError::UnexpectedEof {
-                expected: end,
-                actual: bytes.len(),
-            })?;
+            let item_slice = bytes
+                .get(offset..end)
+                .ok_or(NativeCodecError::UnexpectedEof {
+                    expected: end,
+                    actual: bytes.len(),
+                })?;
             b4.copy_from_slice(item_slice);
             items.push(u32::from_be_bytes(b4));
             offset = end;
@@ -1252,10 +1250,12 @@ impl FakeTdlMessage {
         }
 
         // Copy the fixed 64-byte frame into a stack array to enable bounds-checked decoding.
-        let chunk_slice = bytes.get(..MESSAGE_LEN).ok_or(NativeCodecError::UnexpectedEof {
-            expected: MESSAGE_LEN,
-            actual: bytes.len(),
-        })?;
+        let chunk_slice = bytes
+            .get(..MESSAGE_LEN)
+            .ok_or(NativeCodecError::UnexpectedEof {
+                expected: MESSAGE_LEN,
+                actual: bytes.len(),
+            })?;
 
         let mut chunk = [0u8; MESSAGE_LEN];
         chunk.copy_from_slice(chunk_slice);

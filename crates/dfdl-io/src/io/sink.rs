@@ -27,10 +27,10 @@
 extern crate alloc;
 use alloc::vec::Vec;
 
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::io::traits::ByteSink;
-use dfdl_types::BitOffset;
+use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_types::util::{checked_add_usize, try_extend_from_slice, try_push};
+use dfdl_types::BitOffset;
 
 /// Implements `ByteSink` writing to a fixed-capacity mutable byte slice without allocating.
 ///
@@ -168,17 +168,38 @@ impl<'a> ByteSink for FixedSliceByteSink<'a> {
 pub struct VecByteSink {
     /// Dynamic byte buffer holding all committed output bytes in `[0..buf.len()]`.
     buf: Vec<u8>,
+    /// Optional upper bound on total output bytes enforced on writes (`AUD-F09`).
+    max_bytes: Option<usize>,
 }
 
 impl VecByteSink {
-    /// Constructs a new empty `VecByteSink` with zero initial heap allocation.
+    /// Constructs a new empty `VecByteSink` with zero initial heap allocation and no byte cap.
     ///
     /// # Returns
     /// An empty `VecByteSink` whose `position()` is `BitOffset(0)`.
     #[inline]
     #[must_use]
     pub const fn new() -> Self {
-        Self { buf: Vec::new() }
+        Self {
+            buf: Vec::new(),
+            max_bytes: None,
+        }
+    }
+
+    /// Constructs a new empty `VecByteSink` enforcing an upper bound of `max_bytes` (`AUD-F09`).
+    #[inline]
+    #[must_use]
+    pub const fn with_max_bytes(max_bytes: usize) -> Self {
+        Self {
+            buf: Vec::new(),
+            max_bytes: Some(max_bytes),
+        }
+    }
+
+    /// Updates or clears the optional output byte cap on this sink (`AUD-F09`).
+    #[inline]
+    pub fn set_max_bytes(&mut self, max_bytes: Option<usize>) {
+        self.max_bytes = max_bytes;
     }
 
     /// Constructs a new `VecByteSink` pre-allocated with the given byte capacity.
@@ -193,6 +214,7 @@ impl VecByteSink {
     pub fn with_capacity(capacity: usize) -> Self {
         Self {
             buf: Vec::with_capacity(capacity),
+            max_bytes: None,
         }
     }
 
@@ -235,6 +257,15 @@ impl ByteSink for VecByteSink {
     /// # Errors
     /// Returns `DFDLErrorKind::ImplementationLimit` if vector growth fails.
     fn write_byte(&mut self, byte: u8) -> DFDLResult<()> {
+        // Enforce optional `max_output_bytes` ceiling before mutating buffer (`AUD-F09`).
+        if let Some(limit) = self.max_bytes {
+            if self.buf.len().saturating_add(1) > limit {
+                return Err(DFDLError::new_static(
+                    DFDLErrorKind::ImplementationLimit,
+                    "Implementation Limit: VecByteSink output exceeded max_bytes",
+                ));
+            }
+        }
         // Best-effort initial 64-byte chunk reservation avoids tiny reallocations on first write;
         // if that fails, `try_push` below will still perform exact minimal allocation or error.
         if self.buf.capacity() == 0 {
@@ -251,6 +282,15 @@ impl ByteSink for VecByteSink {
     /// # Errors
     /// Returns `DFDLErrorKind::ImplementationLimit` if capacity reservation fails.
     fn write_bytes(&mut self, bytes: &[u8]) -> DFDLResult<()> {
+        // Enforce optional `max_output_bytes` ceiling before mutating buffer (`AUD-F09`).
+        if let Some(limit) = self.max_bytes {
+            if self.buf.len().saturating_add(bytes.len()) > limit {
+                return Err(DFDLError::new_static(
+                    DFDLErrorKind::ImplementationLimit,
+                    "Implementation Limit: VecByteSink output exceeded max_bytes",
+                ));
+            }
+        }
         try_extend_from_slice(&mut self.buf, bytes)
     }
 

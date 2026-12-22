@@ -7,9 +7,11 @@
 //!
 //! # Key Invariants
 //! - Standard `DfiTable::Alpha` maps codes `0..=25` to uppercase ASCII `'A'..='Z'`
-//!   and is case-insensitive on input (lowercase ASCII folds to uppercase).
+//!   and is case-insensitive on input (intentional extension; DFDL §11 `ignoreCase`
+//!   applies only on parse).
 //! - Table-backed variants (`Dfi746Bit4`, `Dfi747Dui001`, `Dfi336Dui001`) map
 //!   0-based integer indices into fixed ASCII lookup tables.
+//! - Valid `bit_width` range is `1..=6` (width `0` yields an empty code space `max_codes = 0`).
 //! - Sub-byte bit packing and unpacking are driven by `char_bits()` (`bit_width`),
 //!   `unit_bits()` (`1`), and `mandatory_alignment_bits()` (`1`), while byte-slice
 //!   methods (`decode_text_bytes`, `encode_text_string`) treat each `u8` as one
@@ -17,20 +19,18 @@
 //! - Strict decoding returns `None` for out-of-range codes; lossy decoding emits
 //!   U+FFFD (`'\u{FFFD}'`); lossy encoding substitutes code `0`.
 //!
-//! # Normative References
+//! # Normative References (GFD-R-P.240)
 //! - [DFDL 1.0 §11](https://daffodil.apache.org/docs/dfdl/#_Toc62570133)
 //! - [DFDL 1.0 §11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570135)
-//! - [DFDL 1.0 §11.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570140)
 //! - [DFDL 1.0 §12.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570144)
-//! - [DFDL 1.0 Appendix D](https://daffodil.apache.org/docs/dfdl/#_Toc62570252)
+//! - [DFDL 1.0 §33 Appendix D](https://daffodil.apache.org/docs/dfdl/#_Toc62570252)
 
 extern crate alloc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use crate::error::{try_push, try_push_char, try_reserve_string, try_reserve_vec, EncodingResult};
 use crate::traits::Encoding;
-use crate::error::EncodingResult;
-use crate::error::try_push;
 
 /// Selects the character mapping table used by `DfiAlphaEncoding`.
 ///
@@ -114,6 +114,22 @@ impl Default for DfiAlphaEncoding {
     }
 }
 
+impl DfiAlphaEncoding {
+    /// Returns the exclusive upper bound on representable code values for `self.bit_width`.
+    ///
+    /// Width `0` returns `0` (no valid codes); widths `>= 64` saturate to `u64::MAX`.
+    #[inline]
+    fn max_codes(&self) -> u64 {
+        if self.bit_width == 0 {
+            return 0;
+        }
+        u32::try_from(self.bit_width)
+            .ok()
+            .and_then(|w| 1u64.checked_shl(w))
+            .unwrap_or(u64::MAX)
+    }
+}
+
 /// Implements DFDL `Encoding` semantics for aviation DFI sub-byte alphabets.
 impl Encoding for DfiAlphaEncoding {
     /// Returns the canonical DFDL encoding name for the configured `DfiTable`.
@@ -126,6 +142,7 @@ impl Encoding for DfiAlphaEncoding {
     #[inline]
     fn name(&self) -> &str {
         match self.table {
+            DfiTable::Alpha if self.bit_width == 3 => "X-DFDL-3-BIT-DFI-746-DUI-002",
             DfiTable::Alpha => "X-DFDL-6-BIT-DFI-746",
             DfiTable::Dfi746Bit4 => "X-DFDL-4-BIT-DFI-746-DUI-002",
             DfiTable::Dfi747Dui001 => "X-DFDL-3-BIT-DFI-747-DUI-001",
@@ -147,56 +164,57 @@ impl Encoding for DfiAlphaEncoding {
     /// # Normative References
     /// - [DFDL 1.0 §11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570135)
     fn decode_text_bytes(&self, bytes: &[u8]) -> EncodingResult<String> {
-        // Preallocate one byte per input code since every decoded output is ASCII or U+FFFD.
-        let mut out = String::with_capacity(bytes.len());
+        let mut out = String::new();
+        try_reserve_string(&mut out, bytes.len())?;
         for &b in bytes {
-            out.push(self.decode_sub_byte_char(b as u64));
+            try_push_char(&mut out, self.decode_sub_byte_char(u64::from(b)))?;
         }
         Ok(out)
     }
 
     /// Decodes unpacked code bytes into text along with 1:1 byte offset mappings.
     ///
-    /// # Arguments
-    /// - `bytes`: Slice of unpacked raw code bytes (one code point per byte).
-    ///
-    /// # Returns
-    /// A `(text, offsets)` tuple where `offsets` has length `bytes.len() + 1` and
-    /// maps each character index `i` to byte index `i` (plus terminal `bytes.len()`).
+    /// On OOM, stops cleanly keeping `offsets` aligned with decoded characters.
     fn decode_text_bytes_with_offsets(&self, bytes: &[u8]) -> (String, Vec<usize>) {
-        // Decoding is infallible for unpacked bytes; default to empty only defensively.
-        let text = self.decode_text_bytes(bytes).unwrap_or_default();
-        let mut offsets = Vec::with_capacity(bytes.len().saturating_add(1));
-        // Emit 0..=bytes.len() offsets using `try_push` to guard allocation limits.
-        for i in 0..=bytes.len() {
-            let _ = try_push(&mut offsets, i);
+        let mut text = String::new();
+        let mut offsets = Vec::new();
+        let _ = try_reserve_string(&mut text, bytes.len());
+        let _ = try_reserve_vec(&mut offsets, bytes.len().saturating_add(1));
+        for (i, &b) in bytes.iter().enumerate() {
+            if try_push(&mut offsets, i).is_err()
+                || try_push_char(&mut text, self.decode_sub_byte_char(u64::from(b))).is_err()
+            {
+                if offsets.len() > text.chars().count() {
+                    offsets.pop();
+                }
+                return (text, offsets);
+            }
         }
+        let _ = try_push(&mut offsets, bytes.len());
         (text, offsets)
     }
 
     /// Encodes a Unicode string into unpacked 1-byte-per-codepoint values.
-    ///
-    /// Characters not present in the active `DfiTable` fall back to
-    /// `sub_byte_replacement_code()` (`0`), avoiding errors under replacement policy.
-    ///
-    /// # Arguments
-    /// - `text`: Input UTF-8 string slice to encode character by character.
-    ///
-    /// # Returns
-    /// A `Vec<u8>` containing one unpacked DFI code byte per scalar in `text`.
-    ///
-    /// # Normative References
-    /// - [DFDL 1.0 §11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570135)
     fn encode_text_string(&self, text: &str) -> Vec<u8> {
-        let mut out = Vec::with_capacity(text.len());
+        let mut out = Vec::new();
+        let _ = try_reserve_vec(&mut out, text.len());
         for ch in text.chars() {
-            // Map each char via `encode_sub_byte_char`, substituting replacement code `0` on `None`.
             let (code, _) = self
                 .encode_sub_byte_char(ch)
                 .unwrap_or((self.sub_byte_replacement_code(), 8));
-            out.push(code as u8);
+            if try_push(&mut out, code as u8).is_err() {
+                break;
+            }
         }
         out
+    }
+
+    /// Returns `true` if any unpacked byte in `bytes` is unmapped in this DFI table.
+    #[inline]
+    fn has_malformed_input(&self, bytes: &[u8]) -> bool {
+        bytes
+            .iter()
+            .any(|&b| self.decode_sub_byte_char_strict(u64::from(b)).is_none())
     }
 
     /// Finds the first character in `text` that cannot be represented in this DFI table.
@@ -211,7 +229,8 @@ impl Encoding for DfiAlphaEncoding {
     /// - [DFDL 1.0 §11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570135)
     #[inline]
     fn find_unmappable_char(&self, text: &str) -> Option<char> {
-        text.chars().find(|&c| self.strict_sub_byte_code(c).is_none())
+        text.chars()
+            .find(|&c| self.strict_sub_byte_code(c).is_none())
     }
 
     /// Returns the configured bit width per character code unit (`Some(self.bit_width)`).
@@ -257,11 +276,16 @@ impl Encoding for DfiAlphaEncoding {
     /// - [DFDL 1.0 §11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570135)
     #[inline]
     fn decode_sub_byte_char_strict(&self, code: u64) -> Option<char> {
-        // Table-backed variants index directly into their static ASCII slice.
-        if let Some(tbl) = self.table.lookup_slice() {
-            return tbl.get(code as usize).copied().map(char::from);
+        let max_codes = self.max_codes();
+        if code >= max_codes {
+            return None;
         }
-        // Standard `Alpha` only defines codes `0..26` for uppercase `'A'..='Z'`.
+        // Table-backed variants index directly into their static ASCII slice without truncation.
+        if let Some(tbl) = self.table.lookup_slice() {
+            let idx = usize::try_from(code).ok()?;
+            return tbl.get(idx).copied().map(char::from);
+        }
+        // Standard `Alpha` only defines codes `0..26` (bounded by `bit_width`) for uppercase `'A'..='Z'`.
         if code < 26 {
             Some((b'A'.saturating_add(code as u8)) as char)
         } else {
@@ -301,6 +325,10 @@ impl Encoding for DfiAlphaEncoding {
     /// - [DFDL 1.0 §11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570135)
     #[inline]
     fn strict_sub_byte_code(&self, ch: char) -> Option<u64> {
+        let max_codes = self.max_codes();
+        if max_codes == 0 {
+            return None;
+        }
         if let Some(tbl) = self.table.lookup_slice() {
             // Preserve digits verbatim for `Dfi336Dui001`; uppercase letters for alpha tables.
             let target = match self.table {
@@ -311,15 +339,19 @@ impl Encoding for DfiAlphaEncoding {
             if !target.is_ascii() {
                 return None;
             }
-            return tbl
+            let code = tbl
                 .iter()
                 .position(|&b| b == target as u8)
-                .map(|i| i as u64);
+                .map(|i| i as u64)?;
+            return (code < max_codes).then_some(code);
         }
-        // Standard `Alpha` accepts `'A'..='Z'` (case-insensitive) mapped to `0..=25`.
+        // Standard `Alpha` accepts `'A'..='Z'` (case-insensitive) mapped to `0..=25`, bounded by `bit_width`.
         let up = ch.to_ascii_uppercase();
-        up.is_ascii_uppercase()
-            .then(|| (up as u64).saturating_sub('A' as u64))
+        if !up.is_ascii_uppercase() {
+            return None;
+        }
+        let code = (up as u64).saturating_sub('A' as u64);
+        (code < max_codes).then_some(code)
     }
 
     /// Returns the replacement code point (`0`) substituted for unmappable characters.

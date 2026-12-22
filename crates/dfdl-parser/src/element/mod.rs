@@ -18,7 +18,7 @@
 //!   `never`, `anyEmpty`, `trailingEmpty`, and `trailingEmptyStrict` policies.
 //! - **Submodules**: Single-occurrence representation parsing lives in `occurrence`, unordered
 //!   sequence helpers in `unordered`, value/XML validation in `checks`, and shared type coercion
-//!   in `dfdl_core::kernel::shared::coercion`.
+//!   in `dfdl_kernel::shared::coercion`.
 //!
 //! ## Control-Flow Overview
 //!
@@ -92,10 +92,13 @@ extern crate alloc;
 /// Element-level content, pattern, facet, and XML validity checks.
 mod checks;
 /// Shared DFDL type coercion and logical equality helpers used by expressions, IVC, and stop values.
-pub(crate) use dfdl_core::kernel::shared::coercion;
+pub(crate) use dfdl_kernel::shared::coercion;
 /// Single-occurrence element parsing (framing, length, nil, default, and simple/complex content).
 mod occurrence;
 /// Unordered `xs:sequence` (`dfdl:sequenceKind="unordered"`) parsing helpers.
+#[cfg(test)]
+pub(crate) use unordered::UnorderedElemCtx;
+pub(crate) use unordered::UnorderedSeqSepOpts;
 mod unordered;
 
 /// Unit tests exercising element occurrence loops, separators, stop values, and IVC coercion.
@@ -142,10 +145,8 @@ use checks::validate_string_as_xml;
 use super::{ParserEngine, PouKind, PouToken, RollbackMode, ValidationMode};
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::infoset::{DfdlValue, InfosetBuilder};
-use dfdl_core::schema::semantic::{
-    OccurrencePlan, SemanticSchema, SemanticTerm, SemanticTermKind,
-};
-use dfdl_core::schema::types::{
+use dfdl_sir::semantic::{OccurrencePlan, SemanticSchema, SemanticTerm, SemanticTermKind};
+use dfdl_sir::types::{
     AlignmentKind, EmptyElementParsePolicy, NodeId, OccursCountKind, ParseUnparsePolicy,
     SeparatorPosition, SeparatorSuppressionPolicy,
 };
@@ -344,6 +345,11 @@ impl<'a> ParserEngine<'a> {
         // Record post-MTA bit cursor to detect zero-width delimiter matches (e.g. `%ES;`) below.
         let post_mta_pos = self.reader.position().0;
         self.match_literal_delimiter(spec.sep).map_err(|e| {
+            // Never downgrade fatal delimiter/encoding errors (`SchemaDefinition`,
+            // `ImplementationLimit`) into backtrackable `Parse` errors (`AUD-F08`).
+            if e.is_fatal() {
+                return e;
+            }
             // Preserve the raw delimiter error when no element context was supplied (e.g. sequence-level scan).
             let Some(term) = elem_ctx else {
                 return e;
@@ -543,7 +549,8 @@ impl<'a> ParserEngine<'a> {
         }
 
         // Compute the upper bound on iterations (`1` for scalars, evaluated expression, or `usize::MAX`).
-        let max_occurs = self.resolve_element_max_occurs(term, occ.occurs_count_kind, builder, occ.is_scalar)?;
+        let max_occurs =
+            self.resolve_element_max_occurs(term, occ.occurs_count_kind, builder, occ.is_scalar)?;
 
         // Elements computed via `dfdl:inputValueCalc` or lacking physical representation do not
         // consume sequence separators and follow `parse_separators_none_element`.
@@ -616,23 +623,37 @@ impl<'a> ParserEngine<'a> {
             if self.should_skip_slot_at_eof(&mut state) {
                 break;
             }
-            // Enforce tunable `maxOccursBounds` ceiling on `Fixed`/`Expression` arrays before
-            // attempting the next slot (`Parsed`/`Implicit` check this in `handle_separated_attempt_ok`
-            // so empty suppressed slots do not trigger premature limit errors).
-            if let Some(bound) = self.schema.max_occurs_bounds() {
-                if !state.occ.is_stop_value
-                    && matches!(
-                        state.occ.occurs_count_kind,
-                        OccursCountKind::Fixed | OccursCountKind::Expression
-                    )
-                    && state.count >= bound
+            // Enforce tunable `maxOccursBounds` and runtime `max_array_occurrences` ceilings
+            // on `Fixed`/`Expression` arrays before attempting the next slot (`Parsed`/`Implicit`
+            // check this in `handle_separated_attempt_ok` so empty suppressed slots do not
+            // trigger premature limit errors). Both emit fatal `ImplementationLimit` so PoUs
+            // cannot silently backtrack past resource exhaustion.
+            if !state.occ.is_stop_value
+                && matches!(
+                    state.occ.occurs_count_kind,
+                    OccursCountKind::Fixed | OccursCountKind::Expression
+                )
+            {
+                if let Some(bound) = self.schema.max_occurs_bounds() {
+                    if state.count >= bound {
+                        let msg = alloc::format!(
+                            "Tunable Limit Exceeded Error: maxOccursBounds limit of {} exceeded for element '{}'",
+                            bound,
+                            term.name.local_name
+                        );
+                        return Err(DFDLError::new(DFDLErrorKind::ImplementationLimit, &msg));
+                    }
+                }
+                if !self
+                    .limits
+                    .check_array_occurrences(state.count.saturating_add(1))
                 {
                     let msg = alloc::format!(
-                        "Tunable Limit Exceeded Error: maxOccursBounds limit of {} exceeded for element '{}'",
-                        bound,
+                        "Implementation Limit: max_array_occurrences limit of {} exceeded for element '{}'",
+                        self.limits.max_array_occurrences,
                         term.name.local_name
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
+                    return Err(DFDLError::new(DFDLErrorKind::ImplementationLimit, &msg));
                 }
             }
             // Checkpoint bitstream, infoset, variables, and diagnostics before each occurrence attempt.
@@ -642,7 +663,9 @@ impl<'a> ParserEngine<'a> {
             let res = core::mem::replace(&mut attempt.res, Ok(()));
             let should_continue = match res {
                 Ok(()) => self.handle_separated_attempt_ok(&mut state, builder, &cp, &attempt)?,
-                Err(e) => self.handle_separated_attempt_err(&mut state, builder, &cp, &attempt, e)?,
+                Err(e) => {
+                    self.handle_separated_attempt_err(&mut state, builder, &cp, &attempt, e)?
+                }
             };
             if !should_continue {
                 break;
@@ -696,7 +719,9 @@ impl<'a> ParserEngine<'a> {
             OccursCountKind::Expression => {
                 // Evaluate the compiled `dfdl:occursCount` AST against the infoset, using a zero-alloc
                 // slot-lookup fast path for simple unpredicated path expressions when allowed.
-                let eval_ast_fn = |ast: &dfdl_core::expr::ast::ExprAst, this: &mut Self| -> DFDLResult<usize> {
+                let eval_ast_fn = |ast: &dfdl_core::expr::ast::ExprAst,
+                                   this: &mut Self|
+                 -> DFDLResult<usize> {
                     // Build the full current element path only when the expression contains
                     // relative path steps (`needs_full_current_path`); strip any QName prefix.
                     let current_path = if ast.needs_full_current_path() {
@@ -724,7 +749,7 @@ impl<'a> ParserEngine<'a> {
                             {
                                 let oc_ns = this.schema.term_origin_namespaces(
                                     term.id,
-                                    dfdl_core::schema::semantic::ExprOrigin::OccursCount,
+                                    dfdl_sir::semantic::ExprOrigin::OccursCount,
                                 );
                                 // Bind slot 0 to the path expression rooted at `current_path` with origin
                                 // namespaces and unqualified-step resolution policy from the schema.
@@ -736,12 +761,13 @@ impl<'a> ParserEngine<'a> {
                                 }];
                                 // Construct a lightweight read-only view carrying current array index
                                 // and bit position in case the path uses `fn:occursIndex()` or position.
-                                let view = dfdl_core::kernel::state::InfosetBuilderView::with_bindings(
-                                    builder,
-                                    &binding,
-                                    this.current_occurs_index,
-                                    this.reader.position().0,
-                                );
+                                let view =
+                                    dfdl_core::kernel::state::InfosetBuilderView::with_bindings(
+                                        builder,
+                                        &binding,
+                                        this.current_occurs_index,
+                                        this.reader.position().0,
+                                    );
                                 // Fall through to general eval if slot lookup returns `None` or fails.
                                 if let Ok(Some(count)) =
                                     dfdl_core::kernel::state::read_non_negative_usize(
@@ -758,7 +784,7 @@ impl<'a> ParserEngine<'a> {
                     // using the namespace bindings in scope at `ExprOrigin::OccursCount`.
                     let oc_ns = this.schema.term_origin_namespaces(
                         term.id,
-                        dfdl_core::schema::semantic::ExprOrigin::OccursCount,
+                        dfdl_sir::semantic::ExprOrigin::OccursCount,
                     );
                     let val = this.with_expr_context(
                         builder,
@@ -824,7 +850,7 @@ impl<'a> ParserEngine<'a> {
                 };
                 if let Some(ast) = self
                     .schema
-                    .term_expr_ast(term.id, dfdl_core::schema::semantic::ExprOrigin::OccursCount)
+                    .term_expr_ast(term.id, dfdl_sir::semantic::ExprOrigin::OccursCount)
                 {
                     eval_ast_fn(ast, self)
                 } else if let Some(v) = self
@@ -930,6 +956,28 @@ impl<'a> ParserEngine<'a> {
             _ if max_occurs_bound == Some(0) => 0,
             _ => min_occurs.max(1),
         };
+        // Enforce tunable `maxOccursBounds` and runtime `max_array_occurrences` ceilings
+        // before running the IVC / non-represented occurrence loop (`AUD-F04`).
+        if is_array || target_occurs > 1 {
+            if let Some(bound) = self.schema.max_occurs_bounds() {
+                if target_occurs > bound {
+                    let msg = alloc::format!(
+                        "Tunable Limit Exceeded Error: maxOccursBounds limit of {} exceeded for element '{}'",
+                        bound,
+                        term.name.local_name
+                    );
+                    return Err(DFDLError::new(DFDLErrorKind::ImplementationLimit, &msg));
+                }
+            }
+            if !self.limits.check_array_occurrences(target_occurs) {
+                let msg = alloc::format!(
+                    "Implementation Limit: max_array_occurrences limit of {} exceeded for element '{}'",
+                    self.limits.max_array_occurrences,
+                    term.name.local_name
+                );
+                return Err(DFDLError::new(DFDLErrorKind::ImplementationLimit, &msg));
+            }
+        }
         let mut count: usize = 0;
         // Count pre-existing sibling occurrences for 1-based `fn:occursIndex()` when parsing an array.
         // Scalar elements (`maxOccurs=1`) skip the infoset scan since they cannot index `occursIndex`.
@@ -971,13 +1019,15 @@ impl<'a> ParserEngine<'a> {
                     self.parse_single_element_occurrence_with_stop(
                         term,
                         builder,
-                        is_occurrence_pou,
-                        // Not governed by parent initiatedContent.
-                        false,
-                        // Not inside a separated sequence slot.
-                        false,
-                        // Not matching `dfdl:occursStopValue`.
-                        false,
+                        occurrence::OccurrenceFlags {
+                            is_occurrence_pou,
+                            // Not governed by parent initiatedContent.
+                            parent_initiated_content: false,
+                            // Not inside a separated sequence slot.
+                            apply_framing: false,
+                            // Not matching `dfdl:occursStopValue`.
+                            check_stop_value: false,
+                        },
                         &mut unused_stop,
                         &mut unused_taa,
                     )
@@ -995,9 +1045,7 @@ impl<'a> ParserEngine<'a> {
                         && term.complex_child_id().is_some()
                         && builder.checkpoint() != cp.builder_cp
                         && builder.last_child_element().is_some_and(|e| {
-                            !e.state.is_nil()
-                                && e.nil_attribute.is_none()
-                                && e.children.is_empty()
+                            !e.state.is_nil() && e.nil_attribute.is_none() && e.children.is_empty()
                         });
                     if empty_opt_complex {
                         self.rollback_checkpoint(builder, &cp, RollbackMode::Full)?;
@@ -1023,24 +1071,21 @@ impl<'a> ParserEngine<'a> {
             if total_occ < min_occurs {
                 let msg = alloc::format!(
                     "Validation Error: element '{}' occurs {} times, less than minOccurs {}",
-                    term.name.local_name, total_occ, min_occurs
+                    term.name.local_name,
+                    total_occ,
+                    min_occurs
                 );
-                let _ = dfdl_core::util::try_push(
-                    &mut self.validation_errors,
-                    DFDLError::new(DFDLErrorKind::Validation, &msg),
-                );
+                self.push_validation_error(DFDLError::new(DFDLErrorKind::Validation, &msg));
             }
             // Check upper bound when `maxOccurs` is finite.
             if let Some(max) = max_occurs_bound {
                 if total_occ > max {
-                    let msg = alloc::format!(
+                    let msg =
+                        alloc::format!(
                         "Validation Error: element '{}' occurs {} times, exceeding maxOccurs {}",
                         term.name.local_name, total_occ, max
                     );
-                    let _ = dfdl_core::util::try_push(
-                        &mut self.validation_errors,
-                        DFDLError::new(DFDLErrorKind::Validation, &msg),
-                    );
+                    self.push_validation_error(DFDLError::new(DFDLErrorKind::Validation, &msg));
                 }
             }
         }
@@ -1141,12 +1186,10 @@ impl<'a> ParserEngine<'a> {
         if self.validation_mode != crate::ValidationMode::Off && elem_min_occurs > 0 {
             let msg = alloc::format!(
                 "Validation Error: element '{}' occurs 0 times, less than minOccurs {}",
-                state.term.name.local_name, elem_min_occurs
+                state.term.name.local_name,
+                elem_min_occurs
             );
-            let _ = dfdl_core::util::try_push(
-                &mut self.validation_errors,
-                DFDLError::new(DFDLErrorKind::Validation, &msg),
-            );
+            self.push_validation_error(DFDLError::new(DFDLErrorKind::Validation, &msg));
         }
         Some(Ok((0, 0)))
     }
@@ -1195,13 +1238,15 @@ impl<'a> ParserEngine<'a> {
             self.parse_single_element_occurrence_with_stop(
                 term,
                 builder,
-                // Not an occurrence PoU (`minOccurs=1, maxOccurs=1`).
-                false,
-                parent_initiated_content,
-                // Still inside a sequence member framing check if nested under an unseparated sequence.
-                true,
-                // Stop-value matching disabled for mandatory scalars.
-                false,
+                occurrence::OccurrenceFlags {
+                    // Not an occurrence PoU (`minOccurs=1, maxOccurs=1`).
+                    is_occurrence_pou: false,
+                    parent_initiated_content,
+                    // Still inside a sequence member framing check if nested under an unseparated sequence.
+                    apply_framing: true,
+                    // Stop-value matching disabled for mandatory scalars.
+                    check_stop_value: false,
+                },
                 &mut unused_stop,
                 &mut unused_taa,
             )
@@ -1254,7 +1299,8 @@ impl<'a> ParserEngine<'a> {
             && (state.occ.has_eof_statements || state.occ.nillable_allows_empty_at_eof)
         {
             false
-        } else if state.occ.is_simple_repr || self.schema.term_requires_representation(state.term.id)
+        } else if state.occ.is_simple_repr
+            || self.schema.term_requires_representation(state.term.id)
         {
             true
         } else {
@@ -1358,7 +1404,7 @@ impl<'a> ParserEngine<'a> {
                     {
                         // Match leading prefix separator, or an infix separator whenever anything
                         // (a prior occurrence, skipped slot, or earlier sibling) precedes this slot.
-                        let d_enc = self.delim_encoding;
+                        let d_enc = self.delim_scope.encoding;
                         self.match_sequence_separator(
                             SeparatorMatchSpec {
                                 sep,
@@ -1421,14 +1467,16 @@ impl<'a> ParserEngine<'a> {
             let res = self.parse_single_element_occurrence_with_stop(
                 state.term,
                 builder,
-                // Enable occurrence PoU discrimination if this slot is speculative.
-                is_occurrence_pou,
-                // Inherit `dfdl:initiatedContent` from the enclosing sequence.
-                state.sep_ctx.parent_initiated_content,
-                // Element resides inside a separated/sequence member context.
-                true,
-                // Enable `dfdl:occursStopValue` matching when `occursCountKind="stopValue"`.
-                state.occ.is_stop_value,
+                occurrence::OccurrenceFlags {
+                    // Enable occurrence PoU discrimination if this slot is speculative.
+                    is_occurrence_pou,
+                    // Inherit `dfdl:initiatedContent` from the enclosing sequence.
+                    parent_initiated_content: state.sep_ctx.parent_initiated_content,
+                    // Element resides inside a separated/sequence member context.
+                    apply_framing: true,
+                    // Enable `dfdl:occursStopValue` matching when `occursCountKind="stopValue"`.
+                    check_stop_value: state.occ.is_stop_value,
+                },
                 &mut matched_stop_value,
                 &mut treat_as_absent,
             );
@@ -1470,7 +1518,7 @@ impl<'a> ParserEngine<'a> {
                 if state.sep_ctx.sep_pos == SeparatorPosition::Postfix
                     && !Self::is_empty_only_delimiter(sep)
                 {
-                    let d_enc = self.delim_encoding;
+                    let d_enc = self.delim_scope.encoding;
                     self.match_sequence_separator(
                         SeparatorMatchSpec {
                             sep,
@@ -1554,12 +1602,15 @@ impl<'a> ParserEngine<'a> {
         } else {
             None
         };
-        let last_is_nilled = last_elem.is_some_and(|e| e.state.is_nil() || e.nil_attribute.is_some());
+        let last_is_nilled =
+            last_elem.is_some_and(|e| e.state.is_nil() || e.nil_attribute.is_some());
         let new_reader_cp = self.reader.checkpoint();
         // Peek whether another non-empty sequence separator immediately follows in the bitstream.
         let has_next_sep = state.sep_ctx.sep_opt.is_some_and(|sep| {
             !Self::is_empty_only_delimiter(sep)
-                && self.peek_delimiter_match_length(sep).is_some_and(|len| len > 0)
+                && self
+                    .peek_delimiter_match_length(sep)
+                    .is_some_and(|len| len > 0)
         });
         // Reject trailing empty optional slots under `trailingEmptyStrict` when:
         // - not in `stopValue` mode,
@@ -1647,9 +1698,10 @@ impl<'a> ParserEngine<'a> {
                 || self.reader.is_eof()
                 || (new_reader_cp == cp.reader_cp && !has_next_sep)));
         }
-        // Enforce tunable `maxOccursBounds` before committing the new parsed occurrence.
-        // Checked here (rather than pre-attempt) for `Parsed`/`Implicit` so empty suppressed
-        // slots do not count against the materialized-occurrence ceiling.
+        // Enforce tunable `maxOccursBounds` and runtime `max_array_occurrences` before committing
+        // the new parsed occurrence. Checked here (rather than pre-attempt) for `Parsed`/`Implicit`
+        // so empty suppressed slots do not count against the materialized-occurrence ceiling.
+        // Both emit fatal `ImplementationLimit` so enclosing PoUs never backtrack silently.
         if let Some(bound) = self.schema.max_occurs_bounds() {
             if state.count >= bound {
                 let msg = alloc::format!(
@@ -1657,8 +1709,19 @@ impl<'a> ParserEngine<'a> {
                     bound,
                     state.term.name.local_name
                 );
-                return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
+                return Err(DFDLError::new(DFDLErrorKind::ImplementationLimit, &msg));
             }
+        }
+        if !self
+            .limits
+            .check_array_occurrences(state.count.saturating_add(1))
+        {
+            let msg = alloc::format!(
+                "Implementation Limit: max_array_occurrences limit of {} exceeded for element '{}'",
+                self.limits.max_array_occurrences,
+                state.term.name.local_name
+            );
+            return Err(DFDLError::new(DFDLErrorKind::ImplementationLimit, &msg));
         }
         // Commit the occurrence and advance both slot and sequence-level counters.
         state.count = state.count.saturating_add(1);
@@ -1668,13 +1731,15 @@ impl<'a> ParserEngine<'a> {
         // 1. `stopValue` made zero cursor progress and no non-empty separator follows (avoid spin), OR
         // 2. Speculative (`unbounded`, `Parsed`, or `Implicit`) loop past `min_occurs` hit EOF or
         //    made zero cursor progress with no following non-empty separator.
-        Ok(!((state.occ.is_stop_value && new_reader_cp == cp.reader_cp && !has_next_sep)
-            || (!state.occ.is_stop_value
-                && (elem_max_occurs.is_none()
-                    || state.occ.occurs_count_kind == OccursCountKind::Parsed
-                    || state.occ.occurs_count_kind == OccursCountKind::Implicit)
-                && state.count >= state.min_occurs
-                && (self.reader.is_eof() || (new_reader_cp == cp.reader_cp && !has_next_sep)))))
+        Ok(
+            !((state.occ.is_stop_value && new_reader_cp == cp.reader_cp && !has_next_sep)
+                || (!state.occ.is_stop_value
+                    && (elem_max_occurs.is_none()
+                        || state.occ.occurs_count_kind == OccursCountKind::Parsed
+                        || state.occ.occurs_count_kind == OccursCountKind::Implicit)
+                    && state.count >= state.min_occurs
+                    && (self.reader.is_eof() || (new_reader_cp == cp.reader_cp && !has_next_sep)))),
+        )
     }
     /// Dispatches a failed `try_parse_separated_attempt` through fatal/discriminated checks and
     /// empty-slot separator recovery handlers before falling back to `finalize_separated_attempt_err`.
@@ -1719,7 +1784,9 @@ impl<'a> ParserEngine<'a> {
         // to this element and must not backtrack as an absent optional occurrence.
         if is_discriminated {
             self.rollback_checkpoint(builder, cp, RollbackMode::FullResetBitOrder)?;
-            let qname = self.schema.format_element_qname(state.term, &state.term.name);
+            let qname = self
+                .schema
+                .format_element_qname(state.term, &state.term.name);
             let msg = alloc::format!("Parse Error: Failed to populate {}: {}", qname, e);
             return Err(DFDLError::new(DFDLErrorKind::Parse, &msg).with_populate_context());
         }
@@ -1797,7 +1864,8 @@ impl<'a> ParserEngine<'a> {
                 .sep_opt
                 .is_some_and(|sep| self.peek_only_separators_to_group_end(sep));
         // `trailingEmptyStrict` forbids an empty trailing prefix-separated optional element.
-        if state.sep_ctx.sep_policy == SeparatorSuppressionPolicy::TrailingEmptyStrict && is_trailing
+        if state.sep_ctx.sep_policy == SeparatorSuppressionPolicy::TrailingEmptyStrict
+            && is_trailing
         {
             self.rollback_checkpoint(builder, cp, RollbackMode::FatalPreserveDiagnostics)?;
             return Err(DFDLError::new_static(
@@ -1991,7 +2059,8 @@ impl<'a> ParserEngine<'a> {
                 .sep_opt
                 .is_some_and(|sep| self.peek_only_separators_to_group_end(sep));
         // Reject trailing empty optional slots when `trailingEmptyStrict` is active.
-        if state.sep_ctx.sep_policy == SeparatorSuppressionPolicy::TrailingEmptyStrict && is_trailing
+        if state.sep_ctx.sep_policy == SeparatorSuppressionPolicy::TrailingEmptyStrict
+            && is_trailing
         {
             self.rollback_checkpoint(builder, cp, RollbackMode::FatalPreserveDiagnostics)?;
             return Err(DFDLError::new_static(
@@ -2054,8 +2123,7 @@ impl<'a> ParserEngine<'a> {
                         state.sep_ctx.sep_policy,
                         SeparatorSuppressionPolicy::TrailingEmptyStrict
                             | SeparatorSuppressionPolicy::TrailingEmpty
-                    )))
-        {
+                    ))) {
             state.slots_processed = state.slots_processed.saturating_add(1);
             attempt.pre_elem_cp
         } else {
@@ -2115,8 +2183,7 @@ impl<'a> ParserEngine<'a> {
         // ends the loop so `finalize_separated_element` can report "Stop value not found";
         // if a separator was already consumed or no enclosing delimiter sits ahead, surface `e`.
         if state.occ.is_stop_value {
-            if !attempt.sep_consumed
-                && (self.reader.is_eof() || self.peek_any_in_scope_delimiter())
+            if !attempt.sep_consumed && (self.reader.is_eof() || self.peek_any_in_scope_delimiter())
             {
                 return Ok(false);
             }
@@ -2158,7 +2225,9 @@ impl<'a> ParserEngine<'a> {
             // Required occurrence (`count < min_occurs`) failed: wrap array failures with `qname[idx]`
             // (1-based index) and `.with_populate_context()`, or propagate scalar errors directly.
             if state.occ.is_array {
-                let qname = self.schema.format_element_qname(state.term, &state.term.name);
+                let qname = self
+                    .schema
+                    .format_element_qname(state.term, &state.term.name);
                 let occ = state.count.saturating_add(1);
                 let msg =
                     alloc::format!("Parse Error: Failed to populate {}[{}]: {}", qname, occ, e);
@@ -2254,10 +2323,7 @@ impl<'a> ParserEngine<'a> {
                         state.term.name.local_name, state.count, elem_min_occurs, state.count, elem_min_occurs
                     )
                 };
-                let _ = dfdl_core::util::try_push(
-                    &mut self.validation_errors,
-                    DFDLError::new(DFDLErrorKind::Validation, &msg),
-                );
+                self.push_validation_error(DFDLError::new(DFDLErrorKind::Validation, &msg));
             }
             // Emit validation error if parsed count exceeds a finite XSD `maxOccurs`.
             if let Some(max) = elem_max_occurs {
@@ -2284,10 +2350,7 @@ impl<'a> ParserEngine<'a> {
                             state.term.name.local_name, state.count, max, state.count, elem_min_occurs, max, expected_list.join(", ")
                         )
                     };
-                    let _ = dfdl_core::util::try_push(
-                        &mut self.validation_errors,
-                        DFDLError::new(DFDLErrorKind::Validation, &msg),
-                    );
+                    self.push_validation_error(DFDLError::new(DFDLErrorKind::Validation, &msg));
                 }
             }
         }
@@ -2353,8 +2416,9 @@ fn collect_enclosing_choice_expected_elements(
             SemanticTermKind::Choice(ch) => ch.branches.iter().any(|b| b.branch_id == child),
             SemanticTermKind::GroupRef(gr) => gr.immediate_target == child,
             // Stop climbing at element boundaries so we do not cross into outer complex types.
-            SemanticTermKind::SimpleElement { .. }
-            | SemanticTermKind::ComplexElement { .. } => false,
+            SemanticTermKind::SimpleElement { .. } | SemanticTermKind::ComplexElement { .. } => {
+                false
+            }
         })
     }
 

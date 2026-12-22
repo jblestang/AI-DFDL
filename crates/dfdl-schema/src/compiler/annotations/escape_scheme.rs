@@ -42,8 +42,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
-use dfdl_hir::properties::PropertyStore;
 use dfdl_core::types::QName;
+use dfdl_hir::properties::PropertyStore;
 use dfdl_xml::{Attribute, XmlEvent, XmlReader};
 
 use crate::annotation::{extract_dfdl_attributes, is_any_dfdl_ns, is_dfdl_ns};
@@ -232,7 +232,6 @@ impl SchemaCompiler<'_> {
         Ok(())
     }
 
-
     /// Validates that an element's delimiters do not start with its active escape characters.
     ///
     /// Per DFDL §13.2.1, an element's `initiator`, `terminator`, and enclosing
@@ -275,11 +274,16 @@ impl SchemaCompiler<'_> {
         parent_props: &PropertyStore,
     ) -> DFDLResult<()> {
         // Skip conflict checking when no escape scheme is active (`None`, `""`, or `"{}"`).
-        if elem_props.get_property("escapeSchemeRef").is_none_or(|s| s.trim().is_empty() || s == "{}") {
+        if elem_props
+            .get_property("escapeSchemeRef")
+            .is_none_or(|s| s.trim().is_empty() || s == "{}")
+        {
             return Ok(());
         }
         // Default `escapeKind` to `"escapeCharacter"` if unspecified on the resolved store.
-        let kind = elem_props.get_property("escapeKind").unwrap_or("escapeCharacter");
+        let kind = elem_props
+            .get_property("escapeKind")
+            .unwrap_or("escapeCharacter");
         let mut escapes: Vec<String> = Vec::new();
         // Helper closure to extract and entity-decode static literal escape strings.
         let mut collect_escape = |prop_name: &str| -> DFDLResult<()> {
@@ -298,7 +302,9 @@ impl SchemaCompiler<'_> {
                     if !t.is_empty()
                         && !matches!(t, "%NL;" | "%WSP;" | "%WSP*;" | "%WSP+;" | "%ES;")
                     {
-                        escapes.push(dfdl_core::expr::properties::decode_dfdl_character_entities(lit));
+                        escapes.push(dfdl_core::expr::properties::decode_dfdl_character_entities(
+                            lit,
+                        ));
                     }
                     Ok(())
                 }
@@ -402,7 +408,9 @@ impl SchemaCompiler<'_> {
                     defined_escape_schemes.iter().find(|(n, _)| {
                         n.local_name == clean_ref
                             && (n.namespace.is_none()
-                                || n.namespace.as_ref().is_some_and(|ns| ns.as_str().is_empty()))
+                                || n.namespace
+                                    .as_ref()
+                                    .is_some_and(|ns| ns.as_str().is_empty()))
                     })
                 } else {
                     // Prefixed or `{uri}local` reference: resolve lexical prefix via most recent binding.
@@ -415,7 +423,9 @@ impl SchemaCompiler<'_> {
                         n.local_name == clean_ref
                             && (n.namespace.as_ref().is_some_and(|ns| ns.as_str() == p)
                                 || (resolved_uri.is_some()
-                                    && n.namespace.as_ref().is_some_and(|ns| Some(ns.as_str()) == resolved_uri)))
+                                    && n.namespace
+                                        .as_ref()
+                                        .is_some_and(|ns| Some(ns.as_str()) == resolved_uri)))
                     })
                 }
             } else {
@@ -428,10 +438,15 @@ impl SchemaCompiler<'_> {
                 defined_escape_schemes.iter().find(|(n, _)| {
                     n.local_name == clean_ref
                         && match default_ns {
-                            Some(def_uri) => n.namespace.as_ref().is_some_and(|ns| ns.as_str() == def_uri),
+                            Some(def_uri) => n
+                                .namespace
+                                .as_ref()
+                                .is_some_and(|ns| ns.as_str() == def_uri),
                             None => {
                                 n.namespace.is_none()
-                                    || n.namespace.as_ref().is_some_and(|ns| ns.as_str().is_empty())
+                                    || n.namespace
+                                        .as_ref()
+                                        .is_some_and(|ns| ns.as_str().is_empty())
                             }
                         }
                 })
@@ -454,6 +469,4 @@ impl SchemaCompiler<'_> {
         }
         Ok(())
     }
-
-
 }

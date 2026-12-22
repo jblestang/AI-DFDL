@@ -47,9 +47,9 @@ use alloc::vec::Vec;
 use super::super::super::ParserEngine;
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::infoset::InfosetBuilder;
-use dfdl_core::schema::semantic::{ExprOrigin, PrefixLengthDescriptor, SemanticTerm};
-use dfdl_core::schema::types::{LengthKind, LengthUnits, Representation, Utf16Width};
 use dfdl_core::util::try_push;
+use dfdl_sir::semantic::{ExprOrigin, PrefixLengthDescriptor, SemanticTerm};
+use dfdl_sir::types::{LengthKind, LengthUnits, Representation, Utf16Width};
 
 impl<'a> ParserEngine<'a> {
     /// Evaluates the length expression or implicit length for compiled `term` using its own
@@ -294,7 +294,8 @@ impl<'a> ParserEngine<'a> {
                     match variable_map.get_variable_validated_qname(&resolved_qn, true) {
                         Ok(v) => v,
                         Err(e)
-                            if e.code == Some(dfdl_core::error::DFDLErrorCode::UndefinedVariable)
+                            if e.code
+                                == Some(dfdl_core::error::DFDLErrorCode::UndefinedVariable)
                                 && !has_explicit
                                 && qname.prefix.is_none() =>
                         {
@@ -340,7 +341,9 @@ impl<'a> ParserEngine<'a> {
                 |ctx| {
                     ctx.evaluating_length_expr = true;
                     match len_entry {
-                        Some(entry) => dfdl_expression::eval_compiled_expr(entry, ctx, force_general),
+                        Some(entry) => {
+                            dfdl_expression::eval_compiled_expr(entry, ctx, force_general)
+                        }
                         None => dfdl_expression::eval_expr(ast, ctx),
                     }
                 },
@@ -459,7 +462,18 @@ impl<'a> ParserEngine<'a> {
                     break;
                 }
                 if let Ok(b) = self.reader.read_bits(8) {
-                    let _ = try_push(&mut bytes, b as u8);
+                    // Propagate OOM as fatal `ImplementationLimit` instead of silently truncating
+                    // the lookahead buffer and skewing `lengthPattern` semantics.
+                    if try_push(&mut bytes, b as u8).is_err() {
+                        let _ = self.reader.rollback(reader_cp);
+                        if switched_bo {
+                            self.reader.set_bit_order(prev_bo);
+                        }
+                        return Err(DFDLError::new_static(
+                            DFDLErrorKind::ImplementationLimit,
+                            "Implementation Limit: Memory allocation failed while buffering dfdl:lengthPattern lookahead",
+                        ));
+                    }
                 } else {
                     break;
                 }
@@ -486,17 +500,40 @@ impl<'a> ParserEngine<'a> {
             .and_then(|e| e.length_pattern_regex.as_ref())
         {
             Some(cached.as_ref())
-        } else if let Ok(re) = dfdl_core::pattern::DfdlRegex::new(lp_str) {
+        } else {
+            // Propagate fallback regex compilation limits and syntax SDEs (`AUD-F08`).
+            let re = dfdl_core::pattern::DfdlRegex::with_options(
+                lp_str,
+                dfdl_core::pattern::CompileOptions::for_work_budget(
+                    self.limits.max_expression_work,
+                ),
+            )
+            .map_err(|err| {
+                let kind = match err.kind {
+                    dfdl_core::pattern::RegexErrorKind::NestingLimitExceeded
+                    | dfdl_core::pattern::RegexErrorKind::CompilationFailed => {
+                        DFDLErrorKind::ImplementationLimit
+                    }
+                    _ => DFDLErrorKind::SchemaDefinition,
+                };
+                DFDLError::new(
+                    kind,
+                    &alloc::format!("Invalid lengthPattern regex '{}': {}", lp_str, err),
+                )
+            })?;
             fallback_re = re;
             Some(&fallback_re)
-        } else {
-            None
         };
         if let Some(re) = compiled_re {
             // Execute anchored prefix match at byte offset 0 using reusable `self.regex_scratch`
-            // VM state; surface VM resource/step limit aborts as `ImplementationLimit`.
+            // VM state and `max_regex_steps` budget; surface VM resource/step limit aborts as
+            // `ImplementationLimit`.
             let match_opt = re
-                .try_match_prefix_len_with_scratch(&text_peek, &mut self.regex_scratch)
+                .try_match_prefix_len_with_scratch_and_steps(
+                    &text_peek,
+                    &mut self.regex_scratch,
+                    self.limits.max_regex_steps,
+                )
                 .map_err(|err| {
                     DFDLError::new(
                         DFDLErrorKind::ImplementationLimit,
@@ -520,11 +557,8 @@ impl<'a> ParserEngine<'a> {
                 let matched_slice = text_peek.get(..m_end).unwrap_or("");
                 let chars = matched_slice.chars().count();
                 // Fixed-width UTF-16 counts surrogate pairs as 2 code units (`LengthUnits::Characters`).
-                let is_utf16_fixed = matches!(
-                    eff_encoding,
-                    dfdl_core::encoding::EncodingKind::Utf16Be
-                        | dfdl_core::encoding::EncodingKind::Utf16Le
-                ) && term.framing.utf16_width == Utf16Width::Fixed;
+                let is_utf16_fixed =
+                    eff_encoding.is_fixed_utf16(term.framing.utf16_width == Utf16Width::Fixed);
                 let result_len = match sub_byte_bits {
                     // DFDL §12.3.5: lengthUnits does not apply to lengthKind="pattern";
                     // return exact bit count so sub-byte lengths never round up to bytes.
@@ -538,12 +572,12 @@ impl<'a> ParserEngine<'a> {
                                 chars
                             }
                         }
-                        LengthUnits::Bytes => {
-                            offsets.get(chars).copied().unwrap_or(chars)
-                        }
-                        LengthUnits::Bits => {
-                            offsets.get(chars).copied().unwrap_or(chars).saturating_mul(8)
-                        }
+                        LengthUnits::Bytes => offsets.get(chars).copied().unwrap_or(chars),
+                        LengthUnits::Bits => offsets
+                            .get(chars)
+                            .copied()
+                            .unwrap_or(chars)
+                            .saturating_mul(8),
                     },
                 };
                 // Validate encoding integrity strictly over the matched span (ignoring malformed
@@ -555,7 +589,13 @@ impl<'a> ParserEngine<'a> {
                         let matched_bytes = offsets.get(chars).copied().unwrap_or(chars);
                         let slice_to_check =
                             bytes.get(..matched_bytes.min(bytes.len())).unwrap_or(&[]);
-                        dfdl_core::encoding::has_malformed_input(slice_to_check, eff_encoding)
+                        let utf16_var =
+                            term.framing.utf16_width == dfdl_sir::common::Utf16Width::Variable;
+                        dfdl_core::encoding::has_malformed_input_with_utf16_width(
+                            slice_to_check,
+                            eff_encoding,
+                            utf16_var,
+                        )
                     };
                     if has_malformed {
                         return Err(DFDLError::new(
@@ -590,7 +630,13 @@ impl<'a> ParserEngine<'a> {
                         })
                         .min(bytes.len());
                     let slice_to_check = bytes.get(..first_end).unwrap_or(&[]);
-                    dfdl_core::encoding::has_malformed_input(slice_to_check, eff_encoding)
+                    let utf16_var =
+                        term.framing.utf16_width == dfdl_sir::common::Utf16Width::Variable;
+                    dfdl_core::encoding::has_malformed_input_with_utf16_width(
+                        slice_to_check,
+                        eff_encoding,
+                        utf16_var,
+                    )
                 } else {
                     false
                 };

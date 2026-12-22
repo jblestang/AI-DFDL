@@ -23,7 +23,7 @@
 //! # Key Invariants
 //!
 //! - **Inheritance & Precedence**: Each category resolves properties along the lookup
-//!   chain `local store -> inherited parent store -> normative DFDL default`, while
+//!   chain `local store -> inherited parent store -> Compat-mode fallback` (enforced as SDE under `StrictDfdl10`), while
 //!   preserving explicit local overrides and tracking per-binding namespace environments
 //!   and source line numbers.
 //! - **Cold-Storage Boxing**: Rarely used or type-specific property groups
@@ -70,8 +70,8 @@ pub mod string;
 /// DFDL §13.2–§13.3 text padding/trimming, escape schemes, and bidirectional text properties.
 pub mod text;
 
-use dfdl_types::error::DFDLResult;
 use crate::ir::{CalendarProperties, ResolvedProperties, TextNumberExtras};
+use dfdl_types::error::DFDLResult;
 
 use super::store::PropertyStore;
 
@@ -154,7 +154,10 @@ impl PropertyStore {
         parent: Option<&PropertyStore>,
     ) -> DFDLResult<ResolvedProperties> {
         // Delegate to the limit-aware resolver using default `ResourceLimits`.
-        self.to_resolved_properties_with_limits(parent, &dfdl_types::limits::ResourceLimits::default())
+        self.to_resolved_properties_with_limits(
+            parent,
+            &dfdl_types::limits::ResourceLimits::default(),
+        )
     }
 
     /// Compiles this `PropertyStore` into `ResolvedProperties` for a schema term with explicit `dfdl_types::limits::ResourceLimits`.
@@ -311,22 +314,23 @@ impl PropertyStore {
 
         // Phase 4: Align `setVariable` and `newVariableInstance` schema source line numbers
         // to the compiled statement vectors; omit the vector entirely if all entries are `None`.
-        let set_variable_lines: alloc::vec::Vec<Option<usize>> = if c.set_variables_compiled.is_empty() {
-            // Fast path: no `setVariable` statements means no line table is needed.
-            alloc::vec::Vec::new()
-        } else {
-            let raw_lines = &self.meta().set_variable_lines;
-            // Zip each compiled statement index with its optional source line in `PropertyStoreMeta`.
-            let lines: alloc::vec::Vec<Option<usize>> = (0..c.set_variables_compiled.len())
-                .map(|idx| raw_lines.get(idx).copied().flatten())
-                .collect();
-            // Only retain the per-statement line vector when at least one line number is known.
-            if lines.iter().any(Option::is_some) {
-                lines
-            } else {
+        let set_variable_lines: alloc::vec::Vec<Option<usize>> =
+            if c.set_variables_compiled.is_empty() {
+                // Fast path: no `setVariable` statements means no line table is needed.
                 alloc::vec::Vec::new()
-            }
-        };
+            } else {
+                let raw_lines = &self.meta().set_variable_lines;
+                // Zip each compiled statement index with its optional source line in `PropertyStoreMeta`.
+                let lines: alloc::vec::Vec<Option<usize>> = (0..c.set_variables_compiled.len())
+                    .map(|idx| raw_lines.get(idx).copied().flatten())
+                    .collect();
+                // Only retain the per-statement line vector when at least one line number is known.
+                if lines.iter().any(Option::is_some) {
+                    lines
+                } else {
+                    alloc::vec::Vec::new()
+                }
+            };
         let new_variable_instance_lines: alloc::vec::Vec<Option<usize>> =
             if c.new_variable_instances_compiled.is_empty() {
                 // Fast path: no `newVariableInstance` statements means no line table is needed.
@@ -334,9 +338,10 @@ impl PropertyStore {
             } else {
                 let raw_lines = &self.meta().new_variable_instance_lines;
                 // Preserve 1-to-1 index correspondence with `c.new_variable_instances_compiled`.
-                let lines: alloc::vec::Vec<Option<usize>> = (0..c.new_variable_instances_compiled.len())
-                    .map(|idx| raw_lines.get(idx).copied().flatten())
-                    .collect();
+                let lines: alloc::vec::Vec<Option<usize>> =
+                    (0..c.new_variable_instances_compiled.len())
+                        .map(|idx| raw_lines.get(idx).copied().flatten())
+                        .collect();
                 // Same sparsity rule: drop an all-`None` line vector to keep `ColdExtProperties` default-comparable.
                 if lines.iter().any(Option::is_some) {
                     lines
@@ -361,7 +366,10 @@ impl PropertyStore {
                 // Store only non-empty namespace maps that differ from the term-wide `in_scope_namespaces`.
                 if !ns.is_empty() && ns != ext.in_scope_namespaces.as_slice() {
                     // Use bounded `try_push` to guard against unbounded schema allocation.
-                    dfdl_core::util::try_push(&mut binding_ns_envs, (binding.key.clone(), ns.to_vec()))?;
+                    dfdl_core::util::try_push(
+                        &mut binding_ns_envs,
+                        (binding.key.clone(), ns.to_vec()),
+                    )?;
                 }
             }
             if let Some(line) = binding.source_line {
@@ -369,12 +377,11 @@ impl PropertyStore {
                 dfdl_core::util::try_push(&mut binding_source_lines, (binding.key.clone(), line))?;
             }
         }
-        // Then inherit namespace environments and source lines from `parent` for inheritable keys
-        // that were not overridden locally.
+        // Then inherit namespace environments and source lines from `parent` for all keys
+        // resolved from `parent` (not overridden locally on `self`).
         if let Some(parent_store) = parent {
             for binding in parent_store.bindings() {
-                // Skip non-inheritable properties and keys already defined on `self`.
-                if !binding.key.is_inheritable() || self.get_property(&binding.key).is_some() {
+                if self.get_property(&binding.key).is_some() {
                     continue;
                 }
                 if binding.ns_env != super::keys::NsEnvId::INHERITED {
@@ -431,7 +438,6 @@ impl PropertyStore {
             fixed_value: None,
             alignment_is_implicit: f.alignment_is_implicit,
             implicit_alignment_bits: f.implicit_alignment_bits,
-            unsignaled_utf_bits: f.unsignaled_utf_bits,
             binding_ns_envs,
             binding_source_lines,
         };

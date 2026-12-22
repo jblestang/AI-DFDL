@@ -41,8 +41,6 @@ pub(super) use dfdl_core::io::source::{BoundedSource, SliceByteSource};
 pub(super) use dfdl_core::io::traits::{BitOrder, ByteOrder, ByteSink, ByteSource, Checkpoint};
 /// Configurable parser/unparser depth and allocation resource caps.
 pub(super) use dfdl_core::limits::ResourceLimits;
-/// Schema AST node identifier type.
-pub(super) use dfdl_core::schema::types::NodeId;
 /// DFDL 1.0 conformance level and feature profile descriptors.
 pub(super) use dfdl_core::spec::{ConformanceLevel, FeatureProfile, DFDL_1_0_BASELINE};
 /// Strongly typed bit/byte offsets, infoset paths, QNames, and source locations.
@@ -51,11 +49,12 @@ pub(super) use dfdl_core::types::{BitOffset, ByteOffset, InfosetPath, QName, Sou
 pub(super) use dfdl_core::util::{
     checked_add_usize, checked_div_usize, checked_mul_usize, get_checked, get_slice_checked,
 };
+/// Schema AST node identifier type.
+pub(super) use dfdl_sir::types::NodeId;
 /// XML reader resource limits for TDML and infoset XML parsing tests.
 pub(super) use dfdl_xml::limits::XmlReaderLimits;
 /// Streaming XML event and reader types from `dfdl-xml`.
 pub(super) use dfdl_xml::{XmlEvent, XmlReader};
-
 
 /// Apache Daffodil TDML Category 2 through 5 conformance regression clusters.
 mod categories_2_to_5;

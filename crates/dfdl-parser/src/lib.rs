@@ -55,8 +55,8 @@ use dfdl_core::infoset::events::{InfosetEvent, InfosetEventSink};
 use dfdl_core::infoset::{DfdlValue, InfosetBuilder, InfosetDocument};
 use dfdl_core::io::bitstream::BitReader;
 use dfdl_core::io::traits::ByteSource;
-use dfdl_core::schema::semantic::{SemanticSchema, SemanticTerm, SemanticTermKind};
-use dfdl_core::schema::types::{LengthUnits, NodeId};
+use dfdl_sir::semantic::{SemanticSchema, SemanticTerm, SemanticTermKind};
+use dfdl_sir::types::{LengthUnits, NodeId};
 
 // Direct zero-allocation parsing into flat `InfosetArena`.
 pub(crate) mod arena;
@@ -76,7 +76,7 @@ pub(crate) mod groups;
 // Text and binary numeric parsing, ICU-style patterns, and BCD/packed decimals.
 pub(crate) mod numbers;
 // Shared half-even / decimal rounding helpers used by both parser and unparser.
-pub(crate) use dfdl_core::kernel::shared::rounding;
+pub(crate) use dfdl_kernel::shared::rounding;
 // Text string extraction, padding/trimming, escape schemes, and entity handling.
 pub(crate) mod text;
 // Parser unit test suite covering framing, backtracking, delimiters, and expressions.
@@ -158,7 +158,7 @@ pub(crate) struct DynamicPropOverrides {
     /// Dynamically evaluated `dfdl:calendarTimeZone` override for the active calendar element.
     pub(crate) calendar_time_zone: Option<String>,
     /// Dynamically evaluated `dfdl:binaryFloatRep` override for the active binary float element.
-    pub(crate) binary_float_rep: Option<dfdl_core::schema::types::BinaryFloatRep>,
+    pub(crate) binary_float_rep: Option<dfdl_sir::types::BinaryFloatRep>,
 }
 
 // Re-export checkpoint primitives so parser submodules share one import surface.
@@ -212,6 +212,110 @@ impl DynamicPropOverrides {
     }
 }
 
+/// Preserves fatal errors (`SchemaDefinition`, `ImplementationLimit`, `TypeError`,
+/// `InternalInvariant`) unchanged while wrapping non-fatal processing errors as `DFDLErrorKind::Parse`.
+///
+/// Prevents enclosing Points of Uncertainty from catching resource exhaustion or schema errors
+/// and silently backtracking into alternate branches (`AUD-F03`, `AUD-F08`).
+#[inline]
+pub(crate) fn preserve_fatal_or_parse(
+    err: DFDLError,
+    build_msg: impl FnOnce(&DFDLError) -> alloc::string::String,
+) -> DFDLError {
+    if err.is_fatal() {
+        err
+    } else {
+        DFDLError::new(DFDLErrorKind::Parse, &build_msg(&err))
+    }
+}
+
+/// Accumulated non-fatal validation errors, dropped-error count, and runtime warnings
+/// collected during a parse execution.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ParseDiagnostics {
+    /// Non-fatal schema validation diagnostics accumulated during parsing.
+    pub(crate) errors: Vec<DFDLError>,
+    /// Number of validation diagnostics dropped due to allocation failure.
+    pub(crate) errors_dropped: usize,
+    /// Runtime warnings emitted during parsing (e.g. `VariableRead` state warnings).
+    pub(crate) warnings: Vec<String>,
+}
+
+/// Active delimiter/terminator stacks and active character-matching settings for text scanning.
+#[derive(Debug, Clone)]
+pub(crate) struct DelimiterScope {
+    /// Stack of active enclosing delimiters (separators and mirrored terminators) checked during text scanning.
+    pub(crate) in_scope_delimiters: Vec<dfdl_sir::semantic::InScopeDelimiter>,
+    /// Stack of active enclosing terminators protecting outer group/element boundaries.
+    pub(crate) in_scope_terminators: Vec<dfdl_sir::semantic::InScopeDelimiter>,
+    /// Number of enclosing bounded complex elements that cleared outer `in_scope_terminators`.
+    pub(crate) outer_bounded_terminators: usize,
+    /// Encoding of the term being parsed, so delimiters are matched in its character width.
+    pub(crate) encoding: dfdl_core::encoding::EncodingKind,
+    /// Case sensitivity of the term being parsed (`dfdl:ignoreCase`).
+    pub(crate) ignore_case: bool,
+}
+
+impl Default for DelimiterScope {
+    /// Initializes an empty delimiter scope with UTF-8 case-sensitive matching.
+    #[inline]
+    fn default() -> Self {
+        Self {
+            in_scope_delimiters: Vec::new(),
+            in_scope_terminators: Vec::new(),
+            outer_bounded_terminators: 0,
+            encoding: dfdl_core::encoding::EncodingKind::Utf8,
+            ignore_case: false,
+        }
+    }
+}
+
+/// Stack of active Points of Uncertainty (PoUs) for backtracking and discriminator resolution.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct PouTracker {
+    /// Underlying LIFO stack of live PoU frames.
+    pub(crate) stack: Vec<PointOfUncertainty>,
+}
+
+impl PouTracker {
+    /// Pushes a new PoU frame onto the tracker stack.
+    #[inline]
+    pub(crate) fn push(&mut self, pou: PointOfUncertainty) {
+        self.stack.push(pou);
+    }
+
+    /// Returns the number of active PoU frames.
+    #[inline]
+    pub(crate) fn len(&self) -> usize {
+        self.stack.len()
+    }
+
+    /// Returns `true` when no PoU frames are active.
+    #[inline]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.stack.is_empty()
+    }
+
+    /// Returns a mutable reference to the innermost PoU frame, if any.
+    #[inline]
+    pub(crate) fn last_mut(&mut self) -> Option<&mut PointOfUncertainty> {
+        self.stack.last_mut()
+    }
+
+    /// Truncates the tracker stack back to `len`.
+    #[inline]
+    pub(crate) fn truncate(&mut self, len: usize) {
+        self.stack.truncate(len);
+    }
+
+    /// Returns a slice of all active PoU frames.
+    #[cfg(test)]
+    #[inline]
+    pub(crate) fn as_slice(&self) -> &[PointOfUncertainty] {
+        &self.stack
+    }
+}
+
 /// DFDL Runtime Streaming Parser Engine.
 ///
 /// Drives single-pass schema-guided parsing over a `BitReader` and constructs a DFDL infoset
@@ -242,27 +346,27 @@ pub struct ParserEngine<'a> {
     pub(crate) in_array_context: bool,
     /// `true` when an enclosing sequence/element still has following siblings that can supply delimiters.
     pub(crate) has_following_enclosing_sibling: bool,
-    /// Stack of active enclosing delimiters (separators and mirrored terminators) checked during text scanning.
-    pub(crate) in_scope_delimiters: Vec<dfdl_core::schema::semantic::InScopeDelimiter>,
-    /// Stack of active enclosing terminators protecting outer group/element boundaries.
-    pub(crate) in_scope_terminators: Vec<dfdl_core::schema::semantic::InScopeDelimiter>,
+    /// Active delimiter/terminator stacks and matching settings for text scanning.
+    pub(crate) delim_scope: DelimiterScope,
     /// Stack of active Points of Uncertainty for backtracking and discriminator resolution.
-    pub(crate) pou_stack: Vec<PointOfUncertainty>,
+    pub(crate) pou: PouTracker,
     /// Validation strictness applied to simple-type facets and schema constraints.
     pub(crate) validation_mode: ValidationMode,
-    /// Encoding of the term being parsed, so delimiters are matched in its character width
-    /// (sub-byte encodings such as 7-bit packed ASCII do not use 8-bit characters).
-    pub(crate) delim_encoding: dfdl_core::encoding::EncodingKind,
-    /// Case sensitivity of the term being parsed (`dfdl:ignoreCase`).
-    pub(crate) delim_ignore_case: bool,
     /// Whether XPath expression results may be implicitly coerced to the target type (`daf:allowExpressionResultCoercion`).
     pub(crate) allow_expression_result_coercion: bool,
+    /// Opt-in tunable truncating parsed `xs:dateTime` fractional seconds to millisecond precision.
+    pub(crate) truncate_datetime_to_millis: bool,
+    /// Optional deterministic reference year for GFD.240 §13.11 `calendarCenturyStart` windowing (`AUD-F10b`).
+    pub(crate) reference_year: Option<i32>,
     /// Stack of enclosing complex elements `(name, length_bits_or_0, length_units, encoding)` for `dfdl:contentLength`/`valueLength`.
-    pub(crate) enclosing_complex_elements: Vec<(String, usize, LengthUnits, dfdl_core::encoding::EncodingKind)>,
-    /// Non-fatal schema validation diagnostics accumulated during parsing.
-    pub(crate) validation_errors: Vec<DFDLError>,
-    /// Number of validation diagnostics dropped due to allocation failure.
-    pub(crate) validation_errors_dropped: usize,
+    pub(crate) enclosing_complex_elements: Vec<(
+        String,
+        usize,
+        LengthUnits,
+        dfdl_core::encoding::EncodingKind,
+    )>,
+    /// Non-fatal schema validation diagnostics, dropped count, and runtime warnings.
+    pub(crate) diagnostics: ParseDiagnostics,
     /// Cache for direct variable length lookups: `(Arc pointer, resolved length)`.
     pub(crate) cached_var_length: Option<(usize, usize)>,
     /// Reusable regex VM scratch buffers shared across assertions, discriminators, and `lengthKind="pattern"`.
@@ -271,12 +375,8 @@ pub struct ParserEngine<'a> {
     pub(crate) dynamic_overrides: DynamicPropOverrides,
     /// Active schema term `NodeId` for lazy `dfdl:property()` lookups.
     pub(crate) current_term_id: Option<NodeId>,
-    /// Runtime warnings emitted during parsing (e.g. `VariableRead` state warnings).
-    pub(crate) warnings: Vec<String>,
     /// `true` while parsing inside a `dfdl:hiddenGroupRef` subtree (§9.6, §14.5).
     pub(crate) in_hidden_group: bool,
-    /// Number of enclosing bounded complex elements that cleared outer `in_scope_terminators`.
-    pub(crate) outer_bounded_terminators: usize,
     /// Bit offset of the innermost active `LayerParseInput::InPlace` layer (0 at document root).
     pub(crate) layer_bit_origin: usize,
     /// Suppresses evaluating the element's own `terminator` inside `read_text_payload`
@@ -291,10 +391,14 @@ pub struct ParserEngine<'a> {
     pub(crate) force_general_expr_eval: bool,
     /// Diagnostic switch disabling fused fixed-binary sequence execution for differential verification.
     pub(crate) force_general_exec: bool,
-    /// Number of sequences executed through [`FixedBinarySequencePlan`](dfdl_core::schema::semantic::FixedBinarySequencePlan).
+    /// Number of sequences executed through [`FixedBinarySequencePlan`](dfdl_sir::semantic::FixedBinarySequencePlan).
     pub(crate) fused_sequence_hits: usize,
     /// Number of sequence entries handled by general execution instead of a fused plan.
     pub(crate) fused_sequence_fallbacks: usize,
+    /// Runtime safety limits (`max_nesting_depth`, `max_array_occurrences`, `max_backtrack_bytes`, `max_expression_work`).
+    pub(crate) limits: dfdl_core::limits::ResourceLimits,
+    /// Current term recursion depth tracked across `parse_term_with_initiated_parent` calls.
+    pub(crate) recursion_depth: usize,
 }
 
 /// Enforces DFDL §9.1 / §9.3 full-input consumption (`reader.is_eof()`), formatting a diagnostic
@@ -315,11 +419,8 @@ pub(crate) fn check_eof_leftover<B: ByteSource + ?Sized>(
     // Decode up to 64 leftover bytes for diagnostic context when root uses a byte-aligned encoding.
     if rem >= 8 && dfdl_core::encoding::encoding_char_bits(root_enc).is_none() {
         let cp = reader.checkpoint();
-        // Align down to a 2-byte boundary for UTF-16 so preview decoding does not split code units.
-        if matches!(
-            root_enc,
-            dfdl_core::encoding::EncodingKind::Utf16Be | dfdl_core::encoding::EncodingKind::Utf16Le
-        ) {
+        // Align down to a 2-byte boundary for UTF-16/UCS-2 so preview decoding does not split code units.
+        if root_enc.is_utf16_or_ucs2() {
             let aligned_byte = (pos / 8) & !1;
             let mut aligned_cp = cp;
             aligned_cp.bit_position = dfdl_core::types::BitOffset(aligned_byte.saturating_mul(8));
@@ -338,8 +439,7 @@ pub(crate) fn check_eof_leftover<B: ByteSource + ?Sized>(
         let _ = reader.rollback(cp);
         if let Ok(decoded) =
             <dfdl_core::encoding::EncodingKind as dfdl_core::encoding::Encoding>::decode_text_bytes(
-                root_enc,
-                &rem_bytes,
+                root_enc, &rem_bytes,
             )
         {
             // Map ASCII C0 controls and DEL to Unicode Control Pictures (U+2400..U+241F, U+2421)
@@ -405,24 +505,22 @@ impl<'a> ParserEngine<'a> {
             current_occurs_index: 1,
             in_array_context: false,
             has_following_enclosing_sibling: false,
-            in_scope_delimiters: Vec::new(),
-            in_scope_terminators: Vec::new(),
-            pou_stack: Vec::new(),
+            delim_scope: DelimiterScope::default(),
+            pou: PouTracker::default(),
             validation_mode: ValidationMode::Off,
-            delim_encoding: dfdl_core::encoding::EncodingKind::Utf8,
-            delim_ignore_case: false,
             // Respect schema-level coercion policy unless overridden via `set_allow_expression_result_coercion`.
             allow_expression_result_coercion: !schema.disallow_expression_result_coercion(),
+            // Preserve full sub-millisecond `xs:dateTime` precision unless enabled via tunable/setter.
+            truncate_datetime_to_millis: schema.truncate_datetime_to_millis(),
+            // Use ambient UTC year (`2026` under `#![no_std]`) unless overridden explicitly.
+            reference_year: None,
             enclosing_complex_elements: Vec::new(),
-            validation_errors: Vec::new(),
-            validation_errors_dropped: 0,
+            diagnostics: ParseDiagnostics::default(),
             cached_var_length: None,
             regex_scratch: dfdl_core::pattern::RegexScratch::new(),
             dynamic_overrides: DynamicPropOverrides::default(),
             current_term_id: None,
-            warnings: Vec::new(),
             in_hidden_group: false,
-            outer_bounded_terminators: 0,
             layer_bit_origin: 0,
             suppress_own_terminator: false,
             function_registry: None,
@@ -432,7 +530,27 @@ impl<'a> ParserEngine<'a> {
             force_general_exec: false,
             fused_sequence_hits: 0,
             fused_sequence_fallbacks: 0,
+            limits: dfdl_core::limits::ResourceLimits::default(),
+            recursion_depth: 0,
         }
+    }
+
+    /// Configures runtime safety limits enforced by this parser engine.
+    ///
+    /// Controls term nesting depth, array occurrence ceilings, backtracking window size,
+    /// and expression evaluation work budgets. Exceeding any limit raises a fatal
+    /// `DFDLErrorKind::ImplementationLimit` that cannot backtrack across PoUs.
+    #[inline]
+    #[must_use]
+    pub fn with_limits(mut self, limits: dfdl_core::limits::ResourceLimits) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    /// Replaces the runtime safety limits enforced by this parser engine in place.
+    #[inline]
+    pub fn set_limits(&mut self, limits: dfdl_core::limits::ResourceLimits) {
+        self.limits = limits;
     }
 
     /// Forces general member-by-member execution instead of fused semantic fast paths (`Phase B`).
@@ -513,7 +631,10 @@ impl<'a> ParserEngine<'a> {
     /// - [DFDL 1.0 §18](https://daffodil.apache.org/docs/dfdl/#_Toc62570215) (Expression Language)
     #[inline]
     #[must_use]
-    pub fn with_function_registry(mut self, registry: &'a dfdl_expression::FunctionRegistry) -> Self {
+    pub fn with_function_registry(
+        mut self,
+        registry: &'a dfdl_expression::FunctionRegistry,
+    ) -> Self {
         self.function_registry = Some(registry);
         self
     }
@@ -586,7 +707,10 @@ impl<'a> ParserEngine<'a> {
     /// - [Apache Daffodil Layers](https://daffodil.apache.org/layers/)
     #[inline]
     pub(crate) fn alignment_bit_position(&self) -> usize {
-        self.reader.position().0.saturating_sub(self.layer_bit_origin)
+        self.reader
+            .position()
+            .0
+            .saturating_sub(self.layer_bit_origin)
     }
 
     /// Returns a slice of runtime warnings emitted during parsing.
@@ -599,7 +723,7 @@ impl<'a> ParserEngine<'a> {
     /// Borrowed slice of human-readable warning strings in emission order.
     #[inline]
     pub fn warnings(&self) -> &[String] {
-        &self.warnings
+        &self.diagnostics.warnings
     }
 
     /// Returns the effective `dfdl:byteOrder` for `term`, applying any sparse per-term expression override.
@@ -616,7 +740,10 @@ impl<'a> ParserEngine<'a> {
     ///
     /// - [DFDL 1.0 §11.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570134) (Byte Order)
     #[inline]
-    pub(crate) fn eff_byte_order_sir(&self, term: &SemanticTerm) -> dfdl_core::io::traits::ByteOrder {
+    pub(crate) fn eff_byte_order_sir(
+        &self,
+        term: &SemanticTerm,
+    ) -> dfdl_core::io::traits::ByteOrder {
         self.dynamic_overrides
             .byte_order
             .unwrap_or(term.framing.byte_order)
@@ -642,7 +769,7 @@ impl<'a> ParserEngine<'a> {
     pub(crate) fn eff_binary_float_rep_sir(
         &self,
         term: &SemanticTerm,
-    ) -> dfdl_core::schema::types::BinaryFloatRep {
+    ) -> dfdl_sir::types::BinaryFloatRep {
         self.dynamic_overrides.binary_float_rep.unwrap_or_else(|| {
             term.binary_format(self.schema)
                 .map_or_else(Default::default, |b| b.binary_float_rep)
@@ -684,7 +811,10 @@ impl<'a> ParserEngine<'a> {
     ///
     /// - [DFDL 1.0 §11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570135) (Encoding)
     #[inline]
-    pub(crate) fn eff_encoding_sir(&self, term: &SemanticTerm) -> dfdl_core::encoding::EncodingKind {
+    pub(crate) fn eff_encoding_sir(
+        &self,
+        term: &SemanticTerm,
+    ) -> dfdl_core::encoding::EncodingKind {
         *self.eff_encoding_ref_sir(term)
     }
 
@@ -854,7 +984,7 @@ impl<'a> ParserEngine<'a> {
         builder: &InfosetBuilder,
         elem_name: Option<&str>,
     ) -> DFDLResult<Option<alloc::borrow::Cow<'p, str>>> {
-        let origin = dfdl_core::schema::semantic::ExprOrigin::DynamicProperty(prop_name);
+        let origin = dfdl_sir::semantic::ExprOrigin::DynamicProperty(prop_name);
         // Evaluate compiled expression AST if this property was authored as `{ ... }`.
         if let Some(ast) = self.schema.term_expr_ast(term.id, origin) {
             let ns = self.schema.term_origin_namespaces(term.id, origin);
@@ -909,9 +1039,10 @@ impl<'a> ParserEngine<'a> {
     /// `VariableCheckpoint` capturing current variable stack depth and mutation log watermark.
     #[inline]
     pub(crate) fn checkpoint_variable_map(&self) -> dfdl_core::expr::variables::VariableCheckpoint {
-        self.active_variable_map
-            .as_ref()
-            .map_or_else(Default::default, dfdl_core::expr::variables::VariableMap::checkpoint)
+        self.active_variable_map.as_ref().map_or_else(
+            Default::default,
+            dfdl_core::expr::variables::VariableMap::checkpoint,
+        )
     }
 
     /// Rolls back the active variable map if initialized.
@@ -922,7 +1053,10 @@ impl<'a> ParserEngine<'a> {
     ///
     /// * `cp` - Previously captured `VariableCheckpoint`.
     #[inline]
-    pub(crate) fn rollback_variable_map(&mut self, cp: dfdl_core::expr::variables::VariableCheckpoint) {
+    pub(crate) fn rollback_variable_map(
+        &mut self,
+        cp: dfdl_core::expr::variables::VariableCheckpoint,
+    ) {
         if let Some(m) = self.active_variable_map.as_mut() {
             // Invalidate variable length cache whenever variable state rewinds.
             self.cached_var_length = None;
@@ -970,15 +1104,15 @@ impl<'a> ParserEngine<'a> {
             // Never relax a tighter outer bit limit; intersect with `limit`.
             self.reader
                 .set_bit_limit(Some(prev_bit_limit.map_or(limit, |l| l.min(limit))));
-            let prev_outer = self.outer_bounded_terminators;
+            let prev_outer = self.delim_scope.outer_bounded_terminators;
             let prev_following = self.has_following_enclosing_sibling;
             // Inside a bounded length scope, outer siblings' delimiters are shielded.
             self.has_following_enclosing_sibling = false;
-            let d = core::mem::take(&mut self.in_scope_delimiters);
-            let t = core::mem::take(&mut self.in_scope_terminators);
+            let d = core::mem::take(&mut self.delim_scope.in_scope_delimiters);
+            let t = core::mem::take(&mut self.delim_scope.in_scope_terminators);
             // Track hidden outer terminators so EOF omission rules still know an outer boundary exists.
             if !t.is_empty() || has_own_terminator {
-                self.outer_bounded_terminators = self.outer_bounded_terminators.saturating_add(1);
+                self.delim_scope.outer_bounded_terminators = self.delim_scope.outer_bounded_terminators.saturating_add(1);
             }
             Some((d, t, prev_outer, prev_following))
         } else {
@@ -987,9 +1121,9 @@ impl<'a> ParserEngine<'a> {
         let res = f(self, builder);
         // Unconditionally restore saved delimiter stacks and reader bit limit on exit.
         if let Some((d, t, prev_outer, prev_following)) = saved {
-            self.in_scope_delimiters = d;
-            self.in_scope_terminators = t;
-            self.outer_bounded_terminators = prev_outer;
+            self.delim_scope.in_scope_delimiters = d;
+            self.delim_scope.in_scope_terminators = t;
+            self.delim_scope.outer_bounded_terminators = prev_outer;
             self.has_following_enclosing_sibling = prev_following;
             self.reader.set_bit_limit(prev_bit_limit);
         }
@@ -1059,6 +1193,29 @@ impl<'a> ParserEngine<'a> {
         self.allow_expression_result_coercion = allow;
     }
 
+    /// Configures whether parsed `xs:dateTime` values truncate fractional seconds to milliseconds.
+    ///
+    /// Defaults to `false` (full sub-millisecond precision preserved).
+    #[inline]
+    pub fn set_truncate_datetime_to_millis(&mut self, truncate: bool) {
+        self.truncate_datetime_to_millis = truncate;
+    }
+
+    /// Configures a deterministic reference year for GFD.240 §13.11 `dfdl:calendarCenturyStart`
+    /// two-digit year resolution across `std` and `#![no_std]` (`AUD-F10b`).
+    #[inline]
+    pub fn set_reference_year(&mut self, year: Option<i32>) {
+        self.reference_year = year;
+    }
+
+    /// Builder-style setter configuring an explicit deterministic reference year (`AUD-F10b`).
+    #[inline]
+    #[must_use]
+    pub fn with_reference_year(mut self, year: i32) -> Self {
+        self.reference_year = Some(year);
+        self
+    }
+
     /// Returns non-fatal validation errors collected during parsing.
     ///
     /// # Returns
@@ -1070,7 +1227,7 @@ impl<'a> ParserEngine<'a> {
     /// - [DFDL 1.0 §9.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570130) (Validation)
     #[inline]
     pub fn validation_errors(&self) -> &[DFDLError] {
-        &self.validation_errors
+        &self.diagnostics.errors
     }
 
     /// Returns the number of validation diagnostics dropped due to buffer allocation failure.
@@ -1081,7 +1238,16 @@ impl<'a> ParserEngine<'a> {
     #[inline]
     #[must_use]
     pub const fn validation_errors_dropped(&self) -> usize {
-        self.validation_errors_dropped
+        self.diagnostics.errors_dropped
+    }
+
+    /// Appends a non-fatal validation diagnostic while tracking dropped diagnostics on capacity
+    /// exhaustion (`AUD-F20`).
+    #[inline]
+    pub(crate) fn push_validation_error(&mut self, err: DFDLError) {
+        if dfdl_core::util::try_push(&mut self.diagnostics.errors, err).is_err() {
+            self.diagnostics.errors_dropped = self.diagnostics.errors_dropped.saturating_add(1);
+        }
     }
 
     /// Returns the current 0-based bit position of the input bitstream reader.
@@ -1093,7 +1259,6 @@ impl<'a> ParserEngine<'a> {
     pub fn reader_position(&self) -> usize {
         self.reader.position().0
     }
-
 
     /// Parses the entire input stream into caller-provided `builder`, returning any collected
     /// validation diagnostics separately without aborting on validation failure.
@@ -1140,18 +1305,15 @@ impl<'a> ParserEngine<'a> {
 
     /// Completes top-level document parsing by enforcing full-input consumption (`!is_eof`)
     /// and finalizing `ValidationMode::Full` error byte offsets.
-    pub(crate) fn finish_document_parse(
-        &mut self,
-        root_id: NodeId,
-    ) -> DFDLResult<Vec<DFDLError>> {
+    pub(crate) fn finish_document_parse(&mut self, root_id: NodeId) -> DFDLResult<Vec<DFDLError>> {
         // DFDL §9.1 / §9.3: top-level parsing must consume the entire input stream.
         check_eof_leftover(self.schema, self.reader, root_id)?;
 
         // In Full validation mode, Daffodil reports validation errors relative to document completion byte.
-        if self.validation_mode == ValidationMode::Full && !self.validation_errors.is_empty() {
+        if self.validation_mode == ValidationMode::Full && !self.diagnostics.errors.is_empty() {
             let end_byte = self.reader.position().0 / 8;
             let suffix = alloc::format!("(at byte {})", end_byte);
-            for err in &mut self.validation_errors {
+            for err in &mut self.diagnostics.errors {
                 let s = err.message.as_str();
                 if let Some(pos) = s.rfind("(at byte ") {
                     let prefix = s.get(..pos).unwrap_or(s);
@@ -1160,7 +1322,7 @@ impl<'a> ParserEngine<'a> {
                 }
             }
         }
-        Ok(core::mem::take(&mut self.validation_errors))
+        Ok(core::mem::take(&mut self.diagnostics.errors))
     }
 
     /// Parses the entire input stream into an `InfosetDocument`, returning any collected
@@ -1225,7 +1387,6 @@ impl<'a> ParserEngine<'a> {
         Ok(doc)
     }
 
-
     /// Parses a schema term into `builder`, scoping delimiter matching to the term's
     /// encoding and case sensitivity without an initiated-content parent group.
     ///
@@ -1268,21 +1429,27 @@ impl<'a> ParserEngine<'a> {
         builder: &mut InfosetBuilder,
         parent_initiated_content: bool,
     ) -> DFDLResult<()> {
+        // Track term recursion depth and abort fatally before overflowing the call stack.
+        self.recursion_depth = self.recursion_depth.saturating_add(1);
+        if !self.limits.check_nesting(self.recursion_depth) {
+            self.recursion_depth = self.recursion_depth.saturating_sub(1);
+            return Err(DFDLError::new_static(
+                DFDLErrorKind::ImplementationLimit,
+                "Implementation Limit: maximum term nesting depth exceeded",
+            ));
+        }
         // Save delimiter encoding/case-sensitivity whenever this term changes or dynamically computes them.
         let (saved_enc, saved_case) = if let Some(term) = self.schema.semantic_term(id) {
             let enc = self.schema.encoding(term.framing.encoding_id);
             (
-                if self.delim_encoding != *enc
-                    || term.framing.has_dynamic_encoding
-                    || term.framing.unsignaled_utf_bits != 0
-                {
-                    Some(core::mem::replace(&mut self.delim_encoding, *enc))
+                if self.delim_scope.encoding != *enc || term.framing.has_dynamic_encoding {
+                    Some(core::mem::replace(&mut self.delim_scope.encoding, *enc))
                 } else {
                     None
                 },
-                if self.delim_ignore_case != term.framing.ignore_case {
+                if self.delim_scope.ignore_case != term.framing.ignore_case {
                     Some(core::mem::replace(
-                        &mut self.delim_ignore_case,
+                        &mut self.delim_scope.ignore_case,
                         term.framing.ignore_case,
                     ))
                 } else {
@@ -1299,24 +1466,25 @@ impl<'a> ParserEngine<'a> {
         self.current_term_id = prev_term_id;
         self.dynamic_overrides = prev_overrides;
         if let Some(enc) = saved_enc {
-            self.delim_encoding = enc;
+            self.delim_scope.encoding = enc;
         }
         if let Some(case) = saved_case {
-            self.delim_ignore_case = case;
+            self.delim_scope.ignore_case = case;
         }
+        // Always decrement recursion depth on exit to keep nesting checks exact across siblings.
+        self.recursion_depth = self.recursion_depth.saturating_sub(1);
         res
     }
 
-    /// Evaluates dynamic `dfdl:byteOrder` and `dfdl:encoding` expressions (and resolves
-    /// unsignaled UTF-16/UTF-32 byte order) on `term` from SIR metadata.
+    /// Evaluates dynamic `dfdl:byteOrder` and `dfdl:encoding` expressions on `term` from SIR metadata.
     ///
-    /// Enforces DFDL §11.4 and §11.2 rules:
+    /// Enforces GFD-R-P.240 §11 and §11.3 rules:
     /// - Skips all work immediately if `schema.capabilities().has_dynamic_bo_enc_or_unsignaled_utf()` is false.
-    /// - Evaluates `byteOrder` only when `reads_byte_order` is true, UTF-16/UTF-32 byte order is
-    ///   unsignaled, or a prefixed length inherits binary byte order.
+    /// - Evaluates `byteOrder` only when `reads_byte_order` is true or a prefixed length inherits binary byte order.
     /// - Rejects `bigEndian` paired with `leastSignificantBitFirst` (`DFDLErrorKind::SchemaDefinition`).
     /// - Rejects unsupported or sub-byte dynamic encodings (`DFDLErrorKind::SchemaDefinition`).
     /// - Updates both `self.dynamic_overrides` and `self.delim_encoding`.
+    /// - Per GFD-R-P.240 §11 (pp. 79–80), `dfdl:byteOrder` never affects text encodings.
     ///
     /// # Arguments
     ///
@@ -1324,7 +1492,7 @@ impl<'a> ParserEngine<'a> {
     /// * `builder` - Current `InfosetBuilder` for XPath context resolution.
     /// * `elem_name` - Optional element name for relative XPath path resolution.
     /// * `reads_byte_order` - `true` when the term's representation itself consumes `byteOrder`
-    ///   (e.g., binary integers/floats or wide text encodings).
+    ///   (e.g., binary integers/floats).
     ///
     /// # Errors
     ///
@@ -1333,10 +1501,9 @@ impl<'a> ParserEngine<'a> {
     ///
     /// # Normative References
     ///
-    /// - [DFDL 1.0 §11.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570134) (Byte Order)
-    /// - [DFDL 1.0 §11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570135) (Encoding)
-    /// - [DFDL 1.0 §11.2.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570136) (Unsignaled UTF-16/UTF-32)
-    /// - [DFDL 1.0 §11.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570140) (Interaction of `bitOrder` and `byteOrder`)
+    /// - [DFDL 1.0 §11](https://daffodil.apache.org/docs/dfdl/#_Toc62570133) (`dfdl:encoding`, `dfdl:byteOrder`)
+    /// - [DFDL 1.0 §11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570135) (Character encoding errors)
+    /// - [DFDL 1.0 §11.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570139) (Interaction of `bitOrder` and `byteOrder`)
     pub(crate) fn evaluate_dynamic_bo_enc_sir(
         &mut self,
         term: &SemanticTerm,
@@ -1344,7 +1511,7 @@ impl<'a> ParserEngine<'a> {
         elem_name: Option<&str>,
         reads_byte_order: bool,
     ) -> DFDLResult<()> {
-        // Fast bailout when the compiled schema uses no dynamic byteOrder/encoding or unsignaled UTF.
+        // Fast bailout when the compiled schema uses no dynamic byteOrder or encoding.
         if !self
             .schema
             .capabilities()
@@ -1352,32 +1519,26 @@ impl<'a> ParserEngine<'a> {
         {
             return Ok(());
         }
-        let enc_origin = dfdl_core::schema::semantic::ExprOrigin::DynamicProperty("encoding");
+        let enc_origin = dfdl_sir::semantic::ExprOrigin::DynamicProperty("encoding");
         let dyn_encoding_opt = if let Some(ast) = self.schema.term_expr_ast(term.id, enc_origin) {
             let ns = self.schema.term_origin_namespaces(term.id, enc_origin);
             Some(self.evaluate_ast_at(ast, builder, elem_name, Some(ns))?)
         } else {
             None
         };
-        let is_unsignaled_dyn = dyn_encoding_opt
-            .as_deref()
-            .is_some_and(|dyn_encoding| dfdl_core::encoding::EncodingKind::unsignaled_utf_bits(dyn_encoding) != 0);
-        let bo_origin = dfdl_core::schema::semantic::ExprOrigin::DynamicProperty("byteOrder");
+        let bo_origin = dfdl_sir::semantic::ExprOrigin::DynamicProperty("byteOrder");
         let bo_ast = self.schema.term_expr_ast(term.id, bo_origin);
-        let unsignaled_bits = term.framing.unsignaled_utf_bits;
-        // Evaluate dynamic byteOrder only when something on this term actually depends on it.
+        // Evaluate dynamic byteOrder only when binary content or a prefixed length depends on it.
         let needs_byte_order = bo_ast.is_some()
-            && (reads_byte_order
-                || unsignaled_bits != 0
-                || is_unsignaled_dyn
-                || term.prefixed_inherits_byte_order(self.schema));
+            && (reads_byte_order || term.prefixed_inherits_byte_order(self.schema));
         if needs_byte_order {
             if let Some(ast) = bo_ast {
                 let ns = self.schema.term_origin_namespaces(term.id, bo_origin);
                 let bo = self.evaluate_ast_at(ast, builder, elem_name, Some(ns))?;
                 let parsed_bo = dfdl_core::expr::properties::parse_byte_order(&bo)?;
-                // DFDL §11.4: bigEndian is forbidden when bitOrder is leastSignificantBitFirst.
-                if term.framing.bit_order == dfdl_core::io::traits::BitOrder::LeastSignificantBitFirst
+                // DFDL §11.3: bigEndian is forbidden when bitOrder is leastSignificantBitFirst.
+                if term.framing.bit_order
+                    == dfdl_core::io::traits::BitOrder::LeastSignificantBitFirst
                     && parsed_bo == dfdl_core::io::traits::ByteOrder::BigEndian
                 {
                     return Err(DFDLError::new_static(
@@ -1388,13 +1549,10 @@ impl<'a> ParserEngine<'a> {
                 self.dynamic_overrides.byte_order = Some(parsed_bo);
             }
         }
-        let eff_bo = self
-            .dynamic_overrides
-            .byte_order
-            .unwrap_or(term.framing.byte_order);
         if let Some(dyn_encoding) = dyn_encoding_opt {
-            let parsed_kind =
-                dfdl_core::encoding::parse_name_with_byte_order(&dyn_encoding, eff_bo).map_err(|_| {
+            // Per GFD-R-P.240 §11 (pp. 79–80), `dfdl:byteOrder` never changes text encoding endianness.
+            let parsed_kind = dfdl_core::encoding::EncodingKind::parse_name(&dyn_encoding)
+                .map_err(|_| {
                     let msg = alloc::format!(
                         "Runtime Schema Definition Error: Unsupported encoding: {}",
                         dyn_encoding
@@ -1409,29 +1567,10 @@ impl<'a> ParserEngine<'a> {
                 );
                 return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
             }
-            self.delim_encoding = parsed_kind;
+            self.delim_scope.encoding = parsed_kind;
             self.dynamic_overrides.encoding = Some(parsed_kind);
-        } else if unsignaled_bits != 0 {
-            // Resolve unsignaled `UTF-16` / `UTF-32` using the effective runtime/static byteOrder.
-            let static_enc = self.schema.encoding(term.framing.encoding_id);
-            let resolved = match (unsignaled_bits, eff_bo) {
-                (16, dfdl_core::io::traits::ByteOrder::LittleEndian) => {
-                    dfdl_core::encoding::EncodingKind::Utf16Le
-                }
-                (16, dfdl_core::io::traits::ByteOrder::BigEndian) => {
-                    dfdl_core::encoding::EncodingKind::Utf16Be
-                }
-                (32, dfdl_core::io::traits::ByteOrder::LittleEndian) => {
-                    dfdl_core::encoding::EncodingKind::Utf32Le
-                }
-                (32, dfdl_core::io::traits::ByteOrder::BigEndian) => {
-                    dfdl_core::encoding::EncodingKind::Utf32Be
-                }
-                _ => *static_enc,
-            };
-            self.delim_encoding = resolved;
-            self.dynamic_overrides.encoding = Some(resolved);
         }
+        // Per GFD-R-P.240 §11 (pp. 79–80), `dfdl:byteOrder` never changes text encoding endianness.
         Ok(())
     }
 
@@ -1449,11 +1588,16 @@ impl<'a> ParserEngine<'a> {
     /// # Normative References
     ///
     /// - [DFDL 1.0 §12.1.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570147) (Delimiters)
-    pub(crate) fn push_in_scope_delimiter(&mut self, text: String, ignore_case: bool, encoding: dfdl_core::encoding::EncodingKind) {
+    pub(crate) fn push_in_scope_delimiter(
+        &mut self,
+        text: String,
+        ignore_case: bool,
+        encoding: dfdl_core::encoding::EncodingKind,
+    ) {
         if !text.is_empty() {
             let _ = dfdl_core::util::try_push(
-                &mut self.in_scope_delimiters,
-                dfdl_core::schema::semantic::InScopeDelimiter::new(text, ignore_case, encoding),
+                &mut self.delim_scope.in_scope_delimiters,
+                dfdl_sir::semantic::InScopeDelimiter::new(text, ignore_case, encoding),
             );
         }
     }
@@ -1483,16 +1627,16 @@ impl<'a> ParserEngine<'a> {
             return;
         }
         // Compile the delimiter matcher once, then share its `compiled` matcher across both stacks.
-        let delim_entry = dfdl_core::schema::semantic::InScopeDelimiter::new(text, ignore_case, encoding);
-        let term_entry = dfdl_core::schema::semantic::InScopeDelimiter {
+        let delim_entry = dfdl_sir::semantic::InScopeDelimiter::new(text, ignore_case, encoding);
+        let term_entry = dfdl_sir::semantic::InScopeDelimiter {
             text: delim_entry.text.clone(),
             ignore_case,
             mirrored_in_delimiters: true,
             encoding: delim_entry.encoding,
             compiled: delim_entry.compiled.clone(),
         };
-        let _ = dfdl_core::util::try_push(&mut self.in_scope_terminators, term_entry);
-        let _ = dfdl_core::util::try_push(&mut self.in_scope_delimiters, delim_entry);
+        let _ = dfdl_core::util::try_push(&mut self.delim_scope.in_scope_terminators, term_entry);
+        let _ = dfdl_core::util::try_push(&mut self.delim_scope.in_scope_delimiters, delim_entry);
     }
 
     /// Pushes an in-scope terminator paired with its case sensitivity and encoding (test-only).
@@ -1503,11 +1647,16 @@ impl<'a> ParserEngine<'a> {
     /// * `ignore_case` - `true` when matching is case-insensitive.
     /// * `encoding` - Character encoding used for matching.
     #[cfg(test)]
-    pub(crate) fn push_in_scope_terminator(&mut self, text: String, ignore_case: bool, encoding: dfdl_core::encoding::EncodingKind) {
+    pub(crate) fn push_in_scope_terminator(
+        &mut self,
+        text: String,
+        ignore_case: bool,
+        encoding: dfdl_core::encoding::EncodingKind,
+    ) {
         if !text.is_empty() {
             let _ = dfdl_core::util::try_push(
-                &mut self.in_scope_terminators,
-                dfdl_core::schema::semantic::InScopeDelimiter::new(text, ignore_case, encoding),
+                &mut self.delim_scope.in_scope_terminators,
+                dfdl_sir::semantic::InScopeDelimiter::new(text, ignore_case, encoding),
             );
         }
     }
@@ -1525,7 +1674,10 @@ impl<'a> ParserEngine<'a> {
     ///
     /// `true` if `delim` matches at the current bitstream offset; `false` otherwise.
     #[cfg(test)]
-    pub(crate) fn peek_in_scope_delimiter(&mut self, delim: &dfdl_core::schema::semantic::InScopeDelimiter) -> bool {
+    pub(crate) fn peek_in_scope_delimiter(
+        &mut self,
+        delim: &dfdl_sir::semantic::InScopeDelimiter,
+    ) -> bool {
         // Dispatch to precompiled automaton when available, else fallback to literal matcher.
         match delim.compiled {
             Some(ref compiled) => Self::peek_compiled_delimiter_bits_on(
@@ -1562,7 +1714,10 @@ impl<'a> ParserEngine<'a> {
     /// # Normative References
     ///
     /// - [DFDL 1.0 §12.1.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570146) (Mandatory Text Alignment)
-    pub(crate) fn align_mandatory_text(&mut self, encoding: &dfdl_core::encoding::EncodingKind) -> DFDLResult<()> {
+    pub(crate) fn align_mandatory_text(
+        &mut self,
+        encoding: &dfdl_core::encoding::EncodingKind,
+    ) -> DFDLResult<()> {
         let align_bits = encoding.mandatory_alignment_bits();
         // Sub-byte encodings (align_bits == 1) need no mandatory alignment skip.
         if align_bits > 1 {
@@ -1594,9 +1749,9 @@ impl<'a> ParserEngine<'a> {
     pub(crate) fn enforce_mandatory_text_alignment(
         &mut self,
         encoding: &dfdl_core::encoding::EncodingKind,
-        alignment_kind: dfdl_core::schema::types::AlignmentKind,
+        alignment_kind: dfdl_sir::types::AlignmentKind,
     ) -> DFDLResult<()> {
-        if alignment_kind == dfdl_core::schema::types::AlignmentKind::Automatic {
+        if alignment_kind == dfdl_sir::types::AlignmentKind::Automatic {
             self.align_mandatory_text(encoding)
         } else {
             self.check_mandatory_alignment(encoding)
@@ -1662,26 +1817,22 @@ impl<'a> ParserEngine<'a> {
             reader_cell.borrow_mut().lookahead_bits(offset, num_bits)
         };
         let eff_term_id = term_id.or(default_current_term_id);
-        let mut ctx = dfdl_expression::ExprContext::with_variable_map(
-            None,
-            current_path,
-            &[],
-            variable_map,
-        )
-        .with_builder(builder)
-        .with_occurs_index(self.current_occurs_index)
-        .with_in_array(self.in_array_context)
-        .with_current_bit_pos(bit_pos)
-        .with_schema(schema)
-        .with_lookahead(Some(&la_fn))
-        .with_enclosing_lengths(enclosing_lengths)
-        .with_function_registry_opt(function_registry);
+        let mut ctx =
+            dfdl_expression::ExprContext::with_variable_map(None, current_path, &[], variable_map)
+                .with_builder(builder)
+                .with_occurs_index(self.current_occurs_index)
+                .with_in_array(self.in_array_context)
+                .with_current_bit_pos(bit_pos)
+                .with_schema(schema)
+                .with_lookahead(Some(&la_fn))
+                .with_enclosing_lengths(enclosing_lengths)
+                .with_function_registry_opt(function_registry)
+                .with_max_work(self.limits.max_expression_work);
         if let Some(tid) = eff_term_id {
             ctx = ctx.with_current_term(tid);
         }
-        if let Some(ns) = namespaces.or_else(|| {
-            eff_term_id.map(|tid| schema.term_namespaces(tid))
-        }) {
+        if let Some(ns) = namespaces.or_else(|| eff_term_id.map(|tid| schema.term_namespaces(tid)))
+        {
             ctx = ctx.with_namespaces(ns);
         }
         f(&mut ctx)
@@ -1711,15 +1862,22 @@ impl<'a> ParserEngine<'a> {
         match (line_opt, src_opt) {
             (Some(line), Some(src)) => DFDLError::new(
                 e.kind,
-                &alloc::format!("{} in {} (Location line {} in {})", msg, stmt_name, line, src),
+                &alloc::format!(
+                    "{} in {} (Location line {} in {})",
+                    msg,
+                    stmt_name,
+                    line,
+                    src
+                ),
             ),
             (Some(line), None) => DFDLError::new(
                 e.kind,
                 &alloc::format!("{} in {} (Location line {})", msg, stmt_name, line),
             ),
-            (None, Some(src)) => {
-                DFDLError::new(e.kind, &alloc::format!("{} in {} (in {})", msg, stmt_name, src))
-            }
+            (None, Some(src)) => DFDLError::new(
+                e.kind,
+                &alloc::format!("{} in {} (in {})", msg, stmt_name, src),
+            ),
             (None, None) => e,
         }
     }
@@ -1796,13 +1954,9 @@ impl<'a> ParserEngine<'a> {
                 } else {
                     dfdl_core::types::InfosetPath::root()
                 };
-                self.with_expr_context(
-                    builder,
-                    &current_path,
-                    Some(term.id),
-                    None,
-                    |ctx| dfdl_expression::eval_expr(ast, ctx),
-                )
+                self.with_expr_context(builder, &current_path, Some(term.id), None, |ctx| {
+                    dfdl_expression::eval_expr(ast, ctx)
+                })
                 .map_err(|e| {
                     self.format_variable_stmt_error(e, stmt.source_line, "dfdl:setVariable")
                 })?
@@ -1820,7 +1974,7 @@ impl<'a> ParserEngine<'a> {
             }
             // Drain variable state warnings into engine warnings without holding mutable borrow.
             let drained = core::mem::take(&mut self.variable_map_mut().warnings);
-            self.warnings.extend(drained);
+            self.diagnostics.warnings.extend(drained);
         }
         Ok(())
     }
@@ -1898,20 +2052,12 @@ impl<'a> ParserEngine<'a> {
                 } else {
                     dfdl_core::types::InfosetPath::root()
                 };
-                self.with_expr_context(
-                    builder,
-                    &current_path,
-                    Some(term.id),
-                    None,
-                    |ctx| dfdl_expression::eval_expr(ast, ctx),
-                )
+                self.with_expr_context(builder, &current_path, Some(term.id), None, |ctx| {
+                    dfdl_expression::eval_expr(ast, ctx)
+                })
                 .map(Some)
                 .map_err(|e| {
-                    self.format_variable_stmt_error(
-                        e,
-                        stmt.source_line,
-                        "dfdl:newVariableInstance",
-                    )
+                    self.format_variable_stmt_error(e, stmt.source_line, "dfdl:newVariableInstance")
                 })
             } else {
                 Ok(stmt
@@ -1979,14 +2125,17 @@ impl<'a> ParserEngine<'a> {
                     vmap.find_var_index_by_qname(&stmt.var_name)
                         .and_then(|v_idx| vmap.variables.get(v_idx))
                 })
-                .is_some_and(|var| var.direction == dfdl_core::expr::variables::VariableDirection::UnparseOnly);
+                .is_some_and(|var| {
+                    var.direction == dfdl_core::expr::variables::VariableDirection::UnparseOnly
+                });
             if is_unparse_only {
                 continue;
             }
             if let Some(slot) = stmt.slot {
                 self.variable_map_mut().pop_variable_instance_slot(slot);
             } else {
-                self.variable_map_mut().pop_variable_instance(&stmt.var_name);
+                self.variable_map_mut()
+                    .pop_variable_instance(&stmt.var_name);
             }
         }
     }
@@ -2047,8 +2196,8 @@ impl<'a> ParserEngine<'a> {
         if !parent_initiated_content {
             return;
         }
-        let len = self.pou_stack.len();
-        if let Some(last) = self.pou_stack.last_mut() {
+        let len = self.pou.len();
+        if let Some(last) = self.pou.last_mut() {
             match last.kind {
                 PouKind::Choice {
                     initiated_content: true,
@@ -2061,7 +2210,10 @@ impl<'a> ParserEngine<'a> {
                     last.is_discriminated = true;
                     // When an initiated optional/array element is itself the direct child of an
                     // initiated choice, matching its initiator resolves both PoU frames.
-                    if let Some(enclosing) = len.checked_sub(2).and_then(|idx| self.pou_stack.get_mut(idx)) {
+                    if let Some(enclosing) = len
+                        .checked_sub(2)
+                        .and_then(|idx| self.pou.stack.get_mut(idx))
+                    {
                         if matches!(
                             enclosing.kind,
                             PouKind::Choice {
@@ -2095,7 +2247,7 @@ impl<'a> ParserEngine<'a> {
     /// - [DFDL 1.0 §12.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570144) (Alignment)
     pub(crate) fn apply_term_left_framing(
         &mut self,
-        framing: &dfdl_core::schema::semantic::FramingPlan,
+        framing: &dfdl_sir::semantic::FramingPlan,
     ) -> DFDLResult<()> {
         if framing.leading_skip_bits > 0 {
             self.reader.skip_bits(framing.leading_skip_bits)?;
@@ -2124,7 +2276,7 @@ impl<'a> ParserEngine<'a> {
     pub(crate) fn require_framing_plan(
         &self,
         id: NodeId,
-    ) -> DFDLResult<dfdl_core::schema::semantic::FramingPlan> {
+    ) -> DFDLResult<dfdl_sir::semantic::FramingPlan> {
         self.schema.framing_plan(id).copied().ok_or_else(|| {
             DFDLError::new_static(
                 DFDLErrorKind::InternalInvariant,
@@ -2150,7 +2302,7 @@ impl<'a> ParserEngine<'a> {
     pub(crate) fn require_occurrence_plan(
         &self,
         id: NodeId,
-    ) -> DFDLResult<&dfdl_core::schema::semantic::OccurrencePlan> {
+    ) -> DFDLResult<&dfdl_sir::semantic::OccurrencePlan> {
         self.schema.occurrence_plan(id).ok_or_else(|| {
             DFDLError::new_static(
                 DFDLErrorKind::InternalInvariant,
@@ -2176,7 +2328,7 @@ impl<'a> ParserEngine<'a> {
     pub(crate) fn require_validation_plan(
         &self,
         id: NodeId,
-    ) -> DFDLResult<&dfdl_core::schema::semantic::CompiledValidationPlan> {
+    ) -> DFDLResult<&dfdl_sir::semantic::CompiledValidationPlan> {
         self.schema.validation_plan(id).ok_or_else(|| {
             DFDLError::new_static(
                 DFDLErrorKind::InternalInvariant,
@@ -2202,7 +2354,7 @@ impl<'a> ParserEngine<'a> {
     pub(crate) fn require_statement_plan(
         &self,
         id: NodeId,
-    ) -> DFDLResult<&dfdl_core::schema::semantic::StatementPlan> {
+    ) -> DFDLResult<&dfdl_sir::semantic::StatementPlan> {
         self.schema.statement_plan(id).ok_or_else(|| {
             DFDLError::new_static(
                 DFDLErrorKind::InternalInvariant,
@@ -2320,126 +2472,122 @@ impl<'a> ParserEngine<'a> {
         let mut nvi_pushed = false;
 
         let outer_res: DFDLResult<()> = (|| {
-        let outer_saved_bit_order = self.reader.bit_order();
-        // Phase B fast path: statement-free fixed-binary sequences bypass general statement/member dispatch.
-        if !is_element
-            && !self.force_general_exec
-            && !parent_initiated_content
-            && !term.stmt_flags.has_any()
-        {
-            if let SemanticTermKind::Sequence(ref seq) = term.kind {
-                if seq.fixed_binary.is_some() {
+            let outer_saved_bit_order = self.reader.bit_order();
+            // Phase B fast path: statement-free fixed-binary sequences bypass general statement/member dispatch.
+            if !is_element
+                && !self.force_general_exec
+                && !parent_initiated_content
+                && !term.stmt_flags.has_any()
+            {
+                if let SemanticTermKind::Sequence(ref seq) = term.kind {
+                    if seq.fixed_binary.is_some() {
+                        let framing = self.require_framing_plan(id)?;
+                        // Pre-set byte-aligned target bitOrder before leadingSkip/alignment checks.
+                        if framing.bit_order != outer_saved_bit_order
+                            && self.alignment_bit_position().is_multiple_of(8)
+                        {
+                            self.reader.set_bit_order(framing.bit_order);
+                        }
+                        self.apply_term_left_framing(&framing)?;
+                        if self.try_parse_fixed_binary_sequence(term, builder)? {
+                            if self.reader.bit_order() != outer_saved_bit_order
+                                && self.alignment_bit_position().is_multiple_of(8)
+                            {
+                                self.reader.set_bit_order(outer_saved_bit_order);
+                            }
+                            return Ok(());
+                        }
+                        // Fallback: evaluate dynamic BO/encoding if needed and run general sequence execution.
+                        self.evaluate_dynamic_bo_enc_sir(term, builder, None, false)?;
+                        let res =
+                            self.parse_sequence_term(term, seq, builder, parent_initiated_content);
+                        if res.is_ok()
+                            && self.reader.bit_order() != outer_saved_bit_order
+                            && self.alignment_bit_position().is_multiple_of(8)
+                        {
+                            self.reader.set_bit_order(outer_saved_bit_order);
+                        }
+                        return res;
+                    }
+                }
+            }
+            if !is_element {
+                // Pattern statements may depend on dynamic encoding/byteOrder on the group itself.
+                if term.stmt_flags.has_pattern_statements() {
+                    self.evaluate_dynamic_bo_enc_sir(term, builder, None, false)?;
+                }
+                // DFDL §9.5.1: Pattern statements evaluate before NVI, setVariable, and left framing.
+                if term.stmt_flags.has_pattern_discriminator() {
+                    self.evaluate_discriminator(term, None, builder)?;
+                }
+                if term.stmt_flags.has_pattern_asserts() {
+                    self.evaluate_pattern_asserts(term, None, builder)?;
+                }
+
+                // Group NVI, setVariable, dynamic framing properties, and left alignment/skip.
+                let pre_body_res: DFDLResult<()> = (|| {
+                    if has_nvi {
+                        self.execute_new_variable_instances(term, builder, None)?;
+                        nvi_pushed = true;
+                    }
+                    if term.stmt_flags.has_set_variables() {
+                        self.execute_set_variables(term, builder, None)?;
+                    }
+                    self.evaluate_dynamic_bo_enc_sir(term, builder, None, false)?;
                     let framing = self.require_framing_plan(id)?;
-                    // Pre-set byte-aligned target bitOrder before leadingSkip/alignment checks.
                     if framing.bit_order != outer_saved_bit_order
                         && self.alignment_bit_position().is_multiple_of(8)
                     {
                         self.reader.set_bit_order(framing.bit_order);
                     }
+                    // Left framing per DFDL §12 grammar: LeadingAlignment = LeadingSkip AlignmentFill.
                     self.apply_term_left_framing(&framing)?;
-                    if self.try_parse_fixed_binary_sequence(term, builder)? {
-                        if self.reader.bit_order() != outer_saved_bit_order
-                            && self.alignment_bit_position().is_multiple_of(8)
-                        {
-                            self.reader.set_bit_order(outer_saved_bit_order);
-                        }
-                        return Ok(());
-                    }
-                    // Fallback: evaluate dynamic BO/encoding if needed and run general sequence execution.
-                    self.evaluate_dynamic_bo_enc_sir(term, builder, None, false)?;
-                    let res = self.parse_sequence_term(
-                        term,
-                        seq,
-                        builder,
-                        parent_initiated_content,
-                    );
-                    if res.is_ok()
-                        && self.reader.bit_order() != outer_saved_bit_order
-                        && self.alignment_bit_position().is_multiple_of(8)
-                    {
-                        self.reader.set_bit_order(outer_saved_bit_order);
-                    }
-                    return res;
-                }
-            }
-        }
-        if !is_element {
-            // Pattern statements may depend on dynamic encoding/byteOrder on the group itself.
-            if term.stmt_flags.has_pattern_statements() {
-                self.evaluate_dynamic_bo_enc_sir(term, builder, None, false)?;
-            }
-            // DFDL §9.5.1: Pattern statements evaluate before NVI, setVariable, and left framing.
-            if term.stmt_flags.has_pattern_discriminator() {
-                self.evaluate_discriminator(term, None, builder)?;
-            }
-            if term.stmt_flags.has_pattern_asserts() {
-                self.evaluate_pattern_asserts(term, None, builder)?;
-            }
-
-            // Group NVI, setVariable, dynamic framing properties, and left alignment/skip.
-            let pre_body_res: DFDLResult<()> = (|| {
-                if has_nvi {
-                    self.execute_new_variable_instances(term, builder, None)?;
-                    nvi_pushed = true;
-                }
-                if term.stmt_flags.has_set_variables() {
-                    self.execute_set_variables(term, builder, None)?;
-                }
-                self.evaluate_dynamic_bo_enc_sir(term, builder, None, false)?;
-                let framing = self.require_framing_plan(id)?;
-                if framing.bit_order != outer_saved_bit_order
-                    && self.alignment_bit_position().is_multiple_of(8)
-                {
-                    self.reader.set_bit_order(framing.bit_order);
-                }
-                // Left framing per DFDL §12 grammar: LeadingAlignment = LeadingSkip AlignmentFill.
-                self.apply_term_left_framing(&framing)?;
-                Ok(())
-            })();
-            // DFDL §9.2 / §9.5: Even if pre-body framing/statements fail non-fatally, evaluate any
-            // attached expression discriminator so a true result can still discriminate the PoU.
-            if let Err(ref orig_err) = pre_body_res {
-                if !orig_err.is_fatal() && term.stmt_flags.has_expr_discriminator() {
-                    if let Err(disc_err) = self.evaluate_discriminator(term, None, builder) {
-                        if disc_err.is_fatal() {
-                            return Err(disc_err);
+                    Ok(())
+                })();
+                // DFDL §9.2 / §9.5: Even if pre-body framing/statements fail non-fatally, evaluate any
+                // attached expression discriminator so a true result can still discriminate the PoU.
+                if let Err(ref orig_err) = pre_body_res {
+                    if !orig_err.is_fatal() && term.stmt_flags.has_expr_discriminator() {
+                        if let Err(disc_err) = self.evaluate_discriminator(term, None, builder) {
+                            if disc_err.is_fatal() {
+                                return Err(disc_err);
+                            }
                         }
                     }
                 }
+                pre_body_res?;
             }
-            pre_body_res?;
-        }
 
-        // Dispatch to element, sequence, choice, or group-reference parser implementation.
-        let res = match &term.kind {
-            SemanticTermKind::SimpleElement { .. }
-            | SemanticTermKind::ComplexElement { .. } => {
-                self.parse_element(term, builder, parent_initiated_content)
-            }
-            SemanticTermKind::Sequence(seq) => {
-                self.parse_sequence_term(term, seq, builder, parent_initiated_content)
-            }
-            SemanticTermKind::Choice(choice) => {
-                self.parse_choice_term(term, choice, builder, parent_initiated_content)
-            }
-            SemanticTermKind::GroupRef(gref) => self.parse_group_ref_term(
-                term,
-                gref.immediate_target,
-                builder,
-                parent_initiated_content,
-            ),
-        };
+            // Dispatch to element, sequence, choice, or group-reference parser implementation.
+            let res = match &term.kind {
+                SemanticTermKind::SimpleElement { .. }
+                | SemanticTermKind::ComplexElement { .. } => {
+                    self.parse_element(term, builder, parent_initiated_content)
+                }
+                SemanticTermKind::Sequence(seq) => {
+                    self.parse_sequence_term(term, seq, builder, parent_initiated_content)
+                }
+                SemanticTermKind::Choice(choice) => {
+                    self.parse_choice_term(term, choice, builder, parent_initiated_content)
+                }
+                SemanticTermKind::GroupRef(gref) => self.parse_group_ref_term(
+                    term,
+                    gref.immediate_target,
+                    builder,
+                    parent_initiated_content,
+                ),
+            };
 
-        // Restore caller's bitOrder after a non-element group finishes on a byte boundary.
-        if res.is_ok()
-            && !is_element
-            && self.reader.bit_order() != outer_saved_bit_order
-            && self.alignment_bit_position().is_multiple_of(8)
-        {
-            self.reader.set_bit_order(outer_saved_bit_order);
-        }
+            // Restore caller's bitOrder after a non-element group finishes on a byte boundary.
+            if res.is_ok()
+                && !is_element
+                && self.reader.bit_order() != outer_saved_bit_order
+                && self.alignment_bit_position().is_multiple_of(8)
+            {
+                self.reader.set_bit_order(outer_saved_bit_order);
+            }
 
-        res
+            res
         })();
 
         // Always unwind NVI variable bindings and hidden-group flag regardless of parse success/failure.
@@ -2488,23 +2636,29 @@ impl<'a> ParserEngine<'a> {
             current_occurs_index: self.current_occurs_index,
             in_array_context: self.in_array_context,
             has_following_enclosing_sibling: false,
-            in_scope_delimiters: Vec::new(),
-            in_scope_terminators: Vec::new(),
-            pou_stack: self.pou_stack.clone(),
+            delim_scope: DelimiterScope {
+                in_scope_delimiters: Vec::new(),
+                in_scope_terminators: Vec::new(),
+                outer_bounded_terminators: self.delim_scope.outer_bounded_terminators,
+                encoding: self.delim_scope.encoding,
+                ignore_case: self.delim_scope.ignore_case,
+            },
+            pou: self.pou.clone(),
             validation_mode: self.validation_mode,
-            delim_encoding: self.delim_encoding,
-            delim_ignore_case: self.delim_ignore_case,
             allow_expression_result_coercion: self.allow_expression_result_coercion,
+            truncate_datetime_to_millis: self.truncate_datetime_to_millis,
+            reference_year: self.reference_year,
             enclosing_complex_elements: self.enclosing_complex_elements.clone(),
-            validation_errors: self.validation_errors.clone(),
-            validation_errors_dropped: self.validation_errors_dropped,
+            diagnostics: ParseDiagnostics {
+                errors: self.diagnostics.errors.clone(),
+                errors_dropped: self.diagnostics.errors_dropped,
+                warnings: Vec::new(),
+            },
             cached_var_length: self.cached_var_length,
             regex_scratch: dfdl_core::pattern::RegexScratch::new(),
             dynamic_overrides: self.dynamic_overrides.clone(),
             current_term_id: self.current_term_id,
-            warnings: Vec::new(),
             in_hidden_group: self.in_hidden_group,
-            outer_bounded_terminators: self.outer_bounded_terminators,
             layer_bit_origin: 0,
             suppress_own_terminator: false,
             function_registry: self.function_registry,
@@ -2514,6 +2668,8 @@ impl<'a> ParserEngine<'a> {
             force_general_exec: self.force_general_exec,
             fused_sequence_hits: 0,
             fused_sequence_fallbacks: 0,
+            limits: self.limits,
+            recursion_depth: self.recursion_depth,
         };
         let res = f(&mut sub_engine);
         // Merge execution statistics, variable mutations, PoU discriminations, and diagnostics back.
@@ -2527,10 +2683,10 @@ impl<'a> ParserEngine<'a> {
             self.active_variable_map = sub_engine.active_variable_map;
         }
         self.cached_var_length = None;
-        self.pou_stack = sub_engine.pou_stack;
-        self.validation_errors = sub_engine.validation_errors;
-        self.validation_errors_dropped = sub_engine.validation_errors_dropped;
-        self.warnings.extend(sub_engine.warnings);
+        self.pou.stack = sub_engine.pou.stack;
+        self.diagnostics.errors = sub_engine.diagnostics.errors;
+        self.diagnostics.errors_dropped = sub_engine.diagnostics.errors_dropped;
+        self.diagnostics.warnings.extend(sub_engine.diagnostics.warnings);
         res
     }
 
@@ -2555,8 +2711,8 @@ impl<'a> ParserEngine<'a> {
     pub(crate) fn can_omit_document_final_terminator_sir(&self, term: &SemanticTerm) -> bool {
         self.reader.is_document_eof()
             && term.framing.document_final_terminator_can_be_missing
-            && self.in_scope_terminators.is_empty()
-            && self.outer_bounded_terminators == 0
+            && self.delim_scope.in_scope_terminators.is_empty()
+            && self.delim_scope.outer_bounded_terminators == 0
     }
 
     /// Validates that the reader is on a byte boundary before switching `dfdl:bitOrder` to `target`.
@@ -2583,7 +2739,7 @@ impl<'a> ParserEngine<'a> {
         target: dfdl_core::io::traits::BitOrder,
     ) -> DFDLResult<()> {
         if self.reader.bit_order() != target {
-            dfdl_core::kernel::shared::framing::check_bit_order_byte_boundary(
+            dfdl_kernel::shared::framing::check_bit_order_byte_boundary(
                 self.alignment_bit_position(),
             )?;
             self.reader.set_bit_order(target);
@@ -2630,3 +2786,40 @@ impl<'a> ParserEngine<'a> {
     }
 }
 
+#[cfg(test)]
+mod state_substruct_tests {
+    use super::{DelimiterScope, ParseDiagnostics, PointOfUncertainty, PouKind, PouTracker};
+    use dfdl_core::encoding::EncodingKind;
+
+    /// Verifies default initialization and stack operations on parser state sub-structs.
+    #[test]
+    fn test_parser_state_substructs() {
+        let diag = ParseDiagnostics::default();
+        assert!(diag.errors.is_empty());
+        assert_eq!(diag.errors_dropped, 0);
+        assert!(diag.warnings.is_empty());
+
+        let scope = DelimiterScope::default();
+        assert!(scope.in_scope_delimiters.is_empty());
+        assert!(scope.in_scope_terminators.is_empty());
+        assert_eq!(scope.outer_bounded_terminators, 0);
+        assert_eq!(scope.encoding, EncodingKind::Utf8);
+        assert!(!scope.ignore_case);
+
+        let mut pou = PouTracker::default();
+        assert!(pou.is_empty());
+        pou.push(PointOfUncertainty {
+            kind: PouKind::Choice {
+                initiated_content: false,
+            },
+            is_discriminated: false,
+        });
+        assert_eq!(pou.len(), 1);
+        if let Some(top) = pou.last_mut() {
+            top.is_discriminated = true;
+        }
+        assert!(pou.as_slice().first().is_some_and(|p| p.is_discriminated));
+        pou.truncate(0);
+        assert!(pou.is_empty());
+    }
+}

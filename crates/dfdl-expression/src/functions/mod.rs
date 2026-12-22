@@ -28,10 +28,7 @@
 /// XML namespace classification, prefix resolution, and static/runtime arity tables.
 pub mod namespace;
 /// Extensible registry for user-defined functions (`UserDefinedFunction`) and providers.
-pub mod registry;
-/// In-crate test fixtures verifying UDF and namespace provider registration and dispatch.
-#[cfg(test)]
-mod test_udfs;
+pub use crate::context::registry;
 
 /// Standard DFDL 1.0 functions (`dfdl:` namespace).
 mod dfdl;
@@ -48,23 +45,24 @@ mod xsd;
 
 // Re-export namespace constants, classification enum, and URI resolver for callers.
 pub use namespace::{
-    FnNamespace, DAFFODIL_EXT_NS, DFDLX_NS, DFDL_NS, FN_NS, MATH_NS, XSD_NS, resolve_fn_uri,
+    resolve_fn_uri, FnNamespace, DAFFODIL_EXT_NS, DFDLX_NS, DFDL_NS, FN_NS, MATH_NS, XSD_NS,
 };
 // Re-export UDF registry types and global/context lookup helpers.
 pub use registry::{
-    FunctionNamespaceProvider, FunctionRegistry, UserDefinedFunction,
-    get_global_function_registry,
+    get_global_function_registry, FunctionNamespaceProvider, FunctionRegistry, UserDefinedFunction,
 };
 // Re-export global registry initialization hooks when `std` or unit tests are active.
 #[cfg(any(feature = "std", test))]
-pub use registry::{FunctionRegistryInitFn, set_default_function_init, set_global_function_registry};
+pub use registry::{
+    set_default_function_init, set_global_function_registry, FunctionRegistryInitFn,
+};
 
 extern crate alloc;
 
 use super::context::ExprContext;
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::types::QName;
 use dfdl_infoset::value::DfdlValue;
-use dfdl_core::types::QName;
+use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 
 // Expose term constraint checking (`dfdl:checkConstraints`) to parser/unparser runtime.
 pub(crate) use dfdl::check_term_constraints;

@@ -19,7 +19,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@1.98.1
         with:
           components: clippy
 
@@ -32,21 +32,95 @@ jobs:
       - name: Cargo clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-  test:
-    name: Test & Conformance
+  fmt:
+    name: Format Check
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@1.98.1
+        with:
+          components: rustfmt
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+  supply-chain:
+    name: Supply Chain Audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@1.98.1
+
+      - name: Install supply-chain tools
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit,cargo-deny,cargo-vet
+
+      - name: Security advisories (cargo audit)
+        run: cargo audit
+
+      - name: License, ban, and source policy (cargo deny)
+        run: cargo deny check
+
+      - name: Supply-chain vetting (cargo vet)
+        run: cargo vet --locked
+
+  test:
+    name: Test & Conformance (${{ matrix.os }})
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@1.98.1
 
       - name: Rust Cache
         uses: Swatinem/rust-cache@v2
 
       - name: Run workspace unit and integration tests (excluding full TDML corpus)
         run: cargo test --workspace --verbose -- --skip test_apache_daffodil_official_tdml_suite
+
+  fuzz-smoke:
+    name: Adversarial Fuzz Smoke Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@1.98.1
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run deterministic fuzz smoke suite
+        run: cargo test -p dfdl-tests --test fuzz_smoke
+
+  differential-parity:
+    name: Multi-Backend Differential Parity
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@1.98.1
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run multi-backend differential parity suites
+        run: cargo test -p dfdl-tests --test differential_backend_parity --test fast_path_differential_parity
 
   ogf:
     name: Independent OGF DFDL 1.0 Conformance
@@ -56,7 +130,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@1.98.1
 
       - name: Rust Cache
         uses: Swatinem/rust-cache@v2
@@ -72,12 +146,32 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@1.98.1
 
       - name: Rust Cache
         uses: Swatinem/rust-cache@v2
 
       - name: Run full Apache Daffodil TDML conformance suite
+        run: cargo test --release -p dfdl-tests tests::tdml_core::test_apache_daffodil_official_tdml_suite -- --exact --nocapture
+
+  strict-tdml:
+    name: Strict-Property TDML Telemetry
+    runs-on: ubuntu-latest
+    # Advisory telemetry: upstream Daffodil TDML includes legacy Compat-only schemas.
+    continue-on-error: true
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@1.98.1
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run TDML suite under strict property checking
+        env:
+          TDML_STRICT_PROPS: "1"
         run: cargo test --release -p dfdl-tests tests::tdml_core::test_apache_daffodil_official_tdml_suite -- --exact --nocapture
 
   build:
@@ -88,7 +182,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@1.98.1
 
       - name: Rust Cache
         uses: Swatinem/rust-cache@v2
@@ -104,7 +198,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@1.98.1
         with:
           targets: thumbv7m-none-eabi
 
@@ -112,7 +206,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Check host no_std + alloc
-        run: cargo check --no-default-features -p dfdl-encodings -p dfdl-xml -p dfdl-regex -p dfdl-types -p dfdl-io -p dfdl-infoset -p dfdl-core -p dfdl-expression -p dfdl-hir -p dfdl-parser -p dfdl-unparser -p dfdl-validator -p dfdl-schema -p dfdl-layers
+        run: cargo check --no-default-features -p dfdl-encodings -p dfdl-xml -p dfdl-regex -p dfdl-types -p dfdl-io -p dfdl-infoset -p dfdl-core -p dfdl-sir -p dfdl-kernel -p dfdl-expression -p dfdl-hir -p dfdl-parser -p dfdl-unparser -p dfdl-validator -p dfdl-schema -p dfdl-layers
 
       - name: Check bare-metal thumbv7m-none-eabi no_std + alloc
-        run: cargo check --target thumbv7m-none-eabi --no-default-features -p dfdl-encodings -p dfdl-xml -p dfdl-regex -p dfdl-types -p dfdl-io -p dfdl-infoset -p dfdl-core -p dfdl-expression -p dfdl-hir -p dfdl-parser -p dfdl-unparser -p dfdl-validator -p dfdl-schema -p dfdl-layers
+        run: cargo check --target thumbv7m-none-eabi --no-default-features -p dfdl-encodings -p dfdl-xml -p dfdl-regex -p dfdl-types -p dfdl-io -p dfdl-infoset -p dfdl-core -p dfdl-sir -p dfdl-kernel -p dfdl-expression -p dfdl-hir -p dfdl-parser -p dfdl-unparser -p dfdl-validator -p dfdl-schema -p dfdl-layers

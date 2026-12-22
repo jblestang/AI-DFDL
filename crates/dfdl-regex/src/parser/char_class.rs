@@ -523,7 +523,7 @@ impl<'a> Parser<'a> {
         let bracket_off = self.pos;
         let _ = self.next_char(); // '['
         let _ = self.next_char(); // ':'
-        // Check optional `^` negation marker (`[:^name:]`).
+                                  // Check optional `^` negation marker (`[:^name:]`).
         let negated = if self.peek_char() == Some('^') {
             let _ = self.next_char();
             true

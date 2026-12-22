@@ -50,13 +50,13 @@ use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::ir::CompiledAssert;
 use dfdl_core::util::try_push;
+use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 
 use super::entities::validate_dfdl_property_entities;
 use super::keys::{NsEnvId, PropertyBinding, PropertyKey, PropertyKeyName};
-use super::meta::{EMPTY_META, PropertyMeta};
+use super::meta::{PropertyMeta, EMPTY_META};
 
 /// Explicit resolution policy governing how properties from a source [`PropertyStore`]
 /// are merged into a destination [`PropertyStore`] (DFDL 1.0 §8.1, §10, §13).
@@ -217,7 +217,8 @@ impl PropertyStore {
     /// Initializes `self.meta` with `Box::new(PropertyMeta::new())` if not yet allocated.
     #[inline]
     pub fn meta_mut(&mut self) -> &mut PropertyMeta {
-        self.meta.get_or_insert_with(|| Box::new(PropertyMeta::new()))
+        self.meta
+            .get_or_insert_with(|| Box::new(PropertyMeta::new()))
     }
 
     /// Returns this store's `doc_key` if set, falling back to `parent`'s `doc_key`.
@@ -229,7 +230,10 @@ impl PropertyStore {
     /// The document origin key string slice if present on `self` or `parent`, otherwise `None`.
     #[inline]
     #[must_use]
-    pub fn doc_key_or_inherited<'a>(&'a self, parent: Option<&'a PropertyStore>) -> Option<&'a str> {
+    pub fn doc_key_or_inherited<'a>(
+        &'a self,
+        parent: Option<&'a PropertyStore>,
+    ) -> Option<&'a str> {
         self.meta()
             .doc_key
             .as_deref()
@@ -467,7 +471,11 @@ impl PropertyStore {
     pub fn update_namespaces(&mut self, ns: &[(String, String)]) {
         // Update matching prefixes in place to honor inner XML namespace shadowing, or append new ones.
         for (prefix, uri) in ns {
-            if let Some(existing) = self.in_scope_namespaces.iter_mut().find(|(p, _)| p == prefix) {
+            if let Some(existing) = self
+                .in_scope_namespaces
+                .iter_mut()
+                .find(|(p, _)| p == prefix)
+            {
                 existing.1 = uri.clone();
             } else {
                 let _ = try_push(&mut self.in_scope_namespaces, (prefix.clone(), uri.clone()));
@@ -1114,22 +1122,23 @@ impl PropertyStore {
         // Phase 3: Remap each qualifying binding's namespace handle into `self` and apply per policy.
         for binding in &other.bindings {
             // Preserve the binding's original lexical namespace table if it differs from `self`.
-            let remap_binding = |store: &mut Self, b: &PropertyBinding| -> DFDLResult<PropertyBinding> {
-                let src_ns = other.binding_namespaces_by_id(b.ns_env);
-                // Intern a distinct namespace table into `store`, or collapse to `INHERITED` when identical.
-                let ns_env = if !src_ns.is_empty() && src_ns != store.in_scope_namespaces.as_slice()
-                {
-                    store.intern_ns_env(src_ns)?
-                } else {
-                    NsEnvId::INHERITED
+            let remap_binding =
+                |store: &mut Self, b: &PropertyBinding| -> DFDLResult<PropertyBinding> {
+                    let src_ns = other.binding_namespaces_by_id(b.ns_env);
+                    // Intern a distinct namespace table into `store`, or collapse to `INHERITED` when identical.
+                    let ns_env =
+                        if !src_ns.is_empty() && src_ns != store.in_scope_namespaces.as_slice() {
+                            store.intern_ns_env(src_ns)?
+                        } else {
+                            NsEnvId::INHERITED
+                        };
+                    Ok(PropertyBinding {
+                        key: b.key.clone(),
+                        value: b.value.clone(),
+                        ns_env,
+                        source_line: b.source_line,
+                    })
                 };
-                Ok(PropertyBinding {
-                    key: b.key.clone(),
-                    value: b.value.clone(),
-                    ns_env,
-                    source_line: b.source_line,
-                })
-            };
 
             match policy {
                 PropertyMergePolicy::LexicalInheritance => {
@@ -1347,7 +1356,9 @@ impl PropertyStore {
                         self.meta_mut()
                             .extend_from(other_meta, exclude.meta.as_deref());
                     }
-                    PropertyMergePolicy::FillMissing => self.meta_mut().extend_from(other_meta, None),
+                    PropertyMergePolicy::FillMissing => {
+                        self.meta_mut().extend_from(other_meta, None)
+                    }
                     PropertyMergePolicy::LexicalInheritance => {}
                 }
             }

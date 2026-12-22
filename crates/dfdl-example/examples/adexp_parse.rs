@@ -9,8 +9,8 @@
 //! ```
 
 use dfdl_example::{
-    compile_adexp_schema, infoset_to_xml, parse_adexp_message,
-    parse_and_validate_adexp_message, AdexpMessageView, ExampleError,
+    compile_adexp_schema, infoset_to_xml, parse_adexp_message, parse_and_validate_adexp_message,
+    AdexpMessageView, ExampleError,
 };
 use std::time::Instant;
 
@@ -45,13 +45,36 @@ fn main() -> Result<(), ExampleError> {
 
     println!("Extracted Summary:");
     println!("  Title:        {}", view_sam.title);
-    println!("  Callsign:     {}", view_sam.get_first("ARCID").unwrap_or(""));
-    println!("  Flight Plan:  {}", view_sam.get_first("IFPLID").unwrap_or(""));
-    println!("  Departure:    {}", view_sam.get_first("ADEP").unwrap_or(""));
-    println!("  Destination:  {}", view_sam.get_first("ADES").unwrap_or(""));
-    println!("  Date / EOBT:  {} / {}", view_sam.get_first("EOBD").unwrap_or(""), view_sam.get_first("EOBT").unwrap_or(""));
-    println!("  Target (CTOT):{}", view_sam.get_first("CTOT").unwrap_or(""));
-    println!("  Regulation:   {} (Cause: {})", view_sam.get_first("REGUL").unwrap_or(""), view_sam.get_first("REGCAUSE").unwrap_or(""));
+    println!(
+        "  Callsign:     {}",
+        view_sam.get_first("ARCID").unwrap_or("")
+    );
+    println!(
+        "  Flight Plan:  {}",
+        view_sam.get_first("IFPLID").unwrap_or("")
+    );
+    println!(
+        "  Departure:    {}",
+        view_sam.get_first("ADEP").unwrap_or("")
+    );
+    println!(
+        "  Destination:  {}",
+        view_sam.get_first("ADES").unwrap_or("")
+    );
+    println!(
+        "  Date / EOBT:  {} / {}",
+        view_sam.get_first("EOBD").unwrap_or(""),
+        view_sam.get_first("EOBT").unwrap_or("")
+    );
+    println!(
+        "  Target (CTOT):{}",
+        view_sam.get_first("CTOT").unwrap_or("")
+    );
+    println!(
+        "  Regulation:   {} (Cause: {})",
+        view_sam.get_first("REGUL").unwrap_or(""),
+        view_sam.get_first("REGCAUSE").unwrap_or("")
+    );
     println!("  Total Fields: {}\n", view_sam.fields.len());
 
     // 3. Sample CCAMS CAM message from Annex E.7.3
@@ -71,11 +94,27 @@ fn main() -> Result<(), ExampleError> {
 
     println!("Extracted Summary:");
     println!("  Title:        {}", view_cam.title);
-    println!("  Facility:     {}", view_cam.get_first("FAC").unwrap_or(""));
-    println!("  Callsign:     {}", view_cam.get_first("ARCID").unwrap_or(""));
-    println!("  Route:        {} -> {}", view_cam.get_first("ADEP").unwrap_or(""), view_cam.get_first("ADES").unwrap_or(""));
-    println!("  SSR Code:     {}", view_cam.get_first("SSRCODE").unwrap_or(""));
-    println!("  Timestamp:    {}\n", view_cam.get_first("TIMESTAMP").unwrap_or(""));
+    println!(
+        "  Facility:     {}",
+        view_cam.get_first("FAC").unwrap_or("")
+    );
+    println!(
+        "  Callsign:     {}",
+        view_cam.get_first("ARCID").unwrap_or("")
+    );
+    println!(
+        "  Route:        {} -> {}",
+        view_cam.get_first("ADEP").unwrap_or(""),
+        view_cam.get_first("ADES").unwrap_or("")
+    );
+    println!(
+        "  SSR Code:     {}",
+        view_cam.get_first("SSRCODE").unwrap_or("")
+    );
+    println!(
+        "  Timestamp:    {}\n",
+        view_cam.get_first("TIMESTAMP").unwrap_or("")
+    );
 
     // 4. Tag Occurrence Validation
     println!("--- Tag Occurrence Validation ---");
@@ -91,7 +130,10 @@ fn main() -> Result<(), ExampleError> {
 -ARCID AMC999
 -ADEP EGLL
 -ADES LMML"#;
-    println!("Message with invalid duplicate -ARCID tag:\n{}", duplicate_arcid_msg);
+    println!(
+        "Message with invalid duplicate -ARCID tag:\n{}",
+        duplicate_arcid_msg
+    );
     match parse_and_validate_adexp_message(&schema, duplicate_arcid_msg.as_bytes()) {
         Ok(_) => {
             return Err(ExampleError::Message(String::from(

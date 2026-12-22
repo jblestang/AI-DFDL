@@ -53,19 +53,18 @@
 extern crate alloc;
 use alloc::string::String;
 
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::expr::ast::ExprAst;
+use dfdl_core::expr::path::InfosetPath;
+use dfdl_types::types::QName;
 use dfdl_infoset::state::ElementState;
 use dfdl_infoset::tree::InfosetElement;
 use dfdl_infoset::value::DfdlValue;
-use dfdl_core::schema::semantic::{
-    EffectFlags, SemanticSchema, SemanticTerm, SemanticTermKind,
-};
-use dfdl_core::schema::types::{
+use dfdl_sir::semantic::{EffectFlags, SemanticSchema, SemanticTerm, SemanticTermKind};
+use dfdl_sir::types::{
     EscapeKind, GenerateEscapeBlock, LengthKind, LengthUnits, Representation, TextPadKind,
     TextTrimKind, Utf16Width,
 };
-use dfdl_core::types::{InfosetPath, QName};
+use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 
 use super::navigation::{calc_elem_value_length_bits, eval_ovc_for_path};
 use super::{bits_to_requested_units, eval_expr, navigation, unwrap_node_target, ExprContext};
@@ -149,7 +148,10 @@ pub(super) fn eval_value_or_content_length<'a>(
     // Evaluate the `lengthUnits` argument first so invalid unit strings fail eagerly.
     let req_units = parse_requested_units(fn_name, dfdl_core::util::get_checked(args, 1)?, ctx)?;
     // Unwrap transparent wrappers (such as `dfdlx:trace` or `if/then/else`) around the node path.
-    let target_arg = args.first().map(|a| unwrap_node_target(a, ctx)).transpose()?;
+    let target_arg = args
+        .first()
+        .map(|a| unwrap_node_target(a, ctx))
+        .transpose()?;
     // Non-path expressions have no infoset node identity and yield no measurable length.
     let Some(ExprAst::Path(path)) = target_arg else {
         return Ok(None);
@@ -158,6 +160,16 @@ pub(super) fn eval_value_or_content_length<'a>(
     // Canonicalize the target path against `ctx.current_path` and in-scope namespaces.
     let norm = normalize_target_path(path, ctx)?;
     let path_term_opt = lookup_target_term(ctx.schema, &norm);
+
+    // DFDL 1.0 §18.5.3 Table 66 Notes: elements computed by `dfdl:inputValueCalc` have
+    // no physical representation, so both `dfdl:valueLength` and `dfdl:contentLength` are 0.
+    if path_term_opt.is_some_and(|t| {
+        t.analysis
+            .local_effects
+            .contains(EffectFlags::HAS_INPUT_VALUE_CALC)
+    }) {
+        return Ok(Some(DfdlValue::Long(0)));
+    }
 
     // Fast-path: if an enclosing complex element on the parse stack already declares a
     // non-explicit-override length, return it directly before triggering circularity errors.
@@ -196,6 +208,14 @@ pub(super) fn eval_value_or_content_length<'a>(
                     .and_then(|id| sch.semantic_term(id))
             })
         });
+        // DFDL 1.0 §18.5.3 Table 66 Notes: `dfdl:inputValueCalc` elements have length 0.
+        if elem_term_opt.is_some_and(|t| {
+            t.analysis
+                .local_effects
+                .contains(EffectFlags::HAS_INPUT_VALUE_CALC)
+        }) {
+            return Ok(Some(DfdlValue::Long(0)));
+        }
         let is_complex = elem_term_opt
             .is_some_and(|t| matches!(&t.kind, SemanticTermKind::ComplexElement { .. }));
         // Resolve effective encoding (defaulting to UTF-8 when schema metadata is absent).
@@ -208,11 +228,7 @@ pub(super) fn eval_value_or_content_length<'a>(
         // UTF-16 is variable-width for length calculation when `utf16Width="variable"`.
         let is_var_width = elem_term_opt.is_some_and(|t| {
             enc.is_variable_width()
-                || (matches!(
-                    enc,
-                    dfdl_core::encoding::EncodingKind::Utf16Be
-                        | dfdl_core::encoding::EncodingKind::Utf16Le
-                ) && t.framing.utf16_width == Utf16Width::Variable)
+                || (enc.is_utf16() && t.framing.utf16_width == Utf16Width::Variable)
         });
         // DFDL §18.5.3 forbids `characters` length queries on complex elements using
         // variable-width encodings because byte-to-character mapping across children is ill-defined.
@@ -326,11 +342,12 @@ fn synthetic_explicit_bits(
         // Element must be either OVC-computed or required (`minOccurs > 0`) with a fallback
         // source (hidden group, default value, or `useNilForDefault`).
         let is_synth = t.is_element()
-            && (t.analysis.local_effects.contains(EffectFlags::HAS_OUTPUT_VALUE_CALC)
+            && (t
+                .analysis
+                .local_effects
+                .contains(EffectFlags::HAS_OUTPUT_VALUE_CALC)
                 || (t.min_occurs() > 0
-                    && (t.framing.is_hidden
-                        || t.default_value().is_some()
-                        || use_nil_default)));
+                    && (t.framing.is_hidden || t.default_value().is_some() || use_nil_default)));
         // Restrict to static binary explicit-bit lengths so dynamic or text lengths aren't guessed.
         if is_synth
             && t.framing.representation == Representation::Binary
@@ -416,10 +433,7 @@ fn parse_requested_units<'a>(
 /// # Normative References
 ///
 /// - [DFDL 1.0 §18.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570217) (Path Expressions)
-fn normalize_target_path<'a>(
-    path: &InfosetPath,
-    ctx: &ExprContext<'a>,
-) -> DFDLResult<InfosetPath> {
+fn normalize_target_path<'a>(path: &InfosetPath, ctx: &ExprContext<'a>) -> DFDLResult<InfosetPath> {
     match navigation::normalize_infoset_path(path, ctx, ctx.doc) {
         Ok(n) => Ok(n),
         // Preserve schema errors and suspension signals; fall back only on non-fatal misses.
@@ -452,8 +466,10 @@ fn lookup_target_term<'a>(
     schema.and_then(|sch| {
         // Exact path match disambiguates same-named local elements across different parents.
         sch.find_term_by_path(norm).or_else(|| {
-            norm.last_step()
-                .and_then(|s| sch.find_term_by_name(s.local_name()).and_then(|id| sch.semantic_term(id)))
+            norm.last_step().and_then(|s| {
+                sch.find_term_by_name(s.local_name())
+                    .and_then(|id| sch.semantic_term(id))
+            })
         })
     })
 }
@@ -496,35 +512,41 @@ fn lookup_enclosing_explicit_length(
     let norm_name = norm.last_step().map(|s| s.raw_target()).unwrap_or("");
     let norm_local = norm.last_step().map(|s| s.local_name()).unwrap_or("");
     // Search from innermost to outermost enclosing scope so the nearest match wins.
-    let (_, len, len_units, enc) = ctx.enclosing_lengths.iter().rev().find(|(enc_name, _, _, _)| {
-        if enc_name.starts_with('/') {
-            // Absolute enclosing path: compare step-by-step local names, stripping `[idx]` predicates.
-            let mut enc_steps = enc_name.split('/').filter(|s| !s.is_empty());
-            let mut norm_steps = norm.steps().iter().map(|s| s.local_name());
-            loop {
-                match (enc_steps.next(), norm_steps.next()) {
-                    (Some(a), Some(b)) => {
-                        let a_clean = a.split('[').next().unwrap_or(a);
-                        if a_clean != b {
-                            return false;
+    let (_, len, len_units, enc) =
+        ctx.enclosing_lengths
+            .iter()
+            .rev()
+            .find(|(enc_name, _, _, _)| {
+                if enc_name.starts_with('/') {
+                    // Absolute enclosing path: compare step-by-step local names, stripping `[idx]` predicates.
+                    let mut enc_steps = enc_name.split('/').filter(|s| !s.is_empty());
+                    let mut norm_steps = norm.steps().iter().map(|s| s.local_name());
+                    loop {
+                        match (enc_steps.next(), norm_steps.next()) {
+                            (Some(a), Some(b)) => {
+                                let a_clean = a.split('[').next().unwrap_or(a);
+                                if a_clean != b {
+                                    return false;
+                                }
+                            }
+                            (None, None) => return true,
+                            _ => return false,
                         }
                     }
-                    (None, None) => return true,
-                    _ => return false,
+                } else {
+                    // Relative/unqualified enclosing name: match raw QName or stripped local name.
+                    let enc_local = dfdl_types::types::QNameRef::parse(enc_name).local;
+                    enc_name == norm_name || enc_local == norm_local
                 }
-            }
-        } else {
-            // Relative/unqualified enclosing name: match raw QName or stripped local name.
-            let enc_local = dfdl_core::types::QNameRef::parse(enc_name).local;
-            enc_name == norm_name || enc_local == norm_local
-        }
-    })?;
+            })?;
     // Convert the enclosing entry's length from its declared units into total bits,
     // using saturating multiplication to prevent overflow on large explicit lengths.
     let bit_len = match len_units {
         LengthUnits::Bits => *len,
         LengthUnits::Bytes => len.saturating_mul(8),
-        LengthUnits::Characters => len.saturating_mul(dfdl_core::encoding::encoding_char_width_bits(enc)),
+        LengthUnits::Characters => {
+            len.saturating_mul(dfdl_core::encoding::encoding_char_width_bits(enc))
+        }
     };
     // Convert total enclosing bits into the caller's requested units (truncating partial units).
     let unit_bits = dfdl_core::encoding::encoding_char_width_bits(enc);
@@ -577,8 +599,9 @@ fn check_enclosing_length_circularity(
         || navigation::paths_refer_to_same_node(norm, ctx.current_path, ctx)
     {
         // Self-reference: check if the element itself has a dynamic/truncated length or is incomplete.
-        let is_self_length_calc = lookup_target_term(ctx.schema, norm)
-            .is_some_and(|term| term.framing.has_dynamic_length || term.framing.truncate_specified_length_string);
+        let is_self_length_calc = lookup_target_term(ctx.schema, norm).is_some_and(|term| {
+            term.framing.has_dynamic_length || term.framing.truncate_specified_length_string
+        });
         // An element is considered completed once it has a recorded location, a parsed/set
         // simple value/nil state, or materialized child nodes.
         let is_completed = ctx
@@ -598,13 +621,18 @@ fn check_enclosing_length_circularity(
         // Reject querying own length while evaluating the element's `dfdl:length` expression,
         // or before an element with dynamic/truncated length has completed.
         if ctx.evaluating_length_expr || (!is_completed && is_self_length_calc) {
-            let current_name = ctx.current_path.last_step().map(|s| s.local_name()).unwrap_or("");
+            let current_name = ctx
+                .current_path
+                .last_step()
+                .map(|s| s.local_name())
+                .unwrap_or("");
             let msg = alloc::format!(
                 "Runtime Schema Definition Error: Value length unknown: cannot evaluate dfdl:valueLength for element '{}' while evaluating its length expression",
                 current_name
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg)
-                .into_suspension_retryable());
+            return Err(
+                DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg).into_suspension_retryable()
+            );
         }
         // Any still-incomplete self-reference falls through to the enclosing-length error below.
         !is_completed
@@ -620,7 +648,11 @@ fn check_enclosing_length_circularity(
         } else {
             alloc::format!("ex:{}", elem_name)
         };
-        let current_name = ctx.current_path.last_step().map(|s| s.local_name()).unwrap_or("");
+        let current_name = ctx
+            .current_path
+            .last_step()
+            .map(|s| s.local_name())
+            .unwrap_or("");
         // Match Daffodil's diagnostic distinction between content-length and value-length unknowns.
         let kind_label = if fn_name == "contentLength" {
             "Content length unknown - Content Length"
@@ -632,8 +664,9 @@ fn check_enclosing_length_circularity(
             "Runtime Schema Definition Error: Expression Evaluation Error in '{}': {} cannot be computed for enclosing element '{}'",
             current_name, kind_label, qname
         );
-        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg)
-            .into_suspension_retryable());
+        return Err(
+            DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg).into_suspension_retryable()
+        );
     }
     Ok(())
 }
@@ -791,12 +824,9 @@ fn try_length_shortcut(target: &LengthTarget<'_>, ctx: &ExprContext<'_>) -> Opti
                 s.clone()
             };
             // Fixed-width UTF-16 counts 16-bit code units (surrogate pairs count as 2).
-            let utf16_fixed = target.term.is_some_and(|t| {
-                matches!(
-                    target.enc,
-                    dfdl_core::encoding::EncodingKind::Utf16Be | dfdl_core::encoding::EncodingKind::Utf16Le
-                ) && t.framing.utf16_width == Utf16Width::Fixed
-            });
+            let utf16_fixed = target
+                .term
+                .is_some_and(|t| target.enc.is_fixed_utf16(t.framing.utf16_width == Utf16Width::Fixed));
             let char_count = if utf16_fixed {
                 text.encode_utf16().count()
             } else {
@@ -822,11 +852,14 @@ fn try_length_shortcut(target: &LengthTarget<'_>, ctx: &ExprContext<'_>) -> Opti
     // Shortcut 3: use recorded `(start_bit, bit_len)` location from parsing when available.
     let (elem_start, bit_len) = elem.location?;
     let unit_bits = dfdl_core::encoding::encoding_char_width_bits(target.enc).max(1);
-    let is_explicit_complex =
-        target.term.is_some_and(|t| t.framing.length_kind == LengthKind::Explicit);
+    let is_explicit_complex = target
+        .term
+        .is_some_and(|t| t.framing.length_kind == LengthKind::Explicit);
     // Variable-width scalar character counts cannot be derived by dividing `bit_len` by `unit_bits`.
     if target.req_units == LengthUnits::Characters && target.is_var_width && !target.is_complex {
-        return Some(DfdlValue::Long(measure_var_width_scalar_chars(target, bit_len, ctx)));
+        return Some(DfdlValue::Long(measure_var_width_scalar_chars(
+            target, bit_len, ctx,
+        )));
     }
 
     // For `valueLength` of an explicit-length complex element, trailing unused space inside the
@@ -1050,25 +1083,23 @@ fn measure_dynamic_element_length(
     // the injected `ContentLengthMeasurer` (supplied by `dfdl-unparser`).
     if !elem.children.is_empty() || target.is_complex {
         if let (Some(sch), Some(measurer)) = (ctx.schema, ctx.content_length_measurer) {
-            match measurer.measure_element_content_bits(
-                &crate::context::MeasurementRequest {
-                    schema: sch,
-                    doc: ctx.doc,
-                    elem,
-                    path: target.norm,
-                    vmap: ctx.variable_map,
-                    cache: ctx.content_length_cache,
-                    include_element_unused: include_unused,
-                    start_bit_offset: start_bit_off,
-                    occurs_index: target_occurs_idx,
-                    in_array_context: target_in_array,
-                    ovc_values: ctx.ovc_values,
-                    unparsed_start_bits: ctx.unparsed_start_bits,
-                    in_scope_namespaces: ctx.in_scope_namespaces,
-                    function_registry: ctx.function_registry,
-                    layer_registry: ctx.layer_registry,
-                },
-            ) {
+            match measurer.measure_element_content_bits(&crate::context::MeasurementRequest {
+                schema: sch,
+                doc: ctx.doc,
+                elem,
+                path: target.norm,
+                vmap: ctx.variable_map,
+                cache: ctx.content_length_cache,
+                include_element_unused: include_unused,
+                start_bit_offset: start_bit_off,
+                occurs_index: target_occurs_idx,
+                in_array_context: target_in_array,
+                ovc_values: ctx.ovc_values,
+                unparsed_start_bits: ctx.unparsed_start_bits,
+                in_scope_namespaces: ctx.in_scope_namespaces,
+                function_registry: ctx.function_registry,
+                layer_registry: ctx.layer_registry,
+            }) {
                 Ok(bits) => {
                     return Ok(Some(DfdlValue::Long(bits_to_requested_units(
                         bits,
@@ -1164,7 +1195,9 @@ fn measure_dynamic_element_length(
                 } else {
                     measurer
                         .measure_element_content_bits(&meas_req)
-                        .map(|bits| bits_to_requested_units(bits, target.req_units, unit_bits, false))
+                        .map(|bits| {
+                            bits_to_requested_units(bits, target.req_units, unit_bits, false)
+                        })
                 };
                 match meas_res {
                     Ok(res_len) => return Ok(Some(DfdlValue::Long(res_len))),

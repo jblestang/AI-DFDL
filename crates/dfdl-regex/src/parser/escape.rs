@@ -63,7 +63,7 @@ impl<'a> Parser<'a> {
         // Record the byte offset of '\' so all diagnostics point to the start of the escape.
         let esc_offset = self.pos;
         let _ = self.next_char(); // consume '\'
-        // Fail early if '\' appears at the very end of the pattern.
+                                  // Fail early if '\' appears at the very end of the pattern.
         let Some(ch) = self.peek_char() else {
             return Err(RegexError::syntax(
                 format!("Trailing backslash near index {esc_offset}"),
@@ -337,16 +337,14 @@ impl<'a> Parser<'a> {
             // Word characters (\w, \W) record a DFDL Section 19 portability warning.
             'w' => {
                 let _ = self.next_char();
-                self.warnings.push(RegexWarning::WordClassPortability {
-                    offset: esc_offset,
-                });
+                self.warnings
+                    .push(RegexWarning::WordClassPortability { offset: esc_offset });
                 perl_word()
             }
             'W' => {
                 let _ = self.next_char();
-                self.warnings.push(RegexWarning::WordClassPortability {
-                    offset: esc_offset,
-                });
+                self.warnings
+                    .push(RegexWarning::WordClassPortability { offset: esc_offset });
                 let mut c = perl_word();
                 c.negate();
                 c
@@ -756,7 +754,11 @@ impl<'a> Parser<'a> {
     ///
     /// # Normative References
     /// - [DFDL 1.0 §19](https://daffodil.apache.org/docs/dfdl/#_Toc62570229)
-    pub(super) fn read_exact_hex(&mut self, digits: usize, err_offset: usize) -> Result<u32, RegexError> {
+    pub(super) fn read_exact_hex(
+        &mut self,
+        digits: usize,
+        err_offset: usize,
+    ) -> Result<u32, RegexError> {
         let mut val: u32 = 0;
         // Consume each required nibble in big-endian order.
         for _ in 0..digits {

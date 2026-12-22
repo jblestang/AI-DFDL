@@ -64,9 +64,13 @@ use dfdl_core::kernel::layer::{Layer, LayerParseContext, LayerParseInput, LayerU
 /// - [DFDL 1.0 §11.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570134)
 /// - [DFDL 1.0 §12](https://daffodil.apache.org/docs/dfdl/#_Toc62570143)
 /// - [Apache Daffodil Layers](https://daffodil.apache.org/layers/)
-fn resolve_boundary_mark_bytes(variable_map: &VariableMap) -> DFDLResult<(Vec<u8>, usize)> {
-    // Require a non-empty string value for the `boundaryMark` DFDL layer variable.
-    let mark = match variable_map.get_variable("boundaryMark") {
+fn resolve_boundary_mark_bytes(
+    variable_map: &VariableMap,
+    is_parsing: bool,
+) -> DFDLResult<(Vec<u8>, usize)> {
+    // Require a validated non-empty string value for the `boundaryMark` DFDL layer variable.
+    let mark_val = variable_map.read_variable_opt("boundaryMark", is_parsing)?;
+    let mark = match mark_val.as_ref() {
         Some(DfdlValue::String(s)) if !s.is_empty() => s.as_str(),
         _ => {
             return Err(DFDLError::new_static(
@@ -77,7 +81,8 @@ fn resolve_boundary_mark_bytes(variable_map: &VariableMap) -> DFDLResult<(Vec<u8
     };
     // Resolve optional `layerEncoding`, defaulting to UTF-8 when absent or blank,
     // and rejecting non-string values cleanly.
-    let enc = match variable_map.get_variable("layerEncoding") {
+    let enc_val = variable_map.read_variable_opt("layerEncoding", is_parsing)?;
+    let enc = match enc_val.as_ref() {
         Some(DfdlValue::String(enc_name)) if !enc_name.trim().is_empty() => {
             EncodingKind::try_parse_name(enc_name).ok_or_else(|| {
                 DFDLError::new(
@@ -155,7 +160,7 @@ impl Layer for BoundaryMarkLayer {
         raw_bytes: &[u8],
         ctx: &mut LayerParseContext<'_>,
     ) -> DFDLResult<LayerParseInput> {
-        let (mark_bytes, code_unit_bytes) = resolve_boundary_mark_bytes(ctx.variable_map)?;
+        let (mark_bytes, code_unit_bytes) = resolve_boundary_mark_bytes(ctx.variable_map, true)?;
 
         // Scan raw_bytes in code_unit_bytes increments until the encoded delimiter matches.
         let mut offset = 0usize;
@@ -164,9 +169,21 @@ impl Layer for BoundaryMarkLayer {
                 == Some(mark_bytes.as_slice())
             {
                 // Limit inner sequence to [0..offset*8) bits and skip the marker bits afterward.
+                let bit_limit = offset.checked_mul(8).ok_or_else(|| {
+                    DFDLError::new_static(
+                        DFDLErrorKind::ImplementationLimit,
+                        "Implementation Limit: boundaryMark bit limit overflow",
+                    )
+                })?;
+                let post_skip_bits = mark_bytes.len().checked_mul(8).ok_or_else(|| {
+                    DFDLError::new_static(
+                        DFDLErrorKind::ImplementationLimit,
+                        "Implementation Limit: boundaryMark skip bit length overflow",
+                    )
+                })?;
                 return Ok(LayerParseInput::InPlace {
-                    bit_limit: Some(offset.saturating_mul(8)),
-                    post_skip_bits: Some(mark_bytes.len().saturating_mul(8)),
+                    bit_limit: Some(bit_limit),
+                    post_skip_bits: Some(post_skip_bits),
                 });
             }
             offset = offset.saturating_add(code_unit_bytes);
@@ -189,9 +206,56 @@ impl Layer for BoundaryMarkLayer {
         buffer: &mut Vec<u8>,
         ctx: &mut LayerUnparseContext<'_>,
     ) -> DFDLResult<()> {
-        // Resolve the delimiter bytes using the active layer variables and emit after sequence data.
-        let (mark_bytes, _) = resolve_boundary_mark_bytes(ctx.variable_map)?;
+        // Resolve delimiter bytes and reject payloads that already contain the boundary mark
+        // (which would otherwise truncate prematurely on re-parse).
+        let (mark_bytes, code_unit_bytes) = resolve_boundary_mark_bytes(ctx.variable_map, false)?;
+        let mut offset = 0usize;
+        while offset.saturating_add(mark_bytes.len()) <= buffer.len() {
+            if buffer.get(offset..offset.saturating_add(mark_bytes.len()))
+                == Some(mark_bytes.as_slice())
+            {
+                return Err(DFDLError::new_static(
+                    DFDLErrorKind::Unparse,
+                    "Unparse Error: boundaryMark payload contains the boundaryMark delimiter",
+                ));
+            }
+            offset = offset.saturating_add(code_unit_bytes);
+        }
+        buffer.try_reserve(mark_bytes.len()).map_err(|_| {
+            DFDLError::new_static(
+                DFDLErrorKind::ImplementationLimit,
+                "Implementation Limit: Memory allocation failed appending boundaryMark",
+            )
+        })?;
         buffer.extend_from_slice(&mark_bytes);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dfdl_core::infoset::value::DfdlSimpleType;
+    use dfdl_core::types::QName;
+
+    /// Regression test for `AUD-009`: reject boundaryMark embedded in unparse payload.
+    #[test]
+    fn test_aud009_boundary_mark_unparse_rejects_embedded_mark() {
+        let layer = BoundaryMarkLayer;
+        let mut vars = VariableMap::new();
+        vars.define_variable(
+            QName::local("boundaryMark"),
+            DfdlSimpleType::String,
+            Some(DfdlValue::String(alloc::string::String::from("END"))),
+        );
+        let mut u_ctx = LayerUnparseContext {
+            variable_map: &mut vars,
+            bit_length: 0,
+        };
+        let mut buf = b"helloENDworld".to_vec();
+        assert!(matches!(
+            layer.unparse_transform(&mut buf, &mut u_ctx),
+            Err(ref e) if e.kind == DFDLErrorKind::Unparse
+        ));
     }
 }

@@ -1,0 +1,65 @@
+[package]
+name = "dfdl-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+dfdl-core = { path = "../crates/dfdl-core", features = ["std"] }
+dfdl-infoset = { path = "../crates/dfdl-infoset", features = ["std"] }
+dfdl-io = { path = "../crates/dfdl-io", features = ["std"] }
+dfdl-kernel = { path = "../crates/dfdl-kernel", features = ["std"] }
+dfdl-layers = { path = "../crates/dfdl-layers", features = ["std"] }
+dfdl-parser = { path = "../crates/dfdl-parser", features = ["std"] }
+dfdl-regex = { path = "../crates/dfdl-regex", features = ["std"] }
+dfdl-schema = { path = "../crates/dfdl-schema" }
+dfdl-sir = { path = "../crates/dfdl-sir", features = ["std"] }
+dfdl-unparser = { path = "../crates/dfdl-unparser", features = ["std"] }
+dfdl-validator = { path = "../crates/dfdl-validator", features = ["std"] }
+dfdl-xml = { path = "../crates/dfdl-xml" }
+
+[[bin]]
+name = "fuzz_xml"
+path = "fuzz_targets/fuzz_xml.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_schema"
+path = "fuzz_targets/fuzz_schema.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_parser"
+path = "fuzz_targets/fuzz_parser.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_regex"
+path = "fuzz_targets/fuzz_regex.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_layers"
+path = "fuzz_targets/fuzz_layers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_differential_parity"
+path = "fuzz_targets/fuzz_differential_parity.rs"
+test = false
+doc = false
+bench = false

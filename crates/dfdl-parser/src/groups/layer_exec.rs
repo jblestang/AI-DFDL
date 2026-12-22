@@ -43,10 +43,10 @@ use alloc::vec::Vec;
 use super::super::ParserEngine;
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::infoset::InfosetBuilder;
-use dfdl_core::schema::semantic::{
+use dfdl_sir::semantic::{
     SemanticSchema, SemanticTerm, SemanticTermKind, SequenceMemberPlan, SequencePlan,
 };
-use dfdl_core::schema::types::SeparatorPosition;
+use dfdl_sir::types::SeparatorPosition;
 
 /// Finds the local name of the first required leaf element (`min_occurs > 0`) inside
 /// `members` up to a bounded recursion depth.
@@ -90,11 +90,9 @@ fn first_required_leaf_name<'b>(
                 // to the innermost required scalar field when available.
                 if let Some(ct) = schema.semantic_term(*child_id) {
                     if let SemanticTermKind::Sequence(cseq) = &ct.kind {
-                        if let Some(found) = first_required_leaf_name(
-                            schema,
-                            &cseq.members,
-                            depth.saturating_add(1),
-                        ) {
+                        if let Some(found) =
+                            first_required_leaf_name(schema, &cseq.members, depth.saturating_add(1))
+                        {
                             return Some(found);
                         }
                     }
@@ -209,7 +207,10 @@ impl<'a> ParserEngine<'a> {
         let Some(layer) = self.find_layer(layer_name) else {
             return Err(DFDLError::new(
                 DFDLErrorKind::SchemaDefinition,
-                &alloc::format!("Schema Definition Error: Layer '{}' is not registered", layer_name),
+                &alloc::format!(
+                    "Schema Definition Error: Layer '{}' is not registered",
+                    layer_name
+                ),
             ));
         };
 
@@ -231,14 +232,15 @@ impl<'a> ParserEngine<'a> {
         if let Some(max_b) = layer.max_input_bytes(active_vmap) {
             rem_bytes = rem_bytes.min(max_b);
         }
-        // Enforce global schema/layer buffer limit to prevent unbounded allocations.
-        let max_layer_bytes = dfdl_core::limits::ResourceLimits::default().max_schema_bytes;
+        // Enforce caller-configured schema/layer buffer limit to prevent unbounded allocations (`AUD-F09`).
+        let max_layer_bytes = self.limits.max_schema_bytes;
         if rem_bytes > max_layer_bytes {
             return Err(DFDLError::new(
                 DFDLErrorKind::ImplementationLimit,
                 &alloc::format!(
                     "Implementation Limit: Layer buffer {} bytes exceeds limit ({} bytes)",
-                    rem_bytes, max_layer_bytes
+                    rem_bytes,
+                    max_layer_bytes
                 ),
             ));
         }
@@ -277,13 +279,19 @@ impl<'a> ParserEngine<'a> {
             };
             if rem_bytes == 0 {
                 // Skip buffer peek/read when zero bytes are available or requested (`Some(0)`).
-                (layer.parse_wrap(&[], &mut ctx).map_err(&wrap_layer_err)?, 0usize)
-            } else if let Some(peeked) =
-                reader.peek_bytes(rem_bytes).filter(|s| s.len() == rem_bytes)
+                (
+                    layer.parse_wrap(&[], &mut ctx).map_err(&wrap_layer_err)?,
+                    0usize,
+                )
+            } else if let Some(peeked) = reader
+                .peek_bytes(rem_bytes)
+                .filter(|s| s.len() == rem_bytes)
             {
                 // Zero-copy path: borrow aligned contiguous slice directly from BitReader
                 (
-                    layer.parse_wrap(peeked, &mut ctx).map_err(&wrap_layer_err)?,
+                    layer
+                        .parse_wrap(peeked, &mut ctx)
+                        .map_err(&wrap_layer_err)?,
                     rem_bytes,
                 )
             } else {
@@ -355,8 +363,8 @@ impl<'a> ParserEngine<'a> {
                 // and isolate delimiter/terminator stacks and sibling state across the layer.
                 let saved_layer_origin = self.layer_bit_origin;
                 self.layer_bit_origin = start_pos;
-                let saved_delims = core::mem::take(&mut self.in_scope_delimiters);
-                let saved_terms = core::mem::take(&mut self.in_scope_terminators);
+                let saved_delims = core::mem::take(&mut self.delim_scope.in_scope_delimiters);
+                let saved_terms = core::mem::take(&mut self.delim_scope.in_scope_terminators);
                 let saved_following = self.has_following_enclosing_sibling;
                 self.has_following_enclosing_sibling = false;
                 // Push the sequence's own separator into the freshly isolated delimiter stack so
@@ -373,8 +381,8 @@ impl<'a> ParserEngine<'a> {
                 let res = self.parse_sequence_members(term, seq, builder, sep_opt, sep_pos, 0);
                 // Unconditionally restore saved layer origin and delimiter/sibling state.
                 self.layer_bit_origin = saved_layer_origin;
-                self.in_scope_delimiters = saved_delims;
-                self.in_scope_terminators = saved_terms;
+                self.delim_scope.in_scope_delimiters = saved_delims;
+                self.delim_scope.in_scope_terminators = saved_terms;
                 self.has_following_enclosing_sibling = saved_following;
 
                 // Restore the outer bit limit before advancing past unread layer padding/boundary bits.
@@ -479,7 +487,10 @@ impl<'a> ParserEngine<'a> {
         };
         // Prevent `dfdl:documentFinalTerminatorCanBeMissing` from firing inside the layer
         // when unread bytes remain in the enclosing input stream past the layer boundary.
-        if !self.reader.reaches_document_eof_after_bytes(layer_end_orig_bytes) {
+        if !self
+            .reader
+            .reaches_document_eof_after_bytes(layer_end_orig_bytes)
+        {
             sub_reader.set_not_document_eof(true);
         }
         // Execute the inner sequence in an isolated sub-engine with fresh delimiter stacks.
@@ -503,10 +514,7 @@ impl<'a> ParserEngine<'a> {
                 // for the number of decoded bytes read by `sub_reader`.
                 let sub_consumed_bits = sub_reader.position().0;
                 let sub_consumed_bytes = (sub_consumed_bits.saturating_add(7)) / 8;
-                let orig_consumed = offsets
-                    .get(sub_consumed_bytes)
-                    .copied()
-                    .unwrap_or(raw_len);
+                let orig_consumed = offsets.get(sub_consumed_bytes).copied().unwrap_or(raw_len);
                 self.reader.skip_bits(orig_consumed.saturating_mul(8))?;
             } else if let Some(consumed) = orig_consumed_bytes {
                 // Fixed-consumption layer (e.g., explicit boundary/header): skip `consumed` bytes,

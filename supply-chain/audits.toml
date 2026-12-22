@@ -1,4 +1,204 @@
 
 # cargo-vet audits file
 
-[audits]
+[criteria.panic-free]
+description = """
+Verified free of reachable panics in non-test production runtime code under
+AI-DFDL's active features: no unguarded unwrap/expect/panic!/todo!/
+unimplemented!/unreachable!, unchecked indexing/slicing, or unbounded
+recursion on untrusted inputs.
+"""
+
+[criteria.security-reviewed]
+description = """
+Audited for supply-chain and runtime security: no malicious or obfuscated code,
+clean build.rs and proc-macro behavior, zero known RustSec advisories, unsafe
+blocks reviewed or #![forbid(unsafe_code)], and untrusted-input DoS /
+memory-safety boundaries assessed.
+"""
+
+[[audits.adler2]]
+who = "AI-DFDL automated+manual dependency audit (2026-12-22)"
+criteria = ["safe-to-deploy", "security-reviewed", "panic-free"]
+version = "2.0.1"
+notes = "#![no_std], #![forbid(unsafe_code)], 164 non-test LOC. 0 unwrap/expect/panic/unreachable. algo.rs slice splits (chunks_exact(4)) and u32 arithmetic (CHUNK_SIZE=5552*4 mod 65521) verified overflow- and bounds-safe."
+
+[[audits.core_maths]]
+who = "AI-DFDL automated+manual dependency audit (2026-12-22)"
+criteria = ["safe-to-deploy", "security-reviewed", "panic-free"]
+version = "0.1.1"
+notes = "#![no_std], 412 non-test LOC. Pure thin wrappers delegating to libm. 0 unsafe, 0 unwrap/expect/panic/unreachable. (Transitive libm 0.2.16 audited separately via exemption.)"
+
+[[audits.cranelift]]
+who = "AI-DFDL automated+manual dependency audit (2026-12-22)"
+criteria = ["safe-to-deploy", "security-reviewed"]
+version = "0.137.1"
+notes = "#![no_std], 36 non-test LOC. Pure re-export umbrella crate; 0 unsafe, 0 panics. Host-only JIT stack excluded from panic-free."
+
+[[audits.cranelift-codegen-shared]]
+who = "AI-DFDL automated+manual dependency audit (2026-12-22)"
+criteria = ["safe-to-deploy", "security-reviewed"]
+version = "0.137.1"
+notes = "#![no_std], 26 non-test LOC. Shared constants/enums for Cranelift codegen and meta. 0 unsafe, 0 panics. Host-only."
+
+[[audits.cranelift-control]]
+who = "AI-DFDL automated+manual dependency audit (2026-12-22)"
+criteria = ["safe-to-deploy", "security-reviewed"]
+version = "0.137.1"
+notes = "#![no_std], 137 non-test LOC. Zero-sized control plane when chaos feature is disabled (default in dfdl-jit). Host-only."
+
+[[audits.equivalent]]
+who = "AI-DFDL automated+manual dependency audit (2026-12-22)"
+criteria = ["safe-to-deploy", "security-reviewed", "panic-free"]
+version = "1.0.3"
+notes = "#![no_std], 29 non-test LOC. Pure Equivalent/Comparable marker trait definitions; 0 unsafe, 0 panics."
+
+[[audits.heck]]
+who = "AI-DFDL automated+manual dependency audit (2026-12-22)"
+criteria = ["safe-to-run", "security-reviewed"]
+version = "0.5.0"
+notes = "#![no_std], #![forbid(unsafe_code)], 301 non-test LOC. Build-time case conversion; 0 unsafe, 0 panics."
+
+[[audits.icu_calendar_data]]
+who = "AI-DFDL automated+manual dependency audit (2026-12-22)"
+criteria = ["safe-to-deploy", "security-reviewed", "panic-free"]
+version = "2.4.0"
+notes = "#![no_std] baked CLDR 49.0.0 data crate (24 LOC wrapper, 11-line build.rs checking only ICU4X_DATA_DIR). 0 unsafe, 0 panics."
+
+[[audits.icu_datetime_data]]
+who = "AI-DFDL automated+manual dependency audit (2026-12-22)"
+criteria = ["safe-to-deploy", "security-reviewed", "panic-free"]
+version = "2.4.0"
+notes = "#![no_std] baked CLDR 49.0.0 data crate (24 LOC wrapper, 11-line build.rs checking only ICU4X_DATA_DIR). 0 unsafe, 0 panics."
+
+[[audits.icu_decimal_data]]
+who = "AI-DFDL automated+manual dependency audit (2026-12-22)"
+criteria = ["safe-to-deploy", "security-reviewed", "panic-free"]
+version = "2.4.0"
+notes = "#![no_std] baked CLDR 49.0.0 data crate (24 LOC wrapper, 11-line build.rs checking only ICU4X_DATA_DIR). 0 unsafe, 0 panics."
+
+[[audits.icu_locale_fallback]]
+who = "AI-DFDL automated+manual dependency audit (2026-12-22)"
+criteria = ["safe-to-deploy", "security-reviewed", "panic-free"]
+version = "2.4.0"
+notes = "#![no_std], denies clippy::{indexing_slicing,unwrap_used,expect_used,panic}, 427 non-test LOC. 0 unwrap/expect/panic/unreachable. Single unsafe covariant lifetime transmute in const new() (src/lib.rs:149)."
+
+[[audits.icu_locale_fallback_data]]
+who = "AI-DFDL automated+manual dependency audit (2026-12-22)"
+criteria = ["safe-to-deploy", "security-reviewed", "panic-free"]
+version = "2.4.0"
+notes = "#![no_std] baked CLDR 49.0.0 data crate (24 LOC wrapper, 11-line build.rs checking only ICU4X_DATA_DIR). 0 unsafe, 0 panics."
+
+[[audits.icu_plurals_data]]
+who = "AI-DFDL automated+manual dependency audit (2026-12-22)"
+criteria = ["safe-to-deploy", "security-reviewed", "panic-free"]
+version = "2.4.0"
+notes = "#![no_std] baked CLDR 49.0.0 data crate (24 LOC wrapper, 11-line build.rs checking only ICU4X_DATA_DIR). 0 unsafe, 0 panics."
+
+[[audits.icu_time_data]]
+who = "AI-DFDL automated+manual dependency audit (2026-12-22)"
+criteria = ["safe-to-deploy", "security-reviewed", "panic-free"]
+version = "2.4.0"
+notes = "#![no_std] baked CLDR 49.0.0 data crate (24 LOC wrapper, 11-line build.rs checking only ICU4X_DATA_DIR). 0 unsafe, 0 panics."
+
+[[audits.jiff-tzdb]]
+who = "AI-DFDL automated+manual dependency audit (2026-12-22)"
+criteria = ["safe-to-deploy", "security-reviewed"]
+version = "1.0.0"
+notes = "Pure embedded IANA TZif data (lib.rs 205 lines, tzname.rs 602 lines). 0 unsafe, 0 unwrap/expect/panic/unreachable. Kept out of panic-free due to direct slice indexing on static tables at lib.rs:126-127."
+
+[[audits.pest_derive]]
+who = "AI-DFDL automated+manual dependency audit (2026-12-22)"
+criteria = ["safe-to-run", "security-reviewed"]
+version = "2.9.2"
+notes = "12-LOC proc-macro shim delegating to pest_generator::derive_parser. 0 unsafe, 0 direct filesystem/network/env I/O."
+
+[[audits.potential_utf]]
+who = "AI-DFDL automated+manual dependency audit (2026-12-22)"
+criteria = ["safe-to-deploy", "security-reviewed", "panic-free"]
+version = "0.1.6"
+notes = "#![no_std], denies clippy::{indexing_slicing,unwrap_used,expect_used,panic}, 430 non-test LOC. 0 unwrap/expect/panic/unreachable. 9 unsafe sites reviewed (Utf8Error boundary get_unchecked, #[repr(transparent)] casts, EqULE)."
+
+[[audits.stable_deref_trait]]
+who = "AI-DFDL automated+manual dependency audit (2026-12-22)"
+criteria = ["safe-to-deploy", "security-reviewed", "panic-free"]
+version = "1.2.1"
+notes = "#![no_std], 68 non-test LOC (full file reviewed). Pure unsafe marker traits StableDeref/CloneStableDeref with std/alloc impls; 0 functions, 0 panics."
+
+[[audits.windows-link]]
+who = "AI-DFDL automated+manual dependency audit (2026-12-22)"
+criteria = ["safe-to-deploy", "security-reviewed", "panic-free"]
+version = "0.2.1"
+notes = "#![no_std], 33 non-test LOC (full file reviewed). Pure link! macro wrapper; 0 unsafe, 0 panics."
+
+[[audits.windows-targets]]
+who = "AI-DFDL automated+manual dependency audit (2026-12-22)"
+criteria = ["safe-to-deploy", "security-reviewed"]
+version = "0.52.6"
+notes = "#![no_std], 43 non-test LOC. Empty target-gated re-export crate for Windows import libs; 0 unsafe, 0 panics."
+
+[[audits.windows_aarch64_gnullvm]]
+who = "AI-DFDL automated+manual dependency audit (2026-12-22)"
+criteria = ["safe-to-deploy", "security-reviewed"]
+version = "0.52.6"
+notes = "Windows import-lib stub crate (1 LOC src, 8-line build.rs setting rustc-link-search)."
+
+[[audits.windows_aarch64_msvc]]
+who = "AI-DFDL automated+manual dependency audit (2026-12-22)"
+criteria = ["safe-to-deploy", "security-reviewed"]
+version = "0.52.6"
+notes = "Windows import-lib stub crate (1 LOC src, 8-line build.rs setting rustc-link-search)."
+
+[[audits.windows_i686_gnu]]
+who = "AI-DFDL automated+manual dependency audit (2026-12-22)"
+criteria = ["safe-to-deploy", "security-reviewed"]
+version = "0.52.6"
+notes = "Windows import-lib stub crate (1 LOC src, 8-line build.rs setting rustc-link-search)."
+
+[[audits.windows_i686_gnullvm]]
+who = "AI-DFDL automated+manual dependency audit (2026-12-22)"
+criteria = ["safe-to-deploy", "security-reviewed"]
+version = "0.52.6"
+notes = "Windows import-lib stub crate (1 LOC src, 8-line build.rs setting rustc-link-search)."
+
+[[audits.windows_i686_msvc]]
+who = "AI-DFDL automated+manual dependency audit (2026-12-22)"
+criteria = ["safe-to-deploy", "security-reviewed"]
+version = "0.52.6"
+notes = "Windows import-lib stub crate (1 LOC src, 8-line build.rs setting rustc-link-search)."
+
+[[audits.windows_x86_64_gnu]]
+who = "AI-DFDL automated+manual dependency audit (2026-12-22)"
+criteria = ["safe-to-deploy", "security-reviewed"]
+version = "0.52.6"
+notes = "Windows import-lib stub crate (1 LOC src, 8-line build.rs setting rustc-link-search)."
+
+[[audits.windows_x86_64_gnullvm]]
+who = "AI-DFDL automated+manual dependency audit (2026-12-22)"
+criteria = ["safe-to-deploy", "security-reviewed"]
+version = "0.52.6"
+notes = "Windows import-lib stub crate (1 LOC src, 8-line build.rs setting rustc-link-search)."
+
+[[audits.windows_x86_64_msvc]]
+who = "AI-DFDL automated+manual dependency audit (2026-12-22)"
+criteria = ["safe-to-deploy", "security-reviewed"]
+version = "0.52.6"
+notes = "Windows import-lib stub crate (1 LOC src, 8-line build.rs setting rustc-link-search)."
+
+[[audits.xmlparser]]
+who = "AI-DFDL automated+manual dependency audit (2026-12-22)"
+criteria = ["safe-to-deploy", "security-reviewed", "panic-free"]
+version = "0.13.6"
+notes = "#![no_std], #![forbid(unsafe_code)], 1292 non-test LOC. Single unwrap at src/stream.rs:234 (str::from_utf8) verified reachable only on 6 static ASCII literals in lib.rs; curr_byte_unchecked/next_byte guarded by bounds checks."
+
+[[audits.zerofrom]]
+who = "AI-DFDL automated+manual dependency audit (2026-12-22)"
+criteria = ["safe-to-deploy", "security-reviewed", "panic-free"]
+version = "0.1.8"
+notes = "#![no_std], denies clippy::{indexing_slicing,unwrap_used,expect_used,panic}, 211 non-test LOC. 0 unsafe, 0 unwrap/expect/panic/unreachable/assert."
+
+[[audits.zerofrom-derive]]
+who = "AI-DFDL automated+manual dependency audit (2026-12-22)"
+criteria = ["safe-to-run", "security-reviewed"]
+version = "0.1.8"
+notes = "272-LOC proc-macro, denies clippy::{indexing_slicing,unwrap_used,expect_used,panic}. 0 unsafe, 0 unwrap/expect/panic, 0 filesystem/network/env I/O."

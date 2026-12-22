@@ -44,15 +44,17 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use dfdl_core::schema::common::*;
-use dfdl_core::schema::common::CompiledEscapeScheme;
-pub use dfdl_core::schema::common::SimpleTypeFacets;
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_infoset::value::{DfdlSimpleType, DfdlValue};
 use dfdl_io::io::traits::{BitOrder, ByteOrder};
+use dfdl_sir::common::CompiledEscapeScheme;
+pub use dfdl_sir::common::SimpleTypeFacets;
+use dfdl_sir::common::*;
+use dfdl_types::error::DFDLError;
+#[cfg(any(test, feature = "test-helpers"))]
+use dfdl_types::error::{DFDLErrorKind, DFDLResult};
 use dfdl_types::QName;
 
-pub use dfdl_core::schema::types::{DfdlProp, DfdlPropExpr};
+pub use dfdl_sir::types::{DfdlProp, DfdlPropExpr};
 
 /// Cold calendar-specific DFDL format properties, boxed inside `ResolvedProperties`.
 ///
@@ -235,7 +237,7 @@ impl Default for BooleanProperties {
     }
 }
 
-pub use dfdl_core::schema::common::TextBidiProperties;
+pub use dfdl_sir::common::TextBidiProperties;
 
 /// Cold extension and rare framing properties, boxed inside `ResolvedProperties`.
 ///
@@ -286,21 +288,19 @@ pub struct ColdExtProperties {
     /// DFDL §16.1 `dfdl:occursStopValue`: whitespace-separated stop values for `occursCountKind="stopValue"`.
     pub occurs_stop_value: Option<String>,
     /// DFDL §11.1 `dfdl:utf16Width`: fixed 16-bit code units vs. variable surrogate pairs.
-    pub utf16_width: dfdl_core::schema::common::Utf16Width,
+    pub utf16_width: dfdl_sir::common::Utf16Width,
     /// DFDL §13.8 `dfdl:binaryFloatRep`: IEEE-754 vs. IBM System/390 hexadecimal float representation.
-    pub binary_float_rep: dfdl_core::schema::common::BinaryFloatRep,
+    pub binary_float_rep: dfdl_sir::common::BinaryFloatRep,
     /// Optional dynamic expression wrapper for `dfdl:binaryFloatRep` (§13.8).
-    pub binary_float_rep_prop: Option<DfdlProp<dfdl_core::schema::common::BinaryFloatRep>>,
+    pub binary_float_rep_prop: Option<DfdlProp<dfdl_sir::common::BinaryFloatRep>>,
     /// DFDL §13.7 `dfdl:binaryNumberCheckPolicy`: strict vs. lax packed/BCD sign nibble validation.
-    pub binary_number_check_policy: dfdl_core::schema::common::BinaryNumberCheckPolicy,
+    pub binary_number_check_policy: dfdl_sir::common::BinaryNumberCheckPolicy,
     /// XSD `xs:element/@fixed` canonical value enforced during validation and `dfdl:checkConstraints`.
     pub fixed_value: Option<DfdlValue>,
     /// Whether `dfdl:alignment` was specified as `"implicit"` (§12.1).
     pub alignment_is_implicit: bool,
     /// DFDL §12.1 Table 14 implicit alignment in bits when `alignment_is_implicit` is `true` (`0` = resolve from term).
     pub implicit_alignment_bits: usize,
-    /// Unsignaled UTF bit width (`16` or `32`) when `dfdl:encoding` is `"UTF-16"` or `"UTF-32"` and `byteOrder` is dynamic.
-    pub unsignaled_utf_bits: u8,
     /// Per-property lexical namespace bindings `(prefix, uri)` when a merged/imported property originates from another scope.
     pub binding_ns_envs: Vec<(dfdl_core::expr::PropertyKeyName, Vec<(String, String)>)>,
     /// Per-property 1-based XML source line provenance recorded during schema parsing.
@@ -535,7 +535,8 @@ pub struct ResolvedProperties {
     /// Pre-compiled `dfdl:setVariable` annotations stored as `(var_qname, Option<ExprAst>, raw_value_or_expr)` (§7.7).
     pub set_variables_compiled: Vec<(QName, Option<dfdl_core::expr::ExprAst>, String)>,
     /// Pre-compiled `dfdl:newVariableInstance` annotations stored as `(var_qname, Option<ExprAst>, Option<raw_default>)` (§7.7).
-    pub new_variable_instances_compiled: Vec<(QName, Option<dfdl_core::expr::ExprAst>, Option<String>)>,
+    pub new_variable_instances_compiled:
+        Vec<(QName, Option<dfdl_core::expr::ExprAst>, Option<String>)>,
 
     // -------------------------------------------------------------------------
     // Extensions (`dfdlx:`, `daf:`) & XSD Facets
@@ -641,7 +642,9 @@ impl ResolvedProperties {
     #[inline]
     #[must_use]
     pub fn output_new_line_prop(&self) -> Option<&DfdlProp<String>> {
-        self.ext.as_deref().and_then(|e| e.output_new_line_prop.as_ref())
+        self.ext
+            .as_deref()
+            .and_then(|e| e.output_new_line_prop.as_ref())
     }
 
     /// Returns the configured `dfdl:binaryPackedSignCodes` string if present.
@@ -657,7 +660,9 @@ impl ResolvedProperties {
     #[inline]
     #[must_use]
     pub fn binary_packed_sign_codes(&self) -> Option<&str> {
-        self.ext.as_deref().and_then(|e| e.binary_packed_sign_codes.as_deref())
+        self.ext
+            .as_deref()
+            .and_then(|e| e.binary_packed_sign_codes.as_deref())
     }
 
     /// Returns the `dfdlx:layer` / `dfdlx:layerTransform` identifier if bound to this term.
@@ -689,7 +694,9 @@ impl ResolvedProperties {
     #[inline]
     #[must_use]
     pub fn hidden_group_ref(&self) -> Option<&str> {
-        self.ext.as_deref().and_then(|e| e.hidden_group_ref.as_deref())
+        self.ext
+            .as_deref()
+            .and_then(|e| e.hidden_group_ref.as_deref())
     }
 
     /// Returns the `dfdlx:repType` QName string if this simple type uses representation-type mapping.
@@ -743,7 +750,9 @@ impl ResolvedProperties {
     #[inline]
     #[must_use]
     pub fn length_pattern(&self) -> Option<&str> {
-        self.ext.as_deref().and_then(|e| e.length_pattern.as_deref())
+        self.ext
+            .as_deref()
+            .and_then(|e| e.length_pattern.as_deref())
     }
 
     /// Returns the pre-compiled `DfdlRegex` for `dfdl:lengthPattern`, if present.
@@ -759,7 +768,9 @@ impl ResolvedProperties {
     #[inline]
     #[must_use]
     pub fn length_pattern_regex(&self) -> Option<&Arc<dfdl_core::pattern::DfdlRegex>> {
-        self.ext.as_deref().and_then(|e| e.length_pattern_regex.as_ref())
+        self.ext
+            .as_deref()
+            .and_then(|e| e.length_pattern_regex.as_ref())
     }
 
     /// Returns whether `dfdl:useNilForDefault` is enabled (`false` when `ext` is `None`).
@@ -790,7 +801,9 @@ impl ResolvedProperties {
     #[inline]
     #[must_use]
     pub fn occurs_stop_value(&self) -> Option<&str> {
-        self.ext.as_deref().and_then(|e| e.occurs_stop_value.as_deref())
+        self.ext
+            .as_deref()
+            .and_then(|e| e.occurs_stop_value.as_deref())
     }
 
     /// Returns `dfdl:utf16Width`, defaulting to `Utf16Width::Fixed` when `ext` is `None`.
@@ -804,8 +817,10 @@ impl ResolvedProperties {
     /// - [DFDL 1.0 §11.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570134) (`dfdl:utf16Width`)
     #[inline]
     #[must_use]
-    pub fn utf16_width(&self) -> dfdl_core::schema::common::Utf16Width {
-        self.ext.as_deref().map_or_else(Default::default, |e| e.utf16_width)
+    pub fn utf16_width(&self) -> dfdl_sir::common::Utf16Width {
+        self.ext
+            .as_deref()
+            .map_or_else(Default::default, |e| e.utf16_width)
     }
 
     /// Returns the static fallback `dfdl:binaryFloatRep`, defaulting to `BinaryFloatRep::Ieee`.
@@ -819,8 +834,10 @@ impl ResolvedProperties {
     /// - [DFDL 1.0 §13.8](https://daffodil.apache.org/docs/dfdl/#_Toc62570170) (`dfdl:binaryFloatRep`)
     #[inline]
     #[must_use]
-    pub fn binary_float_rep(&self) -> dfdl_core::schema::common::BinaryFloatRep {
-        self.ext.as_deref().map_or_else(Default::default, |e| e.binary_float_rep)
+    pub fn binary_float_rep(&self) -> dfdl_sir::common::BinaryFloatRep {
+        self.ext
+            .as_deref()
+            .map_or_else(Default::default, |e| e.binary_float_rep)
     }
 
     /// Returns the optional pre-compiled property wrapper for `dfdl:binaryFloatRep`.
@@ -835,8 +852,10 @@ impl ResolvedProperties {
     /// - [DFDL 1.0 §13.8](https://daffodil.apache.org/docs/dfdl/#_Toc62570170) (`dfdl:binaryFloatRep`)
     #[inline]
     #[must_use]
-    pub fn binary_float_rep_prop(&self) -> Option<&DfdlProp<dfdl_core::schema::common::BinaryFloatRep>> {
-        self.ext.as_deref().and_then(|e| e.binary_float_rep_prop.as_ref())
+    pub fn binary_float_rep_prop(&self) -> Option<&DfdlProp<dfdl_sir::common::BinaryFloatRep>> {
+        self.ext
+            .as_deref()
+            .and_then(|e| e.binary_float_rep_prop.as_ref())
     }
 
     /// Returns `dfdl:binaryNumberCheckPolicy`, defaulting to `BinaryNumberCheckPolicy::Lax`.
@@ -850,7 +869,7 @@ impl ResolvedProperties {
     /// - [DFDL 1.0 §13.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570168) (`dfdl:binaryNumberCheckPolicy`)
     #[inline]
     #[must_use]
-    pub fn binary_number_check_policy(&self) -> dfdl_core::schema::common::BinaryNumberCheckPolicy {
+    pub fn binary_number_check_policy(&self) -> dfdl_sir::common::BinaryNumberCheckPolicy {
         self.ext
             .as_deref()
             .map_or_else(Default::default, |e| e.binary_number_check_policy)
@@ -886,22 +905,6 @@ impl ResolvedProperties {
     #[must_use]
     pub fn is_alignment_implicit(&self) -> bool {
         self.ext.as_deref().is_some_and(|e| e.alignment_is_implicit)
-    }
-
-    /// Returns the unsignaled UTF bit width (`16` or `32`) when `dfdl:encoding` is unsignaled
-    /// `"UTF-16"` or `"UTF-32"` paired with a dynamic `dfdl:byteOrder` expression, or `0` otherwise.
-    ///
-    /// # Returns
-    ///
-    /// `16`, `32`, or `0` when the encoding does not require runtime `byteOrder` disambiguation.
-    ///
-    /// # Normative References
-    ///
-    /// - [DFDL 1.0 §11.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570134) (Encoding and byte order)
-    #[inline]
-    #[must_use]
-    pub fn unsignaled_utf_bits(&self) -> u8 {
-        self.ext.as_deref().map_or(0, |e| e.unsignaled_utf_bits)
     }
 
     /// Returns the lexical XML namespace bindings `(prefix, uri)` active for property `key`.
@@ -956,7 +959,10 @@ impl ResolvedProperties {
     /// `None` if `ext` is absent or no line number was recorded for `key`.
     #[inline]
     #[must_use]
-    pub fn binding_source_line(&self, key: impl Into<dfdl_core::expr::PropertyKeyName>) -> Option<u32> {
+    pub fn binding_source_line(
+        &self,
+        key: impl Into<dfdl_core::expr::PropertyKeyName>,
+    ) -> Option<u32> {
         let ext = self.ext.as_deref()?;
         if ext.binding_source_lines.is_empty() {
             return None;
@@ -994,8 +1000,8 @@ impl ResolvedProperties {
         }
         // Convert byte-denominated alignment into bits, saturating on extreme values.
         match self.alignment_units {
-            dfdl_core::schema::common::AlignmentUnits::Bytes => self.alignment.saturating_mul(8),
-            dfdl_core::schema::common::AlignmentUnits::Bits => self.alignment,
+            dfdl_sir::common::AlignmentUnits::Bytes => self.alignment.saturating_mul(8),
+            dfdl_sir::common::AlignmentUnits::Bits => self.alignment,
         }
     }
 
@@ -1013,11 +1019,11 @@ impl ResolvedProperties {
     #[inline]
     #[must_use]
     pub fn prefixed_inherits_byte_order(&self) -> bool {
-        self.length_kind == dfdl_core::schema::common::LengthKind::Prefixed
+        self.length_kind == dfdl_sir::common::LengthKind::Prefixed
             && self
                 .prefix_length_type
                 .as_deref()
-                .is_none_or(dfdl_core::schema::common::PrefixLengthDescriptor::inherits_binary_byte_order)
+                .is_none_or(dfdl_sir::common::PrefixLengthDescriptor::inherits_binary_byte_order)
     }
 
     /// Returns the effective fixed string character/byte length under `dfdl:lengthKind="implicit"`.
@@ -1036,7 +1042,7 @@ impl ResolvedProperties {
     #[inline]
     #[must_use]
     pub fn implicit_string_length(&self) -> Option<usize> {
-        if self.length_kind == dfdl_core::schema::common::LengthKind::Implicit {
+        if self.length_kind == dfdl_sir::common::LengthKind::Implicit {
             // `xs:maxLength` takes precedence over `xs:length` when both facets appear.
             self.facets.max_length.or(self.facets.length)
         } else {
@@ -1116,7 +1122,9 @@ impl ResolvedProperties {
     #[inline]
     #[must_use]
     pub fn calendar_pattern_prop(&self) -> Option<&DfdlProp<String>> {
-        self.calendar.as_deref().and_then(|c| c.calendar_pattern_prop.as_ref())
+        self.calendar
+            .as_deref()
+            .and_then(|c| c.calendar_pattern_prop.as_ref())
     }
 
     /// Returns the pre-compiled `dfdl:calendarPattern` IR built at schema resolution time.
@@ -1141,7 +1149,9 @@ impl ResolvedProperties {
     #[inline]
     #[must_use]
     pub fn calendar_language_prop(&self) -> Option<&DfdlProp<String>> {
-        self.calendar.as_deref().and_then(|c| c.calendar_language_prop.as_ref())
+        self.calendar
+            .as_deref()
+            .and_then(|c| c.calendar_language_prop.as_ref())
     }
 
     /// Returns the pre-compiled `dfdl:calendarTimeZone` property wrapper if set.
@@ -1152,7 +1162,9 @@ impl ResolvedProperties {
     #[inline]
     #[must_use]
     pub fn calendar_time_zone_prop(&self) -> Option<&DfdlProp<String>> {
-        self.calendar.as_deref().and_then(|c| c.calendar_time_zone_prop.as_ref())
+        self.calendar
+            .as_deref()
+            .and_then(|c| c.calendar_time_zone_prop.as_ref())
     }
 
     /// Returns `dfdl:calendarCheckPolicy`, defaulting to `CalendarCheckPolicy::Lax`.
@@ -1186,7 +1198,9 @@ impl ResolvedProperties {
     pub fn calendar_first_day_of_week(&self) -> CalendarFirstDayOfWeek {
         self.calendar
             .as_deref()
-            .map_or_else(CalendarFirstDayOfWeek::default, |c| c.calendar_first_day_of_week)
+            .map_or_else(CalendarFirstDayOfWeek::default, |c| {
+                c.calendar_first_day_of_week
+            })
     }
 
     /// Returns `dfdl:textCalendarJustification`, defaulting to `TextJustification::Left`.
@@ -1419,7 +1433,9 @@ impl ResolvedProperties {
     pub fn text_number_rounding_mode(&self) -> TextNumberRoundingMode {
         self.text_number_extras
             .as_deref()
-            .map_or(TextNumberRoundingMode::RoundHalfEven, |t| t.text_number_rounding_mode)
+            .map_or(TextNumberRoundingMode::RoundHalfEven, |t| {
+                t.text_number_rounding_mode
+            })
     }
 
     /// Returns `true` when `dfdl:textNumberRounding` is `"explicit"` (`false` for `"pattern"`).
@@ -1681,7 +1697,9 @@ impl ResolvedProperties {
     pub fn binary_boolean_true_rep(&self) -> BinaryBooleanRep {
         self.boolean
             .as_deref()
-            .map_or(BinaryBooleanRep::NotSpecified, |b| b.binary_boolean_true_rep)
+            .map_or(BinaryBooleanRep::NotSpecified, |b| {
+                b.binary_boolean_true_rep
+            })
     }
 
     /// Returns `dfdl:binaryBooleanFalseRep`, defaulting to `BinaryBooleanRep::NotSpecified`.
@@ -1698,7 +1716,9 @@ impl ResolvedProperties {
     pub fn binary_boolean_false_rep(&self) -> BinaryBooleanRep {
         self.boolean
             .as_deref()
-            .map_or(BinaryBooleanRep::NotSpecified, |b| b.binary_boolean_false_rep)
+            .map_or(BinaryBooleanRep::NotSpecified, |b| {
+                b.binary_boolean_false_rep
+            })
     }
 
     /// Returns a mutable reference to `BooleanProperties`, allocating the boxed block on demand.
@@ -1869,7 +1889,10 @@ impl ResolvedProperties {
     /// - [DFDL 1.0 §13.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570160) (Text padding and justification)
     #[inline]
     #[must_use]
-    pub fn text_justification_for_value(&self, val: &dfdl_infoset::value::DfdlValue) -> TextJustification {
+    pub fn text_justification_for_value(
+        &self,
+        val: &dfdl_infoset::value::DfdlValue,
+    ) -> TextJustification {
         match val {
             // Numeric variants follow `dfdl:textNumberJustification` (default Right).
             dfdl_infoset::value::DfdlValue::Int(_)
@@ -2013,9 +2036,9 @@ impl ResolvedProperties {
         name: &QName,
         byte_pos: Option<usize>,
         out: &mut Vec<DFDLError>,
-    ) -> usize {
+    ) -> dfdl_types::error::DFDLResult<usize> {
         let qname = self.format_element_qname(name);
-        dfdl_core::schema::semantic::validation::push_facet_validation_errors_with(
+        dfdl_sir::semantic::validation::push_facet_validation_errors_with(
             &qname,
             self.string_as_xml,
             Some(&self.facets),
@@ -2053,7 +2076,7 @@ impl ResolvedProperties {
         out: &mut Vec<DFDLError>,
     ) -> bool {
         let qname = self.format_element_qname(name);
-        dfdl_core::schema::semantic::validation::push_fixed_value_validation_error_with(
+        dfdl_sir::semantic::validation::push_fixed_value_validation_error_with(
             &qname,
             self.fixed_value(),
             val,
@@ -2089,6 +2112,7 @@ impl ResolvedProperties {
     /// # Normative References
     ///
     /// - [DFDL 1.0 §18.5.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570225) (`dfdl:property($propertyName)`)
+    #[cfg(any(test, feature = "test-helpers"))]
     pub fn lookup_dfdl_property(&self, prop_name: &str) -> DFDLResult<alloc::borrow::Cow<'_, str>> {
         use alloc::borrow::Cow;
         use dfdl_core::expr::properties::keys::PropertyKey;
@@ -2171,9 +2195,10 @@ impl ResolvedProperties {
             PropertyKey::EmptyElementParsePolicy => {
                 Ok(Cow::Borrowed(self.empty_element_parse_policy.as_str()))
             }
-            PropertyKey::OutputNewLine => {
-                self.output_new_line_str().map(Cow::Borrowed).ok_or_else(sde)
-            }
+            PropertyKey::OutputNewLine => self
+                .output_new_line_str()
+                .map(Cow::Borrowed)
+                .ok_or_else(sde),
 
             // §12.3 Length
             PropertyKey::LengthKind => Ok(Cow::Borrowed(self.length_kind.as_str())),
@@ -2181,7 +2206,10 @@ impl ResolvedProperties {
                 Some(DfdlProp::Constant(n)) => Ok(Cow::Owned(alloc::format!("{}", n))),
                 Some(DfdlProp::Expression(e)) => Ok(Cow::Borrowed(e.raw.as_str())),
                 // Fall back to static `self.length` when `length_prop` was omitted in hand-built IR.
-                None => self.length.map(|n| Cow::Owned(alloc::format!("{}", n))).ok_or_else(sde),
+                None => self
+                    .length
+                    .map(|n| Cow::Owned(alloc::format!("{}", n)))
+                    .ok_or_else(sde),
             },
             PropertyKey::LengthUnits => Ok(Cow::Borrowed(self.length_units.as_str())),
             PropertyKey::LengthPattern => self.length_pattern().map(Cow::Borrowed).ok_or_else(sde),
@@ -2237,15 +2265,14 @@ impl ResolvedProperties {
                 .ok_or_else(sde),
             PropertyKey::TextPadKind => Ok(Cow::Borrowed(self.text_pad_kind.as_str())),
             PropertyKey::TextTrimKind => Ok(Cow::Borrowed(self.text_trim_kind.as_str())),
-            PropertyKey::TextOutputMinLength => {
-                Ok(Cow::Owned(alloc::format!("{}", self.text_output_min_length)))
-            }
+            PropertyKey::TextOutputMinLength => Ok(Cow::Owned(alloc::format!(
+                "{}",
+                self.text_output_min_length
+            ))),
             PropertyKey::TextStringJustification => {
                 Ok(Cow::Borrowed(self.text_string_justification.as_str()))
             }
-            PropertyKey::TextStringPadCharacter => {
-                Ok(Cow::Borrowed(self.text_pad_char.as_str()))
-            }
+            PropertyKey::TextStringPadCharacter => Ok(Cow::Borrowed(self.text_pad_char.as_str())),
             PropertyKey::TruncateSpecifiedLengthString => {
                 Ok(yes_no(self.truncate_specified_length_string))
             }
@@ -2258,7 +2285,11 @@ impl ResolvedProperties {
                 .map(Cow::Borrowed)
                 .ok_or_else(sde),
             PropertyKey::EscapeKind => Ok(Cow::Borrowed(
-                self.escape_scheme.as_deref().ok_or_else(sde)?.escape_kind.as_str(),
+                self.escape_scheme
+                    .as_deref()
+                    .ok_or_else(sde)?
+                    .escape_kind
+                    .as_str(),
             )),
             PropertyKey::EscapeCharacter => self
                 .escape_scheme
@@ -2335,9 +2366,10 @@ impl ResolvedProperties {
             PropertyKey::TextStandardBase => {
                 Ok(Cow::Owned(alloc::format!("{}", self.text_standard_base)))
             }
-            PropertyKey::TextNumberPattern => {
-                self.text_number_pattern().map(Cow::Borrowed).ok_or_else(sde)
-            }
+            PropertyKey::TextNumberPattern => self
+                .text_number_pattern()
+                .map(Cow::Borrowed)
+                .ok_or_else(sde),
             PropertyKey::TextStandardDecimalSeparator => {
                 Ok(Cow::Borrowed(self.text_standard_decimal_separator_str()))
             }
@@ -2352,23 +2384,25 @@ impl ResolvedProperties {
                 .text_number_pad_character()
                 .map(Cow::Borrowed)
                 .ok_or_else(sde),
-            PropertyKey::TextStandardNaNRep => {
-                self.text_standard_nan_rep().map(Cow::Borrowed).ok_or_else(sde)
-            }
+            PropertyKey::TextStandardNaNRep => self
+                .text_standard_nan_rep()
+                .map(Cow::Borrowed)
+                .ok_or_else(sde),
             PropertyKey::TextStandardInfinityRep => self
                 .text_standard_infinity_rep()
                 .map(Cow::Borrowed)
                 .ok_or_else(sde),
-            PropertyKey::TextStandardZeroRep => {
-                self.text_standard_zero_rep().map(Cow::Borrowed).ok_or_else(sde)
-            }
-            PropertyKey::TextNumberRounding => Ok(Cow::Borrowed(
-                if self.text_number_rounding_explicit() {
+            PropertyKey::TextStandardZeroRep => self
+                .text_standard_zero_rep()
+                .map(Cow::Borrowed)
+                .ok_or_else(sde),
+            PropertyKey::TextNumberRounding => {
+                Ok(Cow::Borrowed(if self.text_number_rounding_explicit() {
                     "explicit"
                 } else {
                     "pattern"
-                },
-            )),
+                }))
+            }
             PropertyKey::TextNumberRoundingMode => {
                 Ok(Cow::Borrowed(self.text_number_rounding_mode().as_str()))
             }
@@ -2422,22 +2456,24 @@ impl ResolvedProperties {
                 BinaryBooleanRep::Empty => Ok(Cow::Borrowed("")),
                 BinaryBooleanRep::Value(v) => Ok(Cow::Owned(alloc::format!("{}", v))),
             },
-            PropertyKey::CalendarPattern => {
-                self.calendar_pattern_str().map(Cow::Borrowed).ok_or_else(sde)
-            }
-            PropertyKey::CalendarPatternKind => Ok(Cow::Borrowed(
-                if self.calendar_pattern_kind_explicit() {
+            PropertyKey::CalendarPattern => self
+                .calendar_pattern_str()
+                .map(Cow::Borrowed)
+                .ok_or_else(sde),
+            PropertyKey::CalendarPatternKind => {
+                Ok(Cow::Borrowed(if self.calendar_pattern_kind_explicit() {
                     "explicit"
                 } else {
                     "implicit"
-                },
-            )),
+                }))
+            }
             PropertyKey::CalendarCheckPolicy => {
                 Ok(Cow::Borrowed(self.calendar_check_policy().as_str()))
             }
-            PropertyKey::CalendarTimeZone => {
-                self.calendar_time_zone_str().map(Cow::Borrowed).ok_or_else(sde)
-            }
+            PropertyKey::CalendarTimeZone => self
+                .calendar_time_zone_str()
+                .map(Cow::Borrowed)
+                .ok_or_else(sde),
             PropertyKey::CalendarObserveDST => Ok(yes_no(self.calendar_observe_dst())),
             PropertyKey::CalendarFirstDayOfWeek => {
                 Ok(Cow::Borrowed(self.calendar_first_day_of_week().as_str()))
@@ -2450,13 +2486,17 @@ impl ResolvedProperties {
                 "{}",
                 self.calendar_century_start()
             ))),
-            PropertyKey::CalendarLanguage => {
-                self.calendar_language_str().map(Cow::Borrowed).ok_or_else(sde)
+            PropertyKey::CalendarLanguage => self
+                .calendar_language_str()
+                .map(Cow::Borrowed)
+                .ok_or_else(sde),
+            PropertyKey::BinaryCalendarRep => {
+                Ok(Cow::Borrowed(self.binary_calendar_rep().as_str()))
             }
-            PropertyKey::BinaryCalendarRep => Ok(Cow::Borrowed(self.binary_calendar_rep().as_str())),
-            PropertyKey::BinaryCalendarEpoch => {
-                self.binary_calendar_epoch().map(Cow::Borrowed).ok_or_else(sde)
-            }
+            PropertyKey::BinaryCalendarEpoch => self
+                .binary_calendar_epoch()
+                .map(Cow::Borrowed)
+                .ok_or_else(sde),
             PropertyKey::TextCalendarJustification => {
                 Ok(Cow::Borrowed(self.text_calendar_justification().as_str()))
             }
@@ -2504,13 +2544,17 @@ impl ResolvedProperties {
             PropertyKey::OccursStopValue => {
                 self.occurs_stop_value().map(Cow::Borrowed).ok_or_else(sde)
             }
-            PropertyKey::InputValueCalc => {
-                self.input_value_calc_str().map(Cow::Borrowed).ok_or_else(sde)
+            PropertyKey::InputValueCalc => self
+                .input_value_calc_str()
+                .map(Cow::Borrowed)
+                .ok_or_else(sde),
+            PropertyKey::OutputValueCalc => self
+                .output_value_calc_str()
+                .map(Cow::Borrowed)
+                .ok_or_else(sde),
+            PropertyKey::ParseUnparsePolicy => {
+                Ok(Cow::Borrowed(self.parse_unparse_policy.as_str()))
             }
-            PropertyKey::OutputValueCalc => {
-                self.output_value_calc_str().map(Cow::Borrowed).ok_or_else(sde)
-            }
-            PropertyKey::ParseUnparsePolicy => Ok(Cow::Borrowed(self.parse_unparse_policy.as_str())),
 
             _ => Err(sde()),
         }
@@ -2534,13 +2578,17 @@ impl ResolvedProperties {
     ) -> Option<&dfdl_core::expr::ast::ExprAst> {
         use dfdl_core::expr::properties::keys::PropertyKey;
         // Reject prefixed property names and map known unprefixed keys to their compiled ASTs.
-        let key = (!prop_name.contains(':')).then(|| PropertyKey::parse(prop_name)).flatten()?;
+        let key = (!prop_name.contains(':'))
+            .then(|| PropertyKey::parse(prop_name))
+            .flatten()?;
         match key {
             PropertyKey::ByteOrder => self.byte_order_prop.expr_ast(),
             PropertyKey::Encoding => self.encoding_prop.expr_ast(),
             PropertyKey::OutputNewLine => self.output_new_line_prop().and_then(DfdlProp::expr_ast),
             PropertyKey::Length => self.length_prop.as_ref().and_then(DfdlProp::expr_ast),
-            PropertyKey::OccursCount => self.occurs_count_prop.as_ref().and_then(DfdlProp::expr_ast),
+            PropertyKey::OccursCount => {
+                self.occurs_count_prop.as_ref().and_then(DfdlProp::expr_ast)
+            }
             PropertyKey::Initiator => self.initiator_prop.as_ref().and_then(DfdlProp::expr_ast),
             PropertyKey::Terminator => self.terminator_prop.as_ref().and_then(DfdlProp::expr_ast),
             PropertyKey::Separator => self.separator_prop.as_ref().and_then(DfdlProp::expr_ast),
@@ -2553,12 +2601,12 @@ impl ResolvedProperties {
             PropertyKey::TextStandardExponentRep => self
                 .text_standard_exponent_rep_prop()
                 .and_then(DfdlProp::expr_ast),
-            PropertyKey::TextBooleanTrueRep => {
-                self.text_boolean_true_rep_prop().and_then(DfdlProp::expr_ast)
-            }
-            PropertyKey::TextBooleanFalseRep => {
-                self.text_boolean_false_rep_prop().and_then(DfdlProp::expr_ast)
-            }
+            PropertyKey::TextBooleanTrueRep => self
+                .text_boolean_true_rep_prop()
+                .and_then(DfdlProp::expr_ast),
+            PropertyKey::TextBooleanFalseRep => self
+                .text_boolean_false_rep_prop()
+                .and_then(DfdlProp::expr_ast),
             PropertyKey::CalendarLanguage => {
                 self.calendar_language_prop().and_then(DfdlProp::expr_ast)
             }
@@ -2572,12 +2620,14 @@ impl ResolvedProperties {
             PropertyKey::BinaryFloatRep => {
                 self.binary_float_rep_prop().and_then(DfdlProp::expr_ast)
             }
-            PropertyKey::InputValueCalc => {
-                self.input_value_calc_prop.as_ref().and_then(DfdlProp::expr_ast)
-            }
-            PropertyKey::OutputValueCalc => {
-                self.output_value_calc_prop.as_ref().and_then(DfdlProp::expr_ast)
-            }
+            PropertyKey::InputValueCalc => self
+                .input_value_calc_prop
+                .as_ref()
+                .and_then(DfdlProp::expr_ast),
+            PropertyKey::OutputValueCalc => self
+                .output_value_calc_prop
+                .as_ref()
+                .and_then(DfdlProp::expr_ast),
             PropertyKey::ChoiceDispatchKey => self.choice_dispatch_key_ast.as_deref(),
             PropertyKey::EscapeCharacter => self
                 .escape_scheme

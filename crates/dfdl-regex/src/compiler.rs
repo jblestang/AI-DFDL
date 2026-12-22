@@ -43,6 +43,18 @@ use alloc::format;
 use alloc::vec::Vec;
 use regex_syntax::hir::ClassUnicode;
 
+/// Maximum backtrack choice frames permitted on `backtrack_stack` per VM frame (OOM guard).
+///
+/// Bounds worst-case heap consumption on pathological patterns before step exhaustion or
+/// allocator failure can trigger a panic in `#![no_std]` + `alloc` environments.
+pub const DEFAULT_MAX_BACKTRACK_FRAMES: usize = 65_536;
+
+/// Maximum undo log entries permitted on `undo_log` per VM frame (OOM guard).
+///
+/// Set higher than [`DEFAULT_MAX_BACKTRACK_FRAMES`] because a single choice branch may
+/// update multiple capture slots, loop counters, and zero-width guards before backtracking.
+pub const DEFAULT_MAX_UNDO_ENTRIES: usize = 131_072;
+
 use crate::ast::{AnchorKind, AstNode, LookaroundKind, QuantifierKind};
 use crate::error::RegexError;
 
@@ -129,6 +141,10 @@ pub struct Program {
     pub guard_count: usize,
     /// Start-character prefilter for accelerated unanchored search.
     pub start_prefilter: StartPrefilter,
+    /// Maximum backtrack choice frames permitted on the VM backtrack stack.
+    pub max_backtrack_frames: usize,
+    /// Maximum undo-log entries permitted on the VM undo stack.
+    pub max_undo_entries: usize,
 }
 
 /// Single instruction in the DFDL Section 19 backtracking VM.
@@ -346,7 +362,10 @@ pub fn validate_xsd_pattern(node: &mut AstNode) -> Result<(), RegexError> {
             }
             AstNode::Repetition { sub, kind, .. } => {
                 // Appendix F only allows greedy quantifiers (`?`, `*`, `+`, `{n,m}`).
-                if matches!(*kind, QuantifierKind::Possessive | QuantifierKind::Reluctant) {
+                if matches!(
+                    *kind,
+                    QuantifierKind::Possessive | QuantifierKind::Reluctant
+                ) {
                     return Err(RegexError::disallowed(
                         "Possessive and reluctant quantifiers are not supported in W3C XML Schema xs:pattern facets",
                         0,
@@ -577,6 +596,8 @@ pub fn compile_vm(root: &AstNode, capture_count: usize) -> Result<Program, Regex
         counter_count: compiler.counter_count,
         guard_count: compiler.guard_count,
         start_prefilter,
+        max_backtrack_frames: DEFAULT_MAX_BACKTRACK_FRAMES,
+        max_undo_entries: DEFAULT_MAX_UNDO_ENTRIES,
     })
 }
 
@@ -655,17 +676,13 @@ fn collect_ascii_bitmap(
             // Both alternation branches must be ASCII-prefilterable for the union bitmap
             // to remain sound (no false negatives).
             Some(Instruction::Split { first, second }) => {
-                return collect_ascii_bitmap(
-                    instructions,
-                    *first,
-                    depth.saturating_add(1),
-                    bitmap,
-                ) && collect_ascii_bitmap(
-                    instructions,
-                    *second,
-                    depth.saturating_add(1),
-                    bitmap,
-                );
+                return collect_ascii_bitmap(instructions, *first, depth.saturating_add(1), bitmap)
+                    && collect_ascii_bitmap(
+                        instructions,
+                        *second,
+                        depth.saturating_add(1),
+                        bitmap,
+                    );
             }
             Some(Instruction::Char {
                 ch,
@@ -747,9 +764,7 @@ fn detect_start_prefilter(instructions: &[Instruction]) -> StartPrefilter {
             case_insensitive: false,
         }) => StartPrefilter::SingleChar(*ch),
         // Case-insensitive literal, character class, or split: attempt ASCII bitmap synthesis.
-        Some(
-            Instruction::Char { .. } | Instruction::Class(_) | Instruction::Split { .. },
-        ) => {
+        Some(Instruction::Char { .. } | Instruction::Class(_) | Instruction::Split { .. }) => {
             let mut bitmap = [0u64; 4];
             if collect_ascii_bitmap(instructions, pc, 0, &mut bitmap) {
                 StartPrefilter::AsciiBitmap(bitmap)
@@ -874,12 +889,12 @@ impl VmCompiler {
             AstNode::Alternation(subs) => self.emit_alternation(subs),
             AstNode::Group { index, sub } => {
                 // Map 1-based capture group `index` to slot pair `[2 * index, 2 * index + 1]`.
-                let start_slot = index.checked_mul(2).ok_or_else(|| {
-                    RegexError::compilation_failed("Capture slot index overflow")
-                })?;
-                let end_slot = start_slot.checked_add(1).ok_or_else(|| {
-                    RegexError::compilation_failed("Capture slot index overflow")
-                })?;
+                let start_slot = index
+                    .checked_mul(2)
+                    .ok_or_else(|| RegexError::compilation_failed("Capture slot index overflow"))?;
+                let end_slot = start_slot
+                    .checked_add(1)
+                    .ok_or_else(|| RegexError::compilation_failed("Capture slot index overflow"))?;
                 self.instructions.push(Instruction::SaveSlot(start_slot));
                 self.emit_node(sub)?;
                 self.instructions.push(Instruction::SaveSlot(end_slot));
@@ -963,8 +978,10 @@ impl VmCompiler {
         for branch in head {
             // Emit placeholder Split; `first` runs `branch` immediately, `second` tries next branch.
             let split_pc = self.current_pc();
-            self.instructions
-                .push(Instruction::Split { first: 0, second: 0 });
+            self.instructions.push(Instruction::Split {
+                first: 0,
+                second: 0,
+            });
             let first_pc = self.current_pc();
             self.emit_node(branch)?;
             // Emit placeholder Jump to skip remaining branches once this branch succeeds.
@@ -1109,5 +1126,7 @@ fn compile_sub_program(sub: &AstNode) -> Result<Program, RegexError> {
         counter_count: compiler.counter_count,
         guard_count: compiler.guard_count,
         start_prefilter,
+        max_backtrack_frames: DEFAULT_MAX_BACKTRACK_FRAMES,
+        max_undo_entries: DEFAULT_MAX_UNDO_ENTRIES,
     })
 }

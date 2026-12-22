@@ -137,8 +137,8 @@ fn set_ipv4_checksum_var(
         None,
     );
     // Prefer the Daffodil URN unless only the Owl URN is declared in the schema's VariableMap.
-    let target = if variable_map.get_variable_qname(&daffodil_qname).is_none()
-        && variable_map.get_variable_qname(&owl_qname).is_some()
+    let target = if !variable_map.has_variable_qname(&daffodil_qname)
+        && variable_map.has_variable_qname(&owl_qname)
     {
         owl_qname
     } else {
@@ -186,8 +186,7 @@ impl Layer for IPv4ChecksumLayer {
     fn matches_name(&self, name: &str) -> bool {
         // Drop any XML namespace prefix (e.g., `tns:IPv4Checksum` -> `IPv4Checksum`).
         let clean = name.split(':').next_back().unwrap_or(name);
-        clean.eq_ignore_ascii_case("ipv4checksum")
-            || clean.eq_ignore_ascii_case("IPv4Checksum")
+        clean.eq_ignore_ascii_case("ipv4checksum") || clean.eq_ignore_ascii_case("IPv4Checksum")
     }
 
     /// Declares the fixed 20-byte upper bound of the IPv4 base header layer.
@@ -200,7 +199,10 @@ impl Layer for IPv4ChecksumLayer {
     ///
     /// `Some(20)` bytes (`160` bits), instructing the layer driver not to buffer
     /// beyond the 20-byte IPv4 header.
-    fn max_input_bytes(&self, _variable_map: &dfdl_core::expr::variables::VariableMap) -> Option<usize> {
+    fn max_input_bytes(
+        &self,
+        _variable_map: &dfdl_core::expr::variables::VariableMap,
+    ) -> Option<usize> {
         Some(20)
     }
 
@@ -283,12 +285,13 @@ impl Layer for IPv4ChecksumLayer {
         buffer: &mut Vec<u8>,
         ctx: &mut LayerUnparseContext<'_>,
     ) -> DFDLResult<()> {
-        // Ensure at least a full 20-byte base IPv4 header was serialized by child elements.
-        if buffer.len() < 20 {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::Unparse,
-                "Unparse Error: IPv4Checksum layer requires at least 20 bytes",
-            ));
+        // Ensure an exact 20-byte base IPv4 header was serialized by child elements.
+        if buffer.len() != 20 {
+            let msg = alloc::format!(
+                "Unparse Error: IPv4Checksum layer requires exactly 20 bytes, got {}",
+                buffer.len()
+            );
+            return Err(DFDLError::new(DFDLErrorKind::Unparse, &msg));
         }
         // Calculate the checksum from the 20-byte header (bytes 10..12 are ignored) and store it.
         let chk = compute_ipv4_checksum(buffer.get(..20).unwrap_or(&[]));
@@ -321,8 +324,8 @@ mod tests {
     fn test_ipv4_checksum_layer_supports_both_daffodil_and_owl_urns() {
         // Arrange: standard 20-byte IPv4 header sample with checksum bytes 10..12 zeroed.
         let sample = [
-            0x45u8, 0x00, 0x00, 0x3c, 0x1c, 0x46, 0x40, 0x00, 0x40, 0x06,
-            0x00, 0x00, 0xac, 0x10, 0x0a, 0x63, 0xac, 0x10, 0x0a, 0x0c,
+            0x45u8, 0x00, 0x00, 0x3c, 0x1c, 0x46, 0x40, 0x00, 0x40, 0x06, 0x00, 0x00, 0xac, 0x10,
+            0x0a, 0x63, 0xac, 0x10, 0x0a, 0x0c,
         ];
         let expected_chk = compute_ipv4_checksum(&sample);
         let layer = IPv4ChecksumLayer;
@@ -356,6 +359,12 @@ mod tests {
         let mut short_buf = alloc::vec![0u8; 10];
         assert!(matches!(
             layer.unparse_transform(&mut short_buf, &mut u_ctx_short),
+            Err(ref e) if e.kind == DFDLErrorKind::Unparse
+        ));
+        // Act & Assert (unparse): reject a 21-byte buffer as an unparse error (`AUD-009`).
+        let mut long_buf = alloc::vec![0u8; 21];
+        assert!(matches!(
+            layer.unparse_transform(&mut long_buf, &mut u_ctx_short),
             Err(ref e) if e.kind == DFDLErrorKind::Unparse
         ));
     }

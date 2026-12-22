@@ -58,12 +58,12 @@ use alloc::string::String;
 
 use super::super::ParserEngine;
 use super::parse::{
-    CalendarParseOpts, days_to_ymd, parse_calendar_with_compiled_opts, parse_xs_date_time_wall_ms,
+    days_to_ymd, parse_calendar_with_compiled_opts, parse_xs_date_time_wall_ms, CalendarParseOpts,
 };
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::infoset::DfdlSimpleType;
 use dfdl_core::io::traits::ByteOrder;
-use dfdl_core::schema::semantic::{CalendarPlan, CompiledCalendarPattern, SemanticTerm};
+use dfdl_sir::semantic::{CalendarPlan, CompiledCalendarPattern, SemanticTerm};
 
 /// Binary calendar parsing entry points on `ParserEngine`.
 impl<'a> ParserEngine<'a> {
@@ -186,7 +186,7 @@ impl<'a> ParserEngine<'a> {
             .as_deref()
             .or_else(|| cal.and_then(|c| c.time_zone.as_deref()));
         // Only `packed` binary calendars inherit `dfdl:calendarTimeZone` as a default output zone.
-        let default_tz = if cal_rep == dfdl_core::schema::types::BinaryCalendarRep::Packed {
+        let default_tz = if cal_rep == dfdl_sir::types::BinaryCalendarRep::Packed {
             eff_tz
         } else {
             None
@@ -275,29 +275,28 @@ impl<'a> ParserEngine<'a> {
                 // Reuse the pre-compiled pattern on `CalendarPlan` when its raw text matches `explicit_pat`.
                 compiled_owned = match compiled_cal_pat {
                     Some(c) if c.raw == explicit_pat => alloc::borrow::Cow::Borrowed(c),
-                    _ => alloc::borrow::Cow::Owned(
-                        CompiledCalendarPattern::parse_lenient(explicit_pat),
-                    ),
+                    _ => alloc::borrow::Cow::Owned(CompiledCalendarPattern::parse_lenient(
+                        explicit_pat,
+                    )),
                 };
                 // Decimal-encoded binary representations only permit numeric/binary-compatible pattern tokens.
                 // Textual month/weekday names (`MMM`, `EEEE`) and literal separators are rejected here.
                 if matches!(
                     cal_rep,
-                    dfdl_core::schema::types::BinaryCalendarRep::Packed
-                        | dfdl_core::schema::types::BinaryCalendarRep::Bcd
-                        | dfdl_core::schema::types::BinaryCalendarRep::Ibm4690Packed
+                    dfdl_sir::types::BinaryCalendarRep::Packed
+                        | dfdl_sir::types::BinaryCalendarRep::Bcd
+                        | dfdl_sir::types::BinaryCalendarRep::Ibm4690Packed
                 ) {
                     // Map the enum variant to the schema error string name expected by `validate_binary_tokens`.
                     let rep_name = match cal_rep {
-                        dfdl_core::schema::types::BinaryCalendarRep::Packed => "packed",
-                        dfdl_core::schema::types::BinaryCalendarRep::Ibm4690Packed => "ibm4690Packed",
+                        dfdl_sir::types::BinaryCalendarRep::Packed => "packed",
+                        dfdl_sir::types::BinaryCalendarRep::Ibm4690Packed => "ibm4690Packed",
                         _ => "bcd",
                     };
                     compiled_owned.validate_binary_tokens(simple_type, rep_name)?;
                 }
                 // Validate that the pattern tokens are legal for the target XSD simple type.
-                if let Some(c) = compiled_cal_pat.filter(|c| c.raw == explicit_pat)
-                {
+                if let Some(c) = compiled_cal_pat.filter(|c| c.raw == explicit_pat) {
                     // Pre-compiled pattern already exists; only validate compatibility with `simple_type`.
                     c.validate_for_type(simple_type)?;
                 } else {
@@ -357,9 +356,11 @@ impl<'a> ParserEngine<'a> {
             default_tz,
             days_in_first_week: cal.map_or(1, |c| c.days_in_first_week),
             century_start: cal.map_or(53, |c| c.century_start),
+            reference_year: self.reference_year,
             calendar_language,
             calendar_observe_dst: cal.is_none_or(|c| c.observe_dst),
-            trim_kind: dfdl_core::schema::types::TextTrimKind::None,
+            trim_kind: dfdl_sir::types::TextTrimKind::None,
+            truncate_to_millis: self.truncate_datetime_to_millis,
         };
         // Validate `eff_tz` syntax and ensure non-empty zones resolve cleanly on a reference date (`2000-01-01`).
         // Eager validation ensures bad `calendarTimeZone` properties fail even when the input/pattern carries no zone token.
@@ -556,7 +557,7 @@ impl<'a> ParserEngine<'a> {
         // Convert the raw integer to a signed `i128` millisecond offset (`BinarySeconds` scales by 1000).
         let cal_rep = cal.map_or_else(Default::default, |c| c.binary_rep);
         let millis_offset: i128 = match cal_rep {
-            dfdl_core::schema::types::BinaryCalendarRep::BinarySeconds => i128::from(raw_val)
+            dfdl_sir::types::BinaryCalendarRep::BinarySeconds => i128::from(raw_val)
                 .checked_mul(1000)
                 .ok_or_else(|| {
                     // Distinguish negative vs. positive overflow in the Daffodil diagnostic text.

@@ -61,11 +61,11 @@ use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_hir::properties::PropertyStore;
 use dfdl_xml::{Attribute, XmlEvent, XmlReader};
 
+use super::*;
 use crate::annotation::{
     extract_dfdl_attributes, is_any_dfdl_ns, is_daf_ns, is_dfdl_ns, is_dfdlx_ns,
     validate_known_property_name,
 };
-use super::*;
 
 /// Parsing for `<dfdl:assert>` and `<dfdl:discriminator>` annotations.
 mod assertions;
@@ -158,7 +158,7 @@ impl SchemaCompiler<'_> {
         }
         // Every pattern-based assert must supply a non-empty regular expression.
         for assert in props.asserts() {
-            if assert.test_kind == dfdl_core::schema::types::TestKind::Pattern
+            if assert.test_kind == dfdl_sir::types::TestKind::Pattern
                 && assert.test_expr.trim().is_empty()
             {
                 return Err(DFDLError::new_static(
@@ -240,7 +240,8 @@ impl SchemaCompiler<'_> {
                 XmlEvent::Text { content, .. } => {
                     // Trim indentation-wrapped multiline expressions outside `<dfdl:property>`,
                     // but keep single-line whitespace and all `<dfdl:property>` text intact.
-                    if target_tag != "property" && (content.contains('\n') || content.contains('\r'))
+                    if target_tag != "property"
+                        && (content.contains('\n') || content.contains('\r'))
                     {
                         inner_text.push_str(content.trim());
                     } else {
@@ -250,6 +251,11 @@ impl SchemaCompiler<'_> {
                 XmlEvent::CData { content, .. } => {
                     // CDATA sections always preserve exact literal characters.
                     inner_text.push_str(content.as_ref());
+                }
+                XmlEvent::Comment { .. } | XmlEvent::ProcessingInstruction { .. } => {
+                    // Skip XML comments and processing instructions inside DFDL annotations
+                    // so embedded annotations do not prematurely truncate expression/property text.
+                    continue;
                 }
                 XmlEvent::EndElement {
                     name: ref end_n, ..
@@ -608,10 +614,7 @@ impl SchemaCompiler<'_> {
         }
         // Attach source line provenance and in-scope XML namespace bindings so
         // expressions and QName-valued properties resolve accurately later.
-        let line_u32 = store
-            .meta()
-            .source_line
-            .and_then(|l| u32::try_from(l).ok());
+        let line_u32 = store.meta().source_line.and_then(|l| u32::try_from(l).ok());
         let ns_bindings = reader.in_scope_namespace_bindings();
         store.set_property_with_provenance(clean_key, &inner_text, line_u32, Some(&ns_bindings))?;
         Self::resolve_qname_properties(reader, store);
@@ -732,14 +735,12 @@ impl SchemaCompiler<'_> {
                     }
                     // Reject any XSD element inside an annotation container other than
                     // `<xs:appinfo>` or nested `<xs:annotation>`.
-                    if is_xsd
-                        && local != "appinfo"
-                        && local != "annotation"
-                    {
+                    if is_xsd && local != "appinfo" && local != "annotation" {
                         let prefix = name.prefix.as_deref().unwrap_or("xs");
                         let msg = alloc::format!(
                             "Schema Definition Error: Invalid dfdl annotation: {}:{}",
-                            prefix, local
+                            prefix,
+                            local
                         );
                         return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
                     }
@@ -752,14 +753,19 @@ impl SchemaCompiler<'_> {
                         );
                         return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
                     }
-                    // On `xs:complexType` and `xs:restriction`, only variable bindings
-                    // (`setVariable`, `newVariableInstance`) are processed here; other
-                    // DFDL annotation subtrees are skipped (while marking `xs:complexType`
-                    // as having a format annotation if one appears).
+                    // OGF GFD.240 §6.2 Table 10: `<dfdl:setVariable>` and `<dfdl:newVariableInstance>`
+                    // are not permitted on `xs:complexType` or `xs:restriction` (`AUD-018`).
                     if matches!(component_tag, Some("xs:complexType" | "xs:restriction"))
                         && (is_dfdl || is_any_dfdl)
-                        && !matches!(local, "setVariable" | "newVariableInstance")
                     {
+                        if matches!(local, "setVariable" | "newVariableInstance") {
+                            let msg = alloc::format!(
+                                "Schema Definition Error: <dfdl:{}> is not allowed on {}",
+                                local,
+                                component_tag.unwrap_or("component")
+                            );
+                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        }
                         if component_tag == Some("xs:complexType") {
                             **has_format_annotation = true;
                         }
@@ -814,20 +820,30 @@ impl SchemaCompiler<'_> {
                                 // Schema-level misplacements fail immediately; component-level
                                 // misplacements defer the error after draining the subtree.
                                 if component_tag == Some("xs:schema") {
-                                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                                    return Err(DFDLError::new(
+                                        DFDLErrorKind::SchemaDefinition,
+                                        &msg,
+                                    ));
                                 }
                                 // Validate attribute facets before reporting Table 10 placement
                                 // so lexical/facet errors surface when both are present.
                                 if matches!(
                                     local,
-                                    "element" | "sequence" | "choice" | "group" | "simpleType" | "format"
+                                    "element"
+                                        | "sequence"
+                                        | "choice"
+                                        | "group"
+                                        | "simpleType"
+                                        | "format"
                                 ) {
                                     let mut tmp_store = PropertyStore::new();
                                     if let Err(attr_err) =
                                         extract_dfdl_attributes(&attributes, &mut tmp_store)
                                             .and_then(|()| tmp_store.validate_property_entities())
                                     {
-                                        store.add_deferred_schema_error(&alloc::format!("{}", attr_err));
+                                        store.add_deferred_schema_error(&alloc::format!(
+                                            "{}", attr_err
+                                        ));
                                     }
                                 }
                                 Self::skip_element_subtree(reader, local)?;
@@ -870,7 +886,8 @@ impl SchemaCompiler<'_> {
                         )?;
                     } else if is_dfdl && local == "assert" {
                         // Assertions are only legal on components supporting short-form terms.
-                        if !component_tag.is_some_and(|c| COMPONENT_TAGS_WITH_SHORT_FORM.contains(&c))
+                        if !component_tag
+                            .is_some_and(|c| COMPONENT_TAGS_WITH_SHORT_FORM.contains(&c))
                         {
                             let msg = alloc::format!(
                                 "Schema Definition Error: dfdl:assert is not allowed on {}",
@@ -886,7 +903,8 @@ impl SchemaCompiler<'_> {
                         Self::parse_assert_like_attributes(reader, &attributes, store, false)?;
                     } else if is_dfdl && local == "discriminator" {
                         // Discriminators share the same component placement restrictions as assertions.
-                        if !component_tag.is_some_and(|c| COMPONENT_TAGS_WITH_SHORT_FORM.contains(&c))
+                        if !component_tag
+                            .is_some_and(|c| COMPONENT_TAGS_WITH_SHORT_FORM.contains(&c))
                         {
                             let msg = alloc::format!(
                                 "Schema Definition Error: dfdl:discriminator is not allowed on {}",
@@ -917,8 +935,8 @@ impl SchemaCompiler<'_> {
                             continue;
                         }
                         // Check for short-form conflicts only when the host component allows short form.
-                        let short_check = component_tag
-                            .filter(|c| COMPONENT_TAGS_WITH_SHORT_FORM.contains(c));
+                        let short_check =
+                            component_tag.filter(|c| COMPONENT_TAGS_WITH_SHORT_FORM.contains(c));
                         Self::parse_dfdl_property_element(
                             reader,
                             &name,
@@ -1034,6 +1052,4 @@ impl SchemaCompiler<'_> {
         }
         Ok(())
     }
-
-
 }

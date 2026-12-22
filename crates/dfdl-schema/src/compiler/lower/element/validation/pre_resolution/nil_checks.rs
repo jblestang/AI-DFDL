@@ -37,10 +37,10 @@
 //! - [DFDL 1.0 §17](https://daffodil.apache.org/docs/dfdl/#_Toc62570212) (Calculated value properties: `inputValueCalc`)
 
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
-use dfdl_core::expr::{PropertyKey};
-use dfdl_hir::properties::{PropertyScope, PropertyStore};
+use dfdl_core::expr::PropertyKey;
 use dfdl_core::infoset::value::DfdlSimpleType;
 use dfdl_hir::ir::CompiledType;
+use dfdl_hir::properties::{PropertyScope, PropertyStore};
 
 use crate::compiler::SchemaCompiler;
 use crate::xsd_ast::XsdElement;
@@ -136,8 +136,12 @@ impl SchemaCompiler<'_> {
         // Physical nil representation checks apply only when the element is nillable and not `inputValueCalc`-computed.
         if effective_nillable && !has_ivc {
             // Default physical representation is `"text"` and default `nilKind` is `"literalValue"`.
-            let rep = effective_elem_props.get_property("representation").unwrap_or("text");
-            let nil_kind = effective_elem_props.get_property("nilKind").unwrap_or("literalValue");
+            let rep = effective_elem_props
+                .get_property("representation")
+                .unwrap_or("text");
+            let nil_kind = effective_elem_props
+                .get_property("nilKind")
+                .unwrap_or("literalValue");
             // Prefer the scoped `PropertyKey::NilValue` lookup before falling back to the flat property store.
             // This preserves element/type/format lexical inheritance for `nilValue`.
             let nil_val_opt = elem_scope
@@ -190,7 +194,9 @@ impl SchemaCompiler<'_> {
             } else {
                 "implicit"
             };
-            let lk = effective_elem_props.get_property("lengthKind").unwrap_or(default_lk);
+            let lk = effective_elem_props
+                .get_property("lengthKind")
+                .unwrap_or(default_lk);
             if nil_kind == "literalCharacter" {
                 // Repeating a single nil fill character across the content length is undefined when length is delimited or regex-matched.
                 if lk == "delimited" || lk == "pattern" {
@@ -244,7 +250,10 @@ impl SchemaCompiler<'_> {
                                             "Schema Definition Error: nilValue '{}' with nilKind='logicalValue' is not valid for type '{:?}' on element '{}'",
                                             tok, st, elem.name.local_name
                                         );
-                                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                                        return Err(DFDLError::new(
+                                            DFDLErrorKind::SchemaDefinition,
+                                            &msg,
+                                        ));
                                     }
                                 }
                             }
@@ -264,7 +273,11 @@ impl SchemaCompiler<'_> {
                     }
                     // Reject `%NL;`, `%WSP;`, `%WSP+;`, and `%WSP*;` entities, which are invalid in binary nil literals.
                     // Binary nil literals match fixed byte/character patterns rather than variable text whitespace classes.
-                    if nil_val.contains("%NL;") || nil_val.contains("%WSP;") || nil_val.contains("%WSP+;") || nil_val.contains("%WSP*;") {
+                    if nil_val.contains("%NL;")
+                        || nil_val.contains("%WSP;")
+                        || nil_val.contains("%WSP+;")
+                        || nil_val.contains("%WSP*;")
+                    {
                         let msg = alloc::format!(
                             "Schema definition error: nilValue contains disallowed entity (NL, WSP) when nilKind='literalValue' and representation='binary' on element '{}'",
                             elem.name.local_name
@@ -279,7 +292,9 @@ impl SchemaCompiler<'_> {
         // Per DFDL 1.0 §13.6, `V` and `P` require fractional numeric types (`xs:decimal`, `xs:float`, or `xs:double`).
         if let Some(pat) = effective_elem_props.get_property("textNumberPattern") {
             // Virtual decimal point restrictions apply only when `representation` defaults to or equals `"text"`.
-            let rep = effective_elem_props.get_property("representation").unwrap_or("text");
+            let rep = effective_elem_props
+                .get_property("representation")
+                .unwrap_or("text");
             // Match all signed, unsigned, and unbounded integer simple types (excluding `Decimal`, `Float`, and `Double`).
             let is_integer_like = matches!(
                 compiled_type,

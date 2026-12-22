@@ -4,8 +4,8 @@
 //! Serves as the foundational `#![no_std]` + `alloc` crate of the DFDL 1.0 execution engine.
 //! It defines the shared diagnostic types, resource and compiler safety bounds, XML/DFDL
 //! qualified-name and offset vocabulary, character-encoding codecs, transactional bit/byte
-//! I/O traits, Infoset representation, XPath/DFDL expression evaluator, Section 19 pattern
-//! engine, schema compiler/lowering IR, and deterministic parser/unparser kernels.
+//! I/O traits, Infoset representation, XPath/DFDL expression AST/parser, Section 19 pattern
+//! engine, and kernel layer/state contracts.
 //!
 //! # Key Invariants
 //! - Zero `unsafe` code anywhere in the crate (`#![forbid(unsafe_code)]`).
@@ -38,20 +38,19 @@ pub use dfdl_io::codec;
 pub mod encoding;
 // Structured DFDL diagnostics re-exported from `dfdl-types`.
 pub use dfdl_types::error;
-// DFDL expression language (XPath 2.0 subset) parser, property resolution, and evaluator.
+// DFDL expression AST, parser, path, variables, function-signature metadata, and property vocabulary
+// (evaluation lives in `dfdl-expression`; resolution lives in `dfdl-hir::properties`).
 pub mod expr;
 // Logical XML Infoset tree, cursor builders, and value representations.
 pub mod infoset;
 // Transactional bit- and byte-addressed I/O traits and stream adapters re-exported from `dfdl-io`.
 pub use dfdl_io::io;
-// Runtime `ParserEngine` and `UnparserEngine` execution state machines.
+// Runtime layer, state, and validation-mode contracts (`dfdl-kernel` holds shared runtime helpers).
 pub mod kernel;
 // Execution, memory, and schema-compilation safety bounds re-exported from `dfdl-types`.
 pub use dfdl_types::limits;
 // DFDL 1.0 Section 19 regular-expression engine re-exports and regression tests.
 pub mod pattern;
-// Schema AST, HIR, semantic lowering, and compiled execution plans.
-pub mod schema;
 // Normative DFDL 1.0 baseline metadata, conformance levels, and feature profiles.
 pub mod spec;
 // Core domain types (`BitOffset`, `ByteOffset`, `QName`, `Namespace`, `InfosetPath`).

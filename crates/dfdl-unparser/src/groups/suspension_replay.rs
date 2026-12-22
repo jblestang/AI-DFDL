@@ -110,10 +110,8 @@ use dfdl_core::infoset::tree::InfosetElement;
 use dfdl_core::infoset::value::DfdlValue;
 use dfdl_core::io::bitstream::BitWriter;
 use dfdl_core::io::VecByteSink;
-use dfdl_core::schema::semantic::SemanticSchema;
-use dfdl_core::schema::types::{
-    OccursCountKind, SeparatorPosition, SeparatorSuppressionPolicy,
-};
+use dfdl_sir::semantic::SemanticSchema;
+use dfdl_sir::types::{OccursCountKind, SeparatorPosition, SeparatorSuppressionPolicy};
 
 use super::{
     is_suspendable_ovc_error, term_is_empty_statement_sequence, EvaluatedSegment,
@@ -174,27 +172,53 @@ struct PreparedTailCapture {
 ///
 /// `true` if any existing entry's value changed or a new key was inserted; `false` if `base`
 /// already contained identical values for every pair in `deltas`.
-fn upsert_delta_pairs<K: PartialEq, V: PartialEq>(
+/// Bit-exact equality helper for optional `DfdlValue` values (`NaN == NaN`, `-0.0 != +0.0`, `AUD-F14`).
+#[inline]
+fn opt_dfdl_value_bitwise_eq(a: Option<&DfdlValue>, b: Option<&DfdlValue>) -> bool {
+    match (a, b) {
+        (Some(va), Some(vb)) => va.bitwise_eq(vb),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+/// Compares two OVC value maps using bit-exact `DfdlValue::bitwise_eq` (`AUD-F14`).
+fn ovc_map_bitwise_eq(
+    a: &alloc::collections::BTreeMap<alloc::string::String, DfdlValue>,
+    b: &alloc::collections::BTreeMap<alloc::string::String, DfdlValue>,
+) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b.iter())
+            .all(|((ka, va), (kb, vb))| ka == kb && va.bitwise_eq(vb))
+}
+
+/// Merges `(key, value)` delta pairs using a custom equality predicate (`AUD-F14`).
+fn upsert_delta_pairs_eq<K: PartialEq, V>(
     base: &mut Vec<(K, V)>,
     deltas: Vec<(K, V)>,
+    eq: impl Fn(&V, &V) -> bool,
 ) -> bool {
     let mut changed = false;
     for (k, v) in deltas {
-        // Linear scan is intentional: delta vectors per segment typically hold only a handful
-        // of entries and avoiding `BTreeMap` allocation keeps replay iterations lightweight.
         if let Some(existing) = base.iter_mut().find(|(ek, _)| *ek == k) {
-            // Only mark `changed` when the value actually differs so fixed-point checks terminate.
-            if existing.1 != v {
+            if !eq(&existing.1, &v) {
                 existing.1 = v;
                 changed = true;
             }
         } else {
-            // First time this key appears in `base`; append it and signal a state change.
             base.push((k, v));
             changed = true;
         }
     }
     changed
+}
+
+fn upsert_delta_pairs<K: PartialEq, V: PartialEq>(
+    base: &mut Vec<(K, V)>,
+    deltas: Vec<(K, V)>,
+) -> bool {
+    upsert_delta_pairs_eq(base, deltas, |a, b| a == b)
 }
 
 /// Captures current variable values indexed by variable slot without cloning `QName` keys.
@@ -250,16 +274,16 @@ fn vars_match_snapshot(
         // When no variable map is active, convergence holds only if the snapshot was also empty.
         return snapshot.is_empty();
     };
-    // Compare slot-by-slot in lockstep; variable slot ordering is static per schema.
+    // Compare slot-by-slot using bit-exact equality so `NaN` variables converge (`AUD-F14`).
     m.variables.len() == snapshot.len()
         && m.variables
             .iter()
             .zip(snapshot.iter())
-            .all(|(v, s)| v.current_value == *s)
+            .all(|(v, s)| opt_dfdl_value_bitwise_eq(v.current_value.as_ref(), s.as_ref()))
 }
 
 /// Orders unresolved suspension segment indices by static dependency readiness using
-/// `dfdl_core::schema::semantic::SuspensionPlan`.
+/// `dfdl_sir::semantic::SuspensionPlan`.
 ///
 /// Segments whose statically known forward targets and variable reads do not depend on
 /// any other unresolved segment's subtree OVCs or variable writes are scheduled first
@@ -331,10 +355,7 @@ pub(crate) fn order_ready_segments(
                 .any(|t| *t == other_id || sp_j.subtree_ovc_nodes.contains(t));
             // Check whether segment `idx` reads a DFDL variable written inside `other`'s subtree.
             // Deferring `idx` until after `other` avoids a `VariableNotSet` retry cycle.
-            let var_blocked = sp_i
-                .reads_vars
-                .iter()
-                .any(|v| sp_j.writes_vars.contains(v));
+            let var_blocked = sp_i.reads_vars.iter().any(|v| sp_j.writes_vars.contains(v));
             // Stop scanning peers as soon as any blocking OVC or variable dependency is detected.
             if ovc_blocked || var_blocked {
                 is_blocked = true;
@@ -398,8 +419,14 @@ impl<'a> UnparserEngine<'a> {
         eval_ctx: &SequenceUnparseArgs<'_>,
         origin: TailCaptureOrigin,
         reserve_leading_omitted: bool,
-    ) -> DFDLResult<(PreparedTailCapture, usize, Option<dfdl_core::io::traits::Checkpoint>, bool, bool, bool)>
-    {
+    ) -> DFDLResult<(
+        PreparedTailCapture,
+        usize,
+        Option<dfdl_core::io::traits::Checkpoint>,
+        bool,
+        bool,
+        bool,
+    )> {
         let TailCaptureOrigin {
             m_idx,
             member_id,
@@ -464,14 +491,14 @@ impl<'a> UnparserEngine<'a> {
         let term_is_non_repr = self.schema.semantic_term(member_id).is_some_and(|m| {
             m.analysis
                 .local_effects
-                .contains(dfdl_core::schema::semantic::EffectFlags::HAS_INPUT_VALUE_CALC)
+                .contains(dfdl_sir::semantic::EffectFlags::HAS_INPUT_VALUE_CALC)
                 || !self.schema.term_has_representation(member_id)
         });
         // Pre-separator total count is initialized to 0 as a placeholder here and populated by
         // the caller from `*total_element_count` before advancing the count for this term.
         let pre_sep_total_count = 0; // filled by caller from `*total_element_count`
-        // Count this member toward separated-element totals unless it is a non-represented term
-        // or an unreserved leading separator suspension that will re-emit the member in the tail.
+                                     // Count this member toward separated-element totals unless it is a non-represented term
+                                     // or an unreserved leading separator suspension that will re-emit the member in the tail.
         let advance_count = (!write_leading_prefix_infix || reserve_leading_omitted)
             && (!term_is_non_repr || write_only_postfix);
         // Postfix sequences defer emitting the suspended member's trailing separator into the
@@ -567,7 +594,7 @@ impl<'a> UnparserEngine<'a> {
         let term_is_non_repr = self.schema.semantic_term(member_id).is_some_and(|m| {
             m.analysis
                 .local_effects
-                .contains(dfdl_core::schema::semantic::EffectFlags::HAS_INPUT_VALUE_CALC)
+                .contains(dfdl_sir::semantic::EffectFlags::HAS_INPUT_VALUE_CALC)
                 || !self.schema.term_has_representation(member_id)
         });
         let (mut prep, m_idx, pre_sep_cp, write_leading_prefix_infix, write_only_postfix, _) =
@@ -579,8 +606,8 @@ impl<'a> UnparserEngine<'a> {
             *total_element_count = total_element_count.saturating_add(1);
         }
         // Snapshot diagnostic lengths and engine state at tail entry for replay restoration.
-        let pre_tail_val_err_len = self.validation_errors.len();
-        let pre_tail_warn_len = self.warnings.len();
+        let pre_tail_val_err_len = self.diagnostics.errors.len();
+        let pre_tail_warn_len = self.diagnostics.warnings.len();
         let tail_start_cursor = self.child_cursor;
         let tail_start_total_count = *total_element_count;
         // Clone without undo log so speculative replay starts from a clean variable checkpoint.
@@ -633,6 +660,9 @@ impl<'a> UnparserEngine<'a> {
             sub.current_term_id = Some(eval_ctx.term.id);
             sub.function_registry = self.function_registry;
             sub.layer_registry = self.layer_registry;
+            sub.limits = self.limits;
+            sub.current_nesting_depth = self.current_nesting_depth;
+            sub.start_bit_base_offset = self.start_bit_base_offset;
             // Transfer content-length cache ownership into `sub` so inner `contentLength` queries
             // hit warm entries and new entries flow back to `self`.
             *sub.content_length_cache.borrow_mut() =
@@ -640,7 +670,7 @@ impl<'a> UnparserEngine<'a> {
             // Only dynamic separators can legally suspend on forward references during tail capture.
             let sep_is_dyn = matches!(
                 eval_ctx.term.framing.separator,
-                dfdl_core::schema::semantic::DelimiterKind::Dynamic
+                dfdl_sir::semantic::DelimiterKind::Dynamic
             );
             let mut skipped_leading_postfix = false;
             let r = (|| -> DFDLResult<()> {
@@ -719,8 +749,8 @@ impl<'a> UnparserEngine<'a> {
             self.child_cursor = sub.child_cursor;
             *self.content_length_cache.borrow_mut() = sub.content_length_cache.into_inner();
             // Append speculative tail diagnostics; `resolve_suspensions` truncates on replay.
-            self.validation_errors.extend(sub.validation_errors);
-            self.warnings.extend(sub.warnings);
+            self.diagnostics.errors.extend(sub.diagnostics.errors);
+            self.diagnostics.warnings.extend(sub.diagnostics.warnings);
             (r, skipped_leading_postfix)
         };
         // Propagate any fatal error from the tail before inspecting `tail_writer` output.
@@ -842,7 +872,7 @@ impl<'a> UnparserEngine<'a> {
         let term_is_non_repr = self.schema.semantic_term(member_id).is_some_and(|m| {
             m.analysis
                 .local_effects
-                .contains(dfdl_core::schema::semantic::EffectFlags::HAS_INPUT_VALUE_CALC)
+                .contains(dfdl_sir::semantic::EffectFlags::HAS_INPUT_VALUE_CALC)
                 || !self.schema.term_has_representation(member_id)
         });
         let (prep, m_idx, pre_sep_cp, write_leading_prefix_infix, write_only_postfix, _) =
@@ -879,8 +909,8 @@ impl<'a> UnparserEngine<'a> {
             m_idx.saturating_add(1)
         };
         // Record diagnostic vector lengths prior to tail execution for replay truncation.
-        let pre_tail_val_err_len = self.validation_errors.len();
-        let pre_tail_warn_len = self.warnings.len();
+        let pre_tail_val_err_len = self.diagnostics.errors.len();
+        let pre_tail_warn_len = self.diagnostics.warnings.len();
         // Clone continuation for `capture_sequence_tail` while retaining the original for
         // `DeferredSegment` storage below.
         let tail_cont_clone = OrderedTailContinuation {
@@ -1057,6 +1087,9 @@ impl<'a> UnparserEngine<'a> {
             sub.current_term_id = Some(term.id);
             sub.function_registry = self.function_registry;
             sub.layer_registry = self.layer_registry;
+            sub.limits = self.limits;
+            sub.current_nesting_depth = self.current_nesting_depth;
+            sub.start_bit_base_offset = self.start_bit_base_offset;
             // Transfer content-length cache ownership into `sub` and return it after capture.
             *sub.content_length_cache.borrow_mut() =
                 core::mem::take(&mut *self.content_length_cache.borrow_mut());
@@ -1064,7 +1097,7 @@ impl<'a> UnparserEngine<'a> {
             // Only dynamic separators can legitimately suspend on unresolved forward references.
             let sep_is_dyn = matches!(
                 term.framing.separator,
-                dfdl_core::schema::semantic::DelimiterKind::Dynamic
+                dfdl_sir::semantic::DelimiterKind::Dynamic
             );
             let mut skipped_leading_postfix = false;
             let run_res = (|| -> DFDLResult<()> {
@@ -1171,8 +1204,8 @@ impl<'a> UnparserEngine<'a> {
             self.child_cursor = sub.child_cursor;
             *self.content_length_cache.borrow_mut() = sub.content_length_cache.into_inner();
             // Append speculative tail diagnostics; `resolve_suspensions` trims on fixed-point replay.
-            self.validation_errors.extend(sub.validation_errors);
-            self.warnings.extend(sub.warnings);
+            self.diagnostics.errors.extend(sub.diagnostics.errors);
+            self.diagnostics.warnings.extend(sub.diagnostics.warnings);
             (run_res, skipped_leading_postfix)
         };
         // Propagate any fatal error from the tail before extracting `tail_writer` bytes.
@@ -1232,14 +1265,12 @@ impl<'a> UnparserEngine<'a> {
                 // Capture writes (`-> Set`), first definitions (`Undefined -> !Undefined`), and
                 // read consumption (`Defined -> Read | ReadDefault`) so the tail sees the exact
                 // post-`seg0` variable state rather than stale speculative tail state.
-                let updated = (post_state == VariableState::Set && *prev_state != VariableState::Set)
+                let updated = (post_state == VariableState::Set
+                    && *prev_state != VariableState::Set)
                     || (*prev_state == VariableState::Undefined
                         && post_state != VariableState::Undefined)
                     || (*prev_state == VariableState::Defined
-                        && matches!(
-                            post_state,
-                            VariableState::Read | VariableState::ReadDefault
-                        ));
+                        && matches!(post_state, VariableState::Read | VariableState::ReadDefault));
                 // Record the updated QName, value, and state so `apply_seg0_var_updates` can
                 // replay them deterministically onto `tail_start_vmap`.
                 if updated {
@@ -1332,7 +1363,10 @@ impl<'a> UnparserEngine<'a> {
         active_vm: Option<&dfdl_core::expr::variables::VariableMap>,
         start_vm: Option<&dfdl_core::expr::variables::VariableMap>,
         reset_var_qnames: &[dfdl_core::types::QName],
-    ) -> (Option<dfdl_core::expr::variables::VariableMap>, Vec<TailVarSnapshot>) {
+    ) -> (
+        Option<dfdl_core::expr::variables::VariableMap>,
+        Vec<TailVarSnapshot>,
+    ) {
         use dfdl_core::expr::variables::VariableState;
         // Fast exit when no variable map is active in the schema/execution context.
         let Some(active) = active_vm else {
@@ -1353,7 +1387,8 @@ impl<'a> UnparserEngine<'a> {
                 // Roll back slots that were still `Defined` before the tail (or written by a
                 // prior pass of this segment) while keeping `Undefined -> Set` tail outputs intact.
                 if explicit_reset
-                    || (sv_state == VariableState::Defined && v.state.get() != VariableState::Defined)
+                    || (sv_state == VariableState::Defined
+                        && v.state.get() != VariableState::Defined)
                 {
                     // Stash the tail's mutated value/state so `restore_unupdated_tail_vars` can
                     // reinstate it if the suspended segment leaves this slot in `Defined`.
@@ -1592,9 +1627,12 @@ impl<'a> UnparserEngine<'a> {
             reset_var_qnames,
         );
         // Snapshot pre-evaluation variable states to detect transitions caused by `seg` itself.
-        let pre_vmap_states = prepared_vm
-            .as_ref()
-            .map(|vm| vm.variables.iter().map(|v| v.state.get()).collect::<Vec<_>>());
+        let pre_vmap_states = prepared_vm.as_ref().map(|vm| {
+            vm.variables
+                .iter()
+                .map(|v| v.state.get())
+                .collect::<Vec<_>>()
+        });
         sub.active_variable_map = prepared_vm;
         // Seed resolved OVC values into a fresh UndoMap (skipping clone when empty).
         if !ovc_values.is_empty() {
@@ -1610,6 +1648,9 @@ impl<'a> UnparserEngine<'a> {
         sub.sequence_depth = self.sequence_depth;
         sub.function_registry = self.function_registry;
         sub.layer_registry = self.layer_registry;
+        sub.limits = self.limits;
+        sub.current_nesting_depth = self.current_nesting_depth;
+        sub.start_bit_base_offset = self.start_bit_base_offset;
         // Reuse cached content-length measurements when supplied (omitted during fixed-point
         // re-evaluation so shifted lengths recompute).
         if let Some(cache) = clen_cache {
@@ -1660,7 +1701,8 @@ impl<'a> UnparserEngine<'a> {
             } else if allow_empty_parent_fallback {
                 // Ordered omitted/synthesized scalar or group member fallback avoids re-reading
                 // unrelated siblings from `seq_args.parent_elem`.
-                let empty_parent = InfosetElement::complex(dfdl_core::types::QName::local("parent"));
+                let empty_parent =
+                    InfosetElement::complex(dfdl_core::types::QName::local("parent"));
                 sub.unparse_term(ovc.term_id, &empty_parent)?;
             } else {
                 sub.unparse_term(ovc.term_id, seq_args.parent_elem)?;
@@ -1702,7 +1744,7 @@ impl<'a> UnparserEngine<'a> {
             .ovc_values
             .into_map()
             .into_iter()
-            .filter(|(k, v)| ovc_values.get(k) != Some(v))
+            .filter(|(k, v)| !opt_dfdl_value_bitwise_eq(ovc_values.get(k), Some(v)))
             .collect::<Vec<_>>();
         let start_bits_updates = sub
             .unparsed_start_bits
@@ -1710,7 +1752,7 @@ impl<'a> UnparserEngine<'a> {
             .filter(|(k, v)| unparsed_start_bits.get(k) != Some(v))
             .collect::<Vec<_>>();
         // Extract diagnostics, updated length cache, and exact net bit length written past `start_bit_pos`.
-        let diags = (sub.validation_errors, sub.warnings);
+        let diags = (sub.diagnostics.errors, sub.diagnostics.warnings);
         let post_clen_cache = sub.content_length_cache.into_inner();
         let bits = seg_writer.position().0.saturating_sub(ovc.start_bit_pos);
         let src_bit_order = seg_writer.bit_order();
@@ -1810,7 +1852,16 @@ impl<'a> UnparserEngine<'a> {
         segments: &[suspensions::DeferredSegment],
         replay_depth: usize,
         initial_max_replays: usize,
+        remaining_steps: &mut usize,
     ) -> DFDLResult<()> {
+        // Charge one step against the global suspension replay budget (`AUD-013`).
+        if *remaining_steps == 0 {
+            return Err(DFDLError::new_static(
+                DFDLErrorKind::ImplementationLimit,
+                "Implementation Limit: unparser suspension replay budget exceeded",
+            ));
+        }
+        *remaining_steps = remaining_steps.saturating_sub(1);
         // Only ordered sequences synthesize an empty parent fallback for omitted members.
         let allow_empty_parent_fallback = mode == ReplayMode::Ordered;
         // Per-segment output chunks and diagnostics, indexed identically to `segments`.
@@ -2025,13 +2076,21 @@ impl<'a> UnparserEngine<'a> {
                     snapshot_var_values(self.active_variable_map.as_ref());
                 // Effective replay budget scales with segment count and `MAX_SUSPENSION_PASSES`.
                 for _fp_iter in 0..max_replays {
+                    // Charge every fixed-point iteration against the shared global budget (`AUD-013`).
+                    if *remaining_steps == 0 {
+                        return Err(DFDLError::new_static(
+                            DFDLErrorKind::ImplementationLimit,
+                            "Implementation Limit: unparser suspension replay budget exceeded",
+                        ));
+                    }
+                    *remaining_steps = remaining_steps.saturating_sub(1);
                     // Truncate diagnostics back to pre-tail counts before re-applying `seg0` diags
                     // so failed/superseded replay iterations never duplicate warnings or errors.
-                    self.validation_errors.truncate(seg0.pre_tail_val_err_len);
-                    self.warnings.truncate(seg0.pre_tail_warn_len);
+                    self.diagnostics.errors.truncate(seg0.pre_tail_val_err_len);
+                    self.diagnostics.warnings.truncate(seg0.pre_tail_warn_len);
                     if let Some((ref errs, ref warns)) = seg0_diags {
-                        self.validation_errors.extend(errs.iter().cloned());
-                        self.warnings.extend(warns.iter().cloned());
+                        self.diagnostics.errors.extend(errs.iter().cloned());
+                        self.diagnostics.warnings.extend(warns.iter().cloned());
                     }
                     let (ref ovc_bytes, ovc_bits, ovc_pad, ovc_init_bo, ovc_end_bo) = cur_chunk;
                     // Recompute prefix/infix and postfix separator suppression on each pass in case
@@ -2143,12 +2202,13 @@ impl<'a> UnparserEngine<'a> {
                             &replay_segs,
                             replay_depth.saturating_add(1),
                             max_replays,
+                            remaining_steps,
                         )?;
                     }
                     // Convergence check 1: if the replayed tail produced identical start bits, OVC
                     // values, and variable values as the prior iteration, `seg0` cannot change.
                     if (!track_start_bits || self.unparsed_start_bits == last_seg0_start_bits)
-                        && *self.ovc_values == last_seg0_ovc_values
+                        && ovc_map_bitwise_eq(self.ovc_values.as_map(), &last_seg0_ovc_values)
                         && vars_match_snapshot(
                             self.active_variable_map.as_ref(),
                             &last_seg0_var_snapshot,
@@ -2180,16 +2240,30 @@ impl<'a> UnparserEngine<'a> {
                     )?;
                     let cursor_unchanged = mode == ReplayMode::Unordered
                         || new_eval.replayed_group_cursor == resolved_seg0_group_cursor;
-                    // Merge new OVC and start-bit deltas into `seg0`'s accumulated delta sets.
+                    // Merge new OVC and start-bit deltas using bit-exact equality (`AUD-F14`).
                     let mut next_ovc_updates = seg0_ovc_updates.clone();
-                    let ovc_changed = upsert_delta_pairs(&mut next_ovc_updates, new_eval.ovc_updates);
+                    let ovc_changed = upsert_delta_pairs_eq(
+                        &mut next_ovc_updates,
+                        new_eval.ovc_updates,
+                        DfdlValue::bitwise_eq,
+                    );
                     let mut next_start_bits = seg0_start_bits.clone();
                     upsert_delta_pairs(&mut next_start_bits, new_eval.start_bits_updates);
                     // Convergence check 2: even if tail state shifted slightly, stop once `seg0`'s
-                    // own bit chunk, cursor, variable writes, and OVC deltas are identical.
+                    // own bit chunk, cursor, variable writes, and OVC deltas are bit-identical.
+                    let var_updates_eq = new_eval.var_updates.len() == seg0_var_updates.len()
+                        && new_eval
+                            .var_updates
+                            .iter()
+                            .zip(seg0_var_updates.iter())
+                            .all(|(a, b)| {
+                                a.qname == b.qname
+                                    && a.state == b.state
+                                    && opt_dfdl_value_bitwise_eq(a.value.as_ref(), b.value.as_ref())
+                            });
                     if new_eval.chunk == cur_chunk
                         && cursor_unchanged
-                        && new_eval.var_updates == seg0_var_updates
+                        && var_updates_eq
                         && !ovc_changed
                     {
                         return Ok(());
@@ -2249,8 +2323,8 @@ impl<'a> UnparserEngine<'a> {
         // Phase 3b: Fast splice path when all assumed widths and separator predictions matched.
         // Emit collected per-segment validation errors and warnings in capture order.
         for diag in resolved_diags.into_iter().flatten() {
-            self.validation_errors.extend(diag.0);
-            self.warnings.extend(diag.1);
+            self.diagnostics.errors.extend(diag.0);
+            self.diagnostics.warnings.extend(diag.1);
         }
 
         // Preserve the writer's initial bit order so splicing byte-aligned chunks restores it.

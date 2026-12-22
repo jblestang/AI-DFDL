@@ -32,16 +32,16 @@
 
 // Required for `String` and `Vec` in `#![no_std]` builds.
 extern crate alloc;
-pub use dfdl_core::schema::semantic::path_match::step_matches_qname;
 use alloc::string::String;
 use alloc::vec::Vec;
+pub use dfdl_sir::semantic::path_match::step_matches_qname;
 
 // Dense schema node identifier shared across HIR and SIR graphs.
-use dfdl_core::schema::common::NodeId;
+use dfdl_sir::common::NodeId;
 // HIR term graph types traversed by `find_term` and `collect_direct_child_element_ids`.
 use super::schema::{CompiledTerm, CompiledType, TermKind};
 // Parsed XPath step AST (`PathStep`, `StepTarget`) and Daffodil unqualified-step policy.
-use dfdl_core::types::PathStep;
+use dfdl_core::expr::path::PathStep;
 use dfdl_types::UnqualifiedPathStepPolicy;
 
 /// Resolves a compiled HIR term by `NodeId` using its index as an `O(1)` slot hint,
@@ -66,10 +66,6 @@ pub(crate) fn find_term(terms: &[CompiledTerm], id: NodeId) -> Option<&CompiledT
     // Fallback for subsets, reordered slices, or synthetic test term lists.
     terms.iter().find(|t| t.id == id)
 }
-
-
-
-
 
 /// Evaluates whether a HIR `CompiledTerm` representing an element matches `step` under
 /// `in_scope_namespaces` and `policy`.
@@ -123,23 +119,39 @@ pub(crate) fn step_matches_element_term(
 /// - `out`: Output buffer receiving matching direct child element `NodeId`s in traversal order,
 ///   deduplicated via `!out.contains`.
 ///
+/// Query parameters for [`collect_direct_child_element_ids`].
+pub(crate) struct ChildElementQuery<'a> {
+    /// Compiled HIR term arena.
+    pub(crate) terms: &'a [CompiledTerm],
+    /// Current path step to match against direct child elements.
+    pub(crate) step: &'a PathStep,
+    /// In-scope `(prefix, uri)` namespace bindings for QName resolution.
+    pub(crate) in_scope_namespaces: &'a [(String, String)],
+    /// Schema-level `dfdl:unqualifiedPathStepPolicy`.
+    pub(crate) policy: UnqualifiedPathStepPolicy,
+}
+
+/// Collects direct child element `NodeId`s matching `query.step` beneath `node_id`.
+///
 /// # Normative References
 ///
 /// - [DFDL 1.0 §8.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570100)
 /// - [DFDL 1.0 §14](https://daffodil.apache.org/docs/dfdl/#_Toc62570181)
 /// - [DFDL 1.0 §15](https://daffodil.apache.org/docs/dfdl/#_Toc62570193)
 /// - [DFDL 1.0 §18.5.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570224)
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn collect_direct_child_element_ids(
-    terms: &[CompiledTerm],
+    query: &ChildElementQuery<'_>,
     node_id: NodeId,
-    step: &PathStep,
-    in_scope_namespaces: &[(String, String)],
-    policy: UnqualifiedPathStepPolicy,
     descend_into_element: bool,
     visited: &mut Vec<NodeId>,
     out: &mut Vec<NodeId>,
 ) {
+    let ChildElementQuery {
+        terms,
+        step,
+        in_scope_namespaces,
+        policy,
+    } = *query;
     // Guard against cyclic model-group or element references in malformed/recursive schemas.
     if visited.contains(&node_id) {
         return;
@@ -157,16 +169,7 @@ pub(crate) fn collect_direct_child_element_ids(
             if descend_into_element {
                 if let CompiledType::Complex(cid) = el.type_ir {
                     // Pass `descend_into_element = false` so nested elements are not entered.
-                    collect_direct_child_element_ids(
-                        terms,
-                        cid,
-                        step,
-                        in_scope_namespaces,
-                        policy,
-                        false,
-                        visited,
-                        out,
-                    );
+                    collect_direct_child_element_ids(query, cid, false, visited, out);
                 }
             }
         }
@@ -183,16 +186,7 @@ pub(crate) fn collect_direct_child_element_ids(
                         }
                     } else {
                         // Nested Sequence, Choice, or GroupRef: descend transparently.
-                        collect_direct_child_element_ids(
-                            terms,
-                            m_id,
-                            step,
-                            in_scope_namespaces,
-                            policy,
-                            false,
-                            visited,
-                            out,
-                        );
+                        collect_direct_child_element_ids(query, m_id, false, visited, out);
                     }
                 }
             }
@@ -210,34 +204,14 @@ pub(crate) fn collect_direct_child_element_ids(
                         }
                     } else {
                         // Nested Sequence, Choice, or GroupRef branch: descend transparently.
-                        collect_direct_child_element_ids(
-                            terms,
-                            b_id,
-                            step,
-                            in_scope_namespaces,
-                            policy,
-                            false,
-                            visited,
-                            out,
-                        );
+                        collect_direct_child_element_ids(query, b_id, false, visited, out);
                     }
                 }
             }
         }
         TermKind::GroupRef(target_id) => {
             // Group references forward transparently to the referenced sequence/choice group.
-            collect_direct_child_element_ids(
-                terms,
-                *target_id,
-                step,
-                in_scope_namespaces,
-                policy,
-                false,
-                visited,
-                out,
-            );
+            collect_direct_child_element_ids(query, *target_id, false, visited, out);
         }
     }
 }
-
-

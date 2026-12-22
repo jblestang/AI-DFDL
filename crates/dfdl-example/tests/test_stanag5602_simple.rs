@@ -65,15 +65,15 @@ fn create_sample_packet(seq: u16, packet_type: u8, payload: &[u8]) -> Vec<u8> {
 
 fn create_sample_status_payload() -> Vec<u8> {
     let mut buf = Vec::new();
-    buf.push(3);                                    // terminalState = 3 (Synchronized)
-    buf.push(12);                                   // syncQuality = 12
-    buf.extend_from_slice(&127u16.to_be_bytes());   // netNumber = 127
+    buf.push(3); // terminalState = 3 (Synchronized)
+    buf.push(12); // syncQuality = 12
+    buf.extend_from_slice(&127u16.to_be_bytes()); // netNumber = 127
     buf.extend_from_slice(&200.0f32.to_be_bytes()); // rfPowerWatts = 200.0 W
-    buf.push(3);                                    // cryptoState = 3 (Active)
-    buf.extend_from_slice(&43.5f32.to_be_bytes());  // latitude = 43.5
-    buf.extend_from_slice(&1.5f32.to_be_bytes());   // longitude = 1.5
+    buf.push(3); // cryptoState = 3 (Active)
+    buf.extend_from_slice(&43.5f32.to_be_bytes()); // latitude = 43.5
+    buf.extend_from_slice(&1.5f32.to_be_bytes()); // longitude = 1.5
     buf.extend_from_slice(&1200.0f32.to_be_bytes()); // altitudeMeters = 1200.0
-    buf.extend_from_slice(&0u32.to_be_bytes());     // biteStatus = 0 (Operational)
+    buf.extend_from_slice(&0u32.to_be_bytes()); // biteStatus = 0 (Operational)
     buf
 }
 
@@ -83,8 +83,8 @@ fn create_sample_time_sync_payload() -> Vec<u8> {
     buf.extend_from_slice(&1_700_000_000_010_000_000u64.to_be_bytes()); // t2
     buf.extend_from_slice(&1_700_000_000_012_000_000u64.to_be_bytes()); // t3
     buf.extend_from_slice(&1_700_000_000_022_000_000u64.to_be_bytes()); // t4
-    buf.extend_from_slice(&20_000u32.to_be_bytes());                     // roundTripDelayNanos
-    buf.extend_from_slice(&(-1000i64).to_be_bytes());                    // clockOffsetNanos
+    buf.extend_from_slice(&20_000u32.to_be_bytes()); // roundTripDelayNanos
+    buf.extend_from_slice(&(-1000i64).to_be_bytes()); // clockOffsetNanos
     buf
 }
 
@@ -100,10 +100,12 @@ fn test_compile_simple_schema_all_roots() {
 
 #[test]
 fn test_compile_and_parse_standalone_link16_schema() {
-    let schema = compile_link16_schema(Some("Link16Message")).expect("compile standalone link16 schema");
+    let schema =
+        compile_link16_schema(Some("Link16Message")).expect("compile standalone link16 schema");
     assert!(schema.root_element_id().0 > 0);
 
-    let doc = parse_simple_packet(&schema, dfdl_benchmark::data::TEST_MSG_01_DAT).expect("parse pure link16");
+    let doc = parse_simple_packet(&schema, dfdl_benchmark::data::TEST_MSG_01_DAT)
+        .expect("parse pure link16");
     let xml = infoset_to_xml(&doc);
     assert!(xml.contains("<Link16Message>"));
     assert!(xml.contains("<track>"));
@@ -364,7 +366,8 @@ fn test_stanag5602_simple_facet_restrictions() {
             _ => {}
         }
     }
-    assert_eq!(checked_fields, 8, "All 8 strict facet fields must be present and verified");
+    assert_eq!(
+        checked_fields, 8,
+        "All 8 strict facet fields must be present and verified"
+    );
 }
-
-

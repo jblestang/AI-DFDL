@@ -19,18 +19,16 @@
 //! - XSD timezone offsets are bounded to `-14:00..=+14:00` (`14:00` requires `00` minutes).
 //!
 //! # Normative References
-//! - [DFDL 1.0 §13.11](https://daffodil.apache.org/docs/dfdl/#_Toc62570173) (Properties for `xs:date`, `xs:time`, `xs:dateTime`)
-//! - [DFDL 1.0 §13.12](https://daffodil.apache.org/docs/dfdl/#_Toc62570176) (Calendar properties and timezone handling)
+//! - [DFDL 1.0 §13.11](https://daffodil.apache.org/docs/dfdl/#_Toc62570173) (Properties for `xs:date`, `xs:time`, `xs:dateTime` and timezone handling)
 //! - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/) (`xs:date`, `xs:time`, `xs:dateTime` lexical and value spaces)
 //! - [XPath 2.0](https://www.w3.org/TR/xpath20/) (Calendar comparison and timezone normalization)
 
 extern crate alloc;
 
-use alloc::format;
 use alloc::string::String;
 
+use crate::simple_type::DfdlSimpleType;
 use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
-use crate::value::DfdlSimpleType;
 
 /// Parsed XSD `xs:date` components extracted from a validated lexical representation.
 ///
@@ -158,7 +156,9 @@ pub fn checked_days_before_year(y: i64) -> Option<i64> {
     let leap4 = y1.div_euclid(4);
     let leap100 = y1.div_euclid(100);
     let leap400 = y1.div_euclid(400);
-    base.checked_add(leap4)?.checked_sub(leap100)?.checked_add(leap400)
+    base.checked_add(leap4)?
+        .checked_sub(leap100)?
+        .checked_add(leap400)
 }
 
 /// Calculates days before January 1 of proleptic Gregorian year `y` using Euclidean division.
@@ -437,9 +437,7 @@ pub fn split_xsd_tz_suffix(s: &str) -> (&str, &str) {
         let split_idx = s.len().saturating_sub(6);
         if let (Some(core), Some(tail)) = (s.get(..split_idx), s.get(split_idx..)) {
             let tail_bytes = tail.as_bytes();
-            if matches!(tail_bytes.first(), Some(b'+' | b'-'))
-                && tail_bytes.get(3) == Some(&b':')
-            {
+            if matches!(tail_bytes.first(), Some(b'+' | b'-')) && tail_bytes.get(3) == Some(&b':') {
                 return (core, tail);
             }
         }
@@ -464,7 +462,7 @@ pub fn split_xsd_tz_suffix(s: &str) -> (&str, &str) {
 ///
 /// # Normative References
 /// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/) (`xs:date` lexical space)
-fn parse_xsd_date_core_fields(
+pub(crate) fn parse_xsd_date_core_fields(
     core: &str,
     allow_year_zero: bool,
 ) -> Option<(bool, &str, usize, i64)> {
@@ -521,13 +519,14 @@ fn parse_xsd_date_core_fields(
 /// # Normative References
 /// - [DFDL 1.0 §13.11](https://daffodil.apache.org/docs/dfdl/#_Toc62570173)
 /// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/)
-pub fn parse_xsd_date_str(
-    s: &str,
-    allow_year_zero: bool,
-) -> Option<(ParsedXsdDate, Option<&str>)> {
+pub fn parse_xsd_date_str(s: &str, allow_year_zero: bool) -> Option<(ParsedXsdDate, Option<&str>)> {
     // Split and validate optional trailing timezone suffix before checking date fields.
     let (d_base, tz_raw) = split_xsd_tz_suffix(s);
-    let d_tz = if tz_raw.is_empty() { None } else { Some(tz_raw) };
+    let d_tz = if tz_raw.is_empty() {
+        None
+    } else {
+        Some(tz_raw)
+    };
     if let Some(tz) = d_tz {
         parse_xsd_tz_offset_minutes(tz)?;
     }
@@ -556,7 +555,11 @@ pub fn parse_xsd_date_str(
 pub fn parse_xsd_time_str(s: &str) -> Option<(ParsedXsdTime<'_>, Option<&str>)> {
     // Strip and validate any trailing timezone suffix first.
     let (t_base, tz_raw) = split_xsd_tz_suffix(s);
-    let t_tz = if tz_raw.is_empty() { None } else { Some(tz_raw) };
+    let t_tz = if tz_raw.is_empty() {
+        None
+    } else {
+        Some(tz_raw)
+    };
     if let Some(tz) = t_tz {
         parse_xsd_tz_offset_minutes(tz)?;
     }
@@ -615,10 +618,7 @@ pub fn parse_xsd_time_str(s: &str) -> Option<(ParsedXsdTime<'_>, Option<&str>)> 
 /// # Normative References
 /// - [DFDL 1.0 §13.11](https://daffodil.apache.org/docs/dfdl/#_Toc62570173)
 /// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/)
-pub fn parse_xsd_datetime_str(
-    s: &str,
-    allow_year_zero: bool,
-) -> Option<ParsedXsdDateTime<'_>> {
+pub fn parse_xsd_datetime_str(s: &str, allow_year_zero: bool) -> Option<ParsedXsdDateTime<'_>> {
     let (date_part, time_part) = s.split_once('T')?;
     let (date, date_tz) = parse_xsd_date_str(date_part, allow_year_zero)?;
     // Reject misplaced timezone designators on the date half (e.g., `2024-01-01ZT00:00:00`).
@@ -704,30 +704,52 @@ pub fn is_valid_xsd_datetime(s: &str) -> bool {
 ///
 /// # Normative References
 /// - [DFDL 1.0 §13.11](https://daffodil.apache.org/docs/dfdl/#_Toc62570173)
-/// - [DFDL 1.0 §13.12](https://daffodil.apache.org/docs/dfdl/#_Toc62570176)
 pub fn parse_xs_date_time_wall_ms(s: &str) -> DFDLResult<(i64, &str)> {
-    // Allow year `0000` for astronomical/epoch calculations.
-    let dt = parse_xsd_datetime_str(s, true).ok_or_else(|| {
-        DFDLError::new_static(DFDLErrorKind::SchemaDefinition, "Invalid xs:dateTime epoch")
-    })?;
-    // Right-pad fractional seconds to at least 3 digits and take the leading 3 for ms.
-    let frac_ms = if let Some(f) = dt.time.frac {
-        let mut f_padded = String::from(f);
-        while f_padded.len() < 3 {
-            f_padded.push('0');
+    // Allow year `0000` for astronomical/epoch calculations (`binaryCalendarEpoch`).
+    parse_xs_date_time_wall_ms_with_policy(s, true)
+}
+
+/// Converts already-parsed date and time components into wall-clock milliseconds since
+/// `0001-01-01T00:00:00` with zero heap allocation.
+fn parsed_datetime_to_wall_ms(
+    date: ParsedXsdDate,
+    time: ParsedXsdTime<'_>,
+    allow_year_zero: bool,
+) -> DFDLResult<i64> {
+    // Right-pad up to 3 leading fractional digits on the stack to extract milliseconds with zero heap alloc.
+    let frac_ms = if let Some(f) = time.frac {
+        let mut digits = [b'0'; 3];
+        for (dst, src) in digits.iter_mut().zip(f.bytes().take(3)) {
+            if src.is_ascii_digit() {
+                *dst = src;
+            }
         }
-        let ms_sub = f_padded.get(..3).unwrap_or("0");
-        ms_sub.parse::<i64>().map_err(|_| {
-            DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
-                "Invalid millisecond fraction in xs:dateTime epoch",
-            )
-        })?
+        core::str::from_utf8(&digits)
+            .ok()
+            .and_then(|d| d.parse::<i64>().ok())
+            .ok_or_else(|| {
+                DFDLError::new_static(
+                    DFDLErrorKind::SchemaDefinition,
+                    "Invalid millisecond fraction in xs:dateTime epoch",
+                )
+            })?
     } else {
         0
     };
+    // In XSD 1.0 (`allow_year_zero == false`), negative year `-Y` maps to astronomical `1 - Y`
+    // (so `-0001` becomes `0`, immediately preceding `0001`).
+    let astro_year = if !allow_year_zero && date.year < 0 {
+        date.year.checked_add(1).ok_or_else(|| {
+            DFDLError::new_static(
+                DFDLErrorKind::SchemaDefinition,
+                "Year overflow in xs:dateTime",
+            )
+        })?
+    } else {
+        date.year
+    };
     // Convert calendar date to checked days since `0001-01-01`.
-    let days = checked_ymd_to_days(dt.date.year, dt.date.month, dt.date.day).ok_or_else(|| {
+    let days = checked_ymd_to_days(astro_year, date.month, date.day).ok_or_else(|| {
         DFDLError::new_static(
             DFDLErrorKind::SchemaDefinition,
             "Date overflow in xs:dateTime epoch",
@@ -736,9 +758,9 @@ pub fn parse_xs_date_time_wall_ms(s: &str) -> DFDLResult<(i64, &str)> {
     // Accumulate whole seconds (`days * 86400 + hour * 3600 + minute * 60 + second`).
     let total_sec = days
         .checked_mul(86_400)
-        .and_then(|sec| sec.checked_add(i64::from(dt.time.hour).checked_mul(3_600)?))
-        .and_then(|sec| sec.checked_add(i64::from(dt.time.minute).checked_mul(60)?))
-        .and_then(|sec| sec.checked_add(i64::from(dt.time.second)))
+        .and_then(|sec| sec.checked_add(i64::from(time.hour).checked_mul(3_600)?))
+        .and_then(|sec| sec.checked_add(i64::from(time.minute).checked_mul(60)?))
+        .and_then(|sec| sec.checked_add(i64::from(time.second)))
         .ok_or_else(|| {
             DFDLError::new_static(
                 DFDLErrorKind::SchemaDefinition,
@@ -746,7 +768,7 @@ pub fn parse_xs_date_time_wall_ms(s: &str) -> DFDLResult<(i64, &str)> {
             )
         })?;
     // Scale whole seconds to milliseconds and add millisecond fraction.
-    let total_ms = total_sec
+    total_sec
         .checked_mul(1_000)
         .and_then(|ms| ms.checked_add(frac_ms))
         .ok_or_else(|| {
@@ -754,66 +776,95 @@ pub fn parse_xs_date_time_wall_ms(s: &str) -> DFDLResult<(i64, &str)> {
                 DFDLErrorKind::SchemaDefinition,
                 "Timestamp milliseconds overflow in xs:dateTime epoch",
             )
-        })?;
+        })
+}
+
+/// Parses an XSD `xs:dateTime` string into wall-clock milliseconds since `0001-01-01T00:00:00`.
+///
+/// When `allow_year_zero` is `false`, rejects year `0000` and converts XSD negative year `-Y`
+/// to astronomical year `1 - Y` (so `-0001` maps to `0`, immediately preceding `0001`).
+fn parse_xs_date_time_wall_ms_with_policy(
+    s: &str,
+    allow_year_zero: bool,
+) -> DFDLResult<(i64, &str)> {
+    let dt = parse_xsd_datetime_str(s, allow_year_zero).ok_or_else(|| {
+        DFDLError::new_static(DFDLErrorKind::SchemaDefinition, "Invalid xs:dateTime epoch")
+    })?;
+    let total_ms = parsed_datetime_to_wall_ms(dt.date, dt.time, allow_year_zero)?;
     Ok((total_ms, dt.tz.unwrap_or("")))
 }
 
 /// Normalizes a calendar lexical value (`xs:dateTime`, `xs:date`, or `xs:time`) into a
-/// UTC instant `(utc_ms, sub_ms_nanos)` anchored at `0001-01-01T00:00:00Z`.
+/// UTC instant `(utc_ms, sub_ms_nanos)` anchored at `0001-01-01T00:00:00Z` with zero heap allocation.
 ///
 /// Missing components are filled according to XPath/facet comparison rules: `xs:date`
 /// defaults to `T00:00:00` while preserving its timezone suffix, `xs:time` defaults to
-/// `1970-01-01`, and unqualified values default to `+00:00` (UTC). Sub-millisecond
-/// fractional digits `[3..9)` are captured into `sub_ms_nanos` (`0..=999_999`).
+/// `1970-01-01` (normalizing `24:00:00(.0*)` to `00:00:00` on the same day per XSD 1.0 §3.2.8),
+/// and `xs:dateTime` preserves `hour == 24` so `24:00:00` rolls over to `00:00:00` the next day
+/// per XSD 1.0 §3.2.7. Sub-millisecond fractional digits `[3..9)` are captured into `sub_ms_nanos`
+/// (`0..=999_999`).
 ///
-/// # Arguments
-/// - `raw`: Raw lexical value (leading/trailing whitespace is trimmed).
-/// - `kind`: Target `DfdlSimpleType` (`DateTime`, `Date`, or `Time`).
-///
-/// # Returns
-/// `Some((utc_ms, sub_ms_nanos))` in `i128` milliseconds since `0001-01-01T00:00:00Z` plus
-/// remaining nanoseconds (`0..=999_999`), or `None` if `kind` is not a calendar type or
-/// parsing/arithmetic fails.
+/// # Implementation-Defined Bounds & Timezone Policy (DFDL 1.0 §24)
+/// - Fractional seconds beyond 9 digits (picoseconds and smaller) are truncated to 1 ns resolution.
+/// - Unzoned values default to UTC (`+00:00`), matching Apache Daffodil / XPath 2.0 F&O §10.4
+///   implicit-timezone semantics rather than XSD 1.0 Part 2 §3.2.7.4's ±14h indeterminate zone.
 ///
 /// # Normative References
+/// - [DFDL 1.0 §13.11](https://daffodil.apache.org/docs/dfdl/#_Toc62570173)
+/// - [DFDL 1.0 §24](https://daffodil.apache.org/docs/dfdl/#_Toc62570234) (Implementation-Defined Limits)
 /// - [XPath 2.0](https://www.w3.org/TR/xpath20/) (Timezone adjustment for date/time comparisons)
 /// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/) (Order relation on date/time datatypes)
 fn normalize_calendar_to_utc_ms(raw: &str, kind: DfdlSimpleType) -> Option<(i128, u32)> {
     let trimmed = raw.trim();
-    let owned: String;
-    // Synthesize a canonical `xs:dateTime` lexical string for `Date` and `Time` inputs.
-    let dt_str = match kind {
-        DfdlSimpleType::DateTime => trimmed,
-        DfdlSimpleType::Date if !trimmed.contains('T') => {
-            // Preserve any trailing timezone after appending `T00:00:00`.
-            let (date_core, tz_suffix) = split_xsd_tz_suffix(trimmed);
-            owned = format!("{}T00:00:00{}", date_core, tz_suffix);
-            owned.as_str()
+    // Parse directly without heap formatting; XSD 1.0 §3.2.8/§3.2.9 forbid `'T'` in `date`/`time`.
+    let (date, time, tz_opt) = match kind {
+        DfdlSimpleType::DateTime => {
+            let dt = parse_xsd_datetime_str(trimmed, false)?;
+            (dt.date, dt.time, dt.tz)
         }
-        DfdlSimpleType::Date => trimmed,
-        DfdlSimpleType::Time if !trimmed.contains('T') => {
-            // Anchor standalone times on `1970-01-01` for consistent UTC comparison.
-            owned = format!("1970-01-01T{}", trimmed);
-            owned.as_str()
+        DfdlSimpleType::Date => {
+            if trimmed.contains('T') {
+                return None;
+            }
+            let (date, tz_opt) = parse_xsd_date_str(trimmed, false)?;
+            let time = ParsedXsdTime {
+                hour: 0,
+                minute: 0,
+                second: 0,
+                frac: None,
+            };
+            (date, time, tz_opt)
         }
-        DfdlSimpleType::Time => trimmed,
+        DfdlSimpleType::Time => {
+            if trimmed.contains('T') {
+                return None;
+            }
+            let (mut time, tz_opt) = parse_xsd_time_str(trimmed)?;
+            // Per XSD 1.0 §3.2.8, standalone `xs:time` `24:00:00(.0*)` equals `00:00:00` same day.
+            if time.hour == 24 {
+                time.hour = 0;
+            }
+            let date = ParsedXsdDate {
+                year: 1970,
+                month: 1,
+                day: 1,
+            };
+            (date, time, tz_opt)
+        }
         _ => return None,
     };
-    let (wall_ms, tz_str) = parse_xs_date_time_wall_ms(dt_str).ok()?;
+    let wall_ms = parsed_datetime_to_wall_ms(date, time, false).ok()?;
     // Unqualified calendar values default to UTC offset 0 when comparing normalized instants.
-    let tz_mins = if tz_str.is_empty() {
-        0i32
-    } else {
-        parse_xsd_tz_offset_minutes(tz_str)?
+    let tz_mins = match tz_opt {
+        None | Some("") => 0i32,
+        Some(tz_str) => parse_xsd_tz_offset_minutes(tz_str)?,
     };
     // Subtract signed offset (`UTC = local - offset`) in `i128` to prevent `i64` overflow.
     let offset_ms = i128::from(tz_mins).checked_mul(60_000)?;
     let utc_ms = i128::from(wall_ms).checked_sub(offset_ms)?;
     // Extract fractional digits past the first 3 (milliseconds) into a 6-digit nanosecond
     // remainder (`0..=999_999`), right-padding missing digits with `'0'`.
-    let (_, time_part) = dt_str.split_once('T')?;
-    let (time_no_tz, _) = split_xsd_tz_suffix(time_part);
-    let sub_ms_nanos = if let Some((_, frac)) = time_no_tz.split_once('.') {
+    let sub_ms_nanos = if let Some(frac) = time.frac {
         let mut digits = [b'0'; 6];
         for (dst, src) in digits.iter_mut().zip(frac.bytes().skip(3).take(6)) {
             if src.is_ascii_digit() {
@@ -831,7 +882,11 @@ fn normalize_calendar_to_utc_ms(raw: &str, kind: DfdlSimpleType) -> Option<(i128
 }
 
 /// Converts a calendar value/bound into UTC milliseconds relative to the Unix epoch
-/// (`1970-01-01T00:00:00Z`), used by schema facet comparisons (`minInclusive`, etc.).
+/// (`1970-01-01T00:00:00Z`), used when millisecond epoch integers are required for diagnostics.
+///
+/// **Precision Note**: Truncates sub-millisecond fractional digits (`sub_ms_nanos`). Callers
+/// performing XSD facet or XPath equality/ordering comparisons MUST prefer
+/// [`calendar_to_utc_instant`] to preserve full nanosecond precision.
 ///
 /// Shifts the `0001-01-01`-based instant returned by `normalize_calendar_to_utc_ms` by
 /// `62_135_596_800_000` ms (`719_162` days * `86_400_000` ms/day).
@@ -858,6 +913,11 @@ pub fn cal_to_utc_ms(kind: DfdlSimpleType, raw: &str) -> Option<i64> {
 /// sub-millisecond nanoseconds (`0..=999_999`), avoiding both `i64` range limits and
 /// millisecond truncation during XPath `eq`/`lt`/`gt` evaluation.
 ///
+/// # Implementation-Defined Bounds & Timezone Policy (DFDL 1.0 §24)
+/// - Fractional digits beyond 9 (picoseconds and smaller) are truncated to 1 ns precision.
+/// - Unzoned values default to implicit UTC (`+00:00`, Daffodil / XPath 2.0 F&O §10.4) rather
+///   than XSD 1.0 Part 2 §3.2.7.4's ±14h indeterminate zone.
+///
 /// # Arguments
 /// - `s`: Lexical calendar value (`xs:dateTime`, `xs:date`, or `xs:time`).
 /// - `kind`: Calendar `DfdlSimpleType` of `s`.
@@ -866,7 +926,151 @@ pub fn cal_to_utc_ms(kind: DfdlSimpleType, raw: &str) -> Option<i64> {
 /// `Some((utc_ms, sub_ms_nanos))` on valid calendar syntax, or `None` otherwise.
 ///
 /// # Normative References
+/// - [DFDL 1.0 §24](https://daffodil.apache.org/docs/dfdl/#_Toc62570234)
 /// - [XPath 2.0](https://www.w3.org/TR/xpath20/) (Comparison operators on `xs:dateTime`, `xs:date`, `xs:time`)
 pub fn calendar_to_utc_instant(s: &str, kind: DfdlSimpleType) -> Option<(i128, u32)> {
     normalize_calendar_to_utc_ms(s, kind)
+}
+
+/// Fallibly truncates fractional seconds in an ISO-8601 `xs:dateTime` string to at most
+/// 3 digits (millisecond precision), stripping trailing fractional zeros and any bare
+/// decimal point while preserving timezone suffixes.
+///
+/// # Errors
+/// Returns `DFDLErrorKind::ImplementationLimit` if allocating the output string fails.
+pub fn try_truncate_iso_datetime_to_millis(s: &str) -> DFDLResult<String> {
+    let alloc_err = |_| {
+        DFDLError::new_static(
+            DFDLErrorKind::ImplementationLimit,
+            "Out of memory truncating xs:dateTime",
+        )
+    };
+    let copy_all = || -> DFDLResult<String> {
+        let mut out = String::new();
+        out.try_reserve(s.len()).map_err(alloc_err)?;
+        out.push_str(s);
+        Ok(out)
+    };
+    // Locate fractional seconds strictly after the `'T'` date/time separator.
+    let Some(t_pos) = s.find('T') else {
+        return copy_all();
+    };
+    let time_start = t_pos.saturating_add(1);
+    let Some(dot_rel) = s.get(time_start..).and_then(|t| t.find('.')) else {
+        return copy_all();
+    };
+    let dot_idx = time_start.saturating_add(dot_rel);
+    let after_dot = s.get(dot_idx.saturating_add(1)..).unwrap_or("");
+    // Separate contiguous ASCII fractional digits from trailing timezone designator.
+    let frac_len = after_dot.bytes().take_while(|b| b.is_ascii_digit()).count();
+    let frac = after_dot.get(..frac_len).unwrap_or("");
+    let tz_tail = after_dot.get(frac_len..).unwrap_or("");
+    let kept = frac
+        .get(..frac.len().min(3))
+        .unwrap_or("")
+        .trim_end_matches('0');
+    let prefix = s.get(..dot_idx).unwrap_or("");
+    let extra = if kept.is_empty() {
+        0
+    } else {
+        kept.len().saturating_add(1)
+    };
+    let need = prefix
+        .len()
+        .saturating_add(extra)
+        .saturating_add(tz_tail.len());
+    let mut out = String::new();
+    out.try_reserve(need).map_err(alloc_err)?;
+    out.push_str(prefix);
+    if !kept.is_empty() {
+        out.push('.');
+        out.push_str(kept);
+    }
+    out.push_str(tz_tail);
+    Ok(out)
+}
+
+/// Truncates fractional seconds in an ISO-8601 `xs:dateTime` string to at most
+/// 3 digits (millisecond precision), stripping trailing fractional zeros and any
+/// bare decimal point while preserving timezone suffixes.
+///
+/// Used when the opt-in `truncate_datetime_to_millis` engine tunable is enabled
+/// (e.g., for Daffodil / JVM `XMLGregorianCalendar` compatibility). Callers requiring
+/// explicit OOM propagation should prefer [`try_truncate_iso_datetime_to_millis`].
+pub fn truncate_iso_datetime_to_millis(s: &str) -> String {
+    try_truncate_iso_datetime_to_millis(s).unwrap_or_default()
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// Verifies sub-millisecond precision in `calendar_to_utc_instant`, zero-alloc ms extraction
+    /// in `parse_xs_date_time_wall_ms`, and `24:00:00` normalization.
+    #[test]
+    fn test_iso_calendar_precision_and_wall_ms() {
+        let a = calendar_to_utc_instant("12:00:00.0005", DfdlSimpleType::Time).unwrap();
+        let b = calendar_to_utc_instant("12:00:00.0000", DfdlSimpleType::Time).unwrap();
+        assert!(a > b);
+        assert_eq!(a.0, b.0);
+        assert_eq!(a.1, 500_000);
+        assert_eq!(b.1, 0);
+
+        let base = parse_xs_date_time_wall_ms("2024-01-01T00:00:00Z")
+            .unwrap()
+            .0;
+        assert_eq!(
+            parse_xs_date_time_wall_ms("2024-01-01T00:00:00.5Z")
+                .unwrap()
+                .0
+                - base,
+            500
+        );
+        assert_eq!(
+            parse_xs_date_time_wall_ms("2024-01-01T00:00:00.05Z")
+                .unwrap()
+                .0
+                - base,
+            50
+        );
+        assert_eq!(
+            parse_xs_date_time_wall_ms("2024-01-01T00:00:00.123456Z")
+                .unwrap()
+                .0
+                - base,
+            123
+        );
+
+        assert_eq!(
+            calendar_to_utc_instant("24:00:00.000Z", DfdlSimpleType::Time),
+            calendar_to_utc_instant("00:00:00Z", DfdlSimpleType::Time)
+        );
+        assert_eq!(
+            calendar_to_utc_instant("24:00:00.000+02:00", DfdlSimpleType::Time),
+            calendar_to_utc_instant("00:00:00+02:00", DfdlSimpleType::Time)
+        );
+        // XSD 1.0 §3.2.7: xs:dateTime 24:00:00 rolls over to 00:00:00 on the next day.
+        assert_eq!(
+            calendar_to_utc_instant("2024-01-01T24:00:00Z", DfdlSimpleType::DateTime),
+            calendar_to_utc_instant("2024-01-02T00:00:00Z", DfdlSimpleType::DateTime)
+        );
+        // XSD 1.0 BCE continuity: -0001-12-31 is exactly 1 day before 0001-01-01.
+        let bce = calendar_to_utc_instant("-0001-12-31", DfdlSimpleType::Date)
+            .unwrap()
+            .0;
+        let ce = calendar_to_utc_instant("0001-01-01", DfdlSimpleType::Date)
+            .unwrap()
+            .0;
+        assert_eq!(ce - bce, 86_400_000);
+        // Fallible millisecond truncation preserves timezone and drops bare decimal point.
+        assert_eq!(
+            try_truncate_iso_datetime_to_millis("2024-01-01T12:00:00.123456Z").unwrap(),
+            "2024-01-01T12:00:00.123Z"
+        );
+        assert_eq!(
+            try_truncate_iso_datetime_to_millis("2024-01-01T12:00:00.000456Z").unwrap(),
+            "2024-01-01T12:00:00Z"
+        );
+    }
 }

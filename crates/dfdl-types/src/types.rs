@@ -361,7 +361,11 @@ impl QName {
     ///
     /// A newly allocated `QName` backed by a fresh `Arc<QNameInner>`.
     #[inline]
-    pub fn new(local_name: impl Into<String>, prefix: Option<String>, namespace: Option<Namespace>) -> Self {
+    pub fn new(
+        local_name: impl Into<String>,
+        prefix: Option<String>,
+        namespace: Option<Namespace>,
+    ) -> Self {
         let local_name = local_name.into();
         let clark_name = compute_clark_name(namespace.as_ref(), &local_name);
         Self {
@@ -645,7 +649,6 @@ impl fmt::Display for QName {
 /// Re-export of `dfdl_xml::SourceLocation` tracking 0-based byte offsets and optional 1-based line/column positions.
 pub use dfdl_xml::SourceLocation;
 
-
 /// Strongly-typed 0-based bit offset into a DFDL input or output bitstream.
 ///
 /// Enforces overflow-checked arithmetic and explicit 8-bit byte alignment checks before
@@ -857,7 +860,13 @@ impl BinaryNumberCheckPolicy {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
 mod tests {
     use super::*;
 
@@ -908,7 +917,10 @@ mod tests {
         // Assert: default is `NoNamespace` and distinct from the other two variants.
         assert_eq!(default_policy, UnqualifiedPathStepPolicy::NoNamespace);
         assert_ne!(default_policy, UnqualifiedPathStepPolicy::DefaultNamespace);
-        assert_ne!(default_policy, UnqualifiedPathStepPolicy::PreferDefaultNamespace);
+        assert_ne!(
+            default_policy,
+            UnqualifiedPathStepPolicy::PreferDefaultNamespace
+        );
     }
 
     /// Verifies `QName` `Arc` sharing, pointer fast-path equality, Copy-on-Write mutation, and `Hash` equivalence.
@@ -926,7 +938,10 @@ mod tests {
         // 2. Deref access exposes `QNameInner` fields directly.
         assert_eq!(q1.local_name, "FieldA");
         assert_eq!(q1.prefix.as_deref(), Some("ex"));
-        assert_eq!(q1.namespace.as_ref().map(|ns| ns.as_str()), Some("http://example.com/ns"));
+        assert_eq!(
+            q1.namespace.as_ref().map(|ns| ns.as_str()),
+            Some("http://example.com/ns")
+        );
 
         // 3. Structural equality holds across distinct `Arc` allocations.
         let q3 = QName::with_namespace("http://example.com/ns", "FieldA", Some("ex"));
@@ -939,7 +954,9 @@ mod tests {
         struct TestHasher(u64);
         impl Hasher for TestHasher {
             /// Returns the accumulated 64-bit hash state.
-            fn finish(&self) -> u64 { self.0 }
+            fn finish(&self) -> u64 {
+                self.0
+            }
             /// Mixes each input byte into the rolling hash state.
             fn write(&mut self, bytes: &[u8]) {
                 for &b in bytes {
@@ -958,8 +975,14 @@ mod tests {
         assert!(Arc::ptr_eq(q1.inner(), q_cow.inner()));
         q_cow.set_namespace(Some(Namespace::new("http://example.com/other")));
         assert!(!Arc::ptr_eq(q1.inner(), q_cow.inner()));
-        assert_eq!(q1.namespace.as_ref().unwrap().as_str(), "http://example.com/ns");
-        assert_eq!(q_cow.namespace.as_ref().unwrap().as_str(), "http://example.com/other");
+        assert_eq!(
+            q1.namespace.as_ref().unwrap().as_str(),
+            "http://example.com/ns"
+        );
+        assert_eq!(
+            q_cow.namespace.as_ref().unwrap().as_str(),
+            "http://example.com/other"
+        );
 
         // 6. In-place mutation on a uniquely owned `Arc` reuses the same allocation.
         let orig_ptr = Arc::as_ptr(q_cow.inner());
@@ -1077,5 +1100,4 @@ mod tests {
             Some("urn:default")
         );
     }
-
 }

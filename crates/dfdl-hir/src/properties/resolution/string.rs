@@ -26,8 +26,8 @@
 
 use alloc::string::String;
 
-use dfdl_types::error::DFDLResult;
 use crate::ir::TextJustification;
+use dfdl_types::error::DFDLResult;
 
 use super::super::entities::decode_pad_character;
 use super::super::store::PropertyStore;
@@ -52,7 +52,7 @@ pub(super) struct StringProps {
 /// Resolves DFDL §13.4 string justification, pad character, and truncation properties.
 ///
 /// Looks up each property in `store` with fallback to `parent`, falling back to
-/// the normative DFDL defaults (`"left"`, `" "`, and `"no"`, respectively).
+/// Compat-mode fallbacks (`"left"`, `" "`, and `"no"`; DFDL 1.0 §10 requires explicit definition under `StrictDfdl10`).
 ///
 /// # Arguments
 ///
@@ -78,7 +78,7 @@ pub(super) fn resolve_string(
     store: &PropertyStore,
     parent: Option<&PropertyStore>,
 ) -> DFDLResult<StringProps> {
-    // Resolve `dfdl:textStringJustification` (normative default `"left"`) and validate enum token.
+    // Resolve `dfdl:textStringJustification` (Compat-mode fallback `"left"`; DFDL 1.0 §10 requires explicit definition under `StrictDfdl10`).
     let tsj_str = store.resolve_property(parent, "textStringJustification", "left");
     let text_string_justification = parse_justification("textStringJustification", tsj_str)?;
 

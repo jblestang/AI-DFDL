@@ -5,10 +5,9 @@
 //! - **Wave PU12 (`test_wave_pu12_domain1_parser`, Domain 1)**:
 //!   - `P0-1`: Dynamic `dfdl:encoding` expressions (`{ ../enc }`) inside a
 //!     separated sequence restore the enclosing `delim_encoding` on exit.
-//!   - `P0-1b`: Unsignaled 16-bit UTF elements (`unsignaled_utf_bits = 16`)
-//!     combined with dynamic `dfdl:byteOrder` (`{ 'littleEndian' }`) decode
-//!     content in the effective byte order while restoring sequence
-//!     `delim_encoding`.
+//!   - `P0-1b`: `UTF-16BE` elements combined with dynamic `dfdl:byteOrder`
+//!     (`{ 'littleEndian' }`) ignore `byteOrder` per GFD-R-P.240 §11 (pp. 79–80)
+//!     and preserve sequence `delim_encoding`.
 //!   - `P1-1`: `leadingSkip` and alignment execute prior to the `dfdl:bitOrder`
 //!     byte-boundary check on both scalar elements and nested sequences.
 //!   - `P1-2`: Dynamic `dfdl:byteOrder` (`{ ../bo }`) on a prefixed-length
@@ -76,10 +75,10 @@
 //!
 //! - **Scoped Delimiter Encoding (`delim_encoding`)**: `ParserEngine` maintains
 //!   `delim_encoding` for scanning sequence separators and terminators. When an
-//!   element overrides encoding dynamically (`{ ../enc }`) or via unsignaled
-//!   UTF byte-order (`{ 'littleEndian' }` on `unsignaled_utf_bits = 16`), the
-//!   engine scopes the override to that element's content and restores the
-//!   parent sequence's `delim_encoding` before scanning the next delimiter.
+//!   element overrides encoding dynamically (`{ ../enc }`) or declares a
+//!   dynamic `byteOrder` (`{ 'littleEndian' }` on `Utf16Be`), the engine scopes
+//!   the override to that element's content and restores the parent sequence's
+//!   `delim_encoding` before scanning the next delimiter.
 //! - **Framing Order (`leadingSkip` vs. `bitOrder`)**: Entering an LSBF term
 //!   at a non-byte-aligned bit offset is valid if `leadingSkip` (with
 //!   `alignmentUnits="bits"`) advances the `BitReader` to a byte boundary
@@ -94,7 +93,7 @@
 //!
 //! # Module Scope & Imported IR Primitives
 //!
-//! Tests import `dfdl_core::schema::ir` types (`CompiledElement`,
+//! Tests import `dfdl_sir::ir` types (`CompiledElement`,
 //! `CompiledSequence`, `CompiledType`, `ResolvedProperties`,
 //! `PrefixLengthDescriptor`) alongside `dfdl_hir::properties::PropertyStore`
 //! and `dfdl_core::expr::parse_expr` to construct schemas programmatically. This
@@ -139,12 +138,10 @@ use alloc::boxed::Box;
 ///    comma-separated UTF-8 sequence must restore `ParserEngine::delim_encoding`
 ///    back to `EncodingKind::Utf8` so trailing delimiters and siblings parse in
 ///    UTF-8.
-/// 2. **`P0-1b` (Unsignaled UTF-16 + dynamic `byteOrder`)**: A child element
-///    with `unsignaled_utf_bits = 16` (`Utf16Be`) and a dynamic
-///    `byteOrder="{ 'littleEndian' }"` decodes its own 2-byte content as
-///    UTF-16LE (`[0x41, 0x00]` -> `"A"`) and restores `Utf16Be` delimiter
-///    scanning for the sequence separator (`[0x00, 0x2C]`) and following sibling
-///    (`[0x00, 0x5A]` -> `"Z"`).
+/// 2. **`P0-1b` (`Utf16Be` + dynamic `byteOrder` isolation)**: A child element
+///    with `Utf16Be` and a dynamic `byteOrder="{ 'littleEndian' }"` ignores
+///    `byteOrder` per GFD-R-P.240 §11 (pp. 79–80), decoding `[0x00, 0x41]` as
+///    `"A"`, separator `[0x00, 0x2C]`, and sibling `[0x00, 0x5A]` as `"Z"`.
 /// 3. **`P1-1` (`leadingSkip` before `bitOrder` byte-boundary check)**: After a
 ///    3-bit `MSBF` element leaves the `BitReader` unaligned at bit offset `3`,
 ///    either a nested `Sequence` or a scalar `Element` with
@@ -180,9 +177,9 @@ use alloc::boxed::Box;
 fn test_wave_pu12_domain1_parser() {
     // Import infoset state assertions and schema-IR framing descriptors.
     use dfdl_core::infoset::ElementState;
-    use dfdl_core::schema::common::{PrefixLengthDescriptor};
-    use dfdl_core::schema::types::{AlignmentUnits, LengthKind, LengthUnits, Representation};
     use dfdl_hir::ir::{CompiledElement, CompiledSequence, CompiledType};
+    use dfdl_sir::common::PrefixLengthDescriptor;
+    use dfdl_sir::types::{AlignmentUnits, LengthKind, LengthUnits, Representation};
 
     // =========================================================================
     // P0-1: Dynamic encoding child in a UTF-8 comma-separated sequence
@@ -232,13 +229,14 @@ fn test_wave_pu12_domain1_parser() {
             // Fixed 2-byte length ensures `dy` reads EBCDIC bytes `0xC1 0xC2` cleanly.
             ResolvedProperties {
                 representation: Representation::Text,
-                encoding_prop: dfdl_core::schema::types::DfdlProp::parse_with("{ ../enc }", |s| {
-                    dfdl_core::encoding::EncodingKind::parse_name(s).map_err(dfdl_core::encoding::encoding_error_to_dfdl)
+                encoding_prop: dfdl_sir::types::DfdlProp::parse_with("{ ../enc }", |s| {
+                    dfdl_core::encoding::EncodingKind::parse_name(s)
+                        .map_err(dfdl_core::encoding::encoding_error_to_dfdl)
                 })
                 .unwrap(),
                 // Explicit 2-byte frame prevents delimiter scanning inside EBCDIC.
                 length_kind: LengthKind::Explicit,
-                length_prop: Some(dfdl_core::schema::types::DfdlProp::Constant(2)),
+                length_prop: Some(dfdl_sir::types::DfdlProp::Constant(2)),
                 length: Some(2),
                 length_units: LengthUnits::Bytes,
                 ..Default::default()
@@ -277,7 +275,7 @@ fn test_wave_pu12_domain1_parser() {
             }),
             // Constant UTF-8 comma separator shared across all sequence gaps.
             ResolvedProperties {
-                separator_prop: Some(dfdl_core::schema::types::DfdlProp::Constant(",".into())),
+                separator_prop: Some(dfdl_sir::types::DfdlProp::Constant(",".into())),
                 ..Default::default()
             },
         )
@@ -317,54 +315,45 @@ fn test_wave_pu12_domain1_parser() {
     let doc0 = p0.parse_document().unwrap();
     // Post-parse invariant: `delim_encoding` must be restored to UTF-8.
     // If `dy`'s dynamic `IBM037` leaked, `tail` or post-parse checks would fail.
-    assert_eq!(p0.delim_encoding, dfdl_core::encoding::EncodingKind::Utf8);
+    assert_eq!(p0.delim_scope.encoding, dfdl_core::encoding::EncodingKind::Utf8);
     let root_el = doc0.root.as_ref().unwrap();
     // All three sequence children (`enc`, `dy`, `tail`) must be materialized.
     assert_eq!(root_el.children.len(), 3);
     // `dy` (child index 1) decoded EBCDIC bytes 0xC1 0xC2 as "AB".
     match &root_el.children[1] {
-        InfosetNode::Element(e) => assert_eq!(e.state, ElementState::Value(DfdlValue::String("AB".into()))),
+        InfosetNode::Element(e) => {
+            assert_eq!(e.state, ElementState::Value(DfdlValue::String("AB".into())))
+        }
     }
     // `tail` (child index 2) decoded UTF-8 bytes "ok" after the UTF-8 comma separator.
     match &root_el.children[2] {
-        InfosetNode::Element(e) => assert_eq!(e.state, ElementState::Value(DfdlValue::String("ok".into()))),
+        InfosetNode::Element(e) => {
+            assert_eq!(e.state, ElementState::Value(DfdlValue::String("ok".into())))
+        }
     }
 
     // =========================================================================
-    // P0-1b: Unsignaled UTF-16BE child with dynamic byteOrder="littleEndian"
+    // P0-1b: DFDL §11 — byteOrder MUST NOT change text encoding endianness;
+    //        dynamic encoding="{ 'UTF-16LE' }" still must not leak delim_encoding.
     // =========================================================================
-    // When a schema specifies `encoding="UTF-16"` (unsignaled 16-bit UTF,
-    // flagged via `unsignaled_utf_bits = 16`), a dynamic `byteOrder` expression
-    // selects UTF-16LE for the element's content while preserving the outer
-    // sequence's UTF-16BE `delim_encoding` for separators and subsequent terms.
+    // (a) Per GFD-R-P.240 §11 (pp. 79–80), `encoding="UTF-16"` stays UTF-16BE
+    //     even when `dfdl:byteOrder` is `{ 'littleEndian' }`.
     let mut b0u = SchemaBuilder::new();
-    // Configure child `c1` with static `Utf16Be` baseline, dynamic
-    // `byteOrder = { 'littleEndian' }`, and 2-byte explicit length.
-    // Static `encoding: Utf16Be` establishes the outer delimiter/charset context,
-    // while `byte_order_prop` overrides runtime decoding to little-endian.
-    let mut u_child_props = ResolvedProperties {
+    let u_child_props = ResolvedProperties {
         representation: Representation::Text,
         encoding: dfdl_core::encoding::EncodingKind::Utf16Be,
         byte_order: ByteOrder::LittleEndian,
-        byte_order_prop: dfdl_core::schema::types::DfdlProp::parse_with(
+        byte_order_prop: dfdl_sir::types::DfdlProp::parse_with(
             "{ 'littleEndian' }",
             dfdl_core::expr::properties::parse_byte_order,
         )
         .unwrap(),
-        // Explicit 2-byte frame reads exactly one UTF-16 code unit (`[0x41, 0x00]`).
         length_kind: LengthKind::Explicit,
-        length_prop: Some(dfdl_core::schema::types::DfdlProp::Constant(2)),
+        length_prop: Some(dfdl_sir::types::DfdlProp::Constant(2)),
         length: Some(2),
         length_units: LengthUnits::Bytes,
         ..Default::default()
     };
-    // Mark encoding as unsignaled 16-bit UTF so `byteOrder` controls endianness.
-    // In DFDL 1.0 §11.2/§11.3, `"UTF-16"` without a BE/LE suffix selects its
-    // byte order from `dfdl:byteOrder` when no BOM is present.
-    u_child_props.ext_mut().unsignaled_utf_bits = 16;
-    // First child `c1`: 2-byte UTF-16LE character.
-    // Although static encoding is `Utf16Be` (with `unsignaled_utf_bits = 16`),
-    // the dynamic `{ 'littleEndian' }` expression swaps byte decoding to LE.
     let u_child = b0u
         .add_term_with_props(
             QName::local("c1"),
@@ -379,8 +368,6 @@ fn test_wave_pu12_domain1_parser() {
             u_child_props,
         )
         .unwrap();
-    // Second child `c2`: delimited UTF-16BE string parsed up to EOF.
-    // Must use UTF-16BE rather than inheriting `c1`'s dynamic little-endian.
     let u_tail = b0u
         .add_term_with_props(
             QName::local("c2"),
@@ -392,7 +379,6 @@ fn test_wave_pu12_domain1_parser() {
                 is_nillable: false,
                 default_value: None,
             }),
-            // Delimited text scalar in UTF-16BE.
             ResolvedProperties {
                 representation: Representation::Text,
                 encoding: dfdl_core::encoding::EncodingKind::Utf16Be,
@@ -401,26 +387,19 @@ fn test_wave_pu12_domain1_parser() {
             },
         )
         .unwrap();
-    // Comma-separated UTF-16BE sequence containing `[c1, c2]`.
-    // The comma separator `","` is compiled under the sequence's `Utf16Be`
-    // encoding (`[0x00, 0x2C]`).
     let u_seq = b0u
         .add_term_with_props(
             QName::local("seq"),
             TermKind::Sequence(CompiledSequence {
                 members: vec![u_child, u_tail],
             }),
-            // Sequence-level encoding ensures `delim_encoding` is restored to `Utf16Be`.
             ResolvedProperties {
                 encoding: dfdl_core::encoding::EncodingKind::Utf16Be,
-                separator_prop: Some(dfdl_core::schema::types::DfdlProp::Constant(",".into())),
+                separator_prop: Some(dfdl_sir::types::DfdlProp::Constant(",".into())),
                 ..Default::default()
             },
         )
         .unwrap();
-    // Complex root element in UTF-16BE wrapping `u_seq`.
-    // Setting `Utf16Be` on the root establishes UTF-16BE as the outer framing
-    // encoding before entering `u_seq`.
     let u_root = b0u
         .add_term_with_props(
             QName::local("root"),
@@ -432,36 +411,134 @@ fn test_wave_pu12_domain1_parser() {
                 is_nillable: false,
                 default_value: None,
             }),
-            // Root inherits/pins `Utf16Be` as the baseline document encoding.
             ResolvedProperties {
                 encoding: dfdl_core::encoding::EncodingKind::Utf16Be,
                 ..Default::default()
             },
         )
         .unwrap();
-    // Build semantic schema and initialize `BitReader` at bit 0.
     b0u.set_root(u_root);
     let sch0u = b0u.build_semantic().unwrap();
-    // Input bytes:
-    // - [0x41, 0x00]: 'A' in UTF-16LE (`c1`)
-    // - [0x00, 0x2C]: ',' in UTF-16BE (sequence separator)
-    // - [0x00, 0x5A]: 'Z' in UTF-16BE (`c2`)
-    // Note how `0x41 0x00` vs `0x00 0x5A` flips endianness mid-stream.
-    let input0u = [0x41, 0x00, 0x00, 0x2C, 0x00, 0x5A];
-    // Drive parser engine on the 6-byte UTF-16 mixed-endian buffer.
+    // [0x00, 0x41] = 'A' in UTF-16BE (byteOrder ignored for text), separator ',', [0x00, 0x5A] = 'Z'.
+    let input0u = [0x00, 0x41, 0x00, 0x2C, 0x00, 0x5A];
     let mut r0u = BitReader::new(
         SliceByteSource::new(&input0u),
         BitOrder::MostSignificantBitFirst,
         ByteOrder::BigEndian,
     );
-    let doc0u = ParserEngine::new(&sch0u, &mut r0u).parse_document().unwrap();
-    // Assert `c1` honored dynamic little-endian byte order ('A') and `c2`
-    // parsed cleanly in big-endian ('Z') after the UTF-16BE separator.
+    let doc0u = ParserEngine::new(&sch0u, &mut r0u)
+        .parse_document()
+        .unwrap();
     match &doc0u.root.as_ref().unwrap().children[0] {
-        InfosetNode::Element(e) => assert_eq!(e.state, ElementState::Value(DfdlValue::String("A".into()))),
+        InfosetNode::Element(e) => {
+            assert_eq!(e.state, ElementState::Value(DfdlValue::String("A".into())))
+        }
     }
     match &doc0u.root.as_ref().unwrap().children[1] {
-        InfosetNode::Element(e) => assert_eq!(e.state, ElementState::Value(DfdlValue::String("Z".into()))),
+        InfosetNode::Element(e) => {
+            assert_eq!(e.state, ElementState::Value(DfdlValue::String("Z".into())))
+        }
+    }
+
+    // (b) Dynamic `encoding="{ 'UTF-16LE' }"` overrides `c1` without leaking to `c2`.
+    let mut b0d = SchemaBuilder::new();
+    let d_child_props = ResolvedProperties {
+        representation: Representation::Text,
+        encoding: dfdl_core::encoding::EncodingKind::Utf8,
+        encoding_prop: dfdl_sir::types::DfdlProp::parse_with("{ 'UTF-16LE' }", |s| {
+            dfdl_core::encoding::EncodingKind::parse_name(s)
+                .map_err(dfdl_core::encoding::encoding_error_to_dfdl)
+        })
+        .unwrap(),
+        length_kind: LengthKind::Explicit,
+        length_prop: Some(dfdl_sir::types::DfdlProp::Constant(2)),
+        length: Some(2),
+        length_units: LengthUnits::Bytes,
+        ..Default::default()
+    };
+    let d_child = b0d
+        .add_term_with_props(
+            QName::local("c1"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("c1"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            d_child_props,
+        )
+        .unwrap();
+    let d_tail = b0d
+        .add_term_with_props(
+            QName::local("c2"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("c2"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties {
+                representation: Representation::Text,
+                encoding: dfdl_core::encoding::EncodingKind::Utf16Be,
+                length_kind: LengthKind::Delimited,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let d_seq = b0d
+        .add_term_with_props(
+            QName::local("seq"),
+            TermKind::Sequence(CompiledSequence {
+                members: vec![d_child, d_tail],
+            }),
+            ResolvedProperties {
+                encoding: dfdl_core::encoding::EncodingKind::Utf16Be,
+                separator_prop: Some(dfdl_sir::types::DfdlProp::Constant(",".into())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let d_root = b0d
+        .add_term_with_props(
+            QName::local("root"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("root"),
+                type_ir: CompiledType::Complex(d_seq),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties {
+                encoding: dfdl_core::encoding::EncodingKind::Utf16Be,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    b0d.set_root(d_root);
+    let sch0d = b0d.build_semantic().unwrap();
+    let input0d = [0x41, 0x00, 0x00, 0x2C, 0x00, 0x5A];
+    let mut r0d = BitReader::new(
+        SliceByteSource::new(&input0d),
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    let doc0d = ParserEngine::new(&sch0d, &mut r0d)
+        .parse_document()
+        .unwrap();
+    match &doc0d.root.as_ref().unwrap().children[0] {
+        InfosetNode::Element(e) => {
+            assert_eq!(e.state, ElementState::Value(DfdlValue::String("A".into())))
+        }
+    }
+    match &doc0d.root.as_ref().unwrap().children[1] {
+        InfosetNode::Element(e) => {
+            assert_eq!(e.state, ElementState::Value(DfdlValue::String("Z".into())))
+        }
     }
 
     // =========================================================================
@@ -494,7 +571,7 @@ fn test_wave_pu12_domain1_parser() {
                     representation: Representation::Binary,
                     bit_order: BitOrder::MostSignificantBitFirst,
                     length_kind: LengthKind::Explicit,
-                    length_prop: Some(dfdl_core::schema::types::DfdlProp::Constant(3)),
+                    length_prop: Some(dfdl_sir::types::DfdlProp::Constant(3)),
                     length: Some(3),
                     length_units: LengthUnits::Bits,
                     ..Default::default()
@@ -522,7 +599,7 @@ fn test_wave_pu12_domain1_parser() {
                         bit_order: BitOrder::LeastSignificantBitFirst,
                         byte_order: ByteOrder::LittleEndian,
                         length_kind: LengthKind::Explicit,
-                        length_prop: Some(dfdl_core::schema::types::DfdlProp::Constant(8)),
+                        length_prop: Some(dfdl_sir::types::DfdlProp::Constant(8)),
                         length: Some(8),
                         length_units: LengthUnits::Bits,
                         ..Default::default()
@@ -569,7 +646,7 @@ fn test_wave_pu12_domain1_parser() {
                     leading_skip: 5,
                     alignment_units: AlignmentUnits::Bits,
                     length_kind: LengthKind::Explicit,
-                    length_prop: Some(dfdl_core::schema::types::DfdlProp::Constant(8)),
+                    length_prop: Some(dfdl_sir::types::DfdlProp::Constant(8)),
                     length: Some(8),
                     length_units: LengthUnits::Bits,
                     ..Default::default()
@@ -620,10 +697,14 @@ fn test_wave_pu12_domain1_parser() {
         let children = &doc1.root.as_ref().unwrap().children;
         // Verify `a == 5` and `b == 0x42` under both sequence and scalar skip.
         match &children[0] {
-            InfosetNode::Element(e) => assert_eq!(e.state, ElementState::Value(DfdlValue::UnsignedInt(5))),
+            InfosetNode::Element(e) => {
+                assert_eq!(e.state, ElementState::Value(DfdlValue::UnsignedInt(5)))
+            }
         }
         match &children[1] {
-            InfosetNode::Element(e) => assert_eq!(e.state, ElementState::Value(DfdlValue::UnsignedByte(0x42))),
+            InfosetNode::Element(e) => {
+                assert_eq!(e.state, ElementState::Value(DfdlValue::UnsignedByte(0x42)))
+            }
         }
     }
 
@@ -675,7 +756,7 @@ fn test_wave_pu12_domain1_parser() {
             // `prefix_length_type` leaves `byte_order: None` so it inherits.
             ResolvedProperties {
                 representation: Representation::Text,
-                byte_order_prop: dfdl_core::schema::types::DfdlProp::parse_with(
+                byte_order_prop: dfdl_sir::types::DfdlProp::parse_with(
                     "{ ../bo }",
                     dfdl_core::expr::properties::parse_byte_order,
                 )
@@ -707,7 +788,7 @@ fn test_wave_pu12_domain1_parser() {
                 members: vec![bo_id, pfx_str_id],
             }),
             ResolvedProperties {
-                separator_prop: Some(dfdl_core::schema::types::DfdlProp::Constant(",".into())),
+                separator_prop: Some(dfdl_sir::types::DfdlProp::Constant(",".into())),
                 ..Default::default()
             },
         )
@@ -741,10 +822,12 @@ fn test_wave_pu12_domain1_parser() {
     let doc2 = ParserEngine::new(&sch2, &mut br2).parse_document().unwrap();
     // Confirm `s` (child index 1) parsed all 5 bytes as `"hello"`.
     match &doc2.root.as_ref().unwrap().children[1] {
-        InfosetNode::Element(e) => assert_eq!(e.state, ElementState::Value(DfdlValue::String("hello".into()))),
+        InfosetNode::Element(e) => assert_eq!(
+            e.state,
+            ElementState::Value(DfdlValue::String("hello".into()))
+        ),
     }
 }
-
 
 /// Regression tests for Wave PU21 (Domain 4: text number patterns, booleans, SDEs, and dynamic distinctness).
 ///
@@ -806,11 +889,11 @@ fn test_wave_pu21_domain4_parser() {
     // infoset types, and IR framing/padding enums.
     use dfdl_core::encoding::EncodingKind;
     use dfdl_core::expr::parse_expr;
+    use dfdl_core::infoset::{DfdlSimpleType, DfdlValue, ElementState};
+    use dfdl_hir::ir::{CompiledElement, CompiledSequence, CompiledType, ResolvedProperties};
     use dfdl_hir::properties::PropertyStore;
     use dfdl_hir::text_boolean_requires_equal_length;
-    use dfdl_core::infoset::{DfdlSimpleType, DfdlValue, ElementState};
-    use dfdl_core::schema::types::{DfdlProp, LengthKind, Representation, TextPadKind, TextTrimKind};
-    use dfdl_hir::ir::{CompiledElement, CompiledSequence, CompiledType, ResolvedProperties};
+    use dfdl_sir::types::{DfdlProp, LengthKind, Representation, TextPadKind, TextTrimKind};
 
     // =========================================================================
     // P1-22: Lax xs:int with "0.E0" vs "#,##0.###"
@@ -827,7 +910,9 @@ fn test_wave_pu21_domain4_parser() {
         // Delimited text representation with `.` decimal point and `0.E0` pattern.
         store.set_property("representation", "text").unwrap();
         store.set_property("lengthKind", "delimited").unwrap();
-        store.set_property("textStandardDecimalSeparator", ".").unwrap();
+        store
+            .set_property("textStandardDecimalSeparator", ".")
+            .unwrap();
         store.set_property("textNumberPattern", "0.E0").unwrap();
         store.set_property("textNumberCheckPolicy", "lax").unwrap();
         // Resolve static properties (validates pattern syntax and separators).
@@ -860,7 +945,10 @@ fn test_wave_pu21_domain4_parser() {
         );
         let doc = ParserEngine::new(&sch, &mut rd).parse_document().unwrap();
         // "1.0E1" evaluates to integer 10.
-        assert_eq!(doc.root.unwrap().state, ElementState::Value(DfdlValue::Int(10)));
+        assert_eq!(
+            doc.root.unwrap().state,
+            ElementState::Value(DfdlValue::Int(10))
+        );
 
         // Case 2: `xs:int` with `textNumberPattern="#,##0.###"` and lax policy.
         // Even with optional fractional digits (`###`), `"2.0"` is rejected
@@ -869,9 +957,15 @@ fn test_wave_pu21_domain4_parser() {
         // Both decimal (`.`) and grouping (`,`) separators are distinct.
         store2.set_property("representation", "text").unwrap();
         store2.set_property("lengthKind", "delimited").unwrap();
-        store2.set_property("textStandardDecimalSeparator", ".").unwrap();
-        store2.set_property("textStandardGroupingSeparator", ",").unwrap();
-        store2.set_property("textNumberPattern", "#,##0.###").unwrap();
+        store2
+            .set_property("textStandardDecimalSeparator", ".")
+            .unwrap();
+        store2
+            .set_property("textStandardGroupingSeparator", ",")
+            .unwrap();
+        store2
+            .set_property("textNumberPattern", "#,##0.###")
+            .unwrap();
         store2.set_property("textNumberCheckPolicy", "lax").unwrap();
         // Resolve static properties; pattern is valid statically, rejected at parse.
         let props2 = store2.to_resolved_properties(None).unwrap();
@@ -974,7 +1068,9 @@ fn test_wave_pu21_domain4_parser() {
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        let err = ParserEngine::new(&sch, &mut rd).parse_document().unwrap_err();
+        let err = ParserEngine::new(&sch, &mut rd)
+            .parse_document()
+            .unwrap_err();
         // Parsing must fail with a SchemaDefinition error before/during boolean match.
         assert_eq!(err.kind, DFDLErrorKind::SchemaDefinition);
     }
@@ -993,11 +1089,17 @@ fn test_wave_pu21_domain4_parser() {
         // and infinity tokens under DFDL text number parsing.
         store.set_property("representation", "text").unwrap();
         store.set_property("lengthKind", "delimited").unwrap();
-        store.set_property("textStandardDecimalSeparator", ".").unwrap();
-        store.set_property("textStandardGroupingSeparator", ",").unwrap();
+        store
+            .set_property("textStandardDecimalSeparator", ".")
+            .unwrap();
+        store
+            .set_property("textStandardGroupingSeparator", ",")
+            .unwrap();
         store.set_property("textNumberPattern", "$#,##0.0").unwrap();
         store.set_property("textNumberCheckPolicy", "lax").unwrap();
-        store.set_property("textStandardInfinityRep", "INF").unwrap();
+        store
+            .set_property("textStandardInfinityRep", "INF")
+            .unwrap();
         let props = store.to_resolved_properties(None).unwrap();
         // Build `xs:float` root element and compile semantic schema.
         // `DfdlSimpleType::Float` maps recognized infinity tokens to IEEE-754 `f32`.
@@ -1027,7 +1129,10 @@ fn test_wave_pu21_domain4_parser() {
             ByteOrder::BigEndian,
         );
         let doc = ParserEngine::new(&sch, &mut rd).parse_document().unwrap();
-        assert_eq!(doc.root.unwrap().state, ElementState::Value(DfdlValue::Float(f32::INFINITY)));
+        assert_eq!(
+            doc.root.unwrap().state,
+            ElementState::Value(DfdlValue::Float(f32::INFINITY))
+        );
 
         // Negative infinity with minus sign and `$` prefix: "-$INF" -> -Infinity.
         // Default negative subpattern prepends `-` before the `$` prefix affix.
@@ -1036,8 +1141,13 @@ fn test_wave_pu21_domain4_parser() {
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        let doc_neg = ParserEngine::new(&sch, &mut rd_neg).parse_document().unwrap();
-        assert_eq!(doc_neg.root.unwrap().state, ElementState::Value(DfdlValue::Float(f32::NEG_INFINITY)));
+        let doc_neg = ParserEngine::new(&sch, &mut rd_neg)
+            .parse_document()
+            .unwrap();
+        assert_eq!(
+            doc_neg.root.unwrap().state,
+            ElementState::Value(DfdlValue::Float(f32::NEG_INFINITY))
+        );
 
         // Bare "+INF" omits the mandatory `$` affix and must fail to parse.
         // Even in lax mode, an explicit `+` without `$` cannot match `$#,##0.0`.
@@ -1046,7 +1156,9 @@ fn test_wave_pu21_domain4_parser() {
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        assert!(ParserEngine::new(&sch, &mut rd_bare).parse_document().is_err());
+        assert!(ParserEngine::new(&sch, &mut rd_bare)
+            .parse_document()
+            .is_err());
     }
 
     // =========================================================================
@@ -1063,7 +1175,9 @@ fn test_wave_pu21_domain4_parser() {
         store.set_property("representation", "text").unwrap();
         store.set_property("lengthKind", "delimited").unwrap();
         store.set_property("textNumberPattern", "'.'0V0").unwrap();
-        store.set_property("textNumberCheckPolicy", "strict").unwrap();
+        store
+            .set_property("textNumberCheckPolicy", "strict")
+            .unwrap();
         let props = store.to_resolved_properties(None).unwrap();
         // Build `xs:decimal` root element and compile semantic schema.
         // `DfdlSimpleType::Decimal` preserves exact fractional scale from `0V0`.
@@ -1119,7 +1233,12 @@ fn test_wave_pu21_domain4_parser() {
         s.set_property("textNumberPattern", bad_pat).unwrap();
         // `to_resolved_properties` compiles `textNumberPattern` and returns SDE.
         let err = s.to_resolved_properties(None).unwrap_err();
-        assert_eq!(err.kind, DFDLErrorKind::SchemaDefinition, "pattern '{}' must fail with SDE", bad_pat);
+        assert_eq!(
+            err.kind,
+            DFDLErrorKind::SchemaDefinition,
+            "pattern '{}' must fail with SDE",
+            bad_pat
+        );
     }
     // DFDL 1.0 §13.6 prohibits empty string or `%ES;` for Inf and NaN reps.
     for prop_name in ["textStandardNaNRep", "textStandardInfinityRep"] {
@@ -1129,7 +1248,13 @@ fn test_wave_pu21_domain4_parser() {
             s.set_property(prop_name, bad_val).unwrap();
             // Static validation catches empty or `%ES;` special-value reps.
             let err = s.to_resolved_properties(None).unwrap_err();
-            assert_eq!(err.kind, DFDLErrorKind::SchemaDefinition, "{}='{}' must fail with SDE", prop_name, bad_val);
+            assert_eq!(
+                err.kind,
+                DFDLErrorKind::SchemaDefinition,
+                "{}='{}' must fail with SDE",
+                prop_name,
+                bad_val
+            );
         }
     }
 
@@ -1146,8 +1271,12 @@ fn test_wave_pu21_domain4_parser() {
         // Static validation defers the distinctness check until runtime because
         // `{ ../sep }` cannot be evaluated at schema-compile time.
         let mut dyn_store = PropertyStore::new();
-        dyn_store.set_property("textStandardDecimalSeparator", "{ ../sep }").unwrap();
-        dyn_store.set_property("textStandardGroupingSeparator", ",").unwrap();
+        dyn_store
+            .set_property("textStandardDecimalSeparator", "{ ../sep }")
+            .unwrap();
+        dyn_store
+            .set_property("textStandardGroupingSeparator", ",")
+            .unwrap();
         // Expect `Ok` because runtime expression values are unknown statically.
         assert!(dyn_store.to_resolved_properties(None).is_ok());
 
@@ -1191,14 +1320,21 @@ fn test_wave_pu21_domain4_parser() {
         };
         // Dynamic decimal separator expression referencing sibling `../sep`.
         // Compiled via `parse_expr("../sep")` and wrapped in `DfdlProp::expression`.
-        num_props.text_number_extras_mut().text_standard_decimal_separator_prop =
+        num_props
+            .text_number_extras_mut()
+            .text_standard_decimal_separator_prop =
             DfdlProp::expression("{ ../sep }", parse_expr("../sep").unwrap());
-        num_props.text_number_extras_mut().text_standard_decimal_separator_explicit = true;
+        num_props
+            .text_number_extras_mut()
+            .text_standard_decimal_separator_explicit = true;
         // Constant grouping separator `","` that will collide with `../sep`.
         // Because both flags are explicit, runtime validation compares them.
-        num_props.text_number_extras_mut().text_standard_grouping_separator_prop =
-            DfdlProp::Constant(String::from(","));
-        num_props.text_number_extras_mut().text_standard_grouping_separator_explicit = true;
+        num_props
+            .text_number_extras_mut()
+            .text_standard_grouping_separator_prop = DfdlProp::Constant(String::from(","));
+        num_props
+            .text_number_extras_mut()
+            .text_standard_grouping_separator_explicit = true;
         // Register `xs:int` element `n` with `num_props`.
         // Runtime separator validation runs when entering `n`'s text-number parser.
         let num_el = b
@@ -1253,7 +1389,9 @@ fn test_wave_pu21_domain4_parser() {
         );
         // Runtime distinctness check must reject `{ ../sep } == ","` with SDE.
         // Because `../sep` resolved to `","`, it matches `textStandardGroupingSeparator`.
-        let err = ParserEngine::new(&sch, &mut rd).parse_document().unwrap_err();
+        let err = ParserEngine::new(&sch, &mut rd)
+            .parse_document()
+            .unwrap_err();
         assert_eq!(err.kind, DFDLErrorKind::SchemaDefinition);
 
         // Part C: `ignoreCase="yes"` causes dynamic exponent rep `{ 'd' }` to
@@ -1277,14 +1415,15 @@ fn test_wave_pu21_domain4_parser() {
             // Scientific decimal pattern enabling exponent parsing.
             p_ic.text_number_extras_mut().text_number_pattern = Some(String::from("0.0E0"));
             // Explicit decimal separator `"D"`.
-            p_ic.text_number_extras_mut().text_standard_decimal_separator_prop =
-                DfdlProp::Constant(String::from("D"));
-            p_ic.text_number_extras_mut().text_standard_decimal_separator_explicit = true;
+            p_ic.text_number_extras_mut()
+                .text_standard_decimal_separator_prop = DfdlProp::Constant(String::from("D"));
+            p_ic.text_number_extras_mut()
+                .text_standard_decimal_separator_explicit = true;
             // Dynamic exponent representation `{ 'd' }`, deferred until runtime.
             // Must remain distinct from decimal separator `"D"` under `ignore_case`.
-            p_ic.text_number_extras_mut().text_standard_exponent_rep_prop = Some(
-                DfdlProp::expression("{ 'd' }", parse_expr("'d'").unwrap()),
-            );
+            p_ic.text_number_extras_mut()
+                .text_standard_exponent_rep_prop =
+                Some(DfdlProp::expression("{ 'd' }", parse_expr("'d'").unwrap()));
             // Register root `xs:decimal` element `r` and compile semantic IR.
             let r_ic = b_ic
                 .add_term_with_props(
@@ -1324,6 +1463,78 @@ fn test_wave_pu21_domain4_parser() {
                     res.unwrap().root.unwrap().state,
                     ElementState::Value(DfdlValue::Decimal("12".into()))
                 );
+            }
+        }
+    }
+}
+
+/// Verifies that pattern asserts (`"."` and `".*"`) thread `dfdl:utf16Width`:
+/// under `utf16Width="fixed"`, a lone surrogate `[0xD8, 0x00]` is a non-error
+/// per GFD-R-P.240 §11.2, whereas under `utf16Width="variable"` it raises a Parse error.
+#[test]
+fn test_utf16_fixed_vs_variable_pattern_assert_lone_surrogate() {
+    use dfdl_sir::common::{CompiledAssert, Utf16Width};
+    use dfdl_sir::types::TestKind;
+
+    for pat in [".", ".*"] {
+        for utf16_width in [Utf16Width::Fixed, Utf16Width::Variable] {
+            let mut b = SchemaBuilder::new();
+            let mut props = ResolvedProperties {
+                representation: Representation::Text,
+                encoding: dfdl_core::encoding::EncodingKind::Utf16Be,
+                encoding_error_policy_error: true,
+                length_kind: LengthKind::Explicit,
+                length_prop: Some(dfdl_sir::types::DfdlProp::Constant(2)),
+                length: Some(2),
+                length_units: LengthUnits::Bytes,
+                asserts: vec![CompiledAssert {
+                    test_expr: pat.into(),
+                    test_ast: None,
+                    message: None,
+                    test_kind: TestKind::Pattern,
+                    failure_type: dfdl_sir::types::FailureType::ProcessingError,
+                    compiled_regex: None,
+                }],
+                ..Default::default()
+            };
+            props.ext_mut().utf16_width = utf16_width;
+            let root = b
+                .add_term_with_props(
+                    QName::local("s"),
+                    TermKind::Element(CompiledElement {
+                        name: QName::local("s"),
+                        type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                        min_occurs: 1,
+                        max_occurs: Some(1),
+                        is_nillable: false,
+                        default_value: None,
+                    }),
+                    props,
+                )
+                .unwrap();
+            b.set_root(root);
+            let sch = b.build_semantic().unwrap();
+            // Lone high surrogate U+D800 in UTF-16BE.
+            let mut rd = BitReader::new(
+                SliceByteSource::new(&[0xD8, 0x00]),
+                BitOrder::MostSignificantBitFirst,
+                ByteOrder::BigEndian,
+            );
+            let res = ParserEngine::new(&sch, &mut rd).parse_document();
+            match utf16_width {
+                Utf16Width::Fixed => {
+                    assert!(
+                        res.is_ok(),
+                        "expected utf16Width='fixed' to accept lone surrogate for pattern '{pat}', got {res:?}"
+                    );
+                }
+                Utf16Width::Variable => {
+                    assert_eq!(
+                        res.unwrap_err().kind,
+                        DFDLErrorKind::Parse,
+                        "expected utf16Width='variable' to reject lone surrogate for pattern '{pat}'"
+                    );
+                }
             }
         }
     }

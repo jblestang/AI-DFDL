@@ -57,7 +57,10 @@ impl Layer for GpsSpsParityLayer {
     }
 
     /// Returns `Some(0)` so the engine skips input buffering before failing.
-    fn max_input_bytes(&self, _variable_map: &dfdl_core::expr::variables::VariableMap) -> Option<usize> {
+    fn max_input_bytes(
+        &self,
+        _variable_map: &dfdl_core::expr::variables::VariableMap,
+    ) -> Option<usize> {
         Some(0)
     }
 
@@ -124,7 +127,10 @@ impl Layer for GpsSpsParityHowLayer {
     }
 
     /// Returns `Some(0)` so the engine skips input buffering before failing.
-    fn max_input_bytes(&self, _variable_map: &dfdl_core::expr::variables::VariableMap) -> Option<usize> {
+    fn max_input_bytes(
+        &self,
+        _variable_map: &dfdl_core::expr::variables::VariableMap,
+    ) -> Option<usize> {
         Some(0)
     }
 

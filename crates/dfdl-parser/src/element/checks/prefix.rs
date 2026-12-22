@@ -88,12 +88,12 @@ use super::super::super::ParserEngine;
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::infoset::InfosetBuilder;
 use dfdl_core::io::traits::ByteOrder;
-use dfdl_core::schema::semantic::{PrefixLengthDescriptor, SemanticTerm};
-use dfdl_core::schema::types::{
-    AlignmentKind, BinaryNumberRep, LengthUnits, TextJustification, TextNumberCheckPolicy,
-    TextPadKind, TextTrimKind, Utf16Width,
-};
 use dfdl_core::util::try_push;
+use dfdl_sir::semantic::{PrefixLengthDescriptor, SemanticTerm};
+use dfdl_sir::types::{
+    AlignmentKind, BinaryNumberRep, LengthUnits, TextJustification, TextNumberCheckPolicy,
+    TextPadKind, Utf16Width,
+};
 
 /// Request parameters for recursive `dfdl:prefixLengthType` decoding.
 ///
@@ -282,8 +282,9 @@ impl<'a> ParserEngine<'a> {
                 let outer_bits = match desc.length_units {
                     LengthUnits::Bits => n_val,
                     LengthUnits::Bytes => n_val.saturating_mul(8),
-                    LengthUnits::Characters => n_val
-                        .saturating_mul(dfdl_core::encoding::encoding_char_width_bits(eff_enc)),
+                    LengthUnits::Characters => {
+                        n_val.saturating_mul(dfdl_core::encoding::encoding_char_width_bits(eff_enc))
+                    }
                 };
                 (outer_bits, n_consumed, n_chars)
             } else {
@@ -291,10 +292,26 @@ impl<'a> ParserEngine<'a> {
                 (desc.prefix_bits_for_encoding(&eff_enc), 0, Some(0))
             };
 
+        // Apply prefix-level alignment when configured on `prefixLengthType`.
+        let eff_align_kind = desc.effective_alignment_kind(term.framing.alignment_kind);
+        if let Some(ab) = desc.effective_alignment_bits() {
+            let bit_pos = self.alignment_bit_position();
+            let rem = bit_pos.checked_rem(ab).unwrap_or(0);
+            if rem != 0 {
+                if eff_align_kind == AlignmentKind::Automatic {
+                    self.reader.skip_bits(ab.saturating_sub(rem))?;
+                } else {
+                    return Err(DFDLError::new_static(
+                        DFDLErrorKind::Parse,
+                        "Parse Error: Prefix length alignment not satisfied under alignmentKind='manual'",
+                    ));
+                }
+            }
+        }
         // Under `AlignmentKind::Automatic`, advance to `eff_enc`'s mandatory text alignment before
         // switching bit order or recording `outer_start_bit`. (`AlignmentKind::Manual` asserts inside
         // `read_text_prefix_length` instead of auto-aligning.)
-        if is_text && term.framing.alignment_kind == AlignmentKind::Automatic {
+        if is_text && eff_align_kind == AlignmentKind::Automatic {
             self.align_mandatory_text(&eff_enc)?;
         }
         // Temporarily switch bit order if the prefix descriptor overrides `dfdl:bitOrder` and differs
@@ -445,7 +462,8 @@ impl<'a> ParserEngine<'a> {
         let pad_char = desc.pad_char;
         // Under Manual alignment, verify mandatory text alignment without advancing the cursor;
         // Automatic alignment was already performed by `read_prefix_length_desc`.
-        if term.framing.alignment_kind == AlignmentKind::Manual {
+        let eff_align_kind = desc.effective_alignment_kind(term.framing.alignment_kind);
+        if eff_align_kind == AlignmentKind::Manual {
             self.check_mandatory_alignment(eff_enc)?;
         }
         // Ensure at least `bits` remain in the bitstream before reading characters or bytes.
@@ -476,7 +494,9 @@ impl<'a> ParserEngine<'a> {
                 for _ in 0..num_chars {
                     // Read one sub-byte character code unit of width `cb` bits.
                     let code = self.reader.read_bits(cb)?;
-                    if let Some(ch) = dfdl_core::encoding::decode_sub_byte_char_strict(code, eff_enc) {
+                    if let Some(ch) =
+                        dfdl_core::encoding::decode_sub_byte_char_strict(code, eff_enc)
+                    {
                         out.push(ch);
                     } else if term.framing.encoding_error_policy_error {
                         // Fail immediately on unmapped code points under `encodingErrorPolicy="error"`.
@@ -509,10 +529,7 @@ impl<'a> ParserEngine<'a> {
             // UTF-16 with `LengthUnits::Characters` and `utf16Width="variable"` treats surrogate
             // pairs as a single DFDL character rather than two 16-bit code units.
             let is_utf16_var_chars = desc.length_units == LengthUnits::Characters
-                && matches!(
-                    eff_enc,
-                    dfdl_core::encoding::EncodingKind::Utf16Be | dfdl_core::encoding::EncodingKind::Utf16Le
-                )
+                && eff_enc.is_utf16()
                 && term.framing.utf16_width == Utf16Width::Variable;
             let mut bytes = Vec::new();
             if is_utf8_chars {
@@ -530,7 +547,7 @@ impl<'a> ParserEngine<'a> {
                 // `bits` carries `char_count * 16`; read UTF-16 code units in stream byte order and
                 // fold valid surrogate pairs into a single character per DFDL `utf16Width="variable"`.
                 let target_chars = bits / 16;
-                let is_be = *eff_enc == dfdl_core::encoding::EncodingKind::Utf16Be;
+                let is_be = eff_enc.is_big_endian_multibyte();
                 for _ in 0..target_chars {
                     // Read the first 16-bit code unit (2 octets) and buffer raw bytes for later decode.
                     let b0 = self.read_binary_bits(8)? as u8;
@@ -589,69 +606,32 @@ impl<'a> ParserEngine<'a> {
                 }
                 // For byte-measured variable-width encodings, infer consumed char count after decoding
                 // so a character-measured parent can subtract exact characters if `rem_bits == 0`.
-                let eff_var_enc = *eff_enc == dfdl_core::encoding::EncodingKind::Utf8
-                    || (matches!(
-                        eff_enc,
-                        dfdl_core::encoding::EncodingKind::Utf16Be
-                            | dfdl_core::encoding::EncodingKind::Utf16Le
-                    ) && term.framing.utf16_width == Utf16Width::Variable);
+                let eff_var_enc = eff_enc.is_variable_width()
+                    || (eff_enc.is_utf16() && term.framing.utf16_width == Utf16Width::Variable);
                 if eff_var_enc && rem_bits == 0 {
                     *outer_consumed_chars = dfdl_core::encoding::decode_text_bytes(&bytes, eff_enc)
                         .ok()
                         .map(|d| d.chars().count());
                 }
             }
-            // When `textPadKind="none"`, strip trailing `dfdl:fillByte` padding units before decoding
-            // so unused trailing fill bytes inside fixed-width prefix fields do not corrupt parsing.
-            // If `desc.fill_byte` is unset, inherit `term.framing.fill_byte` when explicitly defined.
-            let decode_slice: &[u8] = if let Some(fb) = desc
-                .fill_byte
-                .or_else(|| {
-                    term.framing
-                        .fill_byte_defined
-                        .then_some(term.framing.fill_byte)
-                })
-                .filter(|_| desc.text_pad_kind == Some(TextPadKind::None))
-            {
-                // Code-unit byte stride (e.g., 1 for ASCII/UTF-8, 2 for UTF-16, 4 for UTF-32).
-                let unit_bytes = dfdl_core::encoding::encoding_unit_bits(eff_enc)
-                    .div_ceil(8)
-                    .max(1);
-                let mut end = bytes.len();
-                // Strip any partial trailing byte remainder first (when `bytes.len()` is not a
-                // multiple of `unit_bytes`) if every trailing remainder byte equals `fb`.
-                let tail_rem = end.checked_rem(unit_bytes).unwrap_or(0);
-                if tail_rem > 0 {
-                    let tail = bytes.get(end.saturating_sub(tail_rem)..end).unwrap_or(&[]);
-                    if tail.iter().all(|&b| b == fb) {
-                        end = end.saturating_sub(tail_rem);
-                    }
-                }
-                // Strip whole code-unit-sized trailing chunks consisting solely of `fb`.
-                while end >= unit_bytes {
-                    let chunk = bytes.get(end.saturating_sub(unit_bytes)..end).unwrap_or(&[]);
-                    if chunk.iter().all(|&b| b == fb) {
-                        end = end.saturating_sub(unit_bytes);
-                    } else {
-                        break;
-                    }
-                }
-                // Slice safely via `.get(..end)` without panicking even if `end == 0`.
-                bytes.get(..end).unwrap_or(&[])
-            } else {
-                &bytes
-            };
+            // Do not strip `fillByte` from text prefix values when `textPadKind="none"` (DFDL §13.2).
+            let decode_slice: &[u8] = &bytes;
             // Decode bytes into UTF-8 text; fatal codec errors surface immediately as Parse Errors.
-            let decoded = dfdl_core::encoding::decode_text_bytes(decode_slice, eff_enc).map_err(|e| {
-                DFDLError::new(
-                    DFDLErrorKind::Parse,
-                    &alloc::format!("Parse Error: Invalid prefixed length encoding: {}", e),
-                )
-            })?;
+            let decoded =
+                dfdl_core::encoding::decode_text_bytes(decode_slice, eff_enc).map_err(|e| {
+                    DFDLError::new(
+                        DFDLErrorKind::Parse,
+                        &alloc::format!("Parse Error: Invalid prefixed length encoding: {}", e),
+                    )
+                })?;
             // Under `encodingErrorPolicy="error"`, also reject byte sequences that `decode_text_bytes`
             // decoded lossily using replacement characters.
             if term.framing.encoding_error_policy_error
-                && dfdl_core::encoding::has_malformed_input(decode_slice, eff_enc)
+                && dfdl_core::encoding::has_malformed_input_with_utf16_width(
+                    decode_slice,
+                    eff_enc,
+                    term.framing.utf16_width == Utf16Width::Variable,
+                )
             {
                 return Err(DFDLError::new_static(
                     DFDLErrorKind::Parse,
@@ -682,27 +662,31 @@ impl<'a> ParserEngine<'a> {
                 t
             }
         };
-        // Resolve `textNumberCheckPolicy` (defaulting via `Default::default` if no text format
-        // is attached to `term`) and `textStandardBase` (defaulting to base 10).
-        let check_policy = term
-            .text_format(self.schema)
-            .map_or_else(Default::default, |tf| tf.text_number_check_policy);
+        // Resolve `textNumberCheckPolicy`, decimal/grouping separators, and trim kind from `desc`
+        // (falling back to enclosing term defaults / standard `"."` & `","` when unspecified).
+        let check_policy = desc.effective_check_policy(
+            term.text_format(self.schema)
+                .map_or_else(Default::default, |tf| tf.text_number_check_policy),
+        );
+        let dec_sep = desc.effective_decimal_separator();
+        let grp_sep = desc.effective_grouping_separator();
+        let trim_kind = desc.effective_trim_kind();
         let radix = desc.text_standard_base.unwrap_or(10);
         let parsed_v: Option<i64> = if radix == 10 {
             if let Some(ref pat) = desc.text_number_pattern {
-                // Attempt strict ICU/DFDL pattern parsing first:
-                // - decimal separator `"."`, grouping separator `","`
-                // - `None` virtual/exponent overrides, `TextTrimKind::None` (padding already stripped)
-                // - `term.framing.ignore_case` for case-insensitive pattern literals/signs.
+                // Attempt strict ICU/DFDL pattern parsing using the prefix type's own separators.
                 let strict_v = crate::numbers::parse_strict_int_i64_with_exp(
                     trimmed,
-                    Some(pat.as_str()),
-                    ".",
-                    ",",
-                    None,
-                    TextTrimKind::None,
-                    None,
-                    term.framing.ignore_case,
+                    &crate::numbers::StrictIntParseOpts {
+                        pattern: Some(pat.as_str()),
+                        compiled_pattern: None,
+                        decimal_sep: dec_sep,
+                        grouping_sep: grp_sep,
+                        pad_char: None,
+                        trim_kind,
+                        exp_rep: None,
+                        ignore_case: term.framing.ignore_case,
+                    },
                 );
                 // Return immediately if strict parsing succeeded or if `textNumberCheckPolicy="strict"`.
                 if strict_v.is_some() || check_policy == TextNumberCheckPolicy::Strict {
@@ -711,14 +695,17 @@ impl<'a> ParserEngine<'a> {
                     // Lax mode: normalize formatted text number and require zero fractional digits.
                     crate::numbers::normalize_text_number_with_opts(
                         trimmed,
-                        Some(pat.as_str()),
-                        ".",
-                        ",",
-                        None,
-                        TextTrimKind::None,
-                        false,
-                        None,
-                        term.framing.ignore_case,
+                        &crate::numbers::NormalizeTextNumberOpts {
+                            pattern: Some(pat.as_str()),
+                            compiled_pattern: None,
+                            decimal_sep: dec_sep,
+                            grouping_sep: grp_sep,
+                            pad_char: None,
+                            trim_kind,
+                            strict: false,
+                            exp_rep: None,
+                            ignore_case: term.framing.ignore_case,
+                        },
                     )
                     .and_then(|(is_neg, norm)| {
                         // Normalized output may include a decimal point (e.g., `"12.00"`); accept
@@ -864,7 +851,7 @@ impl<'a> ParserEngine<'a> {
                     )
                 })
             }
-            dfdl_core::schema::types::BinaryNumberRep::Bcd => {
+            dfdl_sir::types::BinaryNumberRep::Bcd => {
                 // BCD is always unsigned, minimum 4 bits, zero-padded in the high nibble if odd.
                 let bytes = self.read_exact_prefix_nibble_bytes(bits, 4, 0x00)?;
                 // Accumulate decimal digits into `usize` (saturating on extreme widths).
@@ -893,7 +880,7 @@ impl<'a> ParserEngine<'a> {
                 }
                 Ok(acc)
             }
-            dfdl_core::schema::types::BinaryNumberRep::Ibm4690Packed => {
+            dfdl_sir::types::BinaryNumberRep::Ibm4690Packed => {
                 // IBM 4690 packed decimal pads odd high nibbles with `0x0F` (unsigned filler).
                 let bytes = self.read_exact_prefix_nibble_bytes(bits, 4, 0x0F)?;
                 // `decode_ibm4690_packed` returns `i128` using IBM 4690 sign-nibble conventions.
@@ -915,7 +902,7 @@ impl<'a> ParserEngine<'a> {
                     )
                 })
             }
-            dfdl_core::schema::types::BinaryNumberRep::Binary => {
+            dfdl_sir::types::BinaryNumberRep::Binary => {
                 // Verify enough bits exist before consuming from the reader.
                 if self.reader.available_bits() < bits {
                     return Err(self.reader.insufficient_bits_err(bits));
@@ -1111,11 +1098,8 @@ fn adjust_prefix_includes_length(
         }
         LengthUnits::Characters => {
             // Variable-width UTF-8 and variable UTF-16 prefer exact counted characters when available.
-            let parent_is_var_chars = *parent_encoding == dfdl_core::encoding::EncodingKind::Utf8
-                || (matches!(
-                    parent_encoding,
-                    dfdl_core::encoding::EncodingKind::Utf16Be | dfdl_core::encoding::EncodingKind::Utf16Le
-                ) && utf16_width == Utf16Width::Variable);
+            let parent_is_var_chars = parent_encoding.is_variable_width()
+                || (parent_encoding.is_utf16() && utf16_width == Utf16Width::Variable);
             if parent_is_var_chars {
                 if let Some(ch_count) = total_consumed_chars {
                     // Exact decoded character count is available (e.g., UTF-8/UTF-16 text prefix

@@ -356,7 +356,9 @@ pub fn validate_dfdl_property_entities(key: &str, value: &str) -> DFDLResult<()>
             crate::expr::PropertySyntax::Expression(_) => return Ok(()),
             // Surface missing closing `}` as a schema definition error immediately.
             crate::expr::PropertySyntax::UnterminatedExpression(unterminated) => {
-                return Err(crate::expr::PropertySyntax::unterminated_error(unterminated));
+                return Err(crate::expr::PropertySyntax::unterminated_error(
+                    unterminated,
+                ));
             }
             // Escaped `{{` or plain literal text: validate the unescaped literal directly.
             crate::expr::PropertySyntax::Literal(lit) => lit,
@@ -440,7 +442,11 @@ fn validate_dfdl_property_entities_evaluated_inner(
         return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
     }
     // Reject raw ASCII C0 control bytes (< 0x20) other than XML-permitted `\t`, `\r`, `\n`.
-    if literal.as_bytes().iter().any(|&b| b < 0x20 && b != b'\t' && b != b'\r' && b != b'\n') {
+    if literal
+        .as_bytes()
+        .iter()
+        .any(|&b| b < 0x20 && b != b'\t' && b != b'\r' && b != b'\n')
+    {
         if let Some(&b) = literal
             .as_bytes()
             .iter()
@@ -469,7 +475,8 @@ fn validate_dfdl_property_entities_evaluated_inner(
                 .unwrap_or_else(|| literal.len().saturating_sub(err_offset)),
         );
         let token_ctx = literal.get(tok_start..tok_end).unwrap_or(literal);
-        let msg = alloc::format!(
+        let msg =
+            alloc::format!(
             "Schema Definition Error: Invalid DFDL Entity (%{};) found in \"{}\" (property '{}')",
             entity, token_ctx, key
         );
@@ -495,7 +502,8 @@ fn validate_dfdl_property_entities_evaluated_inner(
                 if property_disallows_character_classes(key) && is_character_class_entity(entity) {
                     let msg = alloc::format!(
                         "Schema Definition Error: {} contains disallowed character class(es): %{};",
-                        key, entity
+                        key,
+                        entity
                     );
                     return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
                 }
@@ -503,7 +511,8 @@ fn validate_dfdl_property_entities_evaluated_inner(
                 if norm_key == "textStandardZeroRep" && entity == "NL" {
                     let msg = alloc::format!(
                         "Schema Definition Error: {} contains disallowed character class(es): %{};",
-                        key, entity
+                        key,
+                        entity
                     );
                     return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
                 }
@@ -576,6 +585,8 @@ fn validate_dfdl_property_entities_evaluated_inner(
             }
         }
     }
+    // Note: standalone `%ES;` restriction is relaxed for Apache Daffodil TDML compatibility
+    // (`DelimiterPropertiesUnparse.tdml::unparseMultipleInitiators06` uses `initiator="!%ES;"`).
     // DFDL §6.3.1.4: within a single DFDL string literal (whitespace-separated token),
     // raw byte entities (%#rXX;) cannot be combined with any other text or character entity.
     for tok in literal.split_whitespace() {
@@ -822,8 +833,13 @@ pub fn validate_decode_dfdl_entities(val: &str) -> DFDLResult<()> {
     for tok in super::entity_parser::parse_entity_tokens(val) {
         match tok {
             super::entity_parser::RawEntityToken::Plain(_)
-            | super::entity_parser::RawEntityToken::EscapedPercent
-            | super::entity_parser::RawEntityToken::EscapedComma => {}
+            | super::entity_parser::RawEntityToken::EscapedPercent => {}
+            super::entity_parser::RawEntityToken::EscapedComma => {
+                return Err(DFDLError::new_static(
+                    DFDLErrorKind::SchemaDefinition,
+                    "Schema Definition Error: Invalid DFDL entity '%,' in dfdl:decodeDFDLEntities (use literal ',' or '%%')",
+                ));
+            }
             super::entity_parser::RawEntityToken::Named(ent) => {
                 // Only single-character named entities are legal in `dfdl:decodeDFDLEntities`.
                 if super::entity_parser::lookup_named_single_char_entity(ent).is_none() {
@@ -838,8 +854,8 @@ pub fn validate_decode_dfdl_entities(val: &str) -> DFDLResult<()> {
             }
             tok @ (super::entity_parser::RawEntityToken::HexChar { raw_body, .. }
             | super::entity_parser::RawEntityToken::DecChar { raw_body, .. }) => {
-                // Must decode to a valid Unicode scalar value (`allow_d_prefix = true`).
-                if tok.decode_char(true).is_none() {
+                // Must decode to a valid Unicode scalar value (`allow_d_prefix = false` per DFDL §6.3.1).
+                if tok.decode_char(false).is_none() {
                     return Err(DFDLError::new(
                         DFDLErrorKind::SchemaDefinition,
                         &alloc::format!(
@@ -952,7 +968,10 @@ pub fn decode_tdml_dfdl_entities(text: &str) -> DFDLResult<String> {
                     .ok_or_else(|| {
                         DFDLError::new(
                             DFDLErrorKind::SchemaDefinition,
-                            &alloc::format!("TDML Error: invalid numeric hex entity '%{};'", raw_body),
+                            &alloc::format!(
+                                "TDML Error: invalid numeric hex entity '%{};'",
+                                raw_body
+                            ),
                         )
                     })?;
                 out.push(code);

@@ -44,11 +44,12 @@ use core::str::FromStr;
 
 use pest::Parser;
 
+use super::path::{InfosetPath, PathAxis, PathStep, StepTarget};
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::expr::ast::{BinaryOp, ExprAst, UnaryOp};
-use crate::infoset::value::DfdlValue;
-use crate::types::{InfosetPath, PathAxis, PathStep, QName, StepTarget};
 use crate::util::try_push;
+use dfdl_infoset::value::DfdlValue;
+use dfdl_types::types::QName;
 
 /// Isolated Pest-generated grammar module for DFDL expressions and paths.
 ///
@@ -64,6 +65,165 @@ mod pest_grammar {
     pub(super) struct DfdlPestParser;
 }
 use pest_grammar::{DfdlPestParser, Rule};
+
+/// Maximum allowed UTF-8 byte length for a DFDL expression or location path input (`AUD-008`).
+pub const MAX_EXPR_INPUT_BYTES: usize = 65_536;
+/// Maximum allowed lexical nesting depth (parens/predicates/comments/unary/if) and AST recursion depth.
+pub const MAX_EXPR_AST_DEPTH: usize = 128;
+/// Defense-in-depth global Pest PEG call limit protecting against pathological backtracking.
+const PEST_CALL_LIMIT: usize = 100_000;
+
+/// Zero-allocation lexical pre-validator rejecting oversized or deeply nested expressions
+/// before invoking Pest's recursive-descent parser (`AUD-008`).
+///
+/// Tracks string literals (with XPath doubled-quote escapes `''` / `""`) so punctuation inside
+/// string literals is never miscounted as nesting. Outside strings, bounds nested `(: ... :)`
+/// comments, combined `(`/`)` + `[`/`]` nesting depth, consecutive unary `+`/`-` runs, and
+/// `if` keyword depth against [`MAX_EXPR_AST_DEPTH`].
+fn check_expr_input_limits(input: &str) -> DFDLResult<()> {
+    if input.len() > MAX_EXPR_INPUT_BYTES {
+        return Err(DFDLError::new_static(
+            DFDLErrorKind::ImplementationLimit,
+            "Implementation Limit: DFDL expression exceeds maximum input byte length",
+        ));
+    }
+
+    let bytes = input.as_bytes();
+    let mut i: usize = 0;
+    let mut comment_depth: usize = 0;
+    let mut delim_depth: usize = 0;
+    let mut unary_run: usize = 0;
+    let mut if_count: usize = 0;
+    let mut active_quote: Option<u8> = None;
+
+    while let Some(&b) = bytes.get(i) {
+        // Inside an XPath string literal: skip everything until matching unescaped quote.
+        if let Some(q) = active_quote {
+            if b == q {
+                if bytes.get(i.saturating_add(1)) == Some(&q) {
+                    // XPath doubled-quote escape (`''` or `""`): consume both bytes.
+                    i = i.saturating_add(2);
+                    continue;
+                }
+                active_quote = None;
+            }
+            i = i.saturating_add(1);
+            continue;
+        }
+
+        // Handle XPath nested comments `(: ... :)` (Pest `COMMENT` rule is recursive).
+        if b == b'(' && bytes.get(i.saturating_add(1)) == Some(&b':') {
+            comment_depth = comment_depth.saturating_add(1);
+            if comment_depth > MAX_EXPR_AST_DEPTH {
+                return Err(DFDLError::new_static(
+                    DFDLErrorKind::ImplementationLimit,
+                    "Implementation Limit: DFDL expression comment nesting depth exceeded",
+                ));
+            }
+            i = i.saturating_add(2);
+            continue;
+        }
+        if comment_depth > 0 {
+            if b == b':' && bytes.get(i.saturating_add(1)) == Some(&b')') {
+                comment_depth = comment_depth.saturating_sub(1);
+                i = i.saturating_add(2);
+                continue;
+            }
+            i = i.saturating_add(1);
+            continue;
+        }
+
+        match b {
+            b'\'' | b'"' => {
+                active_quote = Some(b);
+                unary_run = 0;
+            }
+            b'(' | b'[' => {
+                delim_depth = delim_depth.saturating_add(1);
+                if delim_depth > MAX_EXPR_AST_DEPTH {
+                    return Err(DFDLError::new_static(
+                        DFDLErrorKind::ImplementationLimit,
+                        "Implementation Limit: DFDL expression nesting depth exceeded",
+                    ));
+                }
+                unary_run = 0;
+            }
+            b')' | b']' => {
+                delim_depth = delim_depth.saturating_sub(1);
+                unary_run = 0;
+            }
+            b'+' | b'-' => {
+                unary_run = unary_run.saturating_add(1);
+                if unary_run > MAX_EXPR_AST_DEPTH {
+                    return Err(DFDLError::new_static(
+                        DFDLErrorKind::ImplementationLimit,
+                        "Implementation Limit: DFDL expression unary operator chain depth exceeded",
+                    ));
+                }
+            }
+            b' ' | b'\t' | b'\r' | b'\n' => {
+                // Whitespace does not break a unary chain like `- - - 1`.
+            }
+            b'i' if bytes.get(i.saturating_add(1)) == Some(&b'f') => {
+                // Count standalone `if` keywords to bound nested `if ... then ... else` chains
+                // even when written without parentheses around nested branches.
+                let prev_ident = i
+                    .checked_sub(1)
+                    .and_then(|p| bytes.get(p))
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b':'));
+                let next_ident = bytes
+                    .get(i.saturating_add(2))
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b':'));
+                if !prev_ident && !next_ident {
+                    if_count = if_count.saturating_add(1);
+                    if if_count > MAX_EXPR_AST_DEPTH {
+                        return Err(DFDLError::new_static(
+                            DFDLErrorKind::ImplementationLimit,
+                            "Implementation Limit: DFDL expression conditional nesting depth exceeded",
+                        ));
+                    }
+                }
+                unary_run = 0;
+            }
+            _ => {
+                unary_run = 0;
+            }
+        }
+        i = i.saturating_add(1);
+    }
+
+    Ok(())
+}
+
+/// Checks AST recursion depth against [`MAX_EXPR_AST_DEPTH`].
+#[inline]
+fn check_ast_depth(depth: usize) -> DFDLResult<()> {
+    if depth > MAX_EXPR_AST_DEPTH {
+        return Err(DFDLError::new_static(
+            DFDLErrorKind::ImplementationLimit,
+            "Implementation Limit: DFDL expression AST recursion depth exceeded",
+        ));
+    }
+    Ok(())
+}
+
+/// Maps a Pest parsing error to `DFDLError`, elevating call-limit exhaustion to `ImplementationLimit`.
+fn map_pest_error(e: pest::error::Error<Rule>, trimmed: &str, is_expr: bool) -> DFDLError {
+    if is_expr && (trimmed.contains("/text()") || trimmed == "text()") {
+        return DFDLError::new_static(
+            DFDLErrorKind::SchemaDefinition,
+            "Schema Definition Error: Use of text() is unsupported",
+        );
+    }
+    let msg = alloc::format!("Pest parse error: {}", e);
+    if msg.contains("call limit") {
+        return DFDLError::new_static(
+            DFDLErrorKind::ImplementationLimit,
+            "Implementation Limit: DFDL expression exceeded Pest call limit",
+        );
+    }
+    DFDLError::new(DFDLErrorKind::ExpressionError, &msg)
+}
 
 /// Compiles a DFDL expression string into an `ExprAst`.
 ///
@@ -102,17 +262,14 @@ pub fn parse_expr(input: &str) -> DFDLResult<ExprAst> {
         ));
     }
 
-    // Parse with Pest from SOI to EOI; surface `text()` node tests as SchemaDefinition errors.
-    let mut pairs = DfdlPestParser::parse(Rule::expression, trimmed).map_err(|e| {
-        if trimmed.contains("/text()") || trimmed == "text()" {
-            return DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
-                "Schema Definition Error: Use of text() is unsupported",
-            );
-        }
-        let msg = alloc::format!("Pest parse error: {}", e);
-        DFDLError::new(DFDLErrorKind::ExpressionError, &msg)
-    })?;
+    // Reject oversized or deeply nested inputs before invoking Pest (`AUD-008`).
+    check_expr_input_limits(trimmed)?;
+    pest::set_call_limit(core::num::NonZeroUsize::new(PEST_CALL_LIMIT));
+
+    // Parse with Pest from SOI to EOI; surface `text()` node tests as SchemaDefinition errors
+    // and call-limit hits as ImplementationLimit.
+    let mut pairs = DfdlPestParser::parse(Rule::expression, trimmed)
+        .map_err(|e| map_pest_error(e, trimmed, true))?;
 
     // Unwrap the outer `Rule::expression` wrapper to obtain its inner `Rule::expr` node.
     let inner = pairs
@@ -125,11 +282,11 @@ pub fn parse_expr(input: &str) -> DFDLResult<ExprAst> {
             )
         })?;
 
-    // Recursively lower the Pest parse tree into `ExprAst`.
-    build_expr(inner)
+    // Recursively lower the Pest parse tree into `ExprAst` with explicit depth tracking.
+    build_expr_at(inner, 0)
 }
 
-/// Recursively converts a Pest `Pair<Rule>` node into an `ExprAst`.
+/// Recursively converts a Pest `Pair<Rule>` node into an `ExprAst` with an explicit recursion bound.
 ///
 /// Dispatches across the DFDL expression precedence hierarchy:
 /// `expression`/`expr` -> `if_expr` -> `logic_or` -> `logic_and` -> `comparison` ->
@@ -157,7 +314,9 @@ pub fn parse_expr(input: &str) -> DFDLResult<ExprAst> {
 /// - [DFDL 1.0 §18.5.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570223)
 /// - [DFDL 1.0 §18.5.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570224)
 /// - [XPath 2.0](https://www.w3.org/TR/xpath20/)
-fn build_expr(pair: pest::iterators::Pair<Rule>) -> DFDLResult<ExprAst> {
+fn build_expr_at(pair: pest::iterators::Pair<Rule>, depth: usize) -> DFDLResult<ExprAst> {
+    check_ast_depth(depth)?;
+    let next_depth = depth.saturating_add(1);
     match pair.as_rule() {
         // Transparent wrapper rules: descend into the single child expression node.
         Rule::expression | Rule::expr => {
@@ -167,18 +326,17 @@ fn build_expr(pair: pest::iterators::Pair<Rule>) -> DFDLResult<ExprAst> {
                     "Empty expression node",
                 ));
             };
-            build_expr(inner)
+            build_expr_at(inner, next_depth)
         }
         // Conditional `if (...) then ... else ...` expression.
-        Rule::if_expr => build_if_expr(pair),
+        Rule::if_expr => build_if_expr(pair, next_depth),
         // Logical disjunction (`or`) folded left-associatively.
-        Rule::logic_or => build_binary_chain(pair, |_| Ok(BinaryOp::Or)),
+        Rule::logic_or => build_binary_chain(pair, next_depth, |_| Ok(BinaryOp::Or)),
         // Logical conjunction (`and`) folded left-associatively.
-        Rule::logic_and => build_binary_chain(pair, |_| Ok(BinaryOp::And)),
+        Rule::logic_and => build_binary_chain(pair, next_depth, |_| Ok(BinaryOp::And)),
         // Non-associative value comparisons; DFDL §18.5 forbids XPath general comparisons.
-        Rule::comparison => build_binary_chain(
-            pair,
-            |op_str| match op_str {
+        Rule::comparison => build_binary_chain(pair, next_depth, |op_str| {
+            match op_str {
                 // Reject general equality operators `=` and `!=` in favor of `eq` and `ne`.
                 "=" | "!=" => Err(DFDLError::new(
                     DFDLErrorKind::SchemaDefinition,
@@ -207,38 +365,32 @@ fn build_expr(pair: pest::iterators::Pair<Rule>) -> DFDLResult<ExprAst> {
                     DFDLErrorKind::ExpressionError,
                     &alloc::format!("Unknown comparison operator '{}'", other),
                 )),
-            },
-        ),
+            }
+        }),
         // Additive `+` and `-` chain folded left-associatively.
-        Rule::additive => build_binary_chain(
-            pair,
-            |op_str| match op_str {
-                "-" => Ok(BinaryOp::Sub),
-                _ => Ok(BinaryOp::Add),
-            },
-        ),
+        Rule::additive => build_binary_chain(pair, next_depth, |op_str| match op_str {
+            "-" => Ok(BinaryOp::Sub),
+            _ => Ok(BinaryOp::Add),
+        }),
         // Multiplicative `*`, `div`, `idiv`, and `mod` chain folded left-associatively.
-        Rule::multiplicative => build_binary_chain(
-            pair,
-            |op_str| match op_str {
-                "div" => Ok(BinaryOp::Div),
-                "idiv" => Ok(BinaryOp::IDiv),
-                "mod" => Ok(BinaryOp::Mod),
-                _ => Ok(BinaryOp::Mul),
-            },
-        ),
+        Rule::multiplicative => build_binary_chain(pair, next_depth, |op_str| match op_str {
+            "div" => Ok(BinaryOp::Div),
+            "idiv" => Ok(BinaryOp::IDiv),
+            "mod" => Ok(BinaryOp::Mod),
+            _ => Ok(BinaryOp::Mul),
+        }),
         // Unary prefix `+` / `-` or pass-through to primary.
-        Rule::unary => build_unary(pair),
+        Rule::unary => build_unary(pair, next_depth),
         // Parenthesized expression or atomic primary node.
-        Rule::primary => build_primary(pair),
+        Rule::primary => build_primary(pair, next_depth),
         // Numeric or string literal leaf.
         Rule::literal => build_literal(pair),
         // `$prefix:name` or `$name` variable reference leaf.
         Rule::var_ref => build_var_ref(pair),
         // Function call `prefix:name(arg0, ...)` or `name(arg0, ...)`.
-        Rule::fn_call => build_fn_call(pair),
+        Rule::fn_call => build_fn_call(pair, next_depth),
         // Relative or absolute infoset location path.
-        Rule::path => build_path(pair),
+        Rule::path => build_path(pair, next_depth),
         // Defensive fallback when callers pass a non-expression rule directly to `build_expr`.
         _ => {
             let msg = alloc::format!(
@@ -274,7 +426,8 @@ fn build_expr(pair: pest::iterators::Pair<Rule>) -> DFDLResult<ExprAst> {
 ///
 /// - [DFDL 1.0 §18.5.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570226)
 /// - [XPath 2.0](https://www.w3.org/TR/xpath20/)
-fn build_if_expr(pair: pest::iterators::Pair<Rule>) -> DFDLResult<ExprAst> {
+fn build_if_expr(pair: pest::iterators::Pair<Rule>, depth: usize) -> DFDLResult<ExprAst> {
+    check_ast_depth(depth)?;
     // Discard `if`, `then`, and `else` keyword pairs to isolate the three expression operands.
     let mut inner = pair
         .into_inner()
@@ -290,9 +443,9 @@ fn build_if_expr(pair: pest::iterators::Pair<Rule>) -> DFDLResult<ExprAst> {
     };
 
     // Recursively build the AST for each conditional branch.
-    let cond = build_expr(cond_pair)?;
-    let then_expr = build_expr(then_pair)?;
-    let else_expr = build_expr(else_pair)?;
+    let cond = build_expr_at(cond_pair, depth)?;
+    let then_expr = build_expr_at(then_pair, depth)?;
+    let else_expr = build_expr_at(else_pair, depth)?;
 
     Ok(ExprAst::IfThenElse {
         cond: Box::new(cond),
@@ -328,11 +481,13 @@ fn build_if_expr(pair: pest::iterators::Pair<Rule>) -> DFDLResult<ExprAst> {
 /// - [XPath 2.0](https://www.w3.org/TR/xpath20/)
 fn build_binary_chain<FMapOp>(
     pair: pest::iterators::Pair<Rule>,
+    depth: usize,
     map_op: FMapOp,
 ) -> DFDLResult<ExprAst>
 where
     FMapOp: Fn(&str) -> DFDLResult<BinaryOp>,
 {
+    check_ast_depth(depth)?;
     // Extract the mandatory initial left-hand operand.
     let mut inner = pair.into_inner();
     let Some(first_pair) = inner.next() else {
@@ -341,7 +496,7 @@ where
             "Missing left operand in binary expression",
         ));
     };
-    let mut current = build_expr(first_pair)?;
+    let mut current = build_expr_at(first_pair, depth)?;
 
     // Fold each subsequent `(operator, right_operand)` pair onto `current` from left to right.
     while let Some(op_pair) = inner.next() {
@@ -352,7 +507,7 @@ where
                 "Missing right operand in binary expression",
             ));
         };
-        let right = build_expr(right_pair)?;
+        let right = build_expr_at(right_pair, depth)?;
         current = ExprAst::Binary {
             op,
             left: Box::new(current),
@@ -387,7 +542,8 @@ where
 ///
 /// - [DFDL 1.0 §18.5.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570223)
 /// - [XPath 2.0](https://www.w3.org/TR/xpath20/)
-fn build_unary(pair: pest::iterators::Pair<Rule>) -> DFDLResult<ExprAst> {
+fn build_unary(pair: pest::iterators::Pair<Rule>, depth: usize) -> DFDLResult<ExprAst> {
+    check_ast_depth(depth)?;
     // Inspect the leading child to distinguish a prefix `unary_op` from a bare `primary`.
     let mut inner = pair.into_inner();
     let Some(first) = inner.next() else {
@@ -409,14 +565,14 @@ fn build_unary(pair: pest::iterators::Pair<Rule>) -> DFDLResult<ExprAst> {
                 "Missing operand for unary operator",
             ));
         };
-        let sub_expr = build_expr(next_pair)?;
+        let sub_expr = build_expr_at(next_pair, depth)?;
         Ok(ExprAst::Unary {
             op,
             expr: Box::new(sub_expr),
         })
     } else {
         // No unary prefix operator; lower the `primary` child directly.
-        build_expr(first)
+        build_expr_at(first, depth)
     }
 }
 
@@ -435,7 +591,8 @@ fn build_unary(pair: pest::iterators::Pair<Rule>) -> DFDLResult<ExprAst> {
 /// # Errors
 ///
 /// Returns `DFDLErrorKind::ExpressionError` if `pair` contains no inner child pair.
-fn build_primary(pair: pest::iterators::Pair<Rule>) -> DFDLResult<ExprAst> {
+fn build_primary(pair: pest::iterators::Pair<Rule>, depth: usize) -> DFDLResult<ExprAst> {
+    check_ast_depth(depth)?;
     // Extract the single matched primary alternative (parentheses are silent in Pest).
     let Some(inner_pair) = pair.into_inner().next() else {
         return Err(DFDLError::new_static(
@@ -444,7 +601,7 @@ fn build_primary(pair: pest::iterators::Pair<Rule>) -> DFDLResult<ExprAst> {
         ));
     };
 
-    build_expr(inner_pair)
+    build_expr_at(inner_pair, depth)
 }
 
 /// Parses an integer literal token into the narrowest exact `DfdlValue` representation.
@@ -476,9 +633,7 @@ fn int_str_to_ast(s: &str) -> ExprAst {
         ExprAst::Literal(DfdlValue::UnsignedLong(uval))
     // Preserve arbitrary-precision base-10 digits as `Decimal` beyond `u64::MAX`.
     } else {
-        ExprAst::Literal(DfdlValue::Decimal(
-            alloc::string::ToString::to_string(s),
-        ))
+        ExprAst::Literal(DfdlValue::Decimal(alloc::string::ToString::to_string(s)))
     }
 }
 
@@ -630,7 +785,8 @@ fn build_var_ref(pair: pest::iterators::Pair<Rule>) -> DFDLResult<ExprAst> {
 /// - [DFDL 1.0 §18.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570222)
 /// - [DFDL 1.0 §23](https://daffodil.apache.org/docs/dfdl/#_Toc62570233)
 /// - [XPath 2.0](https://www.w3.org/TR/xpath20/)
-fn build_fn_call(pair: pest::iterators::Pair<Rule>) -> DFDLResult<ExprAst> {
+fn build_fn_call(pair: pest::iterators::Pair<Rule>, depth: usize) -> DFDLResult<ExprAst> {
+    check_ast_depth(depth)?;
     let mut inner = pair.into_inner();
     // First inner pair is always `Rule::fn_name`.
     let Some(fn_name_pair) = inner.next() else {
@@ -646,7 +802,7 @@ fn build_fn_call(pair: pest::iterators::Pair<Rule>) -> DFDLResult<ExprAst> {
 
     // Lower each comma-separated argument expression in call order.
     for arg_pair in inner {
-        let arg_ast = build_expr(arg_pair)?;
+        let arg_ast = build_expr_at(arg_pair, depth)?;
         try_push(&mut args, arg_ast)?;
     }
 
@@ -678,22 +834,20 @@ fn build_fn_call(pair: pest::iterators::Pair<Rule>) -> DFDLResult<ExprAst> {
 /// - [DFDL 1.0 §18.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570221)
 /// - [XPath 2.0](https://www.w3.org/TR/xpath20/)
 pub fn parse_path(path_str: &str) -> DFDLResult<InfosetPath> {
-    // Normalize any backslash separators to `/` and trim outer whitespace.
-    let normalized = path_str.replace('\\', "/");
-    let trimmed = normalized.trim();
+    // DFDL §18.4 / XPath 2.0: `/` is the sole path step separator (do not rewrite `\`).
+    let trimmed = path_str.trim();
+    // Reject oversized or deeply nested paths before invoking Pest (`AUD-008`).
+    check_expr_input_limits(trimmed)?;
+    pest::set_call_limit(core::num::NonZeroUsize::new(PEST_CALL_LIMIT));
     // Parse with `Rule::standalone_path` so SOI/EOI anchoring rejects trailing junk.
-    let mut pairs = DfdlPestParser::parse(Rule::standalone_path, trimmed).map_err(|e| {
-        DFDLError::new(
-            DFDLErrorKind::ExpressionError,
-            &alloc::format!("Pest path parse error: {}", e),
-        )
-    })?;
+    let mut pairs = DfdlPestParser::parse(Rule::standalone_path, trimmed)
+        .map_err(|e| map_pest_error(e, trimmed, false))?;
     // Extract the inner `Rule::path` node inside `standalone_path`.
     let pair = pairs
         .next()
         .and_then(|p| p.into_inner().find(|inner| inner.as_rule() == Rule::path))
         .ok_or_else(|| DFDLError::new_static(DFDLErrorKind::ExpressionError, "Empty path pair"))?;
-    parse_path_from_pair(pair)
+    parse_path_from_pair_at(pair, 0)
 }
 
 /// Converts a Pest `Rule::path` parse tree pair into an `InfosetPath`.
@@ -725,6 +879,15 @@ pub fn parse_path(path_str: &str) -> DFDLResult<InfosetPath> {
 /// - [DFDL 1.0 §18.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570221)
 /// - [XPath 2.0](https://www.w3.org/TR/xpath20/)
 pub fn parse_path_from_pair(pair: pest::iterators::Pair<Rule>) -> DFDLResult<InfosetPath> {
+    parse_path_from_pair_at(pair, 0)
+}
+
+/// Depth-bounded implementation of [`parse_path_from_pair`].
+fn parse_path_from_pair_at(
+    pair: pest::iterators::Pair<Rule>,
+    depth: usize,
+) -> DFDLResult<InfosetPath> {
+    check_ast_depth(depth)?;
     // Determine root-anchoring from leading `/` before consuming `pair`.
     let raw_str = pair.as_str();
     let is_absolute = raw_str.starts_with('/');
@@ -773,39 +936,65 @@ pub fn parse_path_from_pair(pair: pest::iterators::Pair<Rule>) -> DFDLResult<Inf
                             match node_inner.as_rule() {
                                 Rule::parent_step => target = StepTarget::ParentNode,
                                 Rule::self_step => target = StepTarget::SelfNode,
-                                // `node()` test maps to synthetic `"node"` unprefixed target.
+                                // KindTest `node()` is excluded from the DFDL §23.2 XPath 2.0 subset.
                                 Rule::node_test => {
-                                    target = StepTarget::Unprefixed(String::from("node"));
+                                    let msg = "Schema Definition Error: Node kind test 'node()' is unsupported in DFDL Expression Syntax.";
+                                    return Err(DFDLError::new(
+                                        DFDLErrorKind::SchemaDefinition,
+                                        msg,
+                                    ));
                                 }
                                 // Bare `*` wildcard is forbidden in DFDL §18.4 path expressions.
                                 Rule::wildcard_step => {
                                     let msg = "Schema Definition Error: Wildcard '*' is unsupported in DFDL Expression Syntax.";
-                                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, msg));
+                                    return Err(DFDLError::new(
+                                        DFDLErrorKind::SchemaDefinition,
+                                        msg,
+                                    ));
                                 }
                                 // Variables (`$x`) cannot appear as path steps in DFDL expressions.
                                 Rule::var_step => {
                                     let msg = "Schema Definition Error: Variables cannot be used in path expressions.";
-                                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, msg));
+                                    return Err(DFDLError::new(
+                                        DFDLErrorKind::SchemaDefinition,
+                                        msg,
+                                    ));
                                 }
                                 // Qualified or unqualified element name step (`prefix:local` or `local`).
                                 Rule::qname_step => {
                                     let mut prefix = None;
                                     let mut local = String::new();
-                                    let raw = alloc::string::ToString::to_string(node_inner.as_str());
+                                    let raw =
+                                        alloc::string::ToString::to_string(node_inner.as_str());
                                     for qpart in node_inner.into_inner() {
                                         match qpart.as_rule() {
-                                            Rule::prefix => prefix = Some(alloc::string::ToString::to_string(qpart.as_str())),
-                                            Rule::local_name => local = alloc::string::ToString::to_string(qpart.as_str()),
+                                            Rule::prefix => {
+                                                prefix = Some(alloc::string::ToString::to_string(
+                                                    qpart.as_str(),
+                                                ))
+                                            }
+                                            Rule::local_name => {
+                                                local = alloc::string::ToString::to_string(
+                                                    qpart.as_str(),
+                                                )
+                                            }
                                             _ => {}
                                         }
                                     }
                                     // Also reject namespace-qualified wildcards such as `ns:*`.
                                     if local == "*" {
                                         let msg = "Schema Definition Error: Wildcard '*' is unsupported in DFDL Expression Syntax.";
-                                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, msg));
+                                        return Err(DFDLError::new(
+                                            DFDLErrorKind::SchemaDefinition,
+                                            msg,
+                                        ));
                                     }
                                     if let Some(pfx) = prefix {
-                                        target = StepTarget::Prefixed { prefix: pfx, local, raw };
+                                        target = StepTarget::Prefixed {
+                                            prefix: pfx,
+                                            local,
+                                            raw,
+                                        };
                                     } else {
                                         target = StepTarget::Unprefixed(local);
                                     }
@@ -845,9 +1034,13 @@ pub fn parse_path_from_pair(pair: pest::iterators::Pair<Rule>) -> DFDLResult<Inf
                             }
                             // General dynamic predicate expression: preserve source text and pre-compile AST.
                             _ => {
-                                predicate_expr =
-                                    Some(alloc::string::ToString::to_string(pred_pair.as_str().trim()));
-                                predicate_ast = Some(Box::new(build_expr(pred_pair)?));
+                                predicate_expr = Some(alloc::string::ToString::to_string(
+                                    pred_pair.as_str().trim(),
+                                ));
+                                predicate_ast = Some(Box::new(build_expr_at(
+                                    pred_pair,
+                                    depth.saturating_add(1),
+                                )?));
                             }
                         }
                     }
@@ -856,9 +1049,15 @@ pub fn parse_path_from_pair(pair: pest::iterators::Pair<Rule>) -> DFDLResult<Inf
             }
 
             // Normalize redundant node tests on `parent::` (`parent::.`, `parent::..`) and `self::` (`self::.`).
-            if axis == PathAxis::Parent && (step_node_empty || target == StepTarget::ParentNode || target == StepTarget::SelfNode) {
+            if axis == PathAxis::Parent
+                && (step_node_empty
+                    || target == StepTarget::ParentNode
+                    || target == StepTarget::SelfNode)
+            {
                 target = StepTarget::ParentNode;
-            } else if axis == PathAxis::SelfAxis && (step_node_empty || target == StepTarget::SelfNode) {
+            } else if axis == PathAxis::SelfAxis
+                && (step_node_empty || target == StepTarget::SelfNode)
+            {
                 target = StepTarget::SelfNode;
             }
 
@@ -904,8 +1103,8 @@ pub fn parse_path_from_pair(pair: pest::iterators::Pair<Rule>) -> DFDLResult<Inf
 /// # Normative References
 ///
 /// - [DFDL 1.0 §18.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570221)
-fn build_path(pair: pest::iterators::Pair<Rule>) -> DFDLResult<ExprAst> {
-    let path = parse_path_from_pair(pair)?;
+fn build_path(pair: pest::iterators::Pair<Rule>, depth: usize) -> DFDLResult<ExprAst> {
+    let path = parse_path_from_pair_at(pair, depth)?;
     Ok(ExprAst::Path(path))
 }
 
@@ -924,7 +1123,7 @@ fn build_path(pair: pest::iterators::Pair<Rule>) -> DFDLResult<ExprAst> {
 mod tests {
     use super::*;
     use crate::expr::ast::{BinaryOp, ExprAst, UnaryOp};
-    use crate::infoset::value::DfdlValue;
+    use dfdl_infoset::value::DfdlValue;
 
     /// Verifies that empty and whitespace-only expression strings are rejected cleanly.
     ///
@@ -970,15 +1169,34 @@ mod tests {
     fn test_parse_unary_operators() {
         // Prefix `+` maps to `UnaryOp::Plus`.
         let ast_pos = parse_expr("+42").unwrap();
-        assert!(matches!(ast_pos, ExprAst::Unary { op: UnaryOp::Plus, .. }));
+        assert!(matches!(
+            ast_pos,
+            ExprAst::Unary {
+                op: UnaryOp::Plus,
+                ..
+            }
+        ));
 
         // Prefix `-` maps to `UnaryOp::Negate`.
         let ast_neg = parse_expr("-100").unwrap();
-        assert!(matches!(ast_neg, ExprAst::Unary { op: UnaryOp::Negate, .. }));
+        assert!(matches!(
+            ast_neg,
+            ExprAst::Unary {
+                op: UnaryOp::Negate,
+                ..
+            }
+        ));
 
         // XPath `not($flag)` parses as a function call rather than a unary operator.
         let ast_not = parse_expr("not($flag)").unwrap();
-        assert!(matches!(ast_not, ExprAst::FnCall { .. } | ExprAst::Unary { op: UnaryOp::Not, .. }));
+        assert!(matches!(
+            ast_not,
+            ExprAst::FnCall { .. }
+                | ExprAst::Unary {
+                    op: UnaryOp::Not,
+                    ..
+                }
+        ));
     }
 
     /// Verifies parsing of integer, float, and string literals (and rejection of 0x hex literals).
@@ -991,16 +1209,27 @@ mod tests {
 
         // String literals: empty and non-empty
         let ast_empty_str = parse_expr("''").unwrap();
-        assert_eq!(ast_empty_str, ExprAst::Literal(DfdlValue::String(alloc::string::String::new())));
+        assert_eq!(
+            ast_empty_str,
+            ExprAst::Literal(DfdlValue::String(alloc::string::String::new()))
+        );
 
         let ast_str = parse_expr("'Hello DFDL'").unwrap();
-        assert_eq!(ast_str, ExprAst::Literal(DfdlValue::String(alloc::string::String::from("Hello DFDL"))));
+        assert_eq!(
+            ast_str,
+            ExprAst::Literal(DfdlValue::String(alloc::string::String::from("Hello DFDL")))
+        );
 
         // Exact decimal literal vs scientific-notation Double literal
         let ast_dec = parse_expr("12.34").unwrap();
-        assert_eq!(ast_dec, ExprAst::Literal(DfdlValue::Decimal(String::from("12.34"))));
+        assert_eq!(
+            ast_dec,
+            ExprAst::Literal(DfdlValue::Decimal(String::from("12.34")))
+        );
         let ast_flt = parse_expr("1.234e1").unwrap();
-        assert!(matches!(ast_flt, ExprAst::Literal(DfdlValue::Double(d)) if (d - 12.34).abs() < 1e-6));
+        assert!(
+            matches!(ast_flt, ExprAst::Literal(DfdlValue::Double(d)) if (d - 12.34).abs() < 1e-6)
+        );
     }
 
     /// Verifies parsing of binary operations with comparison, boolean logic, and arithmetic.
@@ -1015,10 +1244,22 @@ mod tests {
         ));
 
         let ast_comp = parse_expr("10 gt 5 and 2 lt 3").unwrap();
-        assert!(matches!(ast_comp, ExprAst::Binary { op: BinaryOp::And, .. }));
+        assert!(matches!(
+            ast_comp,
+            ExprAst::Binary {
+                op: BinaryOp::And,
+                ..
+            }
+        ));
 
         let ast_eq = parse_expr("$a eq $b or $c ne $d").unwrap();
-        assert!(matches!(ast_eq, ExprAst::Binary { op: BinaryOp::Or, .. }));
+        assert!(matches!(
+            ast_eq,
+            ExprAst::Binary {
+                op: BinaryOp::Or,
+                ..
+            }
+        ));
 
         // General comparisons must be rejected per DFDL specification
         let err_gen = parse_expr("10 > 5").unwrap_err();
@@ -1029,10 +1270,14 @@ mod tests {
     #[test]
     fn test_parse_function_calls() {
         let ast_zero_arg = parse_expr("fn:true()").unwrap();
-        assert!(matches!(ast_zero_arg, ExprAst::FnCall { ref name, ref args } if name.local_name == "true" && args.is_empty()));
+        assert!(
+            matches!(ast_zero_arg, ExprAst::FnCall { ref name, ref args } if name.local_name == "true" && args.is_empty())
+        );
 
         let ast_multi_arg = parse_expr("fn:concat('a', 'b', 'c')").unwrap();
-        assert!(matches!(ast_multi_arg, ExprAst::FnCall { ref name, ref args } if name.local_name == "concat" && args.len() == 3));
+        assert!(
+            matches!(ast_multi_arg, ExprAst::FnCall { ref name, ref args } if name.local_name == "concat" && args.len() == 3)
+        );
     }
 
     /// Verifies parsing of XPath paths with axes, predicates, self, parent, and relative steps.
@@ -1062,8 +1307,9 @@ mod tests {
         let p_parent_dot = parse_path("..").unwrap();
         assert_eq!(&p_parent_dot.segments()[..], &[".."]);
 
-        let p_parent_axis = parse_path("parent::node()").unwrap();
-        assert_eq!(&p_parent_axis.segments()[..], &["..(node)"]);
+        // KindTest `node()` is excluded from DFDL §23.2 path expressions.
+        let err_node = parse_path("parent::node()").unwrap_err();
+        assert_eq!(err_node.kind, DFDLErrorKind::SchemaDefinition);
 
         let p_parent_pred = parse_path("parent::item[1]").unwrap();
         assert_eq!(&p_parent_pred.segments()[..], &["..(item)[1]"]);
@@ -1104,12 +1350,30 @@ mod tests {
         assert_eq!(err_empty.kind, DFDLErrorKind::ExpressionError);
 
         // General comparison operators must be rejected with SchemaDefinition error
-        assert_eq!(parse_expr("5 = 5").unwrap_err().kind, DFDLErrorKind::SchemaDefinition);
-        assert_eq!(parse_expr("5 != 5").unwrap_err().kind, DFDLErrorKind::SchemaDefinition);
-        assert_eq!(parse_expr("5 < 5").unwrap_err().kind, DFDLErrorKind::SchemaDefinition);
-        assert_eq!(parse_expr("5 <= 5").unwrap_err().kind, DFDLErrorKind::SchemaDefinition);
-        assert_eq!(parse_expr("5 > 5").unwrap_err().kind, DFDLErrorKind::SchemaDefinition);
-        assert_eq!(parse_expr("5 >= 5").unwrap_err().kind, DFDLErrorKind::SchemaDefinition);
+        assert_eq!(
+            parse_expr("5 = 5").unwrap_err().kind,
+            DFDLErrorKind::SchemaDefinition
+        );
+        assert_eq!(
+            parse_expr("5 != 5").unwrap_err().kind,
+            DFDLErrorKind::SchemaDefinition
+        );
+        assert_eq!(
+            parse_expr("5 < 5").unwrap_err().kind,
+            DFDLErrorKind::SchemaDefinition
+        );
+        assert_eq!(
+            parse_expr("5 <= 5").unwrap_err().kind,
+            DFDLErrorKind::SchemaDefinition
+        );
+        assert_eq!(
+            parse_expr("5 > 5").unwrap_err().kind,
+            DFDLErrorKind::SchemaDefinition
+        );
+        assert_eq!(
+            parse_expr("5 >= 5").unwrap_err().kind,
+            DFDLErrorKind::SchemaDefinition
+        );
     }
 
     /// Verifies additional binary and unary operators (idiv, mod, unary plus).
@@ -1151,22 +1415,28 @@ mod tests {
 
         // Unsigned 64-bit int literal (greater than i64::MAX)
         let ast_u64_dec = parse_expr("18446744073709551615").unwrap();
-        assert_eq!(ast_u64_dec, ExprAst::Literal(DfdlValue::UnsignedLong(u64::MAX)));
+        assert_eq!(
+            ast_u64_dec,
+            ExprAst::Literal(DfdlValue::UnsignedLong(u64::MAX))
+        );
 
         // Arbitrary precision decimal literal beyond u64::MAX
         let ast_big_dec = parse_expr("999999999999999999999999999999").unwrap();
         assert_eq!(
             ast_big_dec,
-            ExprAst::Literal(DfdlValue::Decimal(String::from("999999999999999999999999999999")))
+            ExprAst::Literal(DfdlValue::Decimal(String::from(
+                "999999999999999999999999999999"
+            )))
         );
 
-        // Paths with backslashes normalized to slashes
-        let p_bs = parse_path(r"root\child\subchild").unwrap();
-        assert_eq!(&p_bs.segments()[..], &["root", "child", "subchild"]);
+        // Backslashes are NOT valid path step separators per DFDL §18.4 / XPath 2.0.
+        assert!(parse_path(r"root\child\subchild").is_err());
 
         // Function call with multiple arguments
         let ast_fn = parse_expr("concat('a', 'b', 'c')").unwrap();
-        assert!(matches!(ast_fn, ExprAst::FnCall { ref name, ref args } if name.local_name == "concat" && args.len() == 3));
+        assert!(
+            matches!(ast_fn, ExprAst::FnCall { ref name, ref args } if name.local_name == "concat" && args.len() == 3)
+        );
     }
 
     /// Verifies parsing of additional operators, axis variations, and if-then-else branches.
@@ -1174,16 +1444,40 @@ mod tests {
     fn test_parse_additional_expressions_and_paths() {
         // Additional binary operators
         let ast_div = parse_expr("20 div 4").unwrap();
-        assert!(matches!(ast_div, ExprAst::Binary { op: BinaryOp::Div, .. }));
+        assert!(matches!(
+            ast_div,
+            ExprAst::Binary {
+                op: BinaryOp::Div,
+                ..
+            }
+        ));
 
         let ast_sub = parse_expr("20 - 4").unwrap();
-        assert!(matches!(ast_sub, ExprAst::Binary { op: BinaryOp::Sub, .. }));
+        assert!(matches!(
+            ast_sub,
+            ExprAst::Binary {
+                op: BinaryOp::Sub,
+                ..
+            }
+        ));
 
         let ast_le = parse_expr("10 le 20").unwrap();
-        assert!(matches!(ast_le, ExprAst::Binary { op: BinaryOp::Le, .. }));
+        assert!(matches!(
+            ast_le,
+            ExprAst::Binary {
+                op: BinaryOp::Le,
+                ..
+            }
+        ));
 
         let ast_ge = parse_expr("20 ge 10").unwrap();
-        assert!(matches!(ast_ge, ExprAst::Binary { op: BinaryOp::Ge, .. }));
+        assert!(matches!(
+            ast_ge,
+            ExprAst::Binary {
+                op: BinaryOp::Ge,
+                ..
+            }
+        ));
 
         // Axis steps variations: parent::., parent::.., self::., parent::name, self::name
         let p_par_dot = parse_path("parent::.").unwrap();
@@ -1214,7 +1508,13 @@ mod tests {
 
         // IDiv operator
         let ast_idiv = parse_expr("10 idiv 3").unwrap();
-        assert!(matches!(ast_idiv, ExprAst::Binary { op: BinaryOp::IDiv, .. }));
+        assert!(matches!(
+            ast_idiv,
+            ExprAst::Binary {
+                op: BinaryOp::IDiv,
+                ..
+            }
+        ));
 
         // General comparisons must be rejected
         assert!(parse_expr("5 = 5").is_err());
@@ -1230,7 +1530,13 @@ mod tests {
 
         // Unary plus
         let ast_plus = parse_expr("+42").unwrap();
-        assert!(matches!(ast_plus, ExprAst::Unary { op: UnaryOp::Plus, .. }));
+        assert!(matches!(
+            ast_plus,
+            ExprAst::Unary {
+                op: UnaryOp::Plus,
+                ..
+            }
+        ));
 
         // Parent axis with .. and .
         let p_par_dot = parse_path("parent::..").unwrap();
@@ -1250,11 +1556,17 @@ mod tests {
 
         // Empty string with double quotes (line 334)
         let ast_empty_dq = parse_expr("\"\"").unwrap();
-        assert_eq!(ast_empty_dq, ExprAst::Literal(DfdlValue::String(alloc::string::String::new())));
+        assert_eq!(
+            ast_empty_dq,
+            ExprAst::Literal(DfdlValue::String(alloc::string::String::new()))
+        );
 
         // build_expr with unexpected rule fallback (lines 143-148)
-        let pair_sep = DfdlPestParser::parse(Rule::descendant_sep, "//").unwrap().next().unwrap();
-        assert!(build_expr(pair_sep).is_err());
+        let pair_sep = DfdlPestParser::parse(Rule::descendant_sep, "//")
+            .unwrap()
+            .next()
+            .unwrap();
+        assert!(build_expr_at(pair_sep, 0).is_err());
 
         // General comparisons rejection (lines 86-92, 102-108)
         assert!(parse_expr("1 = 1").is_err());
@@ -1277,14 +1589,25 @@ mod tests {
         assert!(parse_expr("0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF").is_err());
 
         let dec_u64 = parse_expr("9223372036854775808").unwrap();
-        assert_eq!(dec_u64, ExprAst::Literal(DfdlValue::UnsignedLong(9223372036854775808)));
+        assert_eq!(
+            dec_u64,
+            ExprAst::Literal(DfdlValue::UnsignedLong(9223372036854775808))
+        );
 
         let dec_huge = parse_expr("9999999999999999999999999999999999").unwrap();
-        assert_eq!(dec_huge, ExprAst::Literal(DfdlValue::Decimal("9999999999999999999999999999999999".into())));
+        assert_eq!(
+            dec_huge,
+            ExprAst::Literal(DfdlValue::Decimal(
+                "9999999999999999999999999999999999".into()
+            ))
+        );
 
         // Single quoted string literal
         let sq_str = parse_expr("'single quoted string'").unwrap();
-        assert_eq!(sq_str, ExprAst::Literal(DfdlValue::String("single quoted string".into())));
+        assert_eq!(
+            sq_str,
+            ExprAst::Literal(DfdlValue::String("single quoted string".into()))
+        );
     }
 
     /// Tests additional expression parser branches including unary operators,
@@ -1301,17 +1624,65 @@ mod tests {
     fn test_expr_parser_extended_coverage() {
         // 1. Unary operators (lines 237, 238)
         let ast_uplus = parse_expr("+42").unwrap();
-        assert!(matches!(ast_uplus, ExprAst::Unary { op: UnaryOp::Plus, .. }));
+        assert!(matches!(
+            ast_uplus,
+            ExprAst::Unary {
+                op: UnaryOp::Plus,
+                ..
+            }
+        ));
         let ast_uminus = parse_expr("-42").unwrap();
-        assert!(matches!(ast_uminus, ExprAst::Unary { op: UnaryOp::Negate, .. }));
+        assert!(matches!(
+            ast_uminus,
+            ExprAst::Unary {
+                op: UnaryOp::Negate,
+                ..
+            }
+        ));
 
         // 2. Binary arithmetic operators (lines 120, 121, 129, 130, 131, 132)
-        assert!(matches!(parse_expr("10 + 2").unwrap(), ExprAst::Binary { op: BinaryOp::Add, .. }));
-        assert!(matches!(parse_expr("10 - 2").unwrap(), ExprAst::Binary { op: BinaryOp::Sub, .. }));
-        assert!(matches!(parse_expr("10 * 2").unwrap(), ExprAst::Binary { op: BinaryOp::Mul, .. }));
-        assert!(matches!(parse_expr("10 div 2").unwrap(), ExprAst::Binary { op: BinaryOp::Div, .. }));
-        assert!(matches!(parse_expr("10 idiv 2").unwrap(), ExprAst::Binary { op: BinaryOp::IDiv, .. }));
-        assert!(matches!(parse_expr("10 mod 2").unwrap(), ExprAst::Binary { op: BinaryOp::Mod, .. }));
+        assert!(matches!(
+            parse_expr("10 + 2").unwrap(),
+            ExprAst::Binary {
+                op: BinaryOp::Add,
+                ..
+            }
+        ));
+        assert!(matches!(
+            parse_expr("10 - 2").unwrap(),
+            ExprAst::Binary {
+                op: BinaryOp::Sub,
+                ..
+            }
+        ));
+        assert!(matches!(
+            parse_expr("10 * 2").unwrap(),
+            ExprAst::Binary {
+                op: BinaryOp::Mul,
+                ..
+            }
+        ));
+        assert!(matches!(
+            parse_expr("10 div 2").unwrap(),
+            ExprAst::Binary {
+                op: BinaryOp::Div,
+                ..
+            }
+        ));
+        assert!(matches!(
+            parse_expr("10 idiv 2").unwrap(),
+            ExprAst::Binary {
+                op: BinaryOp::IDiv,
+                ..
+            }
+        ));
+        assert!(matches!(
+            parse_expr("10 mod 2").unwrap(),
+            ExprAst::Binary {
+                op: BinaryOp::Mod,
+                ..
+            }
+        ));
 
         // 3. If-then-else expressions (lines 169-173)
         let ast_if = parse_expr("if (fn:true()) then 10 else 20").unwrap();
@@ -1329,14 +1700,23 @@ mod tests {
 
         // 5. Wildcard rejection in path (line 415)
         let err_wildcard = parse_path("/root/*").unwrap_err();
-        assert!(err_wildcard.message.as_str().contains("Wildcard '*' is unsupported"));
+        assert!(err_wildcard
+            .message
+            .as_str()
+            .contains("Wildcard '*' is unsupported"));
 
         // 6. Defensive AST building errors (lines 245, 342)
-        let pair_primary = DfdlPestParser::parse(Rule::primary, "(1)").unwrap().next().unwrap();
+        let pair_primary = DfdlPestParser::parse(Rule::primary, "(1)")
+            .unwrap()
+            .next()
+            .unwrap();
         assert!(build_literal(pair_primary).is_err());
 
-        let pair_uop = DfdlPestParser::parse(Rule::unary_op, "+").unwrap().next().unwrap();
-        assert!(build_unary(pair_uop).is_err());
+        let pair_uop = DfdlPestParser::parse(Rule::unary_op, "+")
+            .unwrap()
+            .next()
+            .unwrap();
+        assert!(build_unary(pair_uop, 0).is_err());
 
         // 7. Path axis step node forms: parent::.., parent::., self::. (lines 440, 452)
         let p_parent_dotdot = parse_path("parent::..").unwrap();
@@ -1349,13 +1729,19 @@ mod tests {
         assert_eq!(&p_self_dot.segments()[..], &["."]);
 
         // 8. Variable reference AST building (lines 348-352)
-        let pair_var = DfdlPestParser::parse(Rule::var_ref, "$myVar").unwrap().next().unwrap();
+        let pair_var = DfdlPestParser::parse(Rule::var_ref, "$myVar")
+            .unwrap()
+            .next()
+            .unwrap();
         let ast_var = build_var_ref(pair_var).unwrap();
         assert!(matches!(ast_var, ExprAst::Variable(ref q) if q.local_name == "myVar"));
 
         // 9. Function-style not(fn:true()) (bare `not` is a child path per XPath 2.0)
-        let pair_fn_not = DfdlPestParser::parse(Rule::primary, "not(fn:true())").unwrap().next().unwrap();
-        let ast_not = build_primary(pair_fn_not).unwrap();
+        let pair_fn_not = DfdlPestParser::parse(Rule::primary, "not(fn:true())")
+            .unwrap()
+            .next()
+            .unwrap();
+        let ast_not = build_primary(pair_fn_not, 0).unwrap();
         assert!(matches!(ast_not, ExprAst::FnCall { ref name, .. } if name.local_name == "not"));
 
         // 10. Axis with and without predicate (lines 438-442, 450-454)
@@ -1372,12 +1758,15 @@ mod tests {
         assert_eq!(&p_self_no_pred.segments()[..], &[".(item)"]);
 
         // 11. Defensive error checks on inner-less AST builders (lines 140, 166, 225, 236, 300)
-        let pair_axis = DfdlPestParser::parse(Rule::axis_specifier, "self::").unwrap().next().unwrap();
-        assert!(build_if_expr(pair_axis.clone()).is_err());
-        assert!(build_binary_chain(pair_axis.clone(), |_| Ok(BinaryOp::Or)).is_err());
-        assert!(build_primary(pair_axis.clone()).is_err());
+        let pair_axis = DfdlPestParser::parse(Rule::axis_specifier, "self::")
+            .unwrap()
+            .next()
+            .unwrap();
+        assert!(build_if_expr(pair_axis.clone(), 0).is_err());
+        assert!(build_binary_chain(pair_axis.clone(), 0, |_| Ok(BinaryOp::Or)).is_err());
+        assert!(build_primary(pair_axis.clone(), 0).is_err());
         assert!(build_literal(pair_axis.clone()).is_err());
-        assert!(build_fn_call(pair_axis).is_err());
+        assert!(build_fn_call(pair_axis, 0).is_err());
 
         // 12. Expression containing path invokes build_path (lines 415-417)
         let ast_path = parse_expr("/foo/bar").unwrap();
@@ -1498,5 +1887,40 @@ mod tests {
         // Standalone path grammar must reject trailing tokens after a valid step.
         assert!(parse_path("a b").is_err());
     }
-}
 
+    /// Regression test for `AUD-008`: deeply nested parentheses, comments, unary chains,
+    /// and oversized inputs must return `ImplementationLimit` without overflowing the stack,
+    /// while string literals containing delimiter characters remain valid.
+    #[test]
+    fn test_aud008_expression_depth_and_length_limits() {
+        let deep_parens = alloc::format!("{}1{}", "(".repeat(2000), ")".repeat(2000));
+        assert_eq!(
+            parse_expr(&deep_parens).unwrap_err().kind,
+            DFDLErrorKind::ImplementationLimit
+        );
+
+        let deep_comments = alloc::format!("{}{} 1", "(:".repeat(2000), ":)".repeat(2000));
+        assert_eq!(
+            parse_expr(&deep_comments).unwrap_err().kind,
+            DFDLErrorKind::ImplementationLimit
+        );
+
+        let deep_unary = alloc::format!("{}1", "-".repeat(2000));
+        assert_eq!(
+            parse_expr(&deep_unary).unwrap_err().kind,
+            DFDLErrorKind::ImplementationLimit
+        );
+
+        let oversized = alloc::format!("'{}'", "a".repeat(MAX_EXPR_INPUT_BYTES + 1));
+        assert_eq!(
+            parse_expr(&oversized).unwrap_err().kind,
+            DFDLErrorKind::ImplementationLimit
+        );
+
+        // Punctuation inside quoted string literals must not trigger nesting limits.
+        let benign_str = alloc::format!("'{}'", "(".repeat(200));
+        assert!(parse_expr(&benign_str).is_ok());
+        let benign_comment_in_str = alloc::format!("'{}'", "(:".repeat(200));
+        assert!(parse_expr(&benign_comment_in_str).is_ok());
+    }
+}

@@ -25,10 +25,10 @@
 extern crate alloc;
 use alloc::vec::Vec;
 
+use super::{InfosetDocument, InfosetElement, InfosetNode};
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::types::{InfosetPath, StepTarget};
 use dfdl_types::util::try_push;
-use super::{InfosetDocument, InfosetElement, InfosetNode};
 
 /// Extension trait attaching `InfosetPath` navigation helpers onto `dfdl_infoset::InfosetDocument`.
 pub trait InfosetDocumentQueryExt {
@@ -526,7 +526,9 @@ fn resolve_step_index(
 ) -> DFDLResult<Option<Option<usize>>> {
     // Fast-path: step already carries a pre-parsed `usize` index predicate.
     if let Some(idx_usize) = step.index_predicate {
-        let Some(checked) = check_index_bounds(idx_usize as i64, match_len, allow_multi_final, clean_step)? else {
+        let Some(checked) =
+            check_index_bounds(idx_usize as i64, match_len, allow_multi_final, clean_step)?
+        else {
             return Ok(None);
         };
         return Ok(Some(Some(checked)));
@@ -543,7 +545,8 @@ fn resolve_step_index(
             );
             return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
         };
-        let Some(checked) = check_index_bounds(idx_i64, match_len, allow_multi_final, clean_step)? else {
+        let Some(checked) = check_index_bounds(idx_i64, match_len, allow_multi_final, clean_step)?
+        else {
             return Ok(None);
         };
         return Ok(Some(Some(checked)));
@@ -632,16 +635,13 @@ pub fn find_elements_in_tree_impl<'a>(
             if !step_matches_elem(root, first_step, policy, default_ns, in_scope_namespaces) {
                 return Ok(Vec::new());
             }
-            // Root element only has occurrence index 1; any other explicit `[N]` yields empty.
-            // Check both pre-parsed `index_predicate` and raw `predicate_expr` before descending.
-            if let Some(req_idx) = first_step.index_predicate {
-                if req_idx != 1 {
-                    return Ok(Vec::new());
-                }
-            } else if let Some(ref pred) = first_step.predicate_expr {
-                if pred.trim().parse::<i64>().is_ok_and(|v| v != 1) {
-                    return Ok(Vec::new());
-                }
+            // Validate root step predicates identically to child steps (`AUD-014`):
+            // `/root[abc]` raises `SchemaDefinition`, `/root[2]` raises `ArrayIndexOutOfRange`
+            // in `Single` mode (or yields empty in `Sequence` mode).
+            if resolve_step_index(first_step, 1, allow_multi_final, &root.name.local_name)?
+                .is_none()
+            {
+                return Ok(Vec::new());
             }
             // Consume step 0 so the main loop starts at step 1 (children of `root`).
             idx = 1;
@@ -655,16 +655,43 @@ pub fn find_elements_in_tree_impl<'a>(
             None => break,
         };
 
-        // `.` (`self::`) leaves the traversal stack unchanged.
+        // `.` (`self::`) or `self::QName` — verify node test and index predicate when present.
         if step.is_self() {
+            if step.target != StepTarget::SelfNode {
+                let Some(&curr) = stack.last() else {
+                    return Ok(Vec::new());
+                };
+                if !step_matches_elem(curr, step, policy, default_ns, in_scope_namespaces) {
+                    return Ok(Vec::new());
+                }
+            }
+            if let Some(p_idx) = step.index_predicate {
+                if p_idx != 1 {
+                    return Ok(Vec::new());
+                }
+            }
             idx = idx.saturating_add(1);
             continue;
         }
 
-        // `..` (`parent::`) pops the active element while clamping at `root` (`stack.len() == 1`).
+        // `..` (`parent::`) or `parent::QName` — stepping above root returns empty (never clamps).
         if step.is_parent() {
-            if stack.len() > 1 {
-                let _ = stack.pop();
+            if stack.len() <= 1 {
+                return Ok(Vec::new());
+            }
+            let _ = stack.pop();
+            if step.target != StepTarget::ParentNode {
+                let Some(&parent) = stack.last() else {
+                    return Ok(Vec::new());
+                };
+                if !step_matches_elem(parent, step, policy, default_ns, in_scope_namespaces) {
+                    return Ok(Vec::new());
+                }
+            }
+            if let Some(p_idx) = step.index_predicate {
+                if p_idx != 1 {
+                    return Ok(Vec::new());
+                }
             }
             idx = idx.saturating_add(1);
             continue;
@@ -681,9 +708,9 @@ pub fn find_elements_in_tree_impl<'a>(
         // If traversing an in-progress `InfosetBuilder`, find whether `curr` is on `open_stack`
         // and splice its immediately following open child (`pos + 1`) after committed `curr.children`.
         let active_child = if let Some(open) = open_stack {
-            open.iter().position(|e| core::ptr::eq(e, curr)).and_then(|pos| {
-                open.get(pos.saturating_add(1))
-            })
+            open.iter()
+                .position(|e| core::ptr::eq(e, curr))
+                .and_then(|pos| open.get(pos.saturating_add(1)))
         } else {
             None
         };
@@ -710,7 +737,10 @@ pub fn find_elements_in_tree_impl<'a>(
                 || matches!(&step.target, StepTarget::QName(q) if q.namespace.is_none()))
         {
             if let Some(def_uri) = default_ns {
-                if matches.iter().any(|e| e.name.namespace.as_deref() == Some(def_uri)) {
+                if matches
+                    .iter()
+                    .any(|e| e.name.namespace.as_deref() == Some(def_uri))
+                {
                     matches.retain(|e| e.name.namespace.as_deref() == Some(def_uri));
                 }
             }
@@ -732,7 +762,11 @@ pub fn find_elements_in_tree_impl<'a>(
         // or the entire matched sibling sequence without raising an ambiguity error.
         if allow_multi_final && is_last_step {
             if let Some(exp_idx) = explicit_index {
-                return Ok(matches.get(exp_idx.saturating_sub(1)).copied().into_iter().collect());
+                return Ok(matches
+                    .get(exp_idx.saturating_sub(1))
+                    .copied()
+                    .into_iter()
+                    .collect());
             }
             return Ok(matches);
         }
@@ -775,7 +809,10 @@ pub fn find_elements_in_tree_impl<'a>(
         let chosen_elem = if let Some(exp_idx) = explicit_index {
             // Convert validated 1-based predicate index to 0-based offset.
             if exp_idx > 0 && exp_idx <= matches.len() {
-                matches.get(exp_idx.saturating_sub(1)).copied().unwrap_or(curr)
+                matches
+                    .get(exp_idx.saturating_sub(1))
+                    .copied()
+                    .unwrap_or(curr)
             } else {
                 // Defensive fallback if bounds were suppressed; yield empty match set.
                 return Ok(Vec::new());
@@ -783,7 +820,10 @@ pub fn find_elements_in_tree_impl<'a>(
         } else if is_last_step {
             // Disambiguate final-step array occurrences via 1-based `occurs_index` when active.
             if occurs_index > 0 && occurs_index <= matches.len() {
-                matches.get(occurs_index.saturating_sub(1)).copied().unwrap_or(curr)
+                matches
+                    .get(occurs_index.saturating_sub(1))
+                    .copied()
+                    .unwrap_or(curr)
             } else {
                 // Unindexed single-match final step.
                 matches.first().copied().unwrap_or(curr)
@@ -1056,9 +1096,10 @@ mod tests {
             "item",
             ElementState::Value(DfdlValue::Int(20)),
         )));
-        ack_id
-            .children
-            .push(InfosetNode::Element(make_simple("item", ElementState::Absent)));
+        ack_id.children.push(InfosetNode::Element(make_simple(
+            "item",
+            ElementState::Absent,
+        )));
         let mut root = make_simple("root", ElementState::NoValue);
         root.children.push(InfosetNode::Element(ack_id));
         let doc = InfosetDocument {
@@ -1095,4 +1136,3 @@ mod tests {
         );
     }
 }
-

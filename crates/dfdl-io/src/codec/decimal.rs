@@ -80,7 +80,8 @@ pub fn decimal_digits_to_twos_complement_bytes(
     signed: bool,
     is_be: bool,
 ) -> DFDLResult<Vec<u8>> {
-    if !signed && is_neg && digits != "0" {
+    let is_zero = digits.bytes().all(|b| b == b'0');
+    if !signed && is_neg && !is_zero {
         return Err(DFDLError::new_static(
             DFDLErrorKind::Unparse,
             "Unparse Error: Negative xs:decimal cannot be unparsed when decimalSigned='no'",
@@ -111,10 +112,11 @@ pub fn decimal_digits_to_twos_complement_bytes(
     let mut be_bytes = le_bytes;
     be_bytes.reverse();
 
-    if is_neg && be_bytes.iter().any(|&b| b != 0) {
+    let effective_neg = is_neg && be_bytes.iter().any(|&b| b != 0);
+    if effective_neg {
         if (be_bytes.first().copied().unwrap_or(0) & 0x80) != 0 {
-            let is_min_pow2 = be_bytes.first().copied() == Some(0x80)
-                && be_bytes.iter().skip(1).all(|&b| b == 0);
+            let is_min_pow2 =
+                be_bytes.first().copied() == Some(0x80) && be_bytes.iter().skip(1).all(|&b| b == 0);
             if !is_min_pow2 {
                 be_bytes.insert(0, 0);
             }
@@ -128,15 +130,12 @@ pub fn decimal_digits_to_twos_complement_bytes(
             *b = sum as u8;
             carry = sum >> 8;
         }
-    } else if !is_neg
-        && signed
-        && (be_bytes.first().copied().unwrap_or(0) & 0x80) != 0
-    {
+    } else if !is_neg && signed && (be_bytes.first().copied().unwrap_or(0) & 0x80) != 0 {
         be_bytes.insert(0, 0);
     }
 
     if let Some(target_len) = num_bytes {
-        let fill_byte = if is_neg { 0xFF } else { 0x00 };
+        let fill_byte = if effective_neg { 0xFF } else { 0x00 };
         if be_bytes.len() < target_len {
             let pad = target_len.saturating_sub(be_bytes.len());
             let mut out = alloc::vec![fill_byte; pad];
@@ -146,7 +145,7 @@ pub fn decimal_digits_to_twos_complement_bytes(
             let drop = be_bytes.len().saturating_sub(target_len);
             let dropped = be_bytes.get(..drop).unwrap_or(&[]);
             let kept_msb = be_bytes.get(drop).copied().unwrap_or(0);
-            let fits = if signed && is_neg {
+            let fits = if signed && effective_neg {
                 dropped.iter().all(|&b| b == 0xFF) && (kept_msb & 0x80) != 0
             } else if signed {
                 dropped.iter().all(|&b| b == 0x00) && (kept_msb & 0x80) == 0
@@ -158,7 +157,8 @@ pub fn decimal_digits_to_twos_complement_bytes(
                     DFDLErrorKind::Unparse,
                     &alloc::format!(
                         "Unparse Error: Decimal value '{}' overflows {} bytes",
-                        digits, target_len
+                        digits,
+                        target_len
                     ),
                 ));
             }
@@ -207,7 +207,10 @@ pub fn decimal_digits_to_twos_complement_bytes(
 ///
 /// - [DFDL 1.0 §13.7.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570169)
 /// - [DFDL 1.0 §13.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570164)
-pub fn scale_decimal_string_exact(s: &str, scale: i32) -> DFDLResult<(bool, alloc::string::String)> {
+pub fn scale_decimal_string_exact(
+    s: &str,
+    scale: i32,
+) -> DFDLResult<(bool, alloc::string::String)> {
     use alloc::string::String;
     // Strip surrounding whitespace before checking sign and digit grammar.
     let trimmed = s.trim();
@@ -403,7 +406,6 @@ pub fn cmp_decimal_str_arbitrary(left: &str, right: &str) -> Option<core::cmp::O
     Some(if l_neg { mag_ord.reverse() } else { mag_ord })
 }
 
-
 /// Parses a canonical non-negative integral decimal string (for example
 /// `"42"`, `"+42"`, `"42.0"`, or `".0"`) into `usize`.
 ///
@@ -419,40 +421,72 @@ pub fn cmp_decimal_str_arbitrary(left: &str, right: &str) -> Option<core::cmp::O
 /// # Returns
 ///
 /// `Some(value)` when `s` represents a non-negative integer within `usize`
-/// range, or `None` for negative inputs (including `"-0"`), empty strings,
-/// non-zero fractional digits, non-digit characters, or `usize` overflow.
+/// range (including `"-0"` and `"-0.0"`), or `None` for negative non-zero inputs,
+/// empty strings, non-zero fractional digits, non-digit characters, or `usize` overflow.
 ///
 /// # Normative References
 ///
 /// - [DFDL 1.0 §18](https://daffodil.apache.org/docs/dfdl/#_Toc62570215) — Expression Language
 /// - [XPath 2.0](https://www.w3.org/TR/xpath20/)
+/// - [XML Schema 1.0 Part 2 §3.3.20](https://www.w3.org/TR/xmlschema-2/#nonNegativeInteger)
 #[must_use]
 pub fn parse_non_neg_integral_decimal(s: &str) -> Option<usize> {
-    // Reject any negative sign immediately (including "-0").
     let trimmed = s.trim();
-    if trimmed.starts_with('-') {
-        return None;
-    }
-    // Strip optional '+' prefix and reject empty body.
-    let unsigned = trimmed.strip_prefix('+').unwrap_or(trimmed);
+    let (is_neg, unsigned) = if let Some(rest) = trimmed.strip_prefix('-') {
+        (true, rest)
+    } else if let Some(rest) = trimmed.strip_prefix('+') {
+        (false, rest)
+    } else {
+        (false, trimmed)
+    };
     if unsigned.is_empty() {
         return None;
     }
-    if let Some((int_part, frac_part)) = unsigned.split_once('.') {
+    let val = if let Some((int_part, frac_part)) = unsigned.split_once('.') {
         // Reject bare "." or any non-zero digit after the decimal point.
-        if (int_part.is_empty() && frac_part.is_empty())
-            || !frac_part.bytes().all(|b| b == b'0')
-        {
+        if (int_part.is_empty() && frac_part.is_empty()) || !frac_part.bytes().all(|b| b == b'0') {
             return None;
         }
         // Treat ".0" / ".00" (empty integer part with zero fraction) as 0.
         if int_part.is_empty() {
-            return Some(0);
+            0
+        } else {
+            int_part.parse::<usize>().ok()?
         }
-        int_part.parse::<usize>().ok()
     } else {
         // Integer-only representation: delegate ASCII digit validation and bounds check to usize::parse.
-        unsigned.parse::<usize>().ok()
+        unsigned.parse::<usize>().ok()?
+    };
+    // Negative sign is valid only for zero ("-0", "-0.0") per XSD 1.0 xs:nonNegativeInteger.
+    if is_neg && val != 0 {
+        None
+    } else {
+        Some(val)
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Verifies that `-0` and `-00` encode to all-zero two's-complement bytes and are accepted unsigned.
+    #[test]
+    fn test_negative_zero_twos_complement_and_non_neg_decimal() {
+        assert_eq!(
+            decimal_digits_to_twos_complement_bytes(true, "0", Some(4), true, true),
+            Ok(alloc::vec![0x00, 0x00, 0x00, 0x00])
+        );
+        assert_eq!(
+            decimal_digits_to_twos_complement_bytes(true, "00", Some(4), false, true),
+            Ok(alloc::vec![0x00, 0x00, 0x00, 0x00])
+        );
+        assert_eq!(
+            decimal_digits_to_twos_complement_bytes(true, "1", Some(4), true, true),
+            Ok(alloc::vec![0xFF, 0xFF, 0xFF, 0xFF])
+        );
+        assert_eq!(parse_non_neg_integral_decimal("-0"), Some(0));
+        assert_eq!(parse_non_neg_integral_decimal("-0.0"), Some(0));
+        assert_eq!(parse_non_neg_integral_decimal("-00.00"), Some(0));
+        assert_eq!(parse_non_neg_integral_decimal("-1"), None);
+    }
+}

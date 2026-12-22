@@ -8,7 +8,7 @@
 //!
 //! - [`entities`]: DFDL character and byte entity encoding, decoding, syntax validation, and regex checks (§6.3.1, §6.3.3, Appendix C).
 //! - [`keys`]: Strongly typed [`PropertyKey`] enum, dynamic [`PropertyKeyName`], and [`PropertyBinding`] (§6.3).
-//! - [`parsers`]: Pure string parsers for dynamic properties (`byteOrder`, `binaryFloatRep`, binary calendar patterns).
+//! - [`parsers`]: Pure string parsers for dynamic properties (`byteOrder`, nil values, text-number distinctness).
 //!
 //! Normative reference: [DFDL 1.0 §6.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570071), [DFDL 1.0 §7.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570077), [DFDL 1.0 §8.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570095), [DFDL 1.0 Appendix G](https://daffodil.apache.org/docs/dfdl/#_Toc62570274).
 
@@ -27,7 +27,6 @@ pub use keys::{
     DefinedProperties, NsEnvId, PropertyBinding, PropertyKey, PropertyKeyName, PropertyNamespace,
 };
 pub use parsers::{
-    parse_binary_float_rep, parse_byte_order, validate_binary_calendar_pattern,
-    validate_literal_character_nil_value, validate_logical_value_nil_value,
-    validate_text_standard_distinctness,
+    parse_byte_order, validate_literal_character_nil_value, validate_logical_value_nil_value,
+    validate_text_standard_distinctness, TextStandardDistinctness,
 };

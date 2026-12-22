@@ -38,7 +38,7 @@ use alloc::vec::Vec;
 
 use dfdl_core::error::DFDLResult;
 use dfdl_core::infoset::{DfdlSimpleType, DfdlValue, InfosetBuilder};
-use dfdl_core::schema::semantic::{SemanticSchema, SemanticTerm};
+use dfdl_sir::semantic::{SemanticSchema, SemanticTerm};
 
 use super::ParserEngine;
 
@@ -134,7 +134,7 @@ impl<'a> ParserEngine<'a> {
     /// - [DFDL 1.0 §13.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570163) (Text Representation Properties)
     pub(crate) fn parse_text_value_with_plan(
         &mut self,
-        plan: &dfdl_core::schema::semantic::PhysicalCodecPlan,
+        plan: &dfdl_sir::semantic::PhysicalCodecPlan,
         simple_type: DfdlSimpleType,
         term: &SemanticTerm,
         dynamic_len: Option<usize>,

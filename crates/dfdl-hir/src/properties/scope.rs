@@ -57,7 +57,10 @@ impl<'a> PropertyScope<'a> {
     #[inline]
     #[must_use]
     pub const fn root(local: &'a PropertyStore) -> Self {
-        Self { local, parent: None }
+        Self {
+            local,
+            parent: None,
+        }
     }
 
     /// Creates a child scope inheriting from `self` in `O(1)` time without cloning.

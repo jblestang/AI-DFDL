@@ -37,11 +37,11 @@
 extern crate alloc;
 
 use super::OccurrenceFrameState;
+use crate::ParserEngine;
 use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::infoset::InfosetBuilder;
-use crate::ParserEngine;
-use dfdl_core::schema::semantic::SemanticTerm;
-use dfdl_core::schema::types::Representation;
+use dfdl_sir::semantic::SemanticTerm;
+use dfdl_sir::types::Representation;
 
 impl<'a> ParserEngine<'a> {
     /// Evaluates `dfdl:discriminator` and `dfdl:assert` statements with `testKind="pattern"`
@@ -80,7 +80,9 @@ impl<'a> ParserEngine<'a> {
         builder: &mut InfosetBuilder,
     ) -> DFDLResult<()> {
         // Fast path: skip override/delimiter state save when no pattern statements exist.
-        let has_pattern_stmt = self.require_statement_plan(term.id)?.has_pattern_statements();
+        let has_pattern_stmt = self
+            .require_statement_plan(term.id)?
+            .has_pattern_statements();
         if !has_pattern_stmt {
             return Ok(());
         }
@@ -88,20 +90,15 @@ impl<'a> ParserEngine<'a> {
         // evaluation never leaks term-specific encoding or case sensitivity outward.
         let prev_overrides = core::mem::take(&mut self.dynamic_overrides);
         let term_enc = self.schema.encoding(term.framing.encoding_id);
-        let saved_delim_enc = if self.delim_encoding != *term_enc
-            || term.framing.has_dynamic_encoding
-            || term.framing.unsignaled_utf_bits != 0
-        {
+        let saved_delim_enc =
+            if self.delim_scope.encoding != *term_enc || term.framing.has_dynamic_encoding {
+                Some(core::mem::replace(&mut self.delim_scope.encoding, *term_enc))
+            } else {
+                None
+            };
+        let saved_delim_case = if self.delim_scope.ignore_case != term.framing.ignore_case {
             Some(core::mem::replace(
-                &mut self.delim_encoding,
-                *term_enc,
-            ))
-        } else {
-            None
-        };
-        let saved_delim_case = if self.delim_ignore_case != term.framing.ignore_case {
-            Some(core::mem::replace(
-                &mut self.delim_ignore_case,
+                &mut self.delim_scope.ignore_case,
                 term.framing.ignore_case,
             ))
         } else {
@@ -127,7 +124,7 @@ impl<'a> ParserEngine<'a> {
                 reads_byte_order,
             )?;
             if let Some(ref dyn_enc) = self.dynamic_overrides.encoding {
-                self.delim_encoding = *dyn_enc;
+                self.delim_scope.encoding = *dyn_enc;
             }
             // Per DFDL §9.5, pattern discriminators execute before pattern asserts.
             if term.stmt_flags.has_pattern_discriminator() {
@@ -140,10 +137,10 @@ impl<'a> ParserEngine<'a> {
         })();
         // Restore delimiter encoding, case sensitivity, and dynamic overrides unconditionally.
         if let Some(prev_enc) = saved_delim_enc {
-            self.delim_encoding = prev_enc;
+            self.delim_scope.encoding = prev_enc;
         }
         if let Some(prev_case) = saved_delim_case {
-            self.delim_ignore_case = prev_case;
+            self.delim_scope.ignore_case = prev_case;
         }
         self.dynamic_overrides = prev_overrides;
         res
@@ -244,12 +241,7 @@ impl<'a> ParserEngine<'a> {
                 .and_then(|fe| fe.occurs_stop_value.as_deref())
             {
                 if builder.last_child_element().is_some_and(|last| {
-                    crate::element::stop_value_matches(
-                        raw_stop,
-                        last,
-                        term.simple_type(),
-                        term,
-                    )
+                    crate::element::stop_value_matches(raw_stop, last, term.simple_type(), term)
                 }) {
                     *matched_stop_value = true;
                     return Ok(());
@@ -263,11 +255,9 @@ impl<'a> ParserEngine<'a> {
                 self.execute_set_variables(term, builder, Some(&term.name.local_name))
             {
                 if !sv_err.is_fatal() && term.stmt_flags.has_expr_discriminator() {
-                    if let Err(disc_err) = self.evaluate_discriminator(
-                        term,
-                        Some(&term.name.local_name),
-                        builder,
-                    ) {
+                    if let Err(disc_err) =
+                        self.evaluate_discriminator(term, Some(&term.name.local_name), builder)
+                    {
                         if disc_err.is_fatal() {
                             return Err(disc_err);
                         }

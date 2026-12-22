@@ -24,19 +24,17 @@
 //! - Linked-list indices (`parent`, `first_child`, `last_child`, `next_sibling`) either name a
 //!   valid 0-based entry in `nodes` or equal `ARENA_NONE`.
 //!
-//! # Normative References
-//! - [DFDL 1.0 §4.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570050) (DFDL Infoset Simple Values)
-//! - [DFDL 1.0 §4.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570051) (Infoset Element Information Items)
-//! - [DFDL 1.0 §4.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570054) (Document Information Item)
+//! # Normative References (GFD-R-P.240)
+//! - [DFDL 1.0 §4.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570050) ("No Value")
+//! - [DFDL 1.0 §4.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570051) (Information Items: Document & Element)
+//! - [DFDL 1.0 §4.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570054) (DFDL Information Item Order)
 //! - [DFDL 1.0 §5.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570057) (Simple Types)
 //! - [DFDL 1.0 §9.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570108) (Infoset Representation States)
 //! - [DFDL 1.0 §9.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570117) (Points of Uncertainty)
 //! - [DFDL 1.0 §14.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570192) (Hidden Groups)
-//! - [DFDL 1.0 §24](https://daffodil.apache.org/docs/dfdl/#_Toc62570234) (Implementation-Defined Limits)
 
 extern crate alloc;
 
-use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -48,8 +46,8 @@ use super::tree::{InfosetDocument, InfosetElement, InfosetNode};
 use super::value::DfdlValue;
 use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_types::limits::ResourceLimits;
-use dfdl_types::QName;
 use dfdl_types::util::{try_extend_from_slice, try_push};
+use dfdl_types::QName;
 
 /// Sentinel index indicating an absent parent, child, or sibling link in `ArenaNode`.
 ///
@@ -108,7 +106,7 @@ pub struct ArenaBytesSpan {
 /// reference `ArenaBytesSpan` entries inside `InfosetArena::bytes`.
 ///
 /// # Normative References
-/// - [DFDL 1.0 §4.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570050) (Simple Value Information Items)
+/// - [DFDL 1.0 §4.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570051) (Element Information Item)
 /// - [DFDL 1.0 §5.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570057) (DFDL Simple Types)
 /// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/) (Built-in Datatypes)
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -380,8 +378,8 @@ impl<'a> Iterator for ArenaChildIter<'a> {
 /// preserving backing allocations for subsequent parse/unparse cycles.
 ///
 /// # Normative References
-/// - [DFDL 1.0 §4.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570051) (Element Information Item)
-/// - [DFDL 1.0 §4.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570054) (Document Information Item)
+/// - [DFDL 1.0 §4.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570051) (Document & Element Information Items)
+/// - [DFDL 1.0 §4.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570054) (DFDL Information Item Order)
 /// - [DFDL 1.0 §24](https://daffodil.apache.org/docs/dfdl/#_Toc62570234) (Implementation-Defined Limits)
 #[derive(Debug, Clone)]
 pub struct InfosetArena {
@@ -448,26 +446,33 @@ impl InfosetArena {
         }
     }
 
-    /// Pre-allocates backing capacity for `nodes_cap` nodes and `bytes_cap` slab bytes.
+    /// Pre-allocates backing capacity fallibly for `nodes_cap` nodes and `bytes_cap` slab bytes.
     ///
-    /// # Arguments
-    /// - `nodes_cap`: Initial element capacity reserved in `nodes`.
-    /// - `bytes_cap`: Initial byte capacity reserved in the `bytes` slab.
+    /// # Errors
+    /// Returns `DFDLErrorKind::ImplementationLimit` if any backing vector fails to reserve.
+    pub fn try_with_capacity(nodes_cap: usize, bytes_cap: usize) -> DFDLResult<Self> {
+        let mut arena = Self::new();
+        arena.reserve_additional(nodes_cap, bytes_cap)?;
+        arena.stack.try_reserve(8).map_err(|_| {
+            DFDLError::new_static(
+                DFDLErrorKind::ImplementationLimit,
+                "InfosetArena stack capacity allocation failed",
+            )
+        })?;
+        Ok(arena)
+    }
+
+    /// Pre-allocates backing capacity best-effort for `nodes_cap` nodes and `bytes_cap` slab bytes.
     ///
-    /// # Returns
-    /// An empty `InfosetArena` with default `ResourceLimits` and pre-reserved buffers
-    /// (plus an initial open-element stack capacity of 8).
+    /// Never panics on OOM; callers requiring explicit failure reporting should use
+    /// [`Self::try_with_capacity`].
     #[must_use]
     pub fn with_capacity(nodes_cap: usize, bytes_cap: usize) -> Self {
-        Self {
-            limits: ResourceLimits::default(),
-            nodes: Vec::with_capacity(nodes_cap),
-            bytes: Vec::with_capacity(bytes_cap),
-            root: None,
-            stack: Vec::with_capacity(8),
-            visible_nodes: 0,
-            any_hidden: false,
-        }
+        let mut arena = Self::new();
+        let _ = arena.nodes.try_reserve(nodes_cap);
+        let _ = arena.bytes.try_reserve(bytes_cap);
+        let _ = arena.stack.try_reserve(8);
+        arena
     }
 
     /// Clears all nodes and slab bytes in O(1) while retaining allocated vector capacities.
@@ -713,6 +718,13 @@ impl InfosetArena {
                 "InfosetArena value byte length exceeds u32::MAX",
             )
         })?;
+        // Ensure total slab length after append never exceeds `u32::MAX` on 64-bit targets.
+        if offset.checked_add(len).is_none() {
+            return Err(DFDLError::new_static(
+                DFDLErrorKind::ImplementationLimit,
+                "InfosetArena byte slab size exceeds u32::MAX",
+            ));
+        }
         // Fallibly reserve and extend `self.bytes` without aborting on OOM.
         try_extend_from_slice(&mut self.bytes, data)?;
         Ok(ArenaBytesSpan { offset, len })
@@ -779,40 +791,64 @@ impl InfosetArena {
         }
     }
 
+    /// Fallibly reconstructs an owned `DfdlValue` from an `ArenaValue`.
+    ///
+    /// # Errors
+    /// Returns `DFDLErrorKind::ImplementationLimit` if allocating string or byte buffers fails.
+    pub fn try_to_dfdl_value(&self, val: &ArenaValue) -> DFDLResult<DfdlValue> {
+        let try_clone_str = |sp: ArenaBytesSpan| -> DFDLResult<String> {
+            let s = self.str_span(sp);
+            let mut out = String::new();
+            out.try_reserve(s.len()).map_err(|_| {
+                DFDLError::new_static(
+                    DFDLErrorKind::ImplementationLimit,
+                    "InfosetArena string materialization allocation failed",
+                )
+            })?;
+            out.push_str(s);
+            Ok(out)
+        };
+        match *val {
+            ArenaValue::String(sp) => Ok(DfdlValue::String(try_clone_str(sp)?)),
+            ArenaValue::Int(v) => Ok(DfdlValue::Int(v)),
+            ArenaValue::Long(v) => Ok(DfdlValue::Long(v)),
+            ArenaValue::Short(v) => Ok(DfdlValue::Short(v)),
+            ArenaValue::Byte(v) => Ok(DfdlValue::Byte(v)),
+            ArenaValue::UnsignedLong(v) => Ok(DfdlValue::UnsignedLong(v)),
+            ArenaValue::UnsignedInt(v) => Ok(DfdlValue::UnsignedInt(v)),
+            ArenaValue::UnsignedShort(v) => Ok(DfdlValue::UnsignedShort(v)),
+            ArenaValue::UnsignedByte(v) => Ok(DfdlValue::UnsignedByte(v)),
+            ArenaValue::Boolean(v) => Ok(DfdlValue::Boolean(v)),
+            ArenaValue::Float(v) => Ok(DfdlValue::Float(v)),
+            ArenaValue::Double(v) => Ok(DfdlValue::Double(v)),
+            ArenaValue::HexBinary(sp) => {
+                let mut out = Vec::new();
+                try_extend_from_slice(&mut out, self.bytes_span(sp))?;
+                Ok(DfdlValue::HexBinary(out))
+            }
+            ArenaValue::DateTime(b) => Ok(DfdlValue::DateTime(CalendarDateTime::Binary(b))),
+            ArenaValue::Date(b) => Ok(DfdlValue::Date(CalendarDate::Binary(b))),
+            ArenaValue::Time(b) => Ok(DfdlValue::Time(CalendarTime::Binary(b))),
+            ArenaValue::DateTimeRaw(sp) => Ok(DfdlValue::DateTime(CalendarDateTime::Raw(
+                try_clone_str(sp)?.into_boxed_str(),
+            ))),
+            ArenaValue::DateRaw(sp) => Ok(DfdlValue::Date(CalendarDate::Raw(
+                try_clone_str(sp)?.into_boxed_str(),
+            ))),
+            ArenaValue::TimeRaw(sp) => Ok(DfdlValue::Time(CalendarTime::Raw(
+                try_clone_str(sp)?.into_boxed_str(),
+            ))),
+            ArenaValue::Decimal(sp) => Ok(DfdlValue::Decimal(try_clone_str(sp)?)),
+        }
+    }
+
     /// Reconstructs an owned `DfdlValue` from an `ArenaValue`.
     ///
-    /// # Arguments
-    /// - `&self`: The arena owning any byte-slab spans referenced by `val`.
-    /// - `val`: Compact `ArenaValue` to materialize into an owned `DfdlValue`.
-    ///
-    /// # Returns
-    /// An owned `DfdlValue` with identical type and lexical/numeric value.
+    /// Prefer [`Self::try_to_dfdl_value`] for explicit OOM propagation.
     #[must_use]
     pub fn to_dfdl_value(&self, val: &ArenaValue) -> DfdlValue {
-        match *val {
-            ArenaValue::String(sp) => DfdlValue::String(String::from(self.str_span(sp))),
-            ArenaValue::Int(v) => DfdlValue::Int(v),
-            ArenaValue::Long(v) => DfdlValue::Long(v),
-            ArenaValue::Short(v) => DfdlValue::Short(v),
-            ArenaValue::Byte(v) => DfdlValue::Byte(v),
-            ArenaValue::UnsignedLong(v) => DfdlValue::UnsignedLong(v),
-            ArenaValue::UnsignedInt(v) => DfdlValue::UnsignedInt(v),
-            ArenaValue::UnsignedShort(v) => DfdlValue::UnsignedShort(v),
-            ArenaValue::UnsignedByte(v) => DfdlValue::UnsignedByte(v),
-            ArenaValue::Boolean(v) => DfdlValue::Boolean(v),
-            ArenaValue::Float(v) => DfdlValue::Float(v),
-            ArenaValue::Double(v) => DfdlValue::Double(v),
-            ArenaValue::HexBinary(sp) => DfdlValue::HexBinary(self.bytes_span(sp).to_vec()),
-            ArenaValue::DateTime(b) => DfdlValue::DateTime(CalendarDateTime::Binary(b)),
-            ArenaValue::Date(b) => DfdlValue::Date(CalendarDate::Binary(b)),
-            ArenaValue::Time(b) => DfdlValue::Time(CalendarTime::Binary(b)),
-            ArenaValue::DateTimeRaw(sp) => {
-                DfdlValue::DateTime(CalendarDateTime::Raw(Box::from(self.str_span(sp))))
-            }
-            ArenaValue::DateRaw(sp) => DfdlValue::Date(CalendarDate::Raw(Box::from(self.str_span(sp)))),
-            ArenaValue::TimeRaw(sp) => DfdlValue::Time(CalendarTime::Raw(Box::from(self.str_span(sp)))),
-            ArenaValue::Decimal(sp) => DfdlValue::Decimal(String::from(self.str_span(sp))),
-        }
+        self.try_to_dfdl_value(val)
+            .unwrap_or_else(|_| DfdlValue::String(String::new()))
     }
 
     /// Captures an O(1) rollback checkpoint covering nodes, slab bytes, stack, and active parent links.
@@ -860,24 +896,59 @@ impl InfosetArena {
         }
     }
 
-    /// Restores the arena to `cp` in O(1), preserving allocated backing capacities.
+    /// Restores the arena to `cp`, preserving allocated backing capacities.
     ///
-    /// # Arguments
-    /// - `&mut self`: The arena to rewind.
-    /// - `cp`: Checkpoint previously produced by `Self::checkpoint` on this arena.
-    ///
-    /// # Normative References
-    /// - [DFDL 1.0 §9.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570117) (Points of Uncertainty)
+    /// Runs in O(1) when speculative activity stayed inside the checkpointed container.
+    /// If the speculative branch popped past `cp.top_parent_id` via `end_element` and appended
+    /// siblings to enclosing ancestors, repairs the open stack and trims any dangling links
+    /// pointing at truncated node indices (`>= cp.nodes_len`).
     #[inline]
     pub fn rollback(&mut self, cp: ArenaCheckpoint) {
+        let same_top_stack = self.stack.len() >= cp.stack_len
+            && (cp.stack_len == 0
+                || self.stack.get(cp.stack_len.saturating_sub(1)).copied() == cp.top_parent_id);
         // Truncate contiguous vectors in O(1) without releasing capacity.
         self.nodes.truncate(cp.nodes_len);
         self.bytes.truncate(cp.bytes_len);
-        self.stack.truncate(cp.stack_len);
         self.root = cp.root;
         self.visible_nodes = cp.visible_nodes;
         self.any_hidden = cp.any_hidden;
-        // Restore the active parent's child-list head/tail/count and sever speculative sibling links.
+
+        if same_top_stack {
+            // Fast O(1) path: no `end_element` popped past `cp.top_parent_id`.
+            self.stack.truncate(cp.stack_len);
+            if let Some(pid) = cp.top_parent_id {
+                if let Some(p) = self.nodes.get_mut(pid.0 as usize) {
+                    p.first_child = cp.top_first_child;
+                    p.last_child = cp.top_last_child;
+                    p.child_count = cp.top_child_count;
+                }
+                if cp.top_last_child != ARENA_NONE {
+                    if let Some(last) = self.nodes.get_mut(cp.top_last_child as usize) {
+                        last.next_sibling = cp.top_prev_last_next_sibling;
+                    }
+                }
+            }
+            return;
+        }
+
+        // Cross-`end_element` recovery path: rebuild open stack from `cp.top_parent_id` via
+        // parent pointers and sever any ancestor child links pointing at truncated nodes.
+        self.stack.clear();
+        let mut cursor = cp.top_parent_id.map_or(ARENA_NONE, |id| id.0);
+        let mut steps = 0usize;
+        while cursor != ARENA_NONE && steps <= cp.nodes_len {
+            steps = steps.saturating_add(1);
+            if try_push(&mut self.stack, ArenaNodeId(cursor)).is_err() {
+                break;
+            }
+            cursor = self
+                .nodes
+                .get(cursor as usize)
+                .map_or(ARENA_NONE, |n| n.parent);
+        }
+        self.stack.reverse();
+
         if let Some(pid) = cp.top_parent_id {
             if let Some(p) = self.nodes.get_mut(pid.0 as usize) {
                 p.first_child = cp.top_first_child;
@@ -888,6 +959,51 @@ impl InfosetArena {
                 if let Some(last) = self.nodes.get_mut(cp.top_last_child as usize) {
                     last.next_sibling = cp.top_prev_last_next_sibling;
                 }
+            }
+        }
+
+        // Trim any child links on enclosing ancestors that reference truncated nodes (`>= cp.nodes_len`).
+        for idx in 0..self.stack.len() {
+            let Some(aid) = self.stack.get(idx).copied() else {
+                break;
+            };
+            if Some(aid) == cp.top_parent_id {
+                continue;
+            }
+            let needs_trim = self.nodes.get(aid.0 as usize).is_some_and(|a| {
+                a.last_child != ARENA_NONE && (a.last_child as usize) >= cp.nodes_len
+            });
+            if !needs_trim {
+                continue;
+            }
+            let mut c = self
+                .nodes
+                .get(aid.0 as usize)
+                .map_or(ARENA_NONE, |a| a.first_child);
+            let mut new_first = ARENA_NONE;
+            let mut new_last = ARENA_NONE;
+            let mut new_count: u32 = 0;
+            while c != ARENA_NONE && (c as usize) < cp.nodes_len {
+                let next = self
+                    .nodes
+                    .get(c as usize)
+                    .map_or(ARENA_NONE, |n| n.next_sibling);
+                if new_first == ARENA_NONE {
+                    new_first = c;
+                }
+                new_last = c;
+                new_count = new_count.saturating_add(1);
+                c = next;
+            }
+            if new_last != ARENA_NONE {
+                if let Some(tail) = self.nodes.get_mut(new_last as usize) {
+                    tail.next_sibling = ARENA_NONE;
+                }
+            }
+            if let Some(a) = self.nodes.get_mut(aid.0 as usize) {
+                a.first_child = new_first;
+                a.last_child = new_last;
+                a.child_count = new_count;
             }
         }
     }
@@ -916,7 +1032,13 @@ impl InfosetArena {
                 "Infoset node count limit exceeded",
             ));
         }
-        // Ensure the index fits in a 32-bit `ArenaNodeId`.
+        // Ensure the index fits strictly below `ARENA_NONE` (`u32::MAX`) so sentinel cannot collide.
+        if self.nodes.len() >= ARENA_NONE as usize {
+            return Err(DFDLError::new_static(
+                DFDLErrorKind::ImplementationLimit,
+                "InfosetArena node index exceeds ARENA_NONE sentinel bound",
+            ));
+        }
         u32::try_from(self.nodes.len()).map_err(|_| {
             DFDLError::new_static(
                 DFDLErrorKind::ImplementationLimit,
@@ -956,9 +1078,19 @@ impl InfosetArena {
         let raw_id = self.check_next_node()?;
         // Link under the current open container on `stack`, or mark as root-level (`ARENA_NONE`).
         let parent_raw = self.stack.last().map_or(ARENA_NONE, |id| id.0);
-        // Encode absent locations as `LOC_NONE` sentinels to keep `ArenaNode` compact.
+        // Reject a second top-level root element before allocating so `visible_nodes` stays exact.
+        if parent_raw == ARENA_NONE && self.root.is_some() {
+            return Err(DFDLError::new_static(
+                DFDLErrorKind::Parse,
+                "InfosetArena already has a root element",
+            ));
+        }
+        // Encode absent locations as `LOC_NONE` sentinels; clamp real values below `LOC_NONE`.
         let (loc_start, loc_len) = match location {
-            Some((s, l)) => (s as u64, l as u64),
+            Some((s, l)) => (
+                (s as u64).min(LOC_NONE.saturating_sub(1)),
+                (l as u64).min(LOC_NONE.saturating_sub(1)),
+            ),
             None => (LOC_NONE, LOC_NONE),
         };
         let node = ArenaNode {
@@ -1044,6 +1176,13 @@ impl InfosetArena {
                 "Infoset nesting depth limit exceeded",
             ));
         }
+        // Reserve stack slot BEFORE allocating/linking the node so OOM leaves arena state atomic.
+        self.stack.try_reserve(1).map_err(|_| {
+            DFDLError::new_static(
+                DFDLErrorKind::ImplementationLimit,
+                "InfosetArena stack allocation failed",
+            )
+        })?;
         // A nilled complex container starts in `Nil` rather than `NoValue`.
         let state = if nil_attribute == Some(true) {
             ArenaElementState::Nil
@@ -1051,7 +1190,7 @@ impl InfosetArena {
             ArenaElementState::NoValue
         };
         let id = self.alloc_and_link_node(name, state, is_hidden, nil_attribute, None)?;
-        try_push(&mut self.stack, id)?;
+        self.stack.push(id);
         Ok(id)
     }
 
@@ -1097,8 +1236,9 @@ impl InfosetArena {
     #[inline]
     pub fn set_node_location(&mut self, id: ArenaNodeId, start_bit: usize, bit_length: usize) {
         if let Some(node) = self.nodes.get_mut(id.0 as usize) {
-            node.loc_start = start_bit as u64;
-            node.loc_len = bit_length as u64;
+            // Clamp to `LOC_NONE - 1` so `Some((usize::MAX, _))` never collapses to `None`.
+            node.loc_start = (start_bit as u64).min(LOC_NONE.saturating_sub(1));
+            node.loc_len = (bit_length as u64).min(LOC_NONE.saturating_sub(1));
         }
     }
 
@@ -1186,87 +1326,113 @@ impl InfosetArena {
         self.push_simple_arena_value(name, av, is_hidden, location)
     }
 
-    /// Strips all hidden-group elements (`is_hidden() == true`) in place.
+    /// Fallibly strips all hidden-group elements (`is_hidden() == true`) in place.
     ///
-    /// Short-circuits in O(1) when `Self::any_hidden` is `false`. Otherwise unlinks hidden
-    /// nodes and their descendants from intrusive child chains, updates `visible_nodes` and
-    /// `root`, and clears `any_hidden`. Backing `nodes` and `bytes` capacities remain intact.
+    /// Short-circuits in O(1) when `Self::any_hidden` is `false`. On OOM while traversing a
+    /// container's children, returns `Err(DFDLErrorKind::ImplementationLimit)` without mutating
+    /// that container's child links or clearing `Self::any_hidden`, so retries never leak hidden
+    /// nodes or silently drop visible siblings.
     ///
-    /// # Arguments
-    /// - `&mut self`: The arena whose hidden elements are pruned.
+    /// # Errors
+    /// Returns `DFDLErrorKind::ImplementationLimit` if the explicit traversal stack fails to grow.
     ///
     /// # Normative References
     /// - [DFDL 1.0 §14.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570192) (Hidden Groups)
-    pub fn strip_hidden_in_place(&mut self) {
+    pub fn try_strip_hidden_in_place(&mut self) -> DFDLResult<()> {
         // O(1) fast path when no hidden-group element was ever inserted.
         if !self.any_hidden {
-            return;
+            return Ok(());
         }
         let Some(root_id) = self.root else {
             self.visible_nodes = 0;
             self.any_hidden = false;
-            return;
+            return Ok(());
         };
         // If the root itself is hidden, the entire Infoset becomes empty.
         if self.node(root_id).is_some_and(ArenaNode::is_hidden) {
             self.root = None;
             self.visible_nodes = 0;
             self.any_hidden = false;
-            return;
+            return Ok(());
         }
-        // Recursively filter hidden children and recompute exact surviving node count.
-        self.visible_nodes = self.strip_hidden_subtree(root_id);
+        // Only clear `any_hidden` and update `visible_nodes` once the full walk succeeds.
+        let surviving = self.try_strip_hidden_subtree(root_id)?;
+        self.visible_nodes = surviving;
         self.any_hidden = false;
+        Ok(())
     }
 
-    /// Recursively unlinks hidden children under `parent_id` and returns surviving node count.
+    /// Strips all hidden-group elements (`is_hidden() == true`) in place.
     ///
-    /// # Arguments
-    /// - `&mut self`: The arena containing `parent_id`.
-    /// - `parent_id`: Surviving (non-hidden) node whose direct child list is compacted in place.
+    /// Best-effort wrapper around [`Self::try_strip_hidden_in_place`]. On OOM, `Self::any_hidden`
+    /// remains `true` so subsequent retries still detect hidden subtrees.
     ///
-    /// # Returns
-    /// Total number of surviving nodes in the subtree rooted at `parent_id` (inclusive of `parent_id`).
-    fn strip_hidden_subtree(&mut self, parent_id: ArenaNodeId) -> usize {
-        // Count includes `parent_id` itself, which is guaranteed non-hidden by the caller.
-        let mut count: usize = 1;
-        let mut curr = self.node(parent_id).map_or(ARENA_NONE, |n| n.first_child);
-        let mut new_first = ARENA_NONE;
-        let mut new_last = ARENA_NONE;
-        let mut new_count: u32 = 0;
+    /// # Normative References
+    /// - [DFDL 1.0 §14.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570192) (Hidden Groups)
+    pub fn strip_hidden_in_place(&mut self) {
+        let _ = self.try_strip_hidden_in_place();
+    }
 
-        while curr != ARENA_NONE {
-            // Snapshot next sibling and hidden flag before detaching `curr.next_sibling`.
-            let (next, hidden) = match self.nodes.get(curr as usize) {
-                Some(n) => (n.next_sibling, n.is_hidden()),
-                None => break,
-            };
-            // Clear stale sibling pointer so retained tail nodes never point to pruned nodes.
-            if let Some(n) = self.nodes.get_mut(curr as usize) {
-                n.next_sibling = ARENA_NONE;
-            }
-            if !hidden {
-                // Re-link visible child into the filtered singly-linked list.
-                if new_first == ARENA_NONE {
-                    new_first = curr;
-                } else if let Some(prev) = self.nodes.get_mut(new_last as usize) {
-                    prev.next_sibling = curr;
+    /// Fallibly and iteratively unlinks hidden children under `root_id` and returns surviving count.
+    ///
+    /// For each popped parent, pushes all non-hidden child IDs onto `stack` before mutating any
+    /// `next_sibling`/`first_child`/`last_child` links so an OOM leaves the parent intact.
+    fn try_strip_hidden_subtree(&mut self, root_id: ArenaNodeId) -> DFDLResult<usize> {
+        let mut stack: Vec<ArenaNodeId> = Vec::new();
+        try_push(&mut stack, root_id)?;
+        let mut surviving: usize = 0;
+
+        while let Some(parent_id) = stack.pop() {
+            surviving = surviving.saturating_add(1);
+            // Phase 1 (read-only): push every non-hidden child onto `stack` before mutating links.
+            let stack_mark = stack.len();
+            let mut scan = self.node(parent_id).map_or(ARENA_NONE, |n| n.first_child);
+            while scan != ARENA_NONE {
+                let Some(n) = self.nodes.get(scan as usize) else {
+                    break;
+                };
+                let next = n.next_sibling;
+                if !n.is_hidden() {
+                    if let Err(e) = try_push(&mut stack, ArenaNodeId(scan)) {
+                        stack.truncate(stack_mark);
+                        return Err(e);
+                    }
                 }
-                new_last = curr;
-                new_count = new_count.saturating_add(1);
-                // Recurse into visible child to prune any hidden descendants inside it.
-                count = count.saturating_add(self.strip_hidden_subtree(ArenaNodeId(curr)));
+                scan = next;
             }
-            curr = next;
-        }
 
-        // Write updated head, tail, and child count back onto `parent_id`.
-        if let Some(p) = self.nodes.get_mut(parent_id.0 as usize) {
-            p.first_child = new_first;
-            p.last_child = new_last;
-            p.child_count = new_count;
+            // Phase 2 (infallible rewrite): unlink hidden children and stitch surviving siblings.
+            let mut curr = self.node(parent_id).map_or(ARENA_NONE, |n| n.first_child);
+            let mut new_first = ARENA_NONE;
+            let mut new_last = ARENA_NONE;
+            let mut new_count: u32 = 0;
+            while curr != ARENA_NONE {
+                let (next, hidden) = match self.nodes.get(curr as usize) {
+                    Some(n) => (n.next_sibling, n.is_hidden()),
+                    None => break,
+                };
+                if let Some(n) = self.nodes.get_mut(curr as usize) {
+                    n.next_sibling = ARENA_NONE;
+                }
+                if !hidden {
+                    if new_first == ARENA_NONE {
+                        new_first = curr;
+                    } else if let Some(prev) = self.nodes.get_mut(new_last as usize) {
+                        prev.next_sibling = curr;
+                    }
+                    new_last = curr;
+                    new_count = new_count.saturating_add(1);
+                }
+                curr = next;
+            }
+
+            if let Some(p) = self.nodes.get_mut(parent_id.0 as usize) {
+                p.first_child = new_first;
+                p.last_child = new_last;
+                p.child_count = new_count;
+            }
         }
-        count
+        Ok(surviving)
     }
 
     /// Resets and populates `self` from an existing owned `InfosetDocument`.
@@ -1308,70 +1474,85 @@ impl InfosetArena {
     /// Returns `DFDLErrorKind::ImplementationLimit` if `doc` exceeds default limits or memory
     /// reservation fails.
     pub fn from_document(doc: &InfosetDocument) -> DFDLResult<Self> {
-        let mut arena = Self::with_capacity(doc.total_nodes, 0);
+        // Delegate capacity reservation to `ingest_document`'s fallible `reserve_additional`.
+        let mut arena = Self::new();
         arena.ingest_document(doc)?;
         Ok(arena)
     }
 
-    /// Recursively copies one `InfosetElement` subtree into `self`.
-    ///
-    /// Uses `Self::push_leaf_state` directly when `elem` is a childless non-`NoValue` leaf,
-    /// and `start_element` / `end_element` otherwise so child links and nesting limits are enforced.
-    ///
-    /// # Arguments
-    /// - `&mut self`: The destination arena.
-    /// - `elem`: Source `InfosetElement` node to ingest.
-    ///
-    /// # Returns
-    /// The `ArenaNodeId` assigned to the ingested element.
-    ///
-    /// # Errors
-    /// Returns `DFDLErrorKind::ImplementationLimit` on limit or allocation failure, or
-    /// `DFDLErrorKind::Parse` on internal stack mismatch.
-    fn ingest_element(&mut self, elem: &InfosetElement) -> DFDLResult<ArenaNodeId> {
-        // Fast path for childless leaves with a concrete state (Value/Empty/Nil/Absent).
-        if elem.children.is_empty() && !matches!(elem.state, ElementState::NoValue) {
-            let state = match &elem.state {
-                ElementState::Value(v) => ArenaElementState::Value(self.push_dfdl_value(v)?),
-                ElementState::Empty => ArenaElementState::Empty,
-                ElementState::Nil => ArenaElementState::Nil,
-                ElementState::NoValue => ArenaElementState::NoValue,
-                ElementState::Absent => ArenaElementState::Absent,
-            };
-            return self.push_leaf_state(
-                elem.name.clone(),
-                state,
-                elem.is_hidden,
-                elem.nil_attribute,
-                elem.location,
-            );
+    /// Iteratively copies an `InfosetElement` subtree into `self` with zero call-stack recursion.
+    fn ingest_element(&mut self, root: &InfosetElement) -> DFDLResult<ArenaNodeId> {
+        enum IngestFrame<'a> {
+            Enter(&'a InfosetElement),
+            Exit(&'a QName),
         }
+        let mut work: Vec<IngestFrame<'_>> = Vec::new();
+        try_push(&mut work, IngestFrame::Enter(root))?;
+        let mut root_id: Option<ArenaNodeId> = None;
 
-        // Complex container (or empty `NoValue` container): open on stack to link children.
-        let id = self.start_element(elem.name.clone(), elem.is_hidden, elem.nil_attribute)?;
-        if let Some((s, l)) = elem.location {
-            self.set_node_location(id, s, l);
-        }
-        // Preserve non-`NoValue` states on containers (e.g. `Empty` or `Absent` complex elements)
-        // when `start_element` did not already set `Nil` from `nil_attribute == Some(true)`.
-        if !matches!(elem.state, ElementState::NoValue) && elem.nil_attribute != Some(true) {
-            let state = match &elem.state {
-                ElementState::Value(v) => ArenaElementState::Value(self.push_dfdl_value(v)?),
-                ElementState::Empty => ArenaElementState::Empty,
-                ElementState::Nil => ArenaElementState::Nil,
-                ElementState::NoValue => ArenaElementState::NoValue,
-                ElementState::Absent => ArenaElementState::Absent,
-            };
-            if let Some(n) = self.nodes.get_mut(id.0 as usize) {
-                n.state = state;
+        while let Some(frame) = work.pop() {
+            match frame {
+                IngestFrame::Exit(name) => {
+                    self.end_element(name)?;
+                }
+                IngestFrame::Enter(elem) => {
+                    if elem.children.is_empty() && !matches!(elem.state, ElementState::NoValue) {
+                        let state = match &elem.state {
+                            ElementState::Value(v) => {
+                                ArenaElementState::Value(self.push_dfdl_value(v)?)
+                            }
+                            ElementState::Empty => ArenaElementState::Empty,
+                            ElementState::Nil => ArenaElementState::Nil,
+                            ElementState::NoValue => ArenaElementState::NoValue,
+                            ElementState::Absent => ArenaElementState::Absent,
+                        };
+                        let id = self.push_leaf_state(
+                            elem.name.clone(),
+                            state,
+                            elem.is_hidden,
+                            elem.nil_attribute,
+                            elem.location,
+                        )?;
+                        if root_id.is_none() {
+                            root_id = Some(id);
+                        }
+                        continue;
+                    }
+
+                    let id =
+                        self.start_element(elem.name.clone(), elem.is_hidden, elem.nil_attribute)?;
+                    if root_id.is_none() {
+                        root_id = Some(id);
+                    }
+                    if let Some((s, l)) = elem.location {
+                        self.set_node_location(id, s, l);
+                    }
+                    // Preserve `elem.state` verbatim (including complex `NoValue` + `nil_attribute: Some(true)`).
+                    let state = match &elem.state {
+                        ElementState::Value(v) => {
+                            ArenaElementState::Value(self.push_dfdl_value(v)?)
+                        }
+                        ElementState::Empty => ArenaElementState::Empty,
+                        ElementState::Nil => ArenaElementState::Nil,
+                        ElementState::NoValue => ArenaElementState::NoValue,
+                        ElementState::Absent => ArenaElementState::Absent,
+                    };
+                    if let Some(n) = self.nodes.get_mut(id.0 as usize) {
+                        n.state = state;
+                    }
+                    try_push(&mut work, IngestFrame::Exit(&elem.name))?;
+                    for InfosetNode::Element(ref child) in elem.children.iter().rev() {
+                        try_push(&mut work, IngestFrame::Enter(child))?;
+                    }
+                }
             }
         }
-        // Recursively ingest each child element in document order.
-        for InfosetNode::Element(ref child) in &elem.children {
-            self.ingest_element(child)?;
-        }
-        self.end_element(&elem.name)?;
-        Ok(id)
+        root_id.ok_or_else(|| {
+            DFDLError::new_static(
+                DFDLErrorKind::InternalInvariant,
+                "InfosetArena ingest produced no root node",
+            )
+        })
     }
 
     /// Materializes an owned `InfosetDocument` equivalent to this arena's current tree.
@@ -1397,62 +1578,87 @@ impl InfosetArena {
         })
     }
 
-    /// Recursively materializes an `InfosetElement` and its subtree node count from `id`.
-    ///
-    /// # Arguments
-    /// - `&self`: The arena holding `id` and its descendants.
-    /// - `id`: `ArenaNodeId` of the subtree root to materialize.
-    ///
-    /// # Returns
-    /// `(InfosetElement, subtree_node_count)` with all children ordered identically to the
-    /// arena's intrusive child list.
-    ///
-    /// # Errors
-    /// Returns `DFDLErrorKind::InternalInvariant` if `id` is out of bounds, or
-    /// `DFDLErrorKind::ImplementationLimit` if `children.try_reserve` fails.
-    fn materialize_element(&self, id: ArenaNodeId) -> DFDLResult<(InfosetElement, usize)> {
-        let node = self.node(id).ok_or_else(|| {
-            DFDLError::new_static(
-                DFDLErrorKind::InternalInvariant,
-                "InfosetArena node id out of bounds",
-            )
-        })?;
-        // Convert arena state (and any slab-backed scalar) back to owned `ElementState`.
-        let state = match node.state {
-            ArenaElementState::Value(ref av) => ElementState::Value(self.to_dfdl_value(av)),
-            ArenaElementState::Empty => ElementState::Empty,
-            ArenaElementState::Nil => ElementState::Nil,
-            ArenaElementState::NoValue => ElementState::NoValue,
-            ArenaElementState::Absent => ElementState::Absent,
-        };
-        let mut children = Vec::new();
-        // Pre-reserve exact child count to prevent repeated child `Vec` reallocations.
-        if node.child_count > 0 {
-            children
-                .try_reserve(node.child_count as usize)
-                .map_err(|_| {
-                    DFDLError::new_static(
-                        DFDLErrorKind::ImplementationLimit,
-                        "InfosetElement child allocation failed during arena materialization",
-                    )
-                })?;
+    /// Iteratively materializes an `InfosetElement` and its subtree node count from `root_id`.
+    fn materialize_element(&self, root_id: ArenaNodeId) -> DFDLResult<(InfosetElement, usize)> {
+        enum MatFrame {
+            Enter(ArenaNodeId),
+            Exit,
         }
-        let mut total: usize = 1;
-        // Traverse direct children via intrusive links and accumulate subtree node counts.
-        for (cid, _) in self.children(id) {
-            let (child_elem, sub_total) = self.materialize_element(cid)?;
-            total = total.saturating_add(sub_total);
-            children.push(InfosetNode::Element(child_elem));
+        let mut work: Vec<MatFrame> = Vec::new();
+        let mut built: Vec<InfosetElement> = Vec::new();
+        let mut total: usize = 0;
+        let mut child_ids: Vec<ArenaNodeId> = Vec::new();
+        try_push(&mut work, MatFrame::Enter(root_id))?;
+
+        while let Some(frame) = work.pop() {
+            match frame {
+                MatFrame::Enter(id) => {
+                    let node = self.node(id).ok_or_else(|| {
+                        DFDLError::new_static(
+                            DFDLErrorKind::InternalInvariant,
+                            "InfosetArena node id out of bounds",
+                        )
+                    })?;
+                    let state = match node.state {
+                        ArenaElementState::Value(ref av) => {
+                            ElementState::Value(self.try_to_dfdl_value(av)?)
+                        }
+                        ArenaElementState::Empty => ElementState::Empty,
+                        ArenaElementState::Nil => ElementState::Nil,
+                        ArenaElementState::NoValue => ElementState::NoValue,
+                        ArenaElementState::Absent => ElementState::Absent,
+                    };
+                    let mut children = Vec::new();
+                    if node.child_count > 0 {
+                        children
+                            .try_reserve(node.child_count as usize)
+                            .map_err(|_| {
+                                DFDLError::new_static(
+                                    DFDLErrorKind::ImplementationLimit,
+                                    "InfosetElement child allocation failed during arena materialization",
+                                )
+                            })?;
+                    }
+                    let elem = InfosetElement {
+                        name: node.name.clone(),
+                        state,
+                        children,
+                        is_hidden: node.is_hidden(),
+                        nil_attribute: node.nil_attribute(),
+                        location: node.location(),
+                    };
+                    try_push(&mut built, elem)?;
+                    try_push(&mut work, MatFrame::Exit)?;
+                    total = total.saturating_add(1);
+
+                    // Collect child ids and push in reverse so LIFO traversal preserves order.
+                    child_ids.clear();
+                    for (cid, _) in self.children(id) {
+                        try_push(&mut child_ids, cid)?;
+                    }
+                    for &cid in child_ids.iter().rev() {
+                        try_push(&mut work, MatFrame::Enter(cid))?;
+                    }
+                }
+                MatFrame::Exit => {
+                    let finished = built.pop().ok_or_else(|| {
+                        DFDLError::new_static(
+                            DFDLErrorKind::InternalInvariant,
+                            "InfosetArena materialization stack underflow",
+                        )
+                    })?;
+                    if let Some(parent) = built.last_mut() {
+                        try_push(&mut parent.children, InfosetNode::Element(finished))?;
+                    } else {
+                        return Ok((finished, total));
+                    }
+                }
+            }
         }
-        let elem = InfosetElement {
-            name: node.name.clone(),
-            state,
-            children,
-            is_hidden: node.is_hidden(),
-            nil_attribute: node.nil_attribute(),
-            location: node.location(),
-        };
-        Ok((elem, total))
+        Err(DFDLError::new_static(
+            DFDLErrorKind::InternalInvariant,
+            "InfosetArena materialization ended without root",
+        ))
     }
 }
 
@@ -1488,7 +1694,12 @@ mod tests {
             )
             .unwrap();
         arena
-            .push_simple_value(q_b.clone(), &DfdlValue::UnsignedInt(42), false, Some((40, 32)))
+            .push_simple_value(
+                q_b.clone(),
+                &DfdlValue::UnsignedInt(42),
+                false,
+                Some((40, 32)),
+            )
             .unwrap();
         arena.end_element(&q_root).unwrap();
 
@@ -1573,14 +1784,17 @@ mod tests {
         let mut root = InfosetElement::complex(QName::with_namespace("urn:r", "root", Some("r")));
         root.location = Some((0, 512));
 
-        let mut nested = InfosetElement::complex(QName::local("nested")).with_nil_attribute(Some(true));
-        nested.state = ElementState::Nil;
+        let mut nested = InfosetElement::complex(QName::local("nested"));
         nested
             .try_add_child(InfosetNode::Element(InfosetElement::simple(
                 QName::local("empty"),
                 ElementState::Empty,
             )))
             .unwrap();
+        // Per GFD-R-P.240 §4.2, a nilled element has no children or data value.
+        let mut nil_elem = InfosetElement::simple(QName::local("nilled"), ElementState::Nil)
+            .with_nil_attribute(Some(true));
+        nil_elem.location = Some((512, 0));
 
         // Cover every scalar variant, including canonical binary calendars and raw lexical fallbacks.
         let samples = [
@@ -1596,12 +1810,24 @@ mod tests {
             ("u64", DfdlValue::UnsignedLong(9_000_000_000), None),
             ("f32", DfdlValue::Float(1.5), None),
             ("f64", DfdlValue::Double(-3.25), None),
-            ("hex", DfdlValue::HexBinary(alloc::vec![0xDE, 0xAD, 0xBE, 0xEF]), None),
+            (
+                "hex",
+                DfdlValue::HexBinary(alloc::vec![0xDE, 0xAD, 0xBE, 0xEF]),
+                None,
+            ),
             ("dec", DfdlValue::Decimal(String::from("12345.6789")), None),
-            ("dt_bin", DfdlValue::DateTime("2026-12-18T07:35:00Z".into()), None),
+            (
+                "dt_bin",
+                DfdlValue::DateTime("2026-12-18T07:35:00Z".into()),
+                None,
+            ),
             ("d_bin", DfdlValue::Date("2026-12-18".into()), None),
             ("t_bin", DfdlValue::Time("07:35:00".into()), None),
-            ("dt_raw", DfdlValue::DateTime("2026-12-18T07:35:00.1234567890".into()), None),
+            (
+                "dt_raw",
+                DfdlValue::DateTime("2026-12-18T07:35:00.1234567890".into()),
+                None,
+            ),
             ("d_raw", DfdlValue::Date(" 2026-12-18".into()), None),
             ("t_raw", DfdlValue::Time("12:00:00.0000000001".into()), None),
         ];
@@ -1611,7 +1837,23 @@ mod tests {
             el.location = loc;
             root.try_add_child(InfosetNode::Element(el)).unwrap();
         }
+        // Per GFD-R-P.240 §4.2, a nilled complex element retains `NoValue` + `nil_attribute: Some(true)`.
+        let nil_complex =
+            InfosetElement::complex(QName::local("nil_cx")).with_nil_attribute(Some(true));
+        let mut nil_complex_with_child =
+            InfosetElement::complex(QName::local("nil_cx_child")).with_nil_attribute(Some(true));
+        nil_complex_with_child
+            .try_add_child(InfosetNode::Element(InfosetElement::simple(
+                QName::local("ignored"),
+                ElementState::Value(DfdlValue::Int(1)),
+            )))
+            .unwrap();
         root.try_add_child(InfosetNode::Element(nested)).unwrap();
+        root.try_add_child(InfosetNode::Element(nil_elem)).unwrap();
+        root.try_add_child(InfosetNode::Element(nil_complex))
+            .unwrap();
+        root.try_add_child(InfosetNode::Element(nil_complex_with_child))
+            .unwrap();
 
         // Act: ingest into `InfosetArena` and materialize back to `InfosetDocument`.
         let doc = InfosetDocument::with_root(root);
@@ -1622,5 +1864,96 @@ mod tests {
         assert_eq!(roundtrip, doc);
         assert_eq!(roundtrip.total_nodes, doc.total_nodes);
         assert_eq!(roundtrip.root.as_ref().unwrap().location, Some((0, 512)));
+
+        // Assert: serialized event stream is identical before and after arena round-trip.
+        let collect_events = |d: &InfosetDocument| {
+            use crate::events::InfosetSource;
+            let mut src = crate::tree::InfosetTreeSource::from_document(d).unwrap();
+            let mut out = Vec::new();
+            while let Some(ev) = src.next_event().unwrap() {
+                out.push(ev);
+            }
+            out
+        };
+        assert_eq!(collect_events(&roundtrip), collect_events(&doc));
+    }
+
+    /// Verifies `P0-1`/`P1-1`/`P1-2`/`P2-3` arena fixes: `try_with_capacity`, `try_to_dfdl_value`,
+    /// rollback across `end_element`, duplicate-root rejection, `LOC_NONE` clamping, and deep
+    /// iterative `ingest_document`/`strip_hidden_in_place`/`to_document` round-trip.
+    #[test]
+    fn test_arena_audit_fixes_rollback_limits_and_deep_tree() {
+        let mut arena = InfosetArena::try_with_capacity(8, 64).unwrap();
+        let q_root = QName::local("root");
+        let q_grp = QName::local("grp");
+        let q_a = QName::local("a");
+        let q_b = QName::local("b");
+
+        let root_id = arena.start_element(q_root.clone(), false, None).unwrap();
+        // Duplicate root rejection when stack is empty.
+        let mut dup = InfosetArena::new();
+        dup.push_leaf_state(q_a.clone(), ArenaElementState::Empty, false, None, None)
+            .unwrap();
+        assert_eq!(
+            dup.push_leaf_state(q_b.clone(), ArenaElementState::Empty, false, None, None)
+                .unwrap_err()
+                .kind,
+            DFDLErrorKind::Parse
+        );
+
+        // LOC_NONE sentinel collision guard at `usize::MAX`.
+        arena.set_node_location(root_id, usize::MAX, 0);
+        assert!(arena.node(root_id).unwrap().location().is_some());
+
+        // `try_to_dfdl_value` round-trips slab-backed values.
+        let sp = arena.push_str("ok").unwrap();
+        assert_eq!(
+            arena.try_to_dfdl_value(&ArenaValue::String(sp)).unwrap(),
+            DfdlValue::String(String::from("ok"))
+        );
+
+        // Rollback across `end_element`: checkpoint inside `grp`, close `grp`, append `b` to `root`, roll back.
+        let grp_id = arena.start_element(q_grp.clone(), false, None).unwrap();
+        arena
+            .push_simple_arena_value(q_a.clone(), ArenaValue::Int(1), false, None)
+            .unwrap();
+        let cp = arena.checkpoint();
+        arena
+            .push_simple_arena_value(q_a.clone(), ArenaValue::Int(2), false, None)
+            .unwrap();
+        arena.end_element(&q_grp).unwrap();
+        arena
+            .push_simple_arena_value(q_b, ArenaValue::Int(3), false, None)
+            .unwrap();
+        assert_eq!(arena.node(root_id).unwrap().child_count, 2);
+
+        arena.rollback(cp);
+        assert_eq!(arena.node(root_id).unwrap().child_count, 1);
+        assert_eq!(arena.node(root_id).unwrap().last_child, grp_id.0);
+        assert_eq!(arena.node(grp_id).unwrap().child_count, 1);
+        // Stack must be restored so pushing `a` links under `grp`, and `end_element(grp)` succeeds.
+        arena
+            .push_simple_arena_value(q_a, ArenaValue::Int(9), false, None)
+            .unwrap();
+        assert_eq!(arena.node(grp_id).unwrap().child_count, 2);
+        arena.end_element(&q_grp).unwrap();
+        arena.end_element(&q_root).unwrap();
+
+        // Deep 250-level iterative ingest/strip/materialize round-trip (default max depth 256).
+        let mut curr =
+            InfosetElement::simple(QName::local("leaf"), ElementState::Value(DfdlValue::Int(7)))
+                .with_hidden(true);
+        for _ in 0..249 {
+            let mut p = InfosetElement::complex(QName::local("d"));
+            p.try_add_child(InfosetNode::Element(curr)).unwrap();
+            curr = p;
+        }
+        let deep_doc = InfosetDocument::with_root(curr);
+        let mut deep_arena = InfosetArena::from_document(&deep_doc).unwrap();
+        assert_eq!(deep_arena.node_count(), 250);
+        deep_arena.try_strip_hidden_in_place().unwrap();
+        assert_eq!(deep_arena.node_count(), 249);
+        let mat = deep_arena.to_document().unwrap();
+        assert_eq!(mat.total_nodes, 249);
     }
 }

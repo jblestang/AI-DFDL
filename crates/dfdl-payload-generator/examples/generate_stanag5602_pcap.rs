@@ -18,43 +18,64 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // 1. Compile schema
     println!("[1/5] Compiling STANAG 5602 SIMPLE DFDL schema...");
-    let schema = compile_simple_schema(Some("SimplePacket"))
-        .map_err(|e| format!("{:?}", e))?;
-    println!("      Schema compiled successfully (root element ID: {:?})", schema.root_element_id());
+    let schema = compile_simple_schema(Some("SimplePacket")).map_err(|e| format!("{:?}", e))?;
+    println!(
+        "      Schema compiled successfully (root element ID: {:?})",
+        schema.root_element_id()
+    );
 
     // 2. Initialize generator
     let seed = 42;
-    let mut generator = PayloadGenerator::new(&schema, seed)
-        .with_post_processor(stanag5602_wire_fixup);
+    let mut generator =
+        PayloadGenerator::new(&schema, seed).with_post_processor(stanag5602_wire_fixup);
 
     println!("\n[2/5] Inspecting schema structure for exhaustiveness coverage:");
-    println!("      - Discovered {} choice branches", generator.analysis().choice_branches.len());
+    println!(
+        "      - Discovered {} choice branches",
+        generator.analysis().choice_branches.len()
+    );
     for branch in &generator.analysis().choice_branches {
         println!(
             "        * Choice branch index {} (key: {:?})",
             branch.branch_index, branch.branch_key
         );
     }
-    println!("      - Discovered {} enumeration fields", generator.analysis().enum_fields.len());
+    println!(
+        "      - Discovered {} enumeration fields",
+        generator.analysis().enum_fields.len()
+    );
     for en in &generator.analysis().enum_fields {
         println!(
             "        * Enum '{}': allowed values = {:?}",
             en.name, en.enumerations
         );
     }
-    println!("      - Discovered {} bounded fields", generator.analysis().bounded_fields.len());
-    println!("      - Discovered {} explicit length fields", generator.analysis().explicit_length_fields.len());
+    println!(
+        "      - Discovered {} bounded fields",
+        generator.analysis().bounded_fields.len()
+    );
+    println!(
+        "      - Discovered {} explicit length fields",
+        generator.analysis().explicit_length_fields.len()
+    );
 
     // 3. Generate test suite
-    println!("\n[3/5] Generating test payloads (valid + syntactic anomalies + semantic anomalies)...");
-    let suite = generator.generate_exhaustive_suite()
+    println!(
+        "\n[3/5] Generating test payloads (valid + syntactic anomalies + semantic anomalies)..."
+    );
+    let suite = generator
+        .generate_exhaustive_suite()
         .map_err(|e| format!("{:?}", e))?;
 
     // 4. Summarize generated suite
     println!("\n[4/5] Generated payload summary:");
-    println!("--------------------------------------------------------------------------------------");
+    println!(
+        "--------------------------------------------------------------------------------------"
+    );
     println!("#    | Category / Type           | Length   | Description");
-    println!("--------------------------------------------------------------------------------------");
+    println!(
+        "--------------------------------------------------------------------------------------"
+    );
     for (i, p) in suite.iter().enumerate() {
         let cat = match &p.mode {
             PayloadMode::Valid => "VALID".to_string(),
@@ -66,9 +87,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             cat
         };
-        println!("{:<4} | {:<25} | {:<8} | {}", i.saturating_add(1), cat_short, p.bytes.len(), p.description);
+        println!(
+            "{:<4} | {:<25} | {:<8} | {}",
+            i.saturating_add(1),
+            cat_short,
+            p.bytes.len(),
+            p.description
+        );
     }
-    println!("--------------------------------------------------------------------------------------");
+    println!(
+        "--------------------------------------------------------------------------------------"
+    );
 
     // 5. Export exclusively VALID PCAP capture
     println!("\n[5/6] Exporting exclusively VALID PCAP capture (10 valid packets)...");
@@ -85,7 +114,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     let mut valid_pcap_file = fs::File::create(valid_pcap_filename)?;
-    generator.write_valid_pcap(&mut valid_pcap_file, 10, &net_cfg, &transport)
+    generator
+        .write_valid_pcap(&mut valid_pcap_file, 10, &net_cfg, &transport)
         .map_err(|e| format!("{:?}", e))?;
     let valid_pcap_data = fs::read(valid_pcap_filename)?;
     println!(
@@ -130,12 +160,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let count_pcap_filename = "stanag5602_count_capped.pcap";
     let mut count_file = fs::File::create(count_pcap_filename)?;
-    let count_report = generator.write_valid_pcap(&mut count_file, 50, &net_cfg, &transport)
+    let count_report = generator
+        .write_valid_pcap(&mut count_file, 50, &net_cfg, &transport)
         .map_err(|e| format!("{:?}", e))?;
     let count_data = fs::read(count_pcap_filename)?;
-    println!("          - Packets written: {} (requested: 50, capped at: 5)", count_report.message_count);
+    println!(
+        "          - Packets written: {} (requested: 50, capped at: 5)",
+        count_report.message_count
+    );
     println!("          - Total size: {} bytes", count_report.total_bytes);
-    println!("          - Reached message limit: {}", count_report.reached_message_limit);
+    println!(
+        "          - Reached message limit: {}",
+        count_report.reached_message_limit
+    );
     assert_eq!(count_report.message_count, 5);
     assert!(count_report.reached_message_limit);
     assert_eq!(count_data.len(), count_report.total_bytes);
@@ -147,12 +184,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let budget_pcap_filename = "stanag5602_budget_constrained.pcap";
     let mut budget_file = fs::File::create(budget_pcap_filename)?;
-    let budget_report = generator.write_valid_pcap(&mut budget_file, 50, &net_cfg, &transport)
+    let budget_report = generator
+        .write_valid_pcap(&mut budget_file, 50, &net_cfg, &transport)
         .map_err(|e| format!("{:?}", e))?;
     let budget_data = fs::read(budget_pcap_filename)?;
-    println!("          - Packets written: {} (requested: 50, each packet ~25.7 KB)", budget_report.message_count);
-    println!("          - Total size: {} bytes (strictly <= 60,000 bytes max budget)", budget_report.total_bytes);
-    println!("          - Reached size limit: {}", budget_report.reached_size_limit);
+    println!(
+        "          - Packets written: {} (requested: 50, each packet ~25.7 KB)",
+        budget_report.message_count
+    );
+    println!(
+        "          - Total size: {} bytes (strictly <= 60,000 bytes max budget)",
+        budget_report.total_bytes
+    );
+    println!(
+        "          - Reached size limit: {}",
+        budget_report.reached_size_limit
+    );
     assert!(budget_report.total_bytes <= 60_000);
     assert!(budget_data.len() <= 60_000);
     assert!(budget_report.reached_size_limit);

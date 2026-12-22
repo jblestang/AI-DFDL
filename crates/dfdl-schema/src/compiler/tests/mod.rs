@@ -54,7 +54,6 @@ pub(super) use dfdl_core::infoset::value::{DfdlSimpleType, DfdlValue};
 // Re-export compiled HIR/IR term, element, sequence, and choice types inspected by lowering tests.
 pub(super) use dfdl_hir::ir::*;
 
-
 /// Foundational schema parsing, XSD subset validation, expression defaults, and representation property tests.
 mod basics_and_types;
 /// Element validation, escape schemes, `occursCountKind`, hidden groups, choices, and variable scoping tests.

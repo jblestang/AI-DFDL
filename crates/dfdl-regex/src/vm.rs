@@ -94,17 +94,9 @@ struct BacktrackFrame {
 /// the top-level match; depths `1..=MAX_LOOKAROUND_DEPTH` are child lookaround frames.
 const MAX_LOOKAROUND_DEPTH: usize = 32;
 
-/// Maximum backtrack choice frames permitted on `backtrack_stack` per VM frame (OOM guard).
-///
-/// Bounds worst-case heap consumption on pathological patterns before step exhaustion or
-/// allocator failure can trigger a panic in `#![no_std]` + `alloc` environments.
-pub const DEFAULT_MAX_BACKTRACK_FRAMES: usize = 4_194_304;
-
-/// Maximum undo log entries permitted on `undo_log` per VM frame (OOM guard).
-///
-/// Set higher than [`DEFAULT_MAX_BACKTRACK_FRAMES`] because a single choice branch may
-/// update multiple capture slots, loop counters, and zero-width guards before backtracking.
-pub const DEFAULT_MAX_UNDO_ENTRIES: usize = 8_388_608;
+/// Maximum backtrack choice frames and undo log entries re-exported from `compiler`
+/// so `compiler` does not depend on `vm` while keeping `vm::DEFAULT_*` paths stable.
+pub use crate::compiler::{DEFAULT_MAX_BACKTRACK_FRAMES, DEFAULT_MAX_UNDO_ENTRIES};
 
 /// Appends `val` to `vec` while enforcing an explicit upper bound and fallible allocation.
 ///
@@ -127,18 +119,16 @@ pub const DEFAULT_MAX_UNDO_ENTRIES: usize = 8_388_608;
 /// Returns [`MatchError::BacktrackLimitExceeded`] if `vec.len() >= max_len` or if
 /// `vec.try_reserve(1)` cannot allocate additional backing storage.
 #[inline]
-fn try_push_bounded<T>(
-    vec: &mut Vec<T>,
-    val: T,
-    max_len: usize,
-) -> Result<(), MatchError> {
+fn try_push_bounded<T>(vec: &mut Vec<T>, val: T, max_len: usize) -> Result<(), MatchError> {
     // Reject pushes that would exceed the configured per-frame capacity ceiling.
     if vec.len() >= max_len {
         return Err(MatchError::BacktrackLimitExceeded { limit: max_len });
     }
     // Use fallible reservation so `#![no_std]` + `alloc` callers never panic on OOM.
     vec.try_reserve(1)
-        .map_err(|_| MatchError::BacktrackLimitExceeded { limit: vec.capacity() })?;
+        .map_err(|_| MatchError::BacktrackLimitExceeded {
+            limit: vec.capacity(),
+        })?;
     vec.push(val);
     Ok(())
 }
@@ -251,7 +241,11 @@ impl VmScratch {
     ///
     /// * `program` - Compiled bytecode program to prepare depth-0 registers for.
     /// * `initial_slots` - Optional initial capture slot offsets (typically `None` at depth 0).
-    pub(crate) fn prepare_for(&mut self, program: &Program, initial_slots: Option<&[Option<usize>]>) {
+    pub(crate) fn prepare_for(
+        &mut self,
+        program: &Program,
+        initial_slots: Option<&[Option<usize>]>,
+    ) {
         // Lazily allocate the depth-0 frame on first use.
         if self.frames.is_empty() {
             self.frames.push(VmScratchFrame::default());
@@ -275,6 +269,10 @@ struct VmRunEnv<'a> {
     anchor_g_pos: usize,
     /// Original step limit configured by the caller (used verbatim in [`MatchError::StepLimitExceeded`]).
     step_limit: usize,
+    /// Maximum backtrack choice frames permitted on `backtrack_stack` / `atomic_stack`.
+    max_backtrack_frames: usize,
+    /// Maximum undo-log entries permitted on `undo_log`.
+    max_undo_entries: usize,
 }
 
 /// Lookaround sub-program specification passed to [`eval_lookaround`].
@@ -298,6 +296,10 @@ struct LookaroundCall<'a> {
     anchor_g_pos: usize,
     /// Configured maximum step budget propagated for diagnostic reporting.
     step_limit: usize,
+    /// Propagated backtrack-frame ceiling from the parent regex program.
+    max_backtrack_frames: usize,
+    /// Propagated undo-log ceiling from the parent regex program.
+    max_undo_entries: usize,
 }
 
 /// Searches `text` starting at UTF-8 offsets `min_start..=text.len()` until first match,
@@ -344,6 +346,8 @@ pub(crate) fn vm_search_from_with_scratch(
         text,
         anchor_g_pos: min_start,
         step_limit: max_steps,
+        max_backtrack_frames: program.max_backtrack_frames,
+        max_undo_entries: program.max_undo_entries,
     };
 
     // Clamp `min_start` to `text.len()` so out-of-range offsets safely become an EOF check.
@@ -456,6 +460,8 @@ pub(crate) fn vm_match_anchored_with_scratch(
         text,
         anchor_g_pos: start,
         step_limit: max_steps,
+        max_backtrack_frames: program.max_backtrack_frames,
+        max_undo_entries: program.max_undo_entries,
     };
     scratch.prepare_for(program, None);
     if run_vm_at(&env, start, required_end, 0, scratch, &mut steps_remaining)? {
@@ -672,21 +678,23 @@ fn run_vm_at(
                             undo_len: undo_log.len(),
                             atomic_len: atomic_stack.len(),
                         },
-                        DEFAULT_MAX_BACKTRACK_FRAMES,
+                        env.max_backtrack_frames,
                     )?;
                     pc = *first;
                 }
                 Some(Instruction::SaveSlot(slot_idx)) => {
-                    // Log prior slot value so backtracking restores unset or earlier captures.
+                    // Log prior slot value only when a backtrack frame exists to revert it.
                     if let Some(slot) = slots.get_mut(*slot_idx) {
-                        try_push_bounded(
-                            undo_log,
-                            UndoEntry::Slot {
-                                slot: *slot_idx,
-                                prev: *slot,
-                            },
-                            DEFAULT_MAX_UNDO_ENTRIES,
-                        )?;
+                        if !backtrack_stack.is_empty() {
+                            try_push_bounded(
+                                undo_log,
+                                UndoEntry::Slot {
+                                    slot: *slot_idx,
+                                    prev: *slot,
+                                },
+                                env.max_undo_entries,
+                            )?;
+                        }
                         *slot = Some(pos);
                     }
                     pc = pc.saturating_add(1);
@@ -707,30 +715,39 @@ fn run_vm_at(
                 }
                 Some(Instruction::AtomicPush) => {
                     // Record current backtrack stack height as an atomic/possessive barrier.
-                    try_push_bounded(atomic_stack, backtrack_stack.len(), DEFAULT_MAX_BACKTRACK_FRAMES)?;
+                    try_push_bounded(
+                        atomic_stack,
+                        backtrack_stack.len(),
+                        env.max_backtrack_frames,
+                    )?;
                     pc = pc.saturating_add(1);
                 }
                 Some(Instruction::AtomicPop) => {
                     // Prune all choice frames created inside the atomic group/possessive quantifier;
-                    // undo_log entries stay intact so outer backtrackers can still revert them.
+                    // drop undo_log completely if no outer backtrack frame remains.
                     if let Some(barrier_len) = atomic_stack.pop() {
                         if backtrack_stack.len() > barrier_len {
                             backtrack_stack.truncate(barrier_len);
+                        }
+                        if backtrack_stack.is_empty() {
+                            undo_log.clear();
                         }
                     }
                     pc = pc.saturating_add(1);
                 }
                 Some(Instruction::CounterInit(cid)) => {
-                    // Save previous loop counter (for nested loops) before resetting to 0.
+                    // Save previous loop counter only when a backtrack frame exists to revert it.
                     if let Some(counter) = counters.get_mut(*cid) {
-                        try_push_bounded(
-                            undo_log,
-                            UndoEntry::Counter {
-                                cid: *cid,
-                                prev: *counter,
-                            },
-                            DEFAULT_MAX_UNDO_ENTRIES,
-                        )?;
+                        if !backtrack_stack.is_empty() {
+                            try_push_bounded(
+                                undo_log,
+                                UndoEntry::Counter {
+                                    cid: *cid,
+                                    prev: *counter,
+                                },
+                                env.max_undo_entries,
+                            )?;
+                        }
                         *counter = 0;
                     }
                     pc = pc.saturating_add(1);
@@ -760,7 +777,7 @@ fn run_vm_at(
                                 undo_len: undo_log.len(),
                                 atomic_len: atomic_stack.len(),
                             },
-                            DEFAULT_MAX_BACKTRACK_FRAMES,
+                            env.max_backtrack_frames,
                         )?;
                         pc = *next_pc;
                     } else {
@@ -773,22 +790,24 @@ fn run_vm_at(
                                 undo_len: undo_log.len(),
                                 atomic_len: atomic_stack.len(),
                             },
-                            DEFAULT_MAX_BACKTRACK_FRAMES,
+                            env.max_backtrack_frames,
                         )?;
                         pc = *body_pc;
                     }
                 }
                 Some(Instruction::ZeroWidthGuardStart { gid }) => {
-                    // Record cursor byte offset before executing a repetition body iteration.
+                    // Record cursor byte offset; only log undo entry when a backtrack frame exists.
                     if let Some(guard) = guards.get_mut(*gid) {
-                        try_push_bounded(
-                            undo_log,
-                            UndoEntry::Guard {
-                                gid: *gid,
-                                prev: *guard,
-                            },
-                            DEFAULT_MAX_UNDO_ENTRIES,
-                        )?;
+                        if !backtrack_stack.is_empty() {
+                            try_push_bounded(
+                                undo_log,
+                                UndoEntry::Guard {
+                                    gid: *gid,
+                                    prev: *guard,
+                                },
+                                env.max_undo_entries,
+                            )?;
+                        }
                         *guard = Some(pos);
                     }
                     pc = pc.saturating_add(1);
@@ -805,16 +824,19 @@ fn run_vm_at(
                     }
                 }
                 Some(Instruction::CounterIncJump { cid, loop_head_pc }) => {
-                    // Log prior counter value, increment saturatingly, and loop back to `CounterBranch`.
+                    // Log prior counter value only when a backtrack frame exists, increment saturatingly,
+                    // and loop back to `CounterBranch`.
                     if let Some(counter) = counters.get_mut(*cid) {
-                        try_push_bounded(
-                            undo_log,
-                            UndoEntry::Counter {
-                                cid: *cid,
-                                prev: *counter,
-                            },
-                            DEFAULT_MAX_UNDO_ENTRIES,
-                        )?;
+                        if !backtrack_stack.is_empty() {
+                            try_push_bounded(
+                                undo_log,
+                                UndoEntry::Counter {
+                                    cid: *cid,
+                                    prev: *counter,
+                                },
+                                env.max_undo_entries,
+                            )?;
+                        }
                         *counter = counter.saturating_add(1);
                     }
                     pc = *loop_head_pc;
@@ -843,6 +865,8 @@ fn run_vm_at(
                 pos,
                 anchor_g_pos: env.anchor_g_pos,
                 step_limit: env.step_limit,
+                max_backtrack_frames: env.max_backtrack_frames,
+                max_undo_entries: env.max_undo_entries,
             };
             if eval_lookaround(&call, depth, scratch, steps_remaining)? {
                 pc = pc.saturating_add(1);
@@ -1121,23 +1145,38 @@ fn eval_lookaround(
     let propagate_child_slots = |scratch: &mut VmScratch| -> Result<(), MatchError> {
         let (left, right) = scratch.frames.split_at_mut(child_depth);
         if let (Some(parent), Some(child)) = (left.last_mut(), right.first()) {
-            apply_slot_updates(&mut parent.slots, &child.slots, &mut parent.undo_log)?;
+            apply_slot_updates(
+                &mut parent.slots,
+                &child.slots,
+                &mut parent.undo_log,
+                call.max_undo_entries,
+                !parent.backtrack_stack.is_empty(),
+            )?;
         }
         Ok(())
     };
 
-    // Child sub-program sees the same input string, `\G` anchor, and configured step limit.
+    // Child sub-program sees the same input string, `\G` anchor, step limit, and stack caps.
     let sub_env = VmRunEnv {
         program: call.sub_program,
         text: call.text,
         anchor_g_pos: call.anchor_g_pos,
         step_limit: call.step_limit,
+        max_backtrack_frames: call.max_backtrack_frames,
+        max_undo_entries: call.max_undo_entries,
     };
 
     match call.kind {
         LookaroundKind::PositiveLookahead => {
             prepare_child(scratch);
-            if run_vm_at(&sub_env, call.pos, None, child_depth, scratch, steps_remaining)? {
+            if run_vm_at(
+                &sub_env,
+                call.pos,
+                None,
+                child_depth,
+                scratch,
+                steps_remaining,
+            )? {
                 propagate_child_slots(scratch)?;
                 Ok(true)
             } else {
@@ -1146,8 +1185,14 @@ fn eval_lookaround(
         }
         LookaroundKind::NegativeLookahead => {
             prepare_child(scratch);
-            let matched =
-                run_vm_at(&sub_env, call.pos, None, child_depth, scratch, steps_remaining)?;
+            let matched = run_vm_at(
+                &sub_env,
+                call.pos,
+                None,
+                child_depth,
+                scratch,
+                steps_remaining,
+            )?;
             // Negative lookahead discards any partial child slots and inverts the match boolean.
             Ok(!matched)
         }
@@ -1225,18 +1270,22 @@ fn apply_slot_updates(
     slots: &mut [Option<usize>],
     new_slots: &[Option<usize>],
     undo_log: &mut Vec<UndoEntry>,
+    max_undo_entries: usize,
+    record_undo: bool,
 ) -> Result<(), MatchError> {
     for (idx, (curr, &next)) in slots.iter_mut().zip(new_slots.iter()).enumerate() {
         if *curr != next {
-            // Log original parent value so outer backtracking rolls back lookaround captures.
-            try_push_bounded(
-                undo_log,
-                UndoEntry::Slot {
-                    slot: idx,
-                    prev: *curr,
-                },
-                DEFAULT_MAX_UNDO_ENTRIES,
-            )?;
+            // Log original parent value only when an outer backtrack frame exists.
+            if record_undo {
+                try_push_bounded(
+                    undo_log,
+                    UndoEntry::Slot {
+                        slot: idx,
+                        prev: *curr,
+                    },
+                    max_undo_entries,
+                )?;
+            }
             *curr = next;
         }
     }

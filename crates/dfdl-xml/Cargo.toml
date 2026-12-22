@@ -2,6 +2,7 @@
 name = "dfdl-xml"
 version = "0.1.0"
 edition = "2021"
+publish = false
 authors = ["DFDL Engine Developers"]
 description = "Panic-free, streaming no_std XML parser foundation"
 license = "MIT OR Apache-2.0"

@@ -51,13 +51,13 @@ graph LR
 ### Section A — Specification Contract & Workspace Foundation
 - **Normative Reference**: [DFDL 1.0 §1](https://daffodil.apache.org/docs/dfdl/#_Toc62570039), [DFDL 1.0 §2](https://daffodil.apache.org/docs/dfdl/#_Toc62570045), [DFDL 1.0 §22](https://daffodil.apache.org/docs/dfdl/#_Toc62570232), [DFDL 1.0 §23](https://daffodil.apache.org/docs/dfdl/#_Toc62570233)
 - **Dependencies**: None
-- **Module Mapping**: Workspace root `Cargo.toml`, `dfdl-core::lib`, `dfdl-core::spec`
+- **Module Mapping**: Workspace root `Cargo.toml`, `dfdl-core::{lib, spec}`
 - **Target Verification**: `#![no_std]` + `alloc` build, `#![forbid(unsafe_code)]`, baseline conformance metadata
 
 ### Section B — Core Vocabulary, Errors, Limits & Panic-Free Utilities
 - **Normative Reference**: [DFDL 1.0 §3.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570047), [DFDL 1.0 §3.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570048), [DFDL 1.0 §9.1.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570106), [DFDL 1.0 §9.1.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570107), [DFDL 1.0 §24](https://daffodil.apache.org/docs/dfdl/#_Toc62570234), [DFDL 1.0 Appendix E](https://daffodil.apache.org/docs/dfdl/#_Toc62570272), [DFDL 1.0 Appendix F](https://daffodil.apache.org/docs/dfdl/#_Toc62570273)
 - **Dependencies**: Section A
-- **Module Mapping**: `dfdl-core::error`, `dfdl-core::limits`, `dfdl-core::types`, `dfdl-core::util`
+- **Module Mapping**: `dfdl-types::{error, limits, numeric, qname, util}` (re-exported via `dfdl-core::{error, limits, types, util}`)
 - **Target Verification**: Checked numeric ops, fallible reservations, typed diagnostic structs
 
 ### Section C — Panic-Free Streaming XML Parser
@@ -69,25 +69,25 @@ graph LR
 ### Section D — Transactional Bit and Byte I/O
 - **Normative Reference**: [DFDL 1.0 §9.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570108), [DFDL 1.0 §11.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570139), [DFDL 1.0 §11.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570140), [DFDL 1.0 §12.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570144)
 - **Dependencies**: Section B
-- **Module Mapping**: `dfdl-core::io::{traits, source, sink, byte_order, bitstream}`
+- **Module Mapping**: `dfdl-io::io::{traits, source, sink, byte_order, bitstream}` (re-exported via `dfdl-core::io`)
 - **Target Verification**: MSBF/LSBF bit readers and writers, checkpoints, rollback/commit
 
 ### Section E — Typed Values and DFDL Infoset
 - **Normative Reference**: [DFDL 1.0 §4](https://daffodil.apache.org/docs/dfdl/#_Toc62570049) ([§4.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570050)–[§4.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570055)), [DFDL 1.0 §5.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570057), [DFDL 1.0 §11.2.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570138)
 - **Dependencies**: Section B, Section D
-- **Module Mapping**: `dfdl-core::infoset::{value, state, events, pua, tree}`
+- **Module Mapping**: `dfdl-infoset::{arena, calendar, events, iso_calendar, pua, state, value}` and `dfdl-core::infoset::tree`
 - **Target Verification**: Simple/complex infoset nodes, nil/empty/absent distinctions, XML PUA remapping
 
 ### Section F — Compiled Schema Intermediate Representation
 - **Normative Reference**: [DFDL 1.0 §§5–8](https://daffodil.apache.org/docs/dfdl/#_Toc62570056), [DFDL 1.0 §10](https://daffodil.apache.org/docs/dfdl/#_Toc62570132), [DFDL 1.0 Appendix G](https://daffodil.apache.org/docs/dfdl/#_Toc62570274)
 - **Dependencies**: Section B, Section E
-- **Module Mapping**: `dfdl-core::schema::{builder, ir::{schema, enums, properties, facets, delimiter, escape, number_pattern, calendar_pattern, path_validation}}`
+- **Module Mapping**: `dfdl-hir::{builder, ir, properties, lowering}`, `dfdl-sir::{common, semantic, types}`
 - **Target Verification**: Pest-compiled pattern/entity IR, graph validation, interned property storage, cycle detection
 
 ### Section G — Property Resolution and Expression Engine
 - **Normative Reference**: [DFDL 1.0 §6.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570071), [DFDL 1.0 §7](https://daffodil.apache.org/docs/dfdl/#_Toc62570076), [DFDL 1.0 §8.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570095), [DFDL 1.0 §18](https://daffodil.apache.org/docs/dfdl/#_Toc62570215) ([§18.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570216)–[§18.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570228)), [XPath 2.0](https://www.w3.org/TR/xpath20/), [XPath 2.0 F&O](https://www.w3.org/TR/xpath-functions/), [Apache Daffodil UDFs](https://daffodil.apache.org/udf/)
 - **Dependencies**: Section B, Section E, Section F
-- **Module Mapping**: `dfdl-core::expr::{ast, parser, variables, eval::{context, helpers, navigation, operators, value_length, functions}, properties::{keys, meta, scope, store, entities, entity_parser, resolution}}`
+- **Module Mapping**: `dfdl-core::expr::{ast, parser, variables, fn_signatures, properties}`, `dfdl-hir::properties::{keys, meta, scope, store, resolution}`, `dfdl-expression::{context, functions, navigation, operators, value_length}`
 - **Target Verification**: Path navigation, XPath 2.0/DFDL/extension functions, UDF registry, scoped property resolution
 
 ### Section H — XSD/DFDL Schema Compiler
@@ -99,59 +99,59 @@ graph LR
 ### Section I — Bidirectional Execution Kernel & JIT Backend
 - **Normative Reference**: [DFDL 1.0 §9](https://daffodil.apache.org/docs/dfdl/#_Toc62570103) ([§9.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570104), [§9.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570117), [§9.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570130), [§9.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570131))
 - **Dependencies**: Section D, Section E, Section F, Section G, Section H
-- **Module Mapping**: `dfdl-core::kernel::{parser, unparser, shared}`, `dfdl-jit::{layout, optimizer, compiler}`
+- **Module Mapping**: `dfdl-parser`, `dfdl-unparser`, `dfdl-validator`, `dfdl-kernel::shared`, `dfdl-jit::{layout, optimizer, compiler}`
 - **Target Verification**: Parse & unparse state machine traversal, validation modes, Cranelift JIT acceleration
 
 ### Section J — Fundamental Binary Primitive & Packed Codecs
 - **Normative Reference**: [DFDL 1.0 §13.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570168), [DFDL 1.0 §13.7.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570169), [DFDL 1.0 §13.8](https://daffodil.apache.org/docs/dfdl/#_Toc62570170), [DFDL 1.0 §13.10](https://daffodil.apache.org/docs/dfdl/#_Toc62570172), [DFDL 1.0 §13.14](https://daffodil.apache.org/docs/dfdl/#_Toc62570178), [IEEE 754](https://standards.ieee.org/ieee/754/6210/)
 - **Dependencies**: Section I
-- **Module Mapping**: `dfdl-core::codec::{decimal, packed, ibm390}`, `dfdl-core::kernel::parser::binary`, `dfdl-core::kernel::unparser::element::binary`
+- **Module Mapping**: `dfdl-io::codec::{decimal, packed, ibm390}`, `dfdl-parser::binary`, `dfdl-unparser::element::binary`
 - **Target Verification**: Big/little endian, signed/unsigned, sub-byte integers, IEEE/IBM390 floats, packed/BCD/IBM4690, booleans, hexBinary
 
 ### Section K — Position, Alignment, Length, Padding & Bounded Regions
 - **Normative Reference**: [DFDL 1.0 §12](https://daffodil.apache.org/docs/dfdl/#_Toc62570143) ([§12.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570144)–[§12.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570150))
 - **Dependencies**: Section G, Section I, Section J
-- **Module Mapping**: `dfdl-core::kernel::shared::framing`, `dfdl-core::kernel::parser::element::{checks, occurrence}`, `dfdl-core::kernel::unparser::{framing, prefix, measure}`
+- **Module Mapping**: `dfdl-kernel::shared::framing`, `dfdl-parser::element::{checks, occurrence}`, `dfdl-unparser::{framing, prefix, measure}`
 - **Target Verification**: Skips, implicit/MTA/packed alignment, `explicit`/`delimited`/`implicit`/`prefixed`/`pattern`/`endOfParent` lengths
 
 ### Section L — Text Encodings and Scalar Text Representation
 - **Normative Reference**: [DFDL 1.0 §§11–13](https://daffodil.apache.org/docs/dfdl/#_Toc62570133) ([§11](https://daffodil.apache.org/docs/dfdl/#_Toc62570133), [§13.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570160), [§13.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570163), [§13.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570165), [§13.9](https://daffodil.apache.org/docs/dfdl/#_Toc62570171), [Appendix D](https://daffodil.apache.org/docs/dfdl/#_Toc62570252))
 - **Dependencies**: Section G, Section I, Section K
-- **Module Mapping**: `dfdl-core::encoding::{ascii, utf8, utf16, utf32, ebcdic, iso8859_1, iso8859_13, custom, sub_byte}`, `dfdl-core::kernel::shared::{rounding, numbers}`, `dfdl-core::kernel::parser::{numbers, text}`, `dfdl-core::kernel::unparser::element::text`
+- **Module Mapping**: `dfdl-encodings::{ascii, utf8, utf16, utf32, ebcdic, iso8859_1, iso8859_13, custom, sub_byte}`, `dfdl-kernel::shared::{rounding, numbers}`, `dfdl-parser::{numbers, text}`, `dfdl-unparser::element::text`
 - **Target Verification**: Standard & sub-byte encodings, text number patterns (`#`, `0`, `E`, `V`, `P`, `@`), zoned overpunch, text booleans
 
 ### Section M — Delimiters, Escaping, and DFDL Regular Expressions
 - **Normative Reference**: [DFDL 1.0 §6.3.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570072), [DFDL 1.0 §6.3.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570074), [DFDL 1.0 §12.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570149), [DFDL 1.0 §13.2.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570161), [DFDL 1.0 §19](https://daffodil.apache.org/docs/dfdl/#_Toc62570229), [DFDL 1.0 Appendix A](https://daffodil.apache.org/docs/dfdl/#_Toc62570240), [DFDL 1.0 Appendix C](https://daffodil.apache.org/docs/dfdl/#_Toc62570248)
 - **Dependencies**: Section G, Section K, Section L
-- **Module Mapping**: `dfdl-regex`, `dfdl-core::pattern`, `dfdl-core::kernel::shared::delimiters`, `dfdl-core::kernel::parser::{delimiters, text::{delim_scan, escape}}`
+- **Module Mapping**: `dfdl-regex`, `dfdl-core::pattern`, `dfdl-kernel::shared::delimiters`, `dfdl-parser::{delimiters, text::{delim_scan, escape}}`
 - **Target Verification**: Escape block/character processing, zero-alloc delimiter scanning, bounded DFDL regex matching
 
 ### Section N — Sequences, Groups, Optional Elements, and Arrays
 - **Normative Reference**: [DFDL 1.0 §14](https://daffodil.apache.org/docs/dfdl/#_Toc62570181) ([§14.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570183), [§14.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570187)), [DFDL 1.0 §16](https://daffodil.apache.org/docs/dfdl/#_Toc62570198) ([§16.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570199))
 - **Dependencies**: Section I, Section K, Section L, Section M
-- **Module Mapping**: `dfdl-core::kernel::parser::{groups::{sequence, group_ref}, element::{mod, unordered}}`, `dfdl-core::kernel::unparser::groups::{mod, ordered, unordered, emptiness}`
+- **Module Mapping**: `dfdl-parser::{groups::{sequence, group_ref}, element::{mod, unordered}}`, `dfdl-unparser::groups::{mod, ordered, unordered, emptiness}`
 - **Target Verification**: `minOccurs`/`maxOccurs`, `occursCountKind` (`fixed`/`implicit`/`parsed`/`expression`/`stopValue`), separator suppression, unordered sequences
 
 ### Section O — Choices, Uncertainty, Assertions, and Discriminators
 - **Normative Reference**: [DFDL 1.0 §7.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570086), [DFDL 1.0 §7.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570088), [DFDL 1.0 §9.1.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570105), [DFDL 1.0 §9.3.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570120), [DFDL 1.0 §9.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570125), [DFDL 1.0 §15](https://daffodil.apache.org/docs/dfdl/#_Toc62570193)
 - **Dependencies**: Section D, Section G, Section I, Section M, Section N
-- **Module Mapping**: `dfdl-core::kernel::parser::{groups::choice, element::{checks::asserts, occurrence::statements}}`, `dfdl-core::kernel::unparser::groups::choice`
+- **Module Mapping**: `dfdl-parser::{groups::choice, element::{checks::asserts, occurrence::statements}}`, `dfdl-unparser::groups::choice`
 - **Target Verification**: Speculative parsing, direct choice dispatch (`choiceDispatchKey`), discriminators, assertions, rollback
 
 ### Section P — Defaults, Nils, Variables, Calculated Values & Hidden Groups
 - **Normative Reference**: [DFDL 1.0 §7.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570090), [DFDL 1.0 §9.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570121), [DFDL 1.0 §9.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570131), [DFDL 1.0 §13.15](https://daffodil.apache.org/docs/dfdl/#_Toc62570179), [DFDL 1.0 §13.16](https://daffodil.apache.org/docs/dfdl/#_Toc62570180), [DFDL 1.0 §14.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570192), [DFDL 1.0 §17](https://daffodil.apache.org/docs/dfdl/#_Toc62570212), [DFDL 1.0 §18.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570217), [DFDL 1.0 §18.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570228)
 - **Dependencies**: Section G, Section I, Section N, Section O
-- **Module Mapping**: `dfdl-core::expr::variables`, `dfdl-core::kernel::parser::element::occurrence::{nil, ivc}`, `dfdl-core::kernel::unparser::{suspensions, groups::suspension_replay, element::nil}`
+- **Module Mapping**: `dfdl-core::expr::variables`, `dfdl-parser::element::occurrence::{nil, ivc}`, `dfdl-unparser::{suspensions, groups::suspension_replay, element::nil}`
 - **Target Verification**: Element defaults, nil representations, `inputValueCalc`/`outputValueCalc` suspensions, `hiddenGroupRef`
 
 ### Section Q — Calendars, Localization & Layer Transforms
 - **Normative Reference**: [DFDL 1.0 §§13.11–13.13](https://daffodil.apache.org/docs/dfdl/#_Toc62570173), [BCP 47](https://www.rfc-editor.org/info/bcp47), [IANA Time Zone Database](https://www.iana.org/time-zones), [Unicode LDML Dates](https://unicode.org/reports/tr35/tr35-dates.html), [Apache Daffodil Layers](https://daffodil.apache.org/layers/)
 - **Dependencies**: Sections A through P
-- **Module Mapping**: `dfdl-core::kernel::shared::{iso_calendar, calendar::{mod, iso, locale, tz, format}}`, `dfdl-core::kernel::parser::calendar`, `dfdl-layers`
+- **Module Mapping**: `dfdl-infoset::iso_calendar`, `dfdl-kernel::shared::calendar` (bundled `jiff` TZDB + ICU4X), `dfdl-parser::calendar`, `dfdl-unparser::element::calendar`, `dfdl-layers` (plus opt-in `truncate_datetime_to_millis` engine tunable)
 - **Target Verification**: ICU4X pattern formatting/parsing, IANA timezone/DST resolution, binary calendar epochs, built-in layer transforms (`base64`, `gzip`, `ipv4_checksum`, `byteswap`, `ais`, `linefold`, etc.)
 
 ### Section R — Conformance, Interoperability, Tooling & Hardening
 - **Normative Reference**: [DFDL 1.0 §22](https://daffodil.apache.org/docs/dfdl/#_Toc62570232), [DFDL 1.0 Appendix F](https://daffodil.apache.org/docs/dfdl/#_Toc62570273), [Apache Daffodil TDML](https://daffodil.apache.org/tdml/)
 - **Dependencies**: Sections A through Q
-- **Module Mapping**: `dfdl-tests`, `dfdl-dump`, `dfdl-benchmark`, `dfdl-example`, `dfdl-payload-generator`
+- **Module Mapping**: `dfdl-tests` (including `escape_scheme_conformance`, `differential_backend_parity`, `fast_path_differential_parity`, and `fuzz_smoke`), `dfdl-fallback-conformance`, `fuzz/` (6 libFuzzer targets incl. `fuzz_differential_parity`), `dfdl-dump`, `dfdl-benchmark`, `dfdl-example`, `dfdl-payload-generator`
 - **Target Verification**: TDML conformance suites, parse/unparse roundtrip suites, fuzzing & PCAP/protocol examples

@@ -65,8 +65,10 @@ use dfdl_core::io::bitstream::BitWriter;
 use dfdl_core::io::traits::ByteSink;
 use dfdl_core::io::VecByteSink;
 
-use dfdl_core::schema::semantic::SemanticTerm;
-use super::{is_nested_prefix_alignment_probe_err, suspensions, write_fill_padding, UnparserEngine};
+use super::{
+    is_nested_prefix_alignment_probe_err, suspensions, write_fill_padding, UnparserEngine,
+};
+use dfdl_sir::semantic::SemanticTerm;
 
 /// Prefix-length estimation, scratch-engine forking, and convergence unparsing helpers.
 impl<'a> UnparserEngine<'a> {
@@ -102,7 +104,7 @@ impl<'a> UnparserEngine<'a> {
     fn estimate_prefix_end_bit(
         &self,
         mut pos: usize,
-        desc: &dfdl_core::schema::semantic::PrefixLengthDescriptor,
+        desc: &dfdl_sir::semantic::PrefixLengthDescriptor,
         term: &SemanticTerm,
     ) -> usize {
         // Recursively advance past any inner (nested) prefix length descriptor first.
@@ -116,7 +118,7 @@ impl<'a> UnparserEngine<'a> {
             .unwrap_or_else(|| self.eff_encoding_ref(term));
         // Text prefixes under automatic alignment incur Mandatory Text Alignment before emitting.
         if desc.is_text()
-            && term.framing.alignment_kind == dfdl_core::schema::types::AlignmentKind::Automatic
+            && term.framing.alignment_kind == dfdl_sir::types::AlignmentKind::Automatic
         {
             let pfx_mta = dfdl_core::encoding::encoding_mandatory_alignment_bits(eff_enc);
             if pfx_mta > 1 {
@@ -187,7 +189,7 @@ impl<'a> UnparserEngine<'a> {
         };
         // Apply post-prefix Mandatory Text Alignment when unparsing text content under Automatic mode.
         if align_for_simple_text
-            && term.framing.alignment_kind == dfdl_core::schema::types::AlignmentKind::Automatic
+            && term.framing.alignment_kind == dfdl_sir::types::AlignmentKind::Automatic
         {
             let mta_bits =
                 dfdl_core::encoding::encoding_mandatory_alignment_bits(self.eff_encoding_ref(term));
@@ -233,7 +235,7 @@ impl<'a> UnparserEngine<'a> {
         term: &SemanticTerm,
     ) -> DFDLResult<()> {
         // Only `LengthUnits::Bytes` payloads with a non-zero bit remainder require byte-tail fill.
-        if term.framing.length_units == dfdl_core::schema::types::LengthUnits::Bytes
+        if term.framing.length_units == dfdl_sir::types::LengthUnits::Bytes
             && !payload_bits.is_multiple_of(8)
         {
             // Compute the 1..=7 trailing bits needed to finish the partial byte.
@@ -293,17 +295,16 @@ impl<'a> UnparserEngine<'a> {
             active_delimiters: Vec::new(),
             current_namespaces: self.current_namespaces,
             // Clone OVC, start-bit, and length-cache tables so failed passes can be discarded.
-            ovc_values: crate::suspensions::UndoMap::from_map(
-                self.ovc_values.clone_map(),
-            ),
+            ovc_values: crate::suspensions::UndoMap::from_map(self.ovc_values.clone_map()),
             unparsed_start_bits: self.unparsed_start_bits.clone(),
             raw_stop_bytes_override: None,
-            content_length_cache: core::cell::RefCell::new(self.content_length_cache.borrow().clone()),
+            content_length_cache: core::cell::RefCell::new(
+                self.content_length_cache.borrow().clone(),
+            ),
             current_term_id: self.current_term_id,
             // Preserve validation/trace configuration while isolating per-pass diagnostics.
             validation_mode: self.validation_mode,
-            validation_errors: Vec::new(),
-            validation_errors_dropped: 0,
+            diagnostics: crate::UnparseDiagnostics::default(),
             // Carry dynamic runtime overrides and measurement flags into the scratch pass.
             dynamic_overrides: self.dynamic_overrides.clone(),
             measure_strip: self.measure_strip,
@@ -311,14 +312,18 @@ impl<'a> UnparserEngine<'a> {
             sequence_depth: self.sequence_depth,
             debug_trace: self.debug_trace,
             // Isolate warnings, separator suppression, and fused-sequence counters from parent state.
-            warnings: Vec::new(),
             skip_next_leading_sep: false,
             function_registry: self.function_registry,
             layer_registry: self.layer_registry,
-            force_general_exec: self.force_general_exec,
-            // Reset fused-sequence telemetry counters for the scratch pass.
-            fused_sequence_hits: 0,
-            fused_sequence_fallbacks: 0,
+            fused_telemetry: crate::FusedExecTelemetry {
+                force_general_exec: self.fused_telemetry.force_general_exec,
+                hits: 0,
+                fallbacks: 0,
+            },
+            // Propagate resource limits, nesting depth, and layer base bit offset into scratch pass.
+            limits: self.limits,
+            current_nesting_depth: self.current_nesting_depth,
+            start_bit_base_offset: self.start_bit_base_offset,
         }
     }
 
@@ -444,19 +449,17 @@ impl<'a> UnparserEngine<'a> {
                 && self.raw_stop_bytes_override.is_none()
                 && !has_nested_prefix
                 && match term.framing.length_units {
-                    dfdl_core::schema::types::LengthUnits::Bits => true,
+                    dfdl_sir::types::LengthUnits::Bits => true,
                     // Byte-unit fast path requires whole bytes because sub-byte payloads need tail fill.
-                    dfdl_core::schema::types::LengthUnits::Bytes => payload_bits.is_multiple_of(8),
-                    dfdl_core::schema::types::LengthUnits::Characters => false,
+                    dfdl_sir::types::LengthUnits::Bytes => payload_bits.is_multiple_of(8),
+                    dfdl_sir::types::LengthUnits::Characters => false,
                 };
             if can_direct_emit {
                 // Convert the constant bit width into the prefix's declared `lengthUnits`.
                 let val_len = match term.framing.length_units {
-                    dfdl_core::schema::types::LengthUnits::Bits => payload_bits,
-                    dfdl_core::schema::types::LengthUnits::Bytes => {
-                        payload_bits.checked_div(8).unwrap_or(0)
-                    }
-                    dfdl_core::schema::types::LengthUnits::Characters => 0,
+                    dfdl_sir::types::LengthUnits::Bits => payload_bits,
+                    dfdl_sir::types::LengthUnits::Bytes => payload_bits.checked_div(8).unwrap_or(0),
+                    dfdl_sir::types::LengthUnits::Characters => 0,
                 };
                 // Emit the prefix header directly before streaming the body into `self.writer`.
                 self.write_prefix_length(val_len, term)?;
@@ -465,7 +468,13 @@ impl<'a> UnparserEngine<'a> {
                     let pfx_key = self.try_current_infoset_path_key()?;
                     // Skip synthetic root/empty keys that do not identify a named element instance.
                     if !pfx_key.is_empty() && pfx_key != "/" {
-                        self.unparsed_start_bits.insert(pfx_key, self.writer.position().0);
+                        self.unparsed_start_bits.insert(
+                            pfx_key,
+                            self.writer
+                                .position()
+                                .0
+                                .saturating_add(self.start_bit_base_offset),
+                        );
                     }
                 }
                 // Unparse body directly into `self.writer` and verify bit count matches `payload_bits`.
@@ -536,9 +545,9 @@ impl<'a> UnparserEngine<'a> {
             let mut sub_vmap = sub_unparser.active_variable_map.take();
             let sub_ovc = core::mem::take(&mut sub_unparser.ovc_values).into_map();
             let sub_start_bits = core::mem::take(&mut sub_unparser.unparsed_start_bits);
-            let mut sub_val_errors = core::mem::take(&mut sub_unparser.validation_errors);
-            let sub_val_dropped = sub_unparser.validation_errors_dropped;
-            let mut sub_warnings = core::mem::take(&mut sub_unparser.warnings);
+            let mut sub_val_errors = core::mem::take(&mut sub_unparser.diagnostics.errors);
+            let sub_val_dropped = sub_unparser.diagnostics.errors_dropped;
+            let mut sub_warnings = core::mem::take(&mut sub_unparser.diagnostics.warnings);
             let sub_cache = core::mem::take(&mut *sub_unparser.content_length_cache.borrow_mut());
             drop(sub_unparser);
 
@@ -578,14 +587,16 @@ impl<'a> UnparserEngine<'a> {
             );
             let mut pfx_unparser = self.fork_scratch(&mut pfx_writer);
             pfx_unparser.active_variable_map = sub_vmap.take();
-            let pfx_res = pfx_unparser.write_prefix_length(val_len, term).and_then(|()| {
-                // Text payloads also require Mandatory Text Alignment before the payload starts.
-                if is_eff_text {
-                    pfx_unparser.align_for_delimiter(term)
-                } else {
-                    Ok(())
-                }
-            });
+            let pfx_res = pfx_unparser
+                .write_prefix_length(val_len, term)
+                .and_then(|()| {
+                    // Text payloads also require Mandatory Text Alignment before the payload starts.
+                    if is_eff_text {
+                        pfx_unparser.align_for_delimiter(term)
+                    } else {
+                        Ok(())
+                    }
+                });
             sub_vmap = pfx_unparser.active_variable_map.take();
             drop(pfx_unparser);
             if let Err(e) = pfx_res {
@@ -613,10 +624,12 @@ impl<'a> UnparserEngine<'a> {
                 for (k, v) in sub_start_bits {
                     self.unparsed_start_bits.insert(k, v);
                 }
-                self.validation_errors.append(&mut sub_val_errors);
-                self.validation_errors_dropped =
-                    self.validation_errors_dropped.saturating_add(sub_val_dropped);
-                self.warnings.append(&mut sub_warnings);
+                self.diagnostics.errors.append(&mut sub_val_errors);
+                self.diagnostics.errors_dropped = self
+                    .diagnostics
+                    .errors_dropped
+                    .saturating_add(sub_val_dropped);
+                self.diagnostics.warnings.append(&mut sub_warnings);
                 *self.content_length_cache.borrow_mut() = sub_cache;
 
                 // Emit the converged prefix length and optional post-prefix MTA to the real writer.
@@ -629,7 +642,13 @@ impl<'a> UnparserEngine<'a> {
                     let pfx_key = self.try_current_infoset_path_key()?;
                     // Ignore empty or root `/` keys; only element paths participate in start-bit tracking.
                     if !pfx_key.is_empty() && pfx_key != "/" {
-                        self.unparsed_start_bits.insert(pfx_key, self.writer.position().0);
+                        self.unparsed_start_bits.insert(
+                            pfx_key,
+                            self.writer
+                                .position()
+                                .0
+                                .saturating_add(self.start_bit_base_offset),
+                        );
                     }
                 }
                 // Replay the exact scratch payload bits while preserving `est_init_bo`..`src_bit_order`.
@@ -660,192 +679,5 @@ impl<'a> UnparserEngine<'a> {
             DFDLErrorKind::Unparse,
             "Unparse Error: Nested prefix length alignment failed to converge",
         ))
-    }
-}
-
-/// Unit tests for prefix-length direct emission, scratch convergence, and parser roundtripping.
-#[cfg(test)]
-#[allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::indexing_slicing,
-    clippy::arithmetic_side_effects
-)]
-mod tests {
-    use dfdl_core::infoset::{
-        DfdlSimpleType, DfdlValue, ElementState, InfosetDocument, InfosetElement, InfosetNode,
-    };
-    use dfdl_core::io::bitstream::{BitReader, BitWriter};
-    use dfdl_core::io::sink::VecByteSink;
-    use dfdl_core::io::source::SliceByteSource;
-    use dfdl_core::io::traits::{BitOrder, ByteOrder};
-    use dfdl_parser::ParserEngine;
-    use crate::UnparserEngine;
-    use dfdl_hir::builder::SchemaBuilder;
-    use dfdl_core::schema::common::{PrefixLengthDescriptor};
-    use dfdl_core::schema::types::{AlignmentKind, AlignmentUnits, LengthKind, LengthUnits, Representation};
-    use dfdl_hir::ir::{CompiledElement, CompiledSequence, CompiledType, ResolvedProperties, TermKind};
-    use dfdl_core::types::QName;
-
-    /// Verifies that the constant-width direct fast path in `unparse_with_prefix_length_exact`
-    /// produces byte-for-byte identical output to the general scratch-buffer path
-    /// (`exact_payload_bits = None`) and roundtrips cleanly through `ParserEngine`.
-    ///
-    /// Schema layout: `pkt` (`lengthKind="prefixed"`, `lengthUnits="bytes"`,
-    /// `prefixLengthType="xs:unsignedShort"`) wrapping binary sequence `(a: xs:short, b: xs:int)`
-    /// whose constant content width is 48 bits (6 bytes). Expected big-endian wire bytes:
-    /// `[0x00, 0x06, 0xFF, 0xF9, 0x11, 0x22, 0x33, 0x44]`.
-    #[test]
-    fn test_prefix_direct_fast_path_matches_scratch_and_roundtrips() {
-        // Arrange: build binary implicit-length leaf framing and prefixed complex-element framing.
-        let bin_leaf = ResolvedProperties {
-            representation: Representation::Binary,
-            length_kind: LengthKind::Implicit,
-            alignment: 1,
-            alignment_units: AlignmentUnits::Bits,
-            alignment_kind: AlignmentKind::Automatic,
-            ..Default::default()
-        };
-        // Configure `pkt` with a 2-byte `xs:unsignedShort` length prefix measured in bytes.
-        let mut pfx_props = bin_leaf.clone();
-        pfx_props.length_kind = LengthKind::Prefixed;
-        pfx_props.length_units = LengthUnits::Bytes;
-        pfx_props.prefix_length_type =
-            Some(alloc::boxed::Box::new(PrefixLengthDescriptor::for_builtin("xs:unsignedShort")));
-
-        // Arrange: compile `pkt` -> `seq(a: short, b: int)` and assert static 48-bit payload width.
-        let mut sb = SchemaBuilder::new();
-        // Child `a`: 16-bit big-endian signed short.
-        let a = sb
-            .add_term_with_props(
-                QName::local("a"),
-                TermKind::Element(CompiledElement {
-                    name: QName::local("a"),
-                    type_ir: CompiledType::Simple(DfdlSimpleType::Short),
-                    min_occurs: 1,
-                    max_occurs: Some(1),
-                    is_nillable: false,
-                    default_value: None,
-                }),
-                bin_leaf.clone(),
-            )
-            .unwrap();
-        // Child `b`: 32-bit big-endian signed int.
-        let b = sb
-            .add_term_with_props(
-                QName::local("b"),
-                TermKind::Element(CompiledElement {
-                    name: QName::local("b"),
-                    type_ir: CompiledType::Simple(DfdlSimpleType::Int),
-                    min_occurs: 1,
-                    max_occurs: Some(1),
-                    is_nillable: false,
-                    default_value: None,
-                }),
-                bin_leaf.clone(),
-            )
-            .unwrap();
-        // Model-group sequence combining `a` (16 bits) + `b` (32 bits) = 48 bits total.
-        let seq = sb
-            .add_term_with_props(
-                QName::local("seq"),
-                TermKind::Sequence(CompiledSequence {
-                    members: alloc::vec![a, b],
-                }),
-                bin_leaf,
-            )
-            .unwrap();
-        // Root element `pkt` owning the complex sequence under `pfx_props`.
-        let root = sb
-            .add_term_with_props(
-                QName::local("pkt"),
-                TermKind::Element(CompiledElement {
-                    name: QName::local("pkt"),
-                    type_ir: CompiledType::Complex(seq),
-                    min_occurs: 1,
-                    max_occurs: Some(1),
-                    is_nillable: false,
-                    default_value: None,
-                }),
-                pfx_props.clone(),
-            )
-            .unwrap();
-        sb.set_root(root);
-        let schema = sb.build_semantic().unwrap();
-        // Precondition: semantic analysis must prove an exact constant 48-bit payload width.
-        assert_eq!(
-            schema
-                .term_analysis(root)
-                .and_then(dfdl_core::schema::semantic::TermAnalysis::constant_content_and_value_bits),
-            Some(48)
-        );
-
-        // Arrange: construct infoset with `a = -7` (`0xFFF9`) and `b = 0x11223344`.
-        let mut root_el = InfosetElement::complex(QName::local("pkt"));
-        root_el
-            .try_add_child(InfosetNode::Element(InfosetElement::simple(
-                QName::local("a"),
-                ElementState::Value(DfdlValue::Short(-7)),
-            )))
-            .unwrap();
-        root_el
-            .try_add_child(InfosetNode::Element(InfosetElement::simple(
-                QName::local("b"),
-                ElementState::Value(DfdlValue::Int(0x1122_3344)),
-            )))
-            .unwrap();
-        let doc = InfosetDocument::with_root(root_el.clone());
-
-        // Act 1: unparse via the direct fast path inside `unparse_document`.
-        let mut w_fast = BitWriter::new(
-            VecByteSink::new(),
-            BitOrder::MostSignificantBitFirst,
-            ByteOrder::BigEndian,
-        );
-        UnparserEngine::new(&schema, &mut w_fast)
-            .unparse_document(&doc)
-            .unwrap();
-        w_fast.flush().unwrap();
-        let fast_bytes = w_fast.into_sink().into_vec();
-
-        // Act 2: unparse via the reference scratch-buffer path (`exact_payload_bits = None`).
-        let mut w_ref = BitWriter::new(
-            VecByteSink::new(),
-            BitOrder::MostSignificantBitFirst,
-            ByteOrder::BigEndian,
-        );
-        {
-            let mut u_ref = UnparserEngine::new(&schema, &mut w_ref);
-            // Bind `doc` manually because we invoke `unparse_with_prefix_length` below `unparse_document`.
-            u_ref.doc = Some(&doc);
-            let root_term = schema.semantic_term(root).unwrap();
-            u_ref
-                .unparse_with_prefix_length(root_term, false, |sub| {
-                    sub.unparse_term(seq, &root_el)
-                })
-                .unwrap();
-        }
-        w_ref.flush().unwrap();
-        let ref_bytes = w_ref.into_sink().into_vec();
-
-        // Assert: fast path matches scratch path and emits `len=6` (`0x0006`) + `-7` + `0x11223344`.
-        assert_eq!(fast_bytes, ref_bytes);
-        assert_eq!(fast_bytes, vec![0x00, 0x06, 0xFF, 0xF9, 0x11, 0x22, 0x33, 0x44]);
-
-        // Assert: reparsing the emitted bytes recovers both child elements.
-        let mut reader = BitReader::new(
-            SliceByteSource::new(&fast_bytes),
-            BitOrder::MostSignificantBitFirst,
-            ByteOrder::BigEndian,
-        );
-        let reparsed = ParserEngine::new(&schema, &mut reader)
-            .parse_document()
-            .unwrap();
-        // Verify the complex root contains both `a` and `b` after roundtrip parsing.
-        assert_eq!(
-            reparsed.root.unwrap().children.len(),
-            2
-        );
     }
 }

@@ -11,18 +11,17 @@
 //!
 //! # Key Invariants
 //! - Valid characters are strictly the 8 ASCII octal digits `'0'..='7'`.
-//! - Decoding masks every code point with `0x07` so out-of-range inputs wrap into `'0'..='7'`.
+//! - Decoding emits `'\u{FFFD}'` for out-of-range code values (`>= 8`).
 //! - Unmappable characters on lossy encode fall back to replacement code `0` (`'0'`).
 //!
-//! Normative reference: [DFDL 1.0 §11](https://daffodil.apache.org/docs/dfdl/#_Toc62570133), [DFDL 1.0 §11.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570139), [DFDL 1.0 §11.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570140), [DFDL 1.0 Appendix D](https://daffodil.apache.org/docs/dfdl/#_Toc62570252).
+//! Normative references (GFD-R-P.240): [DFDL 1.0 §11](https://daffodil.apache.org/docs/dfdl/#_Toc62570133), [DFDL 1.0 §11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570135), [DFDL 1.0 §12.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570144), [DFDL 1.0 §33 Appendix D](https://daffodil.apache.org/docs/dfdl/#_Toc62570252).
 
 extern crate alloc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use crate::error::{try_push, try_push_char, try_reserve_string, try_reserve_vec, EncodingResult};
 use crate::traits::Encoding;
-use crate::error::EncodingResult;
-use crate::error::try_push;
 
 /// 3-bit octal character encoding handler (`X-DFDL-OCTAL`).
 ///
@@ -65,56 +64,57 @@ impl Encoding for OctalEncoding {
     /// # Errors
     /// Never returns `Err` because every masked 3-bit value maps to a valid digit.
     fn decode_text_bytes(&self, bytes: &[u8]) -> EncodingResult<String> {
-        // Every input byte produces exactly one 1-byte ASCII octal digit.
-        let mut out = String::with_capacity(bytes.len());
+        let mut out = String::new();
+        try_reserve_string(&mut out, bytes.len())?;
         for &b in bytes {
-            out.push(self.decode_sub_byte_char(b as u64));
+            try_push_char(&mut out, self.decode_sub_byte_char(u64::from(b)))?;
         }
         Ok(out)
     }
 
     /// Decodes unpacked code-unit bytes into text alongside byte-index offsets.
     ///
-    /// Produces `offsets` of length `bytes.len() + 1` where `offsets[i] == i`
-    /// for 0-based character index `i`, ending with the sentinel `bytes.len()`.
-    ///
-    /// # Arguments
-    /// - `bytes`: Slice of unpacked 3-bit code units (one code unit per byte).
-    ///
-    /// # Returns
-    /// Tuple `(text, offsets)` mapping each decoded digit to its input byte index.
+    /// On OOM, stops cleanly keeping `offsets` aligned with decoded characters.
     fn decode_text_bytes_with_offsets(&self, bytes: &[u8]) -> (String, Vec<usize>) {
-        // `decode_text_bytes` is infallible here; fallback yields an empty string.
-        let text = self.decode_text_bytes(bytes).unwrap_or_default();
-        // Reserve `len + 1` slots so the trailing end-of-slice offset fits without reallocation.
-        let mut offsets = Vec::with_capacity(bytes.len().saturating_add(1));
-        for i in 0..=bytes.len() {
-            // Bounded push respects allocator limits; ignore failure on OOM.
-            let _ = try_push(&mut offsets, i);
+        let mut text = String::new();
+        let mut offsets = Vec::new();
+        let _ = try_reserve_string(&mut text, bytes.len());
+        let _ = try_reserve_vec(&mut offsets, bytes.len().saturating_add(1));
+        for (i, &b) in bytes.iter().enumerate() {
+            if try_push(&mut offsets, i).is_err()
+                || try_push_char(&mut text, self.decode_sub_byte_char(u64::from(b))).is_err()
+            {
+                if offsets.len() > text.chars().count() {
+                    offsets.pop();
+                }
+                return (text, offsets);
+            }
         }
+        let _ = try_push(&mut offsets, bytes.len());
         (text, offsets)
     }
 
     /// Encodes a Unicode string into unpacked 3-bit code-unit bytes.
-    ///
-    /// Characters outside `'0'..='7'` are replaced with `sub_byte_replacement_code()`
-    /// (`0`, representing `'0'`), producing one output byte per Unicode scalar value.
-    ///
-    /// # Arguments
-    /// - `text`: Input string slice to encode character by character.
-    ///
-    /// # Returns
-    /// `Vec<u8>` where each byte holds a 3-bit octal code in `0..=7`.
     fn encode_text_string(&self, text: &str) -> Vec<u8> {
-        let mut out = Vec::with_capacity(text.len());
+        let mut out = Vec::new();
+        let _ = try_reserve_vec(&mut out, text.len());
         for ch in text.chars() {
-            // `encode_sub_byte_char` always returns `Some` since `char_bits()` is `Some(3)`.
             let (code, _) = self
                 .encode_sub_byte_char(ch)
                 .unwrap_or((self.sub_byte_replacement_code(), 8));
-            out.push(code as u8);
+            if try_push(&mut out, code as u8).is_err() {
+                break;
+            }
         }
         out
+    }
+
+    /// Returns `true` if any unpacked byte in `bytes` is outside `0..=7`.
+    #[inline]
+    fn has_malformed_input(&self, bytes: &[u8]) -> bool {
+        bytes
+            .iter()
+            .any(|&b| self.decode_sub_byte_char_strict(u64::from(b)).is_none())
     }
 
     /// Scans `text` and returns the first character that is not a valid octal digit.
@@ -132,7 +132,8 @@ impl Encoding for OctalEncoding {
     /// - [DFDL 1.0 §11.2.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570136)
     #[inline]
     fn find_unmappable_char(&self, text: &str) -> Option<char> {
-        text.chars().find(|&c| self.strict_sub_byte_code(c).is_none())
+        text.chars()
+            .find(|&c| self.strict_sub_byte_code(c).is_none())
     }
 
     /// Returns the fixed bit width of each octal character code unit (`Some(3)`).
@@ -177,20 +178,15 @@ impl Encoding for OctalEncoding {
         1
     }
 
-    /// Decodes a 3-bit integer code point into its ASCII octal digit `'0'..'7'`.
-    ///
-    /// Masks `code` with `0x07` so only the low 3 bits participate, then adds `b'0'`
-    /// (`0x30`) using saturating arithmetic.
-    ///
-    /// # Arguments
-    /// - `code`: Integer code point; only the low 3 bits (`code & 0x07`) are read.
-    ///
-    /// # Returns
-    /// ASCII character in `'0'..='7'`.
+    /// Decodes a 3-bit integer code point into `'0'..'7'`, or `'\u{FFFD}'` otherwise.
     #[inline]
     fn decode_sub_byte_char(&self, code: u64) -> char {
-        // Mask to 3 bits (`0..=7`) before adding ASCII `'0'` (`0x30`) so result stays in `'0'..='7'`.
-        (b'0'.saturating_add(code as u8 & 0x07)) as char
+        self.decode_sub_byte_char_strict(code).unwrap_or('\u{FFFD}')
+    }
+
+    /// Strictly decodes a 3-bit octal code point (`0..=7`), returning `None` otherwise.
+    fn decode_sub_byte_char_strict(&self, code: u64) -> Option<char> {
+        (code < 8).then(|| (b'0'.saturating_add(code as u8)) as char)
     }
 
     /// Strictly maps an octal digit character `'0'..='7'` to its 3-bit code `0..=7`.

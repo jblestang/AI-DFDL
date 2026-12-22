@@ -42,8 +42,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
-use dfdl_hir::properties::PropertyStore;
 use dfdl_core::types::QName;
+use dfdl_hir::properties::PropertyStore;
 use dfdl_xml::{Attribute, SourceLocation, XmlReader};
 
 use crate::annotation::is_dfdlx_ns;
@@ -115,8 +115,11 @@ impl SchemaCompiler<'_> {
             }
             let is_dfdlx_dir =
                 l == "direction" && is_dfdlx_ns(a.name.namespace.as_deref(), a.name.prefix);
-            let is_allowed_unpref =
-                p.is_empty() && matches!(l, "name" | "type" | "defaultValue" | "external" | "direction");
+            let is_allowed_unpref = p.is_empty()
+                && matches!(
+                    l,
+                    "name" | "type" | "defaultValue" | "external" | "direction"
+                );
             if !is_allowed_unpref && !is_dfdlx_dir {
                 let full_name = if p.is_empty() {
                     String::from(l)
@@ -194,12 +197,11 @@ impl SchemaCompiler<'_> {
             &inner_text,
             "Schema Definition Error: Default value of variable was supplied both as attribute and element value",
         )?;
-        // Validate any `{...}` DFDL expression QName prefixes while XML bindings are in scope.
+        // Validate any `{...}` DFDL expression QName prefixes while XML bindings are in scope
+        // and retain them so default-value evaluation resolves prefixes in imported schemas (`AUD-018`).
+        let namespaces: Vec<(String, String)> = reader.in_scope_namespace_bindings();
         if let Some(ref def_str) = final_default {
-            dfdl_core::expr::validate_expression_namespaces(
-                def_str,
-                &reader.in_scope_namespace_bindings(),
-            )?;
+            dfdl_core::expr::validate_expression_namespaces(def_str, &namespaces)?;
         }
         // Enforce mandatory, non-empty `name` conforming to `xs:NCName` (no colons).
         let Some(var_name) = name_opt.filter(|n| !n.is_empty()) else {
@@ -248,10 +250,10 @@ impl SchemaCompiler<'_> {
             default_value: final_default,
             direction,
             external,
+            namespaces,
         });
         Ok(())
     }
-
 
     /// Resolves a variable default or assignment value supplied either as an
     /// attribute or as element body content, but never both.
@@ -400,15 +402,13 @@ impl SchemaCompiler<'_> {
                 if !val.starts_with('{') {
                     if let Some((prefix, local)) = val.split_once(':') {
                         // Resolve `prefix:local` via reader first, then innermost store binding.
-                        let uri_opt = reader
-                            .resolve_prefix(prefix)
-                            .or_else(|| {
-                                store
-                                    .in_scope_namespaces()
-                                    .iter()
-                                    .rfind(|(p, _)| p == prefix)
-                                    .map(|(_, u)| u.as_str())
-                            });
+                        let uri_opt = reader.resolve_prefix(prefix).or_else(|| {
+                            store
+                                .in_scope_namespaces()
+                                .iter()
+                                .rfind(|(p, _)| p == prefix)
+                                .map(|(_, u)| u.as_str())
+                        });
                         if let Some(uri) = uri_opt {
                             let clark = alloc::format!("{{{}}}{}", uri, local);
                             // Property is already registered; update its value in place.
@@ -595,10 +595,7 @@ impl SchemaCompiler<'_> {
             let msg = "Schema Definition Error: newVariableInstance may only be used on group reference, sequence or choice";
             // Schema/complexType hosts abort immediately; term hosts defer after skipping body.
             if matches!(component_tag, Some("xs:schema") | Some("xs:complexType")) {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
-                    msg,
-                ));
+                return Err(DFDLError::new_static(DFDLErrorKind::SchemaDefinition, msg));
             }
             Self::skip_element_subtree(reader, local)?;
             store.add_deferred_schema_error(msg);

@@ -259,11 +259,7 @@ impl<'a> QNameRef<'a> {
             // Allocate owned namespace, local_name, and prefix when namespaced.
             Some(ns) => XmlQName::with_namespace(ns, self.local_name, self.prefix),
             // Unnamespaced path skips namespace String allocation.
-            None => XmlQName::new(
-                self.local_name,
-                self.prefix.map(String::from),
-                None,
-            ),
+            None => XmlQName::new(self.local_name, self.prefix.map(String::from), None),
         }
     }
 
@@ -414,8 +410,8 @@ pub enum XmlEvent<'a> {
     },
     /// XML Comment (e.g. `<!-- comment -->`).
     Comment {
-        /// Comment text content excluding `<!--` and `-->` delimiters.
-        content: &'a str,
+        /// Comment text content excluding `<!--` and `-->` delimiters (EOL-normalized per XML 1.0 §2.11).
+        content: Cow<'a, str>,
         /// Source location of the comment start.
         location: SourceLocation,
     },
@@ -423,8 +419,8 @@ pub enum XmlEvent<'a> {
     ProcessingInstruction {
         /// Processing instruction target name.
         target: &'a str,
-        /// Optional processing instruction content after target and whitespace.
-        content: Option<&'a str>,
+        /// Optional processing instruction content after target and whitespace (EOL-normalized per XML 1.0 §2.11).
+        content: Option<Cow<'a, str>>,
         /// Source location of the processing instruction start.
         location: SourceLocation,
     },
@@ -464,7 +460,11 @@ mod tests {
         assert_eq!(alloc::format!("{owned_p1}"), "{http://example.com}:elem");
         assert_eq!(alloc::format!("{}", qref), "attr");
         assert_eq!(alloc::format!("{}", qref_ns), "{http://example.com}:elem");
-        assert!(qref_ns.matches_qname(&XmlQName::with_namespace("http://example.com", "elem", None)));
+        assert!(qref_ns.matches_qname(&XmlQName::with_namespace(
+            "http://example.com",
+            "elem",
+            None
+        )));
 
         // Arrange & Assert: instantiate every XmlEvent variant in a stream sequence.
         let events = [
@@ -486,12 +486,12 @@ mod tests {
                 location: loc,
             },
             XmlEvent::Comment {
-                content: "comment_text",
+                content: Cow::Borrowed("comment_text"),
                 location: loc,
             },
             XmlEvent::ProcessingInstruction {
                 target: "target",
-                content: Some("data"),
+                content: Some(Cow::Borrowed("data")),
                 location: loc,
             },
             XmlEvent::EndElement {

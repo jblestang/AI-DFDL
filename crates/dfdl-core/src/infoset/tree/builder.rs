@@ -37,7 +37,9 @@ use crate::limits::ResourceLimits;
 use crate::types::{InfosetPath, QName};
 use dfdl_types::util::try_push;
 
-use super::query::{bare_local_name, find_element_in_tree, find_elements_in_tree_impl, TreeLookupMode};
+use super::query::{
+    bare_local_name, find_element_in_tree, find_elements_in_tree_impl, TreeLookupMode,
+};
 use super::{InfosetDocument, InfosetElement, InfosetNode};
 
 /// Extracts the bare local name from a raw, prefixed (`prefix:local`), or Clark-notation
@@ -939,9 +941,10 @@ impl InfosetBuilder {
     /// Returns `DFDLErrorKind::Parse` if `stack` is empty or if the popped element's `QName`
     /// does not match `expected_name`, or propagates `try_add_child` allocation errors.
     pub fn end_element(&mut self, expected_name: &QName) -> DFDLResult<()> {
-        let elem = self.stack.pop().ok_or_else(|| {
-            DFDLError::new(DFDLErrorKind::Parse, "Unexpected EndElement event")
-        })?;
+        let elem = self
+            .stack
+            .pop()
+            .ok_or_else(|| DFDLError::new(DFDLErrorKind::Parse, "Unexpected EndElement event"))?;
 
         // Guard against unbalanced or mismatched StartElement/EndElement pairs.
         if &elem.name != expected_name {
@@ -956,7 +959,10 @@ impl InfosetBuilder {
             parent.try_add_child(InfosetNode::Element(elem))?;
         } else {
             // Root element just closed: `total_nodes` was maintained incrementally; store `doc.root`.
-            debug_assert_eq!(self.doc.total_nodes, InfosetDocument::count_nodes_in_elem(&elem));
+            debug_assert_eq!(
+                self.doc.total_nodes,
+                InfosetDocument::count_nodes_in_elem(&elem)
+            );
             self.doc.root = Some(elem);
         }
         Ok(())
@@ -1024,7 +1030,12 @@ impl InfosetBuilder {
         if let Some(parent) = self.stack.last_mut() {
             // Clamp speculative pre-allocation to prevent DoS from huge untrusted `occursCount`.
             let cap = additional.min(self.limits.max_infoset_nodes).min(4096);
-            if parent.children.capacity().saturating_sub(parent.children.len()) < cap {
+            if parent
+                .children
+                .capacity()
+                .saturating_sub(parent.children.len())
+                < cap
+            {
                 let _ = parent.children.try_reserve(cap);
             }
         }

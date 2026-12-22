@@ -88,9 +88,9 @@ use dfdl_core::io::source::SliceByteSource;
 use dfdl_core::io::traits::{BitOrder, ByteOrder};
 use dfdl_core::kernel::ValidationMode;
 use dfdl_parser::ParserEngine;
-use dfdl_unparser::UnparserEngine;
-use dfdl_core::schema::SemanticSchema;
 use dfdl_schema::SchemaCompiler;
+use dfdl_sir::SemanticSchema;
+use dfdl_unparser::UnparserEngine;
 
 use super::roundtrip::RoundtripContext;
 use super::schema_resolver::{
@@ -101,7 +101,9 @@ use super::upstream_defects::{
     find_upstream_positive_override, is_runner_self_test_failure, is_upstream_defect,
     matches_error_strings, matches_upstream_defect, UpstreamDefectKind,
 };
-use super::{SchemaCacheKey, TdmlReport, TdmlRunner, TdmlTestCase, TdmlTestCaseKind, TdmlTestSuite};
+use super::{
+    SchemaCacheKey, TdmlReport, TdmlRunner, TdmlTestCase, TdmlTestCaseKind, TdmlTestSuite,
+};
 
 /// Tri-state execution outcome for a single `TdmlTestCase`.
 ///
@@ -171,10 +173,37 @@ impl CaseOutcome {
 /// Both successful compilations and `(DFDLError, compile_warnings)` failures are cached because
 /// negative TDML suites frequently reuse the same invalid schema across multiple error-matching
 /// test cases, and compile-time warnings remain subject to `<tdml:warnings>` assertions.
-type SchemaCompileCache = std::collections::BTreeMap<
-    SchemaCacheKey,
-    Result<SemanticSchema, (DFDLError, Vec<String>)>,
->;
+type SchemaCompileCache =
+    std::collections::BTreeMap<SchemaCacheKey, Result<SemanticSchema, (DFDLError, Vec<String>)>>;
+
+/// Diagnostic inputs passed to `TdmlRunner::finalize_diagnostic_outcome`.
+struct DiagnosticOutcomeInputs<'a> {
+    schema_warnings: &'a [String],
+    runtime_warnings: &'a [String],
+    suppressed_warnings: &'a [String],
+    val_errs: &'a [DFDLError],
+    val_mode: ValidationMode,
+    allow_unexpected_val_errs: bool,
+    initial: (Option<String>, bool),
+}
+
+/// Shared caches and base directory passed to `TdmlRunner::compile_case_schema`.
+struct CompileSchemaState<'a> {
+    base_dir: Option<&'a std::path::Path>,
+    resolved_dirs: &'a mut Vec<std::path::PathBuf>,
+    file_cache: &'a mut std::collections::BTreeMap<std::path::PathBuf, String>,
+    schema_cache: &'a mut SchemaCompileCache,
+}
+
+/// Suite-level execution environment passed to `TdmlRunner::run_single_test_case`.
+struct RunCaseEnv<'a> {
+    default_schema_xml: &'a str,
+    base_dir: Option<&'a std::path::Path>,
+    missing_property_policy: dfdl_schema::MissingPropertyPolicy,
+    file_cache: &'a mut std::collections::BTreeMap<std::path::PathBuf, String>,
+    schema_cache: &'a mut SchemaCompileCache,
+    report: &'a mut TdmlReport,
+}
 
 impl TdmlRunner {
     /// Records an error encountered while loading external test fixtures (missing schema model
@@ -216,13 +245,15 @@ impl TdmlRunner {
             // Pass ValidationMode::Off because no schema or runtime execution occurred.
             Self::finalize_diagnostic_outcome(
                 tc,
-                &[],
-                &[],
-                &[],
-                &[],
-                ValidationMode::Off,
-                true,
-                (None, false),
+                DiagnosticOutcomeInputs {
+                    schema_warnings: &[],
+                    runtime_warnings: &[],
+                    suppressed_warnings: &[],
+                    val_errs: &[],
+                    val_mode: ValidationMode::Off,
+                    allow_unexpected_val_errs: true,
+                    initial: (None, false),
+                },
             )
             .record(report);
         } else {
@@ -270,17 +301,19 @@ impl TdmlRunner {
     ///
     /// - [DFDL 1.0 §9.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570130)
     /// - [Apache Daffodil TDML](https://daffodil.apache.org/tdml/)
-    #[allow(clippy::too_many_arguments)]
     fn finalize_diagnostic_outcome(
         tc: &TdmlTestCase,
-        schema_warnings: &[String],
-        runtime_warnings: &[String],
-        suppressed_warnings: &[String],
-        val_errs: &[DFDLError],
-        val_mode: ValidationMode,
-        allow_unexpected_val_errs: bool,
-        initial: (Option<String>, bool),
+        inputs: DiagnosticOutcomeInputs<'_>,
     ) -> CaseOutcome {
+        let DiagnosticOutcomeInputs {
+            schema_warnings,
+            runtime_warnings,
+            suppressed_warnings,
+            val_errs,
+            val_mode,
+            allow_unexpected_val_errs,
+            initial,
+        } = inputs;
         let (mut err_fail, mut used_xfailed) = initial;
         // Only evaluate <tdml:validationErrors> if the primary error expectation passed.
         if err_fail.is_none() {
@@ -351,9 +384,8 @@ impl TdmlRunner {
     ) -> (Option<String>, bool) {
         // Merge compile-time and execution-time warnings into a unified diagnostic list.
         // Order preserves schema compilation warnings ahead of runtime parser/unparser warnings.
-        let mut all_warnings: Vec<String> = Vec::with_capacity(
-            schema_warnings.len().saturating_add(runtime_warnings.len()),
-        );
+        let mut all_warnings: Vec<String> =
+            Vec::with_capacity(schema_warnings.len().saturating_add(runtime_warnings.len()));
         all_warnings.extend(schema_warnings.iter().cloned());
         all_warnings.extend(runtime_warnings.iter().cloned());
         // Apply suppressSchemaDefinitionWarnings tunable filtering before assertion checks.
@@ -378,6 +410,13 @@ impl TdmlRunner {
                 tc.warnings_match,
                 tc.ignore_case,
             ) {
+                // Allow Daffodil-only unimplemented-feature warning expectations to xfail
+                // when AI-DFDL implements the feature normatively with zero warnings (`AUD-F07`).
+                if all_warnings.is_empty()
+                    && is_upstream_defect(&tc.name, UpstreamDefectKind::DaffodilLimitationWarning)
+                {
+                    return (None, true);
+                }
                 // Allow known upstream Daffodil warning-text typos to xfail cleanly.
                 if is_upstream_defect(&tc.name, UpstreamDefectKind::UpstreamTypo)
                     && all_warnings
@@ -447,6 +486,20 @@ impl TdmlRunner {
         val_mode: ValidationMode,
         allow_unexpected_when_error_expected: bool,
     ) -> (Option<String>, bool) {
+        // Never silently downgrade unknown `validation="..."` attributes to `Off` (`AUD-010`).
+        // Registered JVM custom SPI validators are accounted under `xfailed`; unknown ones fail.
+        if let Some(custom_name) = CaseConfig::custom_validator_name(tc) {
+            if is_upstream_defect(&tc.name, UpstreamDefectKind::CustomSpiValidator) {
+                return (None, true);
+            }
+            return (
+                Some(format!(
+                    "Test '{}' requests unsupported custom validator SPI '{}'",
+                    tc.name, custom_name
+                )),
+                false,
+            );
+        }
         if !tc.expected_validation_errors.is_empty() {
             // Custom Java SPI validators (e.g., Xerces/Schematron plugins) are not supported in Rust.
             if is_upstream_defect(&tc.name, UpstreamDefectKind::CustomSpiValidator) {
@@ -612,18 +665,17 @@ impl TdmlRunner {
             std::collections::BTreeMap::new();
         let mut schema_cache: SchemaCompileCache = std::collections::BTreeMap::new();
 
+        let mut run_env = RunCaseEnv {
+            default_schema_xml,
+            base_dir,
+            missing_property_policy,
+            file_cache: &mut file_cache,
+            schema_cache: &mut schema_cache,
+            report: &mut report,
+        };
         // Execute test cases sequentially so schema_cache maximizes reuse across sibling cases.
         for tc in &suite.test_cases {
-            Self::run_single_test_case(
-                suite,
-                tc,
-                default_schema_xml,
-                base_dir,
-                missing_property_policy,
-                &mut file_cache,
-                &mut schema_cache,
-                &mut report,
-            );
+            Self::run_single_test_case(suite, tc, &mut run_env);
         }
 
         // Emit clustered failure summary to stderr only when TDML_DEBUG is enabled.
@@ -666,18 +718,21 @@ impl TdmlRunner {
     /// - [DFDL 1.0 §5.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570058)
     /// - [DFDL 1.0 §3.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570048)
     /// - [XML Schema 1.0 Part 1](https://www.w3.org/TR/xmlschema-1/)
-    #[allow(clippy::too_many_arguments)]
     fn compile_case_schema(
         suite: &TdmlTestSuite,
         schema_xml: &str,
         inferred_root: Option<&str>,
         schema_source_name: Option<&str>,
         cfg: &CaseConfig,
-        base_dir: Option<&std::path::Path>,
-        resolved_dirs: &mut Vec<std::path::PathBuf>,
-        file_cache: &mut std::collections::BTreeMap<std::path::PathBuf, String>,
-        schema_cache: &mut SchemaCompileCache,
+        state: &mut CompileSchemaState<'_>,
     ) -> Result<SemanticSchema, (DFDLError, Vec<String>)> {
+        let CompileSchemaState {
+            base_dir,
+            resolved_dirs,
+            file_cache,
+            schema_cache,
+        } = state;
+        let base_dir = *base_dir;
         // Compute a cache key spanning XML text, root element, source label, and all tunables.
         // Cache hits clone either the compiled SemanticSchema or the cached (DFDLError, warnings).
         let cache_key = cfg.to_cache_key(schema_xml, inferred_root, schema_source_name);
@@ -703,6 +758,7 @@ impl TdmlRunner {
             .with_escalate_warnings(cfg.escalate_warnings)
             // Expression coercion, delimiter encoding validation, and path-step resolution.
             .with_allow_expression_result_coercion(cfg.allow_expression_result_coercion)
+            .with_truncate_datetime_to_millis(cfg.truncate_datetime_to_millis)
             .with_check_delimiter_encoding(cfg.check_delimiter_encoding)
             .with_unqualified_path_step_policy(cfg.unqualified_path_step_policy)
             // Binary length limits and XSD restriction facet enforcement policy.
@@ -713,9 +769,8 @@ impl TdmlRunner {
             compiler = compiler.with_source_name(src_name.to_string());
         }
         // Bind import resolver closure to suite embedded schemas and tracked filesystem directories.
-        let mut resolver = |loc: &str| {
-            resolve_schema_import(loc, suite, base_dir, resolved_dirs, file_cache)
-        };
+        let mut resolver =
+            |loc: &str| resolve_schema_import(loc, suite, base_dir, resolved_dirs, file_cache);
         // Compile with the resolved root name (if any) and capture non-fatal SDWs.
         let (comp_res, comp_warns) = compiler.compile_str_with_resolver_root_and_warnings(
             schema_xml,
@@ -812,13 +867,15 @@ impl TdmlRunner {
             // ValidationMode::Off and allow_unexpected_val_errs=true apply since execution never ran.
             Self::finalize_diagnostic_outcome(
                 tc,
-                &compile_warnings,
-                &[],
-                suppressed_warnings,
-                &[],
-                ValidationMode::Off,
-                true,
-                initial,
+                DiagnosticOutcomeInputs {
+                    schema_warnings: &compile_warnings,
+                    runtime_warnings: &[],
+                    suppressed_warnings,
+                    val_errs: &[],
+                    val_mode: ValidationMode::Off,
+                    allow_unexpected_val_errs: true,
+                    initial,
+                },
             )
         } else if matches_upstream_defect(&tc.name, UpstreamDefectKind::ExpectedSchemaError, &e) {
             // Positive test whose upstream fixture erroneously expects success despite an invalid schema.
@@ -863,17 +920,18 @@ impl TdmlRunner {
     /// - [DFDL 1.0 §12.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570144)
     /// - [DFDL 1.0 §22](https://daffodil.apache.org/docs/dfdl/#_Toc62570232)
     /// - [Apache Daffodil TDML](https://daffodil.apache.org/tdml/)
-    #[allow(clippy::too_many_arguments)]
-    fn run_single_test_case(
-        suite: &TdmlTestSuite,
-        tc: &TdmlTestCase,
-        default_schema_xml: &str,
-        base_dir: Option<&std::path::Path>,
-        missing_property_policy: dfdl_schema::MissingPropertyPolicy,
-        file_cache: &mut std::collections::BTreeMap<std::path::PathBuf, String>,
-        schema_cache: &mut SchemaCompileCache,
-        report: &mut TdmlReport,
-    ) {
+    fn run_single_test_case(suite: &TdmlTestSuite, tc: &TdmlTestCase, env: &mut RunCaseEnv<'_>) {
+        let RunCaseEnv {
+            default_schema_xml,
+            base_dir,
+            missing_property_policy,
+            file_cache,
+            schema_cache,
+            report,
+        } = env;
+        let default_schema_xml = *default_schema_xml;
+        let base_dir = *base_dir;
+        let missing_property_policy = *missing_property_policy;
         // Resolve embedded or external schema XML; only fall back to default_schema_xml if model is omitted.
         // Note: if tc.model is Some(...) and resolution fails, do NOT fall back to default_schema_xml.
         let mut res = resolve_case_schema_and_dirs(suite, tc, base_dir, file_cache);
@@ -886,7 +944,10 @@ impl TdmlRunner {
         }) else {
             // Missing explicit model file: synthesize a Daffodil-compatible SDE message for error matching.
             let model_name = tc.model.as_deref().unwrap_or("<none>");
-            let msg = format!("Schema Definition Error: Schema file '{}' was not found", model_name);
+            let msg = format!(
+                "Schema Definition Error: Schema file '{}' was not found",
+                model_name
+            );
             Self::record_fixture_load_error(report, tc, &msg);
             return;
         };
@@ -902,7 +963,13 @@ impl TdmlRunner {
         };
 
         // Merge suite defaultConfig, case-level defineConfig, tunables, and external variable bindings.
-        let mut cfg = load_case_config_tunables_and_bindings(suite, tc, base_dir);
+        let mut cfg = match load_case_config_tunables_and_bindings(suite, tc, base_dir) {
+            Ok(c) => c,
+            Err(msg) => {
+                Self::record_fixture_load_error(report, tc, &msg);
+                return;
+            }
+        };
         cfg.missing_property_policy = missing_property_policy;
         let schema = match Self::compile_case_schema(
             suite,
@@ -910,10 +977,12 @@ impl TdmlRunner {
             inferred_root.as_deref(),
             res.schema_source_name.as_deref(),
             &cfg,
-            base_dir,
-            &mut res.resolved_dirs,
-            file_cache,
-            schema_cache,
+            &mut CompileSchemaState {
+                base_dir,
+                resolved_dirs: &mut res.resolved_dirs,
+                file_cache,
+                schema_cache,
+            },
         ) {
             Ok(s) => s,
             Err((e, compile_warnings)) => {
@@ -1027,16 +1096,23 @@ impl TdmlRunner {
         }
         // Negative cases may intentionally supply malformed document parts to assert TDML/parse errors.
         let err_msg = e.to_string();
-        if matches_error_strings(&err_msg, &tc.expected_errors, tc.errors_match, tc.ignore_case) {
+        if matches_error_strings(
+            &err_msg,
+            &tc.expected_errors,
+            tc.errors_match,
+            tc.ignore_case,
+        ) {
             Self::finalize_diagnostic_outcome(
                 tc,
-                schema.warnings(),
-                &[],
-                suppressed_warnings,
-                &[],
-                ValidationMode::Off,
-                true,
-                (None, false),
+                DiagnosticOutcomeInputs {
+                    schema_warnings: schema.warnings(),
+                    runtime_warnings: &[],
+                    suppressed_warnings,
+                    val_errs: &[],
+                    val_mode: ValidationMode::Off,
+                    allow_unexpected_val_errs: true,
+                    initial: (None, false),
+                },
             )
         } else {
             CaseOutcome::Failed(format!(
@@ -1119,11 +1195,8 @@ impl TdmlRunner {
         // Setting bit_limit to total_bits prevents the parser from reading trailing zero-padding bits
         // at the end of the final byte when total_bits is not a multiple of 8.
         let src = SliceByteSource::new(&doc_bytes);
-        let mut reader = BitReader::new(
-            src,
-            BitOrder::MostSignificantBitFirst,
-            ByteOrder::BigEndian,
-        );
+        let mut reader =
+            BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         reader.set_bit_limit(Some(total_bits));
 
         // Construct ParserEngine and apply external variables, validation mode, and tunables.
@@ -1139,10 +1212,16 @@ impl TdmlRunner {
             }
         }
         // Configure runtime validation (Off/Limited/Full), warning escalation, and coercion policy.
+        // Enable the opt-in millisecond truncation tunable for cataloged upstream ICU4J fixtures
+        // and mark those runs transparently under `xfailed`.
+        let auto_millis_defect = !cfg.truncate_datetime_to_millis
+            && is_upstream_defect(&tc.name, UpstreamDefectKind::DaffodilMillisDateTimeFixture);
+        let eff_truncate_millis = cfg.truncate_datetime_to_millis || auto_millis_defect;
         let val_mode = CaseConfig::validation_mode(tc);
         parser.set_validation_mode(val_mode);
         parser.set_escalate_warnings(cfg.escalate_warnings);
         parser.set_allow_expression_result_coercion(cfg.allow_expression_result_coercion);
+        parser.set_truncate_datetime_to_millis(eff_truncate_millis);
 
         // Defer external variable errors into parse_res so negative tests can match them cleanly.
         let parse_res = if let Some(e) = ext_var_err {
@@ -1178,12 +1257,8 @@ impl TdmlRunner {
                     // Strip DFDL hidden groups before validation/infoset comparison/roundtrip.
                     // Hidden sequences exist only to drive physical framing/length expressions.
                     let public_doc = doc.strip_hidden();
-                    let (mut outcome_failure, mut used_xfailed) = Self::check_test_validation_errors(
-                        tc,
-                        &val_errs,
-                        val_mode,
-                        false,
-                    );
+                    let (mut outcome_failure, mut used_xfailed) =
+                        Self::check_test_validation_errors(tc, &val_errs, val_mode, false);
                     // Check compile + runtime warnings only if validation checks succeeded.
                     if outcome_failure.is_none() {
                         let (warn_fail, warn_xf) = Self::check_test_warnings(
@@ -1209,6 +1284,8 @@ impl TdmlRunner {
                                 escalate_warnings: cfg.escalate_warnings,
                                 allow_expression_result_coercion: cfg
                                     .allow_expression_result_coercion,
+                                truncate_datetime_to_millis: eff_truncate_millis,
+                                auto_millis_defect,
                                 is_lsbf: Self::doc_is_lsbf(tc, schema),
                                 allow_byte_pad_for_doc,
                                 doc_bytes: &doc_bytes,
@@ -1340,13 +1417,15 @@ impl TdmlRunner {
                     // ValidationMode is passed as configured, with allow_unexpected_val_errs=true.
                     Self::finalize_diagnostic_outcome(
                         tc,
-                        schema.warnings(),
-                        parser.warnings(),
-                        &cfg.suppressed_warnings,
-                        parser.validation_errors(),
-                        val_mode,
-                        true,
-                        initial,
+                        DiagnosticOutcomeInputs {
+                            schema_warnings: schema.warnings(),
+                            runtime_warnings: parser.warnings(),
+                            suppressed_warnings: &cfg.suppressed_warnings,
+                            val_errs: parser.validation_errors(),
+                            val_mode,
+                            allow_unexpected_val_errs: true,
+                            initial,
+                        },
                     )
                 }
             }
@@ -1453,13 +1532,15 @@ impl TdmlRunner {
                     // Negative infoset-parse test matched; check schema warnings before finalizing.
                     return Self::finalize_diagnostic_outcome(
                         tc,
-                        schema.warnings(),
-                        &[],
-                        &cfg.suppressed_warnings,
-                        &[],
-                        ValidationMode::Off,
-                        true,
-                        (None, false),
+                        DiagnosticOutcomeInputs {
+                            schema_warnings: schema.warnings(),
+                            runtime_warnings: &[],
+                            suppressed_warnings: &cfg.suppressed_warnings,
+                            val_errs: &[],
+                            val_mode: ValidationMode::Off,
+                            allow_unexpected_val_errs: true,
+                            initial: (None, false),
+                        },
                     );
                 } else {
                     // Infoset parsing failed, but the error did not match expected_errors.
@@ -1557,6 +1638,8 @@ impl TdmlRunner {
                         suppressed_warnings: &cfg.suppressed_warnings,
                         escalate_warnings: cfg.escalate_warnings,
                         allow_expression_result_coercion: cfg.allow_expression_result_coercion,
+                        truncate_datetime_to_millis: cfg.truncate_datetime_to_millis,
+                        auto_millis_defect: false,
                         is_lsbf: Self::doc_is_lsbf(tc, schema),
                         allow_byte_pad_for_doc,
                         doc_bytes: &doc_bytes,
@@ -1571,7 +1654,9 @@ impl TdmlRunner {
                         cfg.delim_enc_defect,
                     ))
                 }
-                Err(e) => CaseOutcome::Failed(format!("Test '{}' unparse failed: {:?}", tc.name, e)),
+                Err(e) => {
+                    CaseOutcome::Failed(format!("Test '{}' unparse failed: {:?}", tc.name, e))
+                }
             }
         } else if let Err(ref e) = unparse_res {
             // Negative unparser test case where unparse aborted with an error.
@@ -1596,13 +1681,15 @@ impl TdmlRunner {
             // Reconcile any schema/unparser warnings and validation errors collected before abort.
             Self::finalize_diagnostic_outcome(
                 tc,
-                schema.warnings(),
-                unparser.warnings(),
-                &cfg.suppressed_warnings,
-                unparser.validation_errors(),
-                val_mode,
-                true,
-                initial,
+                DiagnosticOutcomeInputs {
+                    schema_warnings: schema.warnings(),
+                    runtime_warnings: unparser.warnings(),
+                    suppressed_warnings: &cfg.suppressed_warnings,
+                    val_errs: unparser.validation_errors(),
+                    val_mode,
+                    allow_unexpected_val_errs: true,
+                    initial,
+                },
             )
         } else {
             // Negative unparser test case where unparse returned Ok: check if the test expects
@@ -1641,13 +1728,15 @@ impl TdmlRunner {
                     // Output mismatch satisfied the TDML error expectation; verify warnings/validation too.
                     return Self::finalize_diagnostic_outcome(
                         tc,
-                        schema.warnings(),
-                        &unparser_warnings,
-                        &cfg.suppressed_warnings,
-                        val_errs,
-                        val_mode,
-                        true,
-                        (None, false),
+                        DiagnosticOutcomeInputs {
+                            schema_warnings: schema.warnings(),
+                            runtime_warnings: &unparser_warnings,
+                            suppressed_warnings: &cfg.suppressed_warnings,
+                            val_errs,
+                            val_mode,
+                            allow_unexpected_val_errs: true,
+                            initial: (None, false),
+                        },
                     );
                 }
             }

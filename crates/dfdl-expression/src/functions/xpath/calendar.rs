@@ -36,14 +36,14 @@ extern crate alloc;
 use alloc::format;
 
 use super::super::FnCallCtx;
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::helpers::*;
+use dfdl_core::util::get_checked;
 use dfdl_infoset::value::DfdlValue;
 use dfdl_infoset::{CalendarDate, CalendarDateTime, CalendarTime, IsoStackBuf};
-use dfdl_core::kernel::shared::iso_calendar::{
+use dfdl_kernel::shared::iso_calendar::{
     days_to_ymd, parse_xsd_tz_offset_minutes, split_xsd_tz_suffix, ymd_to_days,
 };
-use dfdl_core::util::get_checked;
+use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 
 /// Formats binary seconds and nanoseconds as an XPath `xs:decimal` (`DfdlValue::Decimal`).
 ///
@@ -200,11 +200,24 @@ pub(super) fn eval(call: &FnCallCtx<'_>, args: &[DfdlValue]) -> Option<DFDLResul
                     // Neither operand has a timezone: produce an unzoned `xs:dateTime`.
                     (None, None) => "",
                 };
-                // Join date base, `'T'` separator, time base, and reconciled timezone suffix.
-                Ok(DfdlValue::DateTime(CalendarDateTime::parse_or_raw(&format!(
-                    "{}T{}{}",
-                    d_base, t_base, tz
-                ))))
+                // Normalize `24:00:00(.0+)?` to `00:00:00` on the same day per XSD 1.0 §3.2.8.
+                let norm_t_base = if let Some(after_24) = t_base.strip_prefix("24:00:00") {
+                    let zero_frac = after_24.is_empty()
+                        || after_24
+                            .strip_prefix('.')
+                            .is_some_and(|f| !f.is_empty() && f.bytes().all(|b| b == b'0'));
+                    if zero_frac {
+                        format!("00:00:00{}", after_24)
+                    } else {
+                        alloc::string::String::from(t_base)
+                    }
+                } else {
+                    alloc::string::String::from(t_base)
+                };
+                // Join date base, `'T'` separator, normalized time base, and reconciled timezone suffix.
+                Ok(DfdlValue::DateTime(CalendarDateTime::parse_or_raw(
+                    &format!("{}T{}{}", d_base, norm_t_base, tz),
+                )))
             }
             "year-from-date" | "month-from-date" | "day-from-date" => {
                 // Single `xs:date` operand (arity already checked by `xpath::arity`).
@@ -238,7 +251,11 @@ pub(super) fn eval(call: &FnCallCtx<'_>, args: &[DfdlValue]) -> Option<DFDLResul
                     if let DfdlValue::DateTime(CalendarDateTime::Binary(bdt)) = arg {
                         let (ry, rm, rd) = binary_datetime_ymd(*bdt);
                         // Normalize midnight hour `24` to `0` to match XPath `hours-from-dateTime`.
-                        let eff_h = if bdt.hour == 24 { 0 } else { i64::from(bdt.hour) };
+                        let eff_h = if bdt.hour == 24 {
+                            0
+                        } else {
+                            i64::from(bdt.hour)
+                        };
                         (
                             ry,
                             rm,
@@ -269,11 +286,12 @@ pub(super) fn eval(call: &FnCallCtx<'_>, args: &[DfdlValue]) -> Option<DFDLResul
                 let arg = get_checked(args, 0)?;
                 // Binary fast path reads fields directly; `24:00:00(.0*)` normalizes hour to `0`.
                 let (hh, mm, ss) = if let DfdlValue::Time(CalendarTime::Binary(bt)) = arg {
-                    let eff_h = if bt.hour == 24 && bt.minute == 0 && bt.second == 0 && bt.nanos == 0 {
-                        0
-                    } else {
-                        i64::from(bt.hour)
-                    };
+                    let eff_h =
+                        if bt.hour == 24 && bt.minute == 0 && bt.second == 0 && bt.nanos == 0 {
+                            0
+                        } else {
+                            i64::from(bt.hour)
+                        };
                     (
                         eff_h,
                         i64::from(bt.minute),

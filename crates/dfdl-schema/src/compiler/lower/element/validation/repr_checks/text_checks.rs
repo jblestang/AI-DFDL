@@ -120,7 +120,7 @@ impl SchemaCompiler<'_> {
             .unwrap_or("standard");
         // --- Phase 1: Zoned text number validation (DFDL 1.0 §13.9) ---
         if text_number_rep == "zoned"
-            && resolved_props.representation == dfdl_core::schema::types::Representation::Text
+            && resolved_props.representation == dfdl_sir::types::Representation::Text
         {
             // Zoned constraints apply only to simple-typed elements.
             if let CompiledType::Simple(ref st) = compiled_type {
@@ -140,13 +140,8 @@ impl SchemaCompiler<'_> {
                     // Zoned overpunch embeds the sign in a single 8-bit character unit;
                     // reject sub-byte encodings (< 8 bits/char) and 16/32-bit UTF encodings.
                     if resolved_props.encoding.is_sub_byte()
-                        || matches!(
-                            resolved_props.encoding,
-                            dfdl_core::encoding::EncodingKind::Utf16Be
-                                | dfdl_core::encoding::EncodingKind::Utf16Le
-                                | dfdl_core::encoding::EncodingKind::Utf32Be
-                                | dfdl_core::encoding::EncodingKind::Utf32Le
-                        )
+                        || resolved_props.encoding.is_utf16()
+                        || resolved_props.encoding.is_utf32()
                     {
                         // Report the incompatible resolved encoding and element name.
                         let msg = alloc::format!(
@@ -189,9 +184,13 @@ impl SchemaCompiler<'_> {
                                 .unwrap_or("");
                             // Read resolved `textNumberCheckPolicy` directly so default matches `dfdl-core` (`"lax"`).
                             let is_lax = resolved_props.text_number_check_policy
-                                == dfdl_core::schema::types::TextNumberCheckPolicy::Lax;
+                                == dfdl_sir::types::TextNumberCheckPolicy::Lax;
                             // Under strict policy unsigned numbers cannot carry a sign; under lax, '+' is required if patterned.
-                            if is_lax && !pat.is_empty() && !pat.starts_with('+') && !pat.ends_with('+') {
+                            if is_lax
+                                && !pat.is_empty()
+                                && !pat.starts_with('+')
+                                && !pat.ends_with('+')
+                            {
                                 return Err(DFDLError::new_static(
                                     DFDLErrorKind::SchemaDefinition,
                                     "Schema Definition Error: textNumberPattern must have '+' at the beginning or end for unsigned numbers with textNumberRep='zoned'",
@@ -207,7 +206,7 @@ impl SchemaCompiler<'_> {
 
         // --- Phase 2: Standard text number validation (DFDL 1.0 §13.6) ---
         // Skip computed elements (`inputValueCalc`) since they have no physical text representation.
-        if resolved_props.representation == dfdl_core::schema::types::Representation::Text
+        if resolved_props.representation == dfdl_sir::types::Representation::Text
             && resolved_props.input_value_calc_prop.is_none()
             && text_number_rep == "standard"
         {
@@ -239,7 +238,8 @@ impl SchemaCompiler<'_> {
                 };
                 // Enforce a defined, non-empty decimal separator when required.
                 if requires_decimal_sep {
-                    let dec_sep = elem_scope.get_property(PropertyKey::TextStandardDecimalSeparator);
+                    let dec_sep =
+                        elem_scope.get_property(PropertyKey::TextStandardDecimalSeparator);
                     // Both missing (`None`) and empty (`Some("")`) separators fail parsing/unparsing.
                     if dec_sep.is_none_or(|s| s.is_empty()) {
                         let msg = alloc::format!(
@@ -326,7 +326,7 @@ impl SchemaCompiler<'_> {
                 if st.is_numeric()
                     && resolved_props.text_number_rounding_explicit()
                     && resolved_props.text_number_rounding_mode()
-                        != dfdl_core::schema::types::TextNumberRoundingMode::RoundUnnecessary
+                        != dfdl_sir::types::TextNumberRoundingMode::RoundUnnecessary
                 {
                     if let Some(inc_str) = resolved_props.text_number_rounding_increment() {
                         // Trim surrounding XML whitespace before numeric parsing.

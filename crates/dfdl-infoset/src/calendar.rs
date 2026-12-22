@@ -24,7 +24,7 @@
 //!
 //! # Normative References
 //!
-//! - [DFDL 1.0 §4.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570050) (DFDL Infoset simple values)
+//! - [DFDL 1.0 §4.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570051) (DFDL Infoset Element Information Item simple values)
 //! - [DFDL 1.0 §5.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570057) (Simple types: `xs:date`, `xs:time`, `xs:dateTime`)
 //! - [DFDL 1.0 §13.11](https://daffodil.apache.org/docs/dfdl/#_Toc62570173) (Calendar properties for text and binary representations)
 //! - [DFDL 1.0 §13.11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570175) (Binary calendar representation)
@@ -198,7 +198,9 @@ impl CalendarTz {
             return None;
         }
         // Convert hours and minutes to total signed minutes using saturating/checked math.
-        let abs_total = i16::from(hh).saturating_mul(60).saturating_add(i16::from(mm));
+        let abs_total = i16::from(hh)
+            .saturating_mul(60)
+            .saturating_add(i16::from(mm));
         let total = match sign_b {
             b'+' => abs_total,
             b'-' => abs_total.checked_neg()?,
@@ -405,8 +407,10 @@ impl IsoStackBuf {
     /// - `val`: Two-digit integer component (month, day, hour, minute, second, or tz field).
     #[inline]
     fn push_2d(&mut self, val: u8) {
-        self.push_byte(b'0'.saturating_add(val / 10));
-        self.push_byte(b'0'.saturating_add(val % 10));
+        // Mask modulo 100 so even out-of-range public `Binary*` fields emit only ASCII digits.
+        let v = val % 100;
+        self.push_byte(b'0'.saturating_add(v / 10));
+        self.push_byte(b'0'.saturating_add(v % 10));
     }
 
     /// Formats a proleptic year into `buf` using XML Schema canonical rules.
@@ -567,7 +571,7 @@ impl BinaryDateTime {
 ///
 /// # Normative References
 ///
-/// - [DFDL 1.0 §4.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570050) (DFDL Infoset simple values)
+/// - [DFDL 1.0 §4.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570051) (DFDL Infoset Element Information Item simple values)
 /// - [DFDL 1.0 §5.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570057) (`xs:date` type)
 /// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/) (`date` datatype)
 #[derive(Clone, Debug)]
@@ -585,7 +589,7 @@ pub enum CalendarDate {
 ///
 /// # Normative References
 ///
-/// - [DFDL 1.0 §4.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570050) (DFDL Infoset simple values)
+/// - [DFDL 1.0 §4.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570051) (DFDL Infoset Element Information Item simple values)
 /// - [DFDL 1.0 §5.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570057) (`xs:time` type)
 /// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/) (`time` datatype)
 #[derive(Clone, Debug)]
@@ -603,7 +607,7 @@ pub enum CalendarTime {
 ///
 /// # Normative References
 ///
-/// - [DFDL 1.0 §4.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570050) (DFDL Infoset simple values)
+/// - [DFDL 1.0 §4.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570051) (DFDL Infoset Element Information Item simple values)
 /// - [DFDL 1.0 §5.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570057) (`xs:dateTime` type)
 /// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/) (`dateTime` datatype)
 #[derive(Clone, Debug)]
@@ -637,9 +641,35 @@ impl CalendarDate {
         })
     }
 
+    /// Fallibly allocates a boxed `str` copy for `Raw` calendar fallback values.
+    #[inline]
+    fn try_box_str(s: &str) -> dfdl_types::error::DFDLResult<Box<str>> {
+        let mut out = String::new();
+        out.try_reserve(s.len()).map_err(|_| {
+            dfdl_types::error::DFDLError::new_static(
+                dfdl_types::error::DFDLErrorKind::ImplementationLimit,
+                "Out of memory storing raw calendar value",
+            )
+        })?;
+        out.push_str(s);
+        Ok(out.into_boxed_str())
+    }
+
+    /// Fallibly parses a lexical `xs:date` into `Binary` (zero heap allocation) or `Raw`.
+    ///
+    /// # Errors
+    /// Returns `DFDLErrorKind::ImplementationLimit` if allocating the `Raw` fallback string fails.
+    pub fn try_parse_or_raw(s: &str) -> dfdl_types::error::DFDLResult<Self> {
+        match parse_binary_date(s) {
+            Some(b) => Ok(Self::Binary(b)),
+            None => Ok(Self::Raw(Self::try_box_str(s)?)),
+        }
+    }
+
     /// Parses a lexical `xs:date` into `Binary` (zero heap allocation) or preserves `s` in `Raw`.
     ///
     /// Only inputs whose round-trip formatting matches `s` byte-for-byte are stored as `Binary`.
+    /// Callers requiring explicit OOM propagation should prefer [`Self::try_parse_or_raw`].
     ///
     /// # Arguments
     ///
@@ -738,7 +768,20 @@ impl CalendarTime {
         })
     }
 
+    /// Fallibly parses a lexical `xs:time` into `Binary` (zero heap allocation) or `Raw`.
+    ///
+    /// # Errors
+    /// Returns `DFDLErrorKind::ImplementationLimit` if allocating the `Raw` fallback string fails.
+    pub fn try_parse_or_raw(s: &str) -> dfdl_types::error::DFDLResult<Self> {
+        match parse_binary_time(s) {
+            Some(b) => Ok(Self::Binary(b)),
+            None => Ok(Self::Raw(CalendarDate::try_box_str(s)?)),
+        }
+    }
+
     /// Parses a lexical `xs:time` into `Binary` (zero heap allocation) or preserves `s` in `Raw`.
+    ///
+    /// Callers requiring explicit OOM propagation should prefer [`Self::try_parse_or_raw`].
     ///
     /// # Arguments
     ///
@@ -846,7 +889,20 @@ impl CalendarDateTime {
         })
     }
 
+    /// Fallibly parses a lexical `xs:dateTime` into `Binary` (zero heap allocation) or `Raw`.
+    ///
+    /// # Errors
+    /// Returns `DFDLErrorKind::ImplementationLimit` if allocating the `Raw` fallback string fails.
+    pub fn try_parse_or_raw(s: &str) -> dfdl_types::error::DFDLResult<Self> {
+        match parse_binary_datetime(s) {
+            Some(b) => Ok(Self::Binary(b)),
+            None => Ok(Self::Raw(CalendarDate::try_box_str(s)?)),
+        }
+    }
+
     /// Parses a lexical `xs:dateTime` into `Binary` (zero heap allocation) or preserves `s` in `Raw`.
+    ///
+    /// Callers requiring explicit OOM propagation should prefer [`Self::try_parse_or_raw`].
     ///
     /// # Arguments
     ///
@@ -972,8 +1028,13 @@ impl PartialEq for CalendarDate {
     #[inline]
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
-            // Fast path: canonical `BinaryDate` fields are 1-to-1 with lexical spellings.
-            (Self::Binary(a), Self::Binary(b)) => a == b,
+            // Fast path: match `push_2d`'s `% 100` formatting so all bit patterns obey `Eq`/`Hash`.
+            (Self::Binary(a), Self::Binary(b)) => {
+                a.year == b.year
+                    && a.month % 100 == b.month % 100
+                    && a.day % 100 == b.day % 100
+                    && a.tz == b.tz
+            }
             _ => {
                 // Mixed or `Raw` comparisons format `Binary` onto the stack without heap allocation.
                 let mut ba = IsoStackBuf::new();
@@ -992,8 +1053,40 @@ impl PartialOrd for CalendarDate {
         Some(self.cmp(other))
     }
 }
+/// Truncates `nanos` to the top `frac_digits` decimal digits so `BinaryTime`/`BinaryDateTime`
+/// equality stays strictly consistent with `Display`, `Raw`, and `Hash` even when public
+/// `nanos` contains extra trailing digits past `frac_digits`.
+#[inline]
+const fn canonical_frac(nanos: u32, frac_digits: u8) -> (u32, u8) {
+    if frac_digits == 0 || frac_digits > 9 {
+        return (0, 0);
+    }
+    let scale = match frac_digits {
+        1 => 100_000_000,
+        2 => 10_000_000,
+        3 => 1_000_000,
+        4 => 100_000,
+        5 => 10_000,
+        6 => 1_000,
+        7 => 100,
+        8 => 10,
+        _ => 1,
+    };
+    // Reduce mod 10^9 to match `IsoStackBuf::push_frac`, which emits only the lowest 9 digits.
+    let nanos_mod = nanos % 1_000_000_000;
+    let scaled = match nanos_mod.checked_div(scale) {
+        Some(v) => v,
+        None => 0,
+    };
+    (scaled, frac_digits)
+}
+
 impl Ord for CalendarDate {
-    /// Orders `CalendarDate` values lexicographically by their canonical or raw string representation.
+    /// Orders `CalendarDate` values **lexicographically** by their canonical or raw string form.
+    ///
+    /// **Warning**: This is NOT chronological ordering (BCE years, 5-digit years, and mixed
+    /// timezone offsets do not sort chronologically as strings). Suitable for `BTreeMap` keys;
+    /// use `iso_calendar::calendar_to_utc_instant` for chronological comparisons.
     #[inline]
     fn cmp(&self, other: &Self) -> Ordering {
         let mut ba = IsoStackBuf::new();
@@ -1027,8 +1120,16 @@ impl PartialEq for CalendarTime {
     #[inline]
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
-            // Fast path: canonical `BinaryTime` fields uniquely determine formatted output.
-            (Self::Binary(a), Self::Binary(b)) => a == b,
+            // Fast path: compare canonicalized fields so extra `nanos` digits past `frac_digits`
+            // never violate `Eq`/`Hash` transitivity with `Raw`.
+            (Self::Binary(a), Self::Binary(b)) => {
+                a.hour % 100 == b.hour % 100
+                    && a.minute % 100 == b.minute % 100
+                    && a.second % 100 == b.second % 100
+                    && a.tz == b.tz
+                    && canonical_frac(a.nanos, a.frac_digits)
+                        == canonical_frac(b.nanos, b.frac_digits)
+            }
             _ => {
                 let mut ba = IsoStackBuf::new();
                 let mut bb = IsoStackBuf::new();
@@ -1047,7 +1148,11 @@ impl PartialOrd for CalendarTime {
     }
 }
 impl Ord for CalendarTime {
-    /// Orders `CalendarTime` values lexicographically by their formatted or raw string form.
+    /// Orders `CalendarTime` values **lexicographically** by their formatted or raw string form.
+    ///
+    /// **Warning**: This is NOT chronological ordering (mixed timezone offsets do not sort
+    /// chronologically as strings). Suitable for `BTreeMap` keys; use
+    /// `iso_calendar::calendar_to_utc_instant` for chronological comparisons.
     #[inline]
     fn cmp(&self, other: &Self) -> Ordering {
         let mut ba = IsoStackBuf::new();
@@ -1081,8 +1186,19 @@ impl PartialEq for CalendarDateTime {
     #[inline]
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
-            // Fast path: canonical `BinaryDateTime` fields are 1-to-1 with lexical output.
-            (Self::Binary(a), Self::Binary(b)) => a == b,
+            // Fast path: compare canonicalized fields so extra `nanos` digits past `frac_digits`
+            // never violate `Eq`/`Hash` transitivity with `Raw`.
+            (Self::Binary(a), Self::Binary(b)) => {
+                a.year == b.year
+                    && a.month % 100 == b.month % 100
+                    && a.day % 100 == b.day % 100
+                    && a.hour % 100 == b.hour % 100
+                    && a.minute % 100 == b.minute % 100
+                    && a.second % 100 == b.second % 100
+                    && a.tz == b.tz
+                    && canonical_frac(a.nanos, a.frac_digits)
+                        == canonical_frac(b.nanos, b.frac_digits)
+            }
             _ => {
                 let mut ba = IsoStackBuf::new();
                 let mut bb = IsoStackBuf::new();
@@ -1101,7 +1217,11 @@ impl PartialOrd for CalendarDateTime {
     }
 }
 impl Ord for CalendarDateTime {
-    /// Orders `CalendarDateTime` values lexicographically by their formatted or raw string form.
+    /// Orders `CalendarDateTime` values **lexicographically** by their formatted or raw string form.
+    ///
+    /// **Warning**: This is NOT chronological ordering (BCE years, 5-digit years, and mixed
+    /// timezone offsets do not sort chronologically as strings). Suitable for `BTreeMap` keys;
+    /// use `iso_calendar::calendar_to_utc_instant` for chronological comparisons.
     #[inline]
     fn cmp(&self, other: &Self) -> Ordering {
         let mut ba = IsoStackBuf::new();
@@ -1151,9 +1271,10 @@ fn parse_2ascii(b0: u8, b1: u8) -> Option<u8> {
 
 /// Parses the timezone-stripped core of an XSD `xs:date` (`[-]YYYY+-MM-DD`).
 ///
-/// Enforces canonical year formatting (at least 4 ASCII digits, no superfluous leading zeros
-/// on 5+ digit years, no negative zero `"-0000"`, and year within `-i32::MAX..=i32::MAX`),
-/// 2-digit month in `1..=12`, and 2-digit day in `1..=31`.
+/// Enforces strict XSD 1.0 date rules via `parse_xsd_date_core_fields`: at least 4 ASCII year
+/// digits (no superfluous leading zeros on 5+ digit years, forbids both `"0000"` and `"-0000"`,
+/// year within `-i32::MAX..=i32::MAX`), 2-digit month in `1..=12`, and proleptic Gregorian
+/// month-length / leap-year day validation.
 ///
 /// # Arguments
 ///
@@ -1167,43 +1288,13 @@ fn parse_2ascii(b0: u8, b1: u8) -> Option<u8> {
 ///
 /// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/) (`date` lexical rules)
 fn parse_binary_date_core(core: &str) -> Option<(i32, u8, u8)> {
-    // Strip at most one leading `'-'` sign so negative years split cleanly into `Y-M-D`.
-    let is_neg = core.starts_with('-');
-    let abs_d = core.strip_prefix('-').unwrap_or(core);
-    let mut parts = abs_d.split('-');
-    // Require exact 3 hyphen-delimited segments with no trailing fourth segment.
-    let (Some(y_s), Some(m_s), Some(d_s), None) =
-        (parts.next(), parts.next(), parts.next(), parts.next())
-    else {
-        return None;
-    };
-    // Reject short years (`< 4` digits), non-digits (`+`, spaces), and over-padded 5+ digit years.
-    if y_s.len() < 4
-        || !y_s.bytes().all(|b| b.is_ascii_digit())
-        || (y_s.len() > 4 && y_s.starts_with('0'))
-    {
-        return None;
-    }
+    // Reuse the single XSD 1.0 date validator (rejects year 0000, non-leap Feb 29, and invalid days).
+    let (is_neg, y_s, month, day) = crate::iso_calendar::parse_xsd_date_core_fields(core, false)?;
     let abs_y = y_s.parse::<i32>().ok()?;
-    // Proleptic year zero is formatted as `"0000"`; `"-0000"` is invalid in XSD/ISO-8601.
-    if is_neg && abs_y == 0 {
-        return None;
-    }
-    // Negate via `checked_neg` (always succeeds here since `abs_y <= i32::MAX`).
     let year = if is_neg { abs_y.checked_neg()? } else { abs_y };
-    let [m0, m1] = *m_s.as_bytes() else {
-        return None;
-    };
-    let [d0, d1] = *d_s.as_bytes() else {
-        return None;
-    };
-    let month = parse_2ascii(m0, m1)?;
-    let day = parse_2ascii(d0, d1)?;
-    // Validate 1-based month and day bounds (calendar-specific month lengths stay untouched).
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
-        return None;
-    }
-    Some((year, month, day))
+    let month_u8 = u8::try_from(month).ok()?;
+    let day_u8 = u8::try_from(day).ok()?;
+    Some((year, month_u8, day_u8))
 }
 
 /// Parses the timezone-stripped core of an XSD `xs:time` (`HH:MM:SS[.f{1,9}]`).
@@ -1382,8 +1473,14 @@ mod tests {
 
         // Act & Assert: format zero-allocation binary constructors into a shared stack buffer.
         let mut buf = IsoStackBuf::new();
-        assert_eq!(CalendarDate::from_ymd(2026, 12, 18).as_str_in(&mut buf), "2026-12-18");
-        assert_eq!(CalendarTime::from_hms(7, 5, 9).as_str_in(&mut buf), "07:05:09");
+        assert_eq!(
+            CalendarDate::from_ymd(2026, 12, 18).as_str_in(&mut buf),
+            "2026-12-18"
+        );
+        assert_eq!(
+            CalendarTime::from_hms(7, 5, 9).as_str_in(&mut buf),
+            "07:05:09"
+        );
         assert_eq!(
             CalendarDateTime::from_ymdhms(1970, 1, 1, 0, 0, 0).as_str_in(&mut buf),
             "1970-01-01T00:00:00"
@@ -1398,7 +1495,7 @@ mod tests {
         // Canonical dates that must fit in `BinaryDate` and round-trip verbatim.
         let cases_date = [
             "2024-02-29",
-            "0000-01-01",
+            "-0001-02-29",
             "-0001-12-31",
             "12000-01-02Z",
             "2024-05-01+02:00",
@@ -1413,8 +1510,18 @@ mod tests {
             assert_eq!(parsed.to_iso_string(), s);
         }
 
-        // Malformed, padded, negative-zero, and out-of-range dates that must fall back to `Raw`.
-        for raw in ["", " 2024-05-01", "02024-01-01", "-0000-01-01", "2024-13-01", "not-a-date"] {
+        // Malformed, year-0000, non-leap Feb 29, padded, negative-zero, and out-of-range dates -> `Raw`.
+        for raw in [
+            "",
+            " 2024-05-01",
+            "0000-01-01",
+            "-0004-02-29",
+            "2024-02-31",
+            "02024-01-01",
+            "-0000-01-01",
+            "2024-13-01",
+            "not-a-date",
+        ] {
             let parsed = CalendarDate::parse_or_raw(raw);
             assert!(parsed.as_binary().is_none(), "expected Raw for {raw:?}");
             assert_eq!(parsed.to_iso_string(), raw);
@@ -1438,16 +1545,23 @@ mod tests {
         }
 
         // Invalid times (`24:00:01`, `24:00:00.1`, `25:00:00`, trailing `.`, 10+ frac digits) -> `Raw`.
-        for raw in ["", "12:00:00.", "12:00:00.1234567890", "24:00:01", "24:00:00.1", "25:00:00"] {
+        for raw in [
+            "",
+            "12:00:00.",
+            "12:00:00.1234567890",
+            "24:00:01",
+            "24:00:00.1",
+            "25:00:00",
+        ] {
             let parsed = CalendarTime::parse_or_raw(raw);
             assert!(parsed.as_binary().is_none(), "expected Raw for {raw:?}");
             assert_eq!(parsed.to_iso_string(), raw);
         }
 
-        // Canonical dateTimes combining negative years, `24:00:00`, fractional zeros, and +/-00:00.
+        // Canonical dateTimes combining XSD 1.0 negative leap year `-0001`, `24:00:00`, fractional zeros, and +/-00:00.
         let cases_dt = [
             "1970-01-01T00:00:00Z",
-            "-0004-02-29T24:00:00.000-05:00",
+            "-0001-02-29T24:00:00.000-05:00",
             "2026-12-18T06:44:01.005+00:00",
             "2026-12-18T06:44:01.005-00:00",
         ];
@@ -1456,6 +1570,59 @@ mod tests {
             assert!(parsed.as_binary().is_some(), "expected Binary for {s}");
             assert_eq!(parsed.to_iso_string(), s);
         }
+        // XSD 1.0 forbids year 0 and `-0004-02-29`; preserved losslessly in `Raw`.
+        let non_leap = CalendarDateTime::parse_or_raw("-0004-02-29T24:00:00.000-05:00");
+        assert!(non_leap.as_binary().is_none());
+        assert_eq!(non_leap.to_iso_string(), "-0004-02-29T24:00:00.000-05:00");
+
+        // Verify Binary/Binary/Raw Eq transitivity when public `nanos` carries extra digits past `frac_digits`.
+        let t_extra = CalendarTime::Binary(BinaryTime {
+            nanos: 123_456_789,
+            tz: CalendarTz::none(),
+            hour: 0,
+            minute: 0,
+            second: 0,
+            frac_digits: 3,
+        });
+        let t_clean = CalendarTime::Binary(BinaryTime {
+            nanos: 123_000_000,
+            tz: CalendarTz::none(),
+            hour: 0,
+            minute: 0,
+            second: 0,
+            frac_digits: 3,
+        });
+        let t_raw = CalendarTime::Raw(Box::from("00:00:00.123"));
+        assert_eq!(t_extra, t_raw);
+        assert_eq!(t_clean, t_raw);
+        assert_eq!(t_extra, t_clean);
+
+        let dt_extra = CalendarDateTime::Binary(BinaryDateTime {
+            year: 2024,
+            nanos: 123_456_789,
+            tz: CalendarTz::utc_z(),
+            month: 1,
+            day: 1,
+            hour: 0,
+            minute: 0,
+            second: 0,
+            frac_digits: 3,
+        });
+        let dt_clean = CalendarDateTime::Binary(BinaryDateTime {
+            year: 2024,
+            nanos: 123_000_000,
+            tz: CalendarTz::utc_z(),
+            month: 1,
+            day: 1,
+            hour: 0,
+            minute: 0,
+            second: 0,
+            frac_digits: 3,
+        });
+        let dt_raw = CalendarDateTime::Raw(Box::from("2024-01-01T00:00:00.123Z"));
+        assert_eq!(dt_extra, dt_raw);
+        assert_eq!(dt_clean, dt_raw);
+        assert_eq!(dt_extra, dt_clean);
 
         // Verify Raw vs Binary equality and distinct -00:00 vs +00:00 lexical spellings.
         let neg_z = CalendarTime::parse_or_raw("12:00:00-00:00");
@@ -1466,6 +1633,73 @@ mod tests {
             CalendarTime::from_hms(12, 0, 0)
         );
         let long_raw = CalendarTime::parse_or_raw("12:00:00.1234567890");
-        assert_eq!(long_raw, CalendarTime::Raw(Box::from("12:00:00.1234567890")));
+        assert_eq!(
+            long_raw,
+            CalendarTime::Raw(Box::from("12:00:00.1234567890"))
+        );
+
+        // Verify `nanos >= 1_000_000_000` obeys Eq/Ord/Hash transitivity with `push_frac` mod 10^9.
+        let t_over = CalendarTime::Binary(BinaryTime {
+            nanos: 1_123_000_000,
+            tz: CalendarTz::none(),
+            hour: 0,
+            minute: 0,
+            second: 0,
+            frac_digits: 3,
+        });
+        assert_eq!(t_over, t_clean);
+        assert_eq!(t_over, t_raw);
+        assert_eq!(t_over.cmp(&t_clean), Ordering::Equal);
+        assert_eq!(t_over.to_iso_string(), "00:00:00.123");
+
+        let dt_over = CalendarDateTime::Binary(BinaryDateTime {
+            year: 2024,
+            nanos: 1_123_000_000,
+            tz: CalendarTz::utc_z(),
+            month: 1,
+            day: 1,
+            hour: 0,
+            minute: 0,
+            second: 0,
+            frac_digits: 3,
+        });
+        assert_eq!(dt_over, dt_clean);
+        assert_eq!(dt_over, dt_raw);
+        assert_eq!(dt_over.cmp(&dt_clean), Ordering::Equal);
+        assert_eq!(dt_over.to_iso_string(), "2024-01-01T00:00:00.123Z");
+
+        // Verify `push_2d` masks out-of-range public fields >= 100 to ASCII digits and preserves Eq/Ord.
+        let d_wrap = CalendarDate::Binary(BinaryDate {
+            year: 2024,
+            tz: CalendarTz::none(),
+            month: 105,
+            day: 212,
+        });
+        let d_norm = CalendarDate::from_ymd(2024, 5, 12);
+        assert_eq!(d_wrap.to_iso_string(), "2024-05-12");
+        assert_eq!(d_wrap, d_norm);
+        assert_eq!(d_wrap.cmp(&d_norm), Ordering::Equal);
+
+        // Verify fallible `try_parse_or_raw` for canonical (Binary) and fallback (Raw) inputs.
+        assert!(CalendarDate::try_parse_or_raw("2024-02-29")
+            .unwrap()
+            .as_binary()
+            .is_some());
+        assert_eq!(
+            CalendarDate::try_parse_or_raw("0000-01-01")
+                .unwrap()
+                .to_iso_string(),
+            "0000-01-01"
+        );
+        assert_eq!(
+            CalendarTime::try_parse_or_raw("12:00:00.1234567890")
+                .unwrap()
+                .to_iso_string(),
+            "12:00:00.1234567890"
+        );
+        assert!(CalendarDateTime::try_parse_or_raw("2024-01-01T00:00:00Z")
+            .unwrap()
+            .as_binary()
+            .is_some());
     }
 }

@@ -33,11 +33,11 @@
 
 use alloc::vec::Vec;
 
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::ir::{
     CompiledEscapeScheme, EscapeCharacterPolicy, EscapeKind, GenerateEscapeBlock,
     TextJustification, TextPadKind, TextTrimKind,
 };
+use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 
 use super::super::entities::decode_dfdl_character_entities;
 use super::super::keys::PropertyKey;
@@ -116,7 +116,7 @@ pub(super) struct TextCommonProps {
 /// `textPadKind` / `textOutputMinLength`, and §13.2.1 `escapeScheme` compilation.
 ///
 /// Properties are resolved from `store` with inherited fallback to `parent` and
-/// normalized against DFDL defaults. Both static character entities and dynamic
+/// normalized against Compat-mode fallbacks (DFDL 1.0 §10 requires explicit definition under `StrictDfdl10`). Both static character entities and dynamic
 /// `{ expr }` escape character expressions are compiled and validated.
 ///
 /// # Arguments
@@ -153,7 +153,7 @@ pub(super) fn resolve_text_common(
     store: &PropertyStore,
     parent: Option<&PropertyStore>,
 ) -> DFDLResult<TextCommonProps> {
-    // Stage 1 (§13.3): Validate `dfdl:textBidi` (normative default `"no"`).
+    // Stage 1 (§13.3): Validate `dfdl:textBidi` (Compat-mode fallback `"no"`; required under `StrictDfdl10`).
     // Bidirectional text reordering is unsupported, so `"yes"` fails fast at compile time.
     let text_bidi = store.resolve_property(parent, "textBidi", "no");
     match text_bidi {
@@ -185,7 +185,10 @@ pub(super) fn resolve_text_common(
         "padChar" => TextTrimKind::PadChar,
         _ => {
             // Invalid trim mode cannot be handled during parsing; emit Schema Definition Error.
-            let msg = alloc::format!("Schema Definition Error: Invalid textTrimKind property: {}", ttk_str);
+            let msg = alloc::format!(
+                "Schema Definition Error: Invalid textTrimKind property: {}",
+                ttk_str
+            );
             return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
         }
     };
@@ -209,19 +212,19 @@ pub(super) fn resolve_text_common(
     // Stage 4 (§13.2.1): Resolve `dfdl:textOutputMinLength` independently from XSD `minLength`/`length` facets.
     let text_output_min_length =
         match store.get_property_or_inherited(PropertyKey::TextOutputMinLength, parent) {
-        Some(raw) => raw.trim().parse::<usize>().map_err(|_| {
-            // Non-integer or negative values violate xs:nonNegativeInteger domain.
-            dfdl_types::error::DFDLError::new(
-                dfdl_types::error::DFDLErrorKind::SchemaDefinition,
-                &alloc::format!(
-                    "Schema Definition Error: Invalid textOutputMinLength value: {}",
-                    raw
-                ),
-            )
-        })?,
-        // Absence of `textOutputMinLength` defaults to 0 (no minimum padding length enforced).
-        None => 0,
-    };
+            Some(raw) => raw.trim().parse::<usize>().map_err(|_| {
+                // Non-integer or negative values violate xs:nonNegativeInteger domain.
+                dfdl_types::error::DFDLError::new(
+                    dfdl_types::error::DFDLErrorKind::SchemaDefinition,
+                    &alloc::format!(
+                        "Schema Definition Error: Invalid textOutputMinLength value: {}",
+                        raw
+                    ),
+                )
+            })?,
+            // Absence of `textOutputMinLength` defaults to 0 (no minimum padding length enforced).
+            None => 0,
+        };
 
     // Stage 5 (§13.3): Collect auxiliary `textBidi*` attributes into cold-boxed storage only when present.
     let text_bidi_props = {
@@ -277,16 +280,17 @@ pub(super) fn resolve_text_common(
 
             // Compile a `CompiledEscapeScheme` only if at least one escape scheme definition attribute is present.
             if escape_kind_str.is_some() || escape_char.is_some() || escape_block_start.is_some() {
-                // `escapeBlockStart` implies block-escaping semantics; require explicit `escapeKind` to prevent ambiguity.
-                if escape_block_start.is_some() && escape_kind_str.is_none() {
+                // Require explicit `escapeKind` whenever `escapeBlockStart` or `escapeCharacter` is defined (DFDL §13.2.1).
+                if (escape_block_start.is_some() || escape_char.is_some())
+                    && escape_kind_str.is_none()
+                {
                     return Err(DFDLError::new_static(
                         DFDLErrorKind::SchemaDefinition,
-                        "Schema Definition Error: escapeKind must be specified when escapeBlockStart is defined",
+                        "Schema Definition Error: escapeKind must be specified in dfdl:escapeScheme",
                     ));
                 }
-                // Parse `dfdl:escapeKind`, defaulting to `EscapeCharacter` when `escapeCharacter` was supplied alone.
+                // Parse `dfdl:escapeKind`.
                 let escape_kind = match escape_kind_str {
-                    // Explicit `"escapeCharacter"` or omitted `escapeKind` (with `escapeCharacter` present).
                     Some("escapeCharacter") | None => EscapeKind::EscapeCharacter,
                     // Block escaping delimited by `escapeBlockStart` and `escapeBlockEnd`.
                     Some("escapeBlock") => EscapeKind::EscapeBlock,
@@ -320,20 +324,20 @@ pub(super) fn resolve_text_common(
                         }
                         dfdl_core::expr::PropertySyntax::UnterminatedExpression(unterminated) => {
                             // Surface missing closing `}` as a syntax/schema error.
-                            Err(dfdl_core::expr::PropertySyntax::unterminated_error(unterminated))
+                            Err(dfdl_core::expr::PropertySyntax::unterminated_error(
+                                unterminated,
+                            ))
                         }
                     }
                 };
                 // Resolve `dfdl:escapeCharacter` (optional static literal or compiled expression AST).
-                let (escape_character, escape_character_ast) = match escape_char
-                    .map(resolve_escape_char_or_expr)
-                    .transpose()?
-                {
-                    // Propagate resolved string and optional expression AST.
-                    Some((s, ast)) => (Some(s), ast),
-                    // Property was omitted in both local and parent stores.
-                    None => (None, None),
-                };
+                let (escape_character, escape_character_ast) =
+                    match escape_char.map(resolve_escape_char_or_expr).transpose()? {
+                        // Propagate resolved string and optional expression AST.
+                        Some((s, ast)) => (Some(s), ast),
+                        // Property was omitted in both local and parent stores.
+                        None => (None, None),
+                    };
                 // Resolve `dfdl:escapeEscapeCharacter`, treating an empty string as absent (`None`).
                 let escape_escape_char_raw =
                     store.get_property_or_inherited(PropertyKey::EscapeEscapeCharacter, parent);
@@ -377,18 +381,57 @@ pub(super) fn resolve_text_common(
                         }
                     }
                 }
-                // Parse `dfdl:extraEscapedCharacters` as a whitespace-separated list of DFDL string literals/entities,
-                // flattening each decoded entry into individual `char`s.
-                let extra_escaped_characters = store
-                    .get_property_or_inherited(PropertyKey::ExtraEscapedCharacters, parent)
-                    .map(|s| {
-                        // Split DFDL list tokens on XML whitespace and decode entities per token.
-                        s.split_whitespace()
-                            .flat_map(|item| decode_dfdl_character_entities(item).chars().collect::<Vec<_>>())
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                // Resolve `dfdl:escapeCharacterPolicy` (normative default `"all"`).
+                // Validate single-character length for static `escapeCharacter` and `escapeEscapeCharacter` (DFDL §13.2.1).
+                if escape_character_ast.is_none() {
+                    if let Some(ref ec) = escape_character {
+                        if !ec.is_empty() && ec.chars().count() != 1 {
+                            return Err(DFDLError::new(
+                                DFDLErrorKind::SchemaDefinition,
+                                &alloc::format!(
+                                    "Schema Definition Error: dfdl:escapeCharacter must be a single character, found '{}'",
+                                    ec
+                                ),
+                            ));
+                        }
+                    }
+                }
+                if escape_escape_character_ast.is_none() {
+                    if let Some(ref eec) = escape_escape_character {
+                        if eec.chars().count() != 1 {
+                            return Err(DFDLError::new(
+                                DFDLErrorKind::SchemaDefinition,
+                                &alloc::format!(
+                                    "Schema Definition Error: dfdl:escapeEscapeCharacter must be a single character, found '{}'",
+                                    eec
+                                ),
+                            ));
+                        }
+                    }
+                }
+                // Parse `dfdl:extraEscapedCharacters` as a whitespace-separated list of single-character literals/entities.
+                let mut extra_escaped_characters = Vec::new();
+                if let Some(s) =
+                    store.get_property_or_inherited(PropertyKey::ExtraEscapedCharacters, parent)
+                {
+                    for item in s.split_whitespace() {
+                        let decoded = decode_dfdl_character_entities(item);
+                        let mut chars = decoded.chars();
+                        let Some(ch) = chars.next() else {
+                            continue;
+                        };
+                        if chars.next().is_some() {
+                            return Err(DFDLError::new(
+                                DFDLErrorKind::SchemaDefinition,
+                                &alloc::format!(
+                                    "Schema Definition Error: dfdl:extraEscapedCharacters token '{}' must be a single character",
+                                    item
+                                ),
+                            ));
+                        }
+                        extra_escaped_characters.push(ch);
+                    }
+                }
+                // Resolve `dfdl:escapeCharacterPolicy` (Compat-mode fallback `"all"`; required under `StrictDfdl10`).
                 let escape_policy_str =
                     store.resolve_property(parent, PropertyKey::EscapeCharacterPolicy, "all");
                 let escape_character_policy = match escape_policy_str {
@@ -405,7 +448,7 @@ pub(super) fn resolve_text_common(
                         return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
                     }
                 };
-                // Resolve `dfdl:generateEscapeBlock` (normative default `"whenNeeded"`).
+                // Resolve `dfdl:generateEscapeBlock` (Compat-mode fallback `"whenNeeded"`; required under `StrictDfdl10`).
                 let gen_block_str =
                     store.resolve_property(parent, PropertyKey::GenerateEscapeBlock, "whenNeeded");
                 let generate_escape_block = match gen_block_str {

@@ -8,13 +8,13 @@ use dfdl_core::io::sink::VecByteSink;
 use dfdl_core::io::source::SliceByteSource;
 use dfdl_core::io::traits::{BitOrder, ByteOrder};
 use dfdl_parser::ParserEngine;
-use dfdl_unparser::UnparserEngine;
-use dfdl_core::schema::semantic::{BoundExprOp, FixedBinaryIneligibilityReason, SemanticTermKind};
-use dfdl_core::schema::SemanticSchema;
 use dfdl_schema::SchemaCompiler;
+use dfdl_sir::semantic::{BoundExprOp, FixedBinaryIneligibilityReason, SemanticTermKind};
+use dfdl_sir::SemanticSchema;
+use dfdl_unparser::UnparserEngine;
 
 fn compile_xsd(xsd: &str) -> Result<SemanticSchema, String> {
-    SchemaCompiler::new()
+    SchemaCompiler::compat()
         .compile_str(xsd)
         .map_err(|e| format!("compile failed: {e}"))
 }
@@ -47,7 +47,8 @@ fn unparse_with_stats(
         BitOrder::MostSignificantBitFirst,
         ByteOrder::BigEndian,
     );
-    let mut engine = UnparserEngine::new(schema, &mut writer).with_force_general_exec(force_general);
+    let mut engine =
+        UnparserEngine::new(schema, &mut writer).with_force_general_exec(force_general);
     engine
         .unparse_document(doc)
         .map_err(|e| format!("unparse (force_general={force_general}) failed: {e}"))?;
@@ -235,10 +236,16 @@ fn w03_independent_normative_wire_vectors() -> Result<(), String> {
     let (doc_f, pstats_f) = parse_with_stats(&sch, &wire, false)?;
     let (doc_g, _) = parse_with_stats(&sch, &wire, true)?;
     assert_eq!(doc_f, doc_g);
-    assert!(pstats_f.0 > 0, "expected fused parse hit on normative vector");
+    assert!(
+        pstats_f.0 > 0,
+        "expected fused parse hit on normative vector"
+    );
 
     assert_eq!(child_value(&doc_f, "i_be")?, &DfdlValue::Int(-42));
-    assert_eq!(child_value(&doc_f, "u_le")?, &DfdlValue::UnsignedShort(0x1234));
+    assert_eq!(
+        child_value(&doc_f, "u_le")?,
+        &DfdlValue::UnsignedShort(0x1234)
+    );
     assert_eq!(child_value(&doc_f, "b3")?, &DfdlValue::UnsignedByte(5));
     assert_eq!(child_value(&doc_f, "b5")?, &DfdlValue::UnsignedByte(25));
     let f_bits = match child_value(&doc_f, "f_be")? {
@@ -377,10 +384,13 @@ fn w06_bound_expr_dispatch_discriminator_and_length_parity() -> Result<(), Strin
         .expr_inventory()
         .iter()
         .any(|e| matches!(e.bound_op, Some(BoundExprOp::VarSlotLoad(_)))));
-    assert!(sch
-        .expr_inventory()
-        .iter()
-        .any(|e| matches!(e.bound_op, Some(BoundExprOp::LookAheadU64 { cast_to_string: true, .. }))));
+    assert!(sch.expr_inventory().iter().any(|e| matches!(
+        e.bound_op,
+        Some(BoundExprOp::LookAheadU64 {
+            cast_to_string: true,
+            ..
+        })
+    )));
     assert!(sch
         .expr_inventory()
         .iter()
@@ -390,10 +400,7 @@ fn w06_bound_expr_dispatch_discriminator_and_length_parity() -> Result<(), Strin
     let (df, _) = parse_with_stats(&sch, &wire, false)?;
     let (dg, _) = parse_with_stats(&sch, &wire, true)?;
     assert_eq!(df, dg);
-    assert_eq!(
-        child_value(&df, "code42")?,
-        &DfdlValue::UnsignedByte(42)
-    );
+    assert_eq!(child_value(&df, "code42")?, &DfdlValue::UnsignedByte(42));
     Ok(())
 }
 
@@ -760,13 +767,19 @@ fn w09_lookahead_variants_padchar_ascii_and_pattern_peek_parity() -> Result<(), 
     let (p_fast, pstats) = parse_with_stats(&sch_pad, wire_pad, false)?;
     let (p_gen, _) = parse_with_stats(&sch_pad, wire_pad, true)?;
     assert_eq!(p_fast, p_gen);
-    assert!(pstats.0 >= 1, "padded ASCII sequence must use fused fast path");
+    assert!(
+        pstats.0 >= 1,
+        "padded ASCII sequence must use fused fast path"
+    );
 
     let (u_fast, ustats) = unparse_with_stats(&sch_pad, &p_fast, false)?;
     let (u_gen, _) = unparse_with_stats(&sch_pad, &p_gen, true)?;
     assert_eq!(u_fast, wire_pad);
     assert_eq!(u_fast, u_gen);
-    assert!(ustats.0 >= 1, "padded ASCII unparse must use single-pass fused path");
+    assert!(
+        ustats.0 >= 1,
+        "padded ASCII unparse must use single-pass fused path"
+    );
 
     // 3. Zero-alloc pattern '.' peek parity (ASCII, ISO-8859-1, UTF-8 multibyte, malformed error vs replace, EOF).
     for (enc, policy, payload, expect_ok) in [

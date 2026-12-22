@@ -38,7 +38,7 @@
 //! - [XML 1.0 (Fifth Edition)](https://www.w3.org/TR/xml/)
 //!
 //! # Invariants
-//! - All schema compilation checks operate on in-memory XML strings via `SchemaCompiler::new()`,
+//! - All schema compilation checks operate on in-memory XML strings via `SchemaCompiler::compat()`,
 //!   ensuring deterministic diagnostics independent of filesystem state or external catalogs.
 //! - Negative cases assert diagnostic substrings (`assert_sde_contains`) so regressions that fail
 //!   for the wrong reason are caught immediately.
@@ -104,14 +104,14 @@ fn wrap_ogf_schema(body: &str) -> String {
 /// string does not contain `expected_substr`.
 ///
 /// # Invariants
-/// - Uses `SchemaCompiler::new()` with default configuration (no external catalog or URI
+/// - Uses `SchemaCompiler::compat()` with default configuration (no external catalog or URI
 ///   resolution), so errors reflect self-contained schema compilation diagnostics.
 ///
 /// # Normative References
 /// - [DFDL 1.0 §22](https://daffodil.apache.org/docs/dfdl/#_Toc62570232) (Schema Definition Errors)
 fn assert_sde_contains(schema: &str, expected_substr: &str, label: &str) {
     // Arrange: instantiate a default compiler with no external schema resolvers.
-    let compiler = SchemaCompiler::new();
+    let compiler = SchemaCompiler::compat();
     // Act: compile the negative test schema.
     let res = compiler.compile_str(schema);
     // Assert: compilation must reject the schema rather than producing a compiled IR.
@@ -216,7 +216,7 @@ fn test_wave_s1_p0_1_excluded_xsd_constructs_rejected() {
         // Wrap the isolated construct under a valid DFDL schema shell so only the construct fails.
         let schema = wrap_ogf_schema(body);
         assert!(
-            SchemaCompiler::new().compile_str(&schema).is_err(),
+            SchemaCompiler::compat().compile_str(&schema).is_err(),
             "P0-1: {} must be rejected",
             label
         );
@@ -243,7 +243,7 @@ fn test_wave_s1_p0_1_excluded_xsd_constructs_rejected() {
 #[test]
 fn test_wave_s1_p0_2_fixed_attribute_and_complex_default_rejection() {
     // Instantiate a single compiler shared across the positive HIR check below.
-    let compiler = SchemaCompiler::new();
+    let compiler = SchemaCompiler::compat();
 
     // 1. Valid simple element with xs:fixed sets both default_value and fixed_value in compiled IR.
     let fixed_ok = wrap_ogf_schema(r#"<xs:element name="f" type="xs:int" fixed="42"/>"#);
@@ -256,9 +256,16 @@ fn test_wave_s1_p0_2_fixed_attribute_and_complex_default_rejection() {
         &root_term.kind,
         TermKind::Element(el) if el.default_value == Some(DfdlValue::Int(42))
     );
-    assert!(is_fixed_42, "expected Element with default Int(42), got {:?}", root_term.kind);
+    assert!(
+        is_fixed_42,
+        "expected Element with default Int(42), got {:?}",
+        root_term.kind
+    );
     // Verify resolved properties also preserve the fixed constraint for runtime validation.
-    assert_eq!(root_term.properties.fixed_value(), Some(&DfdlValue::Int(42)));
+    assert_eq!(
+        root_term.properties.fixed_value(),
+        Some(&DfdlValue::Int(42))
+    );
 
     // Lower compiled HIR into the runtime semantic representation for parse/unparse checks.
     let semantic = dfdl_hir::SemanticLowerer::lower(compiled).unwrap();
@@ -270,8 +277,7 @@ fn test_wave_s1_p0_2_fixed_attribute_and_complex_default_rejection() {
         dfdl_core::io::traits::BitOrder::MostSignificantBitFirst,
         dfdl_core::io::traits::ByteOrder::BigEndian,
     );
-    let mut parser_limited =
-        dfdl_parser::ParserEngine::new(&semantic, &mut reader_bad);
+    let mut parser_limited = dfdl_parser::ParserEngine::new(&semantic, &mut reader_bad);
     // Limited mode checks facet/fixed constraints and aborts parsing on fixed-value mismatch.
     parser_limited.set_validation_mode(dfdl_core::kernel::ValidationMode::Limited);
     let parse_err = parser_limited.parse_document().unwrap_err();
@@ -284,8 +290,7 @@ fn test_wave_s1_p0_2_fixed_attribute_and_complex_default_rejection() {
         dfdl_core::io::traits::BitOrder::MostSignificantBitFirst,
         dfdl_core::io::traits::ByteOrder::BigEndian,
     );
-    let mut parser_off =
-        dfdl_parser::ParserEngine::new(&semantic, &mut reader_off);
+    let mut parser_off = dfdl_parser::ParserEngine::new(&semantic, &mut reader_off);
     parser_off.set_validation_mode(dfdl_core::kernel::ValidationMode::Off);
     let doc_bad = parser_off.parse_document().unwrap();
     // Confirm Off mode suppresses both fatal errors and recorded validation diagnostics.
@@ -298,8 +303,7 @@ fn test_wave_s1_p0_2_fixed_attribute_and_complex_default_rejection() {
         dfdl_core::io::traits::BitOrder::MostSignificantBitFirst,
         dfdl_core::io::traits::ByteOrder::BigEndian,
     );
-    let mut unparser =
-        dfdl_unparser::UnparserEngine::new(&semantic, &mut writer);
+    let mut unparser = dfdl_unparser::UnparserEngine::new(&semantic, &mut writer);
     // Full validation checks fixed constraints during unparsing as well as parsing.
     unparser.set_validation_mode(dfdl_core::kernel::ValidationMode::Full);
     let unparse_res = unparser.unparse_document(&doc_bad);
@@ -308,27 +312,41 @@ fn test_wave_s1_p0_2_fixed_attribute_and_complex_default_rejection() {
     let unparse_err_msg = unparse_res
         .err()
         .map(|e| alloc::format!("{}", e))
-        .or_else(|| unparser.validation_errors().first().map(|e| alloc::format!("{}", e)));
+        .or_else(|| {
+            unparser
+                .validation_errors()
+                .first()
+                .map(|e| alloc::format!("{}", e))
+        });
     assert!(unparse_err_msg
         .as_deref()
         .is_some_and(|m| m.contains("fixed value '42'")));
 
     // 2. Both default and fixed on the same element -> SDE (mutually exclusive per XSD 1.0 & DFDL 1.0).
-    let both_attrs = wrap_ogf_schema(r#"<xs:element name="b" type="xs:int" default="1" fixed="1"/>"#);
+    let both_attrs =
+        wrap_ogf_schema(r#"<xs:element name="b" type="xs:int" default="1" fixed="1"/>"#);
     assert_sde_contains(&both_attrs, "both 'default' and 'fixed'", "default+fixed");
 
     // 3. Inline complex element with fixed or default -> SDE (only simple-typed elements may carry default/fixed).
     let complex_fixed = wrap_ogf_schema(
         r#"<xs:element name="c" fixed="x"><xs:complexType><xs:sequence><xs:element name="a" type="xs:string"/></xs:sequence></xs:complexType></xs:element>"#,
     );
-    assert_sde_contains(&complex_fixed, "'default' or 'fixed' attribute is not allowed on complex element", "inline complex fixed");
+    assert_sde_contains(
+        &complex_fixed,
+        "'default' or 'fixed' attribute is not allowed on complex element",
+        "inline complex fixed",
+    );
 
     // 4. Complex element via named complexType with default -> SDE (deferred type resolution must reject complex content).
     let named_complex_default = wrap_ogf_schema(
         r#"<xs:complexType name="CT"><xs:sequence><xs:element name="a" type="xs:string"/></xs:sequence></xs:complexType>
         <xs:element name="c" type="CT" default="x"/>"#,
     );
-    assert_sde_contains(&named_complex_default, "'default' or 'fixed' attribute is not allowed on complex element", "named complex default");
+    assert_sde_contains(
+        &named_complex_default,
+        "'default' or 'fixed' attribute is not allowed on complex element",
+        "named complex default",
+    );
 }
 
 /// Verifies P0-3: Namespace resolution, local prefix scopes, unknown XSD types, and QName syntax.
@@ -350,7 +368,7 @@ fn test_wave_s1_p0_2_fixed_attribute_and_complex_default_rejection() {
 /// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/) (`QName` datatype)
 #[test]
 fn test_wave_s1_p0_3_type_namespace_and_qname_resolution() {
-    let compiler = SchemaCompiler::new();
+    let compiler = SchemaCompiler::compat();
 
     // 1. Default xmlns points to targetNamespace while xs: carries XSD:
     // Unprefixed type="MyInt" must resolve in {urn:test} rather than being treated as built-in or no-namespace.
@@ -392,7 +410,11 @@ fn test_wave_s1_p0_3_type_namespace_and_qname_resolution() {
         r#"<xs:complexType name="noSuchType"><xs:sequence/></xs:complexType>
         <xs:element name="r" type="xs:noSuchType"/>"#,
     );
-    assert_sde_contains(&unknown_xsd_type, "No type definition found", "unknown xs type");
+    assert_sde_contains(
+        &unknown_xsd_type,
+        "No type definition found",
+        "unknown xs type",
+    );
 
     // 4. Malformed QName with multiple colons fails as invalid QName regardless of prefix URI binding:
     // XML Schema QName lexical syntax permits at most one colon separating NCName prefix and local name.
@@ -406,7 +428,11 @@ fn test_wave_s1_p0_3_type_namespace_and_qname_resolution() {
       </xs:annotation>
       <xs:element name="r" type="ex:ex:string"/>
     </xs:schema>"#;
-    assert_sde_contains(bad_qname, "is not a valid value for 'QName'", "multi-colon QName");
+    assert_sde_contains(
+        bad_qname,
+        "is not a valid value for 'QName'",
+        "multi-colon QName",
+    );
 }
 
 /// Verifies P0-11 & P1-7: `<xs:documentation>` subtrees, `<xs:annotation>` attributes, and
@@ -426,7 +452,7 @@ fn test_wave_s1_p0_3_type_namespace_and_qname_resolution() {
 /// - [DFDL 1.0 §6.3.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570074) (Non-DFDL annotations ignored)
 #[test]
 fn test_wave_s1_p0_11_and_p1_7_documentation_and_appinfo_source() {
-    let compiler = SchemaCompiler::new();
+    let compiler = SchemaCompiler::compat();
 
     // Build a schema containing three ignored annotation decoys alongside one valid DFDL appinfo:
     // - dfdl:representation="binary" on <xs:annotation> (annotations are not schema components)
@@ -454,7 +480,10 @@ fn test_wave_s1_p0_11_and_p1_7_documentation_and_appinfo_source() {
 
     // Compile to HIR and inspect resolved properties on the root element "r".
     let compiled = compiler.compile_hir_str(schema).unwrap();
-    let root_props = &compiled.get_term(compiled.root_element_id()).unwrap().properties;
+    let root_props = &compiled
+        .get_term(compiled.root_element_id())
+        .unwrap()
+        .properties;
     // The binary representation from the non-DFDL appinfo source and annotation attribute must NOT apply;
     // only the valid source="http://www.ogf.org/dfdl/" block sets Representation::Text.
     assert_eq!(root_props.representation, Representation::Text);
@@ -488,7 +517,9 @@ fn test_wave_s1_p0_12_strict_namespaces() {
       <xs:element name="r" type="xs:string"/>
     </xs:schema>"#;
     assert!(
-        SchemaCompiler::new().compile_str(unbound_prefix).is_err(),
+        SchemaCompiler::compat()
+            .compile_str(unbound_prefix)
+            .is_err(),
         "unbound dfdl prefix must fail strict XML namespace parsing"
     );
 }
@@ -510,7 +541,7 @@ fn test_wave_s1_p0_12_strict_namespaces() {
 /// - [DFDL 1.0 §13.2.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570161) (Escape Scheme Properties)
 #[test]
 fn test_wave_s1_p0_13_and_p0_14_escape_property_and_define_variable_type() {
-    let compiler = SchemaCompiler::new();
+    let compiler = SchemaCompiler::compat();
 
     // P0-13: Escape scheme configured via <dfdl:property> child elements (element-value syntax),
     // including an explicitly empty <dfdl:property name="extraEscapedCharacters"></dfdl:property>.
@@ -551,7 +582,11 @@ fn test_wave_s1_p0_13_and_p0_14_escape_property_and_define_variable_type() {
         </xs:appinfo></xs:annotation>
         <xs:element name="r" type="xs:string"/>"#,
     );
-    assert_sde_contains(&bad_var_type, "Unsupported or invalid type", "defineVariable xs:ID");
+    assert_sde_contains(
+        &bad_var_type,
+        "Unsupported or invalid type",
+        "defineVariable xs:ID",
+    );
 
     // P0-14: Complex/ur-type xs:anyType on defineVariable @type -> SDE
     // (DFDL variables may only hold supported simple types, never xs:anyType).
@@ -561,7 +596,11 @@ fn test_wave_s1_p0_13_and_p0_14_escape_property_and_define_variable_type() {
         </xs:appinfo></xs:annotation>
         <xs:element name="r" type="xs:string"/>"#,
     );
-    assert_sde_contains(&any_var_type, "Unsupported or invalid type", "defineVariable xs:anyType");
+    assert_sde_contains(
+        &any_var_type,
+        "Unsupported or invalid type",
+        "defineVariable xs:anyType",
+    );
 }
 
 /// Verifies P0-16, P0-17, and P0-18: ComplexType model group multiplicity, `"restriction"`
@@ -583,7 +622,7 @@ fn test_wave_s1_p0_13_and_p0_14_escape_property_and_define_variable_type() {
 /// - [XML Schema 1.0 Part 1](https://www.w3.org/TR/xmlschema-1/)
 #[test]
 fn test_wave_s1_p0_16_to_p0_18_structure_boundaries() {
-    let compiler = SchemaCompiler::new();
+    let compiler = SchemaCompiler::compat();
 
     // P0-16: Named complexType with >1 model group (sequence + choice) is invalid XML Schema / DFDL;
     // a complexType content model allows at most a single model group particle.
@@ -594,7 +633,10 @@ fn test_wave_s1_p0_16_to_p0_18_structure_boundaries() {
         </xs:complexType>
         <xs:element name="r" type="CT"/>"#,
     );
-    assert!(compiler.compile_str(&multi_group_ct).is_err(), "complexType with >1 model group must fail");
+    assert!(
+        compiler.compile_str(&multi_group_ct).is_err(),
+        "complexType with >1 model group must fail"
+    );
 
     // P0-17: Element named "restriction" must not confuse parse_element_node when enclosing an xs:restriction facet;
     // the compiler must match on XSD element tags rather than element @name attribute strings.
@@ -614,26 +656,34 @@ fn test_wave_s1_p0_16_to_p0_18_structure_boundaries() {
 
     // P0-18a: Top-level xs:group without @name -> SDE (only named global groups are valid top-level defs).
     assert_sde_contains(
-        &wrap_ogf_schema(r#"<xs:group><xs:sequence><xs:element name="a" type="xs:string"/></xs:sequence></xs:group><xs:element name="r" type="xs:string"/>"#),
+        &wrap_ogf_schema(
+            r#"<xs:group><xs:sequence><xs:element name="a" type="xs:string"/></xs:sequence></xs:group><xs:element name="r" type="xs:string"/>"#,
+        ),
         "requires a 'name'",
         "unnamed top-level xs:group",
     );
     // P0-18b: Top-level xs:complexType without @name -> SDE (anonymous complexTypes are only valid inline under xs:element).
     assert_sde_contains(
-        &wrap_ogf_schema(r#"<xs:complexType><xs:sequence><xs:element name="a" type="xs:string"/></xs:sequence></xs:complexType><xs:element name="r" type="xs:string"/>"#),
+        &wrap_ogf_schema(
+            r#"<xs:complexType><xs:sequence><xs:element name="a" type="xs:string"/></xs:sequence></xs:complexType><xs:element name="r" type="xs:string"/>"#,
+        ),
         "requires a 'name'",
         "unnamed top-level xs:complexType",
     );
     // P0-18c: Top-level xs:simpleType without @name -> SDE (anonymous simpleTypes are only valid inline under xs:element/restriction).
     assert_sde_contains(
-        &wrap_ogf_schema(r#"<xs:simpleType><xs:restriction base="xs:int"/></xs:simpleType><xs:element name="r" type="xs:string"/>"#),
+        &wrap_ogf_schema(
+            r#"<xs:simpleType><xs:restriction base="xs:int"/></xs:simpleType><xs:element name="r" type="xs:string"/>"#,
+        ),
         "requires a 'name'",
         "unnamed top-level xs:simpleType",
     );
     // P0-18d: Direct xs:sequence directly under xs:element (missing xs:complexType wrapper) -> SDE.
     // XSD 1.0 and DFDL §5.3 require model groups inside an element to be wrapped in <xs:complexType>.
     assert_sde_contains(
-        &wrap_ogf_schema(r#"<xs:element name="r"><xs:sequence><xs:element name="a" type="xs:string"/></xs:sequence></xs:element>"#),
+        &wrap_ogf_schema(
+            r#"<xs:element name="r"><xs:sequence><xs:element name="a" type="xs:string"/></xs:sequence></xs:element>"#,
+        ),
         "xs:complexType",
         "direct xs:sequence under xs:element",
     );

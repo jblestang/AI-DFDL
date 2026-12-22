@@ -84,23 +84,24 @@ pub mod helpers;
 pub mod navigation;
 /// Unary and binary XPath/DFDL operator evaluation and type promotion rules.
 pub mod operators;
-/// Measurement of `dfdl:valueLength` and `dfdl:contentLength` in bits, bytes, or characters.
-mod value_length;
 /// Comprehensive unit tests for expression evaluation, functions, variables, and edge cases.
 #[cfg(test)]
 mod tests;
+/// Measurement of `dfdl:valueLength` and `dfdl:contentLength` in bits, bytes, or characters.
+mod value_length;
 
 extern crate alloc;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::expr::ast::{BinaryOp, ExprAst};
+use dfdl_core::expr::path::InfosetPath;
+use dfdl_types::types::QName;
 use dfdl_infoset::state::ElementState;
 use dfdl_infoset::tree::InfosetElement;
 use dfdl_infoset::value::DfdlValue;
-use dfdl_core::types::{InfosetPath, QName};
+use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 
 // Re-export primary evaluation context, depth limit, and length measurer hook for external callers.
 pub use context::{ContentLengthMeasurer, ExprContext, MeasurementRequest, MAX_EVAL_DEPTH};
@@ -120,8 +121,8 @@ pub use navigation::resolve_path;
 // - `eval_fn_call_with_resolved`: standard eager built-in/UDF dispatcher.
 // - `path_node_exists`: node-existence predicate without value extraction.
 // - `operators`: unary and binary operator semantics.
-use functions::namespace::{resolve_fn_target, resolve_fn_uri};
 use functions::eval_fn_call_with_resolved;
+use functions::namespace::{resolve_fn_target, resolve_fn_uri};
 use navigation::path_node_exists;
 use operators::{eval_binary_with_kind, eval_unary};
 
@@ -151,7 +152,10 @@ use operators::{eval_binary_with_kind, eval_unary};
 /// # Normative References
 /// - [DFDL 1.0 §18.5.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570225)
 /// - [XPath 2.0](https://www.w3.org/TR/xpath20/)
-fn unwrap_node_target<'a>(mut target: &'a ExprAst, ctx: &mut ExprContext) -> DFDLResult<&'a ExprAst> {
+fn unwrap_node_target<'a>(
+    mut target: &'a ExprAst,
+    ctx: &mut ExprContext,
+) -> DFDLResult<&'a ExprAst> {
     // Iteratively peel transparent wrappers until a leaf AST (usually `ExprAst::Path`) remains.
     loop {
         match target {
@@ -172,10 +176,17 @@ fn unwrap_node_target<'a>(mut target: &'a ExprAst, ctx: &mut ExprContext) -> DFD
                 then_expr,
                 else_expr,
             } => {
-                // Compute condition scalar and XPath EBV; evaluate only the condition eagerly so the
-                // chosen branch retains its unevaluated `ExprAst::Path` identity across iterations.
-                let cond_val = eval_expr(cond, ctx)?;
-                let is_true = eval_xpath_ebv(&cond_val)?;
+                if ctx.depth >= MAX_EVAL_DEPTH {
+                    return Err(DFDLError::new_static(
+                        DFDLErrorKind::ExpressionError,
+                        "Expression evaluation depth limit exceeded",
+                    ));
+                }
+                // Increment depth and disallow multi-node paths inside `if` conditions (DFDL §18.4).
+                ctx.depth = ctx.depth.saturating_add(1);
+                let ebv_res = eval_expr_ebv(cond, ctx, false);
+                ctx.depth = ctx.depth.saturating_sub(1);
+                let is_true = ebv_res?;
                 target = if is_true {
                     // Select `then` branch AST without evaluating it yet.
                     then_expr.as_ref()
@@ -242,19 +253,19 @@ fn normalize_fn_path(path: &InfosetPath, ctx: &ExprContext) -> DFDLResult<Infose
 #[inline]
 fn bits_to_requested_units(
     bit_len: usize,
-    req_units: dfdl_core::schema::types::LengthUnits,
+    req_units: dfdl_sir::types::LengthUnits,
     unit_bits: usize,
     round_up_bytes: bool,
 ) -> i64 {
     match req_units {
         // Bits require no unit conversion.
-        dfdl_core::schema::types::LengthUnits::Bits => bit_len as i64,
+        dfdl_sir::types::LengthUnits::Bits => bit_len as i64,
         // Convert bits to fixed-width character counts, guarding against a 0-bit character width.
-        dfdl_core::schema::types::LengthUnits::Characters => {
+        dfdl_sir::types::LengthUnits::Characters => {
             (bit_len.checked_div(unit_bits.max(1)).unwrap_or(0)) as i64
         }
         // Convert bits to octets, rounding up or truncating depending on caller semantics.
-        dfdl_core::schema::types::LengthUnits::Bytes => {
+        dfdl_sir::types::LengthUnits::Bytes => {
             if round_up_bytes {
                 // Round up trailing sub-byte bit remainder so byte-length covers all encoded bits.
                 bit_len.div_ceil(8) as i64
@@ -283,8 +294,7 @@ pub(crate) use functions::DFDL_NS;
 #[inline]
 pub(crate) fn is_dfdlx_ns(name: &QName, ctx: &ExprContext) -> bool {
     // Compare resolved namespace URI classification against the DFDL extension namespace.
-    resolve_fn_uri(name, ctx.in_scope_namespaces)
-        .map(FnNamespace::from_uri)
+    resolve_fn_uri(name, ctx.in_scope_namespaces).map(FnNamespace::from_uri)
         == Some(FnNamespace::Dfdlx)
 }
 
@@ -312,32 +322,13 @@ pub(crate) fn is_dfdlx_ns(name: &QName, ctx: &ExprContext) -> bool {
 /// - [XPath 2.0](https://www.w3.org/TR/xpath20/) (Section 2.4.3 Effective Boolean Value)
 /// - [DFDL 1.0 §18.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570222)
 pub fn eval_xpath_ebv(val: &DfdlValue) -> DFDLResult<bool> {
-    match val {
-        // `xs:boolean` returns its truth value directly.
-        DfdlValue::Boolean(b) => Ok(*b),
-        // `xs:string` is false only when zero-length (`""`).
-        DfdlValue::String(s) => Ok(!s.is_empty()),
-        // Signed integer types are false only when numerically zero.
-        DfdlValue::Int(n) => Ok(*n != 0),
-        DfdlValue::Long(n) => Ok(*n != 0),
-        DfdlValue::Short(n) => Ok(*n != 0),
-        DfdlValue::Byte(n) => Ok(*n != 0),
-        // Unsigned integer types are false only when numerically zero.
-        DfdlValue::UnsignedLong(n) => Ok(*n != 0),
-        DfdlValue::UnsignedInt(n) => Ok(*n != 0),
-        DfdlValue::UnsignedShort(n) => Ok(*n != 0),
-        DfdlValue::UnsignedByte(n) => Ok(*n != 0),
-        // IEEE floats evaluate to false for both zero and NaN per XPath 2.0 §2.4.3.
-        DfdlValue::Float(f) => Ok(*f != 0.0 && !f.is_nan()),
-        DfdlValue::Double(f) => Ok(*f != 0.0 && !f.is_nan()),
-        // Arbitrary-precision decimal checks canonical zero via `DfdlValue::effective_boolean_value`.
-        DfdlValue::Decimal(_) => Ok(val.effective_boolean_value()),
-        // Types such as xs:hexBinary and calendar types have no defined XPath EBV.
-        _ => Err(DFDLError::new_static(
+    // Delegate to `DfdlValue::try_effective_boolean_value` so infoset and expression share one rule.
+    val.try_effective_boolean_value().map_err(|_| {
+        DFDLError::new_static(
             DFDLErrorKind::SchemaDefinition,
             "Schema Definition Error: cannot compute effective boolean value (FORG0006)",
-        )),
-    }
+        )
+    })
 }
 
 /// Evaluates a precompiled `CompiledExprEntry`, taking its bound fast-path opcode unless
@@ -377,7 +368,7 @@ pub fn eval_xpath_ebv(val: &DfdlValue) -> DFDLResult<bool> {
 /// - [DFDL 1.0 §18.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570216)
 /// - [DFDL 1.0 §23](https://daffodil.apache.org/docs/dfdl/#_Toc62570233)
 pub fn eval_compiled_expr(
-    entry: &dfdl_core::schema::semantic::CompiledExprEntry,
+    entry: &dfdl_sir::semantic::CompiledExprEntry,
     ctx: &mut ExprContext<'_>,
     force_general: bool,
 ) -> DFDLResult<DfdlValue> {
@@ -396,9 +387,9 @@ pub fn eval_compiled_expr(
         if let Some(ref bound) = entry.bound_op {
             match bound {
                 // Constant literal fast path: clone precomputed `DfdlValue` without AST traversal.
-                dfdl_core::schema::semantic::BoundExprOp::Literal(val) => return Ok(val.clone()),
+                dfdl_sir::semantic::BoundExprOp::Literal(val) => return Ok(val.clone()),
                 // O(1) pre-resolved variable slot fast path.
-                dfdl_core::schema::semantic::BoundExprOp::VarSlotLoad(slot) => {
+                dfdl_sir::semantic::BoundExprOp::VarSlotLoad(slot) => {
                     // Only safe when flat `ctx.variables` overrides are absent; otherwise fall through
                     // to `lookup_variable`, which prioritizes `ctx.variables` over `variable_map`.
                     if ctx.variables.is_empty() {
@@ -409,7 +400,9 @@ pub fn eval_compiled_expr(
                                 // so `lookup_variable` can still check pre-defined `dfdl:*` defaults.
                                 Err(e)
                                     if e.code
-                                        != Some(dfdl_types::error::DFDLErrorCode::UndefinedVariable) =>
+                                        != Some(
+                                            dfdl_types::error::DFDLErrorCode::UndefinedVariable,
+                                        ) =>
                                 {
                                     return Err(e);
                                 }
@@ -419,7 +412,7 @@ pub fn eval_compiled_expr(
                     }
                 }
                 // Direct `dfdlx:lookAhead(offset, bits)` bitstream peek without AST/function dispatch.
-                dfdl_core::schema::semantic::BoundExprOp::LookAheadU64 {
+                dfdl_sir::semantic::BoundExprOp::LookAheadU64 {
                     offset,
                     bits,
                     cast_to_string,
@@ -447,7 +440,7 @@ pub fn eval_compiled_expr(
                     });
                 }
                 // `. = literal` fast path against the builder's most recently populated child element.
-                dfdl_core::schema::semantic::BoundExprOp::SelfEqLiteral(lit) => {
+                dfdl_sir::semantic::BoundExprOp::SelfEqLiteral(lit) => {
                     // During unparsing with `ovc_values` active, or when the builder's last child does
                     // not match `ctx.current_path`, fall back to general AST evaluation.
                     if ctx.ovc_values.is_none() {
@@ -531,6 +524,9 @@ pub fn eval_compiled_expr(
 /// - [DFDL 1.0 §18.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570222)
 /// - [XPath 2.0](https://www.w3.org/TR/xpath20/)
 pub fn eval_expr(ast: &ExprAst, ctx: &mut ExprContext) -> DFDLResult<DfdlValue> {
+    // Charge every AST node dispatch against the shared work budget so nested predicates
+    // and oversized expressions abort fatally with `ImplementationLimit`.
+    ctx.charge_work()?;
     // Guard every recursion entry point against stack exhaustion on deeply nested expressions.
     if ctx.depth >= MAX_EVAL_DEPTH {
         return Err(DFDLError::new_static(
@@ -544,36 +540,8 @@ pub fn eval_expr(ast: &ExprAst, ctx: &mut ExprContext) -> DFDLResult<DfdlValue> 
         ExprAst::Literal(val) => Ok(val.clone()),
         // Variable reference (`$var` or `$prefix:var`): resolve in lexical scope and variable map.
         ExprAst::Variable(qname) => lookup_variable(qname, ctx),
-        // Infoset path expression: check bare `true`/`false` fallback in context-free mode first.
-        ExprAst::Path(path) => {
-            // In standalone expression evaluation with no infoset, builder, schema, or OVC context,
-            // treat bare unprefixed `true` / `false` single-step paths as boolean literals so
-            // context-free expressions behave consistently without an infoset tree.
-            // Absolute paths (e.g. `/true`) are excluded so root element paths never fold.
-            if ctx.doc.is_none()
-                && ctx.builder.is_none()
-                && ctx.schema.is_none()
-                && ctx.ovc_values.is_none()
-                && !path.is_absolute()
-                && path.steps().len() == 1
-            {
-                if let Some(step) = path.steps().first() {
-                    // Exclude predicates or non-child axes (e.g. `true[1]` or `../true`) from literal folding.
-                    if step.axis == dfdl_core::types::PathAxis::Child
-                        && step.index_predicate.is_none()
-                        && step.predicate_expr.is_none()
-                    {
-                        if let dfdl_core::types::StepTarget::Unprefixed(ref s) = step.target {
-                            if s == "true" || s == "false" {
-                                return Ok(DfdlValue::Boolean(s == "true"));
-                            }
-                        }
-                    }
-                }
-            }
-            // Delegate general relative/absolute path navigation to `navigation::resolve_path`.
-            resolve_path(path, ctx)
-        }
+        // Infoset path expression: delegate relative/absolute path navigation directly.
+        ExprAst::Path(path) => resolve_path(path, ctx),
         // Conditional expression: evaluate condition EBV first, then only the selected branch so
         // untaken branches never trigger errors, suspensions, or unnecessary depth increments.
         ExprAst::IfThenElse {
@@ -582,7 +550,7 @@ pub fn eval_expr(ast: &ExprAst, ctx: &mut ExprContext) -> DFDLResult<DfdlValue> 
             else_expr,
         } => {
             // `eval_expr_ebv` bounds its own sub-evaluations; `eval_nested` increments depth for the chosen branch.
-            let is_true = eval_expr_ebv(cond, ctx)?;
+            let is_true = eval_expr_ebv(cond, ctx, false)?;
             if is_true {
                 eval_nested(then_expr, ctx)
             } else {
@@ -598,17 +566,17 @@ pub fn eval_expr(ast: &ExprAst, ctx: &mut ExprContext) -> DFDLResult<DfdlValue> 
         ExprAst::Binary { op, left, right } => match op {
             BinaryOp::And => {
                 // XPath 2.0 logical conjunction: short-circuit `false and X` without evaluating `right`.
-                if !eval_expr_ebv(left, ctx)? {
+                if !eval_expr_ebv(left, ctx, false)? {
                     return Ok(DfdlValue::Boolean(false));
                 }
-                Ok(DfdlValue::Boolean(eval_expr_ebv(right, ctx)?))
+                Ok(DfdlValue::Boolean(eval_expr_ebv(right, ctx, false)?))
             }
             BinaryOp::Or => {
                 // XPath 2.0 logical disjunction: short-circuit `true or X` without evaluating `right`.
-                if eval_expr_ebv(left, ctx)? {
+                if eval_expr_ebv(left, ctx, false)? {
                     return Ok(DfdlValue::Boolean(true));
                 }
-                Ok(DfdlValue::Boolean(eval_expr_ebv(right, ctx)?))
+                Ok(DfdlValue::Boolean(eval_expr_ebv(right, ctx, false)?))
             }
             _ => {
                 // Evaluate both operands eagerly at `depth + 1` and tag arithmetic/comparison
@@ -658,7 +626,15 @@ pub fn eval_expr(ast: &ExprAst, ctx: &mut ExprContext) -> DFDLResult<DfdlValue> 
 /// - [XPath 2.0](https://www.w3.org/TR/xpath20/) (Section 2.4.3 Effective Boolean Value)
 /// - [DFDL 1.0 §17](https://daffodil.apache.org/docs/dfdl/#_Toc62570212) (`dfdl:outputValueCalc`)
 /// - [DFDL 1.0 §18.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570222)
-fn eval_expr_ebv(ast: &ExprAst, ctx: &mut ExprContext) -> DFDLResult<bool> {
+///
+/// When `allow_node_sequence` is `true` (used solely by `fn:not` and `fn:boolean` per
+/// XPath 2.0 §2.4.3 / DFDL-23-093R2), a sequence of 2+ nodes yields `Ok(true)`.
+/// When `false` (`if`, `and`, `or`), multi-node paths raise `SchemaDefinition` (DFDL §18.4).
+fn eval_expr_ebv(
+    ast: &ExprAst,
+    ctx: &mut ExprContext,
+    allow_node_sequence: bool,
+) -> DFDLResult<bool> {
     // Peel `dfdlx:trace` and conditional wrappers so path-sequence semantics apply directly.
     let target = unwrap_node_target(ast, ctx)?;
     if let ExprAst::Path(path) = target {
@@ -693,7 +669,7 @@ fn eval_expr_ebv(ast: &ExprAst, ctx: &mut ExprContext) -> DFDLResult<bool> {
                             .is_some_and(|t| {
                                 t.analysis
                                     .local_effects
-                                    .contains(dfdl_core::schema::semantic::EffectFlags::HAS_OUTPUT_VALUE_CALC)
+                                    .contains(dfdl_sir::semantic::EffectFlags::HAS_OUTPUT_VALUE_CALC)
                             })
                     {
                         Err(DFDLError::new_static(
@@ -726,7 +702,7 @@ fn eval_expr_ebv(ast: &ExprAst, ctx: &mut ExprContext) -> DFDLResult<bool> {
                                 .is_some_and(|t| {
                                     t.analysis
                                         .local_effects
-                                        .contains(dfdl_core::schema::semantic::EffectFlags::HAS_OUTPUT_VALUE_CALC)
+                                        .contains(dfdl_sir::semantic::EffectFlags::HAS_OUTPUT_VALUE_CALC)
                                 })
                         {
                             Err(DFDLError::new_static(
@@ -755,7 +731,7 @@ fn eval_expr_ebv(ast: &ExprAst, ctx: &mut ExprContext) -> DFDLResult<bool> {
                                 .is_some_and(|t| {
                                     t.analysis
                                         .local_effects
-                                        .contains(dfdl_core::schema::semantic::EffectFlags::HAS_OUTPUT_VALUE_CALC)
+                                        .contains(dfdl_sir::semantic::EffectFlags::HAS_OUTPUT_VALUE_CALC)
                                 })
                         {
                             Err(DFDLError::new_static(
@@ -771,7 +747,7 @@ fn eval_expr_ebv(ast: &ExprAst, ctx: &mut ExprContext) -> DFDLResult<bool> {
                                 Some(t)
                                     if matches!(
                                         &t.kind,
-                                        dfdl_core::schema::semantic::SemanticTermKind::ComplexElement { .. }
+                                        dfdl_sir::semantic::SemanticTermKind::ComplexElement { .. }
                                     ) =>
                                 {
                                     Ok(true)
@@ -780,7 +756,7 @@ fn eval_expr_ebv(ast: &ExprAst, ctx: &mut ExprContext) -> DFDLResult<bool> {
                                 Some(t)
                                     if matches!(
                                         &t.kind,
-                                        dfdl_core::schema::semantic::SemanticTermKind::SimpleElement {
+                                        dfdl_sir::semantic::SemanticTermKind::SimpleElement {
                                             simple_type: dfdl_infoset::DfdlSimpleType::HexBinary,
                                             ..
                                         }
@@ -801,8 +777,13 @@ fn eval_expr_ebv(ast: &ExprAst, ctx: &mut ExprContext) -> DFDLResult<bool> {
                     // Populated simple value: compute scalar EBV.
                     ElementState::Value(v) => eval_xpath_ebv(v),
                 },
-                // Sequences of 2 or more items always have EBV = true per XPath 2.0 §2.4.3.
-                _ => Ok(true),
+                // Allow multi-node sequences only inside `fn:not` and `fn:boolean` (DFDL-23-093R2);
+                // reject query-style multi-node paths inside `if`/`and`/`or` (DFDL §18.4).
+                _ if allow_node_sequence => Ok(true),
+                _ => Err(DFDLError::new_static(
+                    DFDLErrorKind::SchemaDefinition,
+                    "Schema Definition Error: Query-style path expression returning multiple nodes is not allowed in DFDL",
+                )),
             };
         }
     }
@@ -899,7 +880,10 @@ fn eval_expr_fn_call<'a>(
         // `dfdlx:trace(arg, label)` evaluates `arg`, returning complex element names without failing.
         (FnNamespace::Dfdlx, "trace") => {
             // Unwrap nested `dfdlx:trace` / `if` wrappers on the first argument to inspect node paths.
-            let target_arg = args.first().map(|a| unwrap_node_target(a, ctx)).transpose()?;
+            let target_arg = args
+                .first()
+                .map(|a| unwrap_node_target(a, ctx))
+                .transpose()?;
             if let Some(ExprAst::Path(path)) = target_arg {
                 match resolve_path(path, ctx) {
                     Ok(val) => return Ok(val),
@@ -966,13 +950,15 @@ fn eval_expr_fn_call<'a>(
                     // against a materialized `InfosetDocument`.
                     if ctx.builder.is_none() {
                         if let Some(doc) = ctx.doc {
-                            if let Some(n) = dfdl_core::infoset::tree::query::count_simple_relative_siblings(
-                                doc,
-                                ctx.current_path,
-                                path,
-                                ctx.unqualified_path_step_policy,
-                                ctx.in_scope_namespaces,
-                            ) {
+                            if let Some(n) =
+                                dfdl_core::infoset::tree::query::count_simple_relative_siblings(
+                                    doc,
+                                    ctx.current_path,
+                                    path,
+                                    ctx.unqualified_path_step_policy,
+                                    ctx.in_scope_namespaces,
+                                )
+                            {
                                 if n > 0 || ctx.ovc_values.is_none() {
                                     return Ok(DfdlValue::Long(n as i64));
                                 }
@@ -1016,8 +1002,8 @@ fn eval_expr_fn_call<'a>(
         // Wrong-arity calls fall through to standard arity diagnostics.
         (FnNamespace::Fn, "not") if args.len() == 1 => {
             if let Some(first) = args.first() {
-                // Delegate directly to `eval_expr_ebv` so node sequences are not coerced to scalars.
-                return Ok(DfdlValue::Boolean(!eval_expr_ebv(first, ctx)?));
+                // Delegate directly to `eval_expr_ebv` allowing node sequences per DFDL-23-093R2.
+                return Ok(DfdlValue::Boolean(!eval_expr_ebv(first, ctx, true)?));
             }
         }
         // `fn:boolean(arg)`: compute XPath 2.0 Effective Boolean Value (supports node sequences).
@@ -1025,7 +1011,7 @@ fn eval_expr_fn_call<'a>(
         (FnNamespace::Fn, "boolean") if args.len() == 1 => {
             if let Some(first) = args.first() {
                 // Delegate directly to `eval_expr_ebv` for XPath 2.0 §2.4.3 node-sequence semantics.
-                return Ok(DfdlValue::Boolean(eval_expr_ebv(first, ctx)?));
+                return Ok(DfdlValue::Boolean(eval_expr_ebv(first, ctx, true)?));
             }
         }
         // `fn:exactly-one(path)`: assert cardinality == 1 and extract the node's simple value.
@@ -1078,7 +1064,7 @@ fn eval_expr_fn_call<'a>(
                             {
                                 match ctx.schema.and_then(|s| s.find_term_by_path(&norm)) {
                                     Some(t) => match t.kind {
-                                        dfdl_core::schema::semantic::SemanticTermKind::SimpleElement {
+                                        dfdl_sir::semantic::SemanticTermKind::SimpleElement {
                                             simple_type,
                                             ..
                                         } => match simple_type {
@@ -1092,8 +1078,10 @@ fn eval_expr_fn_call<'a>(
                                             }
                                             // Numeric, boolean, and calendar simple types have no empty value.
                                             _ => {
-                                                let elem_name =
-                                                    norm.last_step().map(|s| s.raw_target()).unwrap_or("");
+                                                let elem_name = norm
+                                                    .last_step()
+                                                    .map(|s| s.raw_target())
+                                                    .unwrap_or("");
                                                 let msg = alloc::format!(
                                                     "Expression Evaluation Error: Empty non-string element '{}' has no value",
                                                     elem_name
@@ -1105,7 +1093,7 @@ fn eval_expr_fn_call<'a>(
                                             }
                                         },
                                         // Empty complex elements fall through to the NotSimpleValue error below.
-                                        dfdl_core::schema::semantic::SemanticTermKind::ComplexElement {
+                                        dfdl_sir::semantic::SemanticTermKind::ComplexElement {
                                             ..
                                         } => {}
                                         // Non-element terms without simple type default to empty string.
@@ -1114,6 +1102,17 @@ fn eval_expr_fn_call<'a>(
                                     // Without schema metadata, treat empty leaf as empty string.
                                     None => return Ok(DfdlValue::String(String::new())),
                                 }
+                            }
+                            // Nilled simple element carries no atomic value (not a complex-element error).
+                            if matches!(elem.state, ElementState::Nil) && elem.children.is_empty() {
+                                let elem_name =
+                                    norm.last_step().map(|s| s.raw_target()).unwrap_or("");
+                                let msg = alloc::format!(
+                                    "Expression Evaluation Error: Nilled element '{}' has no value",
+                                    elem_name
+                                );
+                                return Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg)
+                                    .with_code(dfdl_types::error::DFDLErrorCode::NodeHasNoValue));
                             }
                             // Complex elements (or empty complex terms) cannot yield a simple atomic value.
                             let elem_name = norm.last_step().map(|s| s.raw_target()).unwrap_or("");
@@ -1201,35 +1200,31 @@ fn eval_expr_fn_call<'a>(
                 return Ok(DfdlValue::String(local));
             }
         }
-        // `fn:nilled([node])`: reports whether the target or current node is nilled.
+        // `fn:nilled(node)`: reports whether the target node is nilled (XPath 2.0 F&O §2.5 requires 1 arg).
         (FnNamespace::Fn, "nilled") => {
-            // Reject > 1 argument per XPath 2.0 `fn:nilled($arg?)`.
-            if args.len() > 1 {
+            // XPath 2.0 F&O §2.5 requires exactly 1 argument (`fn:nilled($arg as node()?)`).
+            if args.len() != 1 {
                 return Err(DFDLError::new_static(
                     DFDLErrorKind::SchemaDefinition,
-                    "Schema Definition Error: fn:nilled accepts at most 1 argument",
+                    "Schema Definition Error: fn:nilled requires exactly 1 argument",
                 ));
             }
-            // Resolve optional path argument or default to `ctx.current_path` when 0-arg.
-            // Non-path arguments yield `None` and fall through to standard function validation.
-            let target_path = match args.first() {
-                Some(first) => {
-                    // Unwrap transparent wrappers (`dfdlx:trace`, `if/then/else`) before checking path shape.
-                    let target = unwrap_node_target(first, ctx)?;
-                    if let ExprAst::Path(path) = target {
-                        // Normalize against `current_path` while preserving self-only status.
-                        Some((path.is_self_only(), normalize_fn_path(path, ctx)?))
-                    } else {
-                        // Non-path arguments fall through to standard arity/type validation.
-                        None
-                    }
+            // Unwrap transparent wrappers (`dfdlx:trace`, `if/then/else`) before checking path shape.
+            let target_path = if let Some(first) = args.first() {
+                let target = unwrap_node_target(first, ctx)?;
+                if let ExprAst::Path(path) = target {
+                    // Normalize against `current_path` while preserving self-only status.
+                    Some((path.is_self_only(), normalize_fn_path(path, ctx)?))
+                } else {
+                    // Non-path arguments fall through to standard arity/type validation.
+                    None
                 }
-                None => Some((true, ctx.current_path.clone())),
+            } else {
+                None
             };
             if let Some((is_self_only, norm)) = target_path {
                 // Allow self-reference lookup even when the current node is still open on the builder.
-                let is_self_ref = args.is_empty()
-                    || is_self_only
+                let is_self_ref = is_self_only
                     || norm == *ctx.current_path
                     || navigation::paths_refer_to_same_node(&norm, ctx.current_path, ctx);
                 // Enforce `UnqualifiedPathStepPolicy` while locating the target element.
@@ -1257,11 +1252,9 @@ fn eval_expr_fn_call<'a>(
                     "Expression Evaluation Error: Element '{}' does not exist",
                     step_name
                 );
-                return Err(
-                    DFDLError::new(DFDLErrorKind::ExpressionError, &msg)
-                        .with_code(dfdl_types::error::DFDLErrorCode::MissingNode)
-                        .into_suspension_retryable(),
-                );
+                return Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg)
+                    .with_code(dfdl_types::error::DFDLErrorCode::MissingNode)
+                    .into_suspension_retryable());
             }
         }
         // `fn:namespace-uri([node])`: returns the namespace URI of the target or current node.
@@ -1320,15 +1313,15 @@ fn eval_expr_fn_call<'a>(
                             .or_else(|| {
                                 // Fall back to the syntactic step target (Clark `{uri}` or `prefix:local`).
                                 norm.last_step().and_then(|step| match &step.target {
-                                    dfdl_core::types::StepTarget::Clark { uri, .. } => {
+                                    dfdl_core::expr::path::StepTarget::Clark { uri, .. } => {
                                         Some(uri.clone())
                                     }
-                                    dfdl_core::types::StepTarget::QName(q) => q
+                                    dfdl_core::expr::path::StepTarget::QName(q) => q
                                         .namespace
                                         .as_ref()
                                         .map(|ns| alloc::string::ToString::to_string(ns.as_str())),
                                     // Scan in reverse so inner `xmlns:prefix` bindings shadow outer ones.
-                                    dfdl_core::types::StepTarget::Prefixed { prefix, .. } => ctx
+                                    dfdl_core::expr::path::StepTarget::Prefixed { prefix, .. } => ctx
                                         .in_scope_namespaces
                                         .iter()
                                         .rev()
@@ -1365,100 +1358,150 @@ fn eval_expr_fn_call<'a>(
                     "Schema Definition Error: dfdl:checkConstraints requires at most 1 argument",
                 ));
             }
-                // Extract path argument (if provided); scalar non-path arguments are rejected per DFDL §18.5.3.
-            let (path_arg, selected_ast): (Option<&InfosetPath>, Option<&ExprAst>) =
-                match args.first() {
-                    // 0-argument `dfdl:checkConstraints()` validates the current context node `.`.
-                    None => (None, None),
-                    Some(first) => {
-                        // Peel `dfdlx:trace` and conditional wrappers to reach the node path AST.
-                        let target = unwrap_node_target(first, ctx)?;
-                        match target {
-                            ExprAst::Path(path) => (Some(path), Some(target)),
-                            _ => {
-                                return Err(DFDLError::new_static(
+            // Extract path argument (if provided); scalar non-path arguments are rejected per DFDL §18.5.3.
+            let (path_arg, selected_ast): (Option<&InfosetPath>, Option<&ExprAst>) = match args
+                .first()
+            {
+                // 0-argument `dfdl:checkConstraints()` validates the current context node `.`.
+                None => (None, None),
+                Some(first) => {
+                    // Peel `dfdlx:trace` and conditional wrappers to reach the node path AST.
+                    let target = unwrap_node_target(first, ctx)?;
+                    match target {
+                        ExprAst::Path(path) => (Some(path), Some(target)),
+                        _ => {
+                            return Err(DFDLError::new_static(
                                     DFDLErrorKind::SchemaDefinition,
                                     "Schema Definition Error: dfdl:checkConstraints argument must be a path expression",
                                 ));
-                            }
                         }
                     }
-                };
-                // Normalize explicit path against `current_path`, or use `current_path` for 0-arg call.
-                // Preserve SchemaDefinition and retryable suspension errors; fall back to syntactic
-                // normalization if runtime infoset resolution reports a non-fatal lookup issue.
-                let norm = if let Some(path) = path_arg {
-                    match navigation::normalize_infoset_path(path, ctx, ctx.doc) {
-                        Ok(n) => n,
-                        Err(e)
-                            if e.kind == DFDLErrorKind::SchemaDefinition
-                                || e.is_suspension_retryable() =>
-                        {
-                            return Err(e);
-                        }
-                        Err(_) => path.normalized_against(ctx.current_path),
+                }
+            };
+            // Normalize explicit path against `current_path`, or use `current_path` for 0-arg call.
+            // Preserve SchemaDefinition and retryable suspension errors; fall back to syntactic
+            // normalization if runtime infoset resolution reports a non-fatal lookup issue.
+            let norm = if let Some(path) = path_arg {
+                match navigation::normalize_infoset_path(path, ctx, ctx.doc) {
+                    Ok(n) => n,
+                    Err(e)
+                        if e.kind == DFDLErrorKind::SchemaDefinition
+                            || e.is_suspension_retryable() =>
+                    {
+                        return Err(e);
                     }
-                } else {
-                    ctx.current_path.clone()
-                };
-                // Per DFDL 1.0 §18.5.3, nilled elements always satisfy `dfdl:checkConstraints`.
-                if let Some(elem) = ctx.find_element_with_context(&norm, ctx.occurs_index) {
-                    if matches!(elem.state, ElementState::Nil) {
-                        return Ok(DfdlValue::Boolean(true));
+                    Err(_) => path.normalized_against(ctx.current_path),
+                }
+            } else {
+                ctx.current_path.clone()
+            };
+            // Reject complex elements statically per DFDL 1.0 §18.5.3.
+            if let Some(sch) = ctx.schema {
+                if let Some(term) = sch.find_term_by_path(&norm) {
+                    if matches!(
+                        term.kind,
+                        dfdl_sir::semantic::SemanticTermKind::ComplexElement { .. }
+                    ) {
+                        return Err(DFDLError::new_static(
+                                DFDLErrorKind::SchemaDefinition,
+                                "Schema Definition Error: dfdl:checkConstraints cannot be applied to complex element",
+                            ));
                     }
                 }
-                // Without an active infoset or builder, self-only constraint checks default to true.
-                if let Some(path) = path_arg {
-                    if path.is_self_only() && ctx.doc.is_none() && ctx.builder.is_none() {
-                        return Ok(DfdlValue::Boolean(true));
-                    }
+            }
+            // Per DFDL 1.0 §18.5.3, nilled elements always satisfy `dfdl:checkConstraints`.
+            if let Some(elem) = ctx.find_element_with_context(&norm, ctx.occurs_index) {
+                if matches!(elem.state, ElementState::Nil) {
+                    return Ok(DfdlValue::Boolean(true));
                 }
-                // Extract the target's scalar value from the AST, infoset node, or OVC map.
-                // Explicit path args evaluate through `eval_expr` to reuse standard path resolution;
-                // 0-arg calls inspect the current element's materialized value or OVC entry directly.
-                let target_val = if let Some(arg_ast) = selected_ast {
-                    eval_expr(arg_ast, ctx)?
-                } else if let Some(val) = ctx
-                    .find_element_with_context(&norm, ctx.occurs_index)
-                    .and_then(|elem| match &elem.state {
-                        ElementState::Value(v) => Some(v.clone()),
-                        _ => None,
-                    })
-                    .or_else(|| {
-                        // Fall back to precomputed `dfdl:outputValueCalc` values during unparsing.
-                        ctx.ovc_values
-                            .and_then(|m| navigation::lookup_ovc_map(m, &norm, ctx))
-                            .cloned()
-                    })
-                {
-                    val
-                } else {
-                    // Self-reference has no materialized value yet; mark retryable for unparsing.
-                    let elem_name = norm.last_step().map(|s| s.raw_target()).unwrap_or("");
-                    let msg = alloc::format!(
+            }
+            // Without an active infoset or builder, self-only constraint checks default to true.
+            if let Some(path) = path_arg {
+                if path.is_self_only() && ctx.doc.is_none() && ctx.builder.is_none() {
+                    return Ok(DfdlValue::Boolean(true));
+                }
+            }
+            // Extract the target's scalar value from the AST, infoset node, or OVC map.
+            // Explicit path args evaluate through `eval_expr` to reuse standard path resolution;
+            // missing optional nodes return `false` per DFDL 1.0 §18.5.3 Table 66 during parsing.
+            let target_val = if let Some(arg_ast) = selected_ast {
+                match eval_expr(arg_ast, ctx) {
+                    Ok(v) => v,
+                    Err(e)
+                        if (ctx.is_parsing || (ctx.doc.is_some() && ctx.builder.is_none()))
+                            && e.code == Some(dfdl_types::error::DFDLErrorCode::MissingNode) =>
+                    {
+                        return Ok(DfdlValue::Boolean(false));
+                    }
+                    Err(e) => return Err(e),
+                }
+            } else if let Some(val) = ctx
+                .find_element_with_context(&norm, ctx.occurs_index)
+                .and_then(|elem| match &elem.state {
+                    ElementState::Value(v) => Some(v.clone()),
+                    _ => None,
+                })
+                .or_else(|| {
+                    // Fall back to precomputed `dfdl:outputValueCalc` values during unparsing.
+                    ctx.ovc_values
+                        .and_then(|m| navigation::lookup_ovc_map(m, &norm, ctx))
+                        .cloned()
+                })
+            {
+                val
+            } else {
+                // Self-reference has no materialized value yet; mark retryable for unparsing.
+                let elem_name = norm.last_step().map(|s| s.raw_target()).unwrap_or("");
+                let msg = alloc::format!(
                         "Expression Evaluation Error: Self referencing element '{}' does not have a value",
                         elem_name
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg)
-                        .with_code(dfdl_types::error::DFDLErrorCode::NodeHasNoValue)
-                        .into_suspension_retryable());
-                };
-                // Run schema facet / `fixed` checks when the term exists in `ctx.schema`.
-                if let Some(sch) = ctx.schema {
-                    if let Some(term) = sch.find_term_by_path(&norm) {
-                        // Validate min/max inclusive/exclusive, length, pattern, enumeration, and fixed.
-                        return Ok(DfdlValue::Boolean(functions::check_term_constraints(
-                            sch,
-                            term,
-                            &target_val,
-                        )));
+                return Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg)
+                    .with_code(dfdl_types::error::DFDLErrorCode::NodeHasNoValue)
+                    .into_suspension_retryable());
+            };
+            // Run schema facet / `fixed` checks when the term exists in `ctx.schema`.
+            if let Some(sch) = ctx.schema {
+                if let Some(term) = sch.find_term_by_path(&norm) {
+                    // Validate min/max inclusive/exclusive, length, pattern, enumeration, and fixed.
+                    return Ok(DfdlValue::Boolean(functions::check_term_constraints(
+                        sch,
+                        term,
+                        &target_val,
+                    )?));
+                }
+            }
+            // No schema term found (e.g., schema-less test context): constraints pass vacuously.
+            return Ok(DfdlValue::Boolean(true));
+        }
+        // Reject complex-element path arguments to `dfdl:checkRangeInclusive`/`Exclusive` with SDE.
+        (FnNamespace::Dfdl, "checkRangeInclusive" | "checkRangeExclusive") => {
+            if let Some(sch) = ctx.schema {
+                for arg in args {
+                    let target = unwrap_node_target(arg, ctx)?;
+                    if let ExprAst::Path(path) = target {
+                        if let Ok(norm) = normalize_fn_path(path, ctx) {
+                            if sch.find_term_by_path(&norm).is_some_and(|t| {
+                                matches!(
+                                    t.kind,
+                                    dfdl_sir::semantic::SemanticTermKind::ComplexElement { .. }
+                                )
+                            }) {
+                                return Err(DFDLError::new(
+                                        DFDLErrorKind::SchemaDefinition,
+                                        &alloc::format!(
+                                            "Schema Definition Error: dfdl:{} cannot be applied to complex element",
+                                            name.local_name
+                                        ),
+                                    ));
+                            }
+                        }
                     }
                 }
-                // No schema term found (e.g., schema-less test context): constraints pass vacuously.
-                return Ok(DfdlValue::Boolean(true));
             }
-            // All other functions fall through to standard eager argument evaluation below.
-            _ => {}
+        }
+        // All other functions fall through to standard eager argument evaluation below.
+        _ => {}
     }
     // Standard eager call path: evaluate all arguments at `ctx.depth + 1` and restore on exit.
     // Note: recursion limit (`MAX_EVAL_DEPTH`) is enforced on entry to each `eval_expr(arg, ctx)`.
@@ -1561,7 +1604,7 @@ pub fn eval_prop_str_with_ctx(
 /// - [XML Schema 1.0 Part 1](https://www.w3.org/TR/xmlschema-1/)
 pub fn schema_target_namespace<'a>(
     in_scope_namespaces: &'a [(String, String)],
-    schema: Option<&'a dfdl_core::schema::semantic::SemanticSchema>,
+    schema: Option<&'a dfdl_sir::semantic::SemanticSchema>,
 ) -> Option<&'a str> {
     // Check innermost `xmlns:tns` declaration first, ignoring empty unbinding declarations.
     in_scope_namespaces
@@ -1579,10 +1622,8 @@ pub fn schema_target_namespace<'a>(
         })
 }
 
-
-
-pub use dfdl_core::expr::{ast, parser, variables};
 pub use dfdl_core::expr::fn_signatures::resolve_var_qname_in_scope;
+pub use dfdl_core::expr::{ast, parser, variables};
 
 /// Evaluates a DFDL property string or returns the unescaped literal verbatim.
 pub fn eval_property_or_literal(text: &str, ctx: &mut ExprContext) -> alloc::string::String {
@@ -1679,7 +1720,9 @@ fn lookup_variable(name: &QName, ctx: &ExprContext) -> DFDLResult<DfdlValue> {
                 match res {
                     Ok(val) => return Ok(val),
                     // Preserve variable-state/access errors rather than masking them as undefined.
-                    Err(e) if e.code != Some(dfdl_types::error::DFDLErrorCode::UndefinedVariable) => {
+                    Err(e)
+                        if e.code != Some(dfdl_types::error::DFDLErrorCode::UndefinedVariable) =>
+                    {
                         return Err(e);
                     }
                     _ => {}

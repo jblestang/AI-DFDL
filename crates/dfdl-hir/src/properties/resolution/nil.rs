@@ -28,12 +28,14 @@
 //! - [DFDL 1.0 §6.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570071) (DFDL String Literals and Character Entities)
 //! - [DFDL 1.0 §8.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570095) (Property Scoping and Resolution)
 
-pub use dfdl_core::expr::properties::{validate_literal_character_nil_value, validate_logical_value_nil_value};
+pub use dfdl_core::expr::properties::{
+    validate_literal_character_nil_value, validate_logical_value_nil_value,
+};
 
 use alloc::string::String;
 
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::ir::{DfdlProp, NilKind, NilValueDelimiterPolicy};
+use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 
 use super::super::keys::PropertyKey;
 use super::super::store::PropertyStore;
@@ -58,8 +60,6 @@ pub(super) struct NilProps {
     /// Whether an element with a default value and `nillable="true"` produces nil instead of its default when empty (`dfdl:useNilForDefault`).
     pub use_nil_for_default: bool,
 }
-
-
 
 /// Resolves DFDL §13.15–§13.16 nillable element properties from `store` and optional `parent`.
 ///

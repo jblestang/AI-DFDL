@@ -13,18 +13,18 @@
 //!
 //! # Key Invariants
 //! - The 32-entry `PACKED_5BIT_CHARS` alphabet omits `'8'`, `'9'`, `'I'`, and `'O'`.
-//! - Encoding normalizes ASCII letters via `to_ascii_uppercase()` and aliases `'O'` -> `0`, `'I'` -> `1`.
-//! - Out-of-range codes (`>= 32`) decode to `'?'`; unmappable characters encode to `29` (`'X'`).
+//! - Encoding normalizes ASCII letters via `to_ascii_uppercase()` and aliases `'O'` -> `0`,
+//!   `'I'` -> `1` for Apache Daffodil TDML compatibility (`ContentFramingProps.tdml::packed5Bit_unparse3`).
+//! - Out-of-range codes (`>= 32`) decode to `'\u{FFFD}'`; unmappable characters encode to `29` (`'X'`).
 //!
-//! Normative reference: [DFDL 1.0 §11](https://daffodil.apache.org/docs/dfdl/#_Toc62570133), [DFDL 1.0 §11.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570139), [DFDL 1.0 §11.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570140), [DFDL 1.0 Appendix D](https://daffodil.apache.org/docs/dfdl/#_Toc62570252).
+//! Normative references (GFD-R-P.240): [DFDL 1.0 §11](https://daffodil.apache.org/docs/dfdl/#_Toc62570133), [DFDL 1.0 §11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570135), [DFDL 1.0 §12.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570144), [DFDL 1.0 §33 Appendix D](https://daffodil.apache.org/docs/dfdl/#_Toc62570252).
 
 extern crate alloc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use crate::error::{try_push, try_push_char, try_reserve_string, try_reserve_vec, EncodingResult};
 use crate::traits::Encoding;
-use crate::error::EncodingResult;
-use crate::error::try_push;
 
 /// 32-character lookup table for `X-DFDL-5-BIT-PACKED` encoding.
 ///
@@ -76,57 +76,57 @@ impl Encoding for Packed5BitEncoding {
     /// # Errors
     /// Never returns `Err`; out-of-range byte values produce `'?'`.
     fn decode_text_bytes(&self, bytes: &[u8]) -> EncodingResult<String> {
-        // Each unpacked byte maps to a single 1-byte ASCII character in `out`.
-        let mut out = String::with_capacity(bytes.len());
+        let mut out = String::new();
+        try_reserve_string(&mut out, bytes.len())?;
         for &b in bytes {
-            out.push(self.decode_sub_byte_char(b as u64));
+            try_push_char(&mut out, self.decode_sub_byte_char(u64::from(b)))?;
         }
         Ok(out)
     }
 
     /// Decodes unpacked code-unit bytes into text alongside 0-based byte offsets.
     ///
-    /// Builds `offsets` of length `bytes.len() + 1` with `offsets[i] == i` and
-    /// trailing sentinel `bytes.len()`.
-    ///
-    /// # Arguments
-    /// - `bytes`: Slice of unpacked 5-bit code units (one code unit per byte).
-    ///
-    /// # Returns
-    /// Tuple `(text, offsets)` pairing decoded text with input byte positions.
+    /// On OOM, stops cleanly keeping `offsets` aligned with decoded characters.
     fn decode_text_bytes_with_offsets(&self, bytes: &[u8]) -> (String, Vec<usize>) {
-        // Decoding cannot fail here; `unwrap_or_default()` only satisfies the trait return type.
-        let text = self.decode_text_bytes(bytes).unwrap_or_default();
-        // Pre-allocate `len + 1` entries for `0..=bytes.len()` boundary offsets.
-        let mut offsets = Vec::with_capacity(bytes.len().saturating_add(1));
-        for i in 0..=bytes.len() {
-            // Fallible push avoids panicking under memory-budget constraints.
-            let _ = try_push(&mut offsets, i);
+        let mut text = String::new();
+        let mut offsets = Vec::new();
+        let _ = try_reserve_string(&mut text, bytes.len());
+        let _ = try_reserve_vec(&mut offsets, bytes.len().saturating_add(1));
+        for (i, &b) in bytes.iter().enumerate() {
+            if try_push(&mut offsets, i).is_err()
+                || try_push_char(&mut text, self.decode_sub_byte_char(u64::from(b))).is_err()
+            {
+                if offsets.len() > text.chars().count() {
+                    offsets.pop();
+                }
+                return (text, offsets);
+            }
         }
+        let _ = try_push(&mut offsets, bytes.len());
         (text, offsets)
     }
 
     /// Encodes a Unicode string into unpacked 5-bit code-unit bytes.
-    ///
-    /// Uses `encode_sub_byte_char`, mapping ASCII letters case-insensitively (`'O'`->`0`,
-    /// `'I'`->`1`) and substituting `sub_byte_replacement_code()` (`29`, `'X'`) for
-    /// unmappable characters.
-    ///
-    /// # Arguments
-    /// - `text`: Input string slice to encode.
-    ///
-    /// # Returns
-    /// `Vec<u8>` with one 5-bit code point (`0..=31`) per character in `text`.
     fn encode_text_string(&self, text: &str) -> Vec<u8> {
-        let mut out = Vec::with_capacity(text.len());
+        let mut out = Vec::new();
+        let _ = try_reserve_vec(&mut out, text.len());
         for ch in text.chars() {
-            // `encode_sub_byte_char` always succeeds because `char_bits()` returns `Some(5)`.
             let (code, _) = self
                 .encode_sub_byte_char(ch)
                 .unwrap_or((self.sub_byte_replacement_code(), 8));
-            out.push(code as u8);
+            if try_push(&mut out, code as u8).is_err() {
+                break;
+            }
         }
         out
+    }
+
+    /// Returns `true` if any unpacked byte in `bytes` is outside `0..=31`.
+    #[inline]
+    fn has_malformed_input(&self, bytes: &[u8]) -> bool {
+        bytes
+            .iter()
+            .any(|&b| self.decode_sub_byte_char_strict(u64::from(b)).is_none())
     }
 
     /// Finds the first character in `text` that has no 5-bit packed representation.
@@ -144,7 +144,8 @@ impl Encoding for Packed5BitEncoding {
     /// - [DFDL 1.0 §11.2.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570136)
     #[inline]
     fn find_unmappable_char(&self, text: &str) -> Option<char> {
-        text.chars().find(|&c| self.strict_sub_byte_code(c).is_none())
+        text.chars()
+            .find(|&c| self.strict_sub_byte_code(c).is_none())
     }
 
     /// Returns the fixed bit width of each 5-bit packed character (`Some(5)`).
@@ -183,19 +184,22 @@ impl Encoding for Packed5BitEncoding {
         1
     }
 
-    /// Decodes a 5-bit code point `0..=31` using `PACKED_5BIT_CHARS`.
-    ///
-    /// # Arguments
-    /// - `code`: Unsigned integer code point; values `0..=31` index `PACKED_5BIT_CHARS`.
-    ///
-    /// # Returns
-    /// The mapped ASCII character, or `'?'` if `code >= 32` (out of table bounds).
+    /// Decodes a 5-bit code point `0..=31` using `PACKED_5BIT_CHARS`, or `'\u{FFFD}'` if `>= 32`.
     #[inline]
     fn decode_sub_byte_char(&self, code: u64) -> char {
-        // Bounds-checked lookup avoids wrapping invalid codes (`>= 32`) into valid symbols.
-        PACKED_5BIT_CHARS
-            .get(code as usize)
-            .map_or('?', |b| *b as char)
+        self.decode_sub_byte_char_strict(code).unwrap_or('\u{FFFD}')
+    }
+
+    /// Strictly decodes a 5-bit code point (`0..=31`), returning `None` otherwise.
+    ///
+    /// Rejects `code >= 32` prior to indexing so 32-bit targets cannot truncate upper bits.
+    #[inline]
+    fn decode_sub_byte_char_strict(&self, code: u64) -> Option<char> {
+        if code >= 32 {
+            return None;
+        }
+        let idx = usize::try_from(code).ok()?;
+        PACKED_5BIT_CHARS.get(idx).map(|b| *b as char)
     }
 
     /// Strictly maps a character to its 5-bit code in `0..=31`, folding ASCII case.

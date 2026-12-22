@@ -401,7 +401,11 @@ fn encode_ibm390_parts(is_neg: bool, e2: i32, norm63: u64, frac_bits: usize) -> 
     let biased = e16.saturating_add(64);
     if biased < 0 {
         // Underflow below 16^-65 flushes to signed zero.
-        return Ok(if is_neg { 1u64 << frac_bits.saturating_add(7) } else { 0 });
+        return Ok(if is_neg {
+            1u64 << frac_bits.saturating_add(7)
+        } else {
+            0
+        });
     }
     if biased > 127 {
         return Err(DFDLError::new_static(
@@ -410,8 +414,11 @@ fn encode_ibm390_parts(is_neg: bool, e2: i32, norm63: u64, frac_bits: usize) -> 
         ));
     }
     // Assemble sign bit, 7-bit biased base-16 characteristic, and normalized fraction.
-    let sign_bit = if is_neg { 1u64 << frac_bits.saturating_add(7) } else { 0 };
+    let sign_bit = if is_neg {
+        1u64 << frac_bits.saturating_add(7)
+    } else {
+        0
+    };
     let exp_bits = (biased as u64) << frac_bits;
     Ok(sign_bit | exp_bits | frac)
 }
-

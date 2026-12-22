@@ -50,15 +50,15 @@ use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use super::UnparserEngine;
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::infoset::tree::InfosetElement;
 use dfdl_core::infoset::value::DfdlValue;
 use dfdl_core::io::bitstream::BitWriter;
 use dfdl_core::io::traits::{BitOrder, ByteOrder, ByteSink};
-use dfdl_core::schema::semantic::SemanticTerm;
-use dfdl_core::schema::types::NodeId;
 use dfdl_core::types::InfosetPath;
-use super::UnparserEngine;
+use dfdl_sir::semantic::SemanticTerm;
+use dfdl_sir::types::NodeId;
 
 /// Maximum multi-pass iterations allowed when resolving chained unparser suspensions.
 ///
@@ -122,7 +122,6 @@ impl<K, V> UndoMap<K, V> {
 }
 
 impl<K: Ord + Clone, V> UndoMap<K, V> {
-
     /// Wraps an existing `BTreeMap` with an empty undo log.
     ///
     /// Pre-existing entries in `map` become the baseline state at checkpoint `0` and
@@ -636,6 +635,7 @@ impl<'a> UnparserEngine<'a> {
         .with_content_length_measurer(&super::UNPARSER_CONTENT_MEASURER)
         .with_function_registry_opt(self.function_registry)
         .with_layer_registry_opt(self.layer_registry)
+        .with_max_work(self.limits.max_expression_work)
         .for_unparsing();
         // Attach the current schema term ID when evaluating inside a concrete term scope.
         if let Some(tid) = self.current_term_id {
@@ -684,7 +684,10 @@ impl<'a> UnparserEngine<'a> {
     ///
     /// - [DFDL 1.0 §7.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570090)
     /// - [DFDL 1.0 §9.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570131)
-    pub(crate) fn execute_set_variables_after_ovc(&mut self, term: &SemanticTerm) -> DFDLResult<()> {
+    pub(crate) fn execute_set_variables_after_ovc(
+        &mut self,
+        term: &SemanticTerm,
+    ) -> DFDLResult<()> {
         self.execute_set_variables_inner(term, true)
     }
 
@@ -704,7 +707,11 @@ impl<'a> UnparserEngine<'a> {
     ///
     /// Propagates expression evaluation failures, suspension signals, or `set_variable_validated`
     /// errors.
-    fn execute_set_variables_inner(&mut self, term: &SemanticTerm, allow_idempotent_read: bool) -> DFDLResult<()> {
+    fn execute_set_variables_inner(
+        &mut self,
+        term: &SemanticTerm,
+        allow_idempotent_read: bool,
+    ) -> DFDLResult<()> {
         // Fast path: skip plan lookup when the term carries no `setVariable` annotations.
         if !term.stmt_flags.has_set_variables() {
             return Ok(());
@@ -917,7 +924,8 @@ impl<'a> UnparserEngine<'a> {
             if let Some(slot) = stmt.slot {
                 self.variable_map_mut().pop_variable_instance_slot(slot);
             } else {
-                self.variable_map_mut().pop_variable_instance(&stmt.var_name);
+                self.variable_map_mut()
+                    .pop_variable_instance(&stmt.var_name);
             }
         }
     }
@@ -987,7 +995,8 @@ impl<'a> UnparserEngine<'a> {
                             DFDLErrorKind::SchemaDefinition,
                             &alloc::format!(
                                 "Schema Definition Error: Invalid expression in property '{}': {}",
-                                raw, e
+                                raw,
+                                e
                             ),
                         )
                     }
@@ -999,12 +1008,11 @@ impl<'a> UnparserEngine<'a> {
             // Literal properties require no expression context or allocation.
             dfdl_core::expr::PropertySyntax::Literal(lit) => Ok(alloc::borrow::Cow::Borrowed(lit)),
             // Unclosed `{` in a property string is a schema definition error.
-            dfdl_core::expr::PropertySyntax::UnterminatedExpression(unterminated) => {
-                Err(dfdl_core::expr::PropertySyntax::unterminated_error(unterminated))
-            }
+            dfdl_core::expr::PropertySyntax::UnterminatedExpression(unterminated) => Err(
+                dfdl_core::expr::PropertySyntax::unterminated_error(unterminated),
+            ),
         }
     }
-
 }
 
 /// Unit tests for `UndoMap` checkpoint/rollback and `UnparseCheckpoint` behavior.
@@ -1014,13 +1022,13 @@ mod tests {
     use super::*;
     use dfdl_core::infoset::DfdlSimpleType;
     use dfdl_core::io::{BitOrder, BitWriter, ByteOrder, VecByteSink};
+    use dfdl_core::types::QName;
     use dfdl_hir::builder::SchemaBuilder;
     use dfdl_hir::ir::{CompiledElement, CompiledType, TermKind};
-    use dfdl_core::types::QName;
 
     /// Builds a minimal single-element `SemanticSchema` (`<root>` of type `xs:int`) for
     /// instantiating an `UnparserEngine` in checkpoint/rollback tests.
-    fn minimal_unparse_schema() -> dfdl_core::schema::semantic::SemanticSchema {
+    fn minimal_unparse_schema() -> dfdl_sir::semantic::SemanticSchema {
         let mut builder = SchemaBuilder::new();
         let root_id = builder
             .add_term(
@@ -1097,15 +1105,18 @@ mod tests {
         let mut unparser = UnparserEngine::new(&schema, &mut writer);
         unparser.ovc_values.insert("/a".into(), DfdlValue::Int(1));
         unparser.unparsed_start_bits.insert("/a".into(), 0);
-        unparser.warnings.push("pre-warn".into());
+        unparser.diagnostics.warnings.push("pre-warn".into());
         unparser
-            .validation_errors
+            .diagnostics
+            .errors
             .push(DFDLError::new_static(DFDLErrorKind::Validation, "pre-err"));
         unparser.skip_next_leading_sep = true;
         let var_qn = QName::local("x");
-        unparser
-            .variable_map_mut()
-            .define_variable(var_qn.clone(), DfdlSimpleType::Int, Some(DfdlValue::Int(7)));
+        unparser.variable_map_mut().define_variable(
+            var_qn.clone(),
+            DfdlSimpleType::Int,
+            Some(DfdlValue::Int(7)),
+        );
 
         // Case 1: rollback_writer == false restores OVC/diags/vars, keeps writer + cleared flag + monotonic start_bits.
         let cp_no_writer = unparser.checkpoint_for_suspension();
@@ -1113,9 +1124,10 @@ mod tests {
         unparser.skip_next_leading_sep = false;
         unparser.ovc_values.insert("/b".into(), DfdlValue::Int(2));
         unparser.unparsed_start_bits.insert("/b".into(), 8);
-        unparser.warnings.push("spec-warn".into());
+        unparser.diagnostics.warnings.push("spec-warn".into());
         unparser
-            .validation_errors
+            .diagnostics
+            .errors
             .push(DFDLError::new_static(DFDLErrorKind::Validation, "spec-err"));
         unparser
             .variable_map_mut()
@@ -1123,13 +1135,15 @@ mod tests {
             .unwrap();
 
         // Assert Case 1: writer position (8), cleared sep flag, and `/b` start bit survive; OVC/diags/vars rewind.
-        unparser.rollback_for_suspension(&cp_no_writer, false).unwrap();
+        unparser
+            .rollback_for_suspension(&cp_no_writer, false)
+            .unwrap();
         assert_eq!(unparser.writer.position().0, 8);
         assert!(!unparser.skip_next_leading_sep);
         assert_eq!(unparser.ovc_values.get("/b"), None);
         assert_eq!(unparser.unparsed_start_bits.get("/b"), Some(&8));
-        assert_eq!(unparser.warnings.len(), 1);
-        assert_eq!(unparser.validation_errors.len(), 1);
+        assert_eq!(unparser.diagnostics.warnings.len(), 1);
+        assert_eq!(unparser.diagnostics.errors.len(), 1);
         assert_eq!(
             unparser
                 .active_variable_map
@@ -1146,7 +1160,9 @@ mod tests {
         unparser.ovc_values.insert("/a".into(), DfdlValue::Int(42));
 
         // Assert Case 2: writer position returns to bit 8 and both `skip_next_leading_sep` and `/a` restore.
-        unparser.rollback_for_suspension(&cp_with_writer, true).unwrap();
+        unparser
+            .rollback_for_suspension(&cp_with_writer, true)
+            .unwrap();
         assert_eq!(unparser.writer.position().0, 8);
         assert!(unparser.skip_next_leading_sep);
         assert_eq!(unparser.ovc_values.get("/a"), Some(&DfdlValue::Int(1)));

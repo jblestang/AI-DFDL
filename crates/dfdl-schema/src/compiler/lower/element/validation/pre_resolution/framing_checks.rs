@@ -50,10 +50,10 @@
 //! [DFDL 1.0 §13](https://daffodil.apache.org/docs/dfdl/#_Toc62570158).
 
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
-use dfdl_core::expr::{PropertyKey};
-use dfdl_hir::properties::{PropertyScope, PropertyStore};
+use dfdl_core::expr::PropertyKey;
 use dfdl_core::infoset::value::DfdlSimpleType;
 use dfdl_hir::ir::CompiledType;
+use dfdl_hir::properties::{PropertyScope, PropertyStore};
 
 use crate::compiler::SchemaCompiler;
 use crate::xsd_ast::{XsdElement, XsdSchema};
@@ -218,23 +218,23 @@ impl SchemaCompiler<'_> {
                         // Binary IEEE floats and booleans never support delimited framing.
                         CompiledType::Simple(
                             DfdlSimpleType::Float
-                                | DfdlSimpleType::Double
-                                | DfdlSimpleType::Boolean,
+                            | DfdlSimpleType::Double
+                            | DfdlSimpleType::Boolean,
                         ) => true,
                         // Binary integers and decimals require a packed/BCD `binaryNumberRep`;
                         // default `"binary"` (two's complement / IEEE) cannot be delimited.
                         CompiledType::Simple(
                             DfdlSimpleType::Byte
-                                | DfdlSimpleType::Short
-                                | DfdlSimpleType::Int
-                                | DfdlSimpleType::Long
-                                | DfdlSimpleType::UnsignedByte
-                                | DfdlSimpleType::UnsignedShort
-                                | DfdlSimpleType::UnsignedInt
-                                | DfdlSimpleType::UnsignedLong
-                                | DfdlSimpleType::Decimal
-                                | DfdlSimpleType::Integer
-                                | DfdlSimpleType::NonNegativeInteger,
+                            | DfdlSimpleType::Short
+                            | DfdlSimpleType::Int
+                            | DfdlSimpleType::Long
+                            | DfdlSimpleType::UnsignedByte
+                            | DfdlSimpleType::UnsignedShort
+                            | DfdlSimpleType::UnsignedInt
+                            | DfdlSimpleType::UnsignedLong
+                            | DfdlSimpleType::Decimal
+                            | DfdlSimpleType::Integer
+                            | DfdlSimpleType::NonNegativeInteger,
                         ) => {
                             // Resolve `binaryNumberRep` from scope, defaulting to standard `"binary"`.
                             let bin_num_rep = elem_scope
@@ -245,9 +245,7 @@ impl SchemaCompiler<'_> {
                         }
                         // Binary calendars require a packed/BCD `binaryCalendarRep` (matches `resolution::calendar` default `"bcd"`).
                         CompiledType::Simple(
-                            DfdlSimpleType::Date
-                                | DfdlSimpleType::Time
-                                | DfdlSimpleType::DateTime,
+                            DfdlSimpleType::Date | DfdlSimpleType::Time | DfdlSimpleType::DateTime,
                         ) => {
                             // Resolve `binaryCalendarRep` from scope, defaulting to `"bcd"` consistently with `dfdl-core`.
                             let bin_cal_rep = elem_scope
@@ -326,7 +324,10 @@ impl SchemaCompiler<'_> {
                                 if min != max {
                                     // Emit type-specific diagnostic wording expected by HexBinary (octet count)
                                     // vs String (character/byte count depending on `lengthUnits`) tests.
-                                    let msg = if matches!(compiled_type, CompiledType::Simple(DfdlSimpleType::HexBinary)) {
+                                    let msg = if matches!(
+                                        compiled_type,
+                                        CompiledType::Simple(DfdlSimpleType::HexBinary)
+                                    ) {
                                         alloc::format!(
                                             "Schema Definition Error: MinLength facet ({}) must be less than or equal to maxLength facet ({}) (minLength and maxLength must be equal for type HexBinary when lengthKind='implicit') on element '{}'",
                                             min, max, elem.name.local_name
@@ -337,7 +338,10 @@ impl SchemaCompiler<'_> {
                                             min, max, elem.name.local_name
                                         )
                                     };
-                                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                                    return Err(DFDLError::new(
+                                        DFDLErrorKind::SchemaDefinition,
+                                        &msg,
+                                    ));
                                 }
                             }
                             // Missing or non-numeric `minLength` / `maxLength` leaves implicit length undefined.
@@ -350,22 +354,6 @@ impl SchemaCompiler<'_> {
                             }
                         }
                     }
-                }
-
-                // `lengthKind="endOfParent"` (§12.3.7) is not yet implemented for simple or complex elements.
-                if lk == "endOfParent" {
-                    // Identify whether the unsupported target is a complex container or a simple element.
-                    let type_str = if matches!(compiled_type, CompiledType::Complex(_)) {
-                        "complex type"
-                    } else {
-                        "simple type"
-                    };
-                    let msg = alloc::format!(
-                        "Schema Definition Error: lengthKind='endOfParent' is not implemented for {} on element '{}'",
-                        type_str,
-                        elem.name.local_name
-                    );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
                 }
 
                 // Delimited-length checks (§12.2, §12.3.4): validate `trailingSkip` and `terminator` entities.
@@ -415,7 +403,10 @@ impl SchemaCompiler<'_> {
 
                 // `xs:hexBinary` (§13.15) represents raw octets: reject character-based length units for
                 // explicit/prefixed lengths and require 1:1 byte-preserving ISO-8859-1 for delimited/pattern scans.
-                if matches!(compiled_type, CompiledType::Simple(DfdlSimpleType::HexBinary)) {
+                if matches!(
+                    compiled_type,
+                    CompiledType::Simple(DfdlSimpleType::HexBinary)
+                ) {
                     // Explicit or prefixed `xs:hexBinary` elements must measure length in bytes/bits, not characters,
                     // because hexBinary values represent raw binary octets rather than encoded text.
                     if let Some(lu) = effective_elem_props.get_property("lengthUnits") {
@@ -512,7 +503,9 @@ impl SchemaCompiler<'_> {
         // Complex types are excluded here because their length can derive from child elements.
         if matches!(compiled_type, CompiledType::Simple(_))
             && effective_elem_props.get_property("lengthKind").is_none()
-            && effective_elem_props.get_property("inputValueCalc").is_none()
+            && effective_elem_props
+                .get_property("inputValueCalc")
+                .is_none()
         {
             // Collect deduplicated, sorted (`BTreeSet`) source document basenames searched during
             // property resolution so the SDE message mirrors Daffodil's searched-locations diagnostic.
@@ -581,7 +574,9 @@ impl SchemaCompiler<'_> {
             compiled_type,
             CompiledType::Simple(st)
                 if !matches!(st, DfdlSimpleType::String | DfdlSimpleType::HexBinary)
-        ) && effective_elem_props.get_property("inputValueCalc").is_none()
+        ) && effective_elem_props
+            .get_property("inputValueCalc")
+            .is_none()
             && effective_elem_props.get_property("repType").is_none()
             && effective_elem_props.get_property("dfdlx:repType").is_none()
             && elem_scope
@@ -600,7 +595,9 @@ impl SchemaCompiler<'_> {
         // `elem_scope` are checked for `trailingSkip` to catch non-default and default sources.
         // Element references (`is_ref = true`) defer skip validation to the target element.
         if !is_ref
-            && effective_elem_props.get_property("inputValueCalc").is_none()
+            && effective_elem_props
+                .get_property("inputValueCalc")
+                .is_none()
             && elem_scope.get_property(PropertyKey::LeadingSkip).is_none()
             && (effective_elem_props.get_property("trailingSkip").is_some()
                 || elem_scope.get_property(PropertyKey::TrailingSkip).is_some())
@@ -616,7 +613,9 @@ impl SchemaCompiler<'_> {
         // `trailingSkip` must also be defined in scope on non-ref physical elements.
         // Again, `is_ref` and `inputValueCalc` elements are exempted.
         if !is_ref
-            && effective_elem_props.get_property("inputValueCalc").is_none()
+            && effective_elem_props
+                .get_property("inputValueCalc")
+                .is_none()
             && elem_scope.get_property(PropertyKey::TrailingSkip).is_none()
             && (effective_elem_props.get_property("leadingSkip").is_some()
                 || elem_scope.get_property(PropertyKey::LeadingSkip).is_some())
@@ -640,7 +639,9 @@ impl SchemaCompiler<'_> {
         // Require `dfdl:length` whenever `lengthKind="explicit"` targets this element without
         // `inputValueCalc` or `repType` (and not an element `ref`, whose target carries `length`).
         if !is_ref
-            && effective_elem_props.get_property("inputValueCalc").is_none()
+            && effective_elem_props
+                .get_property("inputValueCalc")
+                .is_none()
             && effective_elem_props.get_property("repType").is_none()
             && explicit_missing_target
             && elem_scope.get_property(PropertyKey::Length).is_none()
@@ -649,7 +650,9 @@ impl SchemaCompiler<'_> {
             let src_part = self
                 .source_name
                 .as_deref()
-                .map_or_else(alloc::string::String::new, |s| alloc::format!(" in '{}'", s));
+                .map_or_else(alloc::string::String::new, |s| {
+                    alloc::format!(" in '{}'", s)
+                });
             // Only format line/column when both coordinates were captured by the XSD parser.
             let lc_part = match (
                 elem.properties.meta().source_line,
@@ -668,7 +671,8 @@ impl SchemaCompiler<'_> {
             // Otherwise emit a dynamically formatted SDE containing source file and position.
             let msg = alloc::format!(
                 "Schema Definition Error: Property length is not defined.{}{}",
-                src_part, lc_part
+                src_part,
+                lc_part
             );
             return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
         }

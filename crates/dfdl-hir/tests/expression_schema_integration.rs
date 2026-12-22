@@ -17,10 +17,6 @@ extern crate alloc;
 use dfdl_core::expr::ast::{BinaryOp, ExprAst, UnaryOp};
 use dfdl_core::expr::{parse_expr, PropertySyntax, VariableMap};
 use dfdl_core::infoset::{DfdlSimpleType, DfdlValue};
-use dfdl_core::schema::types::{
-    BinaryNumberRep, LengthKind, LengthUnits, OccursCountKind, Representation, TextNumberRep,
-    TextPadKind, TextTrimKind,
-};
 use dfdl_core::types::{InfosetPath, QName, UnqualifiedPathStepPolicy};
 use dfdl_expression::context::*;
 use dfdl_expression::functions::*;
@@ -29,14 +25,18 @@ use dfdl_expression::navigation::*;
 use dfdl_expression::operators::*;
 use dfdl_expression::*;
 use dfdl_hir::builder::SchemaBuilder;
-use dfdl_core::schema::common::PrefixLengthDescriptor;
-use dfdl_core::schema::types::{DfdlProp, DfdlPropExpr};
 use dfdl_hir::ir::{
-    CompiledElement, CompiledSequence, CompiledType, CompiledSchema, ResolvedProperties, TermKind,
+    CompiledElement, CompiledSchema, CompiledSequence, CompiledType, ResolvedProperties, TermKind,
 };
 use dfdl_hir::properties::PropertyStore;
 use dfdl_infoset::state::ElementState;
 use dfdl_infoset::tree::{InfosetDocument, InfosetElement, InfosetNode};
+use dfdl_sir::common::PrefixLengthDescriptor;
+use dfdl_sir::types::{
+    BinaryNumberRep, LengthKind, LengthUnits, OccursCountKind, Representation, TextNumberRep,
+    TextPadKind, TextTrimKind,
+};
+use dfdl_sir::types::{DfdlProp, DfdlPropExpr};
 use dfdl_types::error::{DFDLError, DFDLErrorCode, DFDLErrorKind, DFDLResult};
 
 /// Helper for tests that previously attached `ResolvedProperties` via `current_props`.
@@ -44,7 +44,7 @@ fn build_single_elem_schema(
     name: &str,
     simple_type: DfdlSimpleType,
     props: ResolvedProperties,
-) -> (dfdl_core::schema::semantic::SemanticSchema, dfdl_core::schema::types::NodeId) {
+) -> (dfdl_sir::semantic::SemanticSchema, dfdl_sir::types::NodeId) {
     let mut b = SchemaBuilder::new();
     let id = b
         .add_term_with_props(
@@ -94,22 +94,22 @@ fn test_calc_elem_value_length_text_numeric_coercion() {
     // Configure text standard number properties with currency prefix `$` and separator `Z`.
     // `'$'` emits a literal dollar sign prefix; `#0.0` formats at least one integer and fractional digit.
     let mut props = dfdl_hir::ir::ResolvedProperties {
-        representation: dfdl_core::schema::types::Representation::Text,
-        text_number_rep: dfdl_core::schema::types::TextNumberRep::Standard,
+        representation: dfdl_sir::types::Representation::Text,
+        text_number_rep: dfdl_sir::types::TextNumberRep::Standard,
         ..Default::default()
     };
     props.text_number_extras_mut().text_number_pattern = Some(String::from("'$'#0.0"));
-    props.text_number_extras_mut().text_standard_decimal_separator_prop = "Z".into();
+    props
+        .text_number_extras_mut()
+        .text_standard_decimal_separator_prop = "Z".into();
 
     // Build a single-element compiled term typed as `xs:float` with 1..1 cardinality.
     let term = dfdl_hir::ir::CompiledTerm {
-        id: dfdl_core::schema::NodeId(0),
+        id: dfdl_sir::NodeId(0),
         name: QName::local("z"),
         kind: dfdl_hir::ir::TermKind::Element(dfdl_hir::ir::CompiledElement {
             name: QName::local("z"),
-            type_ir: dfdl_hir::ir::CompiledType::Simple(
-                dfdl_infoset::DfdlSimpleType::Float,
-            ),
+            type_ir: dfdl_hir::ir::CompiledType::Simple(dfdl_infoset::DfdlSimpleType::Float),
             min_occurs: 1,
             max_occurs: Some(1),
             default_value: None,
@@ -120,7 +120,7 @@ fn test_calc_elem_value_length_text_numeric_coercion() {
 
     // Construct HIR schema rooted at NodeId(0) and lower it to semantic schema IR.
     let hir = dfdl_hir::ir::CompiledSchema::new_for_test(
-        dfdl_core::schema::NodeId(0),
+        dfdl_sir::NodeId(0),
         alloc::vec![term],
         Default::default(),
     );
@@ -177,12 +177,12 @@ fn test_calc_elem_value_length_text_numeric_coercion() {
 #[test]
 fn test_wave_pu35_domain6_expr() {
     use dfdl_core::expr::parse_expr;
-    use dfdl_infoset::DfdlSimpleType;
     use dfdl_hir::builder::SchemaBuilder;
     use dfdl_hir::ir::{
         CompiledElement, CompiledSequence, CompiledType, DfdlProp, LengthKind, LengthUnits,
         OccursCountKind, Representation, ResolvedProperties, TermKind,
     };
+    use dfdl_infoset::DfdlSimpleType;
 
     // 1. P1-31: Self valueLength on truncateSpecifiedLengthString element allowed outside length expr,
     // rejected when evaluating_length_expr = true.
@@ -224,14 +224,21 @@ fn test_wave_pu35_domain6_expr() {
     b1.set_root(s_elem);
     let sch1 = b1.build_semantic().unwrap();
     // Attach a 32-bit `(0, 32)` wire span to `/s` (`"abcd"`) so `valueLength` has valid bounds.
-    let mut root_s = InfosetElement::simple(QName::local("s"), ElementState::Value(DfdlValue::String("abcd".into())));
+    let mut root_s = InfosetElement::simple(
+        QName::local("s"),
+        ElementState::Value(DfdlValue::String("abcd".into())),
+    );
     root_s.location = Some((0, 32));
     let doc1 = InfosetDocument::with_root(root_s);
     let p_s = InfosetPath::parse("/s");
     // Act & Assert (normal context): `evaluating_length_expr = false` permits self `dfdl:valueLength` (`4` bytes).
     let mut ctx_ok = ExprContext::new(Some(&doc1), &p_s, &[]).with_schema(&sch1);
     assert_eq!(
-        eval_expr(&parse_expr("dfdl:valueLength(., 'bytes')").unwrap(), &mut ctx_ok).unwrap(),
+        eval_expr(
+            &parse_expr("dfdl:valueLength(., 'bytes')").unwrap(),
+            &mut ctx_ok
+        )
+        .unwrap(),
         DfdlValue::Long(4)
     );
     // Act & Assert (length-expression context): inside `dfdl:length` (`evaluating_length_expr = true`),
@@ -240,9 +247,12 @@ fn test_wave_pu35_domain6_expr() {
         .with_schema(&sch1)
         .with_evaluating_length_expr(true);
     assert_eq!(
-        eval_expr(&parse_expr("dfdl:valueLength(., 'bytes')").unwrap(), &mut ctx_len)
-            .unwrap_err()
-            .kind,
+        eval_expr(
+            &parse_expr("dfdl:valueLength(., 'bytes')").unwrap(),
+            &mut ctx_len
+        )
+        .unwrap_err()
+        .kind,
         DFDLErrorKind::SchemaDefinition
     );
 
@@ -399,7 +409,11 @@ fn test_wave_pu35_domain6_expr() {
 
     // P1-34: `optBits` is absent from the infoset, so `dfdl:contentLength` must error rather
     // than returning the schema's static `length = 5` bits.
-    assert!(eval_expr(&parse_expr("dfdl:contentLength(../optBits, 'bits')").unwrap(), &mut u_ctx).is_err());
+    assert!(eval_expr(
+        &parse_expr("dfdl:contentLength(../optBits, 'bits')").unwrap(),
+        &mut u_ctx
+    )
+    .is_err());
 
     // P1-35: Referencing `../B[2]` triggers lazy OVC evaluation with `occursIndex = 2`.
     assert_eq!(
@@ -528,18 +542,21 @@ fn test_wave_pu35_domain6_expr() {
 fn test_expr_context_content_length_measurer_dispatch() {
     use crate::{ContentLengthMeasurer, MeasurementRequest};
     use dfdl_core::expr::parse_expr;
-    use dfdl_infoset::DfdlSimpleType;
     use dfdl_hir::ir::{
         CompiledElement, CompiledType, LengthKind, LengthUnits, ResolvedProperties, TermKind,
     };
     use dfdl_hir::SchemaBuilder;
+    use dfdl_infoset::DfdlSimpleType;
 
     struct StubMeasurer;
     impl ContentLengthMeasurer for StubMeasurer {
         fn measure_element_content_bits(&self, _req: &MeasurementRequest<'_>) -> DFDLResult<usize> {
             Ok(48)
         }
-        fn measure_element_content_chars(&self, _req: &MeasurementRequest<'_>) -> DFDLResult<usize> {
+        fn measure_element_content_chars(
+            &self,
+            _req: &MeasurementRequest<'_>,
+        ) -> DFDLResult<usize> {
             Ok(6)
         }
     }
@@ -571,12 +588,16 @@ fn test_expr_context_content_length_measurer_dispatch() {
         ElementState::Value(DfdlValue::String(String::from("abcdef"))),
     ));
     let rp = InfosetPath::parse("/s");
-    let mut ctx = ExprContext::new(Some(&doc), &rp, &[])
-        .with_content_length_measurer(&StubMeasurer);
+    let mut ctx =
+        ExprContext::new(Some(&doc), &rp, &[]).with_content_length_measurer(&StubMeasurer);
     ctx.schema = Some(&sch);
     ctx.is_parsing = false;
     assert_eq!(
-        eval_expr(&parse_expr("dfdl:contentLength(., 'bytes')").unwrap(), &mut ctx).unwrap(),
+        eval_expr(
+            &parse_expr("dfdl:contentLength(., 'bytes')").unwrap(),
+            &mut ctx
+        )
+        .unwrap(),
         DfdlValue::Long(6)
     );
 }
@@ -731,9 +752,7 @@ fn test_eval_extended_functions_and_branches() {
     assert!(eval_fn_call(&QName::local("floor"), &[DfdlValue::Float(f32::NAN)], &ctx).is_err());
     // `Double(NaN)` input to `fn:floor` also fails with a runtime/evaluation error.
     // Confirms binary64 NaN never leaks into the infoset.
-    assert!(
-        eval_fn_call(&QName::local("floor"), &[DfdlValue::Double(f64::NAN)], &ctx).is_err()
-    );
+    assert!(eval_fn_call(&QName::local("floor"), &[DfdlValue::Double(f64::NAN)], &ctx).is_err());
     // Positive infinity is preserved by `fn:floor` for `Float` per XPath 2.0 §6.4.3.
     // Retains `DfdlValue::Float` variant instead of promoting to `Double`.
     assert_eq!(
@@ -852,9 +871,7 @@ fn test_eval_extended_functions_and_branches() {
     assert!(eval_fn_call(&QName::local("round"), &[DfdlValue::Float(f32::NAN)], &ctx).is_err());
     // `Double(NaN)` fails `fn:round` instead of returning NaN.
     // Ensures binary64 NaN matches binary32 NaN error handling.
-    assert!(
-        eval_fn_call(&QName::local("round"), &[DfdlValue::Double(f64::NAN)], &ctx).is_err()
-    );
+    assert!(eval_fn_call(&QName::local("round"), &[DfdlValue::Double(f64::NAN)], &ctx).is_err());
     // `Float(+INF)` passes through `fn:round` unchanged.
     // Preserves `DfdlValue::Float` variant for infinite inputs.
     assert_eq!(
@@ -887,21 +904,11 @@ fn test_eval_extended_functions_and_branches() {
     // Lowercase `"nan"` is rejected by `xs:double(...)` (Rust `str::parse::<f64>()` accepts it, XSD forbids it).
     // Case-sensitivity check per XML Schema 1.0 Part 2 §3.2.5.1.
     // Only exact `"NaN"` (capital N, lowercase a, capital N) is valid in `xs:double`.
-    assert!(eval_fn_call(
-        &xs("double"),
-        &[DfdlValue::String("nan".into())],
-        &ctx
-    )
-    .is_err());
+    assert!(eval_fn_call(&xs("double"), &[DfdlValue::String("nan".into())], &ctx).is_err());
     // Lowercase `"inf"` is rejected by `xs:double(...)` (only `"INF"` is valid in XSD).
     // Case-sensitivity check per XML Schema 1.0 Part 2 §3.2.5.1.
     // Guards against Rust `f64::from_str("inf")` accepting lowercase infinity.
-    assert!(eval_fn_call(
-        &xs("double"),
-        &[DfdlValue::String("inf".into())],
-        &ctx
-    )
-    .is_err());
+    assert!(eval_fn_call(&xs("double"), &[DfdlValue::String("inf".into())], &ctx).is_err());
     // `xs:decimal` cannot represent `"NaN"`, so casting a malformed `Decimal("NaN")` to `xs:double` errors.
     // Ensures invalid `Decimal` payloads cannot sneak through via string fallback.
     assert!(eval_fn_call(&xs("double"), &[DfdlValue::Decimal("NaN".into())], &ctx).is_err());
@@ -1104,7 +1111,12 @@ fn test_eval_extended_functions_and_branches() {
     );
     // Non-lexical boolean string `"not_a_bool"` violates XML Schema `xs:boolean` (`true`/`false`/`1`/`0`).
     // Unlike EBV (`fn:not`), constructor `xs:boolean` validates lexical space strictly.
-    assert!(eval_fn_call(&xs("boolean"), &[DfdlValue::String("not_a_bool".into())], &ctx).is_err());
+    assert!(eval_fn_call(
+        &xs("boolean"),
+        &[DfdlValue::String("not_a_bool".into())],
+        &ctx
+    )
+    .is_err());
 
     // ---------------------------------------------------------------------
     // 6. `fn:not` EBV negation across zero numeric and string inputs
@@ -1196,22 +1208,41 @@ fn test_eval_extended_functions_and_branches() {
     let mut udf_reg = FunctionRegistry::new();
     struct StrReplace;
     impl UserDefinedFunction for StrReplace {
-        fn namespace(&self) -> &str { "urn:example:com:javaudfs:stringfunctions" }
-        fn name(&self) -> &str { "replace" }
-        fn arity(&self) -> Option<(usize, usize)> { Some((3, 3)) }
+        fn namespace(&self) -> &str {
+            "urn:example:com:javaudfs:stringfunctions"
+        }
+        fn name(&self) -> &str {
+            "replace"
+        }
+        fn arity(&self) -> Option<(usize, usize)> {
+            Some((3, 3))
+        }
         fn call(&self, args: &[DfdlValue], _ctx: &ExprContext<'_>) -> DFDLResult<DfdlValue> {
-            Ok(DfdlValue::String(args[0].to_string().replace(&args[1].to_string(), &args[2].to_string())))
+            Ok(DfdlValue::String(
+                args[0]
+                    .to_string()
+                    .replace(&args[1].to_string(), &args[2].to_string()),
+            ))
         }
     }
     struct AddBoxed;
     impl UserDefinedFunction for AddBoxed {
-        fn namespace(&self) -> &str { "http://example.com/scala/iudfs" }
-        fn name(&self) -> &str { "addBoxed" }
-        fn arity(&self) -> Option<(usize, usize)> { Some((2, 2)) }
+        fn namespace(&self) -> &str {
+            "http://example.com/scala/iudfs"
+        }
+        fn name(&self) -> &str {
+            "addBoxed"
+        }
+        fn arity(&self) -> Option<(usize, usize)> {
+            Some((2, 2))
+        }
         fn call(&self, args: &[DfdlValue], _ctx: &ExprContext<'_>) -> DFDLResult<DfdlValue> {
             match (&args[0], &args[1]) {
                 (DfdlValue::Int(a), DfdlValue::Int(b)) => Ok(DfdlValue::Int(a + b)),
-                _ => Err(DFDLError::new_static(DFDLErrorKind::SchemaDefinition, "bad args")),
+                _ => Err(DFDLError::new_static(
+                    DFDLErrorKind::SchemaDefinition,
+                    "bad args",
+                )),
             }
         }
     }
@@ -1219,7 +1250,11 @@ fn test_eval_extended_functions_and_branches() {
     udf_reg.register_function(alloc::sync::Arc::new(AddBoxed));
     let udf_ctx = ctx.with_function_registry(&udf_reg);
     let rep_res = eval_fn_call(
-        &QName::with_namespace("urn:example:com:javaudfs:stringfunctions", "replace", Some("str")),
+        &QName::with_namespace(
+            "urn:example:com:javaudfs:stringfunctions",
+            "replace",
+            Some("str"),
+        ),
         &[
             DfdlValue::String("banana".into()),
             DfdlValue::String("a".into()),
@@ -1257,7 +1292,10 @@ fn test_eval_extended_functions_and_branches() {
         right: Box::new(ExprAst::Literal(DfdlValue::Int(42))),
     };
     // Assert: scalar RHS `42` coerces via EBV to `true`, yielding `Boolean(true)`.
-    assert_eq!(eval_expr(&and_num, &mut ctx2).unwrap(), DfdlValue::Boolean(true));
+    assert_eq!(
+        eval_expr(&and_num, &mut ctx2).unwrap(),
+        DfdlValue::Boolean(true)
+    );
 
     // Logical OR with `false` on the left evaluates the right operand: `Int(0)` has EBV `false`.
     // Construct AST for `false() or 0` and verify `Boolean(false)`.
@@ -1266,7 +1304,10 @@ fn test_eval_extended_functions_and_branches() {
         left: Box::new(ExprAst::Literal(DfdlValue::Boolean(false))),
         right: Box::new(ExprAst::Literal(DfdlValue::Int(0))),
     };
-    assert_eq!(eval_expr(&or_zero, &mut ctx2).unwrap(), DfdlValue::Boolean(false));
+    assert_eq!(
+        eval_expr(&or_zero, &mut ctx2).unwrap(),
+        DfdlValue::Boolean(false)
+    );
 
     // XPath 2.0 EBV is undefined for `xs:hexBinary`; RHS `HexBinary([0xAA])` must error under `And`
     // because LHS `Boolean(true)` forces evaluation of the right operand.
@@ -1413,7 +1454,7 @@ fn test_eval_extended_functions_and_branches() {
     let enc_lengths = [(
         alloc::string::String::from("child"),
         16, // 16 bits
-        dfdl_core::schema::types::LengthUnits::Bits,
+        dfdl_sir::types::LengthUnits::Bits,
         dfdl_core::encoding::EncodingKind::Utf8,
     )];
     ctx_chars.enclosing_lengths = &enc_lengths;
@@ -1495,8 +1536,7 @@ fn test_eval_extended_functions_and_branches() {
     // From `/root/child`, relative path `../child` traverses up to `/root` and back to `child` (count = 1).
     // Exercises parent step normalization inside `fn:count`.
     // Arrange: build relative path `../child` and wrap it in `fn:count(...)`.
-    let p_count_parent =
-        InfosetPath::from_parts(alloc::vec!["..".into(), "child".into()], false);
+    let p_count_parent = InfosetPath::from_parts(alloc::vec!["..".into(), "child".into()], false);
     let ast_count = ExprAst::FnCall {
         name: QName::with_namespace(
             "http://www.w3.org/2005/xpath-functions",
@@ -1668,7 +1708,7 @@ fn test_eval_extended_functions_and_branches() {
     let circ_props = dfdl_hir::ir::ResolvedProperties {
         truncate_specified_length_string: true,
         length_prop: Some(
-            dfdl_core::schema::types::DfdlProp::parse_with("{ ../elemA }", |_| Ok(0)).unwrap(),
+            dfdl_sir::types::DfdlProp::parse_with("{ ../elemA }", |_| Ok(0)).unwrap(),
         ),
         ..Default::default()
     };
@@ -1676,9 +1716,7 @@ fn test_eval_extended_functions_and_branches() {
     // Occurrence bounds `[1..1]` and `is_nillable = false` match a mandatory scalar element.
     let circ_elem = dfdl_hir::ir::TermKind::Element(dfdl_hir::ir::CompiledElement {
         name: QName::local("elemB"),
-        type_ir: dfdl_hir::ir::CompiledType::Simple(
-            dfdl_infoset::DfdlSimpleType::String,
-        ),
+        type_ir: dfdl_hir::ir::CompiledType::Simple(dfdl_infoset::DfdlSimpleType::String),
         min_occurs: 1,
         max_occurs: Some(1),
         is_nillable: false,
@@ -1708,8 +1746,7 @@ fn test_eval_extended_functions_and_branches() {
     // Assert: attach `schema_circ` with `elemA` as current path and confirm the circular-dependency diagnostic.
     // Without cycle detection, evaluating `elemB`'s `length_prop` would recurse back to `elemA` indefinitely.
     let p_elema = InfosetPath::from_parts(alloc::vec!["elemA".into()], false);
-    let mut ctx_circ =
-        ExprContext::new(None, &p_elema, &[]).with_schema(&schema_circ);
+    let mut ctx_circ = ExprContext::new(None, &p_elema, &[]).with_schema(&schema_circ);
     let err_circ = eval_expr(&ast_vl_circ, &mut ctx_circ).unwrap_err();
     assert!(err_circ
         .message
@@ -1736,8 +1773,7 @@ fn test_eval_extended_functions_and_branches() {
     // Act/Assert: anchor context at `elemB` without an infoset document so neither runtime nor enclosing lengths exist.
     // Must report an explicit unknown-value-length error instead of returning `0`.
     let p_elemb = InfosetPath::from_parts(alloc::vec!["elemB".into()], false);
-    let mut ctx_self =
-        ExprContext::new(None, &p_elemb, &[]).with_schema(&schema_circ);
+    let mut ctx_self = ExprContext::new(None, &p_elemb, &[]).with_schema(&schema_circ);
     let err_self = eval_expr(&ast_vl_self, &mut ctx_self).unwrap_err();
     assert!(err_self
         .message
@@ -1789,11 +1825,10 @@ fn test_eval_extended_functions_and_branches() {
     let enc_lengths = [(
         "target".into(),
         10usize,
-        dfdl_core::schema::types::LengthUnits::Characters,
+        dfdl_sir::types::LengthUnits::Characters,
         dfdl_core::encoding::EncodingKind::Utf8,
     )];
-    let mut ctx_chars = ExprContext::new(None, &p_root, &[])
-        .with_enclosing_lengths(&enc_lengths);
+    let mut ctx_chars = ExprContext::new(None, &p_root, &[]).with_enclosing_lengths(&enc_lengths);
     assert_eq!(
         eval_expr(&ast_vl_chars, &mut ctx_chars).unwrap(),
         DfdlValue::Long(10)
@@ -1913,66 +1948,25 @@ fn test_expr_eval_broad_edge_cases() {
     // ---------------------------------------------------------------------
     // 3. `dfdl:valueLength` on scalar literal variants (`bits`, `bytes`, `characters`)
     // ---------------------------------------------------------------------
-    // Verifies byte, bit, and character length calculations across scalar types without an infoset node.
-    // `xs:hexBinary('AABBCC')` holds 3 octets = 24 bits.
-    // Confirms `dfdl:valueLength` counts raw byte payload * 8 for `HexBinary` literals.
-    let ast_str_len =
-        dfdl_core::expr::parse_expr("dfdl:valueLength(xs:hexBinary('AABBCC'), 'bits')").unwrap();
-    assert_eq!(
-        eval_expr(&ast_str_len, &mut ctx).unwrap(),
-        DfdlValue::Long(24)
-    );
-
-    // Implicit binary `xs:short` occupies 2 bytes (16 bits).
-    // Exercises signed 16-bit integer width calculation in `'bytes'`.
-    let ast_str_short =
-        dfdl_core::expr::parse_expr("dfdl:valueLength(xs:short(1234), 'bytes')").unwrap();
-    assert_eq!(
-        eval_expr(&ast_str_short, &mut ctx).unwrap(),
-        DfdlValue::Long(2)
-    );
-    // Implicit binary `xs:unsignedShort` occupies 2 bytes (16 bits).
-    // Exercises unsigned 16-bit integer width calculation in `'bytes'`.
-    let ast_str_ushort =
-        dfdl_core::expr::parse_expr("dfdl:valueLength(xs:unsignedShort(1234), 'bytes')").unwrap();
-    assert_eq!(
-        eval_expr(&ast_str_ushort, &mut ctx).unwrap(),
-        DfdlValue::Long(2)
-    );
-    // Implicit binary IEEE 754 `xs:float` occupies 4 bytes (32 bits).
-    // Exercises single-precision float width calculation in `'bytes'`.
-    let ast_str_float =
-        dfdl_core::expr::parse_expr("dfdl:valueLength(xs:float(1.5), 'bytes')").unwrap();
-    assert_eq!(
-        eval_expr(&ast_str_float, &mut ctx).unwrap(),
-        DfdlValue::Long(4)
-    );
-    // `'café'` has 5 UTF-8 bytes (`é` is 2 bytes) but 4 Unicode scalar characters in `'characters'` units.
-    // Confirms `'characters'` counts code points rather than raw UTF-8 code units.
-    let ast_str_chars =
-        dfdl_core::expr::parse_expr("dfdl:valueLength('café', 'characters')").unwrap();
-    assert_eq!(
-        eval_expr(&ast_str_chars, &mut ctx).unwrap(),
-        DfdlValue::Long(4)
-    );
-
-    // Implicit binary `xs:byte` occupies 1 byte (8 bits).
-    // Exercises signed 8-bit integer width calculation in `'bytes'`.
-    let ast_str_byte =
-        dfdl_core::expr::parse_expr("dfdl:valueLength(xs:byte(42), 'bytes')").unwrap();
-    assert_eq!(
-        eval_expr(&ast_str_byte, &mut ctx).unwrap(),
-        DfdlValue::Long(1)
-    );
-
-    // Implicit binary `xs:long` occupies 8 bytes (64 bits).
-    // Exercises signed 64-bit integer width calculation in `'bytes'`.
-    let ast_str_long =
-        dfdl_core::expr::parse_expr("dfdl:valueLength(xs:long(9999), 'bytes')").unwrap();
-    assert_eq!(
-        eval_expr(&ast_str_long, &mut ctx).unwrap(),
-        DfdlValue::Long(8)
-    );
+    // Per DFDL 1.0 §18.5.3 (and `Functions.tdml::valueLength_15`), passing non-path
+    // scalar literals to `dfdl:valueLength` / `dfdl:contentLength` must raise SDE.
+    for scalar_len_expr in [
+        "dfdl:valueLength(xs:hexBinary('AABBCC'), 'bits')",
+        "dfdl:valueLength(xs:short(1234), 'bytes')",
+        "dfdl:valueLength(xs:unsignedShort(1234), 'bytes')",
+        "dfdl:valueLength(xs:float(1.5), 'bytes')",
+        "dfdl:valueLength('café', 'characters')",
+        "dfdl:valueLength(xs:byte(42), 'bytes')",
+        "dfdl:valueLength(xs:long(9999), 'bytes')",
+    ] {
+        let ast = dfdl_core::expr::parse_expr(scalar_len_expr).unwrap();
+        let err = eval_expr(&ast, &mut ctx).unwrap_err();
+        assert_eq!(
+            err.kind,
+            DFDLErrorKind::SchemaDefinition,
+            "expr={scalar_len_expr}"
+        );
+    }
 
     // ---------------------------------------------------------------------
     // 4. `fn:substring` with IEEE 754 special float values (`NaN`, `-INF`, `+INF`)
@@ -2119,13 +2113,13 @@ fn test_expr_eval_broad_edge_cases() {
     // Framing overhead for `sub1` = 2 (prefix) + 1 (init) + 1 (term) = 4 bytes.
     // `PrefixLengthDescriptor` specifies a 16-bit binary prefix field preceding `sub1`.
     let child1_props = dfdl_hir::ir::ResolvedProperties {
-        length_kind: dfdl_core::schema::types::LengthKind::Prefixed,
+        length_kind: dfdl_sir::types::LengthKind::Prefixed,
         prefix_length_type: Some(alloc::boxed::Box::new(
-            dfdl_core::schema::common::PrefixLengthDescriptor {
+            dfdl_sir::common::PrefixLengthDescriptor {
                 name: String::from("prefix"),
-                representation: dfdl_core::schema::types::Representation::Binary,
+                representation: dfdl_sir::types::Representation::Binary,
                 length: Some(16),
-                length_units: dfdl_core::schema::types::LengthUnits::Bits,
+                length_units: dfdl_sir::types::LengthUnits::Bits,
                 ..Default::default()
             },
         )),
@@ -2138,9 +2132,9 @@ fn test_expr_eval_broad_edge_cases() {
     // `PrefixLengthDescriptor::for_builtin("xs:int")` expands to 4-byte binary big-endian width.
     // Total wire size for `sub2` = 4 (prefix) + 4 (`"more"`) = 8 bytes.
     let child2_props = dfdl_hir::ir::ResolvedProperties {
-        length_kind: dfdl_core::schema::types::LengthKind::Prefixed,
+        length_kind: dfdl_sir::types::LengthKind::Prefixed,
         prefix_length_type: Some(alloc::boxed::Box::new(
-            dfdl_core::schema::common::PrefixLengthDescriptor::for_builtin("xs:int"),
+            dfdl_sir::common::PrefixLengthDescriptor::for_builtin("xs:int"),
         )),
         ..Default::default()
     };
@@ -2151,9 +2145,7 @@ fn test_expr_eval_broad_edge_cases() {
     let mut builder = dfdl_hir::builder::SchemaBuilder::new();
     let elem1 = dfdl_hir::ir::CompiledElement {
         name: dfdl_core::types::QName::local("sub1"),
-        type_ir: dfdl_hir::ir::CompiledType::Simple(
-            dfdl_infoset::value::DfdlSimpleType::String,
-        ),
+        type_ir: dfdl_hir::ir::CompiledType::Simple(dfdl_infoset::value::DfdlSimpleType::String),
         min_occurs: 1,
         max_occurs: Some(1),
         is_nillable: false,
@@ -2173,9 +2165,7 @@ fn test_expr_eval_broad_edge_cases() {
     // Shares the same scalar `DfdlSimpleType::String` payload type as `sub1`.
     let elem2 = dfdl_hir::ir::CompiledElement {
         name: dfdl_core::types::QName::local("sub2"),
-        type_ir: dfdl_hir::ir::CompiledType::Simple(
-            dfdl_infoset::value::DfdlSimpleType::String,
-        ),
+        type_ir: dfdl_hir::ir::CompiledType::Simple(dfdl_infoset::value::DfdlSimpleType::String),
         min_occurs: 1,
         max_occurs: Some(1),
         is_nillable: false,
@@ -2300,11 +2290,11 @@ fn test_expr_eval_broad_edge_cases() {
 #[test]
 fn test_wave_pu5b_property_ovc_functions_and_errors() {
     use alloc::collections::BTreeMap;
-    use dfdl_hir::ir::{
-        BinaryNumberRep, CompiledElement, CompiledSequence, CompiledType, DfdlProp,
-        LengthKind, Representation, ResolvedProperties, TermKind,
-    };
     use dfdl_hir::builder::SchemaBuilder;
+    use dfdl_hir::ir::{
+        BinaryNumberRep, CompiledElement, CompiledSequence, CompiledType, DfdlProp, LengthKind,
+        Representation, ResolvedProperties, TermKind,
+    };
 
     // ---------------------------------------------------------------------
     // 1. `dfdl:property($propertyName)` static, dynamic, undefined, and circular guard
@@ -2319,7 +2309,7 @@ fn test_wave_pu5b_property_ovc_functions_and_errors() {
         byte_order: dfdl_io::io::traits::ByteOrder::LittleEndian,
         byte_order_prop: DfdlProp::constant(dfdl_io::io::traits::ByteOrder::LittleEndian),
         encoding_prop: DfdlProp::Expression(alloc::boxed::Box::new(
-            dfdl_core::schema::types::DfdlPropExpr {
+            dfdl_sir::types::DfdlPropExpr {
                 raw: String::from("{ if (dfdl:occursIndex() eq 2) then 'UTF-8' else 'US-ASCII' }"),
                 ast: dfdl_core::expr::parse_expr(
                     "if (dfdl:occursIndex() eq 2) then 'UTF-8' else 'US-ASCII'",
@@ -2342,13 +2332,21 @@ fn test_wave_pu5b_property_ovc_functions_and_errors() {
     // Act/Assert: static `byteOrder` resolves directly to `"littleEndian"`.
     // Confirms enum-backed constant properties serialize to canonical DFDL string names.
     assert_eq!(
-        eval_expr(&dfdl_core::expr::parse_expr("dfdl:property('byteOrder')").unwrap(), &mut ctx_p).unwrap(),
+        eval_expr(
+            &dfdl_core::expr::parse_expr("dfdl:property('byteOrder')").unwrap(),
+            &mut ctx_p
+        )
+        .unwrap(),
         DfdlValue::String(String::from("littleEndian"))
     );
     // Dynamic `encoding` evaluates its `if (dfdl:occursIndex() eq 2)` expression to `"UTF-8"`.
     // Verifies `dfdl:property` evaluates nested DFDL expressions with the caller's context.
     assert_eq!(
-        eval_expr(&dfdl_core::expr::parse_expr("dfdl:property('encoding')").unwrap(), &mut ctx_p).unwrap(),
+        eval_expr(
+            &dfdl_core::expr::parse_expr("dfdl:property('encoding')").unwrap(),
+            &mut ctx_p
+        )
+        .unwrap(),
         DfdlValue::String(String::from("UTF-8"))
     );
     // Undefined or unknown property name yields `DFDLErrorKind::SchemaDefinition`.
@@ -2366,7 +2364,7 @@ fn test_wave_pu5b_property_ovc_functions_and_errors() {
     // Tracks visited property names in `ExprContext` so direct or indirect self-references abort cleanly.
     let circ_props = ResolvedProperties {
         initiator_prop: Some(DfdlProp::Expression(alloc::boxed::Box::new(
-            dfdl_core::schema::types::DfdlPropExpr {
+            dfdl_sir::types::DfdlPropExpr {
                 raw: String::from("{ dfdl:property('initiator') }"),
                 ast: dfdl_core::expr::parse_expr("dfdl:property('initiator')").unwrap(),
             },
@@ -2399,7 +2397,7 @@ fn test_wave_pu5b_property_ovc_functions_and_errors() {
     let mut ovc_props = ResolvedProperties::default();
     ovc_props.facets.min_inclusive = Some(String::from("10"));
     ovc_props.output_value_calc_prop = Some(DfdlProp::Expression(alloc::boxed::Box::new(
-        dfdl_core::schema::types::DfdlPropExpr {
+        dfdl_sir::types::DfdlPropExpr {
             raw: String::from("{ 15 }"),
             ast: dfdl_core::expr::parse_expr("15").unwrap(),
         },
@@ -2461,25 +2459,41 @@ fn test_wave_pu5b_property_ovc_functions_and_errors() {
     // Act/Assert: during unparsing, `fn:exists(/root/len)` sees the buffered OVC entry and returns `true`.
     // Without OVC fallback, `doc = None` would cause `fn:exists` to return `false`.
     assert_eq!(
-        eval_expr(&dfdl_core::expr::parse_expr("fn:exists(/root/len)").unwrap(), &mut ovc_ctx).unwrap(),
+        eval_expr(
+            &dfdl_core::expr::parse_expr("fn:exists(/root/len)").unwrap(),
+            &mut ovc_ctx
+        )
+        .unwrap(),
         DfdlValue::Boolean(true)
     );
     // `fn:empty(/root/len)` is the logical complement of `fn:exists`, returning `false`.
     // Confirms OVC-backed existence propagates consistently to `fn:empty`.
     assert_eq!(
-        eval_expr(&dfdl_core::expr::parse_expr("fn:empty(/root/len)").unwrap(), &mut ovc_ctx).unwrap(),
+        eval_expr(
+            &dfdl_core::expr::parse_expr("fn:empty(/root/len)").unwrap(),
+            &mut ovc_ctx
+        )
+        .unwrap(),
         DfdlValue::Boolean(false)
     );
     // `fn:count(/root/len)` counts the OVC-populated scalar element as `Long(1)`.
     // Confirms OVC-backed elements contribute 1 occurrence to `fn:count`.
     assert_eq!(
-        eval_expr(&dfdl_core::expr::parse_expr("fn:count(/root/len)").unwrap(), &mut ovc_ctx).unwrap(),
+        eval_expr(
+            &dfdl_core::expr::parse_expr("fn:count(/root/len)").unwrap(),
+            &mut ovc_ctx
+        )
+        .unwrap(),
         DfdlValue::Long(1)
     );
     // Zero-arg `dfdl:checkConstraints()` validates `15 >= minInclusive(10)` against the OVC value -> `true`.
     // Confirms 0-arg `checkConstraints()` resolves `.` (`/root/len`) against `ovc_values` + `sch`.
     assert_eq!(
-        eval_expr(&dfdl_core::expr::parse_expr("dfdl:checkConstraints()").unwrap(), &mut ovc_ctx).unwrap(),
+        eval_expr(
+            &dfdl_core::expr::parse_expr("dfdl:checkConstraints()").unwrap(),
+            &mut ovc_ctx
+        )
+        .unwrap(),
         DfdlValue::Boolean(true)
     );
 
@@ -2515,25 +2529,42 @@ fn test_wave_pu5b_property_ovc_functions_and_errors() {
     // Act/Assert: `dfdlx:trace(ex:item[$idx])` passes the nilled 2nd element through to `fn:nilled`, returning `true`.
     // Verifies `dfdlx:trace` preserves node identity/nil state rather than unwrapping or stripping metadata.
     assert_eq!(
-        eval_expr(&dfdl_core::expr::parse_expr("fn:nilled(dfdlx:trace(ex:item[$idx]))").unwrap(), &mut ctx_pred).unwrap(),
+        eval_expr(
+            &dfdl_core::expr::parse_expr("fn:nilled(dfdlx:trace(ex:item[$idx]))").unwrap(),
+            &mut ctx_pred
+        )
+        .unwrap(),
         DfdlValue::Boolean(true)
     );
     // `fn:local-name(ex:item[$idx])` returns `"item"` for the normalized predicate path.
     // Confirms variable-indexed predicates (`[$idx]`) normalize cleanly before QName inspection.
     assert_eq!(
-        eval_expr(&dfdl_core::expr::parse_expr("fn:local-name(ex:item[$idx])").unwrap(), &mut ctx_pred).unwrap(),
+        eval_expr(
+            &dfdl_core::expr::parse_expr("fn:local-name(ex:item[$idx])").unwrap(),
+            &mut ctx_pred
+        )
+        .unwrap(),
         DfdlValue::String(String::from("item"))
     );
     // `fn:namespace-uri(ex:item[$idx])` returns the bound `ex` namespace URI.
     // Confirms namespace resolution preserves the element's full expanded QName URI.
     assert_eq!(
-        eval_expr(&dfdl_core::expr::parse_expr("fn:namespace-uri(ex:item[$idx])").unwrap(), &mut ctx_pred).unwrap(),
+        eval_expr(
+            &dfdl_core::expr::parse_expr("fn:namespace-uri(ex:item[$idx])").unwrap(),
+            &mut ctx_pred
+        )
+        .unwrap(),
         DfdlValue::String(String::from(ns_uri))
     );
     // `eval_prop_str_with_ctx` preserves `occursIndex` and formats `{ dfdl:occursIndex() }` as `"2"`.
     // Verifies dynamic property string evaluation forwards `occurs_index` from the parent context.
     assert_eq!(
-        dfdl_expression::eval_prop_str_with_ctx("{ dfdl:occursIndex() }", Some(&ctx_pred), &root_path).as_deref(),
+        dfdl_expression::eval_prop_str_with_ctx(
+            "{ dfdl:occursIndex() }",
+            Some(&ctx_pred),
+            &root_path
+        )
+        .as_deref(),
         Some("2")
     );
 
@@ -2691,30 +2722,40 @@ fn test_wave_pu5b_property_ovc_functions_and_errors() {
     // Each child uses `ElementState::Value` so unparsing `calc_elem_value_length_bits` reads live values.
     let mut ldoc_root = InfosetElement::complex(QName::local("lroot"));
     // 1) Binary boolean `true` -> implicit 32-bit integer representation.
-    ldoc_root.children.push(InfosetNode::Element(InfosetElement::simple(
-        QName::local("binBool"),
-        ElementState::Value(DfdlValue::Boolean(true)),
-    )));
+    ldoc_root
+        .children
+        .push(InfosetNode::Element(InfosetElement::simple(
+            QName::local("binBool"),
+            ElementState::Value(DfdlValue::Boolean(true)),
+        )));
     // 2) Text boolean `true` -> maps to `textBooleanTrueRep = "YES"`.
-    ldoc_root.children.push(InfosetNode::Element(InfosetElement::simple(
-        QName::local("txtBool"),
-        ElementState::Value(DfdlValue::Boolean(true)),
-    )));
+    ldoc_root
+        .children
+        .push(InfosetNode::Element(InfosetElement::simple(
+            QName::local("txtBool"),
+            ElementState::Value(DfdlValue::Boolean(true)),
+        )));
     // 3) Text integer `42` -> 2 characters encoded in `UTF-16BE`.
-    ldoc_root.children.push(InfosetNode::Element(InfosetElement::simple(
-        QName::local("utf16Num"),
-        ElementState::Value(DfdlValue::Int(42)),
-    )));
+    ldoc_root
+        .children
+        .push(InfosetNode::Element(InfosetElement::simple(
+            QName::local("utf16Num"),
+            ElementState::Value(DfdlValue::Int(42)),
+        )));
     // 4) Packed integer `1234` -> 4 decimal digits + 1 sign nibble.
-    ldoc_root.children.push(InfosetNode::Element(InfosetElement::simple(
-        QName::local("packedNum"),
-        ElementState::Value(DfdlValue::Int(1234)),
-    )));
+    ldoc_root
+        .children
+        .push(InfosetNode::Element(InfosetElement::simple(
+            QName::local("packedNum"),
+            ElementState::Value(DfdlValue::Int(1234)),
+        )));
     // 5) BCD integer `1234` -> 4 decimal digits with no sign nibble.
-    ldoc_root.children.push(InfosetNode::Element(InfosetElement::simple(
-        QName::local("bcdNum"),
-        ElementState::Value(DfdlValue::Int(1234)),
-    )));
+    ldoc_root
+        .children
+        .push(InfosetNode::Element(InfosetElement::simple(
+            QName::local("bcdNum"),
+            ElementState::Value(DfdlValue::Int(1234)),
+        )));
     // Create unparsing context anchored at `/lroot` with `len_sch` attached.
     // `for_unparsing()` enables value-driven length calculation via `calc_elem_value_length_bits`.
     let ldoc = InfosetDocument::with_root(ldoc_root);
@@ -2726,31 +2767,51 @@ fn test_wave_pu5b_property_ovc_functions_and_errors() {
     // Implicit binary boolean = 32 bits = 4 bytes.
     // Verifies `dfdl:valueLength` consults schema representation rather than treating `Boolean` as 1 byte.
     assert_eq!(
-        eval_expr(&dfdl_core::expr::parse_expr("dfdl:valueLength(binBool, 'bytes')").unwrap(), &mut lctx).unwrap(),
+        eval_expr(
+            &dfdl_core::expr::parse_expr("dfdl:valueLength(binBool, 'bytes')").unwrap(),
+            &mut lctx
+        )
+        .unwrap(),
         DfdlValue::Long(4)
     );
     // Text boolean `true` formats as `"YES"` = 3 UTF-8 bytes.
     // Confirms `textBooleanTrueRep` overrides default `"true"` (4 bytes).
     assert_eq!(
-        eval_expr(&dfdl_core::expr::parse_expr("dfdl:valueLength(txtBool, 'bytes')").unwrap(), &mut lctx).unwrap(),
+        eval_expr(
+            &dfdl_core::expr::parse_expr("dfdl:valueLength(txtBool, 'bytes')").unwrap(),
+            &mut lctx
+        )
+        .unwrap(),
         DfdlValue::Long(3)
     );
     // Text int `42` formats as 2 UTF-16BE characters = 4 bytes.
     // Confirms `EncodingKind::Utf16Be` scales `"42"` (`2 chars * 2 bytes/char = 4`).
     assert_eq!(
-        eval_expr(&dfdl_core::expr::parse_expr("dfdl:valueLength(utf16Num, 'bytes')").unwrap(), &mut lctx).unwrap(),
+        eval_expr(
+            &dfdl_core::expr::parse_expr("dfdl:valueLength(utf16Num, 'bytes')").unwrap(),
+            &mut lctx
+        )
+        .unwrap(),
         DfdlValue::Long(4)
     );
     // Packed `1234` = 4 digit nibbles + 1 sign nibble = 5 nibbles -> `ceil(5/2) = 3` bytes.
     // Confirms `BinaryNumberRep::Packed` includes the mandatory trailing sign nibble.
     assert_eq!(
-        eval_expr(&dfdl_core::expr::parse_expr("dfdl:valueLength(packedNum, 'bytes')").unwrap(), &mut lctx).unwrap(),
+        eval_expr(
+            &dfdl_core::expr::parse_expr("dfdl:valueLength(packedNum, 'bytes')").unwrap(),
+            &mut lctx
+        )
+        .unwrap(),
         DfdlValue::Long(3)
     );
     // Unsigned BCD `1234` = 4 digit nibbles -> `ceil(4/2) = 2` bytes.
     // Confirms `BinaryNumberRep::Bcd` packs 2 digits per byte without a sign nibble.
     assert_eq!(
-        eval_expr(&dfdl_core::expr::parse_expr("dfdl:valueLength(bcdNum, 'bytes')").unwrap(), &mut lctx).unwrap(),
+        eval_expr(
+            &dfdl_core::expr::parse_expr("dfdl:valueLength(bcdNum, 'bytes')").unwrap(),
+            &mut lctx
+        )
+        .unwrap(),
         DfdlValue::Long(2)
     );
 
@@ -2767,20 +2828,39 @@ fn test_wave_pu5b_property_ovc_functions_and_errors() {
     // Exercise integer div-by-zero, mod-by-zero, NaN ceiling, and malformed `xs:int('abc')`.
     // Each expression must switch its error kind strictly according to context phase.
     // Parse mode produces `Parse`; unparse mode produces `Unparse` for the exact same AST.
-    for expr_src in ["10 idiv 0", "10 mod 0", "fn:ceiling(xs:double('NaN'))", "xs:int('abc')"] {
+    for expr_src in [
+        "10 idiv 0",
+        "10 mod 0",
+        "fn:ceiling(xs:double('NaN'))",
+        "xs:int('abc')",
+    ] {
         let ast = dfdl_core::expr::parse_expr(expr_src).unwrap();
-        assert_eq!(eval_expr(&ast, &mut parse_ctx).unwrap_err().kind, DFDLErrorKind::Parse);
-        assert_eq!(eval_expr(&ast, &mut unparse_ctx).unwrap_err().kind, DFDLErrorKind::Unparse);
+        assert_eq!(
+            eval_expr(&ast, &mut parse_ctx).unwrap_err().kind,
+            DFDLErrorKind::Parse
+        );
+        assert_eq!(
+            eval_expr(&ast, &mut unparse_ctx).unwrap_err().kind,
+            DFDLErrorKind::Unparse
+        );
     }
     // Out-of-bounds array index (`[99]`) produces a non-fatal `ExpressionError` (enabling backtracking).
     // `is_fatal()` must return `false` so discriminators/choices can recover.
     // `doc_arr` only has 2 `ex:item` occurrences, so index 99 misses cleanly.
-    let oob_err = eval_expr(&dfdl_core::expr::parse_expr("ex:item[99]").unwrap(), &mut parse_ctx).unwrap_err();
+    let oob_err = eval_expr(
+        &dfdl_core::expr::parse_expr("ex:item[99]").unwrap(),
+        &mut parse_ctx,
+    )
+    .unwrap_err();
     assert_eq!(oob_err.kind, DFDLErrorKind::ExpressionError);
     assert!(!oob_err.is_fatal());
     // Missing child element path (`missingChild`) also yields a non-fatal `ExpressionError`.
     // Confirms missing child elements share the same recoverable error classification as OOB indices.
-    let miss_err = eval_expr(&dfdl_core::expr::parse_expr("missingChild").unwrap(), &mut parse_ctx).unwrap_err();
+    let miss_err = eval_expr(
+        &dfdl_core::expr::parse_expr("missingChild").unwrap(),
+        &mut parse_ctx,
+    )
+    .unwrap_err();
     assert_eq!(miss_err.kind, DFDLErrorKind::ExpressionError);
     assert!(!miss_err.is_fatal());
 
@@ -2790,28 +2870,46 @@ fn test_wave_pu5b_property_ovc_functions_and_errors() {
     // Non-numeric string predicate `'bad'` fails statically as `DFDLErrorKind::SchemaDefinition`.
     // String predicates are invalid in DFDL §18.3 (only numeric position predicates are permitted).
     // Unlike `[99]`, `['bad']` is a fatal schema-definition error rather than a missing-node `ExpressionError`.
-    let pred_err = eval_expr(&dfdl_core::expr::parse_expr("ex:item['bad']").unwrap(), &mut parse_ctx).unwrap_err();
+    let pred_err = eval_expr(
+        &dfdl_core::expr::parse_expr("ex:item['bad']").unwrap(),
+        &mut parse_ctx,
+    )
+    .unwrap_err();
     assert_eq!(pred_err.kind, DFDLErrorKind::SchemaDefinition);
 
     // `fn:not` on an absent path evaluates empty-sequence EBV (`false`) -> `true`.
     // Contrasts non-fatal `missingChild` (coerced to empty sequence) with fatal `SchemaDefinition` below.
     // Enables idiomatic DFDL assertions/discriminators like `fn:not(optionalChild)`.
     assert_eq!(
-        eval_expr(&dfdl_core::expr::parse_expr("fn:not(missingChild)").unwrap(), &mut parse_ctx).unwrap(),
+        eval_expr(
+            &dfdl_core::expr::parse_expr("fn:not(missingChild)").unwrap(),
+            &mut parse_ctx
+        )
+        .unwrap(),
         DfdlValue::Boolean(true)
     );
     // Fatal `SchemaDefinition` predicate errors must propagate instead of collapsing to empty-sequence EBV.
     // Verified across `fn:not`, `fn:local-name`, and `fn:nilled`.
     // Ensures invalid schemas are never silently masked by XPath empty-sequence coercion.
-    for prop_err_expr in ["fn:not(ex:item['bad'])", "fn:local-name(ex:item['bad'])", "fn:nilled(ex:item['bad'])"] {
-        let err = eval_expr(&dfdl_core::expr::parse_expr(prop_err_expr).unwrap(), &mut parse_ctx).unwrap_err();
+    for prop_err_expr in [
+        "fn:not(ex:item['bad'])",
+        "fn:local-name(ex:item['bad'])",
+        "fn:nilled(ex:item['bad'])",
+    ] {
+        let err = eval_expr(
+            &dfdl_core::expr::parse_expr(prop_err_expr).unwrap(),
+            &mut parse_ctx,
+        )
+        .unwrap_err();
         assert_eq!(err.kind, DFDLErrorKind::SchemaDefinition);
     }
     // Arithmetic error (`10 idiv 0`) inside `fn:not` also propagates rather than returning `true`.
     // Guards against catch-all `Err(_) => Ok(Boolean(true))` shortcuts in `fn:not`.
-    assert!(
-        eval_expr(&dfdl_core::expr::parse_expr("fn:not(10 idiv 0)").unwrap(), &mut parse_ctx).is_err()
-    );
+    assert!(eval_expr(
+        &dfdl_core::expr::parse_expr("fn:not(10 idiv 0)").unwrap(),
+        &mut parse_ctx
+    )
+    .is_err());
 
     // Fractional lexical string `'12.5'` is rejected by `xs:nonNegativeInteger` as a cast/value error, not `ImplementationLimit`.
     // Ensures invalid fractional syntax is distinguished from numeric range overflow.
@@ -2826,30 +2924,44 @@ fn test_wave_pu5b_property_ovc_functions_and_errors() {
     // `dfdl:testBit` uses 1-based LSB-first bit indexing (`1..=8` -> shift `pos - 1`): bit 1 (`0x01`) is set in `xs:byte(1)`.
     // Converts 1-based `1` to shift `0`, checking `(1u8 >> 0) & 1 != 0`.
     assert_eq!(
-        eval_expr(&dfdl_core::expr::parse_expr("dfdl:testBit(xs:byte(1), 1)").unwrap(), &mut parse_ctx).unwrap(),
+        eval_expr(
+            &dfdl_core::expr::parse_expr("dfdl:testBit(xs:byte(1), 1)").unwrap(),
+            &mut parse_ctx
+        )
+        .unwrap(),
         DfdlValue::Boolean(true)
     );
     // Negative data value `-1` is outside `xs:unsignedByte` (`0..=255`) and errors.
     // Guards against two's-complement bit masking of negative signed inputs.
-    assert!(
-        eval_expr(&dfdl_core::expr::parse_expr("dfdl:testBit(-1, 1)").unwrap(), &mut parse_ctx).is_err()
-    );
+    assert!(eval_expr(
+        &dfdl_core::expr::parse_expr("dfdl:testBit(-1, 1)").unwrap(),
+        &mut parse_ctx
+    )
+    .is_err());
     // `dfdl:setBits` packs 8 LSB-first bit arguments (`idx = 0..=7` -> `1u8 << idx`): bits 0 and 7 yield `1 + 128 = 129`.
     // Returns `DfdlValue::UnsignedByte(0b1000_0001)` (`129`).
     assert_eq!(
-        eval_expr(&dfdl_core::expr::parse_expr("dfdl:setBits(1, 0, 0, 0, 0, 0, 0, 1)").unwrap(), &mut parse_ctx).unwrap(),
+        eval_expr(
+            &dfdl_core::expr::parse_expr("dfdl:setBits(1, 0, 0, 0, 0, 0, 0, 1)").unwrap(),
+            &mut parse_ctx
+        )
+        .unwrap(),
         DfdlValue::UnsignedByte(129)
     );
     // Bit index `0` in `dfdl:testBit` violates 1-based `[1..=8]` bounds.
     // Ensures 0-based bit indexing is rejected as a `SchemaDefinition` error.
-    assert!(
-        eval_expr(&dfdl_core::expr::parse_expr("dfdl:testBit(xs:byte(1), 0)").unwrap(), &mut parse_ctx).is_err()
-    );
+    assert!(eval_expr(
+        &dfdl_core::expr::parse_expr("dfdl:testBit(xs:byte(1), 0)").unwrap(),
+        &mut parse_ctx
+    )
+    .is_err());
     // Bit value `2` in `dfdl:setBits` violates the `{0, 1}` bit-argument domain.
     // Ensures non-binary bit flags fail validation rather than truncating with `& 1`.
-    assert!(
-        eval_expr(&dfdl_core::expr::parse_expr("dfdl:setBits(1, 0, 0, 0, 0, 0, 0, 2)").unwrap(), &mut parse_ctx).is_err()
-    );
+    assert!(eval_expr(
+        &dfdl_core::expr::parse_expr("dfdl:setBits(1, 0, 0, 0, 0, 0, 0, 2)").unwrap(),
+        &mut parse_ctx
+    )
+    .is_err());
 }
 
 // --- Moved from dfdl-expression/src/tests/functions.rs::test_wave1_p0_escaped_brace_property_not_double_parsed ---
@@ -2891,8 +3003,9 @@ fn test_wave1_p0_escaped_brace_property_not_double_parsed() {
     };
     // Attach resolved properties to `ExprContext` so `dfdl:property('initiator')` reads them.
     let mut ctx_tag = ExprContext::new(None, &path, &[]);
-    let (sem_tag, tid_tag) = build_single_elem_schema("root", dfdl_infoset::DfdlSimpleType::String, props_tag);
-        ctx_tag = ctx_tag.with_schema(&sem_tag).with_current_term(tid_tag);
+    let (sem_tag, tid_tag) =
+        build_single_elem_schema("root", dfdl_infoset::DfdlSimpleType::String, props_tag);
+    ctx_tag = ctx_tag.with_schema(&sem_tag).with_current_term(tid_tag);
     // Assert: `dfdl:property('initiator')` yields literal `"{TAG}"`.
     assert_eq!(
         eval_fn_call(
@@ -2912,8 +3025,9 @@ fn test_wave1_p0_escaped_brace_property_not_double_parsed() {
     };
     // Attach resolved properties to context for property lookup.
     let mut ctx_open = ExprContext::new(None, &path, &[]);
-    let (sem_open, tid_open) = build_single_elem_schema("root", dfdl_infoset::DfdlSimpleType::String, props_open);
-        ctx_open = ctx_open.with_schema(&sem_open).with_current_term(tid_open);
+    let (sem_open, tid_open) =
+        build_single_elem_schema("root", dfdl_infoset::DfdlSimpleType::String, props_open);
+    ctx_open = ctx_open.with_schema(&sem_open).with_current_term(tid_open);
     // Assert: `dfdl:property('initiator')` yields literal `"{["` cleanly.
     assert_eq!(
         eval_fn_call(
@@ -2933,8 +3047,9 @@ fn test_wave1_p0_escaped_brace_property_not_double_parsed() {
     };
     // Attach dynamic property context.
     let mut ctx_dyn = ExprContext::new(None, &path, &[]);
-    let (sem_dyn, tid_dyn) = build_single_elem_schema("root", dfdl_infoset::DfdlSimpleType::String, props_dyn);
-        ctx_dyn = ctx_dyn.with_schema(&sem_dyn).with_current_term(tid_dyn);
+    let (sem_dyn, tid_dyn) =
+        build_single_elem_schema("root", dfdl_infoset::DfdlSimpleType::String, props_dyn);
+    ctx_dyn = ctx_dyn.with_schema(&sem_dyn).with_current_term(tid_dyn);
     // Assert: `dfdl:property('initiator')` evaluates `{ 'dyn' }` to `"dyn"`.
     assert_eq!(
         eval_fn_call(
@@ -3041,7 +3156,9 @@ fn test_wave4b_expr_casts_escape_validation_and_ebv() {
     // Construct a `PropertyStore` with valid `escapeKind` and syntactically invalid `escapeCharacter`.
     let mut bad_esc = PropertyStore::new();
     // Select `escapeCharacter` scheme so `escapeCharacter` property is parsed as a DFDL expression.
-    bad_esc.set_property("escapeKind", "escapeCharacter").unwrap();
+    bad_esc
+        .set_property("escapeKind", "escapeCharacter")
+        .unwrap();
     // Malformed expression `{ 1 + }` triggers parser failure when resolving properties.
     bad_esc.set_property("escapeCharacter", "{ 1 + }").unwrap();
     // Assert property resolution catches the incomplete `+` expression as `ExpressionError`.
@@ -3136,9 +3253,11 @@ fn test_wave4b_expr_casts_escape_validation_and_ebv() {
 /// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/) — `xs:hexBinary`, `xs:int`, `xs:string`
 #[test]
 fn test_wave_pu29_empty_typed_path_and_exactly_one() {
-    use dfdl_infoset::{DfdlSimpleType, ElementState, InfosetDocument, InfosetElement, InfosetNode};
     use dfdl_hir::builder::SchemaBuilder;
     use dfdl_hir::ir::{CompiledElement, CompiledSequence, CompiledType, TermKind};
+    use dfdl_infoset::{
+        DfdlSimpleType, ElementState, InfosetDocument, InfosetElement, InfosetNode,
+    };
 
     // Arrange: construct a minimal semantic schema: `root(seq(hb: hexBinary, num: int, s: string))`.
     let mut sb = SchemaBuilder::new();
@@ -3213,20 +3332,26 @@ fn test_wave_pu29_empty_typed_path_and_exactly_one() {
     // Populate an infoset document where every child is in `ElementState::Empty`.
     // Attach empty `xs:hexBinary` node (`hb`).
     let mut root_el = InfosetElement::complex(QName::local("root"));
-    root_el.children.push(InfosetNode::Element(InfosetElement::simple(
-        QName::local("hb"),
-        ElementState::Empty,
-    )));
+    root_el
+        .children
+        .push(InfosetNode::Element(InfosetElement::simple(
+            QName::local("hb"),
+            ElementState::Empty,
+        )));
     // Attach empty `xs:int` node (`num`).
-    root_el.children.push(InfosetNode::Element(InfosetElement::simple(
-        QName::local("num"),
-        ElementState::Empty,
-    )));
+    root_el
+        .children
+        .push(InfosetNode::Element(InfosetElement::simple(
+            QName::local("num"),
+            ElementState::Empty,
+        )));
     // Attach empty `xs:string` node (`s`).
-    root_el.children.push(InfosetNode::Element(InfosetElement::simple(
-        QName::local("s"),
-        ElementState::Empty,
-    )));
+    root_el
+        .children
+        .push(InfosetNode::Element(InfosetElement::simple(
+            QName::local("s"),
+            ElementState::Empty,
+        )));
     // Wrap the root element in an `InfosetDocument` and set `current_path` to `/root`.
     let doc = InfosetDocument::with_root(root_el);
     let cur = InfosetPath::parse("/root");
@@ -3236,17 +3361,26 @@ fn test_wave_pu29_empty_typed_path_and_exactly_one() {
     // Act & Assert 1: empty `xs:hexBinary` resolves to `HexBinary([])`, matching `xs:hexBinary('')` via `eq`.
     // Confirms empty binary elements participate in hexBinary value equality rather than string coercion.
     let ast_eq = dfdl_core::expr::parse_expr("./hb eq xs:hexBinary('')").unwrap();
-    assert_eq!(eval_expr(&ast_eq, &mut ctx).unwrap(), DfdlValue::Boolean(true));
+    assert_eq!(
+        eval_expr(&ast_eq, &mut ctx).unwrap(),
+        DfdlValue::Boolean(true)
+    );
 
     // Act & Assert 2: `fn:exactly-one(./hb)` preserves the empty byte vector `HexBinary([])` as a singleton.
     // Ensures `fn:exactly-one` treats a single empty-typed element as a 1-item sequence, not an empty sequence.
     let ast_exo_hb = dfdl_core::expr::parse_expr("fn:exactly-one(./hb)").unwrap();
-    assert_eq!(eval_expr(&ast_exo_hb, &mut ctx).unwrap(), DfdlValue::HexBinary(alloc::vec![]));
+    assert_eq!(
+        eval_expr(&ast_exo_hb, &mut ctx).unwrap(),
+        DfdlValue::HexBinary(alloc::vec![])
+    );
 
     // Act & Assert 3: empty `xs:string` resolves to an empty string `""`.
     // Empty string is a valid lexical value for `xs:string`.
     let ast_s = dfdl_core::expr::parse_expr("./s").unwrap();
-    assert_eq!(eval_expr(&ast_s, &mut ctx).unwrap(), DfdlValue::String(String::new()));
+    assert_eq!(
+        eval_expr(&ast_s, &mut ctx).unwrap(),
+        DfdlValue::String(String::new())
+    );
 
     // Act & Assert 4: empty `xs:int` cannot coerce `""` to an integer and must raise `ExpressionError`.
     // Unlike untyped contexts (which fall back to `""`), schema-typed numeric empty nodes must error.

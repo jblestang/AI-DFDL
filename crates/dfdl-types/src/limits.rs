@@ -38,9 +38,15 @@ pub struct ResourceLimits {
     /// Maximum lookahead or speculative backtracking window size in bytes retained
     /// across points of uncertainty (PoUs).
     pub max_backtrack_bytes: usize,
-    /// Maximum abstract work cycles allowed during DFDL expression evaluation and
-    /// regular-expression pattern matching.
+    /// Maximum abstract work cycles allowed during DFDL/XPath expression evaluation.
     pub max_expression_work: usize,
+    /// Maximum VM execution steps permitted for regular-expression matching in
+    /// `dfdl:lengthPattern` and pattern assertions/discriminators.
+    ///
+    /// Defaults to `16_000_000` (calibrated for linear scans across the 1 MiB
+    /// `MAX_PATTERN_LOOKAHEAD_BYTES` window, ~15 VM steps/byte) so realistic formats such
+    /// as `DFDLSchemas/JPEG` succeed while adversarial ReDoS patterns are capped.
+    pub max_regex_steps: usize,
     /// Maximum total Infoset nodes permitted in a single parsed or unparsed document tree.
     pub max_infoset_nodes: usize,
     /// Maximum schema source byte size accepted by the schema compiler.
@@ -48,6 +54,9 @@ pub struct ResourceLimits {
     /// Maximum skip length in bytes for `dfdl:leadingSkip` and `dfdl:trailingSkip`
     /// (aligned with the Daffodil tunable `maxSkipLengthInBytes`).
     pub max_skip_length_in_bytes: usize,
+    /// Maximum global suspension replay steps permitted while resolving forward-referencing
+    /// `dfdl:outputValueCalc` and dynamic delimiter chains in `UnparserEngine`.
+    pub max_suspension_replays: usize,
 }
 
 /// Default limit for skip length in bytes (`leadingSkip` and `trailingSkip`) per DFDL tunable standards.
@@ -102,8 +111,9 @@ impl Default for ResourceLimits {
     /// Returns safe default resource limits suitable for constrained environments.
     ///
     /// Configures conservative caps (256 nesting levels, 65,536 array elements,
-    /// 1 MiB backtrack window, 100,000 expression steps, 500,000 Infoset nodes,
-    /// 10 MiB schema input, and `DEFAULT_MAX_SKIP_LENGTH_IN_BYTES` skip bytes).
+    /// 16 MiB backtrack window, 100,000 expression steps, 16,000,000 regex VM steps,
+    /// 500,000 Infoset nodes, 10 MiB schema input, and `DEFAULT_MAX_SKIP_LENGTH_IN_BYTES`
+    /// skip bytes).
     #[inline]
     fn default() -> Self {
         Self {
@@ -111,16 +121,20 @@ impl Default for ResourceLimits {
             max_nesting_depth: 256,
             // Prevent unbounded array element accumulation on malformed/streaming inputs.
             max_array_occurrences: 65_536,
-            // 1 MiB speculative backtracking buffer cap.
-            max_backtrack_bytes: 1_048_576, // 1 MiB
-            // Step budget for XPath/DFDL expression evaluation and pattern matching.
+            // 16 MiB speculative backtracking buffer cap (accommodates multi-MB formats like BMP).
+            max_backtrack_bytes: 16_777_216, // 16 MiB
+            // Step budget for XPath/DFDL expression evaluation.
             max_expression_work: 100_000,
+            // Step budget for regex VM matching (calibrated for 1 MiB `MAX_PATTERN_LOOKAHEAD_BYTES`).
+            max_regex_steps: 16_000_000,
             // Total Infoset node ceiling for a single parse/unparse run.
             max_infoset_nodes: 500_000,
             // 10 MiB maximum raw schema input size.
             max_schema_bytes: 10_485_760, // 10 MiB
             // Default 1 KiB cap for `dfdl:leadingSkip` and `dfdl:trailingSkip`.
             max_skip_length_in_bytes: DEFAULT_MAX_SKIP_LENGTH_IN_BYTES,
+            // Bound global unparser suspension replay iterations to avoid exponential blowup.
+            max_suspension_replays: 1_024,
         }
     }
 }
@@ -177,6 +191,19 @@ impl ResourceLimits {
     pub const fn check_infoset_nodes(&self, count: usize) -> bool {
         count <= self.max_infoset_nodes
     }
+
+    /// Checks if a suspension replay step count is within configured limits.
+    ///
+    /// # Arguments
+    /// - `steps`: Cumulative replay steps executed during the current resolution pass.
+    ///
+    /// # Returns
+    /// `true` when `steps <= self.max_suspension_replays`; `false` if exceeded.
+    #[inline]
+    #[must_use]
+    pub const fn check_suspension_replays(&self, steps: usize) -> bool {
+        steps <= self.max_suspension_replays
+    }
 }
 
 #[cfg(test)]
@@ -199,5 +226,7 @@ mod tests {
         assert!(!limits.check_array_occurrences(65_537));
         assert!(limits.check_infoset_nodes(500_000));
         assert!(!limits.check_infoset_nodes(500_001));
+        assert!(limits.check_suspension_replays(1_024));
+        assert!(!limits.check_suspension_replays(1_025));
     }
 }

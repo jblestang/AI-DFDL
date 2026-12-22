@@ -24,10 +24,10 @@
 //! - `Empty`, `Nil`, `NoValue`, and `Absent` are semantically distinct and must
 //!   not be conflated with an empty string scalar `Value(DfdlValue::String(""))`.
 //!
-//! # Normative References
+//! # Normative References (GFD-R-P.240)
 //!
-//! - [DFDL 1.0 §4.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570050)
-//! - [DFDL 1.0 §4.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570051)
+//! - [DFDL 1.0 §4.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570050) ("No Value")
+//! - [DFDL 1.0 §4.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570051) (Information Items: Document & Element)
 //! - [DFDL 1.0 §9.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570108)
 //! - [DFDL 1.0 §9.2.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570109)
 //! - [DFDL 1.0 §9.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570121)
@@ -67,16 +67,18 @@ pub enum ElementState {
     /// Element is present in the Infoset and explicitly nilled
     /// (`xsi:nil="true"` or matching `dfdl:nilValue`).
     ///
-    /// Both simple elements (`InfosetEvent::NilValue`) and nilled complex
-    /// elements (`InfosetEvent::StartElement` with `is_nil: true`) use this
-    /// state.
+    /// During tree serialization (`InfosetTreeSource`), `ElementState::Nil` emits
+    /// `InfosetEvent::NilValue`. Complex containers marked `ElementState::NoValue`
+    /// with `nil_attribute == Some(true)` emit `StartElement { is_nil: true }` +
+    /// `EndElement` with no children per GFD-R-P.240 §4.2.
     Nil,
     /// Complex element container is present in the tree and has no scalar
     /// value of its own.
     ///
     /// Child elements are held in `InfosetElement::children`. During tree
-    /// serialization, this state emits `InfosetEvent::StartElement` (`is_nil:
-    /// false`), traverses children, and closes with `InfosetEvent::EndElement`.
+    /// serialization, this state emits `InfosetEvent::StartElement` (`is_nil`
+    /// set from `nil_attribute == Some(true)`), traverses children when not
+    /// nilled, and closes with `InfosetEvent::EndElement`.
     NoValue,
     /// Element occurrence is absent / missing from the Infoset.
     ///

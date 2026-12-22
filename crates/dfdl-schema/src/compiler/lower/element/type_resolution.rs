@@ -189,12 +189,14 @@ use alloc::vec::Vec;
 
 // Core DFDL error, property store, IR descriptor, and QName types.
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
-use dfdl_core::expr::{PropertyKey};
-use dfdl_hir::properties::{PropertyScope, PropertyStore};
+use dfdl_core::expr::PropertyKey;
 use dfdl_core::infoset::value::DfdlSimpleType;
-use dfdl_core::schema::common::{PrefixLengthDescriptor};
-use dfdl_core::schema::types::{BinaryNumberRep, LengthUnits, Representation, TextJustification, TextPadKind};
 use dfdl_core::types::QName;
+use dfdl_hir::properties::{PropertyScope, PropertyStore};
+use dfdl_sir::common::PrefixLengthDescriptor;
+use dfdl_sir::types::{
+    BinaryNumberRep, LengthUnits, Representation, TextJustification, TextPadKind,
+};
 
 // Schema-compiler AST types and sibling lowering helpers.
 use crate::compiler::lower::helpers::check_var_distinctness;
@@ -391,7 +393,8 @@ impl SchemaCompiler<'_> {
 
         // Phase 2: Propagate nillability, effective type, and default/fixed lexical values.
         // An element reference is nillable if either the ref particle or its global target is.
-        let is_nillable = target_global.map_or(elem.is_nillable, |g| g.is_nillable || elem.is_nillable);
+        let is_nillable =
+            target_global.map_or(elem.is_nillable, |g| g.is_nillable || elem.is_nillable);
 
         // Precedence for `default`/`fixed`: global `default` -> global `fixed` -> local
         // `default` -> local `fixed` (when not a ref, only local `default` -> local `fixed`).
@@ -636,7 +639,9 @@ impl SchemaCompiler<'_> {
                 // Attach the resolved namespace URI onto `QName` if found, keeping original
                 // prefix for error reporting.
                 let resolved_q = match resolved_ns {
-                    Some(ns) => QName::with_namespace(ns, &qname.local_name, qname.prefix.as_deref()),
+                    Some(ns) => {
+                        QName::with_namespace(ns, &qname.local_name, qname.prefix.as_deref())
+                    }
                     None => qname.clone(),
                 };
                 Some((resolved_q, qname.prefix.clone()))
@@ -652,7 +657,8 @@ impl SchemaCompiler<'_> {
             // Reset cursor at each iteration; it is only repopulated if this simpleType derives
             // from another named simpleType rather than a built-in XSD primitive.
             curr_st = None;
-            let found_st = schema.find_named_simple_type(qname.namespace.as_deref(), &qname.local_name);
+            let found_st =
+                schema.find_named_simple_type(qname.namespace.as_deref(), &qname.local_name);
             if let Some(st) = found_st {
                 // Guard against cyclic `<xs:restriction base="...">` graphs before pushing to `st_chain`.
                 let st_key = (
@@ -696,7 +702,10 @@ impl SchemaCompiler<'_> {
                     };
                     // A simpleType may only restrict another named simpleType (or a built-in
                     // primitive represented as `XsdType::Simple`), never a complexType or missing type.
-                    if schema.find_named_simple_type(next_ns, &base_q.local_name).is_none() {
+                    if schema
+                        .find_named_simple_type(next_ns, &base_q.local_name)
+                        .is_none()
+                    {
                         return Err(DFDLError::new(
                             DFDLErrorKind::SchemaDefinition,
                             &alloc::format!(
@@ -707,7 +716,9 @@ impl SchemaCompiler<'_> {
                     }
                     // Advance the cursor to the next base `xs:simpleType` in the restriction chain.
                     let next_q = match next_ns {
-                        Some(ns) => QName::with_namespace(ns, &base_q.local_name, base_q.prefix.as_deref()),
+                        Some(ns) => {
+                            QName::with_namespace(ns, &base_q.local_name, base_q.prefix.as_deref())
+                        }
                         None => base_q.clone(),
                     };
                     curr_st = Some((next_q, base_q.prefix.clone()));
@@ -900,22 +911,30 @@ impl SchemaCompiler<'_> {
         }
         // Validate character entities (e.g. `%NL;`, `%#x0A;`) and term-level `dfdl:assert` /
         // `dfdl:discriminator` annotations, attaching element context to errors if missing.
-        effective_elem_props.validate_property_entities().map_err(|e| {
-            let msg = e.to_string();
-            // Avoid duplicating the element name if the inner validator already included it.
-            if msg.contains(&elem.name.local_name) {
-                e
-            } else {
-                DFDLError::new(e.kind, &alloc::format!("{} on element '{}'", msg, elem.name.local_name))
-            }
-        })?;
+        effective_elem_props
+            .validate_property_entities()
+            .map_err(|e| {
+                let msg = e.to_string();
+                // Avoid duplicating the element name if the inner validator already included it.
+                if msg.contains(&elem.name.local_name) {
+                    e
+                } else {
+                    DFDLError::new(
+                        e.kind,
+                        &alloc::format!("{} on element '{}'", msg, elem.name.local_name),
+                    )
+                }
+            })?;
         Self::validate_term_assertions(&effective_elem_props).map_err(|e| {
             let msg = e.to_string();
             // Avoid duplicating the element name if the assertion validator already included it.
             if msg.contains(&elem.name.local_name) {
                 e
             } else {
-                DFDLError::new(e.kind, &alloc::format!("{} on element '{}'", msg, elem.name.local_name))
+                DFDLError::new(
+                    e.kind,
+                    &alloc::format!("{} on element '{}'", msg, elem.name.local_name),
+                )
             }
         })?;
 
@@ -1041,14 +1060,29 @@ impl SchemaCompiler<'_> {
             // Global target inherits its own schema document's default format (if any), using an
             // empty parent store because global declarations sit at top level.
             if let Some(g_doc_fmt) = schema.doc_format_for(&g.properties, &PropertyStore::new()) {
-                effective_elem_props.try_extend(g_doc_fmt)?;
-                merged_doc_fmt.try_extend(g_doc_fmt)?;
+                let resolved_g_fmt: Cow<'_, PropertyStore> =
+                    if g_doc_fmt.get_property("ref").is_some() {
+                        let mut cloned = g_doc_fmt.clone();
+                        self.resolve_ref_formats(&mut cloned, &schema.defined_formats)?;
+                        Cow::Owned(cloned)
+                    } else {
+                        Cow::Borrowed(g_doc_fmt)
+                    };
+                effective_elem_props.try_extend(&resolved_g_fmt)?;
+                merged_doc_fmt.try_extend(&resolved_g_fmt)?;
             }
         }
         // Apply the local/referencing element's document format before merging `parent_props`.
         if let Some(fmt) = schema.doc_format_for(&elem.properties, parent_props) {
-            effective_elem_props.try_extend(fmt)?;
-            merged_doc_fmt.try_extend(fmt)?;
+            let resolved_fmt: Cow<'_, PropertyStore> = if fmt.get_property("ref").is_some() {
+                let mut cloned = fmt.clone();
+                self.resolve_ref_formats(&mut cloned, &schema.defined_formats)?;
+                Cow::Owned(cloned)
+            } else {
+                Cow::Borrowed(fmt)
+            };
+            effective_elem_props.try_extend(&resolved_fmt)?;
+            merged_doc_fmt.try_extend(&resolved_fmt)?;
         }
         // Merge inherited properties from the enclosing lexical parent (sequence/choice/complexType).
         effective_elem_props.try_merge_parent(parent_props)?;
@@ -1270,7 +1304,9 @@ impl SchemaCompiler<'_> {
         // Short-circuiting before checking `prefixLengthType` avoids false errors on virtual
         // elements inheriting `lengthKind="prefixed"` from a format default.
         if effective_elem_props.get_property("lengthKind") != Some("prefixed")
-            || effective_elem_props.get_property("inputValueCalc").is_some()
+            || effective_elem_props
+                .get_property("inputValueCalc")
+                .is_some()
         {
             return Ok(None);
         }
@@ -1457,11 +1493,13 @@ impl SchemaCompiler<'_> {
                         }
                     }
                     // Record this level before advancing to its base simpleType.
-                    seen_chain_levels.push((curr_st.name.local_name.clone(), simple_type_props.clone()));
+                    seen_chain_levels
+                        .push((curr_st.name.local_name.clone(), simple_type_props.clone()));
                     // DFDL §12.3.4: A `prefixLengthType` simpleType may not contain statement
                     // annotations (`assert`, `discriminator`, `setVariable`, `newVariableInstance`)
                     // or `inputValueCalc`.
-                    if simple_type_props.has_asserts() || simple_type_props.discriminator_count > 0 {
+                    if simple_type_props.has_asserts() || simple_type_props.discriminator_count > 0
+                    {
                         let msg = alloc::format!(
                             "Schema Definition Error: prefixLengthType '{}' specifies one or more statement annotations: dfdl:assert",
                             plt
@@ -1599,10 +1637,8 @@ impl SchemaCompiler<'_> {
                     == crate::compiler::MissingPropertyPolicy::StrictDfdl10
                 {
                     if let XsdType::Simple(prim_st) = *st_type {
-                        let plt_resolved = resolved_st.to_resolved_properties_with_limits(
-                            None,
-                            &self.resource_limits(),
-                        )?;
+                        let plt_resolved = resolved_st
+                            .to_resolved_properties_with_limits(None, &self.resource_limits())?;
                         self.validate_strict_required_simple_type_properties(
                             "prefixLengthType",
                             &plt,
@@ -1746,12 +1782,8 @@ impl SchemaCompiler<'_> {
                 // Determine representation and length units; when `prefixIncludesPrefixLength`
                 // is `"yes"`, both host element and prefix type must share identical `lengthUnits`.
                 // Default representation matches `dfdl-hir::properties::resolution::framing` (`"text"`).
-                let rep = resolved_st
-                    .get_property("representation")
-                    .unwrap_or("text");
-                let units = resolved_st
-                    .get_property("lengthUnits")
-                    .unwrap_or("bytes");
+                let rep = resolved_st.get_property("representation").unwrap_or("text");
+                let units = resolved_st.get_property("lengthUnits").unwrap_or("bytes");
                 if effective_elem_props.get_property("prefixIncludesPrefixLength") == Some("yes") {
                     // Host element defaults to `"bytes"` when `lengthUnits` is omitted.
                     let elem_units = effective_elem_props
@@ -1855,7 +1887,9 @@ impl SchemaCompiler<'_> {
                                 // Determine allowed inclusive `[min_bits, max_bits]` range per type.
                                 let (min_bits, max_bits) = match st {
                                     DfdlSimpleType::Byte | DfdlSimpleType::UnsignedByte => (1, 8),
-                                    DfdlSimpleType::Short | DfdlSimpleType::UnsignedShort => (1, 16),
+                                    DfdlSimpleType::Short | DfdlSimpleType::UnsignedShort => {
+                                        (1, 16)
+                                    }
                                     DfdlSimpleType::Int | DfdlSimpleType::UnsignedInt => (1, 32),
                                     DfdlSimpleType::Long | DfdlSimpleType::UnsignedLong => (1, 64),
                                     _ => (0, 0),
@@ -1872,7 +1906,10 @@ impl SchemaCompiler<'_> {
                                         plt,
                                         elem.name.local_name
                                     );
-                                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                                    return Err(DFDLError::new(
+                                        DFDLErrorKind::SchemaDefinition,
+                                        &msg,
+                                    ));
                                 }
                             }
                         }
@@ -1880,9 +1917,7 @@ impl SchemaCompiler<'_> {
                 } else if rep == "text" {
                     // DFDL §12.1: Text prefix length alignment in bits must be an exact multiple
                     // of the encoding's character code-unit width (e.g. 16 bits for UTF-16).
-                    let enc = resolved_st
-                        .get_property("encoding")
-                        .unwrap_or("UTF-8");
+                    let enc = resolved_st.get_property("encoding").unwrap_or("UTF-8");
                     let unit_bits = if enc.trim_start().starts_with('{') {
                         0
                     } else {
@@ -1890,9 +1925,7 @@ impl SchemaCompiler<'_> {
                             .map_err(dfdl_core::encoding::encoding_error_to_dfdl)?;
                         dfdl_core::encoding::encoding_unit_bits(enc_kind)
                     };
-                    let align_str = resolved_st
-                        .get_property("alignment")
-                        .unwrap_or("1");
+                    let align_str = resolved_st.get_property("alignment").unwrap_or("1");
                     // Non-numeric `"implicit"` alignment safely falls back to 1 unit.
                     let align: usize = align_str.parse().unwrap_or(1);
                     let align_units = resolved_st
@@ -2223,7 +2256,9 @@ fn build_prefix_length_descriptor_from_store(
         .get_property("bitOrder")
         .and_then(|s| match s.trim() {
             // Standard MSB-first bit ordering.
-            "mostSignificantBitFirst" => Some(dfdl_core::io::traits::BitOrder::MostSignificantBitFirst),
+            "mostSignificantBitFirst" => {
+                Some(dfdl_core::io::traits::BitOrder::MostSignificantBitFirst)
+            }
             // LSB-first bit ordering (DFDL §11.2).
             "leastSignificantBitFirst" => {
                 Some(dfdl_core::io::traits::BitOrder::LeastSignificantBitFirst)
@@ -2231,14 +2266,16 @@ fn build_prefix_length_descriptor_from_store(
             _ => None,
         });
     // Extract text padding and numeric justification settings from the resolved store.
-    let text_pad_kind = resolved_st.get_property("textPadKind").and_then(|s| match s.trim() {
-        // Pad numeric prefix text using `pad_char`.
-        "padChar" => Some(TextPadKind::PadChar),
-        // Do not pad numeric prefix text.
-        "none" => Some(TextPadKind::None),
-        // Ignore unrecognized values so downstream validation handles them.
-        _ => None,
-    });
+    let text_pad_kind = resolved_st
+        .get_property("textPadKind")
+        .and_then(|s| match s.trim() {
+            // Pad numeric prefix text using `pad_char`.
+            "padChar" => Some(TextPadKind::PadChar),
+            // Do not pad numeric prefix text.
+            "none" => Some(TextPadKind::None),
+            // Ignore unrecognized values so downstream validation handles them.
+            _ => None,
+        });
     let text_number_justification = resolved_st
         .get_property("textNumberJustification")
         .and_then(|s| match s.trim() {
@@ -2296,6 +2333,51 @@ fn build_prefix_length_descriptor_from_store(
             }
         }
     });
+    // Text padding mode (`PadChar` or `None`).
+    let text_trim_kind = resolved_st
+        .get_property("textTrimKind")
+        .and_then(|s| match s.trim() {
+            "padChar" => Some(dfdl_sir::types::TextTrimKind::PadChar),
+            "none" => Some(dfdl_sir::types::TextTrimKind::None),
+            _ => None,
+        });
+    let text_number_check_policy =
+        resolved_st
+            .get_property("textNumberCheckPolicy")
+            .and_then(|s| match s.trim() {
+                "strict" => Some(dfdl_sir::types::TextNumberCheckPolicy::Strict),
+                "lax" => Some(dfdl_sir::types::TextNumberCheckPolicy::Lax),
+                _ => None,
+            });
+    let text_standard_decimal_separator = resolved_st
+        .get_property("textStandardDecimalSeparator")
+        .filter(|s| !s.trim_start().starts_with('{'))
+        .map(|s| String::from(s.trim()));
+    let text_standard_grouping_separator = resolved_st
+        .get_property("textStandardGroupingSeparator")
+        .filter(|s| !s.trim_start().starts_with('{'))
+        .map(|s| String::from(s.trim()));
+    let alignment_kind = resolved_st
+        .get_property("alignmentKind")
+        .and_then(|s| match s.trim() {
+            "automatic" => Some(dfdl_sir::types::AlignmentKind::Automatic),
+            "manual" => Some(dfdl_sir::types::AlignmentKind::Manual),
+            _ => None,
+        });
+    let alignment_bits = resolved_st.get_property("alignment").and_then(|s| {
+        let trimmed = s.trim();
+        if trimmed == "implicit" {
+            None
+        } else {
+            let units_bytes = resolved_st
+                .get_property("alignmentUnits")
+                .is_none_or(|u| u.trim() == "bytes");
+            trimmed
+                .parse::<usize>()
+                .ok()
+                .map(|n| if units_bytes { n.saturating_mul(8) } else { n })
+        }
+    });
     // Construct the finalized descriptor; `prefix_includes_prefix_length` reflects whether
     // a nested prefix counts itself (the outer element's flag is tracked separately on the element).
     PrefixLengthDescriptor {
@@ -2323,6 +2405,12 @@ fn build_prefix_length_descriptor_from_store(
         bit_order,
         // Text padding mode (`PadChar` or `None`).
         text_pad_kind,
+        text_trim_kind,
+        text_number_check_policy,
+        text_standard_decimal_separator,
+        text_standard_grouping_separator,
+        alignment_bits,
+        alignment_kind,
         // Text number alignment within padded fields (`Left` / `Right` / `Center`).
         text_number_justification,
         // Static ICU-like number pattern when not a dynamic DFDL expression.
@@ -2477,6 +2565,12 @@ fn build_builtin_prefix_length_descriptor(
         byte_order: None,
         bit_order: None,
         text_pad_kind: None,
+        text_trim_kind: None,
+        text_number_check_policy: None,
+        text_standard_decimal_separator: None,
+        text_standard_grouping_separator: None,
+        alignment_bits: None,
+        alignment_kind: None,
         text_number_justification: None,
         text_number_pattern: None,
         text_standard_base: None,

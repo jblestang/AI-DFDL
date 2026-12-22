@@ -93,10 +93,7 @@ macro_rules! build_crc32_table {
 ///
 /// Indexed by `((crc ^ byte) & 0xFF) as usize` during byte-at-a-time CRC-32 updates.
 const CRC32_TABLE: [u32; 256] = build_crc32_table!(
-    0x00, 0x10, 0x20, 0x30,
-    0x40, 0x50, 0x60, 0x70,
-    0x80, 0x90, 0xA0, 0xB0,
-    0xC0, 0xD0, 0xE0, 0xF0,
+    0x00, 0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80, 0x90, 0xA0, 0xB0, 0xC0, 0xD0, 0xE0, 0xF0,
 );
 
 /// Computes the standard IEEE 802.3 32-bit Cyclic Redundancy Check (CRC-32).
@@ -167,22 +164,101 @@ pub fn inflate_raw(bytes: &[u8]) -> DFDLResult<Vec<u8>> {
     })
 }
 
+/// Compresses raw bytes using raw RFC 1951 DEFLATE with fallible allocation and no panic paths.
+///
+/// Heap-allocates `CompressorOxide` so embedded `#![no_std]` stacks are protected, grows the
+/// output buffer fallibly via `try_reserve`, caps output at `MAX_GZIP_DECOMPRESSED_BYTES + 65_536`,
+/// and returns `DFDLErrorKind::Unparse` on unexpected `TDEFLStatus` instead of panicking.
+pub fn try_deflate_raw(bytes: &[u8], level: u8) -> DFDLResult<Vec<u8>> {
+    use miniz_oxide::deflate::core::{
+        compress, create_comp_flags_from_zip_params, CompressorOxide, TDEFLFlush, TDEFLStatus,
+    };
+    if bytes.len() > MAX_GZIP_DECOMPRESSED_BYTES {
+        return Err(DFDLError::new_static(
+            DFDLErrorKind::ImplementationLimit,
+            "Implementation Limit: DEFLATE input exceeded maximum supported size",
+        ));
+    }
+    let max_out = MAX_GZIP_DECOMPRESSED_BYTES.saturating_add(65_536);
+    let clamped_level = level.min(10);
+    let flags = create_comp_flags_from_zip_params(i32::from(clamped_level), 0, 0);
+    // Box the compressor state so large hash/window tables do not exhaust #![no_std] stacks.
+    let mut compressor = alloc::boxed::Box::new(CompressorOxide::new(flags));
+    let init_cap = (bytes.len() / 2).max(64).min(max_out);
+    let mut output = Vec::new();
+    output.try_reserve_exact(init_cap).map_err(|_| {
+        DFDLError::new_static(
+            DFDLErrorKind::ImplementationLimit,
+            "Implementation Limit: Memory allocation failed initializing DEFLATE output buffer",
+        )
+    })?;
+    output.resize(init_cap, 0u8);
+
+    let mut input = bytes;
+    let mut out_pos: usize = 0;
+    loop {
+        let out_slice = output.get_mut(out_pos..).ok_or_else(|| {
+            DFDLError::new_static(
+                DFDLErrorKind::InternalInvariant,
+                "Internal Invariant: DEFLATE output cursor exceeded buffer length",
+            )
+        })?;
+        let (status, bytes_in, bytes_out) =
+            compress(&mut compressor, input, out_slice, TDEFLFlush::Finish);
+        out_pos = out_pos.checked_add(bytes_out).ok_or_else(|| {
+            DFDLError::new_static(
+                DFDLErrorKind::ImplementationLimit,
+                "Implementation Limit: DEFLATE output length overflow",
+            )
+        })?;
+        match status {
+            TDEFLStatus::Done => {
+                output.truncate(out_pos);
+                return Ok(output);
+            }
+            TDEFLStatus::Okay if bytes_in <= input.len() => {
+                input = input.get(bytes_in..).unwrap_or(&[]);
+                let free = output.len().saturating_sub(out_pos);
+                if free < 32 {
+                    let next_len = output.len().checked_mul(2).unwrap_or(max_out).min(max_out);
+                    if next_len <= output.len() {
+                        return Err(DFDLError::new_static(
+                            DFDLErrorKind::ImplementationLimit,
+                            "Implementation Limit: DEFLATE compressed output exceeded maximum limit",
+                        ));
+                    }
+                    let extra = next_len.saturating_sub(output.len());
+                    output.try_reserve_exact(extra).map_err(|_| {
+                        DFDLError::new_static(
+                            DFDLErrorKind::ImplementationLimit,
+                            "Implementation Limit: Memory allocation failed growing DEFLATE buffer",
+                        )
+                    })?;
+                    output.resize(next_len, 0u8);
+                } else if bytes_in == 0 && bytes_out == 0 {
+                    return Err(DFDLError::new_static(
+                        DFDLErrorKind::Unparse,
+                        "Unparse Error: DEFLATE compression stalled without making progress",
+                    ));
+                }
+            }
+            _ => {
+                return Err(DFDLError::new_static(
+                    DFDLErrorKind::Unparse,
+                    "Unparse Error: DEFLATE compression failed unexpectedly",
+                ));
+            }
+        }
+    }
+}
+
 /// Compresses raw bytes using the raw DEFLATE algorithm.
 ///
-/// Produces an unwrapped RFC 1951 DEFLATE bitstream without zlib or GZIP headers/trailers.
-///
-/// # Arguments
-///
-/// * `bytes` - Uncompressed payload slice.
-/// * `level` - Compression level passed to `miniz_oxide` (`0` = stored/no compression,
-///   `1` = fastest, `6` = balanced default, `9` = maximum standard compression).
-///
-/// # Returns
-///
-/// Raw DEFLATE-compressed bytes in a newly allocated `Vec<u8>`.
+/// Infallible convenience wrapper around [`try_deflate_raw`] that returns an empty vector on
+/// error or allocation failure. Prefer [`try_deflate_raw`] on fallible paths.
 #[must_use]
 pub fn deflate_raw(bytes: &[u8], level: u8) -> Vec<u8> {
-    miniz_oxide::deflate::compress_to_vec(bytes, level)
+    try_deflate_raw(bytes, level).unwrap_or_default()
 }
 
 /// Decompresses an RFC 1952 GZIP stream member with an explicit output byte cap.
@@ -329,7 +405,8 @@ pub fn gzip_decompress_with_limit(bytes: &[u8], max_bytes: usize) -> DFDLResult<
             if actual_fhcrc != expected_fhcrc {
                 let msg = alloc::format!(
                     "Parse Error: GZIP FHCRC mismatch (expected 0x{:04X}, got 0x{:04X})",
-                    expected_fhcrc, actual_fhcrc
+                    expected_fhcrc,
+                    actual_fhcrc
                 );
                 return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
             }
@@ -350,7 +427,8 @@ pub fn gzip_decompress_with_limit(bytes: &[u8], max_bytes: usize) -> DFDLResult<
         let member_out_start = decompressed.len();
         // Use streaming raw DEFLATE so `inflate()` stops at the exact end of the compressed
         // block without consuming the 8-byte GZIP trailer or any trailing DFDL data.
-        let mut state = miniz_oxide::inflate::stream::InflateState::new_boxed(miniz_oxide::DataFormat::Raw);
+        let mut state =
+            miniz_oxide::inflate::stream::InflateState::new_boxed(miniz_oxide::DataFormat::Raw);
         let mut chunk = [0u8; 4096];
         let mut in_pos = offset;
 
@@ -382,6 +460,12 @@ pub fn gzip_decompress_with_limit(bytes: &[u8], max_bytes: usize) -> DFDLResult<
                     return Err(DFDLError::new(DFDLErrorKind::ImplementationLimit, &msg));
                 }
                 if let Some(written) = chunk.get(..res.bytes_written) {
+                    decompressed.try_reserve(written.len()).map_err(|_| {
+                        DFDLError::new_static(
+                            DFDLErrorKind::ImplementationLimit,
+                            "Implementation Limit: Memory allocation failed growing GZIP output buffer",
+                        )
+                    })?;
                     decompressed.extend_from_slice(written);
                 }
             }
@@ -427,7 +511,8 @@ pub fn gzip_decompress_with_limit(bytes: &[u8], max_bytes: usize) -> DFDLResult<
         if actual_crc != expected_crc {
             let msg = alloc::format!(
                 "Parse Error: GZIP CRC-32 mismatch (expected 0x{:08X}, computed 0x{:08X})",
-                expected_crc, actual_crc
+                expected_crc,
+                actual_crc
             );
             return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
         }
@@ -443,7 +528,8 @@ pub fn gzip_decompress_with_limit(bytes: &[u8], max_bytes: usize) -> DFDLResult<
         if actual_isize != expected_isize {
             let msg = alloc::format!(
                 "Parse Error: GZIP ISIZE mismatch (expected {}, decompressed {})",
-                expected_isize, actual_isize
+                expected_isize,
+                actual_isize
             );
             return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
         }
@@ -502,25 +588,33 @@ pub fn gzip_decompress(bytes: &[u8]) -> DFDLResult<(Vec<u8>, usize)> {
 ///
 /// - [RFC 1952 (GZIP)](https://www.rfc-editor.org/rfc/rfc1952) (§2.3.1 header & trailer layout)
 pub fn try_gzip_compress(bytes: &[u8], level: u8) -> DFDLResult<Vec<u8>> {
+    if bytes.len() > MAX_GZIP_DECOMPRESSED_BYTES {
+        return Err(DFDLError::new_static(
+            DFDLErrorKind::ImplementationLimit,
+            "Implementation Limit: GZIP input exceeded maximum supported size",
+        ));
+    }
     let mut out = Vec::new();
     // Pre-reserve an initial capacity estimate (payload + header/trailer headroom) safely.
-    out.try_reserve(bytes.len().saturating_add(32)).map_err(|_| {
-        DFDLError::new_static(
-            DFDLErrorKind::ImplementationLimit,
-            "Implementation Limit: Memory allocation failed compressing gzip layer",
-        )
-    })?;
+    out.try_reserve(bytes.len().saturating_add(32))
+        .map_err(|_| {
+            DFDLError::new_static(
+                DFDLErrorKind::ImplementationLimit,
+                "Implementation Limit: Memory allocation failed compressing gzip layer",
+            )
+        })?;
     // 10-byte GZIP header: ID1=0x1F, ID2=0x8B, CM=0x08 (DEFLATE), FLG=0x00, MTIME=0, XFL=0, OS=0xFF (unknown).
     out.extend_from_slice(&[0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff]);
 
-    // Compress payload with raw DEFLATE and ensure space remains for payload + 8-byte trailer.
-    let deflated = deflate_raw(bytes, level);
-    out.try_reserve(deflated.len().saturating_add(8)).map_err(|_| {
-        DFDLError::new_static(
-            DFDLErrorKind::ImplementationLimit,
-            "Implementation Limit: Memory allocation failed writing gzip layer output",
-        )
-    })?;
+    // Compress payload with fallible raw DEFLATE and reserve space for payload + 8-byte trailer.
+    let deflated = try_deflate_raw(bytes, level)?;
+    out.try_reserve(deflated.len().saturating_add(8))
+        .map_err(|_| {
+            DFDLError::new_static(
+                DFDLErrorKind::ImplementationLimit,
+                "Implementation Limit: Memory allocation failed writing gzip layer output",
+            )
+        })?;
     out.extend_from_slice(&deflated);
 
     // Append 4-byte little-endian IEEE 802.3 CRC-32 of the uncompressed input.
@@ -634,20 +728,39 @@ impl Layer for GzipLayer {
         buffer: &mut Vec<u8>,
         ctx: &mut LayerUnparseContext<'_>,
     ) -> DFDLResult<()> {
-        // Resolve optional `compressionLevel` DFDL variable across supported integer representations,
-        // clamping accepted values to standard DEFLATE levels `0..=9` and defaulting to `6`.
-        let level = ctx
+        // Resolve optional `compressionLevel` DFDL variable with full lifecycle validation.
+        // Absent (undeclared) defaults to `6`; declared-but-undefined raises SchemaDefinition;
+        // non-integer or out-of-range (`!= 0..=9`) raises Unparse error.
+        let level = match ctx
             .variable_map
-            .get_variable("compressionLevel")
-            .and_then(|v| match v {
-                dfdl_core::infoset::value::DfdlValue::Int(i) if *i >= 0 && *i <= 9 => Some(*i as u8),
-                dfdl_core::infoset::value::DfdlValue::Short(s) if *s >= 0 && *s <= 9 => Some(*s as u8),
-                dfdl_core::infoset::value::DfdlValue::Long(l) if *l >= 0 && *l <= 9 => Some(*l as u8),
-                dfdl_core::infoset::value::DfdlValue::UnsignedInt(i) if *i <= 9 => Some(*i as u8),
-                dfdl_core::infoset::value::DfdlValue::UnsignedShort(s) if *s <= 9 => Some(*s as u8),
-                _ => None,
-            })
-            .unwrap_or(6);
+            .read_variable_opt("compressionLevel", false)?
+        {
+            None => 6u8,
+            Some(v) => {
+                use dfdl_core::infoset::value::DfdlValue;
+                let parsed: Option<i128> = match v {
+                    DfdlValue::Byte(n) => Some(i128::from(n)),
+                    DfdlValue::Short(n) => Some(i128::from(n)),
+                    DfdlValue::Int(n) => Some(i128::from(n)),
+                    DfdlValue::Long(n) => Some(i128::from(n)),
+                    DfdlValue::UnsignedByte(n) => Some(i128::from(n)),
+                    DfdlValue::UnsignedShort(n) => Some(i128::from(n)),
+                    DfdlValue::UnsignedInt(n) => Some(i128::from(n)),
+                    DfdlValue::UnsignedLong(n) => Some(i128::from(n)),
+                    DfdlValue::Decimal(s) => s.trim().parse::<i128>().ok(),
+                    _ => None,
+                };
+                match parsed {
+                    Some(n) if (0..=9).contains(&n) => n as u8,
+                    _ => {
+                        return Err(DFDLError::new_static(
+                            DFDLErrorKind::Unparse,
+                            "Unparse Error: gzip compressionLevel variable must be an integer in 0..=9",
+                        ));
+                    }
+                }
+            }
+        };
 
         // Replace plaintext buffer with the single-member RFC 1952 GZIP representation.
         *buffer = try_gzip_compress(buffer, level)?;
@@ -778,5 +891,97 @@ mod tests {
         let (dec_multi, consumed) = gzip_decompress(&multi).unwrap_or_default();
         assert_eq!(dec_multi, b"first-second");
         assert_eq!(consumed, total_gz_len);
+    }
+
+    /// Regression test for `AUD-009`: `try_deflate_raw` round-trips across levels 0..=9,
+    /// undefined `compressionLevel` raises `SchemaDefinition`, and out-of-range raises `Unparse`.
+    #[test]
+    fn test_aud009_gzip_fallible_deflate_and_compression_level_validation() {
+        use dfdl_core::expr::variables::VariableMap;
+        use dfdl_core::infoset::value::{DfdlSimpleType, DfdlValue};
+        use dfdl_core::types::QName;
+
+        let payload = b"DFDL layer fallible DEFLATE roundtrip payload 0123456789";
+        for level in 0u8..=9 {
+            let compressed = match try_deflate_raw(payload, level) {
+                Ok(c) => c,
+                Err(e) => {
+                    assert_eq!("ok", e.message.as_str());
+                    return;
+                }
+            };
+            let decompressed = match inflate_raw(&compressed) {
+                Ok(d) => d,
+                Err(e) => {
+                    assert_eq!("ok", e.message.as_str());
+                    return;
+                }
+            };
+            assert_eq!(decompressed, payload);
+        }
+
+        let layer = GzipLayer;
+        // Declared-but-undefined `compressionLevel` must fail with SchemaDefinition.
+        let mut undef_vars = VariableMap::new();
+        undef_vars.define_variable(QName::local("compressionLevel"), DfdlSimpleType::Int, None);
+        let mut ctx_undef = LayerUnparseContext {
+            variable_map: &mut undef_vars,
+            bit_length: 0,
+        };
+        let mut buf = payload.to_vec();
+        assert!(matches!(
+            layer.unparse_transform(&mut buf, &mut ctx_undef),
+            Err(ref e) if e.kind == DFDLErrorKind::SchemaDefinition
+        ));
+
+        // Out-of-range `compressionLevel = 10` must fail with Unparse.
+        let mut bad_vars = VariableMap::new();
+        bad_vars.define_variable(
+            QName::local("compressionLevel"),
+            DfdlSimpleType::UnsignedByte,
+            Some(DfdlValue::UnsignedByte(10)),
+        );
+        let mut ctx_bad = LayerUnparseContext {
+            variable_map: &mut bad_vars,
+            bit_length: 0,
+        };
+        let mut buf2 = payload.to_vec();
+        assert!(matches!(
+            layer.unparse_transform(&mut buf2, &mut ctx_bad),
+            Err(ref e) if e.kind == DFDLErrorKind::Unparse
+        ));
+    }
+
+    #[test]
+    fn gzip_compress_roundtrip_levels_and_incompressible() {
+        // Pseudo-random incompressible buffer exercised across all levels + clamped level 255.
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut random_buf = Vec::with_capacity(4096);
+        for _ in 0..4096 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            random_buf.push((state & 0xff) as u8);
+        }
+        for sample in [b"".as_slice(), random_buf.as_slice()] {
+            for level in (0u8..=9).chain(core::iter::once(255u8)) {
+                let gz = match try_gzip_compress(sample, level) {
+                    Ok(g) => g,
+                    Err(e) => {
+                        assert_eq!("ok", e.message.as_str());
+                        return;
+                    }
+                };
+                let (plain, consumed) = match gzip_decompress_with_limit(&gz, 64 * 1024) {
+                    Ok(res) => res,
+                    Err(e) => {
+                        assert_eq!("ok", e.message.as_str());
+                        return;
+                    }
+                };
+                assert_eq!(consumed, gz.len());
+                assert_eq!(plain, sample);
+            }
+        }
     }
 }

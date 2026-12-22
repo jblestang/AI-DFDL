@@ -129,7 +129,11 @@ impl SemanticAnomalyInjector {
             SemanticAnomaly::WrongEnum {
                 target_name,
                 invalid_value,
-            } => Self::mutate_element_value(root, target_name, DfdlValue::String(invalid_value.clone())),
+            } => Self::mutate_element_value(
+                root,
+                target_name,
+                DfdlValue::String(invalid_value.clone()),
+            ),
 
             SemanticAnomaly::FacetOutOfBounds {
                 target_name,
@@ -177,10 +181,18 @@ impl SemanticAnomalyInjector {
             if let ElementState::Value(ref existing) = element.state {
                 // Keep the original DfdlValue width so serialization does not fail type checks.
                 let adapted = match (existing, &new_val) {
-                    (DfdlValue::UnsignedByte(_), DfdlValue::UnsignedByte(b)) => DfdlValue::UnsignedByte(*b),
-                    (DfdlValue::UnsignedShort(_), DfdlValue::UnsignedByte(b)) => DfdlValue::UnsignedShort(*b as u16),
-                    (DfdlValue::UnsignedInt(_), DfdlValue::UnsignedByte(b)) => DfdlValue::UnsignedInt(*b as u32),
-                    (DfdlValue::Float(_), DfdlValue::UnsignedByte(b)) => DfdlValue::Float(*b as f32),
+                    (DfdlValue::UnsignedByte(_), DfdlValue::UnsignedByte(b)) => {
+                        DfdlValue::UnsignedByte(*b)
+                    }
+                    (DfdlValue::UnsignedShort(_), DfdlValue::UnsignedByte(b)) => {
+                        DfdlValue::UnsignedShort(*b as u16)
+                    }
+                    (DfdlValue::UnsignedInt(_), DfdlValue::UnsignedByte(b)) => {
+                        DfdlValue::UnsignedInt(*b as u32)
+                    }
+                    (DfdlValue::Float(_), DfdlValue::UnsignedByte(b)) => {
+                        DfdlValue::Float(*b as f32)
+                    }
                     _ => new_val,
                 };
                 element.state = ElementState::Value(adapted);
@@ -224,22 +236,29 @@ impl SemanticAnomalyInjector {
     ///
     /// - [DFDL 1.0 §4.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570050) (Infoset Element Information Items)
     /// - [DFDL 1.0 §15](https://daffodil.apache.org/docs/dfdl/#_Toc62570193) (`dfdl:choiceDispatchKey` target mutation)
-    pub fn mutate_element_value(element: &mut InfosetElement, target_name: &str, new_val: DfdlValue) -> bool {
+    pub fn mutate_element_value(
+        element: &mut InfosetElement,
+        target_name: &str,
+        new_val: DfdlValue,
+    ) -> bool {
         // Match on local_name regardless of target namespace prefix.
         if element.name.local_name == target_name {
             if let ElementState::Value(ref existing) = element.state {
                 // Coerce lexical enum strings or wide Long inputs to match the element's wire type.
                 let adapted = match (existing, &new_val) {
                     // Parse numeric WrongEnum strings into unsigned integers when valid; else keep String.
-                    (DfdlValue::UnsignedByte(_), DfdlValue::String(s)) => {
-                        s.parse::<u8>().map(DfdlValue::UnsignedByte).unwrap_or(new_val)
-                    }
-                    (DfdlValue::UnsignedShort(_), DfdlValue::String(s)) => {
-                        s.parse::<u16>().map(DfdlValue::UnsignedShort).unwrap_or(new_val)
-                    }
-                    (DfdlValue::UnsignedInt(_), DfdlValue::String(s)) => {
-                        s.parse::<u32>().map(DfdlValue::UnsignedInt).unwrap_or(new_val)
-                    }
+                    (DfdlValue::UnsignedByte(_), DfdlValue::String(s)) => s
+                        .parse::<u8>()
+                        .map(DfdlValue::UnsignedByte)
+                        .unwrap_or(new_val),
+                    (DfdlValue::UnsignedShort(_), DfdlValue::String(s)) => s
+                        .parse::<u16>()
+                        .map(DfdlValue::UnsignedShort)
+                        .unwrap_or(new_val),
+                    (DfdlValue::UnsignedInt(_), DfdlValue::String(s)) => s
+                        .parse::<u32>()
+                        .map(DfdlValue::UnsignedInt)
+                        .unwrap_or(new_val),
                     // Narrow i64 test values via truncating casts to preserve target integer width.
                     (DfdlValue::UnsignedByte(_), DfdlValue::Long(n)) => {
                         DfdlValue::UnsignedByte(*n as u8)
@@ -255,9 +274,7 @@ impl SemanticAnomalyInjector {
                         DfdlValue::UnsignedShort(*b as u16)
                     }
                     // Convert Long inputs to f32 when targeting a single-precision float element.
-                    (DfdlValue::Float(_), DfdlValue::Long(n)) => {
-                        DfdlValue::Float(*n as f32)
-                    }
+                    (DfdlValue::Float(_), DfdlValue::Long(n)) => DfdlValue::Float(*n as f32),
                     _ => new_val,
                 };
                 element.state = ElementState::Value(adapted);

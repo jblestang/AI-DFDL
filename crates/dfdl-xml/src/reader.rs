@@ -58,7 +58,10 @@ use crate::limits::XmlReaderLimits;
 #[inline]
 fn get_checked<T>(slice: &[T], index: usize) -> XmlResult<&T> {
     slice.get(index).ok_or_else(|| {
-        XmlError::new_static(XmlErrorKind::Parse, "Index out of bounds in safe slice lookup")
+        XmlError::new_static(
+            XmlErrorKind::Parse,
+            "Index out of bounds in safe slice lookup",
+        )
     })
 }
 
@@ -173,6 +176,8 @@ struct StartElementState<'a> {
     raw_attrs: Vec<(Option<&'a str>, &'a str, Cow<'a, str>, SourceLocation)>,
     /// Namespace declarations (`xmlns` / `xmlns:prefix`) collected on this start tag.
     frame: NamespaceFrame<'a>,
+    /// Tracks whether a default `xmlns="..."` declaration was already seen on this start tag.
+    has_default_ns: bool,
     /// Byte-offset source location of the opening `<` of this start tag.
     location: SourceLocation,
 }
@@ -208,6 +213,10 @@ pub struct XmlReader<'a> {
     /// When `pop_ns` is `true`, popping the event also pops the topmost [`NamespaceFrame`]
     /// from `ns_stack` (used for synthetic [`XmlEvent::EndElement`] emitted for `<tag/>`).
     pending_events: Vec<(XmlEvent<'a>, bool)>,
+    /// Whether at least one root start element has been seen (XML 1.0 §2.1).
+    seen_root: bool,
+    /// Whether the single root element has been closed (rejects multiple roots per XML 1.0 §2.1).
+    root_closed: bool,
 }
 
 impl<'a> XmlReader<'a> {
@@ -259,6 +268,8 @@ impl<'a> XmlReader<'a> {
             tag_stack: Vec::new(),
             pending_start: None,
             pending_events: Vec::new(),
+            seen_root: false,
+            root_closed: false,
         }
     }
 
@@ -282,7 +293,10 @@ impl<'a> XmlReader<'a> {
         let clamped = byte_offset.min(self.source.len());
         let mut prefix = self.source.get(..clamped).unwrap_or("");
         while !prefix.is_empty() && !self.source.is_char_boundary(prefix.len()) {
-            prefix = self.source.get(..prefix.len().saturating_sub(1)).unwrap_or("");
+            prefix = self
+                .source
+                .get(..prefix.len().saturating_sub(1))
+                .unwrap_or("");
         }
         // Scan characters up to `clamped`, counting '\n' boundaries for 1-based line/column.
         let mut line = 1usize;
@@ -502,25 +516,22 @@ impl<'a> XmlReader<'a> {
     /// A list of prefix strings (with `""` denoting the default namespace) mapped to `uri`.
     #[must_use]
     pub fn find_prefixes_for_uri(&self, uri: &str) -> Vec<String> {
+        // Reuse innermost-to-outermost `in_scope_namespace_bindings` so shadowed outer
+        // prefixes rebound to a different URI are never returned. Preserve the existing
+        // preference for named prefixes (`"ex"`) before the default namespace (`""`).
         let mut res = Vec::new();
-        // Collect matching prefixed and default bindings across active lexical frames.
-        for frame in &self.ns_stack {
-            for (p, u) in &frame.bindings {
-                if u.as_ref() == uri && !res.iter().any(|existing: &String| existing == *p) {
-                    res.push(alloc::string::ToString::to_string(*p));
-                }
-            }
-            if let Some(ref def_uri) = frame.default_ns {
-                if def_uri.as_ref() == uri && !res.iter().any(|p| p.is_empty()) {
-                    res.push(String::new());
+        let mut has_default = false;
+        for (prefix, bound_uri) in self.in_scope_namespace_bindings() {
+            if bound_uri == uri {
+                if prefix.is_empty() {
+                    has_default = true;
+                } else {
+                    res.push(prefix);
                 }
             }
         }
-        // Include matching ambient outer bindings not already present.
-        for &(p, u) in &self.initial_bindings {
-            if u == uri && !res.iter().any(|existing: &String| existing == p) {
-                res.push(alloc::string::ToString::to_string(p));
-            }
+        if has_default {
+            res.push(String::new());
         }
         res
     }
@@ -555,7 +566,10 @@ impl<'a> XmlReader<'a> {
         // Append unshadowed ambient bindings.
         for &(p, u) in &self.initial_bindings {
             if !res.iter().any(|(existing_p, _)| existing_p == p) {
-                res.push((alloc::string::ToString::to_string(p), alloc::string::ToString::to_string(u)));
+                res.push((
+                    alloc::string::ToString::to_string(p),
+                    alloc::string::ToString::to_string(u),
+                ));
             }
         }
         res
@@ -612,7 +626,10 @@ impl<'a> XmlReader<'a> {
             if let Some(ref def_uri) = frame.default_ns {
                 let _ = try_push(
                     &mut res,
-                    (String::new(), alloc::string::ToString::to_string(def_uri.as_ref())),
+                    (
+                        String::new(),
+                        alloc::string::ToString::to_string(def_uri.as_ref()),
+                    ),
                 );
             }
             // Include each explicit `xmlns:prefix="..."` attribute on this element.
@@ -671,8 +688,9 @@ impl<'a> XmlReader<'a> {
     /// - [XML 1.0 (Fifth Edition)](https://www.w3.org/TR/xml/) (Section 4.1, Character and Entity References)
     fn parse_char_ref(code_str: &str) -> XmlResult<char> {
         // Distinguish hexadecimal (`#xH`) from decimal (`#N`) character references.
+        // XML 1.0 §4.1 `[66] CharRef` allows ASCII hex/decimal digits only (no `+`/`-` signs).
         let ch_code = if let Some(hex) = code_str.strip_prefix('x') {
-            if hex.is_empty() {
+            if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
                 return Err(XmlError::new_static(
                     XmlErrorKind::Parse,
                     "Invalid hex entity code",
@@ -681,6 +699,12 @@ impl<'a> XmlReader<'a> {
             u32::from_str_radix(hex, 16)
                 .map_err(|_| XmlError::new_static(XmlErrorKind::Parse, "Invalid hex entity code"))?
         } else {
+            if code_str.is_empty() || !code_str.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(XmlError::new_static(
+                    XmlErrorKind::Parse,
+                    "Invalid decimal entity code",
+                ));
+            }
             code_str.parse::<u32>().map_err(|_| {
                 XmlError::new_static(XmlErrorKind::Parse, "Invalid decimal entity code")
             })?
@@ -700,7 +724,49 @@ impl<'a> XmlReader<'a> {
         })
     }
 
-    /// Normalizes literal XML 1.0 §2.11 line endings (`\r\n` and `\r` -> `\n`) into `out`.
+    /// Validates that every literal scalar value in `slice` satisfies XML 1.0 §2.2 `Char`.
+    #[inline]
+    fn validate_literal_xml10_chars(slice: &str, loc: SourceLocation) -> XmlResult<()> {
+        for ch in slice.chars() {
+            if !Self::is_valid_xml10_char(ch as u32) {
+                return Err(XmlError::new_static(
+                    XmlErrorKind::Parse,
+                    "Literal character is not a valid XML 1.0 character",
+                )
+                .with_location(loc));
+            }
+        }
+        Ok(())
+    }
+
+    /// Appends one decoded character to `out` while enforcing `max_bytes` and fallible growth.
+    #[inline]
+    fn try_push_char_bounded(out: &mut String, ch: char, max_bytes: usize) -> XmlResult<()> {
+        let add = ch.len_utf8();
+        let new_len = out.len().checked_add(add).ok_or_else(|| {
+            XmlError::new_static(
+                XmlErrorKind::LimitExceeded,
+                "XML entity expansion byte limit exceeded",
+            )
+        })?;
+        if new_len > max_bytes {
+            return Err(XmlError::new_static(
+                XmlErrorKind::LimitExceeded,
+                "XML entity expansion byte limit exceeded",
+            ));
+        }
+        out.try_reserve(add).map_err(|_| {
+            XmlError::new_static(
+                XmlErrorKind::LimitExceeded,
+                "Out of memory while expanding XML text",
+            )
+        })?;
+        out.push(ch);
+        Ok(())
+    }
+
+    /// Normalizes literal XML 1.0 §2.11 line endings (`\r\n` and `\r` -> `\n`) into `out`
+    /// while enforcing `max_bytes` and fallible string growth.
     ///
     /// Applied to literal character data and CDATA text; numeric character references such as
     /// `&#xD;` are decoded separately and are not collapsed by this pass.
@@ -709,11 +775,12 @@ impl<'a> XmlReader<'a> {
     ///
     /// * `slice` - Raw literal XML text slice.
     /// * `out` - Destination buffer appended with EOL-normalized characters.
+    /// * `max_bytes` - Upper bound on `out.len()` in UTF-8 bytes.
     ///
     /// # Normative References
     ///
     /// - [XML 1.0 (Fifth Edition)](https://www.w3.org/TR/xml/) (Section 2.11, End-of-Line Handling)
-    fn normalize_xml_eol(slice: &str, out: &mut String) {
+    fn normalize_xml_eol(slice: &str, out: &mut String, max_bytes: usize) -> XmlResult<()> {
         let mut chars = slice.chars().peekable();
         while let Some(ch) = chars.next() {
             if ch == '\r' {
@@ -721,14 +788,16 @@ impl<'a> XmlReader<'a> {
                 if chars.peek() == Some(&'\n') {
                     let _ = chars.next();
                 }
-                out.push('\n');
+                Self::try_push_char_bounded(out, '\n', max_bytes)?;
             } else {
-                out.push(ch);
+                Self::try_push_char_bounded(out, ch, max_bytes)?;
             }
         }
+        Ok(())
     }
 
-    /// Normalizes literal XML 1.0 §3.3.3 attribute whitespace (`\r\n`, `\r`, `\n`, `\t` -> `' '`) into `out`.
+    /// Normalizes literal XML 1.0 §3.3.3 attribute whitespace (`\r\n`, `\r`, `\n`, `\t` -> `' '`) into `out`
+    /// while enforcing `max_bytes` and fallible string growth.
     ///
     /// Per XML 1.0 Attribute-Value Normalization, literal CR, LF, CRLF, and TAB characters in
     /// attribute values are replaced by a single space (`#x20`), whereas character references
@@ -738,11 +807,12 @@ impl<'a> XmlReader<'a> {
     ///
     /// * `slice` - Raw literal segment of an attribute value (containing no `&...;` references).
     /// * `out` - Destination buffer appended with whitespace-normalized characters.
+    /// * `max_bytes` - Upper bound on `out.len()` in UTF-8 bytes.
     ///
     /// # Normative References
     ///
     /// - [XML 1.0 (Fifth Edition)](https://www.w3.org/TR/xml/) (Section 3.3.3, Attribute-Value Normalization)
-    fn normalize_attr_whitespace(slice: &str, out: &mut String) {
+    fn normalize_attr_whitespace(slice: &str, out: &mut String, max_bytes: usize) -> XmlResult<()> {
         let mut chars = slice.chars().peekable();
         while let Some(ch) = chars.next() {
             match ch {
@@ -751,15 +821,17 @@ impl<'a> XmlReader<'a> {
                     if chars.peek() == Some(&'\n') {
                         let _ = chars.next();
                     }
-                    out.push(' ');
+                    Self::try_push_char_bounded(out, ' ', max_bytes)?;
                 }
-                '\t' | '\n' => out.push(' '),
-                other => out.push(other),
+                '\t' | '\n' => Self::try_push_char_bounded(out, ' ', max_bytes)?,
+                other => Self::try_push_char_bounded(out, other, max_bytes)?,
             }
         }
+        Ok(())
     }
 
-    /// Decodes one XML entity reference (`amp`, `lt`, `gt`, `quot`, `apos`, `#...`) into `out`.
+    /// Decodes one XML entity reference (`amp`, `lt`, `gt`, `quot`, `apos`, `#...`) into `out`
+    /// while enforcing `max_bytes` and fallible growth.
     ///
     /// Custom/DTD named entities are rejected unconditionally because `<!DOCTYPE>` and
     /// `<!ENTITY>` declarations are prohibited.
@@ -768,27 +840,28 @@ impl<'a> XmlReader<'a> {
     ///
     /// * `entity_str` - Entity body between `&` and `;` (e.g. `"amp"`, `"#10"`, or `"#xA"`).
     /// * `out` - Destination string buffer appended with the decoded character.
+    /// * `max_bytes` - Upper bound on `out.len()` in UTF-8 bytes.
     ///
     /// # Errors
     ///
     /// Returns [`XmlErrorKind::Parse`] if `entity_str` is an unknown named entity or an invalid
-    /// numeric character reference.
+    /// numeric character reference, or [`XmlErrorKind::LimitExceeded`] if `max_bytes` is exceeded.
     ///
     /// # Normative References
     ///
     /// - [XML 1.0 (Fifth Edition)](https://www.w3.org/TR/xml/) (Section 4.1, Character and Entity References)
     /// - [XML 1.0 (Fifth Edition)](https://www.w3.org/TR/xml/) (Section 4.6, Predefined Entities)
-    fn push_decoded_entity(entity_str: &str, out: &mut String) -> XmlResult<()> {
-        match entity_str {
-            "amp" => out.push('&'),
-            "lt" => out.push('<'),
-            "gt" => out.push('>'),
-            "quot" => out.push('"'),
-            "apos" => out.push('\''),
+    fn push_decoded_entity(entity_str: &str, out: &mut String, max_bytes: usize) -> XmlResult<()> {
+        let ch = match entity_str {
+            "amp" => '&',
+            "lt" => '<',
+            "gt" => '>',
+            "quot" => '"',
+            "apos" => '\'',
             _ if entity_str.starts_with('#') => {
                 // Strip leading '#' and validate numeric decimal/hex character reference.
                 let code_str = entity_str.get(1..).unwrap_or("");
-                out.push(Self::parse_char_ref(code_str)?);
+                Self::parse_char_ref(code_str)?
             }
             _ => {
                 // Reject arbitrary DTD entities (e.g., `&foo;`) since DTDs are forbidden.
@@ -797,8 +870,8 @@ impl<'a> XmlReader<'a> {
                     "Unsupported or custom DTD entity reference prohibited",
                 ));
             }
-        }
-        Ok(())
+        };
+        Self::try_push_char_bounded(out, ch, max_bytes)
     }
 
     /// Decodes XML entities and normalizes literal EOLs in character content.
@@ -818,12 +891,14 @@ impl<'a> XmlReader<'a> {
     /// # Errors
     ///
     /// Returns [`XmlErrorKind::Parse`] on unterminated `&...` references, invalid slices, or
-    /// disallowed/invalid entity codes.
+    /// disallowed/invalid entity codes, or [`XmlErrorKind::LimitExceeded`] when expanded text
+    /// exceeds `self.limits.max_entity_expansion_bytes`.
     ///
     /// # Normative References
     ///
     /// - [XML 1.0 (Fifth Edition)](https://www.w3.org/TR/xml/) (Section 2.11 & Section 4.1)
     fn decode_entities(&self, text: &'a str) -> XmlResult<Cow<'a, str>> {
+        let max_bytes = self.limits.max_entity_expansion_bytes;
         // Zero-copy fast path when no entities or CR characters exist.
         if !text.contains('&') && !text.contains('\r') {
             return Ok(Cow::Borrowed(text));
@@ -849,7 +924,7 @@ impl<'a> XmlReader<'a> {
                 let entity_str = text.get(entity_start..entity_end).ok_or_else(|| {
                     XmlError::new_static(XmlErrorKind::Parse, "Invalid entity slice")
                 })?;
-                Self::push_decoded_entity(entity_str, &mut out)?;
+                Self::push_decoded_entity(entity_str, &mut out, max_bytes)?;
 
                 idx = entity_end.saturating_add(1);
             } else {
@@ -858,7 +933,7 @@ impl<'a> XmlReader<'a> {
                 let next_amp = rest.find('&').unwrap_or(rest.len());
                 let chunk_end = idx.saturating_add(next_amp);
                 if let Some(chunk) = text.get(idx..chunk_end) {
-                    Self::normalize_xml_eol(chunk, &mut out);
+                    Self::normalize_xml_eol(chunk, &mut out, max_bytes)?;
                 }
                 idx = chunk_end;
             }
@@ -884,12 +959,15 @@ impl<'a> XmlReader<'a> {
     ///
     /// # Errors
     ///
-    /// Returns [`XmlErrorKind::Parse`] on unterminated `&...` references or invalid entities.
+    /// Returns [`XmlErrorKind::Parse`] on unterminated `&...` references or invalid entities,
+    /// or [`XmlErrorKind::LimitExceeded`] when expanded content exceeds
+    /// `self.limits.max_entity_expansion_bytes`.
     ///
     /// # Normative References
     ///
     /// - [XML 1.0 (Fifth Edition)](https://www.w3.org/TR/xml/) (Section 3.3.3, Attribute-Value Normalization)
     fn decode_attribute_value(&self, text: &'a str) -> XmlResult<Cow<'a, str>> {
+        let max_bytes = self.limits.max_entity_expansion_bytes;
         // Zero-copy fast path when no entities or non-space whitespace appear in the attribute.
         if !text.contains('&') && !text.contains(['\t', '\r', '\n']) {
             return Ok(Cow::Borrowed(text));
@@ -903,7 +981,7 @@ impl<'a> XmlReader<'a> {
                 // Normalize literal whitespace only on the slice preceding '&'.
                 let literal_end = idx.saturating_add(amp_rel);
                 if let Some(prefix_slice) = text.get(idx..literal_end) {
-                    Self::normalize_attr_whitespace(prefix_slice, &mut out);
+                    Self::normalize_attr_whitespace(prefix_slice, &mut out, max_bytes)?;
                 }
 
                 // Extract the entity name/code between '&' and ';'.
@@ -923,19 +1001,39 @@ impl<'a> XmlReader<'a> {
                     XmlError::new_static(XmlErrorKind::Parse, "Invalid entity slice")
                 })?;
                 // Character references are appended verbatim without attribute whitespace normalization (XML 1.0 §3.3.3).
-                Self::push_decoded_entity(entity_str, &mut out)?;
+                Self::push_decoded_entity(entity_str, &mut out, max_bytes)?;
 
                 idx = entity_end.saturating_add(1);
             } else {
                 // Normalize any trailing literal segment after the final entity reference.
                 if let Some(remaining) = text.get(idx..) {
-                    Self::normalize_attr_whitespace(remaining, &mut out);
+                    Self::normalize_attr_whitespace(remaining, &mut out, max_bytes)?;
                 }
                 break;
             }
         }
 
         Ok(Cow::Owned(out))
+    }
+
+    /// Validates `xmlparser`'s `VersionNum` against XML 1.0 §2.8 (`'1.' [0-9]+`).
+    #[inline]
+    fn is_valid_xml_version_num(version: &str) -> bool {
+        let Some(rest) = version.strip_prefix("1.") else {
+            return false;
+        };
+        !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit())
+    }
+
+    /// Checks whether a raw `xmlparser` `EncName` satisfies XML 1.0 §4.3.3.
+    #[inline]
+    fn is_valid_xml_enc_name(enc: &str) -> bool {
+        let mut bytes = enc.bytes();
+        let Some(first) = bytes.next() else {
+            return false;
+        };
+        first.is_ascii_alphabetic()
+            && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
     }
 
     /// Resolves a raw element prefix and local name to an owned [`XmlQName`].
@@ -964,6 +1062,13 @@ impl<'a> XmlReader<'a> {
     /// - [Namespaces in XML 1.0](https://www.w3.org/TR/xml-names/) (Section 6.2, Namespace Defaulting)
     fn resolve_qname(&self, prefix: Option<&str>, local: &str) -> XmlResult<XmlQName> {
         if let Some(pref) = prefix {
+            // Namespaces in XML 1.0 §3: `xmlns` may never be used as an element name prefix.
+            if pref == "xmlns" {
+                return Err(XmlError::new_static(
+                    XmlErrorKind::NamespaceViolation,
+                    "The prefix \"xmlns\" cannot be used as an element prefix",
+                ));
+            }
             // Resolve prefixed element name against active scope; error or fallback if undeclared.
             let uri = match self.resolve_prefix(pref) {
                 Some(u) => u,
@@ -1043,6 +1148,14 @@ impl<'a> XmlReader<'a> {
 
             for (aprefix, alocal, aval, aloc) in state.raw_attrs {
                 let aqname = if let Some(pref) = aprefix {
+                    // Namespaces in XML 1.0 §3: `xmlns` is reserved for namespace declarations only.
+                    if pref == "xmlns" {
+                        return Err(XmlError::new_static(
+                            XmlErrorKind::NamespaceViolation,
+                            "The prefix \"xmlns\" cannot be used on a regular attribute",
+                        )
+                        .with_location(aloc));
+                    }
                     // Prefixed attributes resolve via `resolve_prefix_cow`; unprefixed stay in no namespace.
                     let auri = match self.resolve_prefix_cow(pref) {
                         Some(u) => u,
@@ -1189,17 +1302,49 @@ impl<'a> XmlReader<'a> {
                             "XML document ended with unclosed tags",
                         ));
                     }
+                    if !self.seen_root {
+                        return Err(XmlError::new_static(
+                            XmlErrorKind::Parse,
+                            "XML document must contain a root element",
+                        ));
+                    }
                     return Ok(None);
                 }
             };
 
             match next_token {
-                Token::Declaration { encoding, span, .. } => {
+                Token::Declaration {
+                    version,
+                    encoding,
+                    span,
+                    ..
+                } => {
                     let loc = SourceLocation::at_offset(span.start());
-                    // Default omitted or empty encoding attributes to `"UTF-8"` per XML convention.
-                    let enc_str = encoding.map(|s| s.as_str()).unwrap_or("UTF-8");
+                    let ver_str = version.as_str();
+                    if !Self::is_valid_xml_version_num(ver_str) {
+                        return Err(XmlError::new(
+                            XmlErrorKind::Parse,
+                            &alloc::format!("Invalid XML version number '{}'", ver_str),
+                        )
+                        .with_location(loc));
+                    }
+                    // XML 1.0 §4.3.3: an explicit `encoding` attribute must be a valid EncName.
+                    let enc_str = match encoding {
+                        Some(s) => {
+                            let e = s.as_str();
+                            if !Self::is_valid_xml_enc_name(e) {
+                                return Err(XmlError::new(
+                                    XmlErrorKind::Parse,
+                                    &alloc::format!("Invalid XML encoding name '{}'", e),
+                                )
+                                .with_location(loc));
+                            }
+                            e
+                        }
+                        None => "UTF-8",
+                    };
                     return Ok(Some(XmlEvent::StartDocument {
-                        encoding: if enc_str.is_empty() { "UTF-8" } else { enc_str },
+                        encoding: enc_str,
                         location: loc,
                     }));
                 }
@@ -1209,6 +1354,23 @@ impl<'a> XmlReader<'a> {
                     span,
                 } => {
                     let loc = SourceLocation::at_offset(span.start());
+                    // Namespaces in XML 1.0 §4: reject leading-colon QNames (`<:foo/>`).
+                    if prefix.as_str().is_empty() && span.as_str().starts_with("<:") {
+                        return Err(XmlError::new_static(
+                            XmlErrorKind::NamespaceViolation,
+                            "Invalid leading colon in XML element QName",
+                        )
+                        .with_location(loc));
+                    }
+                    // XML 1.0 §2.1: a well-formed document contains exactly one root element.
+                    if self.root_closed {
+                        return Err(XmlError::new_static(
+                            XmlErrorKind::Parse,
+                            "XML document cannot contain multiple root elements",
+                        )
+                        .with_location(loc));
+                    }
+                    self.seen_root = true;
 
                     // Enforce `max_token_length` against the element's prefix and local name lengths.
                     let max_name_len = prefix.as_str().len().max(local.as_str().len());
@@ -1218,7 +1380,9 @@ impl<'a> XmlReader<'a> {
                             format_num_commas(max_name_len),
                             format_num_commas(self.limits.max_token_length)
                         );
-                        return Err(XmlError::new(XmlErrorKind::Parse, &msg).with_location(loc));
+                        return Err(
+                            XmlError::new(XmlErrorKind::LimitExceeded, &msg).with_location(loc)
+                        );
                     }
 
                     // Prospective depth includes this newly opened element before its frame is pushed.
@@ -1242,6 +1406,7 @@ impl<'a> XmlReader<'a> {
                         raw_local: local.as_str(),
                         raw_attrs: Vec::new(),
                         frame: NamespaceFrame::default(),
+                        has_default_ns: false,
                         location: loc,
                     });
                 }
@@ -1252,6 +1417,14 @@ impl<'a> XmlReader<'a> {
                     span,
                 } => {
                     let loc = SourceLocation::at_offset(span.start());
+                    // Namespaces in XML 1.0 §4: reject leading-colon attribute QNames (`:a="1"`).
+                    if prefix.as_str().is_empty() && span.as_str().starts_with(':') {
+                        return Err(XmlError::new_static(
+                            XmlErrorKind::NamespaceViolation,
+                            "Invalid leading colon in XML attribute QName",
+                        )
+                        .with_location(loc));
+                    }
 
                     // Enforce `max_token_length` on attribute prefix and local name lengths.
                     let max_attr_len = prefix.as_str().len().max(local.as_str().len());
@@ -1261,11 +1434,28 @@ impl<'a> XmlReader<'a> {
                             format_num_commas(max_attr_len),
                             format_num_commas(self.limits.max_token_length)
                         );
-                        return Err(XmlError::new(XmlErrorKind::Parse, &msg).with_location(loc));
+                        return Err(
+                            XmlError::new(XmlErrorKind::LimitExceeded, &msg).with_location(loc)
+                        );
                     }
+
+                    // Validate literal XML 1.0 `Char` range before decoding entities.
+                    Self::validate_literal_xml10_chars(value.as_str(), loc)?;
 
                     // Decode entities and normalize literal attribute whitespace per XML 1.0 §3.3.3.
                     let decoded = self.decode_attribute_value(value.as_str())?;
+
+                    // Enforce `max_token_length` on decoded attribute values as well as names.
+                    if decoded.len() > self.limits.max_token_length {
+                        let msg = alloc::format!(
+                            "XML parse error: length of attribute value {} exceeds maximum limit {}",
+                            format_num_commas(decoded.len()),
+                            format_num_commas(self.limits.max_token_length)
+                        );
+                        return Err(
+                            XmlError::new(XmlErrorKind::LimitExceeded, &msg).with_location(loc)
+                        );
+                    }
 
                     let state = match self.pending_start.as_mut() {
                         Some(s) => s,
@@ -1275,20 +1465,65 @@ impl<'a> XmlReader<'a> {
                     let p_str = prefix.as_str();
                     let l_str = local.as_str();
 
-                    // Per Namespaces in XML 1.0 §3, `xmlns` cannot be bound explicitly or targeted by another prefix.
-                    if (p_str == "xmlns" && l_str == "xmlns")
-                        || decoded.as_ref() == "http://www.w3.org/2000/xmlns/"
-                    {
-                        return Err(XmlError::new_static(
-                            XmlErrorKind::NamespaceViolation,
-                            "Schema Definition Error: The prefix \"xmlns\" cannot be bound to any namespace explicitly; neither can the namespace for \"xmlns\" be bound to any prefix explicitly",
-                        ).with_location(loc));
+                    // Reserved namespace URI binding rules (Namespaces in XML 1.0 §3) apply ONLY
+                    // to namespace declaration attributes (`xmlns` / `xmlns:*`), not regular
+                    // attributes such as `<xs:import namespace="http://www.w3.org/XML/1998/namespace"/>`.
+                    let is_ns_decl = (p_str.is_empty() && l_str == "xmlns") || p_str == "xmlns";
+                    if is_ns_decl {
+                        if (p_str == "xmlns" && l_str == "xmlns")
+                            || decoded.as_ref() == "http://www.w3.org/2000/xmlns/"
+                        {
+                            return Err(XmlError::new_static(
+                                XmlErrorKind::NamespaceViolation,
+                                "Schema Definition Error: The prefix \"xmlns\" cannot be bound to any namespace explicitly; neither can the namespace for \"xmlns\" be bound to any prefix explicitly",
+                            ).with_location(loc));
+                        }
+                        const XML_NS_URI: &str = "http://www.w3.org/XML/1998/namespace";
+                        if p_str == "xmlns" && l_str == "xml" && decoded.as_ref() != XML_NS_URI {
+                            return Err(XmlError::new_static(
+                                XmlErrorKind::NamespaceViolation,
+                                "The prefix \"xml\" must be bound to \"http://www.w3.org/XML/1998/namespace\"",
+                            ).with_location(loc));
+                        }
+                        if decoded.as_ref() == XML_NS_URI && !(p_str == "xmlns" && l_str == "xml") {
+                            return Err(XmlError::new_static(
+                                XmlErrorKind::NamespaceViolation,
+                                "The namespace \"http://www.w3.org/XML/1998/namespace\" may only be bound to the prefix \"xml\"",
+                            ).with_location(loc));
+                        }
                     }
 
                     // Partition `xmlns="..."` / `xmlns:prefix="..."` declarations from regular attributes.
                     if p_str.is_empty() && l_str == "xmlns" {
+                        if state.has_default_ns {
+                            return Err(XmlError::new_static(
+                                XmlErrorKind::Parse,
+                                "Duplicate default namespace declaration 'xmlns' on element",
+                            )
+                            .with_location(loc));
+                        }
+                        state.has_default_ns = true;
                         state.frame.default_ns = Some(decoded);
                     } else if p_str == "xmlns" {
+                        // Namespaces in XML 1.0 §2–§3: prefixed declarations may not be empty (`xmlns:p=""`).
+                        if decoded.is_empty() {
+                            return Err(XmlError::new_static(
+                                XmlErrorKind::NamespaceViolation,
+                                "Prefixed namespace declaration cannot have an empty URI in Namespaces in XML 1.0",
+                            )
+                            .with_location(loc));
+                        }
+                        // XML 1.0 §3.1 WFC: Unique Att Spec for `xmlns:prefix`.
+                        if state.frame.bindings.iter().any(|(k, _)| *k == l_str) {
+                            return Err(XmlError::new(
+                                XmlErrorKind::Parse,
+                                &alloc::format!(
+                                    "Duplicate namespace declaration 'xmlns:{}' on element",
+                                    l_str
+                                ),
+                            )
+                            .with_location(loc));
+                        }
                         try_push(&mut state.frame.bindings, (l_str, decoded))?;
                     } else {
                         let pref_opt = if p_str.is_empty() { None } else { Some(p_str) };
@@ -1306,6 +1541,9 @@ impl<'a> XmlReader<'a> {
                             // Self-closing element `<foo/>`: return StartElement now and queue EndElement
                             // with `pop_ns = true` so `ns_stack` remains active while consumer inspects StartElement.
                             let (start_ev, end_ev_opt) = self.finalize_start_element(true)?;
+                            if self.tag_stack.is_empty() {
+                                self.root_closed = true;
+                            }
                             if let Some(end_ev) = end_ev_opt {
                                 try_push(&mut self.pending_events, (end_ev, true))?;
                             }
@@ -1313,6 +1551,14 @@ impl<'a> XmlReader<'a> {
                         }
                         ElementEnd::Close(prefix, local) => {
                             let loc = SourceLocation::at_offset(span.start());
+                            // Namespaces in XML 1.0 §4: reject leading-colon closing tag QNames (`</:foo>`).
+                            if prefix.as_str().is_empty() && span.as_str().starts_with("</:") {
+                                return Err(XmlError::new_static(
+                                    XmlErrorKind::NamespaceViolation,
+                                    "Invalid leading colon in XML end-tag QName",
+                                )
+                                .with_location(loc));
+                            }
                             let p_opt = if prefix.as_str().is_empty() {
                                 None
                             } else {
@@ -1329,8 +1575,8 @@ impl<'a> XmlReader<'a> {
                                 .with_location(loc)
                             })?;
 
-                            // Verify expanded QName `(namespace, local_name)` matches the innermost open tag.
-                            if expected != end_qname {
+                            // Verify both expanded QName and lexical prefix match per XML 1.0 §3.1 WFC: Element Type Match.
+                            if expected != end_qname || expected.prefix != end_qname.prefix {
                                 return Err(XmlError::new(
                                     XmlErrorKind::Parse,
                                     &alloc::format!(
@@ -1344,6 +1590,9 @@ impl<'a> XmlReader<'a> {
 
                             // Pop the lexical namespace scope belonging to the closed element.
                             self.ns_stack.pop();
+                            if self.tag_stack.is_empty() {
+                                self.root_closed = true;
+                            }
 
                             return Ok(Some(XmlEvent::EndElement {
                                 name: end_qname,
@@ -1354,7 +1603,29 @@ impl<'a> XmlReader<'a> {
                 }
                 Token::Text { text } => {
                     let loc = SourceLocation::at_offset(text.start());
-                    let decoded = self.decode_entities(text.as_str())?;
+                    let raw = text.as_str();
+                    // XML 1.0 §2.4: literal `]]>` is forbidden in character content.
+                    if raw.contains("]]>") {
+                        return Err(XmlError::new_static(
+                            XmlErrorKind::Parse,
+                            "Literal ']]>' sequence is forbidden in XML character data",
+                        )
+                        .with_location(loc));
+                    }
+                    // XML 1.0 §2.1: non-whitespace text is prohibited outside the root element.
+                    if (!self.seen_root || self.root_closed)
+                        && !raw
+                            .bytes()
+                            .all(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+                    {
+                        return Err(XmlError::new_static(
+                            XmlErrorKind::Parse,
+                            "Non-whitespace text is not permitted outside the XML root element",
+                        )
+                        .with_location(loc));
+                    }
+                    Self::validate_literal_xml10_chars(raw, loc)?;
+                    let decoded = self.decode_entities(raw)?;
                     return Ok(Some(XmlEvent::Text {
                         content: decoded,
                         location: loc,
@@ -1362,21 +1633,51 @@ impl<'a> XmlReader<'a> {
                 }
                 Token::Cdata { text, span } => {
                     let loc = SourceLocation::at_offset(span.start());
+                    // XML 1.0 §2.7: CDATA sections are only valid inside element content.
+                    if !self.seen_root || self.root_closed {
+                        return Err(XmlError::new_static(
+                            XmlErrorKind::Parse,
+                            "CDATA section is not permitted outside the XML root element",
+                        )
+                        .with_location(loc));
+                    }
                     let raw = text.as_str();
+                    Self::validate_literal_xml10_chars(raw, loc)?;
                     // CDATA sections suppress entity decoding, but XML 1.0 §2.11 EOL normalization still applies.
                     let content = if !raw.contains('\r') {
                         Cow::Borrowed(raw)
                     } else {
-                        let mut out = String::with_capacity(raw.len());
-                        Self::normalize_xml_eol(raw, &mut out);
+                        let mut out = String::new();
+                        Self::normalize_xml_eol(
+                            raw,
+                            &mut out,
+                            self.limits.max_entity_expansion_bytes,
+                        )?;
                         Cow::Owned(out)
                     };
-                    return Ok(Some(XmlEvent::CData { content, location: loc }));
+                    return Ok(Some(XmlEvent::CData {
+                        content,
+                        location: loc,
+                    }));
                 }
                 Token::Comment { text, span } => {
                     let loc = SourceLocation::at_offset(span.start());
+                    let raw = text.as_str();
+                    Self::validate_literal_xml10_chars(raw, loc)?;
+                    // Normalize `\r\n` and `\r` to `\n` per XML 1.0 §2.11.
+                    let content = if !raw.contains('\r') {
+                        Cow::Borrowed(raw)
+                    } else {
+                        let mut out = String::new();
+                        Self::normalize_xml_eol(
+                            raw,
+                            &mut out,
+                            self.limits.max_entity_expansion_bytes,
+                        )?;
+                        Cow::Owned(out)
+                    };
                     return Ok(Some(XmlEvent::Comment {
-                        content: text.as_str(),
+                        content,
                         location: loc,
                     }));
                 }
@@ -1386,13 +1687,69 @@ impl<'a> XmlReader<'a> {
                     span,
                 } => {
                     let loc = SourceLocation::at_offset(span.start());
+                    let tgt = target.as_str();
+                    // XML 1.0 §2.6 [17]: PITarget may not match `xml` case-insensitively.
+                    if tgt.eq_ignore_ascii_case("xml") {
+                        return Err(XmlError::new(
+                            XmlErrorKind::Parse,
+                            &alloc::format!("Reserved XML processing instruction target '{}'", tgt),
+                        )
+                        .with_location(loc));
+                    }
+                    // Namespaces in XML 1.0 §6: PITarget must not contain colons.
+                    if tgt.contains(':') {
+                        return Err(XmlError::new(
+                            XmlErrorKind::NamespaceViolation,
+                            &alloc::format!(
+                                "Processing instruction target '{}' must not contain ':'",
+                                tgt
+                            ),
+                        )
+                        .with_location(loc));
+                    }
+                    // XML 1.0 §2.6 [16]: non-empty PI content must be separated from PITarget by whitespace.
+                    let norm_content = if let Some(c) = content {
+                        let after_prefix = span
+                            .as_str()
+                            .strip_prefix("<?")
+                            .and_then(|s| s.strip_prefix(tgt));
+                        if let Some(after_tgt) = after_prefix {
+                            if !matches!(
+                                after_tgt.as_bytes().first(),
+                                Some(b' ' | b'\t' | b'\r' | b'\n')
+                            ) {
+                                return Err(XmlError::new_static(
+                                    XmlErrorKind::Parse,
+                                    "Processing instruction requires whitespace between target and data",
+                                )
+                                .with_location(loc));
+                            }
+                        }
+                        let raw = c.as_str();
+                        Self::validate_literal_xml10_chars(raw, loc)?;
+                        if !raw.contains('\r') {
+                            Some(Cow::Borrowed(raw))
+                        } else {
+                            let mut out = String::new();
+                            Self::normalize_xml_eol(
+                                raw,
+                                &mut out,
+                                self.limits.max_entity_expansion_bytes,
+                            )?;
+                            Some(Cow::Owned(out))
+                        }
+                    } else {
+                        None
+                    };
                     return Ok(Some(XmlEvent::ProcessingInstruction {
-                        target: target.as_str(),
-                        content: content.map(|c| c.as_str()),
+                        target: tgt,
+                        content: norm_content,
                         location: loc,
                     }));
                 }
-                Token::DtdStart { span, .. } | Token::EntityDeclaration { span, .. } => {
+                Token::DtdStart { span, .. }
+                | Token::EmptyDtd { span, .. }
+                | Token::EntityDeclaration { span, .. } => {
                     // Reject DOCTYPE / DTD entity declarations unconditionally for anti-XXE safety.
                     return Err(XmlError::new_static(
                         XmlErrorKind::DisallowedDtd,

@@ -34,7 +34,6 @@
 
 use super::*;
 
-
 /// Unit tests for framing, alignment, escape schemes, layers, and base simple types.
 mod framing_basic;
 /// Regression tests for raw-byte delimiters, padding, nil values, and simple-type edge cases.
@@ -71,8 +70,8 @@ mod types_and_waves;
 /// - [DFDL 1.0 §14](https://daffodil.apache.org/docs/dfdl/#_Toc62570181) — Model groups (`sequence` / `choice`) within complex types
 pub(super) fn wrap_term_root(
     mut b: SchemaBuilder,
-    term_id: dfdl_core::schema::types::NodeId,
-) -> dfdl_core::schema::semantic::SemanticSchema {
+    term_id: dfdl_sir::types::NodeId,
+) -> dfdl_sir::semantic::SemanticSchema {
     // Register a mandatory, non-nillable synthetic `doc` element wrapping `term_id`.
     let doc_id = b
         .add_term(

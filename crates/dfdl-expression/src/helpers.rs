@@ -42,8 +42,8 @@
 
 extern crate alloc;
 
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_infoset::value::DfdlValue;
+use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 
 /// Best-effort conversion of a `DfdlValue` to a signed 64-bit integer (`i64`).
 ///
@@ -616,7 +616,8 @@ pub(crate) fn round_decimal_str_half_to_even_ex(
     let (int_part, frac_part) = mantissa.split_once('.').unwrap_or((mantissa, ""));
 
     // Collect all ASCII digits across integer and fractional parts as `0..=9` bytes.
-    let mut raw_digits: Vec<u8> = Vec::with_capacity(int_part.len().saturating_add(frac_part.len()));
+    let mut raw_digits: Vec<u8> =
+        Vec::with_capacity(int_part.len().saturating_add(frac_part.len()));
     for b in int_part.bytes().chain(frac_part.bytes()) {
         if b.is_ascii_digit() {
             raw_digits.push(b.saturating_sub(b'0'));
@@ -658,7 +659,9 @@ pub(crate) fn round_decimal_str_half_to_even_ex(
         // Boundary case: first non-zero digit sits exactly at `0.5 * 10^(-precision)`'s place.
         // Preceding digit is implicitly `0` (even), so round up only if strictly > 0.5.
         let first = raw_digits.first().copied().unwrap_or(0);
-        let has_tail = raw_digits.get(1..).is_some_and(|s| s.iter().any(|&d| d != 0));
+        let has_tail = raw_digits
+            .get(1..)
+            .is_some_and(|s| s.iter().any(|&d| d != 0));
         if first > 5 || (first == 5 && has_tail) {
             out_int_len = 1i64.saturating_sub(i64::from(precision));
             alloc::vec![1]
@@ -785,7 +788,10 @@ fn decimal_round_to_int(
     let mut digits: alloc::vec::Vec<u8> = if trimmed_int.is_empty() {
         alloc::vec![0]
     } else {
-        trimmed_int.bytes().map(|b| b.saturating_sub(b'0')).collect()
+        trimmed_int
+            .bytes()
+            .map(|b| b.saturating_sub(b'0'))
+            .collect()
     };
     if should_inc(neg, has_nonzero_frac, first_frac, has_tail) {
         // Increment magnitude by 1 with right-to-left base-10 carry propagation.
@@ -969,7 +975,9 @@ pub(crate) fn decimal_int_to_twos_comp_be_bytes(raw: &str) -> Option<alloc::vec:
             // Strip leading `0xFF` while the next byte keeps sign bit `1` (`>= 0x80`).
             while start.saturating_add(1) < full.len()
                 && full.get(start) == Some(&0xFF)
-                && full.get(start.saturating_add(1)).is_some_and(|&b| b >= 0x80)
+                && full
+                    .get(start.saturating_add(1))
+                    .is_some_and(|&b| b >= 0x80)
             {
                 start = start.saturating_add(1);
             }
@@ -981,7 +989,10 @@ pub(crate) fn decimal_int_to_twos_comp_be_bytes(raw: &str) -> Option<alloc::vec:
         return None;
     }
     // Arbitrary-precision positive base-10 -> base-256 conversion via repeated divmod by 256.
-    let mut dec_digits: Vec<u8> = trimmed_int.bytes().map(|b| b.saturating_sub(b'0')).collect();
+    let mut dec_digits: Vec<u8> = trimmed_int
+        .bytes()
+        .map(|b| b.saturating_sub(b'0'))
+        .collect();
     let mut be_rev: Vec<u8> = Vec::new();
     while !dec_digits.is_empty() {
         let mut rem: u32 = 0;
@@ -1077,10 +1088,16 @@ fn parse_time_components_raw(s: &str) -> Option<(i64, i64, DfdlValue, bool)> {
         } else {
             alloc::format!("{}.{}", whole_num, frac_trim)
         };
-        (whole_num == 0 && frac_trim.is_empty(), DfdlValue::Decimal(dec_str))
+        (
+            whole_num == 0 && frac_trim.is_empty(),
+            DfdlValue::Decimal(dec_str),
+        )
     } else {
         let sec_num: u64 = sec_str.parse().ok()?;
-        (sec_num == 0, DfdlValue::Decimal(alloc::format!("{}", sec_num)))
+        (
+            sec_num == 0,
+            DfdlValue::Decimal(alloc::format!("{}", sec_num)),
+        )
     };
     // XSD `24:00:00(.0*)` represents midnight at the end of the day -> normalize hour to `0`.
     let is_midnight_24 = hours == 24 && minutes == 0 && sec_is_zero;
@@ -1141,8 +1158,9 @@ pub(crate) fn parse_datetime_components(s: &str) -> Option<(i64, i64, i64, i64, 
         let m_idx = usize::try_from(m).ok()?;
         let astro_y = if y < 0 { y.saturating_add(1) } else { y };
         // Advance proleptic Gregorian day count by 1 and convert back to `(year, month, day)`.
-        let days = dfdl_core::kernel::shared::iso_calendar::ymd_to_days(astro_y, m_idx, d).saturating_add(1);
-        let (ny_astro, nm, nd) = dfdl_core::kernel::shared::iso_calendar::days_to_ymd(days);
+        let days =
+            dfdl_kernel::shared::iso_calendar::ymd_to_days(astro_y, m_idx, d).saturating_add(1);
+        let (ny_astro, nm, nd) = dfdl_kernel::shared::iso_calendar::days_to_ymd(days);
         // Map astronomical year `<= 0` back to XSD BCE numbering (`-1` for `0`), unless input was `0`.
         let ny = if y != 0 && ny_astro <= 0 {
             ny_astro.saturating_sub(1)
@@ -1241,7 +1259,10 @@ pub(crate) fn extract_date_str_in<'a>(
 
 /// Test-only helper materializing `extract_date_str_in` into an owned `String`.
 #[cfg(test)]
-pub(crate) fn extract_date_str(arg: &DfdlValue, target_kind: &str) -> DFDLResult<alloc::string::String> {
+pub(crate) fn extract_date_str(
+    arg: &DfdlValue,
+    target_kind: &str,
+) -> DFDLResult<alloc::string::String> {
     let mut buf = dfdl_infoset::IsoStackBuf::new();
     extract_date_str_in(arg, target_kind, &mut buf).map(alloc::string::String::from)
 }

@@ -40,11 +40,11 @@ use dfdl_core::io::bitstream::{BitReader, BitWriter};
 use dfdl_core::io::sink::VecByteSink;
 use dfdl_core::io::source::SliceByteSource;
 use dfdl_core::io::traits::{BitOrder, ByteOrder};
-use dfdl_parser::ParserEngine;
-use dfdl_unparser::UnparserEngine;
-use dfdl_core::schema::SemanticSchema;
 use dfdl_core::types::QName;
+use dfdl_parser::ParserEngine;
 use dfdl_schema::SchemaCompiler;
+use dfdl_sir::SemanticSchema;
+use dfdl_unparser::UnparserEngine;
 
 /// Compiles an inline DFDL schema string into a `SemanticSchema` for conformance testing.
 ///
@@ -61,7 +61,7 @@ use dfdl_schema::SchemaCompiler;
 /// # Normative References
 /// - [DFDL 1.0 §6](https://daffodil.apache.org/docs/dfdl/#_Toc62570068) (DFDL schema structure)
 fn compile_xsd(xsd: &str) -> SemanticSchema {
-    // Use default compiler settings so tests reflect standard OGF DFDL 1.0 behavior.
+    // Use strict GFD.240 §10 compiler settings (`StrictDfdl10`) so tests verify standard conformance (`AUD-F19`).
     SchemaCompiler::new()
         .compile_str(xsd)
         .expect("OGF DFDL 1.0 test schema must compile")
@@ -109,7 +109,10 @@ fn parse_bytes(sch: &SemanticSchema, wire: &[u8]) -> InfosetDocument {
 /// # Errors
 /// Propagates any schema evaluation, delimiter, representation, or assertion failure raised by
 /// `ParserEngine::parse_document`.
-fn try_parse_bytes(sch: &SemanticSchema, wire: &[u8]) -> dfdl_core::error::DFDLResult<InfosetDocument> {
+fn try_parse_bytes(
+    sch: &SemanticSchema,
+    wire: &[u8],
+) -> dfdl_core::error::DFDLResult<InfosetDocument> {
     // Construct a fresh zero-copy source and MSBF/BE bitstream reader.
     let src = SliceByteSource::new(wire);
     let mut reader = BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
@@ -222,7 +225,7 @@ fn child_value<'a>(doc: &'a InfosetDocument, name: &str) -> &'a DfdlValue {
 fn ogf_s5_s13_binary_and_text_representations() {
     // Define a mixed binary/text sequence with explicit alignment transitions back to byte boundaries.
     let xsd = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
-        <dfdl:format byteOrder="bigEndian" alignment="1" alignmentUnits="bits" encoding="UTF-8" representation="binary" lengthKind="implicit"/>
+        <dfdl:format byteOrder="bigEndian" bitOrder="mostSignificantBitFirst" alignment="1" alignmentUnits="bits" leadingSkip="0" trailingSkip="0" fillByte="%#r00;" floating="no" initiator="" terminator="" sequenceKind="ordered" separator="" initiatedContent="no" choiceLengthKind="implicit" occursCountKind="implicit" encoding="UTF-8" encodingErrorPolicy="error" ignoreCase="no" outputNewLine="%LF;" emptyElementParsePolicy="treatAsEmpty" escapeSchemeRef="" textPadKind="none" textTrimKind="none" textBidi="no" textNumberRep="standard" textStandardBase="10" textNumberPattern="0.###;-0.###" textNumberCheckPolicy="lax" textStandardZeroRep="" textStandardDecimalSeparator="." textStandardGroupingSeparator="," textStandardExponentRep="E" textNumberRounding="pattern" truncateSpecifiedLengthString="no" calendarPatternKind="implicit" calendarCheckPolicy="strict" calendarTimeZone="UTC" calendarFirstDayOfWeek="Sunday" calendarDaysInFirstWeek="4" calendarCenturyStart="53" calendarLanguage="en" binaryNumberRep="binary" binaryNumberCheckPolicy="lax" binaryFloatRep="ieee" representation="binary" lengthKind="implicit" lengthUnits="bytes" prefixIncludesPrefixLength="no" documentFinalTerminatorCanBeMissing="no" emptyValueDelimiterPolicy="both"/>
         <xs:element name="ScalarSuite">
             <xs:complexType>
                 <xs:sequence>
@@ -230,7 +233,7 @@ fn ogf_s5_s13_binary_and_text_representations() {
                     <xs:element name="u32le" type="xs:unsignedInt" dfdl:byteOrder="littleEndian"/>
                     <xs:element name="f32" type="xs:float" dfdl:binaryFloatRep="ieee"/>
                     <xs:element name="flag" type="xs:boolean" dfdl:lengthKind="explicit" dfdl:length="1" dfdl:lengthUnits="bytes" dfdl:binaryBooleanTrueRep="1" dfdl:binaryBooleanFalseRep="0"/>
-                    <xs:element name="bcd" type="xs:decimal" dfdl:alignmentUnits="bytes" dfdl:alignment="1" dfdl:binaryNumberRep="packed" dfdl:binaryDecimalVirtualPoint="0" dfdl:binaryPackedSignCodes="C D F C" dfdl:lengthKind="explicit" dfdl:length="2" dfdl:lengthUnits="bytes"/>
+                    <xs:element name="bcd" type="xs:decimal" dfdl:alignmentUnits="bytes" dfdl:alignment="1" dfdl:binaryNumberRep="packed" dfdl:decimalSigned="yes" dfdl:binaryDecimalVirtualPoint="0" dfdl:binaryPackedSignCodes="C D F C" dfdl:lengthKind="explicit" dfdl:length="2" dfdl:lengthUnits="bytes"/>
                     <xs:element name="rawHex" type="xs:hexBinary" dfdl:lengthKind="explicit" dfdl:length="3" dfdl:lengthUnits="bytes"/>
                     <xs:element name="txtNum" type="xs:int" dfdl:representation="text" dfdl:alignmentUnits="bytes" dfdl:alignment="1" dfdl:lengthKind="delimited" dfdl:terminator=","/>
                     <xs:element name="dt" type="xs:date" dfdl:representation="text" dfdl:alignmentUnits="bytes" dfdl:alignment="1" dfdl:calendarPatternKind="explicit" dfdl:calendarPattern="yyyy-MM-dd" dfdl:lengthKind="explicit" dfdl:length="10" dfdl:lengthUnits="bytes"/>
@@ -251,7 +254,7 @@ fn ogf_s5_s13_binary_and_text_representations() {
     // Binary boolean true byte (0x01).
     wire.push(1);
     wire.extend_from_slice(&[0x12, 0x3C]); // +123 packed
-    // 3-byte opaque hexBinary sequence.
+                                           // 3-byte opaque hexBinary sequence.
     wire.extend_from_slice(&[0xDE, 0xAD, 0xBE]);
     // Comma-terminated UTF-8 text integer.
     wire.extend_from_slice(b"42,");
@@ -261,10 +264,16 @@ fn ogf_s5_s13_binary_and_text_representations() {
     // Verify full parse + unparse roundtrip and check decoded infoset values.
     let doc = roundtrip(&sch, &wire);
     assert_eq!(child_value(&doc, "i16be"), &DfdlValue::Short(-1234));
-    assert_eq!(child_value(&doc, "u32le"), &DfdlValue::UnsignedInt(0x1234_5678));
+    assert_eq!(
+        child_value(&doc, "u32le"),
+        &DfdlValue::UnsignedInt(0x1234_5678)
+    );
     assert_eq!(child_value(&doc, "f32"), &DfdlValue::Float(3.5));
     assert_eq!(child_value(&doc, "flag"), &DfdlValue::Boolean(true));
-    assert_eq!(child_value(&doc, "rawHex"), &DfdlValue::HexBinary(vec![0xDE, 0xAD, 0xBE]));
+    assert_eq!(
+        child_value(&doc, "rawHex"),
+        &DfdlValue::HexBinary(vec![0xDE, 0xAD, 0xBE])
+    );
     assert_eq!(child_value(&doc, "txtNum"), &DfdlValue::Int(42));
 }
 
@@ -290,7 +299,7 @@ fn ogf_s7_variables_scope_and_direction() {
             <dfdl:defineVariable name="scale" type="xs:int" defaultValue="2"/>
             <dfdl:defineVariable name="pOnly" type="xs:int" defaultValue="5" dfdlx:direction="parseOnly"/>
         </xs:appinfo></xs:annotation>
-        <dfdl:format byteOrder="bigEndian" alignment="1" representation="binary" lengthKind="implicit"/>
+        <dfdl:format byteOrder="bigEndian" bitOrder="mostSignificantBitFirst" alignment="1" alignmentUnits="bytes" leadingSkip="0" trailingSkip="0" fillByte="%#r00;" floating="no" initiator="" terminator="" sequenceKind="ordered" separator="" initiatedContent="no" choiceLengthKind="implicit" occursCountKind="implicit" encoding="UTF-8" encodingErrorPolicy="error" ignoreCase="no" outputNewLine="%LF;" emptyElementParsePolicy="treatAsEmpty" escapeSchemeRef="" textPadKind="none" textTrimKind="none" textBidi="no" truncateSpecifiedLengthString="no" binaryNumberRep="binary" binaryNumberCheckPolicy="lax" binaryFloatRep="ieee" representation="binary" lengthKind="implicit" lengthUnits="bytes" prefixIncludesPrefixLength="no" documentFinalTerminatorCanBeMissing="no" emptyValueDelimiterPolicy="both" nilKind="literalValue" nilValue="" nilValueDelimiterPolicy="both" useNilForDefault="no" separatorPosition="infix" separatorSuppressionPolicy="anyEmpty"/>
         <xs:element name="VarDoc">
             <xs:complexType>
                 <xs:sequence>
@@ -335,7 +344,7 @@ fn ogf_s7_variables_scope_and_direction() {
 fn ogf_s9_points_of_uncertainty_assert_and_discriminator() {
     // 1. Assert fails -> PoU rolls back and selects second branch.
     let xsd_assert = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
-        <dfdl:format byteOrder="bigEndian" alignment="1" representation="binary" lengthKind="implicit"/>
+        <dfdl:format byteOrder="bigEndian" bitOrder="mostSignificantBitFirst" alignment="1" alignmentUnits="bytes" leadingSkip="0" trailingSkip="0" fillByte="%#r00;" floating="no" initiator="" terminator="" sequenceKind="ordered" separator="" initiatedContent="no" choiceLengthKind="implicit" occursCountKind="implicit" encoding="UTF-8" encodingErrorPolicy="error" ignoreCase="no" outputNewLine="%LF;" emptyElementParsePolicy="treatAsEmpty" escapeSchemeRef="" textPadKind="none" textTrimKind="none" textBidi="no" truncateSpecifiedLengthString="no" binaryNumberRep="binary" binaryNumberCheckPolicy="lax" binaryFloatRep="ieee" representation="binary" lengthKind="implicit" lengthUnits="bytes" prefixIncludesPrefixLength="no" documentFinalTerminatorCanBeMissing="no" emptyValueDelimiterPolicy="both" nilKind="literalValue" nilValue="" nilValueDelimiterPolicy="both" useNilForDefault="no" separatorPosition="infix" separatorSuppressionPolicy="anyEmpty"/>
         <xs:element name="Pou">
             <xs:complexType>
                 <xs:choice>
@@ -355,11 +364,14 @@ fn ogf_s9_points_of_uncertainty_assert_and_discriminator() {
     assert_eq!(child_value(&doc_low, "low"), &DfdlValue::UnsignedByte(25));
     // Input 200 satisfies `high` assertion and avoids `low`.
     let doc_high = roundtrip(&sch_assert, &[200]);
-    assert_eq!(child_value(&doc_high, "high"), &DfdlValue::UnsignedByte(200));
+    assert_eq!(
+        child_value(&doc_high, "high"),
+        &DfdlValue::UnsignedByte(200)
+    );
 
     // 2. Discriminator commits branch 1 even when a subsequent child assert fails -> fatal ParseError.
     let xsd_disc = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
-        <dfdl:format byteOrder="bigEndian" alignment="1" representation="binary" lengthKind="implicit"/>
+        <dfdl:format byteOrder="bigEndian" bitOrder="mostSignificantBitFirst" alignment="1" alignmentUnits="bytes" leadingSkip="0" trailingSkip="0" fillByte="%#r00;" floating="no" initiator="" terminator="" sequenceKind="ordered" separator="" initiatedContent="no" choiceLengthKind="implicit" occursCountKind="implicit" encoding="UTF-8" encodingErrorPolicy="error" ignoreCase="no" outputNewLine="%LF;" emptyElementParsePolicy="treatAsEmpty" escapeSchemeRef="" textPadKind="none" textTrimKind="none" textBidi="no" truncateSpecifiedLengthString="no" binaryNumberRep="binary" binaryNumberCheckPolicy="lax" binaryFloatRep="ieee" representation="binary" lengthKind="implicit" lengthUnits="bytes" prefixIncludesPrefixLength="no" documentFinalTerminatorCanBeMissing="no" emptyValueDelimiterPolicy="both" nilKind="literalValue" nilValue="" nilValueDelimiterPolicy="both" useNilForDefault="no" separatorPosition="infix" separatorSuppressionPolicy="anyEmpty"/>
         <xs:element name="DiscPou">
             <xs:complexType>
                 <xs:choice>
@@ -389,7 +401,10 @@ fn ogf_s9_points_of_uncertainty_assert_and_discriminator() {
     assert!(try_parse_bytes(&sch_disc, &[1, 7]).is_err());
     // Input [2, 7]: `hdr == 2` fails the discriminator before commitment, so PoU rewinds to `fallback` (0x0207).
     let doc_fb = roundtrip(&sch_disc, &[2, 7]);
-    assert_eq!(child_value(&doc_fb, "fallback"), &DfdlValue::UnsignedShort(0x0207));
+    assert_eq!(
+        child_value(&doc_fb, "fallback"),
+        &DfdlValue::UnsignedShort(0x0207)
+    );
 }
 
 /// Verifies framing regions (alignment, leading/trailing skips, `fillByte`) and length kinds per DFDL 1.0 §12.
@@ -409,7 +424,7 @@ fn ogf_s9_points_of_uncertainty_assert_and_discriminator() {
 fn ogf_s12_framing_alignment_and_lengths() {
     // Define `LenU8` as a 1-byte unsigned prefix type and a sequence combining framing regions.
     let xsd = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
-        <dfdl:format byteOrder="bigEndian" alignment="1" alignmentUnits="bytes" leadingSkip="0" trailingSkip="0" fillByte="%#rAA;" encoding="UTF-8" representation="binary" lengthKind="implicit"/>
+        <dfdl:format byteOrder="bigEndian" bitOrder="mostSignificantBitFirst" alignment="1" alignmentUnits="bytes" leadingSkip="0" trailingSkip="0" fillByte="%#rAA;" floating="no" initiator="" terminator="" sequenceKind="ordered" separator="" initiatedContent="no" choiceLengthKind="implicit" occursCountKind="implicit" encoding="UTF-8" encodingErrorPolicy="error" ignoreCase="no" outputNewLine="%LF;" emptyElementParsePolicy="treatAsEmpty" escapeSchemeRef="" textPadKind="none" textTrimKind="none" textBidi="no" truncateSpecifiedLengthString="no" binaryNumberRep="binary" binaryNumberCheckPolicy="lax" binaryFloatRep="ieee" representation="binary" lengthKind="implicit" lengthUnits="bytes" prefixIncludesPrefixLength="no" documentFinalTerminatorCanBeMissing="no" emptyValueDelimiterPolicy="both"/>
         <xs:simpleType name="LenU8" dfdl:lengthKind="explicit" dfdl:length="1" dfdl:lengthUnits="bytes">
             <xs:restriction base="xs:unsignedByte"/>
         </xs:simpleType>
@@ -429,24 +444,26 @@ fn ogf_s12_framing_alignment_and_lengths() {
     let wire = [
         5u8,  // bitFlag (8 bits)
         0xAA, // leadingSkip=1 byte -> now at byte 2 (2-byte aligned)
-        0x12,
-        0x34, // alignedU16
-        3,
-        b'x',
-        b'y',
-        b'z', // prefStr="xyz"
+        0x12, 0x34, // alignedU16
+        3, b'x', b'y', b'z', // prefStr="xyz"
         0xAA, // trailingSkip=1
-        b'B',
-        b'E',
-        b'E',
-        b'F', // patHex
+        b'B', b'E', b'E', b'F', // patHex
     ];
     // Parse and assert every decoded scalar, then assert unparsing reproduces the exact fill bytes.
     let doc = parse_bytes(&sch, &wire);
     assert_eq!(child_value(&doc, "bitFlag"), &DfdlValue::UnsignedByte(5));
-    assert_eq!(child_value(&doc, "alignedU16"), &DfdlValue::UnsignedShort(0x1234));
-    assert_eq!(child_value(&doc, "prefStr"), &DfdlValue::String(String::from("xyz")));
-    assert_eq!(child_value(&doc, "patStr"), &DfdlValue::String(String::from("BEEF")));
+    assert_eq!(
+        child_value(&doc, "alignedU16"),
+        &DfdlValue::UnsignedShort(0x1234)
+    );
+    assert_eq!(
+        child_value(&doc, "prefStr"),
+        &DfdlValue::String(String::from("xyz"))
+    );
+    assert_eq!(
+        child_value(&doc, "patStr"),
+        &DfdlValue::String(String::from("BEEF"))
+    );
     assert_eq!(unparse_doc(&sch, &doc), wire);
 }
 
@@ -468,7 +485,7 @@ fn ogf_s12_framing_alignment_and_lengths() {
 fn ogf_s14_sequences_and_separator_suppression() {
     // 1. trailingEmpty vs never vs anyEmpty on delimited text sequences.
     let xsd = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
-        <dfdl:format encoding="UTF-8" representation="text" lengthKind="delimited"/>
+        <dfdl:format byteOrder="bigEndian" bitOrder="mostSignificantBitFirst" alignment="1" alignmentUnits="bytes" leadingSkip="0" trailingSkip="0" fillByte="%#r20;" floating="no" initiator="" terminator="" sequenceKind="ordered" separator="" initiatedContent="no" choiceLengthKind="implicit" occursCountKind="implicit" encoding="UTF-8" encodingErrorPolicy="error" ignoreCase="no" outputNewLine="%LF;" emptyElementParsePolicy="treatAsEmpty" escapeSchemeRef="" textPadKind="none" textTrimKind="none" textBidi="no" textNumberRep="standard" textStandardBase="10" textNumberPattern="0.###;-0.###" textNumberCheckPolicy="lax" textStandardZeroRep="" textStandardDecimalSeparator="." textStandardGroupingSeparator="," textStandardExponentRep="E" textNumberRounding="pattern" truncateSpecifiedLengthString="no" representation="text" lengthKind="delimited" lengthUnits="bytes" documentFinalTerminatorCanBeMissing="no" emptyValueDelimiterPolicy="both" separatorPosition="infix" separatorSuppressionPolicy="anyEmpty" nilKind="literalValue" nilValue="" nilValueDelimiterPolicy="both" useNilForDefault="no"/>
         <xs:element name="SeqDoc">
             <xs:complexType>
                 <xs:sequence dfdl:separator="," dfdl:separatorPosition="infix" dfdl:separatorSuppressionPolicy="trailingEmpty">
@@ -482,11 +499,14 @@ fn ogf_s14_sequences_and_separator_suppression() {
     let sch = compile_xsd(xsd);
     // Only required element `a` is present; trailing separators for `b` and `c` are suppressed.
     let doc = roundtrip(&sch, b"hi");
-    assert_eq!(child_value(&doc, "a"), &DfdlValue::String(String::from("hi")));
+    assert_eq!(
+        child_value(&doc, "a"),
+        &DfdlValue::String(String::from("hi"))
+    );
 
     // 2. Unordered sequence parse + unparse roundtrip.
     let xsd_unord = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
-        <dfdl:format encoding="UTF-8" representation="text" lengthKind="delimited"/>
+        <dfdl:format byteOrder="bigEndian" bitOrder="mostSignificantBitFirst" alignment="1" alignmentUnits="bytes" leadingSkip="0" trailingSkip="0" fillByte="%#r20;" floating="no" initiator="" terminator="" sequenceKind="ordered" separator="" initiatedContent="no" choiceLengthKind="implicit" occursCountKind="implicit" encoding="UTF-8" encodingErrorPolicy="error" ignoreCase="no" outputNewLine="%LF;" emptyElementParsePolicy="treatAsEmpty" escapeSchemeRef="" textPadKind="none" textTrimKind="none" textBidi="no" textNumberRep="standard" textStandardBase="10" textNumberPattern="0.###;-0.###" textNumberCheckPolicy="lax" textStandardZeroRep="" textStandardDecimalSeparator="." textStandardGroupingSeparator="," textStandardExponentRep="E" textNumberRounding="pattern" truncateSpecifiedLengthString="no" representation="text" lengthKind="delimited" lengthUnits="bytes" documentFinalTerminatorCanBeMissing="no" emptyValueDelimiterPolicy="both" separatorPosition="infix" separatorSuppressionPolicy="anyEmpty" nilKind="literalValue" nilValue="" nilValueDelimiterPolicy="both" useNilForDefault="no"/>
         <xs:element name="USeq">
             <xs:complexType>
                 <xs:sequence dfdl:sequenceKind="unordered" dfdl:separator="," dfdl:separatorPosition="infix" dfdl:separatorSuppressionPolicy="anyEmpty">
@@ -499,8 +519,14 @@ fn ogf_s14_sequences_and_separator_suppression() {
     let sch_unord = compile_xsd(xsd_unord);
     // Parse input where `V:` precedes `K:` on the wire.
     let doc_u = parse_bytes(&sch_unord, b"V:two,K:one");
-    assert_eq!(child_value(&doc_u, "k"), &DfdlValue::String(String::from("one")));
-    assert_eq!(child_value(&doc_u, "v"), &DfdlValue::String(String::from("two")));
+    assert_eq!(
+        child_value(&doc_u, "k"),
+        &DfdlValue::String(String::from("one"))
+    );
+    assert_eq!(
+        child_value(&doc_u, "v"),
+        &DfdlValue::String(String::from("two"))
+    );
     // Unparsing canonicalizes child emission into schema declaration order (`k` then `v`).
     assert_eq!(unparse_doc(&sch_unord, &doc_u), b"K:one,V:two");
 }
@@ -520,7 +546,7 @@ fn ogf_s14_sequences_and_separator_suppression() {
 fn ogf_s15_choices_dispatch_and_initiated() {
     // Define a tagged union where `kind` is converted to `xs:string` to key the `<xs:choice>`.
     let xsd = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/" xmlns:dfdlx="http://www.ogf.org/dfdl/dfdl-1.0/extensions">
-        <dfdl:format byteOrder="bigEndian" alignment="1" representation="binary" lengthKind="implicit"/>
+        <dfdl:format byteOrder="bigEndian" bitOrder="mostSignificantBitFirst" alignment="1" alignmentUnits="bytes" leadingSkip="0" trailingSkip="0" fillByte="%#r00;" floating="no" initiator="" terminator="" sequenceKind="ordered" separator="" initiatedContent="no" choiceLengthKind="implicit" occursCountKind="implicit" encoding="UTF-8" encodingErrorPolicy="error" ignoreCase="no" outputNewLine="%LF;" emptyElementParsePolicy="treatAsEmpty" escapeSchemeRef="" textPadKind="none" textTrimKind="none" textBidi="no" truncateSpecifiedLengthString="no" binaryNumberRep="binary" binaryNumberCheckPolicy="lax" binaryFloatRep="ieee" representation="binary" lengthKind="implicit" lengthUnits="bytes" prefixIncludesPrefixLength="no" documentFinalTerminatorCanBeMissing="no" emptyValueDelimiterPolicy="both" nilKind="literalValue" nilValue="" nilValueDelimiterPolicy="both" useNilForDefault="no" separatorPosition="infix" separatorSuppressionPolicy="anyEmpty"/>
         <xs:element name="ChoiceDoc">
             <xs:complexType>
                 <xs:sequence>
@@ -539,7 +565,10 @@ fn ogf_s15_choices_dispatch_and_initiated() {
     assert_eq!(child_value(&d1, "small"), &DfdlValue::UnsignedByte(99));
     // Key `15` falls within range `10 20`, selecting 16-bit `ranged` (0x0A0B).
     let d2 = roundtrip(&sch, &[15, 0x0A, 0x0B]);
-    assert_eq!(child_value(&d2, "ranged"), &DfdlValue::UnsignedShort(0x0A0B));
+    assert_eq!(
+        child_value(&d2, "ranged"),
+        &DfdlValue::UnsignedShort(0x0A0B)
+    );
 }
 
 /// Verifies expression-counted array occurrences and nillable default synthesis per DFDL 1.0 §16 and §13.16.
@@ -560,7 +589,7 @@ fn ogf_s15_choices_dispatch_and_initiated() {
 fn ogf_s16_occurs_defaults_and_nil() {
     // 1. Expression-counted array `{ ../count }` + Fixed default synthesis (`useNilForDefault="yes"`).
     let xsd = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
-        <dfdl:format byteOrder="bigEndian" alignment="1" representation="binary" lengthKind="implicit" encoding="UTF-8"/>
+        <dfdl:format byteOrder="bigEndian" bitOrder="mostSignificantBitFirst" alignment="1" alignmentUnits="bytes" leadingSkip="0" trailingSkip="0" fillByte="%#r00;" floating="no" initiator="" terminator="" sequenceKind="ordered" separator="" initiatedContent="no" choiceLengthKind="implicit" occursCountKind="implicit" encoding="UTF-8" encodingErrorPolicy="error" ignoreCase="no" outputNewLine="%LF;" emptyElementParsePolicy="treatAsEmpty" escapeSchemeRef="" textPadKind="none" textTrimKind="none" textBidi="no" truncateSpecifiedLengthString="no" binaryNumberRep="binary" binaryNumberCheckPolicy="lax" binaryFloatRep="ieee" representation="binary" lengthKind="implicit" lengthUnits="bytes" prefixIncludesPrefixLength="no" documentFinalTerminatorCanBeMissing="no" emptyValueDelimiterPolicy="both"/>
         <xs:element name="OccDoc">
             <xs:complexType>
                 <xs:sequence>
@@ -578,7 +607,7 @@ fn ogf_s16_occurs_defaults_and_nil() {
 
     // 2. Nillable with useNilForDefault="yes" synthesizes nil representation during unparse.
     let xsd_nil = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
-        <dfdl:format encoding="UTF-8" representation="text" lengthKind="explicit"/>
+        <dfdl:format byteOrder="bigEndian" bitOrder="mostSignificantBitFirst" alignment="1" alignmentUnits="bytes" leadingSkip="0" trailingSkip="0" fillByte="%#r20;" floating="no" initiator="" terminator="" sequenceKind="ordered" separator="" initiatedContent="no" choiceLengthKind="implicit" occursCountKind="implicit" encoding="UTF-8" encodingErrorPolicy="error" ignoreCase="no" outputNewLine="%LF;" emptyElementParsePolicy="treatAsEmpty" escapeSchemeRef="" textPadKind="none" textTrimKind="none" textBidi="no" textNumberRep="standard" textStandardBase="10" textNumberPattern="0.###;-0.###" textNumberCheckPolicy="lax" textStandardZeroRep="" textStandardDecimalSeparator="." textStandardGroupingSeparator="," textStandardExponentRep="E" textNumberRounding="pattern" truncateSpecifiedLengthString="no" representation="text" lengthKind="explicit" lengthUnits="bytes" documentFinalTerminatorCanBeMissing="no" emptyValueDelimiterPolicy="both"/>
         <xs:element name="NilDoc">
             <xs:complexType>
                 <xs:sequence>
@@ -615,7 +644,7 @@ fn ogf_s16_occurs_defaults_and_nil() {
 fn ogf_s17_s18_6_ovc_suspensions_and_length_fns() {
     // Define forward OVC chain (`totalCheck` -> `payloadLen` -> `body`) and backward OVC (`backEcho` -> `hdrByte`).
     let xsd = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
-        <dfdl:format byteOrder="bigEndian" alignment="1" representation="binary" lengthKind="implicit"/>
+        <dfdl:format byteOrder="bigEndian" bitOrder="mostSignificantBitFirst" alignment="1" alignmentUnits="bytes" leadingSkip="0" trailingSkip="0" fillByte="%#r00;" floating="no" initiator="" terminator="" sequenceKind="ordered" separator="" initiatedContent="no" choiceLengthKind="implicit" occursCountKind="implicit" encoding="UTF-8" encodingErrorPolicy="error" ignoreCase="no" outputNewLine="%LF;" emptyElementParsePolicy="treatAsEmpty" escapeSchemeRef="" textPadKind="none" textTrimKind="none" textBidi="no" truncateSpecifiedLengthString="no" binaryNumberRep="binary" binaryNumberCheckPolicy="lax" binaryFloatRep="ieee" representation="binary" lengthKind="implicit" lengthUnits="bytes" prefixIncludesPrefixLength="no" documentFinalTerminatorCanBeMissing="no" emptyValueDelimiterPolicy="both" nilKind="literalValue" nilValue="" nilValueDelimiterPolicy="both" useNilForDefault="no" separatorPosition="infix" separatorSuppressionPolicy="anyEmpty"/>
         <xs:element name="OvcChain">
             <xs:complexType>
                 <xs:sequence>
@@ -666,7 +695,7 @@ fn ogf_s17_s18_6_ovc_suspensions_and_length_fns() {
 fn ogf_s18_xpath_expressions_and_functions() {
     // Define input bytes `a`, `b` followed by four calculated XPath 2.0 expression elements.
     let xsd = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/" xmlns:fn="http://www.w3.org/2005/xpath-functions">
-        <dfdl:format byteOrder="bigEndian" alignment="1" representation="binary" lengthKind="implicit"/>
+        <dfdl:format byteOrder="bigEndian" bitOrder="mostSignificantBitFirst" alignment="1" alignmentUnits="bytes" leadingSkip="0" trailingSkip="0" fillByte="%#r00;" floating="no" initiator="" terminator="" sequenceKind="ordered" separator="" initiatedContent="no" choiceLengthKind="implicit" occursCountKind="implicit" encoding="UTF-8" encodingErrorPolicy="error" ignoreCase="no" outputNewLine="%LF;" emptyElementParsePolicy="treatAsEmpty" escapeSchemeRef="" textPadKind="none" textTrimKind="none" textBidi="no" truncateSpecifiedLengthString="no" binaryNumberRep="binary" binaryNumberCheckPolicy="lax" binaryFloatRep="ieee" representation="binary" lengthKind="implicit" lengthUnits="bytes" prefixIncludesPrefixLength="no" documentFinalTerminatorCanBeMissing="no" emptyValueDelimiterPolicy="both" nilKind="literalValue" nilValue="" nilValueDelimiterPolicy="both" useNilForDefault="no" separatorPosition="infix" separatorSuppressionPolicy="anyEmpty"/>
         <xs:element name="ExprDoc">
             <xs:complexType>
                 <xs:sequence>
@@ -686,7 +715,10 @@ fn ogf_s18_xpath_expressions_and_functions() {
     assert_eq!(child_value(&doc, "q"), &DfdlValue::Int(3));
     assert_eq!(child_value(&doc, "r"), &DfdlValue::Int(2));
     // Verify 1-based `fn:substring('ABCD', 2, 2)` yields `"BC"` concatenated after `"v=22:"`.
-    assert_eq!(child_value(&doc, "label"), &DfdlValue::String(String::from("v=22:BC")));
+    assert_eq!(
+        child_value(&doc, "label"),
+        &DfdlValue::String(String::from("v=22:BC"))
+    );
     assert_eq!(child_value(&doc, "nchars"), &DfdlValue::Int(7));
     // Confirm the internal enum-to-XSD QName mapping for `xs:int`.
     assert_eq!(DfdlSimpleType::Int.xsd_name(), "xs:int");

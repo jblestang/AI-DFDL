@@ -219,6 +219,13 @@ pub(super) enum UpstreamDefectKind {
     /// Checked in `runner::check_test_validation_errors` only after parsing and
     /// infoset verification pass.
     CustomSpiValidator,
+    /// Upstream test asserts an Apache Daffodil unimplemented-feature warning
+    /// (e.g., `emptyValueDelimiterPolicyWarning`) for a feature AI-DFDL implements
+    /// normatively without emitting a false warning (`AUD-F07`).
+    DaffodilLimitationWarning,
+    /// Upstream Daffodil/ICU test expects `xs:dateTime` fractional seconds truncated
+    /// to millisecond precision (`DAFFODIL-3086`) against microsecond expected XML.
+    DaffodilMillisDateTimeFixture,
     /// Upstream negative test expects the wrong parse diagnostic (e.g.,
     /// copy-pasted `"Left over data"` instead of `"Unable to parse"`).
     ///
@@ -664,12 +671,85 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // Custom JVM validator SPI `TestStringAsXmlValidator` is skipped in Rust;
     // parsed infoset still undergoes full structural comparison.
     UpstreamDefect {
+        test_name: "stringAsXml_01_a",
+        kind: UpstreamDefectKind::CustomSpiValidator,
+        error_substring: "",
+        required_error_kind: None,
+        override_expected_xml: None,
+        _rationale: "Invokes JVM custom validator SPI 'TestStringAsXmlValidator' to validate embedded XML inside a string field; infoset still strictly verified",
+    },
+    UpstreamDefect {
         test_name: "stringAsXml_10",
         kind: UpstreamDefectKind::CustomSpiValidator,
         error_substring: "",
         required_error_kind: None,
         override_expected_xml: None,
         _rationale: "Invokes JVM custom validator SPI 'TestStringAsXmlValidator' to validate embedded XML inside a string field; infoset still strictly verified",
+    },
+    UpstreamDefect {
+        test_name: "stringAsXml_11",
+        kind: UpstreamDefectKind::CustomSpiValidator,
+        error_substring: "",
+        required_error_kind: None,
+        override_expected_xml: None,
+        _rationale: "Invokes JVM custom validator SPI 'TestStringAsXmlValidator' to validate embedded XML inside a string field; infoset still strictly verified",
+    },
+    // Daffodil/ICU `XMLGregorianCalendar` drops sub-millisecond digits (DAFFODIL-3086).
+    UpstreamDefect {
+        test_name: "datetimemicroseconds_01",
+        kind: UpstreamDefectKind::DaffodilMillisDateTimeFixture,
+        error_substring: "",
+        required_error_kind: None,
+        override_expected_xml: None,
+        _rationale: "Upstream DAFFODIL-3086 fixture compares '.000' wire data against '.000003' expected XML using JVM millisecond truncation",
+    },
+    UpstreamDefect {
+        test_name: "datetimemicroseconds_02",
+        kind: UpstreamDefectKind::DaffodilMillisDateTimeFixture,
+        error_substring: "",
+        required_error_kind: None,
+        override_expected_xml: None,
+        _rationale: "Upstream DAFFODIL-3086 twoPass fixture expects millisecond-truncated output against '.000003' expected XML",
+    },
+    UpstreamDefect {
+        test_name: "timeBinBCD2",
+        kind: UpstreamDefectKind::DaffodilMillisDateTimeFixture,
+        error_substring: "",
+        required_error_kind: None,
+        override_expected_xml: None,
+        _rationale: "Upstream SimpleTypes.tdml BCD xs:time fixture expects ICU4J 3-digit millisecond truncation ('.998000' from '.9987')",
+    },
+    UpstreamDefect {
+        test_name: "timeFractionalSeconds01",
+        kind: UpstreamDefectKind::DaffodilMillisDateTimeFixture,
+        error_substring: "",
+        required_error_kind: None,
+        override_expected_xml: None,
+        _rationale: "Upstream SimpleTypes.tdml xs:time fixture expects ICU4J 3-digit millisecond truncation ('.967000' from '.9678')",
+    },
+    UpstreamDefect {
+        test_name: "millisecondAccuracy2",
+        kind: UpstreamDefectKind::DaffodilMillisDateTimeFixture,
+        error_substring: "",
+        required_error_kind: None,
+        override_expected_xml: None,
+        _rationale: "Upstream SimpleTypes.tdml xs:time fixture expects ICU4J 3-digit millisecond truncation ('.001000' from '.001435')",
+    },
+    UpstreamDefect {
+        test_name: "millisecondAccuracy5",
+        kind: UpstreamDefectKind::DaffodilMillisDateTimeFixture,
+        error_substring: "",
+        required_error_kind: None,
+        override_expected_xml: None,
+        _rationale: "Upstream SimpleTypes.tdml xs:time fixture expects ICU4J 3-digit millisecond truncation ('.002000' from '.002345276')",
+    },
+    UpstreamDefect {
+        test_name: "syslog_5424_example_02",
+        kind: UpstreamDefectKind::DaffodilMillisDateTimeFixture,
+        error_substring: "",
+        required_error_kind: None,
+        override_expected_xml: None,
+        _rationale: "Upstream Syslog-Solarwinds twoPass fixture uses '.SSS' pattern expecting DAFFODIL-3086 millisecond truncation of '.000003'",
     },
     // --- Upstream Diagnostic Typos & Truncated Expectation Strings ---
     // Expects correct calendar-pattern SDE while bypassing upstream `'calendarPatttern'` typo.
@@ -908,6 +988,45 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
         required_error_kind: None,
         override_expected_xml: None,
         _rationale: "SepTests.tdml:637 asserts Daffodil's own emptyValueDelimiterPolicyWarning ('none' ignored, 'both' used) and expects onePass unparse 'John,(),Doe' despite MiddleName declaring dfdl:emptyValueDelimiterPolicy='none'; under DFDL §12.3.1 unparse emits 'John,,Doe' and twoPass round-trips cleanly back to <MiddleName/>",
+    },
+    // AI-DFDL implements `emptyValueDelimiterPolicy='none'` normatively without emitting
+    // Daffodil's false `emptyValueDelimiterPolicyWarning` (`AUD-F07`).
+    UpstreamDefect {
+        test_name: "test_sep_evdp_1",
+        kind: UpstreamDefectKind::DaffodilLimitationWarning,
+        error_substring: "",
+        required_error_kind: None,
+        override_expected_xml: None,
+        _rationale: "SepTests.tdml:652 expects Daffodil's emptyValueDelimiterPolicyWarning; AI-DFDL implements DFDL §12.3.1 without emitting false warnings (AUD-F07)",
+    },
+    // GFD.240 §13.11: SimpleTypes.tdml:5870 authored pre-2020 assumed centuryStart=20 -> 1920..=2019;
+    // in 2026 the sliding 100-year window is 2020..=2119, so `45` resolves to `2045-03-22` (`AUD-F10b`).
+    UpstreamDefect {
+        test_name: "dateCalendarCenturyStart",
+        kind: UpstreamDefectKind::StaleExpectedInfoset,
+        error_substring: "",
+        required_error_kind: None,
+        override_expected_xml: Some("<date22>2045-03-22</date22>"),
+        _rationale: "SimpleTypes.tdml:5870 expected 1945-03-22 assuming a pre-2020 current year (1920..=2019 window); under GFD.240 §13.11 sliding 100-year window in 2026, centuryStart=20 covers 2020..=2119 so yy=45 resolves to 2045-03-22 (AUD-F10b)",
+    },
+    // DFDL §12.3.7: EndOfParentTests.tdml declares `maxOccurs="unbounded"` `endOfParent`
+    // inside `lengthKind="delimited"` parents (a normative §12.3.7 SDE); Daffodil's TDML
+    // expects its own NYI message ("not implemented").
+    UpstreamDefect {
+        test_name: "TestEndOfParentNYIComplexTypes",
+        kind: UpstreamDefectKind::ExpectedSchemaError,
+        error_substring: "endOfParent",
+        required_error_kind: Some(DFDLErrorKind::SchemaDefinition),
+        override_expected_xml: None,
+        _rationale: "EndOfParentTests.tdml asserts Daffodil's NYI SDE ('not implemented'); AI-DFDL enforces GFD.240 §12.3.7 (array/delimited-parent endOfParent SDE) (AUD-F07)",
+    },
+    UpstreamDefect {
+        test_name: "TestEndOfParentNYISimpleTypes",
+        kind: UpstreamDefectKind::ExpectedSchemaError,
+        error_substring: "endOfParent",
+        required_error_kind: Some(DFDLErrorKind::SchemaDefinition),
+        override_expected_xml: None,
+        _rationale: "EndOfParentTests.tdml asserts Daffodil's NYI SDE ('not implemented'); AI-DFDL enforces GFD.240 §12.3.7 (array/delimited-parent endOfParent SDE) (AUD-F07)",
     },
     // DFDL §11.1 `encodingErrorPolicy='error'` halts parsing on invalid US-ASCII
     // byte `0x80` instead of substituting U+FFFD as unimplemented Daffodil does.

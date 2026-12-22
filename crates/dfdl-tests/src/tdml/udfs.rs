@@ -27,12 +27,12 @@ use alloc::sync::Arc;
 use std::sync::Once;
 
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::get_checked;
+use dfdl_core::infoset::DfdlValue;
 use dfdl_expression::{
     set_default_function_init, ExprContext, FunctionNamespaceProvider, FunctionRegistry,
     UserDefinedFunction,
 };
-use dfdl_core::infoset::DfdlValue;
-use dfdl_core::get_checked;
 
 /// Namespace URI for Java-style string UDFs (`compare`, `replace`).
 ///

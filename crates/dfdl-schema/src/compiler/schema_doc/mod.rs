@@ -60,15 +60,15 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
-use dfdl_hir::properties::PropertyStore;
 use dfdl_core::types::{QName, SourceLocation};
+use dfdl_hir::properties::PropertyStore;
 use dfdl_xml::{XmlEvent, XmlReader};
 
 use crate::annotation::{
     extract_dfdl_attributes, extract_dfdl_attributes_collecting,
     extract_dfdl_attributes_for_element, is_any_dfdl_ns, is_dfdl_ns,
 };
-use crate::compiler::{SchemaCompiler};
+use crate::compiler::SchemaCompiler;
 use crate::resolver::SchemaResolver;
 use crate::xsd_ast::XsdSchema;
 
@@ -112,13 +112,12 @@ impl SchemaCompiler<'_> {
     ) -> DFDLResult<()> {
         // Capture `targetNamespace` verbatim when declared on `<xs:schema>`;
         // targetless (chameleon-eligible) schemas leave `schema.target_namespace` as `None`.
-                if let Some(target_ns) = attributes
+        if let Some(target_ns) = attributes
             .iter()
             .find(|a| a.name.local_name == "targetNamespace")
             .map(|a| &a.value[..])
         {
-            schema.target_namespace =
-                Some(alloc::string::ToString::to_string(target_ns));
+            schema.target_namespace = Some(alloc::string::ToString::to_string(target_ns));
         }
         // Validate `elementFormDefault`; XML Schema defaults to `"unqualified"` (`false`) when omitted.
         if let Some(form_def) = attributes
@@ -148,8 +147,7 @@ impl SchemaCompiler<'_> {
             ));
         }
         // Record every prefix bound to the XSD namespace (including `""` for default `xmlns`).
-        schema.xsd_prefixes =
-            reader.find_prefixes_for_uri("http://www.w3.org/2001/XMLSchema");
+        schema.xsd_prefixes = reader.find_prefixes_for_uri("http://www.w3.org/2001/XMLSchema");
         // Extract short-form `dfdl:*` properties directly attached to `<xs:schema>`,
         // passing `is_schema_root = true` and deferring non-fatal errors into `schema.validation_errors`.
         extract_dfdl_attributes_collecting(
@@ -160,7 +158,9 @@ impl SchemaCompiler<'_> {
             true,
         )?;
         // Snapshot namespace prefix bindings visible at the schema root for QName resolution.
-        schema.global_format.add_namespaces(&reader.in_scope_namespace_bindings());
+        schema
+            .global_format
+            .add_namespaces(&reader.in_scope_namespace_bindings());
         Ok(())
     }
 
@@ -218,14 +218,7 @@ impl SchemaCompiler<'_> {
             element_form_default: schema.element_form_default,
         };
         // Parse the `<xs:element>` subtree as a global/top-level declaration (`true`).
-        let elem = self.parse_element_node(
-            reader,
-            name,
-            attributes,
-            location,
-            node_ctx,
-            true,
-        )?;
+        let elem = self.parse_element_node(reader, name, attributes, location, node_ctx, true)?;
         // Propagate per-element validation diagnostics to the schema-wide list.
         for v_err in &elem.properties.meta().validation_errors {
             schema.validation_errors.push(v_err.clone());
@@ -305,11 +298,7 @@ impl SchemaCompiler<'_> {
         // Validate any DFDL attributes on `<xs:group>` using a throwaway store;
         // global group definitions themselves do not carry DFDL format properties.
         let mut grp_dummy = PropertyStore::new();
-        extract_dfdl_attributes_for_element(
-            attributes,
-            &mut grp_dummy,
-            Some("xs:group"),
-        )?;
+        extract_dfdl_attributes_for_element(attributes, &mut grp_dummy, Some("xs:group"))?;
         // Global `<xs:group>` declarations cannot carry particle occurrence or `ref` attributes.
         if attributes.iter().any(|a| {
             a.name.prefix.is_none()
@@ -416,7 +405,9 @@ impl SchemaCompiler<'_> {
         Self::reject_dfdl_prefixed_attrs(attributes, "dfdl:format")?;
         // Extract unqualified attribute-form DFDL properties and record in-scope xmlns bindings.
         extract_dfdl_attributes(attributes, &mut schema.global_format)?;
-        schema.global_format.add_namespaces(&reader.in_scope_namespace_bindings());
+        schema
+            .global_format
+            .add_namespaces(&reader.in_scope_namespace_bindings());
         // Seed duplicate-property tracking with keys already present on `global_format`,
         // then consume child `<dfdl:property>` elements inside top-level `<dfdl:format>`.
         let mut fmt_keys: Vec<String> = schema
@@ -438,10 +429,7 @@ impl SchemaCompiler<'_> {
                         // Nested `<dfdl:format>` (if any): balance depth counter.
                         depth = depth.saturating_add(1);
                     } else if sub_n.local_name == "property"
-                        && is_any_dfdl_ns(
-                            sub_n.namespace.as_deref(),
-                            sub_n.prefix.as_deref(),
-                        )
+                        && is_any_dfdl_ns(sub_n.namespace.as_deref(), sub_n.prefix.as_deref())
                     {
                         // Parse `<dfdl:property name="...">value</dfdl:property>` while
                         // checking `fmt_keys` for duplicates and disallowing empty/invalid forms.
@@ -526,10 +514,7 @@ impl SchemaCompiler<'_> {
                         // Track nested elements sharing the `escapeScheme` local name.
                         depth = depth.saturating_add(1);
                     } else if sub_n.local_name == "property"
-                        && is_any_dfdl_ns(
-                            sub_n.namespace.as_deref(),
-                            sub_n.prefix.as_deref(),
-                        )
+                        && is_any_dfdl_ns(sub_n.namespace.as_deref(), sub_n.prefix.as_deref())
                     {
                         // Validate element-form `<dfdl:property>` children inside the escape scheme.
                         Self::parse_dfdl_property_element(
@@ -602,21 +587,26 @@ impl SchemaCompiler<'_> {
             schema.root_doc_key = Some(cur_doc_key.clone());
         }
 
-        // Register resolved `global_format` entries keyed by both `doc_key` and
-        // `target_namespace` when this document declared any schema-level format properties.
+        // Register raw per-document `global_format` entries keyed by both `doc_key` and
+        // `target_namespace`. Defer `dfdl:ref` expansion until after all `<xs:include>`
+        // and `<xs:import>` documents have merged their `dfdl:defineFormat` definitions.
         if !schema.global_format.is_empty() {
-            let mut resolved_doc_format = schema.global_format.clone();
-            // Best-effort resolution: defer unresolved `ref` errors until full schema merge.
-            let _ = self.resolve_ref_formats(&mut resolved_doc_format, &schema.defined_formats);
             let doc_key_opt = Some(cur_doc_key.clone());
             if !schema.doc_formats.iter().any(|(k, _)| k == &doc_key_opt) {
-                schema.doc_formats.push((doc_key_opt, resolved_doc_format));
+                schema
+                    .doc_formats
+                    .push((doc_key_opt, schema.global_format.clone()));
             }
             // Also record the first global format associated with this document's `targetNamespace`.
-            if !schema.doc_formats.iter().any(|(ns, _)| ns == &schema.target_namespace) {
-                let mut resolved_tns_format = schema.global_format.clone();
-                let _ = self.resolve_ref_formats(&mut resolved_tns_format, &schema.defined_formats);
-                schema.doc_formats.push((schema.target_namespace.clone(), resolved_tns_format));
+            if !schema
+                .doc_formats
+                .iter()
+                .any(|(ns, _)| ns == &schema.target_namespace)
+            {
+                schema.doc_formats.push((
+                    schema.target_namespace.clone(),
+                    schema.global_format.clone(),
+                ));
             }
         }
 
@@ -743,7 +733,6 @@ impl SchemaCompiler<'_> {
             stamp_props(&mut st.local_props, &cur_tns, &cur_doc_key);
             stamp_props(&mut st.effective_props, &cur_tns, &cur_doc_key);
         }
-
     }
 
     /// Parses a complete `<xs:schema>` document from `reader` into an `XsdSchema` AST.
@@ -824,7 +813,8 @@ impl SchemaCompiler<'_> {
                     // Enforce that the document root element is `<xs:schema>` in the XSD namespace.
                     if !in_schema
                         && (local != "schema"
-                            || name.namespace.as_deref() != Some("http://www.w3.org/2001/XMLSchema"))
+                            || name.namespace.as_deref()
+                                != Some("http://www.w3.org/2001/XMLSchema"))
                     {
                         // Distinguish missing namespace from wrong namespace/local name in diagnostics.
                         let msg = if name.namespace.is_none() {
@@ -849,7 +839,13 @@ impl SchemaCompiler<'_> {
                         Self::parse_schema_root_attrs(&mut schema, reader, &attributes)?;
                     } else if in_schema && is_xsd && local == "element" {
                         // Top-level global `<xs:element>` declaration.
-                        self.parse_top_level_element(reader, &mut schema, &name, &attributes, location)?;
+                        self.parse_top_level_element(
+                            reader,
+                            &mut schema,
+                            &name,
+                            &attributes,
+                            location,
+                        )?;
                     } else if in_schema && is_xsd && local == "group" {
                         // Top-level named `<xs:group>` model group definition.
                         self.parse_top_level_group(reader, &mut schema, &attributes)?;
@@ -864,12 +860,14 @@ impl SchemaCompiler<'_> {
                         self.parse_schema_import_or_include(
                             local,
                             &attributes,
-                            &mut schema,
-                            resolver,
-                            visited,
-                            root_xml,
-                            enclosing_tns,
-                            base_location,
+                            &mut imports::ImportIncludeCtx {
+                                schema: &mut schema,
+                                resolver,
+                                visited,
+                                root_xml,
+                                enclosing_tns,
+                                base_location,
+                            },
                         )?;
                     } else if in_schema && is_dfdl && local == "defineVariable" {
                         // Top-level `<dfdl:defineVariable>` external/internal variable declaration.
@@ -910,8 +908,7 @@ impl SchemaCompiler<'_> {
                     } else if in_schema && is_dfdl && local == "escapeScheme" {
                         // Standalone `<dfdl:escapeScheme>` container validated and discarded.
                         Self::parse_top_level_escape_scheme(reader, local, &attributes)?;
-                    } else if in_schema && is_xsd && (local == "annotation" || local == "appinfo")
-                    {
+                    } else if in_schema && is_xsd && (local == "annotation" || local == "appinfo") {
                         // Skip `<xs:appinfo>` blocks whose `source` is not a recognized DFDL URI.
                         if local == "appinfo"
                             && !Self::appinfo_source_is_dfdl(&attributes, &mut schema.global_format)
@@ -972,7 +969,6 @@ impl SchemaCompiler<'_> {
             }
         }
 
-
         // Stamp `doc_key` / `target_ns` metadata and register `doc_formats` entries.
         self.stamp_schema_doc_metadata(&mut schema, base_location);
         // Surface aggregated validation errors when finishing the root schema document.
@@ -984,5 +980,4 @@ impl SchemaCompiler<'_> {
         schema.rebuild_indices();
         Ok(schema)
     }
-
 }

@@ -52,11 +52,11 @@ use dfdl_core::io::bitstream::{BitReader, BitWriter};
 use dfdl_core::io::sink::VecByteSink;
 use dfdl_core::io::source::SliceByteSource;
 use dfdl_core::io::traits::{BitOrder, ByteOrder};
-use dfdl_parser::ParserEngine;
-use dfdl_unparser::UnparserEngine;
-use dfdl_core::schema::SemanticSchema;
 use dfdl_core::types::QName;
+use dfdl_parser::ParserEngine;
 use dfdl_schema::SchemaCompiler;
+use dfdl_sir::SemanticSchema;
+use dfdl_unparser::UnparserEngine;
 use dfdl_xml::{XmlEvent, XmlReader};
 
 /// Hand-written native Rust encoder and decoder for FakeTDL messages.
@@ -118,8 +118,7 @@ pub mod data {
     pub const TEST_TRACK_GOOD_01_DAT: &[u8] =
         include_bytes!("../assets/data/test_track_good_01.dat");
     /// Canonical reference XML infoset corresponding to `TEST_TRACK_GOOD_01_DAT` (`fakeTDL` root).
-    pub const TEST_TRACK_GOOD_01_XML: &str =
-        include_str!("../assets/data/test_track_good_01.xml");
+    pub const TEST_TRACK_GOOD_01_XML: &str = include_str!("../assets/data/test_track_good_01.xml");
 }
 
 /// Resolves FakeTDL `<xs:include>` and `<xs:import>` `schemaLocation` values against embedded schemas.
@@ -464,7 +463,10 @@ pub fn parse_xml_infoset(xml: &str) -> DFDLResult<InfosetDocument> {
 
     // Reject empty inputs or documents that never closed a root element.
     let root = root_elem.ok_or_else(|| {
-        DFDLError::new_static(DFDLErrorKind::Parse, "Empty or invalid XML infoset document")
+        DFDLError::new_static(
+            DFDLErrorKind::Parse,
+            "Empty or invalid XML infoset document",
+        )
     })?;
 
     Ok(InfosetDocument::with_root(root))
@@ -823,7 +825,13 @@ where
     }
 
     // Aggregate percentiles, standard deviation, and throughput from collected samples.
-    finalize_benchmark_stats(name, bytes_per_op, bench_iters, start_all.elapsed(), durations)
+    finalize_benchmark_stats(
+        name,
+        bytes_per_op,
+        bench_iters,
+        start_all.elapsed(),
+        durations,
+    )
 }
 
 /// Benchmarks a fallible closure across warmup and measured iterations, aborting on any `Err`.
@@ -976,9 +984,7 @@ pub fn format_benchmark_table(results: &[BenchmarkResult]) -> String {
 /// # Returns
 /// Multi-line ASCII comparison table string with header, rows, and bottom border.
 #[must_use]
-pub fn format_comparison_table(
-    pairs: &[(&str, &BenchmarkResult, &BenchmarkResult)],
-) -> String {
+pub fn format_comparison_table(pairs: &[(&str, &BenchmarkResult, &BenchmarkResult)]) -> String {
     let mut out = String::new();
     let sep = "+----------------------------------+-------------------+-------------------+--------------+---------------------+\n";
     out.push_str(sep);
@@ -1161,7 +1167,8 @@ mod tests {
     #[test]
     fn test_native_track_good_01_roundtrip() {
         // Act: decode and re-encode the Lab 05 Track message via the native codec.
-        let msg = FakeTdlMessage::decode(data::TEST_TRACK_GOOD_01_DAT).expect("native decode good_01");
+        let msg =
+            FakeTdlMessage::decode(data::TEST_TRACK_GOOD_01_DAT).expect("native decode good_01");
         let encoded = msg.encode();
         // Assert: wire bytes roundtrip identically.
         assert_eq!(encoded.as_slice(), data::TEST_TRACK_GOOD_01_DAT);
@@ -1174,8 +1181,14 @@ mod tests {
         let file = FakeTdlFile::decode(data::TEST_FILE_01_DAT).expect("native decode file_01");
         // Assert: 3 messages decoded in order: Track, Identity, then Ack.
         assert_eq!(file.messages.len(), 3);
-        assert!(matches!(file.messages.first(), Some(FakeTdlMessage::Track(_))));
-        assert!(matches!(file.messages.get(1), Some(FakeTdlMessage::Identity(_))));
+        assert!(matches!(
+            file.messages.first(),
+            Some(FakeTdlMessage::Track(_))
+        ));
+        assert!(matches!(
+            file.messages.get(1),
+            Some(FakeTdlMessage::Identity(_))
+        ));
         assert!(matches!(file.messages.get(2), Some(FakeTdlMessage::Ack(_))));
 
         // Act/Assert: re-encoding reconstructs all 192 bytes identically.
@@ -1262,8 +1275,14 @@ mod tests {
         assert!(validate_infoset(&doc_empty, xml_bools).is_err());
 
         // Assert: local-name mismatch fails comparison.
-        let e1 = InfosetElement::simple(QName::local("ElemA"), ElementState::Value(DfdlValue::String("hello".into())));
-        let mut e2 = InfosetElement::simple(QName::local("ElemB"), ElementState::Value(DfdlValue::String("hello".into())));
+        let e1 = InfosetElement::simple(
+            QName::local("ElemA"),
+            ElementState::Value(DfdlValue::String("hello".into())),
+        );
+        let mut e2 = InfosetElement::simple(
+            QName::local("ElemB"),
+            ElementState::Value(DfdlValue::String("hello".into())),
+        );
         assert!(compare_infoset_elements(&e1, &e2).is_err());
 
         // Assert: matching names with differing nil status (`Value` vs `Nil`) fail comparison.
@@ -1276,18 +1295,30 @@ mod tests {
         assert!(compare_infoset_elements(&e1, &e2).is_err());
 
         // Assert: float equivalence passes within 1e-4 tolerance and fails outside it.
-        let ef1 = InfosetElement::simple(QName::local("Num"), ElementState::Value(DfdlValue::Double(42.0)));
-        let ef2 = InfosetElement::simple(QName::local("Num"), ElementState::Value(DfdlValue::Double(42.00001)));
+        let ef1 = InfosetElement::simple(
+            QName::local("Num"),
+            ElementState::Value(DfdlValue::Double(42.0)),
+        );
+        let ef2 = InfosetElement::simple(
+            QName::local("Num"),
+            ElementState::Value(DfdlValue::Double(42.00001)),
+        );
         assert!(compare_infoset_elements(&ef1, &ef2).is_ok());
 
         // Delta of 1.0 exceeds 1e-4 tolerance and must be rejected.
-        let ef3 = InfosetElement::simple(QName::local("Num"), ElementState::Value(DfdlValue::Double(43.0)));
+        let ef3 = InfosetElement::simple(
+            QName::local("Num"),
+            ElementState::Value(DfdlValue::Double(43.0)),
+        );
         assert!(compare_infoset_elements(&ef1, &ef3).is_err());
 
         // Assert: complex-vs-scalar mismatches (in both directions) and child-count mismatches fail.
         let mut ec = InfosetElement::complex(QName::local("Parent"));
         ec.try_add_child(InfosetNode::Element(e1)).unwrap();
-        let es = InfosetElement::simple(QName::local("Parent"), ElementState::Value(DfdlValue::Int(10)));
+        let es = InfosetElement::simple(
+            QName::local("Parent"),
+            ElementState::Value(DfdlValue::Int(10)),
+        );
         assert!(compare_infoset_elements(&ec, &es).is_err());
         assert!(compare_infoset_elements(&es, &ec).is_err());
 
@@ -1304,7 +1335,10 @@ mod tests {
 
         // Assert: every error variant formats to a non-empty diagnostic message.
         let errs = [
-            NativeCodecError::UnexpectedEof { expected: 64, actual: 10 },
+            NativeCodecError::UnexpectedEof {
+                expected: 64,
+                actual: 10,
+            },
             NativeCodecError::UnknownMessageType { byte: b'Z' },
             NativeCodecError::InvalidBcd { byte: 0xFF },
             NativeCodecError::InvalidPointType { byte: b'X' },
@@ -1319,13 +1353,22 @@ mod tests {
         }
 
         // Assert: short buffers (< 64B) or non-64-byte file lengths (70B) produce UnexpectedEof.
-        assert!(matches!(FakeTdlMessage::decode(&[0u8; 10]), Err(NativeCodecError::UnexpectedEof { .. })));
-        assert!(matches!(FakeTdlFile::decode(&[0u8; 70]), Err(NativeCodecError::UnexpectedEof { .. })));
+        assert!(matches!(
+            FakeTdlMessage::decode(&[0u8; 10]),
+            Err(NativeCodecError::UnexpectedEof { .. })
+        ));
+        assert!(matches!(
+            FakeTdlFile::decode(&[0u8; 70]),
+            Err(NativeCodecError::UnexpectedEof { .. })
+        ));
 
         // Assert: invalid initiator byte triggers UnknownMessageType (valid: 'T', 'D', 'A').
         let mut bad_msg = [0u8; 64];
         bad_msg[0] = b'Z';
-        assert!(matches!(FakeTdlMessage::decode(&bad_msg), Err(NativeCodecError::UnknownMessageType { .. })));
+        assert!(matches!(
+            FakeTdlMessage::decode(&bad_msg),
+            Err(NativeCodecError::UnknownMessageType { .. })
+        ));
 
         // Assert: corrupting pointType (byte 42), quality (byte 43), or BCD time (byte 6) fails Track decode.
         let mut bad_track = [0u8; 64];
@@ -1345,14 +1388,29 @@ mod tests {
         assert!(FakeTdlMessage::decode(&bad_track).is_err());
 
         // Assert: TrackPointType accepts 'S', 'W', 'E' and rejects unknown byte codes.
-        assert_eq!(TrackPointType::from_byte(b'S').unwrap(), TrackPointType::Start);
-        assert_eq!(TrackPointType::from_byte(b'W').unwrap(), TrackPointType::Waypoint);
-        assert_eq!(TrackPointType::from_byte(b'E').unwrap(), TrackPointType::End);
+        assert_eq!(
+            TrackPointType::from_byte(b'S').unwrap(),
+            TrackPointType::Start
+        );
+        assert_eq!(
+            TrackPointType::from_byte(b'W').unwrap(),
+            TrackPointType::Waypoint
+        );
+        assert_eq!(
+            TrackPointType::from_byte(b'E').unwrap(),
+            TrackPointType::End
+        );
         assert!(TrackPointType::from_byte(b'?').is_err());
 
         // Assert: TrackPointQuality accepts 'E' and 'A' and rejects unknown byte codes.
-        assert_eq!(TrackPointQuality::from_byte(b'E').unwrap(), TrackPointQuality::Estimated);
-        assert_eq!(TrackPointQuality::from_byte(b'A').unwrap(), TrackPointQuality::Actual);
+        assert_eq!(
+            TrackPointQuality::from_byte(b'E').unwrap(),
+            TrackPointQuality::Estimated
+        );
+        assert_eq!(
+            TrackPointQuality::from_byte(b'A').unwrap(),
+            TrackPointQuality::Actual
+        );
         assert!(TrackPointQuality::from_byte(b'?').is_err());
 
         // Assert: Iff accepts 'U', 'F', 'E' and rejects unknown byte codes.
@@ -1452,9 +1510,9 @@ mod tests {
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
         use dfdl_core::kernel::ValidationMode;
-use dfdl_parser::ParserEngine;
-use dfdl_unparser::UnparserEngine;
-        use dfdl_core::schema::semantic::SemanticTermKind;
+        use dfdl_parser::ParserEngine;
+        use dfdl_sir::semantic::SemanticTermKind;
+        use dfdl_unparser::UnparserEngine;
 
         // Arrange: build all Gate E workloads and locate W1 (Track), W2a (fakeTDLFile), W2b (Array64).
         let wl = workloads::build_all_workloads().expect("build Gate E workloads");
@@ -1535,8 +1593,7 @@ use dfdl_unparser::UnparserEngine;
                     BitOrder::MostSignificantBitFirst,
                     ByteOrder::BigEndian,
                 );
-                let mut ug =
-                    UnparserEngine::new(&w.schema, &mut wg).with_force_general_exec(true);
+                let mut ug = UnparserEngine::new(&w.schema, &mut wg).with_force_general_exec(true);
                 ug.set_validation_mode(mode);
                 let ug_ok = ug.unparse_document(&res_gen.0);
 

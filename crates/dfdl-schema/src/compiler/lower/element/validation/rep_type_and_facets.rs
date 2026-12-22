@@ -146,12 +146,12 @@ use alloc::collections::BTreeSet;
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::expr::PropertyKey;
 use dfdl_core::infoset::value::DfdlSimpleType;
-use dfdl_hir::ir::{CompiledType, ResolvedProperties};
 use dfdl_core::types::QName;
+use dfdl_hir::ir::{CompiledType, ResolvedProperties};
 
-use dfdl_hir::builder::compute_type_implicit_alignment;
 use crate::compiler::{InvalidRestrictionPolicy, SchemaCompiler};
 use crate::xsd_ast::{XsdElement, XsdSchema, XsdType};
+use dfdl_hir::builder::compute_type_implicit_alignment;
 
 /// Checks whether any `xs:enumeration` value on a string type violates length facets.
 ///
@@ -338,8 +338,8 @@ impl SchemaCompiler<'_> {
         // the sibling `repr_checks` pass, while `elem_scope` is used below for local warning suppression.
         let &super::super::ResolvedValidationArgs {
             target_global: _,
-            parent_props,
-            effective_elem_props,
+            parent_props: _,
+            effective_elem_props: _,
             elem_scope: _,
             compiled_type,
             ref direct_prefix_desc,
@@ -364,6 +364,34 @@ impl SchemaCompiler<'_> {
                 }
             }
         }
+        // 1. Resolve `dfdlx:repType`, validate its restriction chain, and inherit physical properties.
+        self.resolve_and_inherit_rep_type(schema, elem, args, resolved_props, warnings)?;
+        // 2. Emit facet, default, expression-coercion, tunable, and element-level property warnings.
+        self.emit_element_property_warnings(elem, args, resolved_props, warnings)?;
+        // 3. Populate implicit XSD integer subtype facets, representation overrides, and alignment.
+        let clean_type_name =
+            apply_builtin_integer_facets_and_repr_alignment(elem, args, resolved_props);
+        // 4. Validate prefixed variable-width char, binary char units, and `lengthKind="implicit"`.
+        validate_prefixed_and_implicit_lengths(elem, args, resolved_props, clean_type_name)
+    }
+
+    /// Resolves `dfdlx:repType`, walks and cycle-checks its `xs:restriction` chain, enforces
+    /// `xs:integer` derivation and `StrictDfdl10` rules, and inherits physical framing/codec
+    /// properties onto `resolved_props`.
+    fn resolve_and_inherit_rep_type(
+        &self,
+        schema: &XsdSchema,
+        elem: &XsdElement,
+        args: &super::super::ResolvedValidationArgs<'_>,
+        resolved_props: &mut ResolvedProperties,
+        warnings: &mut alloc::vec::Vec<alloc::string::String>,
+    ) -> DFDLResult<()> {
+        let &super::super::ResolvedValidationArgs {
+            parent_props,
+            effective_elem_props,
+            compiled_type,
+            ..
+        } = args;
         // If dfdlx:repType is present, resolve representation simple type and inherit representation properties.
         if matches!(compiled_type, CompiledType::Complex(_)) {
             // `dfdlx:repType` applies only to simple-type logical value mapping; warn and clear
@@ -383,7 +411,9 @@ impl SchemaCompiler<'_> {
                 ext.rep_type = None;
                 ext.rep_simple_type = None;
             }
-        } else if let Some(rep_type_str) = resolved_props.rep_type().map(alloc::string::String::from) {
+        } else if let Some(rep_type_str) =
+            resolved_props.rep_type().map(alloc::string::String::from)
+        {
             // Parse `dfdlx:repType` as a QName and resolve its namespace from the element's
             // in-scope XML namespace bindings (searching from innermost binding outward via `rfind`
             // so local `xmlns:pfx="..."` declarations shadow outer schema-level bindings).
@@ -398,7 +428,8 @@ impl SchemaCompiler<'_> {
                 if resolved.is_none() {
                     let msg = alloc::format!(
                         "Schema Definition Error: Undeclared prefix '{}' in dfdlx:repType '{}'",
-                        pfx, rep_type_str
+                        pfx,
+                        rep_type_str
                     );
                     return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
                 }
@@ -445,7 +476,11 @@ impl SchemaCompiler<'_> {
                 let mut visited: BTreeSet<(Option<alloc::string::String>, alloc::string::String)> =
                     BTreeSet::new();
                 visited.insert((
-                    rep_st.name.namespace.as_deref().map(alloc::string::String::from),
+                    rep_st
+                        .name
+                        .namespace
+                        .as_deref()
+                        .map(alloc::string::String::from),
                     rep_st.name.local_name.clone(),
                 ));
                 // Remember whether any step in the chain was explicitly `xs:decimal` (as opposed to
@@ -578,11 +613,10 @@ impl SchemaCompiler<'_> {
                 // Passing `self.resource_limits()` enforces the compiler's regex/expression caps.
                 let structural_parent =
                     crate::compiler::lower::helpers::structural_parent_context(parent_props);
-                let resolved_rep_props = rep_props_resolved
-                    .to_resolved_properties_with_limits(
-                        Some(&structural_parent),
-                        &self.resource_limits(),
-                    )?;
+                let resolved_rep_props = rep_props_resolved.to_resolved_properties_with_limits(
+                    Some(&structural_parent),
+                    &self.resource_limits(),
+                )?;
                 // GFD.240 §10: validate the underlying `dfdlx:repType` simpleType under `StrictDfdl10`.
                 if self.missing_property_policy
                     == crate::compiler::MissingPropertyPolicy::StrictDfdl10
@@ -598,7 +632,7 @@ impl SchemaCompiler<'_> {
                 }
                 // Copy physical length properties when `repType` specifies an explicit/non-implicit
                 // lengthKind or a static/expression length value (`length_prop` carries expressions).
-                if resolved_rep_props.length_kind != dfdl_core::schema::types::LengthKind::Implicit
+                if resolved_rep_props.length_kind != dfdl_sir::types::LengthKind::Implicit
                     || resolved_rep_props.length.is_some()
                     || resolved_rep_props.length_prop.is_some()
                 {
@@ -608,7 +642,7 @@ impl SchemaCompiler<'_> {
                 }
                 // Inherit non-text representation (`Binary`) from the representation simpleType;
                 // text-represented `repType` leaves the element's `Text` default intact.
-                if resolved_rep_props.representation != dfdl_core::schema::types::Representation::Text {
+                if resolved_rep_props.representation != dfdl_sir::types::Representation::Text {
                     resolved_props.representation = resolved_rep_props.representation;
                 }
                 // Transfer physical framing, alignment, binary number, and encoding properties
@@ -627,12 +661,14 @@ impl SchemaCompiler<'_> {
                 resolved_props.encoding = resolved_rep_props.encoding;
                 // Keep any element-level `prefixLengthType`; only fall back to `repType`'s prefix type.
                 if resolved_props.prefix_length_type.is_none() {
-                    resolved_props.prefix_length_type = resolved_rep_props.prefix_length_type.clone();
+                    resolved_props.prefix_length_type =
+                        resolved_rep_props.prefix_length_type.clone();
                 }
                 // Transfer text-number formatting and padding/trimming properties so text-encoded
                 // integer `repType` definitions parse and unparse with the expected separators/patterns.
-                resolved_props.text_number_extras_mut().text_number_pattern =
-                    resolved_rep_props.text_number_pattern().map(alloc::string::String::from);
+                resolved_props.text_number_extras_mut().text_number_pattern = resolved_rep_props
+                    .text_number_pattern()
+                    .map(alloc::string::String::from);
                 // `textNumberRep` (`standard`/`zoned`) and `textStandardBase` (radix 2..36).
                 resolved_props.text_number_rep = resolved_rep_props.text_number_rep;
                 resolved_props.text_standard_base = resolved_rep_props.text_standard_base;
@@ -670,6 +706,24 @@ impl SchemaCompiler<'_> {
                 return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
             }
         }
+        Ok(())
+    }
+
+    /// Emits post-resolution warnings for facet contradictions, `textOutputMinLength`,
+    /// non-emptyable XSD defaults, integer `div` coercion, tunable requirements, and ignored
+    /// element-level properties.
+    fn emit_element_property_warnings(
+        &self,
+        elem: &XsdElement,
+        args: &super::super::ResolvedValidationArgs<'_>,
+        resolved_props: &ResolvedProperties,
+        warnings: &mut alloc::vec::Vec<alloc::string::String>,
+    ) -> DFDLResult<()> {
+        let &super::super::ResolvedValidationArgs {
+            effective_elem_props,
+            compiled_type,
+            ..
+        } = args;
         // Run enumeration-vs-length-facet contradiction warnings on `xs:string` elements.
         if matches!(compiled_type, CompiledType::Simple(DfdlSimpleType::String)) {
             check_facets_contradict_warnings(resolved_props, warnings);
@@ -677,7 +731,7 @@ impl SchemaCompiler<'_> {
         // Warn when an explicit `dfdl:length` is shorter than `dfdl:textOutputMinLength`.
         // During unparsing `textOutputMinLength` enforces a minimum character/byte output width
         // via padding, which cannot be satisfied cleanly when `explicit_len` is smaller.
-        if resolved_props.length_kind == dfdl_core::schema::types::LengthKind::Explicit {
+        if resolved_props.length_kind == dfdl_sir::types::LengthKind::Explicit {
             if let Some(explicit_len) = resolved_props.length {
                 // Zero `text_output_min_length` means no minimum output padding constraint is active.
                 if resolved_props.text_output_min_length > 0
@@ -703,9 +757,9 @@ impl SchemaCompiler<'_> {
             // 3. Not nillable (checking both raw `"nillable"` attribute and `elem.is_nillable`).
             // 4. Initiator and terminator are either absent or constant empty strings.
             if matches!(compiled_type, CompiledType::Simple(DfdlSimpleType::String))
-                && resolved_props.length_kind == dfdl_core::schema::types::LengthKind::Explicit
+                && resolved_props.length_kind == dfdl_sir::types::LengthKind::Explicit
                 && resolved_props.length.is_some_and(|l| l > 0)
-                && resolved_props.text_pad_kind == dfdl_core::schema::types::TextPadKind::None
+                && resolved_props.text_pad_kind == dfdl_sir::types::TextPadKind::None
                 && args.effective_elem_props.get_property("nillable") != Some("true")
                 && !elem.is_nillable
                 && resolved_props
@@ -837,7 +891,7 @@ impl SchemaCompiler<'_> {
         // requirements/warnings on `encodingErrorPolicy`, `textBidi`, and `floating` (DFDL §11.1 / §13.2).
         // These tunables mirror Apache Daffodil's strict/warn property checks for portable schemas.
         if matches!(compiled_type, CompiledType::Simple(_))
-            && resolved_props.representation == dfdl_core::schema::types::Representation::Text
+            && resolved_props.representation == dfdl_sir::types::Representation::Text
             && resolved_props.input_value_calc_prop.is_none()
         {
             // Table of `(property_name, require_error_flag, warn_flag)` checked uniformly below:
@@ -881,16 +935,9 @@ impl SchemaCompiler<'_> {
                     ));
                 }
             }
-            // Warn that `encodingErrorPolicy="error"` currently falls back to Unicode replacement (`replace`),
-            // preventing silent assumptions of strict decode failure when strict mode is unimplemented.
-            if resolved_props.encoding_error_policy_error {
-                warnings.push(alloc::string::String::from(
-                    "Schema Definition Warning: encodingErrorPolicyError: dfdl:encodingErrorPolicy=\"error\" is not yet implemented, 'replace' value will be used.",
-                ));
-            }
         }
 
-        // Batch 1 element-level warnings: invalid annotation point, ignored properties, EVDP, vpattern, word-char, expression property.
+        // Batch 1 element-level warnings: invalid annotation point, ignored properties, vpattern, word-char, expression property.
         // DFDL §7.1: `<xs:complexType>` is not a valid DFDL annotation point (annotations must
         // sit on `<xs:element>`, `<xs:sequence>`, `<xs:choice>`, or `<xs:group>`).
         if elem.properties.meta().complex_type_annotation_warn {
@@ -910,7 +957,7 @@ impl SchemaCompiler<'_> {
         // Element references (`element_ref.is_some()`) are excluded here because their `length`
         // may originate from the referenced global element's different `lengthKind` context.
         if elem.properties.meta().element_ref.is_none()
-            && resolved_props.length_kind == dfdl_core::schema::types::LengthKind::Implicit
+            && resolved_props.length_kind == dfdl_sir::types::LengthKind::Implicit
             && elem.properties.get_property("length").is_some()
         {
             warnings.push(alloc::string::String::from(
@@ -918,7 +965,7 @@ impl SchemaCompiler<'_> {
             ));
         }
         // `dfdl:binaryNumberRep` only governs `representation="binary"` numeric elements (DFDL §13.7).
-        if resolved_props.representation == dfdl_core::schema::types::Representation::Text
+        if resolved_props.representation == dfdl_sir::types::Representation::Text
             && elem.properties.get_property("binaryNumberRep").is_some()
         {
             warnings.push(alloc::string::String::from(
@@ -999,35 +1046,14 @@ impl SchemaCompiler<'_> {
             }
         }
         // Per DFDL §12.2, `emptyValueDelimiterPolicy="none"` cannot apply to a required, non-nillable
-        // text element that defines a non-empty initiator or terminator; runtime falls back to `'both'`.
-        // Optional (`min_occurs == 0`) or nillable elements can still legitimately use `'none'`.
-        if resolved_props.representation == dfdl_core::schema::types::Representation::Text
-            && elem.properties.get_property("emptyValueDelimiterPolicy") == Some("none")
-            && elem.min_occurs >= 1
-            && args.effective_elem_props.get_property("nillable") != Some("true")
-            && !elem.is_nillable
-            && (elem
-                .properties
-                .get_property("initiator")
-                .is_some_and(|s| !s.is_empty())
-                || elem
-                    .properties
-                    .get_property("terminator")
-                    .is_some_and(|s| !s.is_empty()))
-        {
-            warnings.push(alloc::string::String::from(
-                "Schema Definition Warning: emptyValueDelimiterPolicyWarning: emptyValueDelimiterPolicy='none' is ignored; using 'both'.",
-            ));
-        }
         // Under UTF-8, `\w` in `dfdl:assert` or `dfdl:discriminator` pattern tests can exhibit
         // locale/Unicode word-class differences across regex engines; emit a portability warning.
         // Inspect both element assertions (`asserts`) and any attached `discriminator` pattern.
         if resolved_props.encoding == dfdl_core::encoding::EncodingKind::Utf8
             && (resolved_props.asserts.iter().any(|a| {
-                a.test_kind == dfdl_core::schema::types::TestKind::Pattern
-                    && a.test_expr.contains(r"\w")
+                a.test_kind == dfdl_sir::types::TestKind::Pattern && a.test_expr.contains(r"\w")
             }) || (resolved_props.discriminator_test_kind
-                == dfdl_core::schema::types::TestKind::Pattern
+                == dfdl_sir::types::TestKind::Pattern
                 && resolved_props
                     .discriminator
                     .as_deref()
@@ -1037,355 +1063,373 @@ impl SchemaCompiler<'_> {
                 "Schema Definition Warning: encoding is 'UTF-8' and \\w was detected in pattern.",
             ));
         }
+        Ok(())
+    }
+}
 
-        // Standard built-in simple type restrictions (§5.1, §5.2)
-        // Prefer the raw XSD simple type name recorded during lowering (preserving distinctions
-        // like `positiveInteger` vs `nonNegativeInteger` that collapse in `DfdlSimpleType`).
-        // Falls back to `clean_elem_type_name(elem)` when `xsd_raw_type` is unset (e.g., direct element `@type`).
-        let clean_type_name = effective_elem_props
-            .meta()
-            .xsd_raw_type
-            .as_deref()
-            .unwrap_or_else(|| super::clean_elem_type_name(elem));
-        if let CompiledType::Simple(ref _st) = compiled_type {
-            // Populate XML Schema Part 2 implicit facets for built-in integer derived types unless
-            // a user restriction has already specified a tighter value (`is_none()` guard).
-            // All five subtypes inherit `fractionDigits=0` (whole-number constraint) from `xs:integer`.
-            match clean_type_name {
-                "integer" => {
-                    // `xs:integer` fixes `fractionDigits=0` (XML Schema Part 2 §3.3.13).
-                    if resolved_props.facets.fraction_digits.is_none() {
-                        resolved_props.facets.fraction_digits = Some(0);
-                    }
+/// Populates implicit XML Schema Part 2 facets for derived integer subtypes, enforces
+/// `xs:string`/`xs:hexBinary` representation rules (§13.2 / §13.14), computes
+/// `alignment="implicit"` (§12.1.2 Table 14), and returns the raw XSD type name.
+fn apply_builtin_integer_facets_and_repr_alignment<'a>(
+    elem: &'a XsdElement,
+    args: &'a super::super::ResolvedValidationArgs<'_>,
+    resolved_props: &mut ResolvedProperties,
+) -> &'a str {
+    let &super::super::ResolvedValidationArgs {
+        effective_elem_props,
+        compiled_type,
+        ..
+    } = args;
+    // Standard built-in simple type restrictions (§5.1, §5.2)
+    // Prefer the raw XSD simple type name recorded during lowering (preserving distinctions
+    // like `positiveInteger` vs `nonNegativeInteger` that collapse in `DfdlSimpleType`).
+    // Falls back to `clean_elem_type_name(elem)` when `xsd_raw_type` is unset (e.g., direct element `@type`).
+    let clean_type_name = effective_elem_props
+        .meta()
+        .xsd_raw_type
+        .as_deref()
+        .unwrap_or_else(|| super::clean_elem_type_name(elem));
+    if let CompiledType::Simple(ref _st) = compiled_type {
+        // Populate XML Schema Part 2 implicit facets for built-in integer derived types unless
+        // a user restriction has already specified a tighter value (`is_none()` guard).
+        // All five subtypes inherit `fractionDigits=0` (whole-number constraint) from `xs:integer`.
+        match clean_type_name {
+            "integer" => {
+                // `xs:integer` fixes `fractionDigits=0` (XML Schema Part 2 §3.3.13).
+                if resolved_props.facets.fraction_digits.is_none() {
+                    resolved_props.facets.fraction_digits = Some(0);
                 }
-                "nonNegativeInteger" => {
-                    // `xs:nonNegativeInteger` constrains values to `>= 0` with `fractionDigits=0`
-                    // (XML Schema Part 2 §3.3.20).
-                    if resolved_props.facets.fraction_digits.is_none() {
-                        resolved_props.facets.fraction_digits = Some(0);
-                    }
-                    if resolved_props.facets.min_inclusive.is_none() {
-                        resolved_props.facets.min_inclusive =
-                            Some(alloc::string::ToString::to_string("0"));
-                    }
-                }
-                "positiveInteger" => {
-                    // `xs:positiveInteger` constrains values strictly to `> 0` (`minExclusive="0"`,
-                    // XML Schema Part 2 §3.3.25).
-                    if resolved_props.facets.fraction_digits.is_none() {
-                        resolved_props.facets.fraction_digits = Some(0);
-                    }
-                    if resolved_props.facets.min_exclusive.is_none() {
-                        resolved_props.facets.min_exclusive =
-                            Some(alloc::string::ToString::to_string("0"));
-                    }
-                }
-                "nonPositiveInteger" => {
-                    // `xs:nonPositiveInteger` constrains values to `<= 0` (`maxInclusive="0"`,
-                    // XML Schema Part 2 §3.3.14).
-                    if resolved_props.facets.fraction_digits.is_none() {
-                        resolved_props.facets.fraction_digits = Some(0);
-                    }
-                    if resolved_props.facets.max_inclusive.is_none() {
-                        resolved_props.facets.max_inclusive =
-                            Some(alloc::string::ToString::to_string("0"));
-                    }
-                }
-                "negativeInteger" => {
-                    // `xs:negativeInteger` constrains values strictly to `< 0` (`maxExclusive="0"`,
-                    // XML Schema Part 2 §3.3.15).
-                    if resolved_props.facets.fraction_digits.is_none() {
-                        resolved_props.facets.fraction_digits = Some(0);
-                    }
-                    if resolved_props.facets.max_exclusive.is_none() {
-                        resolved_props.facets.max_exclusive =
-                            Some(alloc::string::ToString::to_string("0"));
-                    }
-                }
-                // Other built-in XSD simple types (such as `int`, `byte`, `decimal`, `string`)
-                // either carry their bounds natively in `DfdlSimpleType` or have no default facets.
-                _ => {}
             }
+            "nonNegativeInteger" => {
+                // `xs:nonNegativeInteger` constrains values to `>= 0` with `fractionDigits=0`
+                // (XML Schema Part 2 §3.3.20).
+                if resolved_props.facets.fraction_digits.is_none() {
+                    resolved_props.facets.fraction_digits = Some(0);
+                }
+                if resolved_props.facets.min_inclusive.is_none() {
+                    resolved_props.facets.min_inclusive =
+                        Some(alloc::string::ToString::to_string("0"));
+                }
+            }
+            "positiveInteger" => {
+                // `xs:positiveInteger` constrains values strictly to `> 0` (`minExclusive="0"`,
+                // XML Schema Part 2 §3.3.25).
+                if resolved_props.facets.fraction_digits.is_none() {
+                    resolved_props.facets.fraction_digits = Some(0);
+                }
+                if resolved_props.facets.min_exclusive.is_none() {
+                    resolved_props.facets.min_exclusive =
+                        Some(alloc::string::ToString::to_string("0"));
+                }
+            }
+            "nonPositiveInteger" => {
+                // `xs:nonPositiveInteger` constrains values to `<= 0` (`maxInclusive="0"`,
+                // XML Schema Part 2 §3.3.14).
+                if resolved_props.facets.fraction_digits.is_none() {
+                    resolved_props.facets.fraction_digits = Some(0);
+                }
+                if resolved_props.facets.max_inclusive.is_none() {
+                    resolved_props.facets.max_inclusive =
+                        Some(alloc::string::ToString::to_string("0"));
+                }
+            }
+            "negativeInteger" => {
+                // `xs:negativeInteger` constrains values strictly to `< 0` (`maxExclusive="0"`,
+                // XML Schema Part 2 §3.3.15).
+                if resolved_props.facets.fraction_digits.is_none() {
+                    resolved_props.facets.fraction_digits = Some(0);
+                }
+                if resolved_props.facets.max_exclusive.is_none() {
+                    resolved_props.facets.max_exclusive =
+                        Some(alloc::string::ToString::to_string("0"));
+                }
+            }
+            // Other built-in XSD simple types (such as `int`, `byte`, `decimal`, `string`)
+            // either carry their bounds natively in `DfdlSimpleType` or have no default facets.
+            _ => {}
         }
+    }
 
-        // DFDL §13.2: `xs:string` without `dfdlx:repType` is always text-represented, even when
-        // an enclosing scope sets `dfdl:representation="binary"`.
-        // When `dfdlx:repType` IS present on an `xs:string` (e.g., enum mapped to binary integer),
-        // keep the binary representation inherited from `repType` above.
-        if matches!(
-            compiled_type,
-            CompiledType::Simple(dfdl_core::infoset::DfdlSimpleType::String)
-        ) && resolved_props.rep_type().is_none()
-        {
-            resolved_props.representation = dfdl_core::schema::types::Representation::Text;
-        } else if matches!(
-            compiled_type,
-            CompiledType::Simple(dfdl_core::infoset::DfdlSimpleType::HexBinary)
-        ) {
-            // DFDL §13.1/§13.14: xs:hexBinary is always binary-represented regardless of text defaults.
-            resolved_props.representation = dfdl_core::schema::types::Representation::Binary;
-        }
-        // DFDL §12.1.2 (Table 14): when `dfdl:alignment="implicit"`, compute type- and
-        // representation-dependent alignment in the element's `alignmentUnits` (after
-        // `repType` and `xs:string`/`xs:hexBinary` representation overrides have settled).
-        if resolved_props.is_alignment_implicit() {
-            resolved_props.alignment = compute_type_implicit_alignment(compiled_type, resolved_props);
-        }
+    // DFDL §13.2: `xs:string` without `dfdlx:repType` is always text-represented, even when
+    // an enclosing scope sets `dfdl:representation="binary"`.
+    // When `dfdlx:repType` IS present on an `xs:string` (e.g., enum mapped to binary integer),
+    // keep the binary representation inherited from `repType` above.
+    if matches!(
+        compiled_type,
+        CompiledType::Simple(dfdl_core::infoset::DfdlSimpleType::String)
+    ) && resolved_props.rep_type().is_none()
+    {
+        resolved_props.representation = dfdl_sir::types::Representation::Text;
+    } else if matches!(
+        compiled_type,
+        CompiledType::Simple(dfdl_core::infoset::DfdlSimpleType::HexBinary)
+    ) {
+        // DFDL §13.1/§13.14: xs:hexBinary is always binary-represented regardless of text defaults.
+        resolved_props.representation = dfdl_sir::types::Representation::Binary;
+    }
+    // DFDL §12.1.2 (Table 14): when `dfdl:alignment="implicit"`, compute type- and
+    // representation-dependent alignment in the element's `alignmentUnits` (after
+    // `repType` and `xs:string`/`xs:hexBinary` representation overrides have settled).
+    if resolved_props.is_alignment_implicit() {
+        resolved_props.alignment = compute_type_implicit_alignment(compiled_type, resolved_props);
+    }
+    clean_type_name
+}
 
-        // Reject complex types configured with `lengthKind="prefixed"`, `lengthUnits="characters"`,
-        // and a variable-width encoding, because unparsing cannot pre-measure character byte length
-        // before writing the prefix length field.
-        // Fixed-width encodings on complex prefixed character elements remain supported because
-        // character count maps deterministically to byte length via constant bytes-per-char.
-        if matches!(compiled_type, CompiledType::Complex(_))
-            && resolved_props.length_kind == dfdl_core::schema::types::LengthKind::Prefixed
-            && resolved_props.length_units == dfdl_core::schema::types::LengthUnits::Characters
-            && dfdl_core::encoding::is_variable_width_encoding(resolved_props.encoding)
-        {
-            let msg = alloc::format!(
+/// Validates `lengthKind="prefixed"` with variable-width character encodings, binary
+/// `lengthUnits="characters"`, and `lengthKind="implicit"` rules (§12.3.2), backfilling
+/// facet-derived lengths where permitted.
+fn validate_prefixed_and_implicit_lengths(
+    elem: &XsdElement,
+    args: &super::super::ResolvedValidationArgs<'_>,
+    resolved_props: &mut ResolvedProperties,
+    clean_type_name: &str,
+) -> DFDLResult<()> {
+    let &super::super::ResolvedValidationArgs { compiled_type, .. } = args;
+    // Reject complex types configured with `lengthKind="prefixed"`, `lengthUnits="characters"`,
+    // and a variable-width encoding, because unparsing cannot pre-measure character byte length
+    // before writing the prefix length field.
+    // Fixed-width encodings on complex prefixed character elements remain supported because
+    // character count maps deterministically to byte length via constant bytes-per-char.
+    if matches!(compiled_type, CompiledType::Complex(_))
+        && resolved_props.length_kind == dfdl_sir::types::LengthKind::Prefixed
+        && resolved_props.length_units == dfdl_sir::types::LengthUnits::Characters
+        && dfdl_core::encoding::is_variable_width_encoding(resolved_props.encoding)
+    {
+        let msg = alloc::format!(
                 "Schema Definition Error: Unparsing dfdl:lengthKind='prefixed' with dfdl:lengthUnits='characters' and a variable-width encoding ({}) is not supported for complex types",
                 resolved_props.encoding
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
-        }
+        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+    }
 
-        // DFDL §12.3: binary simple elements (excluding `xs:hexBinary`) cannot use
-        // `lengthUnits="characters"` when `lengthKind` is `explicit` or `prefixed`, because
-        // binary primitive encodings are measured in bits or bytes rather than text characters.
-        if matches!(compiled_type, CompiledType::Simple(st) if *st != dfdl_core::infoset::DfdlSimpleType::HexBinary)
-            && resolved_props.representation == dfdl_core::schema::types::Representation::Binary
-            && matches!(
-                resolved_props.length_kind,
-                dfdl_core::schema::types::LengthKind::Explicit
-                    | dfdl_core::schema::types::LengthKind::Prefixed
-            )
-            && resolved_props.length_units == dfdl_core::schema::types::LengthUnits::Characters
-        {
-            let msg = alloc::format!(
+    // DFDL §12.3: binary simple elements (excluding `xs:hexBinary`) cannot use
+    // `lengthUnits="characters"` when `lengthKind` is `explicit` or `prefixed`, because
+    // binary primitive encodings are measured in bits or bytes rather than text characters.
+    if matches!(compiled_type, CompiledType::Simple(st) if *st != dfdl_core::infoset::DfdlSimpleType::HexBinary)
+        && resolved_props.representation == dfdl_sir::types::Representation::Binary
+        && matches!(
+            resolved_props.length_kind,
+            dfdl_sir::types::LengthKind::Explicit | dfdl_sir::types::LengthKind::Prefixed
+        )
+        && resolved_props.length_units == dfdl_sir::types::LengthUnits::Characters
+    {
+        let msg = alloc::format!(
                 "Schema Definition Error: The dfdl:lengthUnits property cannot be 'characters' when dfdl:representation is 'binary' for element '{}'",
                 elem.name.local_name
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
-        }
+        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+    }
 
-        // DFDL §12.3.2: validate `lengthKind="implicit"` for physical (non-`inputValueCalc`) simple types
-        // and backfill `resolved_props.length` from XML Schema length facets where applicable.
-        if resolved_props.length_kind == dfdl_core::schema::types::LengthKind::Implicit
-            && resolved_props.input_value_calc_prop.is_none()
-        {
-            if let CompiledType::Simple(ref st) = compiled_type {
-                // Use the raw XSD type name for diagnostics when available (for example, on
-                // element declarations), falling back to the canonical XSD local name for `st`
-                // (for example, on anonymous inline simpleType restrictions).
-                let type_name = if !clean_type_name.is_empty() {
-                    clean_type_name
-                } else {
-                    match st {
-                        // Arbitrary-precision decimal & integer family.
-                        dfdl_core::infoset::DfdlSimpleType::Decimal => "decimal",
-                        dfdl_core::infoset::DfdlSimpleType::Integer => "integer",
-                        dfdl_core::infoset::DfdlSimpleType::NonNegativeInteger => {
-                            "nonNegativeInteger"
+    // DFDL §12.3.2: validate `lengthKind="implicit"` for physical (non-`inputValueCalc`) simple types
+    // and backfill `resolved_props.length` from XML Schema length facets where applicable.
+    if resolved_props.length_kind == dfdl_sir::types::LengthKind::Implicit
+        && resolved_props.input_value_calc_prop.is_none()
+    {
+        if let CompiledType::Simple(ref st) = compiled_type {
+            // Use the raw XSD type name for diagnostics when available (for example, on
+            // element declarations), falling back to the canonical XSD local name for `st`
+            // (for example, on anonymous inline simpleType restrictions).
+            let type_name = if !clean_type_name.is_empty() {
+                clean_type_name
+            } else {
+                match st {
+                    // Arbitrary-precision decimal & integer family.
+                    dfdl_core::infoset::DfdlSimpleType::Decimal => "decimal",
+                    dfdl_core::infoset::DfdlSimpleType::Integer => "integer",
+                    dfdl_core::infoset::DfdlSimpleType::NonNegativeInteger => "nonNegativeInteger",
+                    // IEEE-754 floating-point types.
+                    dfdl_core::infoset::DfdlSimpleType::Double => "double",
+                    dfdl_core::infoset::DfdlSimpleType::Float => "float",
+                    // Signed fixed-width binary integer types.
+                    dfdl_core::infoset::DfdlSimpleType::Int => "int",
+                    dfdl_core::infoset::DfdlSimpleType::Long => "long",
+                    dfdl_core::infoset::DfdlSimpleType::Short => "short",
+                    dfdl_core::infoset::DfdlSimpleType::Byte => "byte",
+                    // Unsigned fixed-width binary integer types.
+                    dfdl_core::infoset::DfdlSimpleType::UnsignedLong => "unsignedLong",
+                    dfdl_core::infoset::DfdlSimpleType::UnsignedInt => "unsignedInt",
+                    dfdl_core::infoset::DfdlSimpleType::UnsignedShort => "unsignedShort",
+                    dfdl_core::infoset::DfdlSimpleType::UnsignedByte => "unsignedByte",
+                    // Character, opaque byte, and logical boolean types.
+                    dfdl_core::infoset::DfdlSimpleType::String => "string",
+                    dfdl_core::infoset::DfdlSimpleType::HexBinary => "hexBinary",
+                    dfdl_core::infoset::DfdlSimpleType::Boolean => "boolean",
+                    // ISO calendar / temporal types.
+                    dfdl_core::infoset::DfdlSimpleType::Date => "date",
+                    dfdl_core::infoset::DfdlSimpleType::Time => "time",
+                    dfdl_core::infoset::DfdlSimpleType::DateTime => "dateTime",
+                }
+            };
+
+            if resolved_props.representation == dfdl_sir::types::Representation::Text {
+                // Under `representation="text"`, `lengthKind="implicit"` is only valid for
+                // calendar types (length comes from `calendarPattern`) and constrained/emptyable `xs:string`.
+                let is_valid_implicit = match st {
+                    // Text numbers have no intrinsic fixed character length in DFDL §12.3.2.
+                    dfdl_core::infoset::DfdlSimpleType::Decimal
+                    | dfdl_core::infoset::DfdlSimpleType::Integer
+                    | dfdl_core::infoset::DfdlSimpleType::NonNegativeInteger
+                    | dfdl_core::infoset::DfdlSimpleType::Long
+                    | dfdl_core::infoset::DfdlSimpleType::Int
+                    | dfdl_core::infoset::DfdlSimpleType::Short
+                    | dfdl_core::infoset::DfdlSimpleType::Byte
+                    | dfdl_core::infoset::DfdlSimpleType::UnsignedLong
+                    | dfdl_core::infoset::DfdlSimpleType::UnsignedInt
+                    | dfdl_core::infoset::DfdlSimpleType::UnsignedShort
+                    | dfdl_core::infoset::DfdlSimpleType::UnsignedByte
+                    | dfdl_core::infoset::DfdlSimpleType::Double
+                    | dfdl_core::infoset::DfdlSimpleType::Float => false,
+                    // Text calendars derive their implicit length from `dfdl:calendarPattern`.
+                    dfdl_core::infoset::DfdlSimpleType::Date
+                    | dfdl_core::infoset::DfdlSimpleType::Time
+                    | dfdl_core::infoset::DfdlSimpleType::DateTime => true,
+                    // Text booleans require explicit, pattern, or delimited length.
+                    dfdl_core::infoset::DfdlSimpleType::Boolean => false,
+                    dfdl_core::infoset::DfdlSimpleType::String => {
+                        // Equal `minLength` and `maxLength` facets behave identically to `xs:length`
+                        // by pinning the string to a single exact character/byte count.
+                        let has_fixed_facets = match (
+                            resolved_props.facets.min_length,
+                            resolved_props.facets.max_length,
+                        ) {
+                            (Some(min), Some(max)) => min == max,
+                            _ => false,
+                        };
+                        // Populate `resolved_props.length` from `xs:length` or `xs:maxLength`
+                        // when no explicit `dfdl:length` was given.
+                        // Note: `xs:length` takes precedence over `xs:maxLength` via `.or(...)`.
+                        if (has_fixed_facets
+                            || resolved_props.facets.max_length.is_some()
+                            || resolved_props.facets.length.is_some())
+                            && resolved_props.length.is_none()
+                        {
+                            resolved_props.length = resolved_props
+                                .facets
+                                .length
+                                .or(resolved_props.facets.max_length);
                         }
-                        // IEEE-754 floating-point types.
-                        dfdl_core::infoset::DfdlSimpleType::Double => "double",
-                        dfdl_core::infoset::DfdlSimpleType::Float => "float",
-                        // Signed fixed-width binary integer types.
-                        dfdl_core::infoset::DfdlSimpleType::Int => "int",
-                        dfdl_core::infoset::DfdlSimpleType::Long => "long",
-                        dfdl_core::infoset::DfdlSimpleType::Short => "short",
-                        dfdl_core::infoset::DfdlSimpleType::Byte => "byte",
-                        // Unsigned fixed-width binary integer types.
-                        dfdl_core::infoset::DfdlSimpleType::UnsignedLong => "unsignedLong",
-                        dfdl_core::infoset::DfdlSimpleType::UnsignedInt => "unsignedInt",
-                        dfdl_core::infoset::DfdlSimpleType::UnsignedShort => "unsignedShort",
-                        dfdl_core::infoset::DfdlSimpleType::UnsignedByte => "unsignedByte",
-                        // Character, opaque byte, and logical boolean types.
-                        dfdl_core::infoset::DfdlSimpleType::String => "string",
-                        dfdl_core::infoset::DfdlSimpleType::HexBinary => "hexBinary",
-                        dfdl_core::infoset::DfdlSimpleType::Boolean => "boolean",
-                        // ISO calendar / temporal types.
-                        dfdl_core::infoset::DfdlSimpleType::Date => "date",
-                        dfdl_core::infoset::DfdlSimpleType::Time => "time",
-                        dfdl_core::infoset::DfdlSimpleType::DateTime => "dateTime",
-                    }
-                };
-
-                if resolved_props.representation == dfdl_core::schema::types::Representation::Text {
-                    // Under `representation="text"`, `lengthKind="implicit"` is only valid for
-                    // calendar types (length comes from `calendarPattern`) and constrained/emptyable `xs:string`.
-                    let is_valid_implicit = match st {
-                        // Text numbers have no intrinsic fixed character length in DFDL §12.3.2.
-                        dfdl_core::infoset::DfdlSimpleType::Decimal
-                        | dfdl_core::infoset::DfdlSimpleType::Integer
-                        | dfdl_core::infoset::DfdlSimpleType::NonNegativeInteger
-                        | dfdl_core::infoset::DfdlSimpleType::Long
-                        | dfdl_core::infoset::DfdlSimpleType::Int
-                        | dfdl_core::infoset::DfdlSimpleType::Short
-                        | dfdl_core::infoset::DfdlSimpleType::Byte
-                        | dfdl_core::infoset::DfdlSimpleType::UnsignedLong
-                        | dfdl_core::infoset::DfdlSimpleType::UnsignedInt
-                        | dfdl_core::infoset::DfdlSimpleType::UnsignedShort
-                        | dfdl_core::infoset::DfdlSimpleType::UnsignedByte
-                        | dfdl_core::infoset::DfdlSimpleType::Double
-                        | dfdl_core::infoset::DfdlSimpleType::Float => false,
-                        // Text calendars derive their implicit length from `dfdl:calendarPattern`.
-                        dfdl_core::infoset::DfdlSimpleType::Date
-                        | dfdl_core::infoset::DfdlSimpleType::Time
-                        | dfdl_core::infoset::DfdlSimpleType::DateTime => true,
-                        // Text booleans require explicit, pattern, or delimited length.
-                        dfdl_core::infoset::DfdlSimpleType::Boolean => false,
-                        dfdl_core::infoset::DfdlSimpleType::String => {
-                            // Equal `minLength` and `maxLength` facets behave identically to `xs:length`
-                            // by pinning the string to a single exact character/byte count.
-                            let has_fixed_facets = match (
-                                resolved_props.facets.min_length,
-                                resolved_props.facets.max_length,
-                            ) {
-                                (Some(min), Some(max)) => min == max,
-                                _ => false,
-                            };
-                            // Populate `resolved_props.length` from `xs:length` or `xs:maxLength`
-                            // when no explicit `dfdl:length` was given.
-                            // Note: `xs:length` takes precedence over `xs:maxLength` via `.or(...)`.
-                            if (has_fixed_facets
-                                || resolved_props.facets.max_length.is_some()
-                                || resolved_props.facets.length.is_some())
-                                && resolved_props.length.is_none()
-                            {
-                                resolved_props.length = resolved_props
-                                    .facets
-                                    .length
-                                    .or(resolved_props.facets.max_length);
-                            }
-                            // Byte-measured implicit string lengths require a single-byte fixed-width encoding
-                            // (reject UTF-8/variable-width as well as UTF-16/UTF-32 fixed multi-byte encodings,
-                            // because `lengthUnits="bytes"` cannot guarantee whole code-unit alignment).
-                            if resolved_props.length_units == dfdl_core::schema::types::LengthUnits::Bytes
-                                && (dfdl_core::encoding::is_variable_width_encoding(resolved_props.encoding)
-                                    || matches!(
-                                        resolved_props.encoding,
-                                        dfdl_core::encoding::EncodingKind::Utf16Be
-                                            | dfdl_core::encoding::EncodingKind::Utf16Le
-                                            | dfdl_core::encoding::EncodingKind::Utf32Be
-                                            | dfdl_core::encoding::EncodingKind::Utf32Le
-                                    ))
-                            {
-                                let msg = alloc::format!(
+                        // Byte-measured implicit string lengths require a single-byte fixed-width encoding
+                        // (reject UTF-8/variable-width as well as UTF-16/UTF-32 fixed multi-byte encodings,
+                        // because `lengthUnits="bytes"` cannot guarantee whole code-unit alignment).
+                        if resolved_props.length_units == dfdl_sir::types::LengthUnits::Bytes
+                            && (dfdl_core::encoding::is_variable_width_encoding(
+                                resolved_props.encoding,
+                            ) || resolved_props.encoding.is_utf16()
+                                || resolved_props.encoding.is_utf32())
+                        {
+                            let msg = alloc::format!(
                                     "Schema Definition Error: dfdl:lengthKind='implicit' with dfdl:lengthUnits='bytes' for xs:string requires a single-byte fixed-width encoding, not '{}' on element '{}'",
                                     resolved_props.encoding,
                                     elem.name.local_name
                                 );
-                                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
-                            }
-                            // For physical `xs:string` with `lengthKind="implicit"`:
-                            // - Fixed length (`xs:length` or `minLength == maxLength`) is always allowed.
-                            // - Unbounded strings (`minLength` and `maxLength` both absent) are allowed only when
-                            //   delimited (`initiator`/`terminator`/`separator`), optional (`minOccurs == 0`), or
-                            //   nillable (allowing empty/nil content to establish an implicit boundary).
-                            // - Half-bounded strings (`minLength` only, or `maxLength` > `minLength` without
-                            //   `xs:length`) cannot determine an implicit length and are rejected.
-                            // - Note: `nillable` is checked on both `effective_elem_props` and `elem.is_nillable`
-                            //   for consistency across inline declarations and element references.
-                            has_fixed_facets
-                                || resolved_props.facets.length.is_some()
-                                || (resolved_props.facets.min_length.is_none()
-                                    && resolved_props.facets.max_length.is_none()
-                                    && (resolved_props.initiator_prop.is_some()
-                                        || resolved_props.terminator_prop.is_some()
-                                        || resolved_props.separator_prop.is_some()
-                                        || elem.min_occurs == 0
-                                        || args.effective_elem_props.get_property("nillable") == Some("true")
-                                        || elem.is_nillable))
+                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
                         }
-                        // `xs:hexBinary` is forced to `Binary` above, so `Text` is unreachable here.
-                        dfdl_core::infoset::DfdlSimpleType::HexBinary => false,
-                    };
-                    // Emit a type- and element-specific Schema Definition Error if implicit text length
-                    // is invalid for this simple type or facet/framing configuration.
-                    if !is_valid_implicit {
-                        let msg = alloc::format!(
+                        // For physical `xs:string` with `lengthKind="implicit"`:
+                        // - Fixed length (`xs:length` or `minLength == maxLength`) is always allowed.
+                        // - Unbounded strings (`minLength` and `maxLength` both absent) are allowed only when
+                        //   delimited (`initiator`/`terminator`/`separator`), optional (`minOccurs == 0`), or
+                        //   nillable (allowing empty/nil content to establish an implicit boundary).
+                        // - Half-bounded strings (`minLength` only, or `maxLength` > `minLength` without
+                        //   `xs:length`) cannot determine an implicit length and are rejected.
+                        // - Note: `nillable` is checked on both `effective_elem_props` and `elem.is_nillable`
+                        //   for consistency across inline declarations and element references.
+                        has_fixed_facets
+                            || resolved_props.facets.length.is_some()
+                            || (resolved_props.facets.min_length.is_none()
+                                && resolved_props.facets.max_length.is_none()
+                                && (resolved_props.initiator_prop.is_some()
+                                    || resolved_props.terminator_prop.is_some()
+                                    || resolved_props.separator_prop.is_some()
+                                    || elem.min_occurs == 0
+                                    || args.effective_elem_props.get_property("nillable")
+                                        == Some("true")
+                                    || elem.is_nillable))
+                    }
+                    // `xs:hexBinary` is forced to `Binary` above, so `Text` is unreachable here.
+                    dfdl_core::infoset::DfdlSimpleType::HexBinary => false,
+                };
+                // Emit a type- and element-specific Schema Definition Error if implicit text length
+                // is invalid for this simple type or facet/framing configuration.
+                if !is_valid_implicit {
+                    let msg = alloc::format!(
                             "Schema Definition Error: Type '{}': lengthKind='implicit' is not allowed with representation='text' on element '{}'",
                             type_name,
                             elem.name.local_name
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
-                    }
-                } else if resolved_props.representation
-                    == dfdl_core::schema::types::Representation::Binary
-                    && matches!(st, dfdl_core::infoset::DfdlSimpleType::HexBinary)
+                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                }
+            } else if resolved_props.representation == dfdl_sir::types::Representation::Binary
+                && matches!(st, dfdl_core::infoset::DfdlSimpleType::HexBinary)
+            {
+                // For binary `xs:hexBinary` with `lengthKind="implicit"`, mirror the string
+                // facet-length resolution rules (in bytes): fixed/exact facet length or
+                // unbounded with framing/optionality/nillability.
+                // Equal `minLength` and `maxLength` facets act as an implicit fixed byte length.
+                let has_fixed_facets = match (
+                    resolved_props.facets.min_length,
+                    resolved_props.facets.max_length,
+                ) {
+                    (Some(min), Some(max)) => min == max,
+                    _ => false,
+                };
+                // Backfill `resolved_props.length` from `xs:length` or `xs:maxLength` (in bytes)
+                // when no explicit `dfdl:length` was configured (`xs:length` takes precedence).
+                if (has_fixed_facets
+                    || resolved_props.facets.max_length.is_some()
+                    || resolved_props.facets.length.is_some())
+                    && resolved_props.length.is_none()
                 {
-                    // For binary `xs:hexBinary` with `lengthKind="implicit"`, mirror the string
-                    // facet-length resolution rules (in bytes): fixed/exact facet length or
-                    // unbounded with framing/optionality/nillability.
-                    // Equal `minLength` and `maxLength` facets act as an implicit fixed byte length.
-                    let has_fixed_facets = match (
-                        resolved_props.facets.min_length,
-                        resolved_props.facets.max_length,
-                    ) {
-                        (Some(min), Some(max)) => min == max,
-                        _ => false,
-                    };
-                    // Backfill `resolved_props.length` from `xs:length` or `xs:maxLength` (in bytes)
-                    // when no explicit `dfdl:length` was configured (`xs:length` takes precedence).
-                    if (has_fixed_facets
-                        || resolved_props.facets.max_length.is_some()
-                        || resolved_props.facets.length.is_some())
-                        && resolved_props.length.is_none()
-                    {
-                        resolved_props.length = resolved_props
-                            .facets
-                            .length
-                            .or(resolved_props.facets.max_length);
-                    }
-                    // Reject unbounded `xs:hexBinary` with `lengthKind="implicit"` unless framed or
-                    // capable of empty/nil representation (`minOccurs == 0` or `nillable`).
-                    // Check both the property store `"nillable"` attribute and `elem.is_nillable`
-                    // so inherited/ref nillability is respected consistently.
-                    // Delimited `xs:hexBinary` determines end-of-data from its initiator/terminator/separator.
-                    let valid_hex_implicit = has_fixed_facets
-                        || resolved_props.facets.length.is_some()
-                        || (resolved_props.facets.min_length.is_none()
-                            && resolved_props.facets.max_length.is_none()
-                            && (resolved_props.initiator_prop.is_some()
-                                || resolved_props.terminator_prop.is_some()
-                                || resolved_props.separator_prop.is_some()
-                                || elem.min_occurs == 0
-                                || args.effective_elem_props.get_property("nillable") == Some("true")
-                                || elem.is_nillable));
-                    // Fail compilation if binary `hexBinary` has neither facet-fixed nor delimited length.
-                    if !valid_hex_implicit {
-                        let msg = alloc::format!(
+                    resolved_props.length = resolved_props
+                        .facets
+                        .length
+                        .or(resolved_props.facets.max_length);
+                }
+                // Reject unbounded `xs:hexBinary` with `lengthKind="implicit"` unless framed or
+                // capable of empty/nil representation (`minOccurs == 0` or `nillable`).
+                // Check both the property store `"nillable"` attribute and `elem.is_nillable`
+                // so inherited/ref nillability is respected consistently.
+                // Delimited `xs:hexBinary` determines end-of-data from its initiator/terminator/separator.
+                let valid_hex_implicit = has_fixed_facets
+                    || resolved_props.facets.length.is_some()
+                    || (resolved_props.facets.min_length.is_none()
+                        && resolved_props.facets.max_length.is_none()
+                        && (resolved_props.initiator_prop.is_some()
+                            || resolved_props.terminator_prop.is_some()
+                            || resolved_props.separator_prop.is_some()
+                            || elem.min_occurs == 0
+                            || args.effective_elem_props.get_property("nillable") == Some("true")
+                            || elem.is_nillable));
+                // Fail compilation if binary `hexBinary` has neither facet-fixed nor delimited length.
+                if !valid_hex_implicit {
+                    let msg = alloc::format!(
                             "Schema Definition Error: Length of binary data 'hexBinary' cannot be determined implicitly on element '{}'",
                             elem.name.local_name
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
-                    }
-                } else if resolved_props.representation
-                    == dfdl_core::schema::types::Representation::Binary
-                    && matches!(
-                        st,
-                        dfdl_core::infoset::DfdlSimpleType::Decimal
-                            | dfdl_core::infoset::DfdlSimpleType::Integer
-                            | dfdl_core::infoset::DfdlSimpleType::NonNegativeInteger
-                    )
-                    && resolved_props.binary_number_rep
-                        == dfdl_core::schema::types::BinaryNumberRep::Binary
-                {
-                    // Arbitrary-precision binary integers/decimals (`binaryNumberRep="binary"`)
-                    // have no fixed bit width in DFDL §13.7 and thus cannot use `lengthKind="implicit"`.
-                    // (Fixed-width binary integers such as `xs:int`/`xs:long` and BCD/packed
-                    // representations remain allowed or are checked in `repr_checks`.)
-                    let msg = alloc::format!(
+                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                }
+            } else if resolved_props.representation == dfdl_sir::types::Representation::Binary
+                && matches!(
+                    st,
+                    dfdl_core::infoset::DfdlSimpleType::Decimal
+                        | dfdl_core::infoset::DfdlSimpleType::Integer
+                        | dfdl_core::infoset::DfdlSimpleType::NonNegativeInteger
+                )
+                && resolved_props.binary_number_rep == dfdl_sir::types::BinaryNumberRep::Binary
+            {
+                // Arbitrary-precision binary integers/decimals (`binaryNumberRep="binary"`)
+                // have no fixed bit width in DFDL §13.7 and thus cannot use `lengthKind="implicit"`.
+                // (Fixed-width binary integers such as `xs:int`/`xs:long` and BCD/packed
+                // representations remain allowed or are checked in `repr_checks`.)
+                let msg = alloc::format!(
                         "Schema Definition Error: Length of binary data '{}' cannot be determined implicitly.",
                         type_name
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
-                }
+                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
             }
         }
-
-        // All post-resolution `repType`, facet, alignment, and implicit-length invariants passed.
-        Ok(())
     }
+
+    // All post-resolution `repType`, facet, alignment, and implicit-length invariants passed.
+    Ok(())
 }

@@ -78,7 +78,11 @@ impl Layer for MockTwoByteSwap {
     ///
     /// - [DFDL 1.0 §7.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570090)
     /// - [Apache Daffodil Layers](https://daffodil.apache.org/layers/)
-    fn parse_wrap(&self, raw_bytes: &[u8], ctx: &mut LayerParseContext<'_>) -> DFDLResult<LayerParseInput> {
+    fn parse_wrap(
+        &self,
+        raw_bytes: &[u8],
+        ctx: &mut LayerParseContext<'_>,
+    ) -> DFDLResult<LayerParseInput> {
         // Read the optional string variable controlling strict 16-bit word alignment.
         let req = ctx
             .variable_map
@@ -124,7 +128,11 @@ impl Layer for MockTwoByteSwap {
     ///
     /// - [DFDL 1.0 §12](https://daffodil.apache.org/docs/dfdl/#_Toc62570143)
     /// - [Apache Daffodil Layers](https://daffodil.apache.org/layers/)
-    fn unparse_transform(&self, buffer: &mut Vec<u8>, ctx: &mut LayerUnparseContext<'_>) -> DFDLResult<()> {
+    fn unparse_transform(
+        &self,
+        buffer: &mut Vec<u8>,
+        ctx: &mut LayerUnparseContext<'_>,
+    ) -> DFDLResult<()> {
         // Read the optional string variable controlling strict 16-bit word alignment.
         let req = ctx
             .variable_map
@@ -196,12 +204,19 @@ impl Layer for MockBombOutLayer {
     ///
     /// - [DFDL 1.0 §2](https://daffodil.apache.org/docs/dfdl/#_Toc62570045)
     /// - [Apache Daffodil Layers](https://daffodil.apache.org/layers/)
-    fn parse_wrap(&self, _raw: &[u8], ctx: &mut LayerParseContext<'_>) -> DFDLResult<LayerParseInput> {
+    fn parse_wrap(
+        &self,
+        _raw: &[u8],
+        ctx: &mut LayerParseContext<'_>,
+    ) -> DFDLResult<LayerParseInput> {
         // Inspect the target failure phase (`"read"` vs `"write"`).
-        let bw = ctx.variable_map.get_variable("bombWhere").and_then(|v| match v {
-            DfdlValue::String(s) => Some(s.clone()),
-            _ => None,
-        });
+        let bw = ctx
+            .variable_map
+            .get_variable("bombWhere")
+            .and_then(|v| match v {
+                DfdlValue::String(s) => Some(s.clone()),
+                _ => None,
+            });
         // Determine error severity: `"RSDE"` for Runtime Schema Definition Error, default `"PE"` for Processing Error.
         let bh = ctx
             .variable_map
@@ -267,12 +282,19 @@ impl Layer for MockBombOutLayer {
     ///
     /// - [DFDL 1.0 §2](https://daffodil.apache.org/docs/dfdl/#_Toc62570045)
     /// - [Apache Daffodil Layers](https://daffodil.apache.org/layers/)
-    fn unparse_transform(&self, _buf: &mut Vec<u8>, ctx: &mut LayerUnparseContext<'_>) -> DFDLResult<()> {
+    fn unparse_transform(
+        &self,
+        _buf: &mut Vec<u8>,
+        ctx: &mut LayerUnparseContext<'_>,
+    ) -> DFDLResult<()> {
         // Inspect the target failure phase (`"read"` vs `"write"`).
-        let bw = ctx.variable_map.get_variable("bombWhere").and_then(|v| match v {
-            DfdlValue::String(s) => Some(s.clone()),
-            _ => None,
-        });
+        let bw = ctx
+            .variable_map
+            .get_variable("bombWhere")
+            .and_then(|v| match v {
+                DfdlValue::String(s) => Some(s.clone()),
+                _ => None,
+            });
         // Determine error severity: `"RSDE"` for Runtime Schema Definition Error, default `"PE"` for Processing Error.
         let bh = ctx
             .variable_map
@@ -330,7 +352,11 @@ impl Layer for MockStlOk1 {
     /// # Returns
     ///
     /// Always returns `Ok(())`.
-    fn unparse_transform(&self, _buf: &mut Vec<u8>, _ctx: &mut LayerUnparseContext<'_>) -> DFDLResult<()> {
+    fn unparse_transform(
+        &self,
+        _buf: &mut Vec<u8>,
+        _ctx: &mut LayerUnparseContext<'_>,
+    ) -> DFDLResult<()> {
         Ok(())
     }
 }
@@ -374,7 +400,11 @@ impl Layer for MockBoundaryMarkLayer {
     /// # Normative References
     ///
     /// - [Apache Daffodil Layers](https://daffodil.apache.org/layers/)
-    fn parse_wrap(&self, raw: &[u8], ctx: &mut LayerParseContext<'_>) -> DFDLResult<LayerParseInput> {
+    fn parse_wrap(
+        &self,
+        raw: &[u8],
+        ctx: &mut LayerParseContext<'_>,
+    ) -> DFDLResult<LayerParseInput> {
         // Resolve the boundary mark string from variables, defaulting to `"//"` for test fixtures.
         let boundary_mark = ctx
             .variable_map
@@ -414,7 +444,11 @@ impl Layer for MockBoundaryMarkLayer {
     /// # Normative References
     ///
     /// - [Apache Daffodil Layers](https://daffodil.apache.org/layers/)
-    fn unparse_transform(&self, buf: &mut Vec<u8>, ctx: &mut LayerUnparseContext<'_>) -> DFDLResult<()> {
+    fn unparse_transform(
+        &self,
+        buf: &mut Vec<u8>,
+        ctx: &mut LayerUnparseContext<'_>,
+    ) -> DFDLResult<()> {
         // Resolve the boundary mark bytes from `variable_map`, falling back to `b"##"`.
         let mark = ctx
             .variable_map
@@ -470,7 +504,11 @@ impl Layer for MockCheckDigitLayer {
     ///
     /// - [DFDL 1.0 §2](https://daffodil.apache.org/docs/dfdl/#_Toc62570045)
     /// - [Apache Daffodil Layers](https://daffodil.apache.org/layers/)
-    fn parse_wrap(&self, raw: &[u8], ctx: &mut LayerParseContext<'_>) -> DFDLResult<LayerParseInput> {
+    fn parse_wrap(
+        &self,
+        raw: &[u8],
+        ctx: &mut LayerParseContext<'_>,
+    ) -> DFDLResult<LayerParseInput> {
         // Extract positive integer `length` in bytes from supported DFDL numeric types; default to 10.
         let layer_len = ctx
             .variable_map
@@ -488,7 +526,10 @@ impl Layer for MockCheckDigitLayer {
         if raw.len() < layer_len {
             return Err(DFDLError::new(
                 DFDLErrorKind::Parse,
-                &alloc::format!("Parse Error: Insufficient data for checkDigit layer: expected {} bytes", layer_len),
+                &alloc::format!(
+                    "Parse Error: Insufficient data for checkDigit layer: expected {} bytes",
+                    layer_len
+                ),
             ));
         }
         Ok(LayerParseInput::InPlace {
@@ -507,7 +548,11 @@ impl Layer for MockCheckDigitLayer {
     /// # Returns
     ///
     /// Always returns `Ok(())`.
-    fn unparse_transform(&self, _buf: &mut Vec<u8>, _ctx: &mut LayerUnparseContext<'_>) -> DFDLResult<()> {
+    fn unparse_transform(
+        &self,
+        _buf: &mut Vec<u8>,
+        _ctx: &mut LayerUnparseContext<'_>,
+    ) -> DFDLResult<()> {
         Ok(())
     }
 }
@@ -543,7 +588,11 @@ impl Layer for MockIpv4Layer {
     /// # Errors
     ///
     /// Returns `DFDLErrorKind::Parse` when fewer than 20 bytes are available.
-    fn parse_wrap(&self, raw: &[u8], _ctx: &mut LayerParseContext<'_>) -> DFDLResult<LayerParseInput> {
+    fn parse_wrap(
+        &self,
+        raw: &[u8],
+        _ctx: &mut LayerParseContext<'_>,
+    ) -> DFDLResult<LayerParseInput> {
         // Require at least 20 bytes (standard IPv4 header without options).
         if raw.len() < 20 {
             return Err(DFDLError::new(
@@ -567,7 +616,11 @@ impl Layer for MockIpv4Layer {
     /// # Returns
     ///
     /// Always returns `Ok(())`.
-    fn unparse_transform(&self, _buf: &mut Vec<u8>, _ctx: &mut LayerUnparseContext<'_>) -> DFDLResult<()> {
+    fn unparse_transform(
+        &self,
+        _buf: &mut Vec<u8>,
+        _ctx: &mut LayerUnparseContext<'_>,
+    ) -> DFDLResult<()> {
         Ok(())
     }
 }
@@ -598,7 +651,11 @@ impl Layer for MockGzipLayer {
     /// # Returns
     ///
     /// Always returns `Ok(())`.
-    fn unparse_transform(&self, _buf: &mut Vec<u8>, _ctx: &mut LayerUnparseContext<'_>) -> DFDLResult<()> {
+    fn unparse_transform(
+        &self,
+        _buf: &mut Vec<u8>,
+        _ctx: &mut LayerUnparseContext<'_>,
+    ) -> DFDLResult<()> {
         Ok(())
     }
 }
@@ -629,7 +686,11 @@ impl Layer for MockBase64Layer {
     /// # Returns
     ///
     /// Always returns `Ok(())`.
-    fn unparse_transform(&self, _buf: &mut Vec<u8>, _ctx: &mut LayerUnparseContext<'_>) -> DFDLResult<()> {
+    fn unparse_transform(
+        &self,
+        _buf: &mut Vec<u8>,
+        _ctx: &mut LayerUnparseContext<'_>,
+    ) -> DFDLResult<()> {
         Ok(())
     }
 }
@@ -692,7 +753,11 @@ impl Layer for MockIdentityTransformedLayer {
     /// # Returns
     ///
     /// Always returns `Ok(())`.
-    fn unparse_transform(&self, _buf: &mut Vec<u8>, _ctx: &mut LayerUnparseContext<'_>) -> DFDLResult<()> {
+    fn unparse_transform(
+        &self,
+        _buf: &mut Vec<u8>,
+        _ctx: &mut LayerUnparseContext<'_>,
+    ) -> DFDLResult<()> {
         Ok(())
     }
 }

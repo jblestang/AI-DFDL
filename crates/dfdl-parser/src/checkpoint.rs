@@ -26,7 +26,7 @@
 //! - [DFDL 1.0 §16](https://daffodil.apache.org/docs/dfdl/#_Toc62570198) (Arrays and Optional Elements)
 
 use super::{ParserEngine, PointOfUncertainty, PouKind};
-use dfdl_core::error::DFDLResult;
+use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::infoset::InfosetBuilder;
 
 /// Allocation-free composite checkpoint capturing parser backtracking state across bitstream
@@ -181,14 +181,14 @@ impl<'a> ParserEngine<'a> {
             // Snapshot variable-map stack depth and mutation log cursor.
             vmap_cp: self.checkpoint_variable_map(),
             // Snapshot diagnostic and warning log lengths plus dropped-error counter.
-            val_err_cp: self.validation_errors.len(),
-            val_err_dropped_cp: self.validation_errors_dropped,
-            warn_cp: self.warnings.len(),
+            val_err_cp: self.diagnostics.errors.len(),
+            val_err_dropped_cp: self.diagnostics.errors_dropped,
+            warn_cp: self.diagnostics.warnings.len(),
             // Snapshot enclosing delimiter, terminator, complex-element, and PoU stack depths.
-            delims_cp: self.in_scope_delimiters.len(),
-            terms_cp: self.in_scope_terminators.len(),
+            delims_cp: self.delim_scope.in_scope_delimiters.len(),
+            terms_cp: self.delim_scope.in_scope_terminators.len(),
             enc_cp: self.enclosing_complex_elements.len(),
-            pou_depth: self.pou_stack.len(),
+            pou_depth: self.pou.len(),
             // Snapshot nilled-element terminator suppression flag.
             suppress_own_terminator: self.suppress_own_terminator,
         }
@@ -214,8 +214,8 @@ impl<'a> ParserEngine<'a> {
     #[inline]
     pub(crate) fn begin_pou(&mut self, kind: PouKind) -> PouToken {
         // Record pre-push depth so end_pou can always restore the exact stack boundary.
-        let prev_len = self.pou_stack.len();
-        self.pou_stack.push(PointOfUncertainty {
+        let prev_len = self.pou.len();
+        self.pou.push(PointOfUncertainty {
             kind,
             is_discriminated: false,
         });
@@ -242,7 +242,7 @@ impl<'a> ParserEngine<'a> {
     /// - [DFDL 1.0 §9.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570125)
     #[inline]
     pub(crate) fn is_pou_discriminated(&self, token: PouToken) -> bool {
-        self.pou_stack
+        self.pou.stack
             .get(token.prev_len)
             .is_some_and(|p| p.is_discriminated)
     }
@@ -268,7 +268,7 @@ impl<'a> ParserEngine<'a> {
     pub(crate) fn end_pou(&mut self, token: PouToken) -> bool {
         // Capture discrimination status before truncating the frame and any nested children.
         let discriminated = self.is_pou_discriminated(token);
-        self.pou_stack.truncate(token.prev_len);
+        self.pou.truncate(token.prev_len);
         discriminated
     }
 
@@ -332,6 +332,27 @@ impl<'a> ParserEngine<'a> {
         cp: &ParseCheckpoint,
         mode: RollbackMode,
     ) -> DFDLResult<()> {
+        // Compute rewind distance before moving the reader so `max_backtrack_bytes` is
+        // enforced deterministically on every reader-rewinding rollback mode.
+        let cur_bit_pos = self.reader.position().0;
+        let target_bit_pos = match mode {
+            RollbackMode::Full
+            | RollbackMode::FullResetBitOrder
+            | RollbackMode::PreserveVariables => Some(cp.reader_cp.bit_position.0),
+            RollbackMode::ToReaderPosResetBitOrder(pos) => Some(pos.bit_position.0),
+            RollbackMode::KeepReaderPos
+            | RollbackMode::KeepReaderAndVariables
+            | RollbackMode::FatalPreserveDiagnostics => None,
+        };
+        let backtrack_overflow = target_bit_pos.and_then(|target| {
+            if cur_bit_pos > target {
+                let rewind_bytes = cur_bit_pos.saturating_sub(target).div_ceil(8);
+                if rewind_bytes > self.limits.max_backtrack_bytes {
+                    return Some(rewind_bytes);
+                }
+            }
+            None
+        });
         match mode {
             // Standard full rollback: restore all parser state without altering active BitOrder.
             RollbackMode::Full => {
@@ -388,6 +409,15 @@ impl<'a> ParserEngine<'a> {
                 self.rollback_scope_stacks(cp);
             }
         }
+        // Surface limit violations only after rolling back so parser state remains consistent.
+        if let Some(rewind_bytes) = backtrack_overflow {
+            let msg = alloc::format!(
+                "Implementation Limit: backtracking window of {} bytes exceeds max_backtrack_bytes ({})",
+                rewind_bytes,
+                self.limits.max_backtrack_bytes
+            );
+            return Err(DFDLError::new(DFDLErrorKind::ImplementationLimit, &msg));
+        }
         Ok(())
     }
 
@@ -401,9 +431,9 @@ impl<'a> ParserEngine<'a> {
     /// - `cp`: Checkpoint whose `val_err_cp`, `val_err_dropped_cp`, and `warn_cp` are applied.
     #[inline]
     pub(crate) fn rollback_diagnostics(&mut self, cp: &ParseCheckpoint) {
-        self.validation_errors.truncate(cp.val_err_cp);
-        self.validation_errors_dropped = cp.val_err_dropped_cp;
-        self.warnings.truncate(cp.warn_cp);
+        self.diagnostics.errors.truncate(cp.val_err_cp);
+        self.diagnostics.errors_dropped = cp.val_err_dropped_cp;
+        self.diagnostics.warnings.truncate(cp.warn_cp);
     }
 
     /// Truncates delimiter, terminator, enclosing-complex-element, and PoU scope stacks back to
@@ -415,10 +445,10 @@ impl<'a> ParserEngine<'a> {
     ///   `suppress_own_terminator` flag are restored.
     #[inline]
     pub(crate) fn rollback_scope_stacks(&mut self, cp: &ParseCheckpoint) {
-        self.in_scope_delimiters.truncate(cp.delims_cp);
-        self.in_scope_terminators.truncate(cp.terms_cp);
+        self.delim_scope.in_scope_delimiters.truncate(cp.delims_cp);
+        self.delim_scope.in_scope_terminators.truncate(cp.terms_cp);
         self.enclosing_complex_elements.truncate(cp.enc_cp);
-        self.pou_stack.truncate(cp.pou_depth);
+        self.pou.truncate(cp.pou_depth);
         self.suppress_own_terminator = cp.suppress_own_terminator;
     }
 }
@@ -427,19 +457,19 @@ impl<'a> ParserEngine<'a> {
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+    use crate::tests::SliceByteSource;
     use dfdl_core::encoding::EncodingKind;
     use dfdl_core::error::{DFDLError, DFDLErrorKind};
     use dfdl_core::infoset::{DfdlSimpleType, DfdlValue};
     use dfdl_core::io::bitstream::BitReader;
     use dfdl_core::io::traits::{BitOrder, ByteOrder};
-    use crate::tests::SliceByteSource;
-    use dfdl_hir::builder::SchemaBuilder;
-    use dfdl_core::schema::types::{LengthUnits};
-    use dfdl_hir::ir::{CompiledElement, CompiledType, TermKind};
     use dfdl_core::types::QName;
+    use dfdl_hir::builder::SchemaBuilder;
+    use dfdl_hir::ir::{CompiledElement, CompiledType, TermKind};
+    use dfdl_sir::types::LengthUnits;
 
     /// Builds a minimal single-element `SemanticSchema` fixture (`root: xs:int`) for checkpoint tests.
-    fn dummy_schema() -> dfdl_core::schema::semantic::SemanticSchema {
+    fn dummy_schema() -> dfdl_sir::semantic::SemanticSchema {
         let mut b = SchemaBuilder::new();
         let r = b
             .add_term(
@@ -481,7 +511,9 @@ mod tests {
         let mid_cp = parser.reader.checkpoint();
         assert_eq!(parser.reader.read_bits(8).unwrap(), 0x22);
         // Flip bit order from MSB-first to LSB-first to test bit-order reset modes.
-        parser.reader.set_bit_order(BitOrder::LeastSignificantBitFirst);
+        parser
+            .reader
+            .set_bit_order(BitOrder::LeastSignificantBitFirst);
         // Push a speculative infoset node and mutate runtime variable `var_qn`.
         builder
             .push_simple_value_with_location(QName::local("tmp"), DfdlValue::Int(12), false, None)
@@ -491,27 +523,33 @@ mod tests {
             .set_variable(var_qn, DfdlValue::Int(99))
             .unwrap();
         // Record a validation error, dropped-error count, and runtime warning.
-        parser.validation_errors.push(DFDLError::new_static(
-            DFDLErrorKind::Validation,
-            "val",
-        ));
-        parser.validation_errors_dropped = parser.validation_errors_dropped.saturating_add(3);
-        parser.warnings.push("warn".into());
+        parser
+            .diagnostics
+            .errors
+            .push(DFDLError::new_static(DFDLErrorKind::Validation, "val"));
+        parser.diagnostics.errors_dropped = parser.diagnostics.errors_dropped.saturating_add(3);
+        parser.diagnostics.warnings.push("warn".into());
         // Push entries onto all scope stacks (delimiters, terminators, enclosing complex elements).
-        parser.in_scope_delimiters.push(dfdl_core::schema::common::InScopeDelimiter {
-            text: ",".into(),
-            ignore_case: false,
-            mirrored_in_delimiters: false,
-            encoding: EncodingKind::Ascii,
-            compiled: None,
-        });
-        parser.in_scope_terminators.push(dfdl_core::schema::common::InScopeDelimiter {
-            text: ";".into(),
-            ignore_case: false,
-            mirrored_in_delimiters: false,
-            encoding: EncodingKind::Ascii,
-            compiled: None,
-        });
+        parser
+            .delim_scope
+            .in_scope_delimiters
+            .push(dfdl_sir::common::InScopeDelimiter {
+                text: ",".into(),
+                ignore_case: false,
+                mirrored_in_delimiters: false,
+                encoding: EncodingKind::Ascii,
+                compiled: None,
+            });
+        parser
+            .delim_scope
+            .in_scope_terminators
+            .push(dfdl_sir::common::InScopeDelimiter {
+                text: ";".into(),
+                ignore_case: false,
+                mirrored_in_delimiters: false,
+                encoding: EncodingKind::Ascii,
+                compiled: None,
+            });
         parser.enclosing_complex_elements.push((
             "p".into(),
             0,
@@ -520,7 +558,7 @@ mod tests {
         ));
         // Enable terminator suppression and push a discriminated PoU frame.
         parser.suppress_own_terminator = true;
-        parser.pou_stack.push(PointOfUncertainty {
+        parser.pou.push(PointOfUncertainty {
             kind: PouKind::Choice {
                 initiated_content: false,
             },
@@ -532,14 +570,16 @@ mod tests {
     /// Instantiates a `ParserEngine` bound to `schema` and `reader` with integer variable `var_qn`
     /// initialized to `5`.
     fn setup_parser<'a>(
-        schema: &'a dfdl_core::schema::semantic::SemanticSchema,
+        schema: &'a dfdl_sir::semantic::SemanticSchema,
         reader: &'a mut BitReader<SliceByteSource<'a>>,
         var_qn: &QName,
     ) -> ParserEngine<'a> {
         let mut parser = ParserEngine::new(schema, reader);
-        parser
-            .variable_map_mut()
-            .define_variable(var_qn.clone(), DfdlSimpleType::Int, Some(DfdlValue::Int(5)));
+        parser.variable_map_mut().define_variable(
+            var_qn.clone(),
+            DfdlSimpleType::Int,
+            Some(DfdlValue::Int(5)),
+        );
         parser
     }
 
@@ -564,14 +604,14 @@ mod tests {
             });
             assert!(!parser.is_pou_discriminated(tok));
             // Simulate discriminating the outer Choice PoU, then pushing an inner Occurrence PoU.
-            parser.pou_stack[0].is_discriminated = true;
+            parser.pou.stack[0].is_discriminated = true;
             let _nested = parser.begin_pou(PouKind::Occurrence {
                 initiated_content: false,
             });
             assert!(parser.is_pou_discriminated(tok));
             // Ending the outer token must return true and truncate the leaked inner PoU frame.
             assert!(parser.end_pou(tok));
-            assert!(parser.pou_stack.is_empty());
+            assert!(parser.pou.is_empty());
         }
 
         // Phase 2: Parameterized matrix for all non-custom-cursor RollbackMode variants:
@@ -652,16 +692,16 @@ mod tests {
                     .get_variable_qname(&var_qn),
                 Some(&DfdlValue::Int(exp_var))
             );
-            assert_eq!(parser.validation_errors.len(), exp_val_errs);
+            assert_eq!(parser.diagnostics.errors.len(), exp_val_errs);
             assert_eq!(
-                parser.validation_errors_dropped,
+                parser.diagnostics.errors_dropped,
                 if exp_val_errs == 0 { 0 } else { 3 }
             );
-            assert_eq!(parser.warnings.len(), exp_warns);
-            assert!(parser.in_scope_delimiters.is_empty());
-            assert!(parser.in_scope_terminators.is_empty());
+            assert_eq!(parser.diagnostics.warnings.len(), exp_warns);
+            assert!(parser.delim_scope.in_scope_delimiters.is_empty());
+            assert!(parser.delim_scope.in_scope_terminators.is_empty());
             assert!(parser.enclosing_complex_elements.is_empty());
-            assert!(parser.pou_stack.is_empty());
+            assert!(parser.pou.is_empty());
             assert!(!parser.suppress_own_terminator);
         }
 
@@ -686,7 +726,7 @@ mod tests {
             // Assert: intermediate bit offset 8, original MSB-first bit order, and empty PoU stack.
             assert_eq!(parser.reader.position().0, 8);
             assert_eq!(parser.reader.bit_order(), BitOrder::MostSignificantBitFirst);
-            assert!(parser.pou_stack.is_empty());
+            assert!(parser.pou.is_empty());
         }
     }
 }

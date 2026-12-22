@@ -1,9 +1,9 @@
 //! HIR-to-SIR lowering for `ResolvedGroupRef`.
 
-use alloc::vec::Vec;
-use dfdl_core::schema::semantic::{EffectFlags, FramingPlan, ResolvedGroupRef};
-use dfdl_core::schema::types::{NodeId, ParseUnparsePolicy};
 use crate::ir::{CompiledTerm, TermKind};
+use alloc::vec::Vec;
+use dfdl_sir::semantic::{EffectFlags, FramingPlan, ResolvedGroupRef};
+use dfdl_sir::types::{NodeId, ParseUnparsePolicy};
 
 /// Resolves a `GroupRef` node's target chain, transparency, and hidden-context flags without risking
 /// infinite recursion on cyclic or malformed term graphs.
@@ -68,11 +68,14 @@ pub fn resolve_group_ref(
         // Transparency requires zero delimiters/skips/escape-schemes, offset-invariant alignment
         // of at most 1 bit (byte/bit alignment with no padding), and no local effects.
         let slot = cur_term.id.0 as usize;
-        let framing_clean = framings.get(slot).and_then(Option::as_ref).is_some_and(|f| {
-            f.has_no_delimiter_or_skip_framing()
-                && f.is_offset_invariant_aligned()
-                && f.alignment_bits <= 1
-        });
+        let framing_clean = framings
+            .get(slot)
+            .and_then(Option::as_ref)
+            .is_some_and(|f| {
+                f.has_no_delimiter_or_skip_framing()
+                    && f.is_offset_invariant_aligned()
+                    && f.alignment_bits <= 1
+            });
         let effects_clean = local_effects
             .get(slot)
             .copied()

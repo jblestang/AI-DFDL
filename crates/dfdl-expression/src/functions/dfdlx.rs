@@ -56,12 +56,11 @@ use alloc::format;
 
 use super::shared::eval_round_half_to_even;
 use super::FnCallCtx;
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::context::ExprContext;
 use crate::helpers::*;
-use dfdl_infoset::value::DfdlValue;
 use dfdl_core::util::get_checked;
-
+use dfdl_infoset::value::DfdlValue;
+use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 
 /// Evaluates a function in the `dfdlx:` or legacy `daf:` extension namespace.
 ///

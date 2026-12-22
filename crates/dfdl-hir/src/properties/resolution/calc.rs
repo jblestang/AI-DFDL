@@ -40,9 +40,9 @@
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::ir::{CompiledAssert, DfdlProp, FailureType, TestKind};
 use dfdl_core::util::try_push;
+use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 
 use super::super::entities::is_valid_dfdl_regex;
 use super::super::store::PropertyStore;
@@ -84,8 +84,11 @@ pub(super) struct CalcAndStatementProps {
     ///
     /// Both the AST and raw string slots are `None` when no `defaultValue` is specified;
     /// a literal `defaultValue` produces `None` for the AST and `Some(raw)` for the string.
-    pub new_variable_instances_compiled:
-        Vec<(dfdl_types::QName, Option<dfdl_core::expr::ExprAst>, Option<String>)>,
+    pub new_variable_instances_compiled: Vec<(
+        dfdl_types::QName,
+        Option<dfdl_core::expr::ExprAst>,
+        Option<String>,
+    )>,
 }
 
 /// Parses and compiles a `dfdl:inputValueCalc` or `dfdl:outputValueCalc` property string.
@@ -128,7 +131,9 @@ fn compile_calc_prop(raw_opt: Option<&str>) -> DFDLResult<Option<DfdlProp<String
         dfdl_core::expr::PropertySyntax::Expression(body) => body,
         // Unclosed `{`: emit standard unterminated-expression Schema Definition Error.
         dfdl_core::expr::PropertySyntax::UnterminatedExpression(unterminated) => {
-            return Err(dfdl_core::expr::PropertySyntax::unterminated_error(unterminated));
+            return Err(dfdl_core::expr::PropertySyntax::unterminated_error(
+                unterminated,
+            ));
         }
         // Plain literal without `{ ... }`: §17 calculated properties require dynamic expressions.
         dfdl_core::expr::PropertySyntax::Literal(_) => {
@@ -331,8 +336,7 @@ pub(super) fn resolve_asserts_and_discriminator_meta(
                 );
                 return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
             }
-        } else if assert_item.test_kind == TestKind::Expression && assert_item.test_ast.is_none()
-        {
+        } else if assert_item.test_kind == TestKind::Expression && assert_item.test_ast.is_none() {
             // Lazily parse expression AST if it was not already compiled during annotation lowering.
             assert_item.test_ast = Some(dfdl_core::expr::parse_expr(&assert_item.test_expr)?);
         }
@@ -393,10 +397,7 @@ pub(super) fn compile_calc_and_statements(
     effective_ns: &[(String, String)],
     meta: AssertsAndDiscriminatorMeta,
     ext_exprs: ExternalExprRefs<'_>,
-) -> DFDLResult<(
-    CalcAndStatementProps,
-    Option<dfdl_core::expr::ast::ExprAst>,
-)> {
+) -> DFDLResult<(CalcAndStatementProps, Option<dfdl_core::expr::ast::ExprAst>)> {
     // Unpack Phase 1 statement metadata.
     let AssertsAndDiscriminatorMeta {
         asserts,
@@ -416,29 +417,36 @@ pub(super) fn compile_calc_and_statements(
 
     // Helper choosing the binding's own lexical namespace environment (e.g. from a referenced
     // `dfdl:defineFormat`) when present, otherwise falling back to the component's `effective_ns`.
-    let binding_ns_for = |pk_name: dfdl_core::expr::properties::keys::PropertyKeyName| -> &[(String, String)] {
-        let ns = store.binding_namespaces(pk_name);
-        if ns.is_empty() {
-            effective_ns
-        } else {
-            ns
-        }
-    };
+    let binding_ns_for =
+        |pk_name: dfdl_core::expr::properties::keys::PropertyKeyName| -> &[(String, String)] {
+            let ns = store.binding_namespaces(pk_name);
+            if ns.is_empty() {
+                effective_ns
+            } else {
+                ns
+            }
+        };
 
     // Validate QName prefixes across all expressions only when namespace context is available.
     if !effective_ns.is_empty() {
         // Calculated-value properties (§17).
         if let Some(ref expr) = input_value_calc {
-            let ns = binding_ns_for(dfdl_core::expr::properties::keys::PropertyKey::InputValueCalc.into());
+            let ns = binding_ns_for(
+                dfdl_core::expr::properties::keys::PropertyKey::InputValueCalc.into(),
+            );
             dfdl_core::expr::validate_expression_namespaces(expr, ns)?;
         }
         if let Some(ref expr) = output_value_calc {
-            let ns = binding_ns_for(dfdl_core::expr::properties::keys::PropertyKey::OutputValueCalc.into());
+            let ns = binding_ns_for(
+                dfdl_core::expr::properties::keys::PropertyKey::OutputValueCalc.into(),
+            );
             dfdl_core::expr::validate_expression_namespaces(expr, ns)?;
         }
         // Discriminator expression (§7.6).
         if let Some(ref expr) = discriminator {
-            let ns = binding_ns_for(dfdl_core::expr::properties::keys::PropertyKeyName::from("discriminator"));
+            let ns = binding_ns_for(dfdl_core::expr::properties::keys::PropertyKeyName::from(
+                "discriminator",
+            ));
             dfdl_core::expr::validate_expression_namespaces(expr, ns)?;
         }
         // External category expressions forwarded from `length`, `groups`, and `framing`.
@@ -447,15 +455,19 @@ pub(super) fn compile_calc_and_statements(
             dfdl_core::expr::validate_expression_namespaces(expr, ns)?;
         }
         if let Some(expr) = ext_exprs.occurs_count_expr {
-            let ns = binding_ns_for(dfdl_core::expr::properties::keys::PropertyKey::OccursCount.into());
+            let ns =
+                binding_ns_for(dfdl_core::expr::properties::keys::PropertyKey::OccursCount.into());
             dfdl_core::expr::validate_expression_namespaces(expr, ns)?;
         }
         if let Some(expr) = ext_exprs.byte_order_expr {
-            let ns = binding_ns_for(dfdl_core::expr::properties::keys::PropertyKey::ByteOrder.into());
+            let ns =
+                binding_ns_for(dfdl_core::expr::properties::keys::PropertyKey::ByteOrder.into());
             dfdl_core::expr::validate_expression_namespaces(expr, ns)?;
         }
         if let Some(expr) = ext_exprs.choice_dispatch_key {
-            let ns = binding_ns_for(dfdl_core::expr::properties::keys::PropertyKey::ChoiceDispatchKey.into());
+            let ns = binding_ns_for(
+                dfdl_core::expr::properties::keys::PropertyKey::ChoiceDispatchKey.into(),
+            );
             dfdl_core::expr::validate_expression_namespaces(expr, ns)?;
         }
         // Local statement expressions (`assert`, `setVariable`, `newVariableInstance`) use `effective_ns`.
@@ -516,7 +528,8 @@ pub(super) fn compile_calc_and_statements(
                     DFDLErrorKind::SchemaDefinition,
                     &alloc::format!(
                         "Schema Definition Error: Invalid regex pattern in discriminator: '{}': {}",
-                        expr, e
+                        expr,
+                        e
                     ),
                 )
             })?;
@@ -562,20 +575,28 @@ pub(super) fn compile_calc_and_statements(
     };
 
     // Compile `dfdl:setVariable` value expressions (§7.7.3); static literals retain `None` for AST.
-    let mut set_variables_compiled: Vec<(dfdl_types::QName, Option<dfdl_core::expr::ExprAst>, String)> =
-        Vec::with_capacity(store.set_variables.len());
+    let mut set_variables_compiled: Vec<(
+        dfdl_types::QName,
+        Option<dfdl_core::expr::ExprAst>,
+        String,
+    )> = Vec::with_capacity(store.set_variables.len());
     for (q, val_expr) in &store.set_variables {
         let ast = match dfdl_core::expr::PropertySyntax::parse(val_expr) {
             dfdl_core::expr::PropertySyntax::Expression(body) => {
                 Some(dfdl_core::expr::parse_expr(body)?)
             }
             dfdl_core::expr::PropertySyntax::UnterminatedExpression(unterminated) => {
-                return Err(dfdl_core::expr::PropertySyntax::unterminated_error(unterminated));
+                return Err(dfdl_core::expr::PropertySyntax::unterminated_error(
+                    unterminated,
+                ));
             }
             // Literal value: evaluated directly as a typed constant at runtime without an AST.
             dfdl_core::expr::PropertySyntax::Literal(_) => None,
         };
-        try_push(&mut set_variables_compiled, (q.clone(), ast, val_expr.clone()))?;
+        try_push(
+            &mut set_variables_compiled,
+            (q.clone(), ast, val_expr.clone()),
+        )?;
     }
 
     // Compile `dfdl:newVariableInstance` optional `defaultValue` expressions (§7.7.2).
@@ -591,7 +612,9 @@ pub(super) fn compile_calc_and_statements(
                     Some(dfdl_core::expr::parse_expr(body)?)
                 }
                 dfdl_core::expr::PropertySyntax::UnterminatedExpression(unterminated) => {
-                    return Err(dfdl_core::expr::PropertySyntax::unterminated_error(unterminated));
+                    return Err(dfdl_core::expr::PropertySyntax::unterminated_error(
+                        unterminated,
+                    ));
                 }
                 // Literal default value: no AST required, raw string preserved in `opt_expr`.
                 dfdl_core::expr::PropertySyntax::Literal(_) => None,
@@ -599,7 +622,10 @@ pub(super) fn compile_calc_and_statements(
             // Variable instance declared without an inline `defaultValue` override.
             None => None,
         };
-        try_push(&mut new_variable_instances_compiled, (q.clone(), ast, opt_expr.clone()))?;
+        try_push(
+            &mut new_variable_instances_compiled,
+            (q.clone(), ast, opt_expr.clone()),
+        )?;
     }
 
     // Assemble compiled statement/calc bundle alongside the optional `choiceDispatchKey` AST.

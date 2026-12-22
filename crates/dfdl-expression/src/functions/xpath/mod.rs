@@ -38,11 +38,10 @@ use alloc::format;
 
 use super::shared::resolve_zero_arg_context_str;
 use super::FnCallCtx;
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::context::ExprContext;
-use dfdl_infoset::value::DfdlValue;
 use dfdl_core::util::get_checked;
-
+use dfdl_infoset::value::DfdlValue;
+use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 
 /// Evaluates a function in the standard XPath 2.0 `fn:` namespace.
 ///

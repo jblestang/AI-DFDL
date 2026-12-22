@@ -86,13 +86,13 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
-use dfdl_hir::properties::PropertyStore;
 use dfdl_core::types::QName;
+use dfdl_hir::properties::PropertyStore;
 use dfdl_xml::{Attribute, XmlEvent, XmlReader};
 
+use super::*;
 use crate::annotation::extract_dfdl_attributes_for_element;
 use crate::xsd_ast::{XsdChoice, XsdSchema, XsdSequence, XsdTerm, XsdType};
-use super::*;
 
 /// Resolves a `QName` reference (`dfdl:hiddenGroupRef` or `<xs:group ref="...">`) strictly
 /// against in-scope namespace bindings, rejecting undeclared prefixes.
@@ -167,7 +167,11 @@ fn resolve_ref_qname_strict(
             ));
         };
         // Preserve both the resolved namespace URI and the original lexical prefix.
-        Ok(QName::with_namespace(uri, &parsed.local_name, Some(p.as_str())))
+        Ok(QName::with_namespace(
+            uri,
+            &parsed.local_name,
+            Some(p.as_str()),
+        ))
     } else if let Some(def_uri) = reader.resolve_default_ns().or_else(|| {
         // For unprefixed QNames, look up the innermost default namespace (`pfx == ""`) so
         // references to groups in the default target namespace resolve consistently.
@@ -281,7 +285,10 @@ impl SchemaCompiler<'_> {
                         let mut ann_depth: usize = 1;
                         while let Some(ann_ev) = reader.next_event()? {
                             match ann_ev {
-                                XmlEvent::StartElement { name: ref ann_child, .. } => {
+                                XmlEvent::StartElement {
+                                    name: ref ann_child,
+                                    ..
+                                } => {
                                     // Only direct `<xs:appinfo>` children (`ann_depth == 1`) count as
                                     // DFDL group-declaration annotations.
                                     if ann_depth == 1
@@ -478,7 +485,8 @@ impl SchemaCompiler<'_> {
                 ));
             }
             // Resolve the referenced group QName strictly against live/stored bindings.
-            let g_qname = resolve_ref_qname_strict(reader, Some(&seq_props), hgr, "hiddenGroupRef")?;
+            let g_qname =
+                resolve_ref_qname_strict(reader, Some(&seq_props), hgr, "hiddenGroupRef")?;
             // Synthesize an `XsdTerm::GroupRef` flagged as a hidden group; `members.len()` is 1.
             // Later, `check_hidden_group_cycles` keys off `is_hidden_group` to start DFS.
             let mut hg_props = PropertyStore::new();
@@ -594,6 +602,17 @@ impl SchemaCompiler<'_> {
                             Some("xs:sequence"),
                             ctx,
                         )?;
+                    } else if crate::annotation::is_any_dfdl_ns(
+                        name.namespace.as_deref(),
+                        name.prefix.as_deref(),
+                    ) {
+                        // OGF GFD.240 §6.2: DFDL annotations inside `<xs:sequence>` must be wrapped
+                        // in `<xs:annotation><xs:appinfo>` (`AUD-018`).
+                        let msg = alloc::format!(
+                            "Schema Definition Error: Bare <dfdl:{}> is not allowed directly under <xs:sequence>; wrap it in <xs:annotation><xs:appinfo>",
+                            local
+                        );
+                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
                     }
                 }
                 // Stop once the balancing `</xs:sequence>` closes this model group.
@@ -624,8 +643,12 @@ impl SchemaCompiler<'_> {
                 }
                 // Resolve against stored sequence namespaces since the reader has already exited
                 // `<xs:annotation>`.
-                let g_qname =
-                    resolve_ref_qname_strict(reader, Some(&seq_props), hg_trimmed, "hiddenGroupRef")?;
+                let g_qname = resolve_ref_qname_strict(
+                    reader,
+                    Some(&seq_props),
+                    hg_trimmed,
+                    "hiddenGroupRef",
+                )?;
                 // Synthesize the hidden `GroupRef` term and record normalized property value.
                 let mut hg_props = PropertyStore::new();
                 let _ = hg_props.set_property("is_hidden_group", "true");
@@ -854,6 +877,17 @@ impl SchemaCompiler<'_> {
                             Some("xs:choice"),
                             node_ctx,
                         )?;
+                    } else if crate::annotation::is_any_dfdl_ns(
+                        name.namespace.as_deref(),
+                        name.prefix.as_deref(),
+                    ) {
+                        // OGF GFD.240 §6.2: DFDL annotations inside `<xs:choice>` must be wrapped
+                        // in `<xs:annotation><xs:appinfo>` (`AUD-018`).
+                        let msg = alloc::format!(
+                            "Schema Definition Error: Bare <dfdl:{}> is not allowed directly under <xs:choice>; wrap it in <xs:annotation><xs:appinfo>",
+                            local
+                        );
+                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
                     }
                 }
                 // Stop once the balancing `</xs:choice>` closes this model group.
@@ -1198,7 +1232,9 @@ impl SchemaCompiler<'_> {
                         // Look up the referenced named complex type by local name and apply the
                         // same sequence/choice rules to its body; unknown or non-group types
                         // conservatively return `false`.
-                        if let Some((_, ct)) = schema.find_named_complex_type_by_local(&qname.local_name) {
+                        if let Some((_, ct)) =
+                            schema.find_named_complex_type_by_local(&qname.local_name)
+                        {
                             match ct {
                                 XsdType::InlineSequence(seq) => seq.members.iter().all(|m| {
                                     Self::can_term_produce_output_without_infoset(
@@ -1309,7 +1345,8 @@ impl SchemaCompiler<'_> {
                             })
                         });
                         // Walk the named complex type's model group if present in `schema`.
-                        if let Some((_, ct)) = schema.find_named_complex_type(ct_ns, &qname.local_name)
+                        if let Some((_, ct)) =
+                            schema.find_named_complex_type(ct_ns, &qname.local_name)
                         {
                             match ct {
                                 XsdType::InlineSequence(seq) => {
@@ -1343,11 +1380,12 @@ impl SchemaCompiler<'_> {
                 XsdTerm::GroupRef(g_qname, props) => {
                     // Only track cycles once entering a hidden group (`is_hidden_group` present)
                     // or when already descending inside one (`!visiting.is_empty()`).
-                    if props.get_property("is_hidden_group").is_some()
-                        || !visiting.is_empty()
-                    {
+                    if props.get_property("is_hidden_group").is_some() || !visiting.is_empty() {
                         let g_key = (
-                            g_qname.namespace.as_ref().map(|ns| String::from(ns.as_str())),
+                            g_qname
+                                .namespace
+                                .as_ref()
+                                .map(|ns| String::from(ns.as_str())),
                             g_qname.local_name.clone(),
                         );
                         // Re-encountering an active ancestor group indicates a hidden-group cycle.
@@ -1360,14 +1398,9 @@ impl SchemaCompiler<'_> {
                         }
                         // Match target group by exact `(namespace, local_name)` so distinct
                         // namespaces with identical local names do not collide, then recurse.
-                        if let Some((_, g_seq)) = schema
-                            .named_groups
-                            .iter()
-                            .find(|(n, _)| {
-                                n.local_name == g_qname.local_name
-                                    && n.namespace == g_qname.namespace
-                            })
-                        {
+                        if let Some((_, g_seq)) = schema.named_groups.iter().find(|(n, _)| {
+                            n.local_name == g_qname.local_name && n.namespace == g_qname.namespace
+                        }) {
                             visiting.push(g_key);
                             Self::check_hidden_group_cycles(&g_seq.members, schema, visiting)?;
                             // Pop on unwind so sibling references to the same group succeed.
@@ -1478,7 +1511,9 @@ impl SchemaCompiler<'_> {
                         XsdType::Complex(qname) => {
                             // Unresolved named complex types (e.g., forward/built-in simple-like
                             // placeholders) are skipped here and diagnosed during type resolution.
-                            if let Some((_, ct)) = schema.find_named_complex_type_by_local(&qname.local_name) {
+                            if let Some((_, ct)) =
+                                schema.find_named_complex_type_by_local(&qname.local_name)
+                            {
                                 match ct {
                                     // Recurse into sequence-based named complex types with incremented depth.
                                     XsdType::InlineSequence(seq) => {
@@ -1506,7 +1541,9 @@ impl SchemaCompiler<'_> {
                                                 .options
                                                 .first()
                                                 .map(|t| match t {
-                                                    XsdTerm::Element(e) => e.name.local_name.clone(),
+                                                    XsdTerm::Element(e) => {
+                                                        e.name.local_name.clone()
+                                                    }
                                                     _ => elem.name.local_name.clone(),
                                                 })
                                                 .unwrap_or_else(|| elem.name.local_name.clone());
@@ -1514,7 +1551,10 @@ impl SchemaCompiler<'_> {
                                                 "Schema Definition Error: Element '{}' in hidden choice must be defaultable or define dfdl:outputValueCalc (cannot be optional without dfdl:outputValueCalc)",
                                                 first_name
                                             );
-                                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                                            return Err(DFDLError::new(
+                                                DFDLErrorKind::SchemaDefinition,
+                                                &msg,
+                                            ));
                                         }
                                     }
                                     // Non-group named complex types (e.g., empty or simple-content)
@@ -1534,16 +1574,23 @@ impl SchemaCompiler<'_> {
                                 .iter()
                                 .find(|e| e.name.local_name == elem.name.local_name);
                             let has_ovc = elem.properties.get_property("outputValueCalc").is_some()
-                                || global_elem.is_some_and(|ge| ge.properties.get_property("outputValueCalc").is_some());
+                                || global_elem.is_some_and(|ge| {
+                                    ge.properties.get_property("outputValueCalc").is_some()
+                                });
                             let is_defaultable = elem.default_value.is_some()
                                 || elem.is_nillable
-                                || global_elem.is_some_and(|ge| ge.default_value.is_some() || ge.is_nillable);
+                                || global_elem
+                                    .is_some_and(|ge| ge.default_value.is_some() || ge.is_nillable);
                             // Optional elements (`min_occurs == 0`) are permitted even without OVC
                             // or defaults; required elements (`min_occurs > 0`) must have one.
                             if elem.min_occurs > 0 && !has_ovc && !is_defaultable {
                                 // Select diagnostic phrasing matching whether validation originated
                                 // in a hidden choice or a hidden sequence/group.
-                                let group_kind = if in_choice { "hidden choice" } else { "hidden group" };
+                                let group_kind = if in_choice {
+                                    "hidden choice"
+                                } else {
+                                    "hidden group"
+                                };
                                 let msg = alloc::format!(
                                     "Schema Definition Error: Element(s) of hidden group must define dfdl:outputValueCalc, be defaultable, or be optional (Element '{}' in {} must be defaultable or define dfdl:outputValueCalc)",
                                     elem.name.local_name, group_kind
@@ -1592,7 +1639,8 @@ impl SchemaCompiler<'_> {
                 // Follow transitive group references inside the hidden group; unresolved names
                 // are skipped here and caught by normal group-reference validation.
                 XsdTerm::GroupRef(g_qname, _) => {
-                    if let Some((_, g_seq)) = schema.find_named_group_by_local(&g_qname.local_name) {
+                    if let Some((_, g_seq)) = schema.find_named_group_by_local(&g_qname.local_name)
+                    {
                         Self::validate_hidden_group_elements(
                             &g_seq.members,
                             schema,
@@ -1606,6 +1654,4 @@ impl SchemaCompiler<'_> {
         // All reachable hidden-group elements satisfy DFDL §14.5 unparseability requirements.
         Ok(())
     }
-
-
 }

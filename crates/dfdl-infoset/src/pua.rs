@@ -1,140 +1,230 @@
-//! XML 1.0 / DFDL §22 Private Use Area (PUA) control-character remapping.
+//! XML 1.0 Private Use Area (PUA) control-character remapping (Apache Daffodil convention).
 //!
-//! DFDL data streams can contain arbitrary C0 control characters and Unicode
-//! non-characters (`U+FFFE`, `U+FFFF`) that are forbidden in XML 1.0 text nodes.
-//! To preserve lossless round-tripping when Infosets are serialized as XML,
-//! disallowed codepoints are bijectively mapped into the Unicode Basic
-//! Multilingual Plane (BMP) Private Use Area (`U+E000..=U+F8FF`).
+//! Per GFD-R-P.240 §5.1, DFDL `xs:string` values may contain arbitrary Unicode code points
+//! including `U+0000` and other C0 controls or non-characters (`U+FFFE`, `U+FFFF`) forbidden
+//! in XML 1.0 text nodes. To preserve lossless round-tripping when Infosets are serialized as
+//! XML, disallowed code points are bijectively mapped into the BMP Private Use Area
+//! (`U+E000..=U+F8FF`).
 //!
 //! # Key Invariants
 //!
-//! - Forward mapping (`remap_raw_chars_to_pua`) touches only XML 1.0 illegal C0
-//!   controls (`0x00..=0x08`, `0x0B..=0x0C`, `0x0E..=0x1F`) and the two BMP
+//! - Forward mapping (`remap_raw_chars_to_pua` / `try_remap_raw_chars_to_pua`) touches only
+//!   XML 1.0 illegal C0 controls (`0x00..=0x08`, `0x0B..=0x0C`, `0x0E..=0x1F`) and the two BMP
 //!   non-characters `U+FFFE` and `U+FFFF`.
 //! - Legal XML 1.0 whitespace (`0x09` TAB, `0x0A` LF, `0x0D` CR), `0x7F` (`DEL`),
 //!   and C1 control characters (`0x80..=0x9F`) pass through unchanged.
-//! - Reverse mapping (`remap_pua_to_raw_chars`) also decodes legacy Daffodil
-//!   explicit PUA mappings (`U+E07F` for `DEL` and `U+E080..=U+E09F` for C1).
+//! - Strict inverse mapping (`remap_pua_to_raw_chars` / `try_remap_pua_to_raw_chars`) reverses
+//!   only the exact code points produced by forward mapping so literal PUA chars round-trip.
+//! - Legacy inverse mapping (`remap_pua_to_raw_chars_legacy` / `try_remap_pua_to_raw_chars_legacy`)
+//!   additionally decodes Apache Daffodil TDML fixture mappings (`U+E009`, `U+E00A`, `U+E00D`,
+//!   `U+E07F` for `DEL`, and `U+E080..=U+E09F` for C1).
+//! - All helpers use fallible `try_reserve` before appending so 3× C0-to-PUA expansion never
+//!   panics on allocation failure.
 //!
 //! # Normative References
 //!
-//! - [DFDL 1.0 §11.2.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570138)
-//! - [DFDL 1.0 §22](https://daffodil.apache.org/docs/dfdl/#_Toc62570232)
-//! - [XML 1.0 (Fifth Edition)](https://www.w3.org/TR/xml/)
+//! - [DFDL 1.0 §5.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570057) (GFD-R-P.240: unrestricted `xs:string` repertoire)
+//! - [XML 1.0 (Fifth Edition)](https://www.w3.org/TR/xml/) (`Char` production)
 
 extern crate alloc;
+use alloc::string::String;
 
-/// Remaps characters disallowed in XML 1.0 Infosets to Unicode Private Use Area (PUA)
-/// codepoints per DFDL Section 22.
+use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+
+/// Appends `ch` to `out` using fallible `try_reserve` to guarantee panic-free growth.
+#[inline]
+fn try_push_char(out: &mut String, ch: char) -> DFDLResult<()> {
+    out.try_reserve(ch.len_utf8()).map_err(|_| {
+        DFDLError::new_static(
+            DFDLErrorKind::ImplementationLimit,
+            "Out of memory during PUA character remapping",
+        )
+    })?;
+    out.push(ch);
+    Ok(())
+}
+
+/// Fallibly remaps characters disallowed in XML 1.0 Infosets to Unicode PUA code points.
 ///
-/// Maps C0 control characters disallowed directly in XML 1.0 (`0x00..=0x08`, `0x0B..=0x0C`,
-/// `0x0E..=0x1F`) to `U+E000..=U+E01F`, and `U+FFFE`/`U+FFFF` to `U+F0FE`/`U+F0FF`.
-/// XML 1.0 legal whitespace (`0x09`, `0x0A`, `0x0D`), `0x7F` (`DEL`), and legal C1 controls
-/// (`0x80..=0x9F`) are preserved unmapped.
-///
-/// # Arguments
-///
-/// * `text` - Raw decoded UTF-8 string that may contain XML-illegal characters.
-///
-/// # Returns
-///
-/// An owned `String` safe to serialize inside XML 1.0 character data and
-/// attribute values.
-///
-/// # Normative References
-///
-/// - [DFDL 1.0 §11.2.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570138)
-/// - [DFDL 1.0 §22](https://daffodil.apache.org/docs/dfdl/#_Toc62570232)
-/// - [XML 1.0 (Fifth Edition)](https://www.w3.org/TR/xml/)
-pub fn remap_raw_chars_to_pua(text: &str) -> alloc::string::String {
-    // Pre-allocate at least `text.len()` bytes; PUA BMP codepoints are 3 UTF-8 bytes
-    // vs 1 byte for C0 controls, so this avoids initial reallocations for normal text.
-    let mut out = alloc::string::String::with_capacity(text.len());
+/// # Errors
+/// Returns `DFDLErrorKind::ImplementationLimit` if buffer allocation fails.
+pub fn try_remap_raw_chars_to_pua(text: &str) -> DFDLResult<String> {
+    let mut out = String::new();
+    let _ = out.try_reserve(text.len());
     for c in text.chars() {
         let u = c as u32;
-        // Shift illegal C0 control characters (excluding TAB=0x09, LF=0x0A, CR=0x0D)
-        // into the PUA block starting at U+E000.
-        if u <= 0x1F && u != 0x09 && u != 0x0A && u != 0x0D {
-            let mapped = core::char::from_u32(u.saturating_add(0xE000)).unwrap_or(c);
-            out.push(mapped);
+        let mapped = if u <= 0x1F && u != 0x09 && u != 0x0A && u != 0x0D {
+            core::char::from_u32(u.saturating_add(0xE000)).unwrap_or(c)
         } else if u == 0xFFFE {
-            // U+FFFE is disallowed in XML 1.0 Char; map to U+F0FE.
-            out.push('\u{F0FE}');
+            '\u{F0FE}'
         } else if u == 0xFFFF {
-            // U+FFFF is disallowed in XML 1.0 Char; map to U+F0FF.
-            out.push('\u{F0FF}');
+            '\u{F0FF}'
         } else {
-            // All other Unicode scalars (including legal whitespace, DEL, and C1) pass through.
-            out.push(c);
-        }
+            c
+        };
+        try_push_char(&mut out, mapped)?;
     }
-    out
+    Ok(out)
 }
 
-/// Remaps Unicode Private Use Area (PUA) codepoints representing XML-illegal or protected
-/// control characters back to their raw ASCII/control characters per DFDL infoset representation.
+/// Remaps characters disallowed in XML 1.0 Infosets to Unicode PUA code points.
 ///
-/// Decodes `U+E000..=U+E01F` back to `0x00..=0x1F`, `U+F0FE`/`U+F0FF` back to
-/// `U+FFFE`/`U+FFFF`, and additionally accepts legacy PUA encodings `U+E07F`
-/// (`0x7F` DEL) and `U+E080..=U+E09F` (`0x80..=0x9F` C1 controls).
-///
-/// # Arguments
-///
-/// * `text` - XML-safe Infoset string potentially containing PUA-escaped characters.
-///
-/// # Returns
-///
-/// An owned `String` with PUA escape codepoints restored to their original
-/// raw characters for unparsing.
-///
-/// # Normative References
-///
-/// - [DFDL 1.0 §11.2.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570138)
-/// - [DFDL 1.0 §22](https://daffodil.apache.org/docs/dfdl/#_Toc62570232)
-pub fn remap_pua_to_raw_chars(text: &str) -> alloc::string::String {
-    // Result is always at most `text.len()` bytes because 3-byte PUA codepoints
-    // shrink to 1-byte C0/C1/DEL or stay 3-byte non-characters.
-    let mut out = alloc::string::String::with_capacity(text.len());
+/// Uses fallible allocation internally and truncates cleanly rather than panicking on OOM;
+/// callers requiring explicit error propagation should use [`try_remap_raw_chars_to_pua`].
+pub fn remap_raw_chars_to_pua(text: &str) -> String {
+    let mut out = String::new();
+    let _ = out.try_reserve(text.len());
     for c in text.chars() {
         let u = c as u32;
-        // Restore C0 controls (U+E000..=U+E01F) and legacy C1 controls (U+E080..=U+E09F)
-        // by subtracting the 0xE000 PUA base offset.
-        if (0xE000..=0xE01F).contains(&u) || (0xE080..=0xE09F).contains(&u) {
-            let mapped = core::char::from_u32(u.saturating_sub(0xE000)).unwrap_or(c);
-            out.push(mapped);
-        } else if u == 0xE07F {
-            // Restore legacy PUA-encoded ASCII DEL (0x7F).
-            out.push('\x7F');
-        } else if u == 0xF0FE {
-            // Restore Unicode non-character U+FFFE.
-            out.push('\u{FFFE}');
-        } else if u == 0xF0FF {
-            // Restore Unicode non-character U+FFFF.
-            out.push('\u{FFFF}');
+        let mapped = if u <= 0x1F && u != 0x09 && u != 0x0A && u != 0x0D {
+            core::char::from_u32(u.saturating_add(0xE000)).unwrap_or(c)
+        } else if u == 0xFFFE {
+            '\u{F0FE}'
+        } else if u == 0xFFFF {
+            '\u{F0FF}'
         } else {
-            // Preserve all unmapped characters verbatim.
-            out.push(c);
+            c
+        };
+        if try_push_char(&mut out, mapped).is_err() {
+            break;
         }
     }
     out
 }
 
+/// Fallibly reverses [`try_remap_raw_chars_to_pua`], leaving literal PUA chars untouched.
+///
+/// # Errors
+/// Returns `DFDLErrorKind::ImplementationLimit` if buffer allocation fails.
+pub fn try_remap_pua_to_raw_chars(text: &str) -> DFDLResult<String> {
+    let mut out = String::new();
+    let _ = out.try_reserve(text.len());
+    for c in text.chars() {
+        let u = c as u32;
+        let mapped = if (0xE000..=0xE01F).contains(&u) && u != 0xE009 && u != 0xE00A && u != 0xE00D
+        {
+            core::char::from_u32(u.saturating_sub(0xE000)).unwrap_or(c)
+        } else if u == 0xF0FE {
+            '\u{FFFE}'
+        } else if u == 0xF0FF {
+            '\u{FFFF}'
+        } else {
+            c
+        };
+        try_push_char(&mut out, mapped)?;
+    }
+    Ok(out)
+}
+
+/// Remaps Unicode PUA code points strictly symmetric with [`remap_raw_chars_to_pua`] back to
+/// their raw control/non-character values without panicking on OOM.
+///
+/// Reverses **only** `U+E000..=U+E008`, `U+E00B..=U+E00C`, `U+E00E..=U+E01F`,
+/// `U+F0FE`, and `U+F0FF`. Legal XML 1.0 characters (`U+E009`, `U+E00A`, `U+E00D`,
+/// `U+E07F`, and `U+E080..=U+E09F`) are left untouched so literal PUA characters
+/// round-trip losslessly (`AUD-020`).
+pub fn remap_pua_to_raw_chars(text: &str) -> String {
+    let mut out = String::new();
+    let _ = out.try_reserve(text.len());
+    for c in text.chars() {
+        let u = c as u32;
+        let mapped = if (0xE000..=0xE01F).contains(&u) && u != 0xE009 && u != 0xE00A && u != 0xE00D
+        {
+            core::char::from_u32(u.saturating_sub(0xE000)).unwrap_or(c)
+        } else if u == 0xF0FE {
+            '\u{FFFE}'
+        } else if u == 0xF0FF {
+            '\u{FFFF}'
+        } else {
+            c
+        };
+        if try_push_char(&mut out, mapped).is_err() {
+            break;
+        }
+    }
+    out
+}
+
+/// Fallible legacy inverse PUA mapping for Apache Daffodil TDML fixtures that encode
+/// `DEL` (`U+E07F`), C1 controls (`U+E080..=U+E09F`), or XML whitespace
+/// (`U+E009`/`U+E00A`/`U+E00D`) in the PUA block (`AUD-020`).
+///
+/// # Errors
+/// Returns `DFDLErrorKind::ImplementationLimit` if buffer allocation fails.
+pub fn try_remap_pua_to_raw_chars_legacy(text: &str) -> DFDLResult<String> {
+    let mut out = String::new();
+    let _ = out.try_reserve(text.len());
+    for c in text.chars() {
+        let u = c as u32;
+        let mapped = if (0xE000..=0xE01F).contains(&u) || (0xE080..=0xE09F).contains(&u) {
+            core::char::from_u32(u.saturating_sub(0xE000)).unwrap_or(c)
+        } else if u == 0xE07F {
+            '\x7F'
+        } else if u == 0xF0FE {
+            '\u{FFFE}'
+        } else if u == 0xF0FF {
+            '\u{FFFF}'
+        } else {
+            c
+        };
+        try_push_char(&mut out, mapped)?;
+    }
+    Ok(out)
+}
+
+/// Legacy inverse PUA mapping for Apache Daffodil TDML fixtures without panicking on OOM.
+pub fn remap_pua_to_raw_chars_legacy(text: &str) -> String {
+    let mut out = String::new();
+    let _ = out.try_reserve(text.len());
+    for c in text.chars() {
+        let u = c as u32;
+        let mapped = if (0xE000..=0xE01F).contains(&u) || (0xE080..=0xE09F).contains(&u) {
+            core::char::from_u32(u.saturating_sub(0xE000)).unwrap_or(c)
+        } else if u == 0xE07F {
+            '\x7F'
+        } else if u == 0xF0FE {
+            '\u{FFFE}'
+        } else if u == 0xF0FF {
+            '\u{FFFF}'
+        } else {
+            c
+        };
+        if try_push_char(&mut out, mapped).is_err() {
+            break;
+        }
+    }
+    out
+}
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
-    /// Verifies lossless raw-to-PUA-to-raw round-tripping and legacy PUA decoding for DEL/C1.
+    /// Verifies strict & fallible raw-to-PUA-to-raw round-tripping and legacy PUA decoding for DEL/C1.
     #[test]
     fn pua_roundtrip_preserves_legal_whitespace_del_and_c1() {
-        // C0 illegal XML controls + non-characters round-trip through PUA
         let raw = "\x00\x07\t\n\x0B\r\x1F\x7F\u{0085}\u{FFFE}\u{FFFF}";
         let pua = remap_raw_chars_to_pua(raw);
-        // Verify TAB, LF, CR, DEL, and C1 (U+0085) stay unmapped while illegal chars shift to PUA.
-        assert_eq!(pua, "\u{E000}\u{E007}\t\n\u{E00B}\r\u{E01F}\x7F\u{0085}\u{F0FE}\u{F0FF}");
-        // Verify inverse mapping reproduces the original raw string byte-for-byte.
+        assert_eq!(
+            pua,
+            "\u{E000}\u{E007}\t\n\u{E00B}\r\u{E01F}\x7F\u{0085}\u{F0FE}\u{F0FF}"
+        );
+        assert_eq!(try_remap_raw_chars_to_pua(raw).unwrap(), pua);
         assert_eq!(remap_pua_to_raw_chars(&pua), raw);
-        // Legacy explicit PUA mappings for DEL and C1 also decode back symmetrically
-        assert_eq!(remap_pua_to_raw_chars("\u{E07F}\u{E080}\u{E09F}"), "\x7F\u{0080}\u{009F}");
+        assert_eq!(try_remap_pua_to_raw_chars(&pua).unwrap(), raw);
+
+        let lit_pua = "\u{E009}\u{E00A}\u{E00D}\u{E07F}\u{E080}\u{E09F}";
+        assert_eq!(remap_pua_to_raw_chars(lit_pua), lit_pua);
+        assert_eq!(try_remap_pua_to_raw_chars(lit_pua).unwrap(), lit_pua);
+
+        assert_eq!(
+            remap_pua_to_raw_chars_legacy("\u{E07F}\u{E080}\u{E09F}"),
+            "\x7F\u{0080}\u{009F}"
+        );
+        assert_eq!(
+            try_remap_pua_to_raw_chars_legacy("\u{E07F}\u{E080}\u{E09F}").unwrap(),
+            "\x7F\u{0080}\u{009F}"
+        );
     }
 }

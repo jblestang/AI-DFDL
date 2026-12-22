@@ -65,9 +65,7 @@ fn main() -> Result<(), ExampleError> {
             };
 
             displayed_count = displayed_count.saturating_add(1);
-            println!(
-                "\n<!-- ================================================================ -->"
-            );
+            println!("\n<!-- ================================================================ -->");
             println!(
                 "<!-- Packet {}, Block {} | Category {}, Length {} bytes -->",
                 pkt_idx.saturating_add(1),
@@ -75,9 +73,7 @@ fn main() -> Result<(), ExampleError> {
                 block.category,
                 block.length
             );
-            println!(
-                "<!-- ================================================================ -->"
-            );
+            println!("<!-- ================================================================ -->");
 
             let xml_output = infoset_to_xml(&doc);
             print!("{xml_output}");

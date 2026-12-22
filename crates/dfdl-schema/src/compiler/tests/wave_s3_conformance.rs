@@ -58,7 +58,8 @@ use crate::resolver::MapResolver;
 /// # Normative References
 ///
 /// - [DFDL 1.0 §6](https://daffodil.apache.org/docs/dfdl/#_Toc62570068)
-const HDR: &str = r#"xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/""#;
+const HDR: &str =
+    r#"xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/""#;
 
 /// Baseline `<dfdl:format>` element supplying a complete default set of text/binary,
 /// framing, delimiter, sequence, boolean, calendar, and nil properties so individual
@@ -123,7 +124,7 @@ fn compile_std(body: &str) -> DFDLResult<CompiledSchema> {
     // Construct a complete standalone schema document with standard namespaces and format.
     let doc = alloc::format!("<xs:schema {HDR}>\n{FMT}\n{body}\n</xs:schema>");
     // Compile directly to HIR so callers can inspect resolved terms if needed.
-    SchemaCompiler::new().compile_hir_str(&doc)
+    SchemaCompiler::compat().compile_hir_str(&doc)
 }
 
 /// Compiles a complete `schema` XML string via `SchemaCompiler::compile_str` and
@@ -158,13 +159,17 @@ fn compile_std(body: &str) -> DFDLResult<CompiledSchema> {
 /// - [DFDL 1.0 §8](https://daffodil.apache.org/docs/dfdl/#_Toc62570094)
 fn assert_sde(schema: &str, expected: &str, label: &str) {
     // Execute full front-end + semantic validation on the standalone schema.
-    let res = SchemaCompiler::new().compile_str(schema);
+    let res = SchemaCompiler::compat().compile_str(schema);
     // Reject schemas that unexpectedly compile without error.
     assert!(res.is_err(), "{label}: expected SDE, got Ok");
     // Unwrap the error now that failure is established.
     let err = res.unwrap_err();
     // Ensure the error is classified specifically as a Schema Definition Error.
-    assert_eq!(err.kind, DFDLErrorKind::SchemaDefinition, "{label}: {err:?}");
+    assert_eq!(
+        err.kind,
+        DFDLErrorKind::SchemaDefinition,
+        "{label}: {err:?}"
+    );
     // Format the diagnostic message for substring matching.
     let msg = alloc::format!("{err}");
     // Verify expected diagnostic text when a specific message fragment is specified.
@@ -210,15 +215,18 @@ fn assert_resolver_sde(
     label: &str,
 ) {
     // Run multi-file compilation while discarding non-fatal compiler warnings.
-    let (res, _) = SchemaCompiler::new().compile_str_with_resolver_root_and_warnings(
-        schema, resolver, root,
-    );
+    let (res, _) = SchemaCompiler::compat()
+        .compile_str_with_resolver_root_and_warnings(schema, resolver, root);
     // Multi-file negative tests must fail during import/include resolution or validation.
     assert!(res.is_err(), "{label}: expected SDE, got Ok");
     // Extract the compiler error for kind and message inspection.
     let err = res.unwrap_err();
     // Confirm SDE classification rather than an unrelated error kind.
-    assert_eq!(err.kind, DFDLErrorKind::SchemaDefinition, "{label}: {err:?}");
+    assert_eq!(
+        err.kind,
+        DFDLErrorKind::SchemaDefinition,
+        "{label}: {err:?}"
+    );
     // Format the diagnostic message using `Display`.
     let msg = alloc::format!("{err}");
     // Check optional diagnostic substring for specificity.
@@ -298,7 +306,7 @@ fn test_wave_s3_p0_15_p0_23_p0_26_variables_and_expressions() {
     .is_ok());
 
     // P0-26: Arrange a compiler configured in strict mode where implicit expression result coercion is forbidden.
-    let mut strict_compiler = SchemaCompiler::new();
+    let mut strict_compiler = SchemaCompiler::compat();
     strict_compiler.disallow_expression_result_coercion = true;
     // Act: Compile an xs:boolean element whose inputValueCalc returns a String literal `'true'`.
     let coerce_err = strict_compiler
@@ -378,7 +386,7 @@ fn test_wave_s3_p0_24_prefix_length_validation() {
 
     // One level of prefix nesting (root -> p1(prefixed) -> p2(explicit)) is valid because
     // the inner prefix length `p2` terminates with a fixed 1-byte explicit length.
-    assert!(SchemaCompiler::new()
+    assert!(SchemaCompiler::compat()
         .compile_str(&alloc::format!(
             r#"<xs:schema {HDR} targetNamespace="urn:p" xmlns:tns="urn:p">{FMT}
             <xs:simpleType name="p2" dfdl:lengthKind="explicit" dfdl:length="1"><xs:restriction base="xs:int"/></xs:simpleType>
@@ -468,7 +476,7 @@ fn test_wave_s3_p0_25_and_p0_27_inherited_applicability_and_no_bypass() {
     // P0-27: Format-scoped zoned/V-pattern/base-16/packed/characters/useNilForDefault
     // properties apply only to compatible components and must NOT reject xs:string (`s`)
     // or IEEE binary xs:float (`f`) elements (DFDL §7.1 component applicability).
-    assert!(SchemaCompiler::new()
+    assert!(SchemaCompiler::compat()
         .compile_str(&alloc::format!(
             r#"<xs:schema {HDR}>
             <dfdl:format byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
@@ -697,7 +705,7 @@ fn test_wave_s3_p1_1_to_p1_4_xsd_subset_enforcement() {
 
     // P1-1 extension: `xs:anyURI` WITH `dfdlx:objectKind="bytes"` IS valid (Daffodil BLOB extension).
     // Unlike standard `xs:anyURI`, Daffodil BLOBs store raw byte payloads on disk and expose a URI in the infoset.
-    assert!(SchemaCompiler::new()
+    assert!(SchemaCompiler::compat()
         .compile_str(&alloc::format!(
             r#"<xs:schema {HDR} xmlns:dfdlx="http://www.ogf.org/dfdl/dfdl-1.0/extensions">
             {FMT}
@@ -737,7 +745,11 @@ fn test_wave_s3_p1_1_to_p1_4_xsd_subset_enforcement() {
         <xs:element name="x" type="MyIntNamedUnion"/>"#,
     );
     // Assert compilation succeeds without false-positive SDE.
-    assert!(named_union_res.is_ok(), "named xs:union compiles by member base: {:?}", named_union_res.err());
+    assert!(
+        named_union_res.is_ok(),
+        "named xs:union compiles by member base: {:?}",
+        named_union_res.err()
+    );
     // Inspect the compiled HIR root element to verify its resolved simple type is String.
     if let Ok(named_union) = named_union_res {
         if let Some(nu_term) = named_union.get_term(named_union.root_element_id()) {
@@ -845,13 +857,20 @@ fn test_wave_s3_p1_18_and_p1_19_facets_and_defaults() {
         <xs:element name="lit" type="xs:string" default="{notAnExpr}"/>"#,
     );
     // Assert compilation succeeds without misinterpreting `"{notAnExpr}"` as an invalid expression.
-    assert!(compiled_res.is_ok(), "string default compile: {:?}", compiled_res.err());
+    assert!(
+        compiled_res.is_ok(),
+        "string default compile: {:?}",
+        compiled_res.err()
+    );
     // Inspect the compiled HIR root element to confirm whitespace preservation in `default_value`.
     if let Ok(compiled) = compiled_res {
         if let Some(root) = compiled.get_term(compiled.root_element_id()) {
             if let TermKind::Element(ref el) = root.kind {
                 // Exact leading/trailing spaces must survive XML attribute normalization.
-                assert_eq!(el.default_value, Some(DfdlValue::String(String::from("  hi  "))));
+                assert_eq!(
+                    el.default_value,
+                    Some(DfdlValue::String(String::from("  hi  ")))
+                );
             }
         }
     }
@@ -929,7 +948,11 @@ fn test_wave_s3_p1_20_to_p1_22_encoding_hexbinary_and_nil() {
     let hb_res = compile_std(
         r#"<xs:element name="h" type="xs:hexBinary" dfdl:lengthKind="explicit" dfdl:length="2"/>"#,
     );
-    assert!(hb_res.is_ok(), "hexBinary with text format: {:?}", hb_res.err());
+    assert!(
+        hb_res.is_ok(),
+        "hexBinary with text format: {:?}",
+        hb_res.err()
+    );
     // Verify HIR properties record Representation::Binary on the compiled term.
     if let Ok(hb) = hb_res {
         if let Some(t) = hb.get_term(hb.root_element_id()) {
@@ -1204,10 +1227,16 @@ fn test_wave_s3_p1_24_to_p1_26_groups_subsets_and_reptype() {
         </xs:schema>"#
     );
     // Act & Assert: Cross-namespace qualified QName lookup must resolve `b:Code` without self-cycle confusion.
-    let (res, _) = SchemaCompiler::new().compile_str_with_resolver_root_and_warnings(
-        &main_schema, resolver, None,
+    let (res, _) = SchemaCompiler::compat().compile_str_with_resolver_root_and_warnings(
+        &main_schema,
+        resolver,
+        None,
     );
-    assert!(res.is_ok(), "P1-25 cross-NS enum subset err: {:?}", res.err());
+    assert!(
+        res.is_ok(),
+        "P1-25 cross-NS enum subset err: {:?}",
+        res.err()
+    );
 
     // P1-24: Register two distinct namespaces each exporting a global `<xs:element name="x">`.
     // Arrange: populate resolver with `a.dfdl.xsd` (urn:a) and `b.dfdl.xsd` (urn:b).
@@ -1237,9 +1266,13 @@ fn test_wave_s3_p1_24_to_p1_26_groups_subsets_and_reptype() {
         </xs:schema>"#
     );
     // Act & Assert: UPA checker must key choice particles by `(namespace, local_name)`.
-    let (upa_compiled, _) = SchemaCompiler::new()
+    let (upa_compiled, _) = SchemaCompiler::compat()
         .compile_str_with_resolver_root_and_warnings(&upa_main, upa_res, None);
-    assert!(upa_compiled.is_ok(), "P1-24 cross-NS choice UPA err: {:?}", upa_compiled.err());
+    assert!(
+        upa_compiled.is_ok(),
+        "P1-24 cross-NS choice UPA err: {:?}",
+        upa_compiled.err()
+    );
 
     // P1-26: Referencing a non-existent `dfdlx:repType="NoSuchRep"` must raise SDE.
     assert_sde(
@@ -1257,7 +1290,7 @@ fn test_wave_s3_p1_24_to_p1_26_groups_subsets_and_reptype() {
 
     // P1-26: Compile an enumeration backed by binary little-endian ISO-8859-1 `RepByte`.
     // Arrange & Act: compile to HIR so physical properties on `r` can be inspected.
-    let rep_res = SchemaCompiler::new().compile_hir_str(&alloc::format!(
+    let rep_res = SchemaCompiler::compat().compile_hir_str(&alloc::format!(
         r#"<xs:schema {HDR} xmlns:dfdlx="http://www.ogf.org/dfdl/dfdl-1.0/extensions">
             <dfdl:format byteOrder="bigEndian" bitOrder="mostSignificantBitFirst" encoding="UTF-8"
               representation="text" lengthKind="delimited" textNumberRep="standard"
@@ -1279,8 +1312,14 @@ fn test_wave_s3_p1_24_to_p1_26_groups_subsets_and_reptype() {
             let rep_props = &t.properties;
             // Overrides schema-level `representation="text"`, `byteOrder="bigEndian"`, `encoding="UTF-8"`.
             assert_eq!(rep_props.representation, Representation::Binary);
-            assert_eq!(rep_props.byte_order, dfdl_core::io::traits::ByteOrder::LittleEndian);
-            assert_eq!(rep_props.encoding, dfdl_core::encoding::EncodingKind::Iso8859_1);
+            assert_eq!(
+                rep_props.byte_order,
+                dfdl_core::io::traits::ByteOrder::LittleEndian
+            );
+            assert_eq!(
+                rep_props.encoding,
+                dfdl_core::encoding::EncodingKind::Iso8859_1
+            );
         }
     }
 

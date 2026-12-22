@@ -151,254 +151,279 @@ impl SchemaCompiler<'_> {
             // Only simple `xs:boolean` elements require `binaryBoolean*Rep` or `textBoolean*Rep`.
             if let CompiledType::Simple(st) = compiled_type {
                 if matches!(st, dfdl_core::infoset::DfdlSimpleType::Boolean) {
-                // Default DFDL representation when unspecified in scope is `"text"`.
-                let rep = elem_scope
-                    .get_property(PropertyKey::Representation)
-                    .unwrap_or("text");
-                if rep == "binary" {
-                    // Both `binaryBooleanTrueRep` and `binaryBooleanFalseRep` are mandatory for binary booleans.
-                    let true_rep = elem_scope.get_property(PropertyKey::BinaryBooleanTrueRep);
-                    if true_rep.is_none() {
-                        // Missing `binaryBooleanTrueRep` cannot be recovered by default values in DFDL.
-                        return Err(DFDLError::new_static(
+                    // Default DFDL representation when unspecified in scope is `"text"`.
+                    let rep = elem_scope
+                        .get_property(PropertyKey::Representation)
+                        .unwrap_or("text");
+                    if rep == "binary" {
+                        // Both `binaryBooleanTrueRep` and `binaryBooleanFalseRep` are mandatory for binary booleans.
+                        let true_rep = elem_scope.get_property(PropertyKey::BinaryBooleanTrueRep);
+                        if true_rep.is_none() {
+                            // Missing `binaryBooleanTrueRep` cannot be recovered by default values in DFDL.
+                            return Err(DFDLError::new_static(
                             DFDLErrorKind::SchemaDefinition,
                             "Schema Definition Error: Property binaryBooleanTrueRep is not defined.",
                         ));
-                    }
-                    let false_rep = elem_scope.get_property(PropertyKey::BinaryBooleanFalseRep);
-                    if false_rep.is_none() {
-                        // Missing `binaryBooleanFalseRep` leaves `false` representation undefined.
-                        return Err(DFDLError::new_static(
+                        }
+                        let false_rep = elem_scope.get_property(PropertyKey::BinaryBooleanFalseRep);
+                        if false_rep.is_none() {
+                            // Missing `binaryBooleanFalseRep` leaves `false` representation undefined.
+                            return Err(DFDLError::new_static(
                             DFDLErrorKind::SchemaDefinition,
                             "Schema Definition Error: Property binaryBooleanFalseRep is not defined.",
                         ));
-                    }
-                    // Validate `binaryBooleanTrueRep` syntax: expressions defer to runtime, empty literals
-                    // represent any-non-false fallback, and numeric literals must be non-negative and fit in width.
-                    if let Some(tr_raw) = true_rep {
-                        match dfdl_core::expr::PropertySyntax::parse(tr_raw) {
-                            // Runtime DFDL expression `{...}`: defer numeric and width checks to runtime.
-                            dfdl_core::expr::PropertySyntax::Expression(_) => {}
-                            // Malformed `{...` without closing brace is an immediate schema definition error.
-                            dfdl_core::expr::PropertySyntax::UnterminatedExpression(u) => {
-                                return Err(dfdl_core::expr::PropertySyntax::unterminated_error(u));
-                            }
-                            dfdl_core::expr::PropertySyntax::Literal(tr_lit) => {
-                                let tr_t = tr_lit.trim();
-                                // An empty `binaryBooleanTrueRep=""` is permitted in DFDL (matches any value != falseRep).
-                                if !tr_t.is_empty() {
-                                    // Parse as signed `i128` first so negative literals produce a dedicated message.
-                                    let Ok(val) = tr_t.parse::<i128>() else {
-                                        return Err(DFDLError::new(
+                        }
+                        // Validate `binaryBooleanTrueRep` syntax: expressions defer to runtime, empty literals
+                        // represent any-non-false fallback, and numeric literals must be non-negative and fit in width.
+                        if let Some(tr_raw) = true_rep {
+                            match dfdl_core::expr::PropertySyntax::parse(tr_raw) {
+                                // Runtime DFDL expression `{...}`: defer numeric and width checks to runtime.
+                                dfdl_core::expr::PropertySyntax::Expression(_) => {}
+                                // Malformed `{...` without closing brace is an immediate schema definition error.
+                                dfdl_core::expr::PropertySyntax::UnterminatedExpression(u) => {
+                                    return Err(
+                                        dfdl_core::expr::PropertySyntax::unterminated_error(u),
+                                    );
+                                }
+                                dfdl_core::expr::PropertySyntax::Literal(tr_lit) => {
+                                    let tr_t = tr_lit.trim();
+                                    // An empty `binaryBooleanTrueRep=""` is permitted in DFDL (matches any value != falseRep).
+                                    if !tr_t.is_empty() {
+                                        // Parse as signed `i128` first so negative literals produce a dedicated message.
+                                        let Ok(val) = tr_t.parse::<i128>() else {
+                                            return Err(DFDLError::new(
                                             DFDLErrorKind::SchemaDefinition,
                                             &alloc::format!("Schema Definition Error: Invalid binaryBooleanTrueRep '{}'", tr_raw),
                                         ));
-                                    };
-                                    // DFDL binary boolean representations are unsigned integers (`>= 0`).
-                                    if val < 0 {
-                                        return Err(DFDLError::new(
+                                        };
+                                        // DFDL binary boolean representations are unsigned integers (`>= 0`).
+                                        if val < 0 {
+                                            return Err(DFDLError::new(
                                             DFDLErrorKind::SchemaDefinition,
                                             &alloc::format!("Schema Definition Error: binaryBooleanTrueRep ({}) must be non-negative", tr_raw),
                                         ));
-                                    }
-                                    // When a static length is known, ensure the literal fits in `2^bits - 1`.
-                                    if let Some(len) = resolved_props.length {
-                                        // Convert `length` to bits according to `lengthUnits` (bytes scale by 8).
-                                        let bits = match resolved_props.length_units {
-                                            dfdl_core::schema::types::LengthUnits::Bits => len,
-                                            _ => len.saturating_mul(8),
-                                        };
-                                        // Guard `1u128 << bits` against shift overflow when `bits >= 127`.
-                                        // Casting `val as u128` is lossless because `val >= 0` was verified above.
-                                        if bits > 0 && bits < 127 && (val as u128) >= (1u128 << bits) {
-                                            return Err(DFDLError::new(
+                                        }
+                                        // When a static length is known, ensure the literal fits in `2^bits - 1`.
+                                        if let Some(len) = resolved_props.length {
+                                            // Convert `length` to bits according to `lengthUnits` (bytes scale by 8).
+                                            let bits = match resolved_props.length_units {
+                                                dfdl_sir::types::LengthUnits::Bits => len,
+                                                _ => len.saturating_mul(8),
+                                            };
+                                            // Guard `1u128 << bits` against shift overflow when `bits >= 127`.
+                                            // Casting `val as u128` is lossless because `val >= 0` was verified above.
+                                            if bits > 0
+                                                && bits < 127
+                                                && (val as u128) >= (1u128 << bits)
+                                            {
+                                                return Err(DFDLError::new(
                                                 DFDLErrorKind::SchemaDefinition,
                                                 &alloc::format!("Schema Definition Error: binaryBooleanTrueRep ({}) exceeds width of {} bits", tr_raw, bits),
                                             ));
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
-                    }
-                    // Validate `binaryBooleanFalseRep`: unlike `trueRep`, `falseRep` cannot be empty (`""`)
-                    // and must parse as a non-negative integer fitting inside the resolved bit width.
-                    if let Some(fr_raw) = false_rep {
-                        match dfdl_core::expr::PropertySyntax::parse(fr_raw) {
-                            // Runtime DFDL expression `{...}`: value validation happens during evaluation.
-                            dfdl_core::expr::PropertySyntax::Expression(_) => {}
-                            // Report unterminated expression braces as a schema definition error.
-                            dfdl_core::expr::PropertySyntax::UnterminatedExpression(u) => {
-                                return Err(dfdl_core::expr::PropertySyntax::unterminated_error(u));
-                            }
-                            dfdl_core::expr::PropertySyntax::Literal(fr_lit) => {
-                                let fr_t = fr_lit.trim();
-                                // Unlike `trueRep`, an empty `falseRep` fails `parse::<i128>()` and is rejected.
-                                let Ok(val) = fr_t.parse::<i128>() else {
-                                    return Err(DFDLError::new(
+                        // Validate `binaryBooleanFalseRep`: unlike `trueRep`, `falseRep` cannot be empty (`""`)
+                        // and must parse as a non-negative integer fitting inside the resolved bit width.
+                        if let Some(fr_raw) = false_rep {
+                            match dfdl_core::expr::PropertySyntax::parse(fr_raw) {
+                                // Runtime DFDL expression `{...}`: value validation happens during evaluation.
+                                dfdl_core::expr::PropertySyntax::Expression(_) => {}
+                                // Report unterminated expression braces as a schema definition error.
+                                dfdl_core::expr::PropertySyntax::UnterminatedExpression(u) => {
+                                    return Err(
+                                        dfdl_core::expr::PropertySyntax::unterminated_error(u),
+                                    );
+                                }
+                                dfdl_core::expr::PropertySyntax::Literal(fr_lit) => {
+                                    let fr_t = fr_lit.trim();
+                                    // Unlike `trueRep`, an empty `falseRep` fails `parse::<i128>()` and is rejected.
+                                    let Ok(val) = fr_t.parse::<i128>() else {
+                                        return Err(DFDLError::new(
                                         DFDLErrorKind::SchemaDefinition,
                                         &alloc::format!("Schema Definition Error: Invalid binaryBooleanFalseRep '{}'", fr_raw),
                                     ));
-                                };
-                                // Reject negative integer literals for `binaryBooleanFalseRep`.
-                                if val < 0 {
-                                    return Err(DFDLError::new(
+                                    };
+                                    // Reject negative integer literals for `binaryBooleanFalseRep`.
+                                    if val < 0 {
+                                        return Err(DFDLError::new(
                                         DFDLErrorKind::SchemaDefinition,
                                         &alloc::format!("Schema Definition Error: binaryBooleanFalseRep ({}) must be non-negative", fr_raw),
                                     ));
-                                }
-                                // Check bit-width fit when static element length is present.
-                                if let Some(len) = resolved_props.length {
-                                    // Normalize length to bits (`LengthUnits::Bytes` multiplies by 8).
-                                    let bits = match resolved_props.length_units {
-                                        dfdl_core::schema::types::LengthUnits::Bits => len,
-                                        _ => len.saturating_mul(8),
-                                    };
-                                    // Avoid shifting `u128` by 127+ bits; check `val < 2^bits`.
-                                    // `val >= 0` was enforced above, so `val as u128` preserves value.
-                                    if bits > 0 && bits < 127 && (val as u128) >= (1u128 << bits) {
-                                        return Err(DFDLError::new(
+                                    }
+                                    // Check bit-width fit when static element length is present.
+                                    if let Some(len) = resolved_props.length {
+                                        // Normalize length to bits (`LengthUnits::Bytes` multiplies by 8).
+                                        let bits = match resolved_props.length_units {
+                                            dfdl_sir::types::LengthUnits::Bits => len,
+                                            _ => len.saturating_mul(8),
+                                        };
+                                        // Avoid shifting `u128` by 127+ bits; check `val < 2^bits`.
+                                        // `val >= 0` was enforced above, so `val as u128` preserves value.
+                                        if bits > 0
+                                            && bits < 127
+                                            && (val as u128) >= (1u128 << bits)
+                                        {
+                                            return Err(DFDLError::new(
                                             DFDLErrorKind::SchemaDefinition,
                                             &alloc::format!("Schema Definition Error: binaryBooleanFalseRep ({}) exceeds width of {} bits", fr_raw, bits),
                                         ));
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
-                    // When both resolved reps are concrete integer values, they must be distinct so parsing is unambiguous.
-                    if let (
-                        dfdl_core::schema::types::BinaryBooleanRep::Value(t),
-                        dfdl_core::schema::types::BinaryBooleanRep::Value(f),
-                    ) = (
-                        resolved_props.binary_boolean_true_rep(),
-                        resolved_props.binary_boolean_false_rep(),
-                    ) {
-                        if t == f {
-                            // Equal true and false integer codes would make binary decoding ambiguous.
-                            return Err(DFDLError::new(
+                        // When both resolved reps are concrete integer values, they must be distinct so parsing is unambiguous.
+                        if let (
+                            dfdl_sir::types::BinaryBooleanRep::Value(t),
+                            dfdl_sir::types::BinaryBooleanRep::Value(f),
+                        ) = (
+                            resolved_props.binary_boolean_true_rep(),
+                            resolved_props.binary_boolean_false_rep(),
+                        ) {
+                            if t == f {
+                                // Equal true and false integer codes would make binary decoding ambiguous.
+                                return Err(DFDLError::new(
                                 DFDLErrorKind::SchemaDefinition,
                                 &alloc::format!(
                                     "Schema Definition Error: binaryBooleanTrueRep ({}) and binaryBooleanFalseRep ({}) cannot be equal",
                                     t, f
                                 ),
                             ));
+                            }
                         }
-                    }
-                } else if rep == "text" {
-                    // Both `textBooleanTrueRep` and `textBooleanFalseRep` are required for text booleans.
-                    let true_rep = elem_scope.get_property(PropertyKey::TextBooleanTrueRep);
-                    if true_rep.is_none() {
-                        // Fail early if `textBooleanTrueRep` is absent from all enclosing scopes.
-                        return Err(DFDLError::new_static(
+                    } else if rep == "text" {
+                        // Both `textBooleanTrueRep` and `textBooleanFalseRep` are required for text booleans.
+                        let true_rep = elem_scope.get_property(PropertyKey::TextBooleanTrueRep);
+                        if true_rep.is_none() {
+                            // Fail early if `textBooleanTrueRep` is absent from all enclosing scopes.
+                            return Err(DFDLError::new_static(
                             DFDLErrorKind::SchemaDefinition,
                             "Schema Definition Error: Property textBooleanTrueRep is not defined.",
                         ));
-                    }
-                    let false_rep = elem_scope.get_property(PropertyKey::TextBooleanFalseRep);
-                    if false_rep.is_none() {
-                        // Fail early if `textBooleanFalseRep` is absent from all enclosing scopes.
-                        return Err(DFDLError::new_static(
+                        }
+                        let false_rep = elem_scope.get_property(PropertyKey::TextBooleanFalseRep);
+                        if false_rep.is_none() {
+                            // Fail early if `textBooleanFalseRep` is absent from all enclosing scopes.
+                            return Err(DFDLError::new_static(
                             DFDLErrorKind::SchemaDefinition,
                             "Schema Definition Error: Property textBooleanFalseRep is not defined.",
                         ));
-                    }
-                    // Note: only unpadded `explicit`-length text booleans require identical token widths;
-                    // padded or delimited booleans allow distinct lengths across `trueRep`/`falseRep` tokens.
-                    if let (Some(tr), Some(fr)) = (true_rep, false_rep) {
-                        // Parse both properties to catch unterminated DFDL `{...` expressions before literal checks.
-                        let tr_syn = dfdl_core::expr::PropertySyntax::parse(tr);
-                        let fr_syn = dfdl_core::expr::PropertySyntax::parse(fr);
-                        if let dfdl_core::expr::PropertySyntax::UnterminatedExpression(u) = tr_syn {
-                            return Err(dfdl_core::expr::PropertySyntax::unterminated_error(u));
                         }
-                        if let dfdl_core::expr::PropertySyntax::UnterminatedExpression(u) = fr_syn {
-                            return Err(dfdl_core::expr::PropertySyntax::unterminated_error(u));
-                        }
-                        // Extract literal strings; `None` indicates a runtime expression, which skips static checks.
-                        let tr_lit = tr_syn.as_literal();
-                        let fr_lit = fr_syn.as_literal();
-                        // Literal DFDL whitespace-separated token lists must contain at least one token.
-                        if tr_lit.is_some_and(|s| s.split_whitespace().next().is_none()) {
-                            return Err(DFDLError::new_static(
+                        // Note: only unpadded `explicit`-length text booleans require identical token widths;
+                        // padded or delimited booleans allow distinct lengths across `trueRep`/`falseRep` tokens.
+                        if let (Some(tr), Some(fr)) = (true_rep, false_rep) {
+                            // Parse both properties to catch unterminated DFDL `{...` expressions before literal checks.
+                            let tr_syn = dfdl_core::expr::PropertySyntax::parse(tr);
+                            let fr_syn = dfdl_core::expr::PropertySyntax::parse(fr);
+                            if let dfdl_core::expr::PropertySyntax::UnterminatedExpression(u) =
+                                tr_syn
+                            {
+                                return Err(dfdl_core::expr::PropertySyntax::unterminated_error(u));
+                            }
+                            if let dfdl_core::expr::PropertySyntax::UnterminatedExpression(u) =
+                                fr_syn
+                            {
+                                return Err(dfdl_core::expr::PropertySyntax::unterminated_error(u));
+                            }
+                            // Extract literal strings; `None` indicates a runtime expression, which skips static checks.
+                            let tr_lit = tr_syn.as_literal();
+                            let fr_lit = fr_syn.as_literal();
+                            // Literal DFDL whitespace-separated token lists must contain at least one token.
+                            if tr_lit.is_some_and(|s| s.split_whitespace().next().is_none()) {
+                                return Err(DFDLError::new_static(
                                 DFDLErrorKind::SchemaDefinition,
                                 "Schema Definition Error: dfdl:textBooleanTrueRep cannot be empty",
                             ));
-                        }
-                        if fr_lit.is_some_and(|s| s.split_whitespace().next().is_none()) {
-                            return Err(DFDLError::new_static(
+                            }
+                            if fr_lit.is_some_and(|s| s.split_whitespace().next().is_none()) {
+                                return Err(DFDLError::new_static(
                                 DFDLErrorKind::SchemaDefinition,
                                 "Schema Definition Error: dfdl:textBooleanFalseRep cannot be empty",
                             ));
-                        }
-                        // When both reps are static literals, decode DFDL character entities and cross-check tokens.
-                        if let (Some(tr_lit), Some(fr_lit)) = (tr_lit, fr_lit) {
-                            // Split each property as a DFDL list of space-separated tokens and expand `%...;` entities.
-                            let tr_tokens: Vec<alloc::string::String> = tr_lit
-                                .split_whitespace()
-                                .map(dfdl_core::expr::properties::decode_dfdl_character_entities)
-                                .collect();
-                            let fr_tokens: Vec<alloc::string::String> = fr_lit
-                                .split_whitespace()
-                                .map(dfdl_core::expr::properties::decode_dfdl_character_entities)
-                                .collect();
-                            // Reject any overlapping token between true and false lists (case-insensitive if `ignoreCase="yes"`).
-                            for t_tok in &tr_tokens {
-                                for f_tok in &fr_tokens {
-                                    let overlap = if resolved_props.ignore_case {
-                                        dfdl_core::expr::properties::entities::eq_ignore_case(t_tok, f_tok)
-                                    } else {
-                                        t_tok == f_tok
-                                    };
-                                    if overlap {
-                                        // Ambiguous token appearing in both `trueRep` and `falseRep` lists.
-                                        return Err(DFDLError::new(
+                            }
+                            // When both reps are static literals, decode DFDL character entities and cross-check tokens.
+                            if let (Some(tr_lit), Some(fr_lit)) = (tr_lit, fr_lit) {
+                                // Split each property as a DFDL list of space-separated tokens and expand `%...;` entities.
+                                let tr_tokens: Vec<alloc::string::String> = tr_lit
+                                    .split_whitespace()
+                                    .map(
+                                        dfdl_core::expr::properties::decode_dfdl_character_entities,
+                                    )
+                                    .collect();
+                                let fr_tokens: Vec<alloc::string::String> = fr_lit
+                                    .split_whitespace()
+                                    .map(
+                                        dfdl_core::expr::properties::decode_dfdl_character_entities,
+                                    )
+                                    .collect();
+                                // Reject any overlapping token between true and false lists (case-insensitive if `ignoreCase="yes"`).
+                                for t_tok in &tr_tokens {
+                                    for f_tok in &fr_tokens {
+                                        let overlap = if resolved_props.ignore_case {
+                                            dfdl_core::expr::properties::entities::eq_ignore_case(
+                                                t_tok, f_tok,
+                                            )
+                                        } else {
+                                            t_tok == f_tok
+                                        };
+                                        if overlap {
+                                            // Ambiguous token appearing in both `trueRep` and `falseRep` lists.
+                                            return Err(DFDLError::new(
                                             DFDLErrorKind::SchemaDefinition,
                                             &alloc::format!(
                                                 "Schema Definition Error: dfdl:textBooleanTrueRep and dfdl:textBooleanFalseRep cannot contain identical token '{}'",
                                                 t_tok
                                             ),
                                         ));
+                                        }
                                     }
                                 }
-                            }
-                            // Per DFDL 1.0 §13.10, with `lengthKind="explicit"` and `textPadKind="none"`,
-                            // all true/false tokens must have identical length in the declared `lengthUnits`.
-                            // Read canonical `resolved_props` so defaults match `dfdl-hir`.
-                            if resolved_props.length_kind == dfdl_core::schema::types::LengthKind::Explicit
-                                && resolved_props.text_pad_kind == dfdl_core::schema::types::TextPadKind::None
-                            {
-                                // Default `lengthUnits` for text elements is `"bytes"`.
-                                let len_units = elem_scope
-                                    .get_property(PropertyKey::LengthUnits)
-                                    .unwrap_or("bytes");
-                                // Measure token length either in Unicode scalar characters or encoded bytes.
-                                // Byte-based comparison encodes each decoded token with the resolved charset
-                                // so multi-byte UTF-8/UTF-16 characters are measured at their wire byte width.
-                                let measure = |tok: &str| {
-                                    if len_units == "characters" {
-                                        tok.chars().count()
-                                    } else {
-                                        resolved_props.encoding.encode_text_string(tok).len()
-                                    }
-                                };
-                                // Collect measured lengths across both true and false token lists and verify uniformity.
-                                let mut all_lens: Vec<usize> =
-                                    tr_tokens.iter().map(|s| measure(s)).collect();
-                                all_lens.extend(fr_tokens.iter().map(|s| measure(s)));
-                                // Compare every token's measured length against the first token's length.
-                                if all_lens.first().is_some_and(|first| all_lens.iter().any(|l| l != first)) {
-                                    return Err(DFDLError::new_static(
+                                // Per DFDL 1.0 §13.10, with `lengthKind="explicit"` and `textPadKind="none"`,
+                                // all true/false tokens must have identical length in the declared `lengthUnits`.
+                                // Read canonical `resolved_props` so defaults match `dfdl-hir`.
+                                if resolved_props.length_kind
+                                    == dfdl_sir::types::LengthKind::Explicit
+                                    && resolved_props.text_pad_kind
+                                        == dfdl_sir::types::TextPadKind::None
+                                {
+                                    // Default `lengthUnits` for text elements is `"bytes"`.
+                                    let len_units = elem_scope
+                                        .get_property(PropertyKey::LengthUnits)
+                                        .unwrap_or("bytes");
+                                    // Measure token length either in Unicode scalar characters or encoded bytes.
+                                    // Byte-based comparison encodes each decoded token with the resolved charset
+                                    // so multi-byte UTF-8/UTF-16 characters are measured at their wire byte width.
+                                    let measure = |tok: &str| {
+                                        if len_units == "characters" {
+                                            tok.chars().count()
+                                        } else {
+                                            resolved_props.encoding.encode_text_string(tok).len()
+                                        }
+                                    };
+                                    // Collect measured lengths across both true and false token lists and verify uniformity.
+                                    let mut all_lens: Vec<usize> =
+                                        tr_tokens.iter().map(|s| measure(s)).collect();
+                                    all_lens.extend(fr_tokens.iter().map(|s| measure(s)));
+                                    // Compare every token's measured length against the first token's length.
+                                    if all_lens
+                                        .first()
+                                        .is_some_and(|first| all_lens.iter().any(|l| l != first))
+                                    {
+                                        return Err(DFDLError::new_static(
                                         DFDLErrorKind::SchemaDefinition,
                                         "Schema Definition Error: dfdl:textBooleanTrueRep and dfdl:textBooleanFalseRep must have the same length",
                                     ));
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
-        }
         }
 
         // Check whether `dfdl:encoding` is a runtime expression; report unterminated braces immediately.
@@ -436,7 +461,7 @@ impl SchemaCompiler<'_> {
                             n > 0
                                 && n <= (1usize << 30)
                                 && (resolved_props.alignment_units
-                                    != dfdl_core::schema::types::AlignmentUnits::Bytes
+                                    != dfdl_sir::types::AlignmentUnits::Bytes
                                     || n.is_power_of_two())
                         });
                         if !valid_align {
@@ -477,18 +502,13 @@ impl SchemaCompiler<'_> {
         // Multi-byte fixed-endian Unicode encodings (UTF-16BE/LE, UTF-32BE/LE) prohibit LSBF bit order
         // per DFDL 1.0 §11.1 because code units span multiple bytes with fixed byte-level endianness.
         // Generic `Utf16`/`Utf32` (whose endianness comes from `byteOrder`) and 8-bit encodings are unaffected.
-        let enc_forbids_lsbf = matches!(
-            resolved_props.encoding,
-            dfdl_core::encoding::EncodingKind::Utf16Be
-                | dfdl_core::encoding::EncodingKind::Utf16Le
-                | dfdl_core::encoding::EncodingKind::Utf32Be
-                | dfdl_core::encoding::EncodingKind::Utf32Le
-        );
+        let enc_forbids_lsbf =
+            resolved_props.encoding.is_utf16() || resolved_props.encoding.is_utf32();
         // Reject `bitOrder="leastSignificantBitFirst"` on physical text simple elements using UTF-16/UTF-32.
         if matches!(compiled_type, CompiledType::Simple(_))
             && resolved_props.input_value_calc_prop.is_none()
             && !enc_is_expr
-            && resolved_props.representation == dfdl_core::schema::types::Representation::Text
+            && resolved_props.representation == dfdl_sir::types::Representation::Text
             && enc_forbids_lsbf
             && resolved_props.bit_order == dfdl_core::io::traits::BitOrder::LeastSignificantBitFirst
         {
@@ -580,22 +600,19 @@ impl SchemaCompiler<'_> {
         resolved_props: &ResolvedProperties,
     ) -> DFDLResult<()> {
         // Extract the lowered type to distinguish simple text elements and numeric types.
-        let crate::compiler::lower::element::ResolvedValidationArgs {
-            compiled_type,
-            ..
-        } = *args;
+        let crate::compiler::lower::element::ResolvedValidationArgs { compiled_type, .. } = *args;
         // Enforce mandatory encoding bit alignment for physical simple text elements whose
         // alignment is specified in bits and not manually overridden or backed by `repType`.
         // Sub-byte encodings (`char_bits().is_some()`) align on arbitrary bit boundaries and skip this check.
         // Byte-unit alignments (`AlignmentUnits::Bytes`) are omitted here because byte multiples (>= 8 bits)
         // are handled separately or already exceed 8-bit encodings; UTF-16/32 byte-unit checks live elsewhere.
         if matches!(compiled_type, CompiledType::Simple(_))
-            && resolved_props.representation == dfdl_core::schema::types::Representation::Text
+            && resolved_props.representation == dfdl_sir::types::Representation::Text
             && resolved_props.input_value_calc_prop.is_none()
             && resolved_props.rep_type().is_none()
             && resolved_props.rep_simple_type().is_none()
-            && resolved_props.alignment_units == dfdl_core::schema::types::AlignmentUnits::Bits
-            && resolved_props.alignment_kind != dfdl_core::schema::types::AlignmentKind::Manual
+            && resolved_props.alignment_units == dfdl_sir::types::AlignmentUnits::Bits
+            && resolved_props.alignment_kind != dfdl_sir::types::AlignmentKind::Manual
             && resolved_props.encoding.char_bits().is_none()
         {
             // Query the encoding's required alignment granularity in bits (8, 16, or 32).
@@ -616,7 +633,7 @@ impl SchemaCompiler<'_> {
         }
 
         // Validate `textNumberPattern` pad specifiers on text-encoded numeric simple elements.
-        if resolved_props.representation == dfdl_core::schema::types::Representation::Text
+        if resolved_props.representation == dfdl_sir::types::Representation::Text
             && matches!(compiled_type, CompiledType::Simple(ref st) if st.is_numeric())
         {
             if let Some(pat) = resolved_props.text_number_pattern() {

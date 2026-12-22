@@ -2,13 +2,13 @@
 
 use alloc::string::String;
 
-use super::registry::FunctionRegistry;
-use dfdl_core::types::QName;
+use crate::context::registry::FunctionRegistry;
 pub use dfdl_core::expr::fn_signatures::{
     builtin_fn_arity, format_arity_error, format_fn_display_name, resolve_fn_target_static,
     resolve_fn_target_with, resolve_fn_uri, resolve_var_qname_in_scope, static_builtin_fn_arity,
     FnNamespace, DAFFODIL_EXT_NS, DFDLX_NS, DFDL_NS, FN_NS, MATH_NS, XSD_NS,
 };
+use dfdl_types::types::QName;
 
 /// Resolves both the classified `FnNamespace` and raw URI of a function call, taking
 /// into account default-namespace (`xmlns="..."`) bindings for registered user-defined functions.

@@ -49,8 +49,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
-use dfdl_hir::properties::PropertyStore;
 use dfdl_core::types::QName;
+use dfdl_hir::properties::PropertyStore;
 use dfdl_xml::{XmlEvent, XmlReader};
 
 use crate::annotation::extract_dfdl_attributes_for_element;
@@ -124,11 +124,7 @@ impl SchemaCompiler<'_> {
         // Validate any DFDL-namespaced attributes against `xs:complexType` (complex types do not
         // carry DFDL format properties themselves, so a throwaway `PropertyStore` suffices).
         let mut ct_dummy = PropertyStore::new();
-        extract_dfdl_attributes_for_element(
-            attributes,
-            &mut ct_dummy,
-            Some("xs:complexType"),
-        )?;
+        extract_dfdl_attributes_for_element(attributes, &mut ct_dummy, Some("xs:complexType"))?;
         // Top-level `<xs:complexType>` definitions must have a non-empty `@name` attribute.
         let Some(ct_name) = attributes
             .iter()
@@ -183,10 +179,7 @@ impl SchemaCompiler<'_> {
                     // Check both local name and XSD namespace prefix so non-XSD foreign elements are
                     // neither rejected as unsupported XSD constructs nor misread as model groups.
                     let child_local = child_name.local_name.as_str();
-                    let child_is_xsd = is_xsd_element_name(
-                        child_name,
-                        &schema.xsd_prefixes,
-                    );
+                    let child_is_xsd = is_xsd_element_name(child_name, &schema.xsd_prefixes);
                     // Skip all descendant elements while inside an `<xs:annotation>` subtree;
                     // saturating arithmetic guards against counter overflow on deeply nested XML.
                     if ct_ann_depth > 0 {
@@ -222,9 +215,7 @@ impl SchemaCompiler<'_> {
                         ));
                     }
                     // Handle the single permitted model-group child (`sequence`, `choice`, or `group`).
-                    if child_is_xsd
-                        && matches!(child_local, "sequence" | "choice" | "group")
-                    {
+                    if child_is_xsd && matches!(child_local, "sequence" | "choice" | "group") {
                         // XML Schema allows at most one top-level content model particle per complexType.
                         if found_model_group {
                             return Err(DFDLError::new(
@@ -243,11 +234,7 @@ impl SchemaCompiler<'_> {
                                 target_namespace: schema.target_namespace.as_deref(),
                                 element_form_default: schema.element_form_default,
                             };
-                            let seq = self.parse_sequence_node(
-                                reader,
-                                attributes,
-                                node_ctx,
-                            )?;
+                            let seq = self.parse_sequence_node(reader, attributes, node_ctx)?;
                             schema
                                 .named_complex_types
                                 .push((ct_qname.clone(), XsdType::InlineSequence(seq)));
@@ -410,11 +397,7 @@ impl SchemaCompiler<'_> {
             // Extract short-form DFDL attributes directly on `<xs:simpleType>` and snapshot the
             // active XML namespace prefix bindings for QName/XPath resolution.
             let mut st_props = PropertyStore::new();
-            extract_dfdl_attributes_for_element(
-                attributes,
-                &mut st_props,
-                Some("xs:simpleType"),
-            )?;
+            extract_dfdl_attributes_for_element(attributes, &mut st_props, Some("xs:simpleType"))?;
             st_props.add_namespaces(&reader.in_scope_namespace_bindings());
             // Accumulate parsed `dfdlx:repValues` / `dfdlx:repValueRanges` entries across enums
             // to validate uniqueness/non-overlap and detect whether representation values exist.
@@ -472,12 +455,14 @@ impl SchemaCompiler<'_> {
             effective_props.try_extend(&schema.global_format)?;
             // Register the completed `XsdNamedSimpleType` in declaration order so later types in
             // the same schema document can reference it via `<xs:restriction>` or `<xs:union>`.
-            schema.named_simple_types.push(crate::xsd_ast::XsdNamedSimpleType {
-                name: st_qname,
-                xsd_type: st_type,
-                local_props: st_props,
-                effective_props,
-            });
+            schema
+                .named_simple_types
+                .push(crate::xsd_ast::XsdNamedSimpleType {
+                    name: st_qname,
+                    xsd_type: st_type,
+                    local_props: st_props,
+                    effective_props,
+                });
         }
         Ok(())
     }

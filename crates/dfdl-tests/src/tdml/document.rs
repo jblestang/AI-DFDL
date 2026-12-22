@@ -124,7 +124,7 @@ impl TdmlRunner {
                 String::from(chunk)
             };
             // Restore XML-illegal control characters (e.g., `U+E000..=U+E01F`) before byte encoding.
-            let mapped = dfdl_core::util::remap_pua_to_raw_chars(&expanded);
+            let mapped = dfdl_core::util::remap_pua_to_raw_chars_legacy(&expanded);
             Ok(match encoding {
                 Some(enc) => {
                     let kind = dfdl_core::encoding::EncodingKind::parse_name(enc)
@@ -175,10 +175,7 @@ impl TdmlRunner {
             let byte = u8::from_str_radix(hex_digits, 16).map_err(|_| {
                 DFDLError::new(
                     DFDLErrorKind::Parse,
-                    &alloc::format!(
-                        "Invalid hex byte '%#r{};' in TDML documentPart",
-                        hex_digits
-                    ),
+                    &alloc::format!("Invalid hex byte '%#r{};' in TDML documentPart", hex_digits),
                 )
             })?;
             out.push(byte);
@@ -398,7 +395,7 @@ impl TdmlRunner {
                         } else {
                             part.content.clone()
                         };
-                        let text = dfdl_core::util::remap_pua_to_raw_chars(&text);
+                        let text = dfdl_core::util::remap_pua_to_raw_chars_legacy(&text);
                         // Determine bit order (`LSBFirst` vs default `MSBFirst`) for packing `cb` bits/char.
                         let is_lsbf = part.bit_order.as_deref() == Some("LSBFirst");
                         pending_is_lsbf = is_lsbf;
@@ -475,7 +472,8 @@ impl TdmlRunner {
                         ));
                     }
                     // Decode every 2-character hex slice into a `u8`.
-                    let mut parsed_bytes = Vec::with_capacity(clean_hex.len().checked_div(2).unwrap_or(0));
+                    let mut parsed_bytes =
+                        Vec::with_capacity(clean_hex.len().checked_div(2).unwrap_or(0));
                     let mut i = 0usize;
                     while i < clean_hex.len() {
                         let end_idx = i.saturating_add(2);

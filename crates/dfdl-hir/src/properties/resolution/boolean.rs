@@ -35,8 +35,8 @@
 
 use alloc::string::String;
 
-use dfdl_types::error::DFDLResult;
 use crate::ir::{BinaryBooleanRep, DfdlProp, TextJustification};
+use dfdl_types::error::DFDLResult;
 
 use super::super::entities::decode_pad_character;
 use super::super::keys::PropertyKey;
@@ -175,7 +175,7 @@ pub(super) fn resolve_boolean(
     store: &PropertyStore,
     parent: Option<&PropertyStore>,
 ) -> DFDLResult<BooleanProps> {
-    // Resolve `dfdl:textBooleanJustification` (normative default `"left"`) and validate enum.
+    // Resolve `dfdl:textBooleanJustification` (Compat-mode fallback `"left"`; DFDL 1.0 §10 requires explicit definition under `StrictDfdl10`).
     let tbj_str = store.resolve_property(parent, "textBooleanJustification", "left");
     let text_boolean_justification = parse_justification("textBooleanJustification", tbj_str)?;
 

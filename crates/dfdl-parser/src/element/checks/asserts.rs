@@ -74,8 +74,8 @@ use alloc::vec::Vec;
 use super::super::super::ParserEngine;
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::infoset::{DfdlSimpleType, InfosetBuilder};
-use dfdl_core::schema::semantic::SemanticTerm;
-use dfdl_core::schema::types::{FailureType, TestKind};
+use dfdl_sir::semantic::SemanticTerm;
+use dfdl_sir::types::{FailureType, TestKind};
 
 /// Evaluates the `message` property of a failed `<dfdl:assert>` or `<dfdl:discriminator>` statement.
 ///
@@ -124,7 +124,9 @@ fn eval_statement_message(
     match dfdl_core::expr::PropertySyntax::parse(m_str) {
         dfdl_core::expr::PropertySyntax::Expression(inner) => {
             // Parse and evaluate the inner expression; surface parse or evaluation errors inline.
-            match dfdl_core::expr::parse_expr(inner).and_then(|a| dfdl_expression::eval_expr(&a, ctx)) {
+            match dfdl_core::expr::parse_expr(inner)
+                .and_then(|a| dfdl_expression::eval_expr(&a, ctx))
+            {
                 Ok(v) => alloc::format!("{}", v),
                 Err(e) => alloc::format!("{} message expression evaluation failed: {}", label, e),
             }
@@ -206,6 +208,7 @@ impl<'a> ParserEngine<'a> {
     /// - `re`: Compiled `DfdlRegex` for the statement's `testPattern`.
     /// - `encoding`: Effective character `EncodingKind` in scope at the current term.
     /// - `error_policy_error`: `true` when `dfdl:encodingErrorPolicy="error"`, `false` for `"replace"`.
+    /// - `is_utf16_variable_width`: `true` when `dfdl:utf16Width="variable"`, `false` for `"fixed"`.
     ///
     /// # Returns
     ///
@@ -227,6 +230,7 @@ impl<'a> ParserEngine<'a> {
         re: &dfdl_core::pattern::DfdlRegex,
         encoding: &dfdl_core::encoding::EncodingKind,
         error_policy_error: bool,
+        is_utf16_variable_width: bool,
     ) -> DFDLResult<bool> {
         // Cap lookahead to 64 KiB/chars to bound speculative memory and decoding cost per check.
         // For sub-byte encodings this caps decoded character count; for byte encodings it caps bytes.
@@ -282,9 +286,13 @@ impl<'a> ParserEngine<'a> {
             if switched_bo {
                 self.reader.set_bit_order(prev_bo);
             }
-            // Run anchored prefix match at offset 0 and map VM aborts to ImplementationLimit.
+            // Run anchored prefix match at offset 0 with runtime `max_regex_steps` budget (`AUD-F09`).
             let match_opt = re
-                .try_match_prefix_len_with_scratch(&sub_byte_text, &mut self.regex_scratch)
+                .try_match_prefix_len_with_scratch_and_steps(
+                    &sub_byte_text,
+                    &mut self.regex_scratch,
+                    self.limits.max_regex_steps,
+                )
                 .map_err(|err| {
                     DFDLError::new(
                         DFDLErrorKind::ImplementationLimit,
@@ -294,6 +302,13 @@ impl<'a> ParserEngine<'a> {
                         ),
                     )
                 })?;
+            // Reject truncated lookahead matches that reached `MAX_PEEK` (`AUD-F20`).
+            if sub_byte_char_count >= MAX_PEEK && match_opt == Some(sub_byte_text.len()) {
+                return Err(DFDLError::new_static(
+                    DFDLErrorKind::ImplementationLimit,
+                    "Implementation Limit: Pattern statement lookahead exceeded maximum buffer window (65536 chars)",
+                ));
+            }
             // DFDL §7.4: only non-zero-length matches satisfy pattern assertions/discriminators.
             if let Some(m_end) = match_opt.filter(|&n| n > 0) {
                 // Convert UTF-8 byte end offset `m_end` into a 0-based character count for comparison
@@ -331,10 +346,12 @@ impl<'a> ParserEngine<'a> {
          -> DFDLResult<bool> {
             // Decode lossily to UTF-8 `text` while recording source byte offsets per decoded char.
             // `offsets[i]` holds the starting byte offset in `bytes` of decoded character `i`.
-            let (text, offsets) = dfdl_core::encoding::decode_text_bytes_with_offsets(bytes, encoding);
-            // Match anchored at byte offset 0 of `text`, reusing parser-owned scratch buffers.
+            let (text, offsets) =
+                dfdl_core::encoding::decode_text_bytes_with_offsets(bytes, encoding);
+            // Match anchored at byte offset 0 of `text` with runtime `max_regex_steps` budget (`AUD-F09`).
+            let max_steps = self.limits.max_regex_steps;
             let match_opt = re
-                .try_match_prefix_len_with_scratch(&text, regex_scratch)
+                .try_match_prefix_len_with_scratch_and_steps(&text, regex_scratch, max_steps)
                 .map_err(|err| {
                     DFDLError::new(
                         DFDLErrorKind::ImplementationLimit,
@@ -344,6 +361,14 @@ impl<'a> ParserEngine<'a> {
                         ),
                     )
                 })?;
+            // If lookahead hit `MAX_PEEK` before EOF and matched the entire buffer, abort instead
+            // of silently truncating pattern semantics (`AUD-F20`, matching `length.rs:543`).
+            if !at_eof && match_opt == Some(text.len()) {
+                return Err(DFDLError::new_static(
+                    DFDLErrorKind::ImplementationLimit,
+                    "Implementation Limit: Pattern statement lookahead exceeded maximum buffer window (65536 bytes)",
+                ));
+            }
             // Non-empty prefix match (`m_end > 0`): verify no malformed bytes were consumed.
             if let Some(m_end) = match_opt.filter(|&n| n > 0) {
                 if error_policy_error {
@@ -365,7 +390,11 @@ impl<'a> ParserEngine<'a> {
                         .min(bytes.len());
                     let slice = bytes.get(..matched_byte_end).unwrap_or(&[]);
                     // Re-check strictly over `[0..matched_byte_end)` for invalid encoding sequences.
-                    if dfdl_core::encoding::has_malformed_input(slice, encoding) {
+                    if dfdl_core::encoding::has_malformed_input_with_utf16_width(
+                        slice,
+                        encoding,
+                        is_utf16_variable_width,
+                    ) {
                         return Err(DFDLError::new_static(
                             DFDLErrorKind::Parse,
                             "Parse Error: Malformed character data in pattern statement under encodingErrorPolicy='error'",
@@ -394,7 +423,11 @@ impl<'a> ParserEngine<'a> {
                 let slice = bytes.get(..first_end).unwrap_or(&[]);
                 // Only inspect `[0..first_end)` so malformed bytes later in the buffer do not
                 // turn a legitimate regex mismatch into an encoding error.
-                if dfdl_core::encoding::has_malformed_input(slice, encoding) {
+                if dfdl_core::encoding::has_malformed_input_with_utf16_width(
+                    slice,
+                    encoding,
+                    is_utf16_variable_width,
+                ) {
                     return Err(DFDLError::new_static(
                         DFDLErrorKind::Parse,
                         "Parse Error: Malformed character data in pattern statement under encodingErrorPolicy='error'",
@@ -451,6 +484,7 @@ impl<'a> ParserEngine<'a> {
     /// - `encoding`: Effective character `EncodingKind` at the current element.
     /// - `error_policy_error`: `true` when `dfdl:encodingErrorPolicy="error"`, failing on invalid
     ///   sub-byte codes or malformed byte sequences instead of returning U+FFFD.
+    /// - `is_utf16_variable_width`: `true` when `dfdl:utf16Width="variable"`, `false` for `"fixed"`.
     ///
     /// # Returns
     ///
@@ -470,6 +504,7 @@ impl<'a> ParserEngine<'a> {
         &mut self,
         encoding: &dfdl_core::encoding::EncodingKind,
         error_policy_error: bool,
+        is_utf16_variable_width: bool,
     ) -> DFDLResult<Option<char>> {
         // Sub-byte encoding path: enforce required bit order temporarily and peek `cb` bits.
         if let Some(cb) = dfdl_core::encoding::encoding_char_bits(encoding) {
@@ -506,20 +541,22 @@ impl<'a> ParserEngine<'a> {
                 return Ok(Some(ch));
             }
             // Under `encodingErrorPolicy="replace"`, map invalid codes via lossy replacement.
-            return Ok(Some(dfdl_core::encoding::decode_sub_byte_char(code, encoding)));
+            return Ok(Some(dfdl_core::encoding::decode_sub_byte_char(
+                code, encoding,
+            )));
         }
         // No bytes remain in the stream.
         if self.reader.is_eof() {
             return Ok(None);
         }
-        // Zero-alloc byte-aligned slice fast path delegated to `EncodingKind::peek_one_char`.
+        // Zero-alloc byte-aligned slice fast path delegated to `EncodingKind::peek_one_char_with_utf16_width`.
         // Peeking 4 bytes suffices for the widest single UTF-8 / UTF-16 surrogate / UTF-32 char;
         // guard against empty slices in case `is_eof()` missed a zero-length chunk boundary.
         if self.reader.is_byte_aligned() {
             if let Some(slice) = self.reader.peek_bytes(4) {
                 if !slice.is_empty() {
                     return encoding
-                        .peek_one_char(slice, error_policy_error)
+                        .peek_one_char_with_utf16_width(slice, error_policy_error, is_utf16_variable_width)
                         .map_err(|_| {
                             DFDLError::new_static(
                                 DFDLErrorKind::Parse,
@@ -581,7 +618,8 @@ impl<'a> ParserEngine<'a> {
                     }
                 }
             }
-            dfdl_core::encoding::EncodingKind::Utf16Be | dfdl_core::encoding::EncodingKind::Utf16Le => {
+            dfdl_core::encoding::EncodingKind::Utf16Be
+            | dfdl_core::encoding::EncodingKind::Utf16Le => {
                 // Read the first 16-bit code unit (or single trailing byte if truncated).
                 // Integer division by 8 ensures we only read complete bytes.
                 let first_units = self.reader.available_bits() / 8;
@@ -614,7 +652,21 @@ impl<'a> ParserEngine<'a> {
                     }
                 }
             }
-            dfdl_core::encoding::EncodingKind::Utf32Be | dfdl_core::encoding::EncodingKind::Utf32Le => {
+            dfdl_core::encoding::EncodingKind::Ucs2Be
+            | dfdl_core::encoding::EncodingKind::Ucs2Le => {
+                // UCS-2 is strictly fixed 16-bit BMP code units (no surrogate pairs).
+                let first_units = self.reader.available_bits() / 8;
+                if first_units == 0 {
+                    return Ok(None);
+                }
+                let need = first_units.min(2);
+                for _ in 0..need {
+                    let b = self.reader.read_bits(8)? as u8;
+                    push_stack(&mut stack, &mut buf_len, b);
+                }
+            }
+            dfdl_core::encoding::EncodingKind::Utf32Be
+            | dfdl_core::encoding::EncodingKind::Utf32Le => {
                 // Read up to one 4-byte UTF-32 code unit (fewer bytes if truncated near EOF).
                 let need = (self.reader.available_bits() / 8).min(4);
                 for _ in 0..need {
@@ -637,8 +689,15 @@ impl<'a> ParserEngine<'a> {
         if buf.is_empty() {
             return Ok(None);
         }
-        // Enforce `encodingErrorPolicy="error"` on the single-character byte buffer.
-        if error_policy_error && dfdl_core::encoding::has_malformed_input(buf, encoding) {
+        // Enforce `encodingErrorPolicy="error"` on the single-character byte buffer,
+        // respecting `dfdl:utf16Width` per GFD-R-P.240 §11.2.
+        if error_policy_error
+            && dfdl_core::encoding::has_malformed_input_with_utf16_width(
+                buf,
+                encoding,
+                is_utf16_variable_width,
+            )
+        {
             return Err(DFDLError::new_static(
                 DFDLErrorKind::Parse,
                 "Parse Error: Malformed character data in pattern statement under encodingErrorPolicy='error'",
@@ -711,21 +770,23 @@ impl<'a> ParserEngine<'a> {
             // `encodingErrorPolicy` at `term` on each pattern assert iteration.
             let enc_for_pattern = self.eff_encoding_sir(term);
             let err_policy = term.framing.encoding_error_policy_error;
-            // Fetch optional precompiled AST for the statement's `message` attribute.
-            let msg_ast = self.schema.term_expr_ast(
+            let utf16_var = term.framing.utf16_width == dfdl_sir::common::Utf16Width::Variable;
+            // Fetch optional precompiled entry (AST + namespace env) for the statement's `message`.
+            let msg_entry = self.schema.term_expr_entry(
                 term.id,
-                dfdl_core::schema::semantic::ExprOrigin::AssertMessage(assert_idx),
+                dfdl_sir::semantic::ExprOrigin::AssertMessage(assert_idx),
             );
+            let msg_ast = msg_entry.and_then(|e| e.ast.as_ref());
+            let msg_ns_env = msg_entry.and_then(|e| e.ns_env.as_deref());
             // Lazy message evaluator closure invoked only when the assert fails and has a custom message.
-            // Taking `this: &mut Self` avoids holding a mutable borrow on `self` across the outer
-            // pattern checks or path-unrelated assertions.
+            // Forwards `msg_ns_env` so prefixed QNames in pattern assert messages resolve (`AUD-F20`).
             let eval_pat_msg = |this: &mut Self, raw_m: &str| -> DFDLResult<String> {
                 let full_path = builder.try_current_path_for_element(elem_name)?;
                 Ok(this.with_expr_context(
                     builder,
                     &full_path,
                     Some(term.id),
-                    None,
+                    msg_ns_env,
                     |msg_ctx| eval_statement_message(raw_m, msg_ast, msg_ctx, "Assertion"),
                 ))
             };
@@ -734,10 +795,12 @@ impl<'a> ParserEngine<'a> {
             // bitstream offset, so peeking a single decoded character is exact and avoids 64 KiB
             // buffer allocation on high-frequency existence assertions.
             if pat == "." || pat == "^." {
-                let first_ch = self.peek_first_pattern_char(&enc_for_pattern, err_policy)?;
+                let first_ch =
+                    self.peek_first_pattern_char(&enc_for_pattern, err_policy, utf16_var)?;
                 // DFDL regex `.` excludes LF, CR, NEL (U+0085), LS (U+2028), and PS (U+2029).
-                let matches_dot =
-                    first_ch.is_some_and(|c| !matches!(c, '\n' | '\r' | '\u{0085}' | '\u{2028}' | '\u{2029}'));
+                let matches_dot = first_ch.is_some_and(|c| {
+                    !matches!(c, '\n' | '\r' | '\u{0085}' | '\u{2028}' | '\u{2029}')
+                });
                 if !matches_dot {
                     // Build failure message from custom `message` property or standard EOF/newline text.
                     let msg = match assert_item.message.as_deref() {
@@ -745,13 +808,12 @@ impl<'a> ParserEngine<'a> {
                         None => String::from("unexpected EOF or line terminator for pattern '.'"),
                     };
                     if assert_item.failure_type == FailureType::RecoverableError {
-                        // Record validation diagnostic and continue evaluating remaining statements.
-                        // `try_push` silently caps storage if `validation_errors` reaches capacity.
+                        // Record validation diagnostic and track dropped count on overflow (`AUD-F20`).
                         let vmsg = alloc::format!("Validation Error: Assertion failed: {}", msg);
-                        let _ = dfdl_core::util::try_push(
-                            &mut self.validation_errors,
-                            DFDLError::new(DFDLErrorKind::Validation, &vmsg),
-                        );
+                        self.push_validation_error(DFDLError::new(
+                            DFDLErrorKind::Validation,
+                            &vmsg,
+                        ));
                         continue;
                     }
                     // ProcessingError failure aborts the current branch/parse immediately.
@@ -765,13 +827,30 @@ impl<'a> ParserEngine<'a> {
                 false
             } else if let Some(ref re) = assert_item.compiled_regex {
                 // Prefer precompiled regex cached during semantic lowering.
-                self.evaluate_pattern_match(re, &enc_for_pattern, err_policy)?
-            } else if let Ok(re) = dfdl_core::pattern::DfdlRegex::new(pat) {
-                // Fallback runtime regex compilation if no precompiled regex was attached.
-                self.evaluate_pattern_match(&re, &enc_for_pattern, err_policy)?
+                self.evaluate_pattern_match(re, &enc_for_pattern, err_policy, utf16_var)?
             } else {
-                // Invalid pattern cannot match.
-                false
+                // Fallback runtime regex compilation: propagate nesting/compile limits and
+                // syntax SDEs instead of silently collapsing them to `false` (`AUD-F08`).
+                let re = dfdl_core::pattern::DfdlRegex::with_options(
+                    pat,
+                    dfdl_core::pattern::CompileOptions::for_work_budget(
+                        self.limits.max_expression_work,
+                    ),
+                )
+                .map_err(|err| {
+                    let kind = match err.kind {
+                        dfdl_core::pattern::RegexErrorKind::NestingLimitExceeded
+                        | dfdl_core::pattern::RegexErrorKind::CompilationFailed => {
+                            DFDLErrorKind::ImplementationLimit
+                        }
+                        _ => DFDLErrorKind::SchemaDefinition,
+                    };
+                    DFDLError::new(
+                        kind,
+                        &alloc::format!("Invalid regex pattern '{}': {}", pat, err),
+                    )
+                })?;
+                self.evaluate_pattern_match(&re, &enc_for_pattern, err_policy, utf16_var)?
             };
 
             if !is_true {
@@ -784,10 +863,7 @@ impl<'a> ParserEngine<'a> {
                 // `try_push` bounds stored validation errors without aborting parse execution.
                 if assert_item.failure_type == FailureType::RecoverableError {
                     let vmsg = alloc::format!("Validation Error: Assertion failed: {}", msg);
-                    let _ = dfdl_core::util::try_push(
-                        &mut self.validation_errors,
-                        DFDLError::new(DFDLErrorKind::Validation, &vmsg),
-                    );
+                    self.push_validation_error(DFDLError::new(DFDLErrorKind::Validation, &vmsg));
                     continue;
                 }
                 return Err(format_assertion_parse_error(msg));
@@ -853,10 +929,10 @@ impl<'a> ParserEngine<'a> {
             // the same `&ExprAst` lifetime for the rest of this block.
             let dynamic_ast;
             let ast_opt = if disc.test_kind == TestKind::Expression {
-                if let Some(a) = self.schema.term_expr_ast(
-                    term.id,
-                    dfdl_core::schema::semantic::ExprOrigin::Discriminator,
-                ) {
+                if let Some(a) = self
+                    .schema
+                    .term_expr_ast(term.id, dfdl_sir::semantic::ExprOrigin::Discriminator)
+                {
                     Some(a)
                 } else if !disc_expr.trim().is_empty() {
                     // Runtime parse fallback when the schema lowering did not cache an AST.
@@ -890,14 +966,14 @@ impl<'a> ParserEngine<'a> {
                         // Only collect path-value diagnostics when a custom message exists or when
                         // there is no active PoU (so failure is user-visible rather than backtracked).
                         let collect_diag_on_fail =
-                            disc.message.is_some() || self.pou_stack.is_empty();
+                            disc.message.is_some() || self.pou.is_empty();
                         // Respect general-interpreter override flags (e.g. for extensions/debugging).
                         let force_general =
                             self.force_general_exec || self.is_general_expr_eval_forced();
                         // Look up compiled expression entry (including namespace bindings `ns_env`).
                         let disc_entry = self.schema.term_expr_entry(
                             term.id,
-                            dfdl_core::schema::semantic::ExprOrigin::Discriminator,
+                            dfdl_sir::semantic::ExprOrigin::Discriminator,
                         );
                         // Outer `DFDLResult` propagates structural/coercion/EBV errors (SDEs), while
                         // inner `Result<bool, DFDLError>` defers expression evaluation errors so
@@ -923,7 +999,7 @@ impl<'a> ParserEngine<'a> {
                                     Ok(val) => {
                                         if !allow_coercion {
                                             // Enforce explicit boolean typing when coercion is disallowed.
-                                            dfdl_core::kernel::shared::coercion::validate_expression_result_coercion(
+                                            dfdl_kernel::shared::coercion::validate_expression_result_coercion(
                                                 &val,
                                                 &DfdlSimpleType::Boolean,
                                             )?;
@@ -1024,13 +1100,15 @@ impl<'a> ParserEngine<'a> {
                             // turns a discriminator false so speculative PoU branches can backtrack.
                             Err(e)
                                 if e.is_fatal()
-                                    && e.code != Some(dfdl_core::error::DFDLErrorCode::MissingNode) =>
+                                    && e.code
+                                        != Some(dfdl_core::error::DFDLErrorCode::MissingNode) =>
                             {
                                 return Err(e);
                             }
                             Err(e) => {
                                 // Non-fatal expression error (or `MissingNode`): record cause and fail.
-                                eval_cause = Some(alloc::format!("evaluation error: {}", e.message));
+                                eval_cause =
+                                    Some(alloc::format!("evaluation error: {}", e.message));
                                 false
                             }
                         }
@@ -1047,31 +1125,60 @@ impl<'a> ParserEngine<'a> {
                     } else if disc_pat == "." || disc_pat == "^." {
                         // Single-char non-line-terminator fast path matching `.` and `^.`.
                         let enc_for_pattern = self.eff_encoding_sir(term);
+                        let utf16_var =
+                            term.framing.utf16_width == dfdl_sir::common::Utf16Width::Variable;
                         self.peek_first_pattern_char(
                             &enc_for_pattern,
                             term.framing.encoding_error_policy_error,
+                            utf16_var,
                         )?
-                        .is_some_and(|c| !matches!(c, '\n' | '\r' | '\u{0085}' | '\u{2028}' | '\u{2029}'))
+                        .is_some_and(|c| {
+                            !matches!(c, '\n' | '\r' | '\u{0085}' | '\u{2028}' | '\u{2029}')
+                        })
                     } else {
                         // DFDL §7.4: testKind="pattern" matches strictly against the input bitstream.
                         let enc_for_pattern = self.eff_encoding_sir(term);
+                        let utf16_var =
+                            term.framing.utf16_width == dfdl_sir::common::Utf16Width::Variable;
                         if let Some(ref re) = disc.regex {
                             // Prefer precompiled regex attached to the discriminator plan.
                             self.evaluate_pattern_match(
                                 re,
                                 &enc_for_pattern,
                                 term.framing.encoding_error_policy_error,
+                                utf16_var,
                             )?
-                        } else if let Ok(re) = dfdl_core::pattern::DfdlRegex::new(disc_pat) {
-                            // Fallback runtime compilation when `disc.regex` was not pre-built.
+                        } else {
+                            // Fallback runtime compilation: propagate limits and syntax SDEs (`AUD-F08`).
+                            let re = dfdl_core::pattern::DfdlRegex::with_options(
+                                disc_pat,
+                                dfdl_core::pattern::CompileOptions::for_work_budget(
+                                    self.limits.max_expression_work,
+                                ),
+                            )
+                            .map_err(|err| {
+                                let kind = match err.kind {
+                                    dfdl_core::pattern::RegexErrorKind::NestingLimitExceeded
+                                    | dfdl_core::pattern::RegexErrorKind::CompilationFailed => {
+                                        DFDLErrorKind::ImplementationLimit
+                                    }
+                                    _ => DFDLErrorKind::SchemaDefinition,
+                                };
+                                DFDLError::new(
+                                    kind,
+                                    &alloc::format!(
+                                        "Invalid regex pattern '{}': {}",
+                                        disc_pat,
+                                        err
+                                    ),
+                                )
+                            })?;
                             self.evaluate_pattern_match(
                                 &re,
                                 &enc_for_pattern,
                                 term.framing.encoding_error_policy_error,
+                                utf16_var,
                             )?
-                        } else {
-                            // Invalid regex fails discriminator evaluation.
-                            false
                         }
                     }
                 }
@@ -1080,10 +1187,7 @@ impl<'a> ParserEngine<'a> {
             if !is_true {
                 // Fast static error path inside an active PoU when no custom message or cause is needed.
                 // Avoids path construction and string allocation during speculative backtracking.
-                if disc.message.is_none()
-                    && eval_cause.is_none()
-                    && !self.pou_stack.is_empty()
-                {
+                if disc.message.is_none() && eval_cause.is_none() && !self.pou.is_empty() {
                     return Err(DFDLError::new_static(
                         DFDLErrorKind::Parse,
                         "Parse Error: Assertion failed: Discriminator failed (expression evaluated to false)",
@@ -1091,17 +1195,19 @@ impl<'a> ParserEngine<'a> {
                 }
                 // Format custom `message` expression, diagnostic cause, or raw discriminator test.
                 let raw_msg = if let Some(ref m_str) = disc.message {
-                    // Evaluate custom `message` property against the failing term's full infoset path.
-                    let msg_ast = self.schema.term_expr_ast(
+                    // Evaluate custom `message` property against the failing term's full infoset path,
+                    // passing the message expression's lexical XML namespace environment (`ns_env`).
+                    let msg_entry = self.schema.term_expr_entry(
                         term.id,
-                        dfdl_core::schema::semantic::ExprOrigin::DiscriminatorMessage,
+                        dfdl_sir::semantic::ExprOrigin::DiscriminatorMessage,
                     );
+                    let msg_ast = msg_entry.and_then(|e| e.ast.as_ref());
                     let full_path = builder.try_current_path_for_element(elem_name)?;
                     self.with_expr_context(
                         builder,
                         &full_path,
                         Some(term.id),
-                        None,
+                        msg_entry.and_then(|e| e.ns_env.as_deref()),
                         |msg_ctx| eval_statement_message(m_str, msg_ast, msg_ctx, "Discriminator"),
                     )
                 } else if let Some(ref cause) = eval_cause {
@@ -1112,7 +1218,13 @@ impl<'a> ParserEngine<'a> {
                     alloc::format!("Discriminator failed for '{}'", disc_expr)
                 };
                 return Err(format_assertion_parse_error(raw_msg));
-            } else if let Some(pou) = self.pou_stack.iter_mut().rev().find(|p| !p.is_discriminated) {
+            } else if let Some(pou) = self
+                .pou
+                .stack
+                .iter_mut()
+                .rev()
+                .find(|p| !p.is_discriminated)
+            {
                 // Discriminate only the innermost undiscriminated Point of Uncertainty (DFDL §9.3)
                 // so backtracking cannot unwind past this branch/occurrence, while any enclosing
                 // outer PoUs remain uncommitted unless separately discriminated.
@@ -1182,25 +1294,30 @@ impl<'a> ParserEngine<'a> {
                 continue;
             }
 
-            // Use precompiled assertion AST when available; otherwise parse dynamically.
-            // `dynamic_ast` is declared in the outer loop scope so both match arms return `&ExprAst`
-            // with an identical borrow lifetime without extra heap boxing.
-            let dynamic_ast;
-            let ast = match self
+            // Look up compiled assertion expression entry (including lexical `ns_env`).
+            // `dynamic_ast` lives in loop scope so both arms share the same borrow lifetime.
+            let assert_entry = self
                 .schema
-                .term_expr_ast(term.id, dfdl_core::schema::semantic::ExprOrigin::Assert(assert_idx))
-            {
+                .term_expr_entry(term.id, dfdl_sir::semantic::ExprOrigin::Assert(assert_idx));
+            let dynamic_ast;
+            let ast = match assert_entry.and_then(|e| e.ast.as_ref()) {
                 Some(a) => a,
                 None => {
                     dynamic_ast = dfdl_core::expr::parse_expr(&assert_item.test_expr)?;
                     &dynamic_ast
                 }
             };
-            // Precompiled message AST (if any) fetched before `&mut self` closure borrow.
-            let msg_ast = self.schema.term_expr_ast(
+            // Precompiled message entry (and its independent lexical `ns_env`), if any.
+            let msg_entry = self.schema.term_expr_entry(
                 term.id,
-                dfdl_core::schema::semantic::ExprOrigin::AssertMessage(assert_idx),
+                dfdl_sir::semantic::ExprOrigin::AssertMessage(assert_idx),
             );
+            let msg_ast = msg_entry.and_then(|e| e.ast.as_ref());
+            let assert_ns_env = assert_entry.and_then(|e| e.ns_env.as_deref());
+            let msg_ns_env = msg_entry.and_then(|e| e.ns_env.as_deref());
+            // Reuse the assert's `ExprContext` for its failure message only when namespaces match.
+            let can_precompute_msg = msg_ns_env.is_none() || msg_ns_env == assert_ns_env;
+            let force_general = self.force_general_exec || self.is_general_expr_eval_forced();
 
             // Materialize the full element path only if the assertion AST navigates paths;
             // path-independent expressions evaluate cleanly against `InfosetPath::root()`.
@@ -1211,32 +1328,37 @@ impl<'a> ParserEngine<'a> {
             };
             // Snapshot tunable coercion flag prior to borrowing `self` inside `with_expr_context`.
             let allow_coercion = self.allow_expression_result_coercion;
-            // Evaluate the assertion predicate and, if it fails while `current_path` is already
-            // full, eagerly compute any custom failure message using the same `ExprContext`.
+            // Evaluate the assertion predicate via `eval_compiled_expr` (honoring `force_general`)
+            // using the assertion's own lexical XML namespace environment.
             let (is_true, precomputed_msg) = self.with_expr_context(
                 builder,
                 &current_path,
                 Some(term.id),
-                None,
+                assert_ns_env,
                 |ctx| -> DFDLResult<(bool, Option<String>)> {
-                    match dfdl_expression::eval_expr(ast, ctx) {
+                    let eval_res = match assert_entry {
+                        Some(entry) => {
+                            dfdl_expression::eval_compiled_expr(entry, ctx, force_general)
+                        }
+                        None => dfdl_expression::eval_expr(ast, ctx),
+                    };
+                    match eval_res {
                         Ok(val) => {
                             // Reject non-boolean result types when strict schema coercion is enforced.
                             if !allow_coercion {
-                                dfdl_core::kernel::shared::coercion::validate_expression_result_coercion(
+                                dfdl_kernel::shared::coercion::validate_expression_result_coercion(
                                     &val,
                                     &DfdlSimpleType::Boolean,
                                 )?;
                             }
                             // Derive truthiness using XPath 2.0 Effective Boolean Value rules.
                             let b = dfdl_expression::eval_xpath_ebv(&val)?;
-                            // If the assert failed and we already constructed the full path context,
+                            // If the assert failed, the path is full, and `ns_env` matches,
                             // evaluate the custom message immediately to avoid rebuilding `InfosetPath`.
-                            let msg = if !b && ast.needs_full_current_path() {
-                                assert_item
-                                    .message
-                                    .as_deref()
-                                    .map(|m_str| eval_statement_message(m_str, msg_ast, ctx, "Assertion"))
+                            let msg = if !b && ast.needs_full_current_path() && can_precompute_msg {
+                                assert_item.message.as_deref().map(|m_str| {
+                                    eval_statement_message(m_str, msg_ast, ctx, "Assertion")
+                                })
                             } else {
                                 None
                             };
@@ -1281,15 +1403,20 @@ impl<'a> ParserEngine<'a> {
                         builder,
                         &full_path,
                         Some(term.id),
-                        None,
+                        msg_ns_env,
                         |msg_ctx| eval_statement_message(m_str, msg_ast, msg_ctx, "Assertion"),
                     )
                 } else {
                     // Surface the last parsed simple element value when available for clearer diagnostics;
                     // complex elements and model groups fall back to the generic failure message.
                     if let Some(last_elem) = builder.last_child_element() {
-                        if let dfdl_core::infoset::state::ElementState::Value(ref v) = last_elem.state {
-                            alloc::format!("dfdl:assert evaluation failed (Parsed value was: {})", v)
+                        if let dfdl_core::infoset::state::ElementState::Value(ref v) =
+                            last_elem.state
+                        {
+                            alloc::format!(
+                                "dfdl:assert evaluation failed (Parsed value was: {})",
+                                v
+                            )
                         } else {
                             alloc::string::String::from("dfdl:assert evaluation failed")
                         }
@@ -1307,10 +1434,7 @@ impl<'a> ParserEngine<'a> {
                 // Bounded `try_push` avoids panicking or aborting if `validation_errors` is full.
                 if assert_item.failure_type == FailureType::RecoverableError {
                     let vmsg = alloc::format!("Validation Error: {}", with_elem);
-                    let _ = dfdl_core::util::try_push(
-                        &mut self.validation_errors,
-                        DFDLError::new(DFDLErrorKind::Validation, &vmsg),
-                    );
+                    self.push_validation_error(DFDLError::new(DFDLErrorKind::Validation, &vmsg));
                     continue;
                 }
                 // Non-recoverable assertion failure aborts the active parse branch with a Parse Error.

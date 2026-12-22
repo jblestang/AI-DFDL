@@ -75,12 +75,12 @@
 
 extern crate alloc;
 
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
-use dfdl_core::expr::ast::{BinaryOp, UnaryOp};
-use dfdl_infoset::value::{DfdlSimpleType, DfdlValue};
-use dfdl_core::kernel::shared::iso_calendar::calendar_to_utc_instant;
-use dfdl_core::util::cmp_decimal_str_arbitrary;
 use super::helpers::{value_to_f64, value_to_i128};
+use dfdl_core::expr::ast::{BinaryOp, UnaryOp};
+use dfdl_core::util::cmp_decimal_str_arbitrary;
+use dfdl_infoset::value::{DfdlSimpleType, DfdlValue};
+use dfdl_kernel::shared::iso_calendar::calendar_to_utc_instant;
+use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 
 /// Evaluates a unary DFDL expression operator (`+`, `-`, or `not`) on a single `DfdlValue`.
 ///
@@ -137,10 +137,9 @@ pub(crate) fn eval_unary(op: UnaryOp, val: DfdlValue) -> DFDLResult<DfdlValue> {
                 .map(DfdlValue::Int)
                 .unwrap_or_else(|| DfdlValue::Long(i64::from(n).wrapping_neg()))),
             // `i64::MIN` (`-9223372036854775808`) exceeds `i64::MAX`; promote to `Decimal`.
-            DfdlValue::Long(n) => Ok(n
-                .checked_neg()
-                .map(DfdlValue::Long)
-                .unwrap_or_else(|| DfdlValue::Decimal(alloc::string::String::from("9223372036854775808")))),
+            DfdlValue::Long(n) => Ok(n.checked_neg().map(DfdlValue::Long).unwrap_or_else(|| {
+                DfdlValue::Decimal(alloc::string::String::from("9223372036854775808"))
+            })),
             // `i16::MIN` (`-32768`) promotes to `Int`.
             DfdlValue::Short(n) => Ok(n
                 .checked_neg()
@@ -171,8 +170,13 @@ pub(crate) fn eval_unary(op: UnaryOp, val: DfdlValue) -> DFDLResult<DfdlValue> {
             DfdlValue::UnsignedByte(n) => Ok(DfdlValue::Int(i32::from(n).wrapping_neg())),
             // Toggle the lexical sign prefix on `xs:decimal` strings without rounding.
             DfdlValue::Decimal(s) => {
-                // Remove leading `-` when negating an already negative decimal literal.
-                if let Some(stripped) = s.strip_prefix('-') {
+                // Canonicalize `-0` / `-0.0` to `"0"` per XSD 1.0 §3.2.3 (no negative zero in `xs:decimal`).
+                if s.bytes()
+                    .all(|b| b == b'0' || b == b'.' || b == b'+' || b == b'-')
+                    && s.bytes().any(|b| b == b'0')
+                {
+                    Ok(DfdlValue::Decimal(alloc::string::String::from("0")))
+                } else if let Some(stripped) = s.strip_prefix('-') {
                     Ok(DfdlValue::Decimal(alloc::string::ToString::to_string(
                         stripped,
                     )))
@@ -469,7 +473,10 @@ impl ExactDecimal {
             let gap = divisor.saturating_sub(r2);
             if r8 >= gap {
                 // Sum of remainders wraps past `divisor`: carry 1 into the decimal digit.
-                (q2.saturating_add(q8).saturating_add(1), r8.saturating_sub(gap))
+                (
+                    q2.saturating_add(q8).saturating_add(1),
+                    r8.saturating_sub(gap),
+                )
             } else {
                 // Sum of remainders stays strictly below `divisor`: no extra carry.
                 (q2.saturating_add(q8), r8.saturating_add(r2))
@@ -477,10 +484,20 @@ impl ExactDecimal {
         }
         let mut frac_acc: u128 = 0;
         let mut frac_digits: u32 = 0;
-        // Extract up to 18 base-10 fractional digits via long-division remainder stepping.
-        for _ in 0..Self::MAX_DIV_FRAC_DIGITS {
+        let mut sig_digits: u32 = 0;
+        let max_div_digits = u32::try_from(Self::MAX_DIV_FRAC_DIGITS).unwrap_or(18);
+        // Extract up to 18 fractional digits — and when `int_part == 0`, keep stepping past
+        // leading zeros until 18 *significant* digits are captured (capped at 34 total places
+        // so `10^frac_digits` stays inside `i128`) — preserving full `f64` accuracy on tiny quotients.
+        while frac_digits < 34 {
             // Stop early when the decimal expansion terminates cleanly.
             if rem == 0 {
+                break;
+            }
+            if int_part != 0 && frac_digits >= max_div_digits {
+                break;
+            }
+            if int_part == 0 && sig_digits >= max_div_digits {
                 break;
             }
             // Advance one decimal place: `digit` is in `0..=9` and `next_rem < b_abs`.
@@ -488,6 +505,9 @@ impl ExactDecimal {
             rem = next_rem;
             frac_acc = frac_acc.checked_mul(10)?.checked_add(digit)?;
             frac_digits = frac_digits.saturating_add(1);
+            if sig_digits > 0 || digit != 0 {
+                sig_digits = sig_digits.saturating_add(1);
+            }
         }
         if rem != 0 {
             // Round half-to-even at the 18th fractional digit without overflowing `rem * 2`.
@@ -506,9 +526,7 @@ impl ExactDecimal {
         }
         // Recombine integer and fractional digits into a single scaled `i128` mantissa.
         let scale_factor = 10u128.checked_pow(frac_digits)?;
-        let combined = int_part
-            .checked_mul(scale_factor)?
-            .checked_add(frac_acc)?;
+        let combined = int_part.checked_mul(scale_factor)?.checked_add(frac_acc)?;
         // Convert unsigned magnitude back to signed `i128` and strip any trailing fractional zeros.
         let mag = i128::try_from(combined).ok()?;
         let signed = if neg { mag.checked_neg()? } else { mag };
@@ -604,7 +622,10 @@ impl ExactDecimal {
 /// # Returns
 /// `Some(&str)` referencing either `val`'s internal decimal string or `buf`; `None` for
 /// non-integer/non-decimal variants (such as floats or booleans).
-fn value_to_decimal_str<'a>(val: &'a DfdlValue, buf: &'a mut alloc::string::String) -> Option<&'a str> {
+fn value_to_decimal_str<'a>(
+    val: &'a DfdlValue,
+    buf: &'a mut alloc::string::String,
+) -> Option<&'a str> {
     match val {
         // Borrow existing `xs:decimal` lexical representation directly without allocation.
         DfdlValue::Decimal(s) => Some(s.as_str()),
@@ -634,27 +655,37 @@ fn value_to_exact_decimal(val: &DfdlValue) -> Option<ExactDecimal> {
     }
 }
 
-/// Converts an `i128` arithmetic result back to `Long` or `UnsignedLong`, failing on overflow.
+/// Converts an `i128` arithmetic result to `Long`, `UnsignedLong`, or exact `Decimal` (`xs:integer`).
 ///
 /// Prefers signed `DfdlValue::Long` when `val` fits in `i64::MIN..=i64::MAX`, promoting to
-/// `DfdlValue::UnsignedLong` for `(i64::MAX + 1)..=u64::MAX`.
-///
-/// # Arguments
-/// - `val`: Computed `i128` result.
-/// - `op_label`: Diagnostic label passed to `DFDLError::arithmetic_overflow` on range failure.
-///
-/// # Errors
-/// Returns an arithmetic overflow error if `val` falls outside `i64::MIN..=u64::MAX`.
-fn i128_to_int_result(val: i128, op_label: &'static str) -> DFDLResult<DfdlValue> {
+/// `DfdlValue::UnsignedLong` for `(i64::MAX + 1)..=u64::MAX`, and to exact base-10
+/// `DfdlValue::Decimal` outside 64-bit bounds (`AUD-014`).
+fn i128_to_int_result(val: i128, _op_label: &'static str) -> DFDLResult<DfdlValue> {
     // Prefer signed `Long` whenever the result fits in `i64`.
     if let Ok(v) = i64::try_from(val) {
         Ok(DfdlValue::Long(v))
     // Preserve positive values in `(i64::MAX + 1)..=u64::MAX` as `UnsignedLong`.
     } else if let Ok(v) = u64::try_from(val) {
         Ok(DfdlValue::UnsignedLong(v))
-    // Reject values outside 64-bit signed/unsigned range.
+    // Promote values outside 64-bit bounds to exact arbitrary-precision `xs:integer` (`Decimal`).
     } else {
-        Err(DFDLError::arithmetic_overflow(op_label))
+        Ok(DfdlValue::Decimal(alloc::format!("{val}")))
+    }
+}
+
+/// Converts a signed `i128` result to `Int` when `preserve_i32` and it fits in `i32`,
+/// else `Long` when it fits in `i64`, else exact `DfdlValue::Decimal` (`AUD-014`).
+#[inline]
+fn signed_i128_to_int_result(val: i128, preserve_i32: bool) -> DFDLResult<DfdlValue> {
+    if preserve_i32 {
+        if let Ok(v) = i32::try_from(val) {
+            return Ok(DfdlValue::Int(v));
+        }
+    }
+    if let Ok(v) = i64::try_from(val) {
+        Ok(DfdlValue::Long(v))
+    } else {
+        Ok(DfdlValue::Decimal(alloc::format!("{val}")))
     }
 }
 
@@ -722,7 +753,11 @@ fn proc_err(kind: DFDLErrorKind, detail: &str) -> DFDLError {
 /// # Returns
 /// Same `DFDLResult<DfdlValue>` as `eval_binary_with_kind` with parse-phase error attribution.
 #[cfg(test)]
-pub(crate) fn eval_binary(op: BinaryOp, left: DfdlValue, right: DfdlValue) -> DFDLResult<DfdlValue> {
+pub(crate) fn eval_binary(
+    op: BinaryOp,
+    left: DfdlValue,
+    right: DfdlValue,
+) -> DFDLResult<DfdlValue> {
     eval_binary_with_kind(op, left, right, DFDLErrorKind::Parse)
 }
 
@@ -796,7 +831,10 @@ pub(crate) fn eval_binary_with_kind(
         }
     }
     // Widen bounded integers to `Long`; skip unnecessary matching when both operands are `String`.
-    let (left, right) = if matches!((&left, &right), (DfdlValue::String(_), DfdlValue::String(_))) {
+    let (left, right) = if matches!(
+        (&left, &right),
+        (DfdlValue::String(_), DfdlValue::String(_))
+    ) {
         (left, right)
     } else {
         (coerce_numeric(left), coerce_numeric(right))
@@ -876,10 +914,9 @@ pub(crate) fn eval_add(left: DfdlValue, right: DfdlValue) -> DFDLResult<DfdlValu
                 let a = s.trim().parse::<f32>().unwrap_or(0.0);
                 Ok(DfdlValue::Float(a + f))
             // `Decimal + Decimal/Integer` evaluates in exact base-10 fixed point.
-            } else if let (Some(da), Some(db)) = (
-                ExactDecimal::parse(s),
-                value_to_exact_decimal(other),
-            ) {
+            } else if let (Some(da), Some(db)) =
+                (ExactDecimal::parse(s), value_to_exact_decimal(other))
+            {
                 if let Some(sum) = da.checked_add(db) {
                     // Format sum without trailing fractional zeros per XSD canonical decimal form.
                     Ok(DfdlValue::Decimal(sum.format_canonical()))
@@ -894,22 +931,18 @@ pub(crate) fn eval_add(left: DfdlValue, right: DfdlValue) -> DFDLResult<DfdlValu
                 ))
             }
         }
-        // Checked signed integer addition (`Long` and `Int`).
-        (DfdlValue::Long(a), DfdlValue::Long(b)) => a
-            .checked_add(b)
-            .map(DfdlValue::Long)
-            .ok_or_else(|| DFDLError::arithmetic_overflow("Long addition overflow")),
-        // Direct `Int + Int` path (encountered in unit tests bypassing `coerce_numeric`).
-        (DfdlValue::Int(a), DfdlValue::Int(b)) => a
-            .checked_add(b)
-            .map(DfdlValue::Int)
-            .ok_or_else(|| DFDLError::arithmetic_overflow("Int addition overflow")),
-        // Mixed `Int + Long` widens the `i32` operand to `i64`.
-        (DfdlValue::Int(a), DfdlValue::Long(b)) | (DfdlValue::Long(b), DfdlValue::Int(a)) => (a
-            as i64)
-            .checked_add(b)
-            .map(DfdlValue::Long)
-            .ok_or_else(|| DFDLError::arithmetic_overflow("Addition overflow")),
+        // Exact signed integer addition widening to `Decimal` on 64-bit overflow (`AUD-014`).
+        (DfdlValue::Long(a), DfdlValue::Long(b)) => {
+            signed_i128_to_int_result(i128::from(a).saturating_add(i128::from(b)), false)
+        }
+        // Direct `Int + Int` path (widens to `Long` when exceeding `i32`).
+        (DfdlValue::Int(a), DfdlValue::Int(b)) => {
+            signed_i128_to_int_result(i128::from(a).saturating_add(i128::from(b)), true)
+        }
+        // Mixed `Int + Long` widens the `i32` operand to `i128` and promotes to `Decimal` on overflow.
+        (DfdlValue::Int(a), DfdlValue::Long(b)) | (DfdlValue::Long(b), DfdlValue::Int(a)) => {
+            signed_i128_to_int_result(i128::from(a).saturating_add(i128::from(b)), false)
+        }
         // `UnsignedLong` promotes to `Double` when paired with `Double` (both operand orders).
         (DfdlValue::UnsignedLong(a), DfdlValue::Double(b)) => Ok(DfdlValue::Double(a as f64 + b)),
         (DfdlValue::Double(a), DfdlValue::UnsignedLong(b)) => Ok(DfdlValue::Double(a + b as f64)),
@@ -920,9 +953,9 @@ pub(crate) fn eval_add(left: DfdlValue, right: DfdlValue) -> DFDLResult<DfdlValu
         (DfdlValue::UnsignedLong(a), other) | (other, DfdlValue::UnsignedLong(a)) => {
             if let Some(b) = value_to_i128(&other) {
                 // Addition in `i128` prevents wrap-around for `UnsignedLong + negative Long`.
-                let sum = i128::from(a)
-                    .checked_add(b)
-                    .ok_or_else(|| DFDLError::arithmetic_overflow("UnsignedLong addition overflow"))?;
+                let sum = i128::from(a).checked_add(b).ok_or_else(|| {
+                    DFDLError::arithmetic_overflow("UnsignedLong addition overflow")
+                })?;
                 // Downcast back to `Long` or `UnsignedLong`, failing if outside `i64::MIN..=u64::MAX`.
                 i128_to_int_result(sum, "UnsignedLong addition overflow")
             } else {
@@ -985,15 +1018,16 @@ pub(crate) fn eval_sub(left: DfdlValue, right: DfdlValue) -> DFDLResult<DfdlValu
                 let a = s.trim().parse::<f32>().unwrap_or(0.0);
                 Ok(DfdlValue::Float(a - f))
             // Exact base-10 subtraction for `Decimal - Decimal/Integer`.
-            } else if let (Some(da), Some(db)) = (
-                ExactDecimal::parse(s),
-                value_to_exact_decimal(other),
-            ) {
+            } else if let (Some(da), Some(db)) =
+                (ExactDecimal::parse(s), value_to_exact_decimal(other))
+            {
                 if let Some(diff) = da.checked_sub(db) {
                     Ok(DfdlValue::Decimal(diff.format_canonical()))
                 } else {
                     // Aligned subtraction exceeded `i128` bounds.
-                    Err(DFDLError::arithmetic_overflow("Decimal subtraction overflow"))
+                    Err(DFDLError::arithmetic_overflow(
+                        "Decimal subtraction overflow",
+                    ))
                 }
             } else {
                 // One or both operands exceeded 38 significant digits or failed decimal parsing.
@@ -1013,15 +1047,16 @@ pub(crate) fn eval_sub(left: DfdlValue, right: DfdlValue) -> DFDLResult<DfdlValu
                 let b = s.trim().parse::<f32>().unwrap_or(0.0);
                 Ok(DfdlValue::Float(f - b))
             // Exact base-10 subtraction for `Integer - Decimal`.
-            } else if let (Some(da), Some(db)) = (
-                value_to_exact_decimal(other),
-                ExactDecimal::parse(s),
-            ) {
+            } else if let (Some(da), Some(db)) =
+                (value_to_exact_decimal(other), ExactDecimal::parse(s))
+            {
                 if let Some(diff) = da.checked_sub(db) {
                     Ok(DfdlValue::Decimal(diff.format_canonical()))
                 } else {
                     // Aligned subtraction exceeded `i128` bounds.
-                    Err(DFDLError::arithmetic_overflow("Decimal subtraction overflow"))
+                    Err(DFDLError::arithmetic_overflow(
+                        "Decimal subtraction overflow",
+                    ))
                 }
             } else {
                 // One or both operands exceeded 38 significant digits or failed decimal parsing.
@@ -1030,25 +1065,21 @@ pub(crate) fn eval_sub(left: DfdlValue, right: DfdlValue) -> DFDLResult<DfdlValu
                 ))
             }
         }
-        // Checked signed integer subtraction (`Long` and `Int`).
-        (DfdlValue::Long(a), DfdlValue::Long(b)) => a
-            .checked_sub(b)
-            .map(DfdlValue::Long)
-            .ok_or_else(|| DFDLError::arithmetic_overflow("Long subtraction overflow")),
-        // Direct `Int - Int` path when called outside `coerce_numeric`.
-        (DfdlValue::Int(a), DfdlValue::Int(b)) => a
-            .checked_sub(b)
-            .map(DfdlValue::Int)
-            .ok_or_else(|| DFDLError::arithmetic_overflow("Int subtraction overflow")),
-        // Asymmetric `Int - Long` and `Long - Int` widen `i32` to `i64`.
-        (DfdlValue::Int(a), DfdlValue::Long(b)) => (a as i64)
-            .checked_sub(b)
-            .map(DfdlValue::Long)
-            .ok_or_else(|| DFDLError::arithmetic_overflow("Subtraction overflow")),
-        (DfdlValue::Long(a), DfdlValue::Int(b)) => a
-            .checked_sub(b as i64)
-            .map(DfdlValue::Long)
-            .ok_or_else(|| DFDLError::arithmetic_overflow("Subtraction overflow")),
+        // Exact signed integer subtraction widening to `Decimal` on 64-bit overflow (`AUD-014`).
+        (DfdlValue::Long(a), DfdlValue::Long(b)) => {
+            signed_i128_to_int_result(i128::from(a).saturating_sub(i128::from(b)), false)
+        }
+        // Direct `Int - Int` path (widens to `Long` when exceeding `i32`).
+        (DfdlValue::Int(a), DfdlValue::Int(b)) => {
+            signed_i128_to_int_result(i128::from(a).saturating_sub(i128::from(b)), true)
+        }
+        // Asymmetric `Int - Long` and `Long - Int` widen to `i128` and promote to `Decimal` on overflow.
+        (DfdlValue::Int(a), DfdlValue::Long(b)) => {
+            signed_i128_to_int_result(i128::from(a).saturating_sub(i128::from(b)), false)
+        }
+        (DfdlValue::Long(a), DfdlValue::Int(b)) => {
+            signed_i128_to_int_result(i128::from(a).saturating_sub(i128::from(b)), false)
+        }
         // `UnsignedLong` promotes to `Double` when paired with `Double` (both operand orders).
         (DfdlValue::UnsignedLong(a), DfdlValue::Double(b)) => Ok(DfdlValue::Double(a as f64 - b)),
         (DfdlValue::Double(a), DfdlValue::UnsignedLong(b)) => Ok(DfdlValue::Double(a - b as f64)),
@@ -1059,9 +1090,9 @@ pub(crate) fn eval_sub(left: DfdlValue, right: DfdlValue) -> DFDLResult<DfdlValu
         (DfdlValue::UnsignedLong(a), ref other) => {
             if let Some(b) = value_to_i128(other) {
                 // Subtract in `i128` so `u64 - i64` and negative differences stay exact.
-                let diff = i128::from(a)
-                    .checked_sub(b)
-                    .ok_or_else(|| DFDLError::arithmetic_overflow("UnsignedLong subtraction overflow"))?;
+                let diff = i128::from(a).checked_sub(b).ok_or_else(|| {
+                    DFDLError::arithmetic_overflow("UnsignedLong subtraction overflow")
+                })?;
                 // Return `Long` if within `i64` bounds, else `UnsignedLong`, else overflow.
                 i128_to_int_result(diff, "UnsignedLong subtraction overflow")
             } else {
@@ -1076,9 +1107,9 @@ pub(crate) fn eval_sub(left: DfdlValue, right: DfdlValue) -> DFDLResult<DfdlValu
         (ref other, DfdlValue::UnsignedLong(b)) => {
             if let Some(a) = value_to_i128(other) {
                 // Subtract in `i128` so `i64 - u64` handles full signed/unsigned dynamic range.
-                let diff = a
-                    .checked_sub(i128::from(b))
-                    .ok_or_else(|| DFDLError::arithmetic_overflow("UnsignedLong subtraction overflow"))?;
+                let diff = a.checked_sub(i128::from(b)).ok_or_else(|| {
+                    DFDLError::arithmetic_overflow("UnsignedLong subtraction overflow")
+                })?;
                 // Return `Long` if within `i64` bounds, else `UnsignedLong`, else overflow.
                 i128_to_int_result(diff, "UnsignedLong subtraction overflow")
             } else {
@@ -1139,16 +1170,17 @@ pub(crate) fn eval_mul(left: DfdlValue, right: DfdlValue) -> DFDLResult<DfdlValu
                 let a = s.trim().parse::<f32>().unwrap_or(0.0);
                 Ok(DfdlValue::Float(a * f))
             // Exact base-10 multiplication for `Decimal * Decimal/Integer`.
-            } else if let (Some(da), Some(db)) = (
-                ExactDecimal::parse(s),
-                value_to_exact_decimal(other),
-            ) {
+            } else if let (Some(da), Some(db)) =
+                (ExactDecimal::parse(s), value_to_exact_decimal(other))
+            {
                 if let Some(prod) = da.checked_mul(db) {
                     // Format exact product canonically without trailing fractional zeros.
                     Ok(DfdlValue::Decimal(prod.format_canonical()))
                 } else {
                     // Scale sum or `i128` mantissa product overflowed.
-                    Err(DFDLError::arithmetic_overflow("Decimal multiplication overflow"))
+                    Err(DFDLError::arithmetic_overflow(
+                        "Decimal multiplication overflow",
+                    ))
                 }
             } else {
                 // One or both operands exceeded 38 significant digits.
@@ -1157,36 +1189,49 @@ pub(crate) fn eval_mul(left: DfdlValue, right: DfdlValue) -> DFDLResult<DfdlValu
                 ))
             }
         }
-        // Checked signed integer multiplication (`Long` and `Int`).
-        (DfdlValue::Long(a), DfdlValue::Long(b)) => a
-            .checked_mul(b)
-            .map(DfdlValue::Long)
-            .ok_or_else(|| DFDLError::arithmetic_overflow("Long multiplication overflow")),
-        // Direct `Int * Int` path when called outside `coerce_numeric`.
-        (DfdlValue::Int(a), DfdlValue::Int(b)) => a
-            .checked_mul(b)
-            .map(DfdlValue::Int)
-            .ok_or_else(|| DFDLError::arithmetic_overflow("Int multiplication overflow")),
-        // Mixed `Int * Long` promotes `Int` to `i64`.
-        (DfdlValue::Int(a), DfdlValue::Long(b)) | (DfdlValue::Long(b), DfdlValue::Int(a)) => (a
-            as i64)
-            .checked_mul(b)
-            .map(DfdlValue::Long)
-            .ok_or_else(|| DFDLError::arithmetic_overflow("Multiplication overflow")),
+        // Exact signed integer multiplication widening to `Decimal` on 64-bit overflow (`AUD-014`).
+        (DfdlValue::Long(a), DfdlValue::Long(b)) => {
+            match i128::from(a).checked_mul(i128::from(b)) {
+                Some(prod) => signed_i128_to_int_result(prod, false),
+                None => Err(DFDLError::arithmetic_overflow(
+                    "Long multiplication overflow",
+                )),
+            }
+        }
+        // Direct `Int * Int` path (widens to `Long` when exceeding `i32`).
+        (DfdlValue::Int(a), DfdlValue::Int(b)) => {
+            signed_i128_to_int_result(i128::from(a).saturating_mul(i128::from(b)), true)
+        }
+        // Mixed `Int * Long` widens to `i128` and promotes to `Decimal` on overflow.
+        (DfdlValue::Int(a), DfdlValue::Long(b)) | (DfdlValue::Long(b), DfdlValue::Int(a)) => {
+            match i128::from(a).checked_mul(i128::from(b)) {
+                Some(prod) => signed_i128_to_int_result(prod, false),
+                None => Err(DFDLError::arithmetic_overflow("Multiplication overflow")),
+            }
+        }
         // `UnsignedLong` promotes to `Double` when paired with `Double` (both operand orders).
         (DfdlValue::UnsignedLong(a), DfdlValue::Double(b)) => Ok(DfdlValue::Double(a as f64 * b)),
         (DfdlValue::Double(a), DfdlValue::UnsignedLong(b)) => Ok(DfdlValue::Double(a * b as f64)),
         // `UnsignedLong` promotes to `Float` when paired with `Float` (both operand orders).
         (DfdlValue::UnsignedLong(a), DfdlValue::Float(b)) => Ok(DfdlValue::Float(a as f32 * b)),
         (DfdlValue::Float(a), DfdlValue::UnsignedLong(b)) => Ok(DfdlValue::Float(a * b as f32)),
-        // `UnsignedLong` with integer operands evaluated in `i128` before 64-bit range check.
+        // Exact `UnsignedLong * UnsignedLong` evaluated in `u128` so `u64::MAX * u64::MAX` promotes cleanly.
+        (DfdlValue::UnsignedLong(a), DfdlValue::UnsignedLong(b)) => {
+            let prod = u128::from(a).saturating_mul(u128::from(b));
+            if let Ok(v) = u64::try_from(prod) {
+                Ok(DfdlValue::UnsignedLong(v))
+            } else {
+                Ok(DfdlValue::Decimal(alloc::format!("{prod}")))
+            }
+        }
+        // `UnsignedLong` with integer operands evaluated in `i128` before promotion.
         (DfdlValue::UnsignedLong(a), ref other) | (ref other, DfdlValue::UnsignedLong(a)) => {
             if let Some(b) = value_to_i128(other) {
                 // Multiply in `i128` so `u64 * negative i64` or `u64 * 0` preserves exact range.
-                let prod = i128::from(a)
-                    .checked_mul(b)
-                    .ok_or_else(|| DFDLError::arithmetic_overflow("UnsignedLong multiplication overflow"))?;
-                // Downcast back to `Long` or `UnsignedLong`, failing if outside `i64::MIN..=u64::MAX`.
+                let prod = i128::from(a).checked_mul(b).ok_or_else(|| {
+                    DFDLError::arithmetic_overflow("UnsignedLong multiplication overflow")
+                })?;
+                // Promote outside 64-bit bounds to exact `Decimal` (`xs:integer`).
                 i128_to_int_result(prod, "UnsignedLong multiplication overflow")
             } else {
                 // Reject non-integer `other` operand.
@@ -1297,10 +1342,9 @@ pub(crate) fn eval_div_with_kind(
                 let b = value_to_f64(other) as f32;
                 Ok(DfdlValue::Float(a / b))
             // Exact base-10 division for `Decimal div Decimal/Integer`.
-            } else if let (Some(da), Some(db)) = (
-                ExactDecimal::parse(s),
-                value_to_exact_decimal(other),
-            ) {
+            } else if let (Some(da), Some(db)) =
+                (ExactDecimal::parse(s), value_to_exact_decimal(other))
+            {
                 // Report zero divisor prior to `checked_div` so `0` always surfaces `IntegerDivByZero`.
                 if db.mantissa == 0 {
                     Err(proc_err(
@@ -1342,10 +1386,9 @@ pub(crate) fn eval_div_with_kind(
                 let b = s.trim().parse::<f32>().unwrap_or(0.0);
                 Ok(DfdlValue::Float(f / b))
             // Exact base-10 division for `Integer div Decimal`.
-            } else if let (Some(da), Some(db)) = (
-                value_to_exact_decimal(other),
-                ExactDecimal::parse(s),
-            ) {
+            } else if let (Some(da), Some(db)) =
+                (value_to_exact_decimal(other), ExactDecimal::parse(s))
+            {
                 // Report zero divisor prior to `checked_div` so `0` always surfaces `IntegerDivByZero`.
                 if db.mantissa == 0 {
                     Err(proc_err(
@@ -1378,7 +1421,9 @@ pub(crate) fn eval_div_with_kind(
         }
 
         // Integer division per XPath 2.0 §6.2.4: `xs:integer div xs:integer` yields `xs:decimal`.
-        (ref a_val, ref b_val) if a_val.simple_type().is_numeric() && b_val.simple_type().is_numeric() => {
+        (ref a_val, ref b_val)
+            if a_val.simple_type().is_numeric() && b_val.simple_type().is_numeric() =>
+        {
             // Extract exact 128-bit integer representations for both operands.
             let Some(a) = value_to_i128(a_val) else {
                 // Guards against unexpected numeric variants not representable as `i128`.
@@ -1477,10 +1522,7 @@ pub(crate) fn eval_idiv_with_kind(
         let b = value_to_f64(&right);
         // `NaN` in either operand cannot yield an integer quotient.
         if a.is_nan() || b.is_nan() {
-            return Err(proc_err(
-                err_kind,
-                "integer division (idiv) operand is NaN",
-            ));
+            return Err(proc_err(err_kind, "integer division (idiv) operand is NaN"));
         }
         // Infinite dividend has no finite integer quotient regardless of divisor.
         if a.is_infinite() {
@@ -1530,22 +1572,26 @@ pub(crate) fn eval_idiv_with_kind(
                 return i128_to_int_result(q, "Decimal idiv overflow");
             }
         }
-        // Fallback for decimal operands whose alignment or digits exceed `i128`.
-        let a = value_to_f64(&left);
-        let b = value_to_f64(&right);
-        // Zero divisor still produces `IntegerDivByZero` on the `f64` fallback path.
-        if b == 0.0 || b == -0.0 {
+        // Beyond 38-digit `i128` precision, preserve `IntegerDivByZero` for zero divisors and
+        // fail explicitly with `ArithmeticOverflow` rather than silent lossy `f64` truncation (`AUD-F17`).
+        let is_zero_rhs = match &right {
+            DfdlValue::Decimal(s) => {
+                let t = s.trim();
+                let body = t
+                    .strip_prefix('+')
+                    .or_else(|| t.strip_prefix('-'))
+                    .unwrap_or(t);
+                !body.is_empty() && body.bytes().all(|b| b == b'0' || b == b'.')
+            }
+            _ => value_to_i128(&right) == Some(0),
+        };
+        if is_zero_rhs {
             return Err(proc_err(err_kind, "integer division by zero (/ by zero)")
                 .with_code(dfdl_types::error::DFDLErrorCode::IntegerDivByZero));
         }
-        let q = a / b;
-        // Reject quotients outside representable `i64` range before truncating cast.
-        // Strict `< i64::MAX as f64` (`2^63`) avoids saturating `f64 as i64` overflow at `2^63`.
-        if q >= (i64::MAX as f64) || q < (i64::MIN as f64) {
-            return Err(DFDLError::arithmetic_overflow("Decimal idiv overflow"));
-        }
-        // Cast truncated quotient to `Long`.
-        return Ok(DfdlValue::Long(q as i64));
+        return Err(DFDLError::arithmetic_overflow(
+            "Decimal idiv exceeds 38-digit exact precision",
+        ));
     }
 
     // Pure integer `idiv`: check zero divisor first and perform checked `i128` truncation.
@@ -1636,8 +1682,8 @@ pub(crate) fn eval_mod_with_kind(
 
     // `Float` dominates `Decimal` and integers; `mod 0.0` returns `Float(NaN)`.
     if matches!(left, DfdlValue::Float(_)) || matches!(right, DfdlValue::Float(_)) {
-        let a = value_to_f64(&left) as f32;
-        let b = value_to_f64(&right) as f32;
+        let a = value_to_f32(&left);
+        let b = value_to_f32(&right);
         // IEEE 754 single-precision remainder by zero is `NaN`.
         if b == 0.0 || b == -0.0 {
             return Ok(DfdlValue::Float(f32::NAN));
@@ -1681,11 +1727,10 @@ pub(crate) fn eval_mod_with_kind(
     let b = value_to_i128(&right).unwrap_or(0);
     // Modulo by integer `0` raises a processing error tagged with `IntegerDivByZero`.
     if b == 0 {
-        return Err(proc_err(
-            err_kind,
-            "integer division by zero: modulo zero NaN",
-        )
-        .with_code(dfdl_types::error::DFDLErrorCode::IntegerDivByZero));
+        return Err(
+            proc_err(err_kind, "integer division by zero: modulo zero NaN")
+                .with_code(dfdl_types::error::DFDLErrorCode::IntegerDivByZero),
+        );
     }
     let a = value_to_i128(&left).unwrap_or(0);
     // `checked_rem` in `i128` avoids signed overflow panic across all 64-bit integer combinations.
@@ -1818,15 +1863,17 @@ pub(crate) fn eval_cmp<F: Fn(core::cmp::Ordering) -> bool>(
                 && !matches!(right, DfdlValue::Float(_) | DfdlValue::Double(_))
             {
                 // First try fast 38-digit fixed-point comparison via `ExactDecimal`.
-                if let (Some(da), Some(db)) =
-                    (value_to_exact_decimal(&left), value_to_exact_decimal(&right))
-                {
+                if let (Some(da), Some(db)) = (
+                    value_to_exact_decimal(&left),
+                    value_to_exact_decimal(&right),
+                ) {
                     if let Some(ord) = da.cmp_exact(db) {
                         return Ok(DfdlValue::Boolean(pred(ord)));
                     }
                 }
                 // Arbitrary-precision lexical decimal fallback when values exceed 38 digits.
-                let (mut lbuf, mut rbuf) = (alloc::string::String::new(), alloc::string::String::new());
+                let (mut lbuf, mut rbuf) =
+                    (alloc::string::String::new(), alloc::string::String::new());
                 if let (Some(ls), Some(rs)) = (
                     value_to_decimal_str(&left, &mut lbuf),
                     value_to_decimal_str(&right, &mut rbuf),
@@ -1844,9 +1891,9 @@ pub(crate) fn eval_cmp<F: Fn(core::cmp::Ordering) -> bool>(
                 matches!(left, DfdlValue::Double(_)) || matches!(right, DfdlValue::Double(_));
             // Cast to `f32` if `Float` is paired with integer/`Decimal`; otherwise compare in `f64`.
             let ord_opt = if has_float && !has_double {
-                // Promote integer/`Decimal` partner to `f32` per XPath 2.0 `Float` promotion.
-                let a = value_to_f64(&left) as f32;
-                let b = value_to_f64(&right) as f32;
+                // Promote integer/`Decimal` partner directly to `f32` to avoid `f64 -> f32` double-rounding.
+                let a = value_to_f32(&left);
+                let b = value_to_f32(&right);
                 a.partial_cmp(&b)
             } else {
                 // Promote both operands to `f64` when `Double` is present (or fallback).
@@ -1921,15 +1968,17 @@ pub(crate) fn eval_eq(left: &DfdlValue, right: &DfdlValue) -> DFDLResult<bool> {
             let mut bb = dfdl_infoset::IsoStackBuf::new();
             let sa = a.as_str_in(&mut ba);
             let sb = b.as_str_in(&mut bb);
-            Ok(match (
-                calendar_to_utc_instant(sa, DfdlSimpleType::Date),
-                calendar_to_utc_instant(sb, DfdlSimpleType::Date),
-            ) {
-                // Compare normalized UTC epoch instants when both dates parse cleanly.
-                (Some(ia), Some(ib)) => ia == ib,
-                // Fall back to exact lexical string equality for unparsed edge forms.
-                _ => sa == sb,
-            })
+            Ok(
+                match (
+                    calendar_to_utc_instant(sa, DfdlSimpleType::Date),
+                    calendar_to_utc_instant(sb, DfdlSimpleType::Date),
+                ) {
+                    // Compare normalized UTC epoch instants when both dates parse cleanly.
+                    (Some(ia), Some(ib)) => ia == ib,
+                    // Fall back to exact lexical string equality for unparsed edge forms.
+                    _ => sa == sb,
+                },
+            )
         }
         (DfdlValue::Time(a), DfdlValue::Time(b)) => {
             // Stack-allocate ISO lexical text for both `xs:time` operands.
@@ -1937,15 +1986,17 @@ pub(crate) fn eval_eq(left: &DfdlValue, right: &DfdlValue) -> DFDLResult<bool> {
             let mut bb = dfdl_infoset::IsoStackBuf::new();
             let sa = a.as_str_in(&mut ba);
             let sb = b.as_str_in(&mut bb);
-            Ok(match (
-                calendar_to_utc_instant(sa, DfdlSimpleType::Time),
-                calendar_to_utc_instant(sb, DfdlSimpleType::Time),
-            ) {
-                // Compare normalized UTC time instants across timezone offsets.
-                (Some(ia), Some(ib)) => ia == ib,
-                // Fall back to exact lexical string equality for unparsed edge forms.
-                _ => sa == sb,
-            })
+            Ok(
+                match (
+                    calendar_to_utc_instant(sa, DfdlSimpleType::Time),
+                    calendar_to_utc_instant(sb, DfdlSimpleType::Time),
+                ) {
+                    // Compare normalized UTC time instants across timezone offsets.
+                    (Some(ia), Some(ib)) => ia == ib,
+                    // Fall back to exact lexical string equality for unparsed edge forms.
+                    _ => sa == sb,
+                },
+            )
         }
         (DfdlValue::DateTime(a), DfdlValue::DateTime(b)) => {
             // Stack-allocate ISO lexical text for both `xs:dateTime` operands.
@@ -1953,15 +2004,17 @@ pub(crate) fn eval_eq(left: &DfdlValue, right: &DfdlValue) -> DFDLResult<bool> {
             let mut bb = dfdl_infoset::IsoStackBuf::new();
             let sa = a.as_str_in(&mut ba);
             let sb = b.as_str_in(&mut bb);
-            Ok(match (
-                calendar_to_utc_instant(sa, DfdlSimpleType::DateTime),
-                calendar_to_utc_instant(sb, DfdlSimpleType::DateTime),
-            ) {
-                // Compare normalized UTC dateTime instants across timezone offsets.
-                (Some(ia), Some(ib)) => ia == ib,
-                // Fall back to exact lexical string equality for unparsed edge forms.
-                _ => sa == sb,
-            })
+            Ok(
+                match (
+                    calendar_to_utc_instant(sa, DfdlSimpleType::DateTime),
+                    calendar_to_utc_instant(sb, DfdlSimpleType::DateTime),
+                ) {
+                    // Compare normalized UTC dateTime instants across timezone offsets.
+                    (Some(ia), Some(ib)) => ia == ib,
+                    // Fall back to exact lexical string equality for unparsed edge forms.
+                    _ => sa == sb,
+                },
+            )
         }
         // Cross-type numeric equality.
         _ if left.simple_type().is_numeric() && right.simple_type().is_numeric() => {
@@ -1982,7 +2035,8 @@ pub(crate) fn eval_eq(left: &DfdlValue, right: &DfdlValue) -> DFDLResult<bool> {
                     }
                 }
                 // Arbitrary-precision lexical decimal fallback above 38 significant digits.
-                let (mut lbuf, mut rbuf) = (alloc::string::String::new(), alloc::string::String::new());
+                let (mut lbuf, mut rbuf) =
+                    (alloc::string::String::new(), alloc::string::String::new());
                 if let (Some(ls), Some(rs)) = (
                     value_to_decimal_str(left, &mut lbuf),
                     value_to_decimal_str(right, &mut rbuf),
@@ -1999,9 +2053,9 @@ pub(crate) fn eval_eq(left: &DfdlValue, right: &DfdlValue) -> DFDLResult<bool> {
             let has_double =
                 matches!(left, DfdlValue::Double(_)) || matches!(right, DfdlValue::Double(_));
             if has_float && !has_double {
-                // Promote integer/`Decimal` partner to `f32` when paired with `Float` (no `Double`).
-                let a = value_to_f64(left) as f32;
-                let b = value_to_f64(right) as f32;
+                // Promote integer/`Decimal` partner directly to `f32` to avoid `f64 -> f32` double-rounding.
+                let a = value_to_f32(left);
+                let b = value_to_f32(right);
                 // Per IEEE 754 / XPath 2.0, `NaN eq x` is always `false`.
                 if a.is_nan() || b.is_nan() {
                     Ok(false)
@@ -2025,5 +2079,35 @@ pub(crate) fn eval_eq(left: &DfdlValue, right: &DfdlValue) -> DFDLResult<bool> {
             DFDLErrorKind::TypeError,
             "Cannot compare incompatible types",
         )),
+    }
+}
+
+/// Converts a numeric `DfdlValue` directly to IEEE 754 `f32` without intermediate `f64`
+/// double-rounding for `xs:decimal` and integer operands.
+///
+/// # Arguments
+/// - `val`: Numeric operand value.
+///
+/// # Returns
+/// Single-precision floating-point representation (`f32::NAN` for non-numeric inputs).
+///
+/// # Normative References
+/// - [XPath 2.0](https://www.w3.org/TR/xpath20/) (Section B.1 Type Promotion)
+#[inline]
+fn value_to_f32(val: &DfdlValue) -> f32 {
+    match val {
+        DfdlValue::Float(f) => *f,
+        DfdlValue::Double(d) => *d as f32,
+        DfdlValue::Byte(n) => *n as f32,
+        DfdlValue::UnsignedByte(n) => *n as f32,
+        DfdlValue::Short(n) => *n as f32,
+        DfdlValue::UnsignedShort(n) => *n as f32,
+        DfdlValue::Int(n) => *n as f32,
+        DfdlValue::UnsignedInt(n) => *n as f32,
+        DfdlValue::Long(n) => *n as f32,
+        DfdlValue::UnsignedLong(n) => *n as f32,
+        // Parse lexical decimal directly to `f32` to avoid decimal -> f64 -> f32 double-rounding.
+        DfdlValue::Decimal(s) => s.trim().parse::<f32>().unwrap_or(f32::NAN),
+        _ => value_to_f64(val) as f32,
     }
 }

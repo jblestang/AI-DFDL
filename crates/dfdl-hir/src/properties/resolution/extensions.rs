@@ -33,9 +33,9 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
-use dfdl_infoset::value::DfdlSimpleType;
 use crate::ir::{ParseUnparsePolicy, SimpleTypeFacets};
+use dfdl_infoset::value::DfdlSimpleType;
+use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 
 use super::super::keys::PropertyKey;
 use super::super::store::PropertyStore;
@@ -109,7 +109,10 @@ fn facets_from_store(store: &PropertyStore) -> SimpleTypeFacets {
     });
     // Pre-compile any additional `pattern` facets into a compact boxed slice.
     let extra_patterns: alloc::boxed::Box<
-        [(String, Option<alloc::sync::Arc<dfdl_core::pattern::DfdlRegex>>)],
+        [(
+            String,
+            Option<alloc::sync::Arc<dfdl_core::pattern::DfdlRegex>>,
+        )],
     > = pattern_iter
         .map(|pat| {
             let compiled = dfdl_core::pattern::DfdlRegex::new_xsd_pattern(pat)
@@ -179,7 +182,11 @@ fn facets_from_store(store: &PropertyStore) -> SimpleTypeFacets {
             num_vals
         },
         // Recursively convert every `xs:union` member store into nested `SimpleTypeFacets`.
-        union_members: store.union_members().iter().map(facets_from_store).collect(),
+        union_members: store
+            .union_members()
+            .iter()
+            .map(facets_from_store)
+            .collect(),
     }
 }
 
@@ -223,7 +230,10 @@ pub(super) fn resolve_extensions(
         "parseOnly" => ParseUnparsePolicy::ParseOnly,
         "unparseOnly" => ParseUnparsePolicy::UnparseOnly,
         _ => {
-            let msg = alloc::format!("Schema Definition Error: Invalid parseUnparsePolicy '{}'", pup_str);
+            let msg = alloc::format!(
+                "Schema Definition Error: Invalid parseUnparsePolicy '{}'",
+                pup_str
+            );
             return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
         }
     };

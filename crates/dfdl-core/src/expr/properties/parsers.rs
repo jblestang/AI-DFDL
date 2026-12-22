@@ -7,10 +7,6 @@
 use dfdl_io::io::ByteOrder;
 use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 
-use crate::infoset::DfdlSimpleType;
-use crate::schema::common::CompiledCalendarPattern;
-use crate::schema::types::BinaryFloatRep;
-
 /// Parses a `dfdl:byteOrder` string literal or evaluated expression result.
 ///
 /// # Arguments
@@ -45,72 +41,6 @@ pub fn parse_byte_order(value: &str) -> DFDLResult<ByteOrder> {
             ),
         )),
     }
-}
-
-/// Parses a `dfdl:binaryFloatRep` string literal or evaluated expression result.
-///
-/// # Arguments
-///
-/// - `value`: Raw property string (`"ieee"` or `"ibm390Hex"`).
-///
-/// # Returns
-///
-/// `Ok(BinaryFloatRep::Ieee)` for `"ieee"` or `Ok(BinaryFloatRep::Ibm390Hex)` for
-/// `"ibm390Hex"`.
-///
-/// # Errors
-///
-/// Returns `DFDLErrorKind::SchemaDefinition` if `value.trim()` is not one of the
-/// two supported DFDL enum literals.
-///
-/// # Normative References
-///
-/// - [DFDL 1.0 §13.8](https://daffodil.apache.org/docs/dfdl/#_Toc62570170) (`dfdl:binaryFloatRep`)
-pub fn parse_binary_float_rep(value: &str) -> DFDLResult<BinaryFloatRep> {
-    // Trim surrounding XML attribute whitespace before matching exact case-sensitive tokens.
-    match value.trim() {
-        "ieee" => Ok(BinaryFloatRep::Ieee),
-        "ibm390Hex" => Ok(BinaryFloatRep::Ibm390Hex),
-        other => {
-            // Reject unrecognized float representations as static/dynamic schema definition errors.
-            let msg = alloc::format!(
-                "Schema Definition Error: Invalid value '{}' for property 'binaryFloatRep'. Must be 'ieee' or 'ibm390Hex'.",
-                other
-            );
-            Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg))
-        }
-    }
-}
-
-/// Validates a `dfdl:calendarPattern` for binary calendar representations (`bcd`, `packed`, etc.).
-///
-/// # Arguments
-///
-/// * `pat` - Calendar pattern string to validate.
-/// * `simple_type` - Target calendar simple type (`Date`, `Time`, or `DateTime`).
-/// * `rep_name` - Human-readable `binaryCalendarRep` token for error diagnostics.
-///
-/// # Errors
-///
-/// Returns `DFDLErrorKind::SchemaDefinition` if `pat` contains non-digit-producing tokens
-/// (such as month names, weekdays, or zone names), invalid pattern syntax, or fields
-/// disallowed for `simple_type`.
-///
-/// # Normative References
-///
-/// - [DFDL 1.0 §13.11.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570174) (DFDL Calendar Pattern)
-/// - [DFDL 1.0 §13.13](https://daffodil.apache.org/docs/dfdl/#_Toc62570177) (Properties Specific to Calendar with Binary Representation)
-pub fn validate_binary_calendar_pattern(
-    pat: &str,
-    simple_type: DfdlSimpleType,
-    rep_name: &str,
-) -> DFDLResult<()> {
-    // Stage 1: Verify that all tokens yield digits compatible with BCD/packed binary formats.
-    CompiledCalendarPattern::parse_lenient(pat)
-        .validate_binary_tokens(simple_type, rep_name)?;
-    // Stage 2: Enforce full DFDL §13.11.1 pattern compilation and `simple_type` field rules.
-    CompiledCalendarPattern::compile(pat, Some(simple_type))?;
-    Ok(())
 }
 
 /// Validates `dfdl:nilValue` when `dfdl:nilKind="logicalValue"` (DFDL 1.0 §13.15).
@@ -149,9 +79,15 @@ pub fn validate_logical_value_nil_value(nil_val: &str) -> DFDLResult<()> {
 
 /// Validates `dfdl:nilValue` when `dfdl:nilKind="literalCharacter"` (DFDL 1.0 §13.15).
 pub fn validate_literal_character_nil_value(nil_val: &str) -> DFDLResult<()> {
-    let mut saw_token = false;
+    let mut token_count = 0usize;
     for tok in nil_val.split_whitespace() {
-        saw_token = true;
+        token_count = token_count.saturating_add(1);
+        if token_count > 1 {
+            return Err(DFDLError::new_static(
+                DFDLErrorKind::SchemaDefinition,
+                "Schema Definition Error: dfdl:nilKind='literalCharacter' requires a single literal character in dfdl:nilValue",
+            ));
+        }
         for token in super::entity_parser::parse_entity_tokens(tok) {
             if let super::entity_parser::RawEntityToken::Named(ent) = token {
                 if matches!(ent, "WSP*" | "WSP+" | "WSP" | "NL" | "ES") {
@@ -172,7 +108,7 @@ pub fn validate_literal_character_nil_value(nil_val: &str) -> DFDLResult<()> {
             return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
         }
     }
-    if !saw_token {
+    if token_count == 0 {
         return Err(DFDLError::new_static(
             DFDLErrorKind::SchemaDefinition,
             "Schema Definition Error: nilKind='literalCharacter' nilValue must have length of exactly 1 character.",
@@ -181,18 +117,36 @@ pub fn validate_literal_character_nil_value(nil_val: &str) -> DFDLResult<()> {
     Ok(())
 }
 
+/// Input parameters for [`validate_text_standard_distinctness`].
+pub struct TextStandardDistinctness<'a> {
+    /// Optional `(value, is_explicit)` pair for `textStandardDecimalSeparator`.
+    pub dec_sep: Option<(&'a str, bool)>,
+    /// Optional `(value, is_explicit)` pair for `textStandardGroupingSeparator`.
+    pub grp_sep: Option<(&'a str, bool)>,
+    /// Optional `(value, is_explicit)` pair for `textStandardExponentRep`.
+    pub exp_rep: Option<(&'a str, bool)>,
+    /// Optional `textStandardNaNRep` literal.
+    pub nan_rep: Option<&'a str>,
+    /// Optional `textStandardInfinityRep` literal.
+    pub inf_rep: Option<&'a str>,
+    /// Decoded `textStandardZeroRep` literals.
+    pub zero_reps: &'a [alloc::string::String],
+    /// Whether comparisons ignore ASCII/Unicode case.
+    pub ignore_case: bool,
+}
+
 /// Validates mutual distinctness across explicit `textStandard*` separator and special-value
 /// representation properties (DFDL 1.0 §13.6.2).
-#[allow(clippy::too_many_arguments)]
-pub fn validate_text_standard_distinctness(
-    dec_sep: Option<(&str, bool)>,
-    grp_sep: Option<(&str, bool)>,
-    exp_rep: Option<(&str, bool)>,
-    nan_rep: Option<&str>,
-    inf_rep: Option<&str>,
-    zero_reps: &[alloc::string::String],
-    ignore_case: bool,
-) -> DFDLResult<()> {
+pub fn validate_text_standard_distinctness(args: &TextStandardDistinctness<'_>) -> DFDLResult<()> {
+    let TextStandardDistinctness {
+        dec_sep,
+        grp_sep,
+        exp_rep,
+        nan_rep,
+        inf_rep,
+        zero_reps,
+        ignore_case,
+    } = *args;
     let mut vals: alloc::vec::Vec<(&str, &str, bool)> = alloc::vec::Vec::new();
     if let Some((v, exp)) = dec_sep {
         if !v.is_empty() {

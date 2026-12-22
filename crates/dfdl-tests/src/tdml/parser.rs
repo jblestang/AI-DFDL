@@ -797,7 +797,8 @@ impl<'a> TdmlParserState<'a> {
                         info_buf.push('"');
                     }
                 }
-            } else if let Some((parent_default_ns, parent_bindings)) = self.infoset_ns_stack.last() {
+            } else if let Some((parent_default_ns, parent_bindings)) = self.infoset_ns_stack.last()
+            {
                 // Descendant elements emit only differential default-NS changes (including undeclaration) and new prefix bindings.
                 if !has_default_ns && curr_default_ns != *parent_default_ns {
                     match curr_default_ns {
@@ -923,8 +924,7 @@ impl<'a> TdmlParserState<'a> {
         self.explicit_schema_extracted = false;
         // Locate the closing `>` of `<tdml:defineSchema ...>` to bound the raw inner schema body.
         if let Some(gt) = self.xml[byte_offset..].find('>') {
-            self.define_schema_inner_start =
-                Some(byte_offset.saturating_add(gt).saturating_add(1));
+            self.define_schema_inner_start = Some(byte_offset.saturating_add(gt).saturating_add(1));
         }
     }
 
@@ -1029,7 +1029,10 @@ impl<'a> TdmlParserState<'a> {
         reset_entities: bool,
         force_if_empty: bool,
     ) {
-        let Some((p_type, p_buf)) = self.current_part_type.take().zip(self.current_part_buf.take())
+        let Some((p_type, p_buf)) = self
+            .current_part_type
+            .take()
+            .zip(self.current_part_buf.take())
         else {
             // Nothing buffered (e.g., `</document>` after all child `<documentPart>`s already flushed).
             return;
@@ -1377,7 +1380,14 @@ impl<'a> TdmlParserState<'a> {
             if !prefix.is_empty()
                 && !matches!(
                     prefix.as_str(),
-                    "xs" | "xsd" | "dfdl" | "ex" | "tns" | "tdml" | "dfdlx" | "daf" | "xml"
+                    "xs" | "xsd"
+                        | "dfdl"
+                        | "ex"
+                        | "tns"
+                        | "tdml"
+                        | "dfdlx"
+                        | "daf"
+                        | "xml"
                         | "xmlns"
                 )
                 && !extra_ns.contains(&format!(" xmlns:{}=", prefix))
@@ -1400,9 +1410,7 @@ impl<'a> TdmlParserState<'a> {
             .test_suite_namespaces
             .iter()
             .find(|(p, uri)| {
-                p.is_empty()
-                    && !uri.is_empty()
-                    && uri != "http://www.ibm.com/xmlns/dfdl/testData"
+                p.is_empty() && !uri.is_empty() && uri != "http://www.ibm.com/xmlns/dfdl/testData"
             })
             .map(|(_, uri)| uri.as_str());
         // Precedence for default `xmlns`: explicit on `<defineSchema>` > suppressed if `useDefaultNamespace="false"` > custom `targetNamespace` > suite default > `http://example.com`.
@@ -1499,7 +1507,6 @@ impl TdmlTestSuite {
     }
 }
 
-
 /// Resolves an external TDML file reference (schema, data file, or infoset file) to raw bytes.
 ///
 /// Search order:
@@ -1525,7 +1532,10 @@ impl TdmlTestSuite {
 ///
 /// `Some(Vec<u8>)` with the file's raw bytes on the first matching candidate, or `None` if
 /// no candidate exists or can be read.
-pub(super) fn resolve_external_file_data(rel: &str, base_dir: Option<&std::path::Path>) -> Option<Vec<u8>> {
+pub(super) fn resolve_external_file_data(
+    rel: &str,
+    base_dir: Option<&std::path::Path>,
+) -> Option<Vec<u8>> {
     // Fast path for explicit absolute filesystem paths.
     let p = std::path::Path::new(rel);
     if p.is_absolute() && p.exists() {
@@ -1616,7 +1626,10 @@ pub(super) fn resolve_external_file_data(rel: &str, base_dir: Option<&std::path:
 ///
 /// `Some(String)` containing the decoded XML text, or `None` if the file could not be
 /// located or decoded.
-pub(super) fn resolve_external_file_string(rel: &str, base_dir: Option<&std::path::Path>) -> Option<String> {
+pub(super) fn resolve_external_file_string(
+    rel: &str,
+    base_dir: Option<&std::path::Path>,
+) -> Option<String> {
     // Prefer search-directory resolution so relative paths honor `base_dir` before CWD fallback.
     if let Some(bytes) = resolve_external_file_data(rel, base_dir) {
         if let Ok(s) = decode_xml_bytes_to_string(&bytes) {
@@ -1626,4 +1639,3 @@ pub(super) fn resolve_external_file_string(rel: &str, base_dir: Option<&std::pat
     // Direct path fallback (e.g., relative to current working directory).
     read_xml_file_to_string(std::path::Path::new(rel)).ok()
 }
-

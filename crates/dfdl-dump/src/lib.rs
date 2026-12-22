@@ -54,9 +54,9 @@ use dfdl_core::io::bitstream::BitReader;
 use dfdl_core::io::source::SliceByteSource;
 use dfdl_core::io::traits::{BitOrder, ByteOrder};
 use dfdl_parser::ParserEngine;
-use dfdl_core::schema::SemanticSchema;
 use dfdl_schema::resolver::SchemaResolver;
 use dfdl_schema::SchemaCompiler;
+use dfdl_sir::SemanticSchema;
 
 /// Help banner describing `dfdl-dump` command-line usage, positional arguments, and flags.
 ///
@@ -151,7 +151,9 @@ impl fmt::Display for DumpError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Cli(msg) => write!(f, "CLI error: {msg}"),
-            Self::Io { path, source } => write!(f, "I/O error reading '{}': {source}", path.display()),
+            Self::Io { path, source } => {
+                write!(f, "I/O error reading '{}': {source}", path.display())
+            }
             Self::Dfdl(err) => write!(f, "{err}"),
         }
     }
@@ -242,19 +244,21 @@ where
             }
             // Explicit schema path flag; reject missing value or duplicate specification.
             "-s" | "--schema" => {
-                let val = iter.next().ok_or_else(|| {
-                    DumpError::Cli(format!("Missing file path after '{arg}'"))
-                })?;
+                let val = iter
+                    .next()
+                    .ok_or_else(|| DumpError::Cli(format!("Missing file path after '{arg}'")))?;
                 if schema_path.is_some() {
-                    return Err(DumpError::Cli("Schema file specified more than once".into()));
+                    return Err(DumpError::Cli(
+                        "Schema file specified more than once".into(),
+                    ));
                 }
                 schema_path = Some(PathBuf::from(val));
             }
             // Explicit binary input path flag; reject missing value or duplicate specification.
             "-i" | "--input" => {
-                let val = iter.next().ok_or_else(|| {
-                    DumpError::Cli(format!("Missing file path after '{arg}'"))
-                })?;
+                let val = iter
+                    .next()
+                    .ok_or_else(|| DumpError::Cli(format!("Missing file path after '{arg}'")))?;
                 if input_path.is_some() {
                     return Err(DumpError::Cli("Input file specified more than once".into()));
                 }
@@ -262,11 +266,13 @@ where
             }
             // Optional global root element disambiguator; reject missing value or duplicates.
             "-r" | "--root" => {
-                let val = iter.next().ok_or_else(|| {
-                    DumpError::Cli(format!("Missing element name after '{arg}'"))
-                })?;
+                let val = iter
+                    .next()
+                    .ok_or_else(|| DumpError::Cli(format!("Missing element name after '{arg}'")))?;
                 if root_element.is_some() {
-                    return Err(DumpError::Cli("Root element specified more than once".into()));
+                    return Err(DumpError::Cli(
+                        "Root element specified more than once".into(),
+                    ));
                 }
                 root_element = Some(val);
             }
@@ -359,17 +365,15 @@ impl FilesystemResolver {
     /// * `schema_path` - Path to the primary DFDL schema passed to [`compile_schema_file`].
     fn for_schema_file(schema_path: &Path) -> Self {
         let root_dir = schema_path.parent().map(Path::to_path_buf);
-        let canonical_root_dir = root_dir
-            .as_ref()
-            .and_then(|dir| {
-                // `Path::new("foo.xsd").parent()` yields `Some("")`; canonicalize `"."` instead.
-                let target = if dir.as_os_str().is_empty() {
-                    Path::new(".")
-                } else {
-                    dir.as_path()
-                };
-                fs::canonicalize(target).ok()
-            });
+        let canonical_root_dir = root_dir.as_ref().and_then(|dir| {
+            // `Path::new("foo.xsd").parent()` yields `Some("")`; canonicalize `"."` instead.
+            let target = if dir.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                dir.as_path()
+            };
+            fs::canonicalize(target).ok()
+        });
         Self {
             root_dir,
             canonical_root_dir,
@@ -548,7 +552,6 @@ pub fn parse_bytes_to_xml_with_options(
 
     let source = SliceByteSource::new(payload);
     let mut reader = BitReader::new(source, bit_order, byte_order);
-
 
     // Construct the parser and apply CLI external variable overrides before parsing starts.
     let mut parser = ParserEngine::new(schema, &mut reader);
@@ -928,7 +931,6 @@ fn escape_xml_text(input: &str, out: &mut String) {
         }
     }
 }
-
 
 /// Unit test suite for CLI parsing, schema resolution, binary parsing, and XML Infoset serialization.
 #[cfg(test)]

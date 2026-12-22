@@ -62,13 +62,13 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
-use dfdl_core::expr::{PropertyKey};
-use dfdl_hir::properties::{PropertyScope, PropertyStore};
+use dfdl_core::expr::PropertyKey;
 use dfdl_core::infoset::value::DfdlSimpleType;
-use dfdl_hir::builder::SchemaBuilder;
-use dfdl_core::schema::types::{NodeId};
-use dfdl_hir::ir::{CompiledChoice, CompiledSequence, TermKind};
 use dfdl_core::types::QName;
+use dfdl_hir::builder::SchemaBuilder;
+use dfdl_hir::ir::{CompiledChoice, CompiledSequence, TermKind};
+use dfdl_hir::properties::{PropertyScope, PropertyStore};
+use dfdl_sir::types::NodeId;
 
 use super::helpers::check_var_distinctness;
 use super::LowerRecursionState;
@@ -104,7 +104,10 @@ use crate::xsd_ast::{XsdChoice, XsdElement, XsdSchema, XsdSequence, XsdTerm, Xsd
 ///
 /// - [DFDL 1.0 §8.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570095)
 /// - [DFDL 1.0 §14.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570192)
-fn apply_structural_parent_props(effective_props: &mut PropertyStore, parent_props: &PropertyStore) {
+fn apply_structural_parent_props(
+    effective_props: &mut PropertyStore,
+    parent_props: &PropertyStore,
+) {
     // Propagate structural metadata flags only when the group itself did not
     // explicitly bind them, preserving inner overrides.
     for meta_key in [
@@ -213,10 +216,7 @@ impl SchemaCompiler<'_> {
         /// `namespace` field or by searching `store`'s in-scope namespace
         /// declarations (preferring the innermost matching prefix or default
         /// namespace via `rfind`).
-        fn resolve_type_ns<'n>(
-            q: &'n QName,
-            store: &'n PropertyStore,
-        ) -> Option<&'n str> {
+        fn resolve_type_ns<'n>(q: &'n QName, store: &'n PropertyStore) -> Option<&'n str> {
             // Fast path: QName already carries a resolved namespace URI.
             if q.namespace.is_some() {
                 return q.namespace.as_deref();
@@ -287,7 +287,10 @@ impl SchemaCompiler<'_> {
                 schema
                     .top_level_elements
                     .iter()
-                    .find(|g| g.name.local_name == elem.name.local_name && g.name.namespace == elem.name.namespace)
+                    .find(|g| {
+                        g.name.local_name == elem.name.local_name
+                            && g.name.namespace == elem.name.namespace
+                    })
                     .unwrap_or(elem)
             } else {
                 elem
@@ -381,11 +384,9 @@ impl SchemaCompiler<'_> {
                         }
                         // Missing group definitions are ignored here and reported
                         // with full schema context during term lowering.
-                        if let Some((_, g_seq)) = schema
-                            .named_groups
-                            .iter()
-                            .find(|(n, _)| n.local_name == qname.local_name && n.namespace == qname.namespace)
-                        {
+                        if let Some((_, g_seq)) = schema.named_groups.iter().find(|(n, _)| {
+                            n.local_name == qname.local_name && n.namespace == qname.namespace
+                        }) {
                             let gkey = (
                                 qname.namespace.as_ref().map(|ns| String::from(ns.as_str())),
                                 qname.local_name.clone(),
@@ -577,7 +578,13 @@ impl SchemaCompiler<'_> {
             _ => true,
         };
         if let Some(fmt) = schema.doc_format_for(&seq.properties, parent_props) {
-            effective_props.try_extend(fmt)?;
+            if fmt.get_property("ref").is_some() {
+                let mut resolved_doc_fmt = fmt.clone();
+                self.resolve_ref_formats(&mut resolved_doc_fmt, &schema.defined_formats)?;
+                effective_props.try_extend(&resolved_doc_fmt)?;
+            } else {
+                effective_props.try_extend(fmt)?;
+            }
         }
         // Only apply the root schema's global default format when the sequence
         // belongs to the root schema document (or no doc key is distinguished).
@@ -591,8 +598,8 @@ impl SchemaCompiler<'_> {
         // Validate Daffodil layer transform properties (`dfdlx:layerTransform` /
         // legacy `dfdlx:layer`): layers must be non-empty, supported, and never
         // combined with `dfdl:separator` on the same sequence.
-        if let Some(layer) =
-            effective_props.get_property_or_alternative(PropertyKey::LayerTransform, PropertyKey::Layer)
+        if let Some(layer) = effective_props
+            .get_property_or_alternative(PropertyKey::LayerTransform, PropertyKey::Layer)
         {
             let clean_layer = layer.trim();
             // Reject blank or whitespace-only layer transform names.
@@ -606,8 +613,12 @@ impl SchemaCompiler<'_> {
             // because a sequence with a layer cannot also declare a separator.
             if seq.properties.get_property("separator").is_some()
                 || seq.properties.get_property("dfdl:separator").is_some()
-                || effective_props.get_property("separator").is_some_and(|s| !s.is_empty())
-                || effective_props.get_property("dfdl:separator").is_some_and(|s| !s.is_empty())
+                || effective_props
+                    .get_property("separator")
+                    .is_some_and(|s| !s.is_empty())
+                || effective_props
+                    .get_property("dfdl:separator")
+                    .is_some_and(|s| !s.is_empty())
             {
                 return Err(DFDLError::new(
                     DFDLErrorKind::SchemaDefinition,
@@ -632,13 +643,35 @@ impl SchemaCompiler<'_> {
             Some(&structural_parent),
             &self.resource_limits(),
         )?;
+        // Reject deprecated draft property `dfdl:separatorPolicy` before strict missing-property
+        // checks so users see the actionable migration diagnostic instead of a missing
+        // `separatorSuppressionPolicy` error.
+        if effective_props.get_property("separatorPolicy").is_some()
+            && self.missing_property_policy == crate::compiler::MissingPropertyPolicy::StrictDfdl10
+        {
+            return Err(DFDLError::new_static(
+                DFDLErrorKind::SchemaDefinition,
+                "Schema Definition Error: Deprecated property 'separatorPolicy' is not allowed under StrictDfdl10; use 'separatorSuppressionPolicy'.",
+            ));
+        }
+
         // Enforce GFD.240 §10 required sequence properties under `StrictDfdl10`.
         self.validate_strict_required_sequence_properties(&resolved_props)?;
 
         // Collect non-fatal Schema Definition Warnings for the sequence node.
         let mut seq_warnings: Vec<String> = Vec::new();
+        if let Some(old_pol) = effective_props.get_property("separatorPolicy") {
+            seq_warnings.push(alloc::format!(
+                "Schema Definition Warning: Property 'separatorPolicy=\"{}\"' is deprecated; use 'separatorSuppressionPolicy'.",
+                old_pol
+            ));
+        }
         // Check `<xs:appinfo>` for misplaced/unknown DFDL annotation warnings.
-        self.collect_appinfo_warnings(&seq.properties, &PropertyScope::root(&effective_props), &mut seq_warnings)?;
+        self.collect_appinfo_warnings(
+            &seq.properties,
+            &PropertyScope::root(&effective_props),
+            &mut seq_warnings,
+        )?;
         // Warn when annotations were placed directly on `<xs:group>` rather than
         // on its inner `<xs:sequence>` or `<xs:choice>`.
         if seq.properties.meta().group_decl_annotation_warn {
@@ -658,12 +691,12 @@ impl SchemaCompiler<'_> {
         // pattern-kind asserts/discriminators evaluate before content and are exempt.
         if !seq.members.is_empty()
             && ((seq.properties.get_property("discriminator").is_some()
-                && resolved_props.discriminator_test_kind == dfdl_core::schema::types::TestKind::Expression)
+                && resolved_props.discriminator_test_kind == dfdl_sir::types::TestKind::Expression)
                 || seq
                     .properties
                     .asserts()
                     .iter()
-                    .any(|a| a.test_kind == dfdl_core::schema::types::TestKind::Expression))
+                    .any(|a| a.test_kind == dfdl_sir::types::TestKind::Expression))
         {
             seq_warnings.push(String::from(
                 "Schema Definition Warning: Wrap the discriminator or assert in an empty sequence to evaluate before content.",
@@ -673,8 +706,9 @@ impl SchemaCompiler<'_> {
         // class semantics can differ unexpectedly.
         if resolved_props.encoding == dfdl_core::encoding::EncodingKind::Utf8
             && (seq.properties.asserts().iter().any(|a| {
-                a.test_kind == dfdl_core::schema::types::TestKind::Pattern && a.test_expr.contains(r"\w")
-            }) || (resolved_props.discriminator_test_kind == dfdl_core::schema::types::TestKind::Pattern
+                a.test_kind == dfdl_sir::types::TestKind::Pattern && a.test_expr.contains(r"\w")
+            }) || (resolved_props.discriminator_test_kind
+                == dfdl_sir::types::TestKind::Pattern
                 && seq
                     .properties
                     .get_property("discriminator")
@@ -694,7 +728,9 @@ impl SchemaCompiler<'_> {
         // separatorSuppressionPolicy in {never, trailingEmpty, trailingEmptyStrict}) only allow
         // occursCountKind='implicit' with unbounded maxOccurs as the last required element unless
         // terminated by a discriminator. Unseparated sequences are not positional.
-        let has_separator = resolved_props.separator_str().is_some_and(|s| !s.is_empty());
+        let has_separator = resolved_props
+            .separator_str()
+            .is_some_and(|s| !s.is_empty());
         let seq_scope = PropertyScope::root(&effective_props);
         if has_separator {
             // Default `separatorSuppressionPolicy` when checking `parsed` is `"never"`.
@@ -730,7 +766,7 @@ impl SchemaCompiler<'_> {
             }
         }
         // Validate sequence-kind-specific member constraints before lowering.
-        if resolved_props.sequence_kind != dfdl_core::schema::types::SequenceKind::Unordered {
+        if resolved_props.sequence_kind != dfdl_sir::types::SequenceKind::Unordered {
             self.validate_ordered_sequence_members(
                 seq,
                 schema,
@@ -747,7 +783,9 @@ impl SchemaCompiler<'_> {
                 schema,
                 parent_props,
                 &resolved_global_format,
-                has_separator && seq_scope.get_property(PropertyKey::SeparatorSuppressionPolicy) == Some("anyEmpty"),
+                has_separator
+                    && seq_scope.get_property(PropertyKey::SeparatorSuppressionPolicy)
+                        == Some("anyEmpty"),
                 builder,
             )?;
         }
@@ -882,8 +920,8 @@ impl SchemaCompiler<'_> {
             let ssp = seq_scope
                 .get_property(PropertyKey::SeparatorSuppressionPolicy)
                 .unwrap_or("never");
-            let is_positional = has_separator
-                && matches!(ssp, "never" | "trailingEmpty" | "trailingEmptyStrict");
+            let is_positional =
+                has_separator && matches!(ssp, "never" | "trailingEmpty" | "trailingEmptyStrict");
             if !is_positional || elem_has_discriminator(elem, schema, &mut BTreeSet::new()) {
                 continue;
             }
@@ -1022,7 +1060,10 @@ impl SchemaCompiler<'_> {
                 }
             }
             // Enforce unique expanded element names across all unordered members.
-            let key = (elem.name.namespace.as_deref(), elem.name.local_name.as_str());
+            let key = (
+                elem.name.namespace.as_deref(),
+                elem.name.local_name.as_str(),
+            );
             if seen_names.contains(&key) {
                 return Err(DFDLError::new_static(
                     DFDLErrorKind::SchemaDefinition,
@@ -1122,7 +1163,13 @@ impl SchemaCompiler<'_> {
             _ => true,
         };
         if let Some(fmt) = schema.doc_format_for(&choice.properties, parent_props) {
-            effective_props.try_extend(fmt)?;
+            if fmt.get_property("ref").is_some() {
+                let mut resolved_doc_fmt = fmt.clone();
+                self.resolve_ref_formats(&mut resolved_doc_fmt, &schema.defined_formats)?;
+                effective_props.try_extend(&resolved_doc_fmt)?;
+            } else {
+                effective_props.try_extend(fmt)?;
+            }
         }
         if is_root_doc {
             effective_props.try_extend(&resolved_global_format)?;
@@ -1151,7 +1198,7 @@ impl SchemaCompiler<'_> {
             builder.add_warning(w);
         }
         // `choiceLengthKind="explicit"` requires an explicit `choiceLength`.
-        if resolved_props.choice_length_kind == dfdl_core::schema::types::LengthKind::Explicit
+        if resolved_props.choice_length_kind == dfdl_sir::types::LengthKind::Explicit
             && resolved_props.choice_length.is_none()
         {
             return Err(DFDLError::new_static(
@@ -1252,8 +1299,10 @@ impl SchemaCompiler<'_> {
             let key_opt = eff_option_props.get_property(PropertyKey::ChoiceBranchKey);
             // Support both standard `dfdlx:choiceBranchKeyRanges` and its
             // legacy `choiceBranchRanges` property alias.
-            let range_opt = eff_option_props
-                .get_property_or_alternative(PropertyKey::ChoiceBranchKeyRanges, "choiceBranchRanges");
+            let range_opt = eff_option_props.get_property_or_alternative(
+                PropertyKey::ChoiceBranchKeyRanges,
+                "choiceBranchRanges",
+            );
 
             // When `choiceDispatchKey` is active, every branch must declare at
             // least one `choiceBranchKey` or `choiceBranchKeyRanges`.
@@ -1271,7 +1320,8 @@ impl SchemaCompiler<'_> {
                         DFDLErrorKind::SchemaDefinition,
                         &alloc::format!(
                             "Schema Definition Error: choiceBranchKey cannot be empty on {} '{}'",
-                            missing_kind, branch_label
+                            missing_kind,
+                            branch_label
                         ),
                     ));
                 }
@@ -1515,10 +1565,7 @@ impl SchemaCompiler<'_> {
                     n.local_name == qname.local_name && n.namespace == qname.namespace
                 };
                 let group_key = (
-                    qname
-                        .namespace
-                        .as_ref()
-                        .map(|ns| String::from(ns.as_str())),
+                    qname.namespace.as_ref().map(|ns| String::from(ns.as_str())),
                     qname.local_name.clone(),
                 );
                 // Reject direct or indirect recursive `<xs:group ref="..."/>`
@@ -1624,7 +1671,13 @@ impl SchemaCompiler<'_> {
                     let is_meta_or_non_overlap = |k: &str| {
                         matches!(
                             k,
-                            "ref" | "name" | "type" | "is_hidden" | "is_hidden_group" | "hidden" | "hiddenGroupRef"
+                            "ref"
+                                | "name"
+                                | "type"
+                                | "is_hidden"
+                                | "is_hidden_group"
+                                | "hidden"
+                                | "hiddenGroupRef"
                         )
                     };
                     for b in resolved_ref_props.bindings() {
@@ -1692,12 +1745,15 @@ impl SchemaCompiler<'_> {
                     // so the stack stays balanced even on failure.
                     if let Some(inner_choice) = inner_choice_opt {
                         let mut combined_choice = inner_choice.clone();
-                        combined_choice.properties =
-                            resolved_choice_props_opt.unwrap_or_else(|| inner_choice.properties.clone());
+                        combined_choice.properties = resolved_choice_props_opt
+                            .unwrap_or_else(|| inner_choice.properties.clone());
                         // Inherit any properties placed on the wrapper `<xs:group>`
                         // sequence container before overlaying ref properties.
                         combined_choice.properties.try_extend(&resolved_seq_props)?;
-                        combine_resolved_stores(&mut combined_choice.properties, &resolved_ref_props)?;
+                        combine_resolved_stores(
+                            &mut combined_choice.properties,
+                            &resolved_ref_props,
+                        )?;
                         rec_state.active_groups.push(group_key);
                         let res = self.lower_choice_to_ir_with_state(
                             builder,
@@ -1821,7 +1877,9 @@ impl SchemaCompiler<'_> {
                 }
                 // Document default format of the file defining the global element
                 // (empty parent store avoids leaking the caller's doc_key).
-                if let Some(doc_fmt) = schema.doc_format_for(&target_global.properties, &PropertyStore::new()) {
+                if let Some(doc_fmt) =
+                    schema.doc_format_for(&target_global.properties, &PropertyStore::new())
+                {
                     if let Some(val) = doc_fmt.get_property("occursCountKind") {
                         return Ok(String::from(val));
                     }
@@ -1914,18 +1972,29 @@ fn elem_has_discriminator(
     // Follow global element reference by namespace, prefix, or unqualified
     // local name fallback.
     if elem.properties.meta().element_ref.is_some() {
-        if let Some(target) = schema.top_level_elements.iter().find(|g| {
-            if g.name.local_name != elem.name.local_name {
-                return false;
-            }
-            if let (Some(ref g_ns), Some(ref e_ns)) = (&g.name.namespace, &elem.name.namespace) {
-                g_ns == e_ns
-            } else if let (Some(ref g_p), Some(ref e_p)) = (&g.name.prefix, &elem.name.prefix) {
-                g_p == e_p
-            } else {
-                elem.name.namespace.is_none()
-            }
-        }).or_else(|| schema.top_level_elements.iter().find(|g| g.name.local_name == elem.name.local_name)) {
+        if let Some(target) = schema
+            .top_level_elements
+            .iter()
+            .find(|g| {
+                if g.name.local_name != elem.name.local_name {
+                    return false;
+                }
+                if let (Some(ref g_ns), Some(ref e_ns)) = (&g.name.namespace, &elem.name.namespace)
+                {
+                    g_ns == e_ns
+                } else if let (Some(ref g_p), Some(ref e_p)) = (&g.name.prefix, &elem.name.prefix) {
+                    g_p == e_p
+                } else {
+                    elem.name.namespace.is_none()
+                }
+            })
+            .or_else(|| {
+                schema
+                    .top_level_elements
+                    .iter()
+                    .find(|g| g.name.local_name == elem.name.local_name)
+            })
+        {
             // Guard against cyclic element references using an `"E:..."` key.
             let key = alloc::format!("E:{:?}:{}", target.name.namespace, target.name.local_name);
             if visited.insert(key) && elem_has_discriminator(target, schema, visited) {
@@ -1938,19 +2007,19 @@ fn elem_has_discriminator(
         XsdType::InlineSequence(seq) => seq_has_discriminator(seq, schema, visited),
         XsdType::InlineChoice(choice) => choice_has_discriminator(choice, schema, visited),
         XsdType::Complex(type_qname) => {
-            let key = alloc::format!(
-                "T:{:?}:{}",
-                type_qname.namespace,
-                type_qname.local_name
-            );
+            let key = alloc::format!("T:{:?}:{}", type_qname.namespace, type_qname.local_name);
             // Stop if this named complex type was already inspected on the path.
             if !visited.insert(key) {
                 return false;
             }
-            if let Some((_, ct)) = schema.find_named_complex_type(type_qname.namespace.as_deref(), &type_qname.local_name) {
+            if let Some((_, ct)) = schema
+                .find_named_complex_type(type_qname.namespace.as_deref(), &type_qname.local_name)
+            {
                 match ct {
                     XsdType::InlineSequence(seq) => seq_has_discriminator(seq, schema, visited),
-                    XsdType::InlineChoice(choice) => choice_has_discriminator(choice, schema, visited),
+                    XsdType::InlineChoice(choice) => {
+                        choice_has_discriminator(choice, schema, visited)
+                    }
                     _ => false,
                 }
             } else {
@@ -1992,7 +2061,9 @@ fn seq_has_discriminator(
         return true;
     }
     // Descend into all sequence members until a discriminator is found.
-    seq.members.iter().any(|m| term_has_discriminator(m, schema, visited))
+    seq.members
+        .iter()
+        .any(|m| term_has_discriminator(m, schema, visited))
 }
 
 /// Returns `true` if `choice` itself or any branch option in `choice.options`
@@ -2021,12 +2092,18 @@ fn choice_has_discriminator(
 ) -> bool {
     if choice.properties.discriminator_count > 0
         || choice.properties.get_property("discriminator").is_some()
-        || choice.properties.get_property("dfdl:discriminator").is_some()
+        || choice
+            .properties
+            .get_property("dfdl:discriminator")
+            .is_some()
     {
         return true;
     }
     // Descend into choice branches until a discriminator is found.
-    choice.options.iter().any(|o| term_has_discriminator(o, schema, visited))
+    choice
+        .options
+        .iter()
+        .any(|o| term_has_discriminator(o, schema, visited))
 }
 
 /// Dispatches recursive discriminator presence detection across `XsdTerm`
@@ -2120,7 +2197,10 @@ fn term_has_discriminator(
 fn collect_unterminated_delimited_leaf_elems<'a>(
     builder: &'a SchemaBuilder,
     term_id: NodeId,
-    out: &mut Vec<(&'a dfdl_hir::ir::CompiledElement, &'a dfdl_hir::ir::ResolvedProperties)>,
+    out: &mut Vec<(
+        &'a dfdl_hir::ir::CompiledElement,
+        &'a dfdl_hir::ir::ResolvedProperties,
+    )>,
 ) {
     let Some(term) = builder.get_term(term_id) else {
         return;
@@ -2131,8 +2211,8 @@ fn collect_unterminated_delimited_leaf_elems<'a>(
             // delimiters to find their end of content.
             if matches!(e.type_ir, dfdl_hir::ir::CompiledType::Simple(_)) {
                 let p = &term.properties;
-                if p.representation == dfdl_core::schema::types::Representation::Text
-                    && p.length_kind == dfdl_core::schema::types::LengthKind::Delimited
+                if p.representation == dfdl_sir::types::Representation::Text
+                    && p.length_kind == dfdl_sir::types::LengthKind::Delimited
                     && p.input_value_calc_prop.is_none()
                     && p.output_value_calc_prop.is_none()
                     && p.terminator_str().is_none_or(|t| t.is_empty())
@@ -2143,15 +2223,25 @@ fn collect_unterminated_delimited_leaf_elems<'a>(
         }
         TermKind::GroupRef(target_id) => {
             // Stop descending if the group reference itself defines a terminator.
-            if term.properties.terminator_str().is_none_or(|t| t.is_empty()) {
+            if term
+                .properties
+                .terminator_str()
+                .is_none_or(|t| t.is_empty())
+            {
                 collect_unterminated_delimited_leaf_elems(builder, *target_id, out);
             }
         }
         TermKind::Sequence(seq) => {
             // Nested sequences with their own terminator or separator bound
             // their children locally rather than relying on outer delimiters.
-            let has_own_term = term.properties.terminator_str().is_some_and(|t| !t.is_empty());
-            let has_own_sep = term.properties.separator_str().is_some_and(|s| !s.is_empty());
+            let has_own_term = term
+                .properties
+                .terminator_str()
+                .is_some_and(|t| !t.is_empty());
+            let has_own_sep = term
+                .properties
+                .separator_str()
+                .is_some_and(|s| !s.is_empty());
             if !has_own_term && !has_own_sep {
                 for &mid in &seq.members {
                     collect_unterminated_delimited_leaf_elems(builder, mid, out);
@@ -2160,7 +2250,11 @@ fn collect_unterminated_delimited_leaf_elems<'a>(
         }
         TermKind::Choice(ch) => {
             // Stop descending if the inner choice provides its own terminator.
-            if term.properties.terminator_str().is_none_or(|t| t.is_empty()) {
+            if term
+                .properties
+                .terminator_str()
+                .is_none_or(|t| t.is_empty())
+            {
                 for &bid in &ch.branches {
                     collect_unterminated_delimited_leaf_elems(builder, bid, out);
                 }
@@ -2248,14 +2342,12 @@ fn validate_sequence_delimiter_encodings(
                     });
                 let is_array = child_elem.max_occurs != Some(1);
                 let separator_terminates_child = resolved_props.separator_position
-                    == dfdl_core::schema::types::SeparatorPosition::Postfix
+                    == dfdl_sir::types::SeparatorPosition::Postfix
                     || has_next_physical
                     || is_array;
                 // A terminating separator cannot be scanned reliably if its
                 // character encoding differs from the element it terminates.
-                if separator_terminates_child
-                    && !child_encoding.is_compatible_with(seq_encoding)
-                {
+                if separator_terminates_child && !child_encoding.is_compatible_with(seq_encoding) {
                     return Err(DFDLError::new(
                         DFDLErrorKind::SchemaDefinition,
                         "Schema Definition Error: encoding of separator does not match element encoding: terminating delimiter does not have the same encoding as the content preceding it",
@@ -2264,7 +2356,9 @@ fn validate_sequence_delimiter_encodings(
             } else {
                 // Without an active separator, check the sequence's own
                 // terminator against every unterminated delimited leaf.
-                if resolved_props.terminator_str().is_some_and(|t| !t.is_empty())
+                if resolved_props
+                    .terminator_str()
+                    .is_some_and(|t| !t.is_empty())
                     && !child_encoding.is_compatible_with(seq_encoding)
                 {
                     return Err(DFDLError::new_static(
@@ -2289,9 +2383,9 @@ fn validate_sequence_delimiter_encodings(
                             // explicit text initiator/terminator) act as a
                             // scanning delimiter for the preceding element.
                             let next_is_delimited_text = next_props.representation
-                                == dfdl_core::schema::types::Representation::Text
+                                == dfdl_sir::types::Representation::Text
                                 && (next_props.length_kind
-                                    == dfdl_core::schema::types::LengthKind::Delimited
+                                    == dfdl_sir::types::LengthKind::Delimited
                                     || next_props.terminator_str().is_some_and(|t| !t.is_empty())
                                     || next_props.initiator_str().is_some_and(|i| !i.is_empty()));
                             let next_enc = next_props.encoding;
@@ -2518,8 +2612,8 @@ fn collect_sequence_member_warnings(builder: &mut SchemaBuilder, members: &[Node
     // elements, normalizing bytes -> bits (`alignment * 8`).
     let align_bits = |t: &dfdl_hir::ir::CompiledTerm| -> u64 {
         match t.properties.alignment_units {
-            dfdl_core::schema::types::AlignmentUnits::Bits => t.properties.alignment as u64,
-            dfdl_core::schema::types::AlignmentUnits::Bytes => {
+            dfdl_sir::types::AlignmentUnits::Bits => t.properties.alignment as u64,
+            dfdl_sir::types::AlignmentUnits::Bytes => {
                 (t.properties.alignment as u64).saturating_mul(8)
             }
         }
@@ -2571,9 +2665,8 @@ fn collect_sequence_member_warnings(builder: &mut SchemaBuilder, members: &[Node
         if let Some(prev_el_term) = prev_opt_term {
             if matches!(next_raw.kind, TermKind::Element(_))
                 && (prev_el_term.properties.alignment_units
-                    == dfdl_core::schema::types::AlignmentUnits::Bits
-                    || next_raw.properties.alignment_units
-                        == dfdl_core::schema::types::AlignmentUnits::Bits)
+                    == dfdl_sir::types::AlignmentUnits::Bits
+                    || next_raw.properties.alignment_units == dfdl_sir::types::AlignmentUnits::Bits)
                 && align_bits(prev_el_term) != align_bits(next_raw)
             {
                 seq_warnings.push(alloc::format!(
@@ -2591,4 +2684,3 @@ fn collect_sequence_member_warnings(builder: &mut SchemaBuilder, members: &[Node
         builder.add_warning(w);
     }
 }
-

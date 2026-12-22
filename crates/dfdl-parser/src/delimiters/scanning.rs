@@ -58,7 +58,7 @@ use alloc::vec::Vec;
 
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::io::traits::ByteSource;
-use dfdl_core::schema::semantic::{
+use dfdl_sir::semantic::{
     parse_single_delim_tokens, split_delimiter_alternatives, CompiledDelimToken, CompiledDelimiter,
     DelimToken,
 };
@@ -69,7 +69,7 @@ impl<'a> ParserEngine<'a> {
     /// Returns `true` if `delimiter` is a non-empty literal ASCII/UTF-8 delimiter with no
     /// whitespace alternatives, DFDL `%` entities, or escape backslashes.
     ///
-    /// Delegates to `dfdl_core::schema::semantic::is_simple_ascii_delimiter` to identify strings
+    /// Delegates to `dfdl_sir::semantic::is_simple_ascii_delimiter` to identify strings
     /// eligible for zero-allocation byte-slice comparisons on byte-aligned `Utf8`/`Ascii` streams.
     ///
     /// # Arguments
@@ -86,7 +86,7 @@ impl<'a> ParserEngine<'a> {
     /// - [DFDL 1.0 §12.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570149)
     #[inline]
     pub(crate) fn is_simple_ascii_delimiter(delimiter: &str) -> bool {
-        dfdl_core::schema::semantic::is_simple_ascii_delimiter(delimiter)
+        dfdl_sir::semantic::is_simple_ascii_delimiter(delimiter)
     }
 
     /// Matches `expected_bytes` (interpreted as UTF-8 text) against `reader` under a sub-byte
@@ -144,7 +144,8 @@ impl<'a> ParserEngine<'a> {
                 )
             })?;
             // Reject unmapped/out-of-range sub-byte code points strictly rather than substituting U+FFFD.
-            let Some(actual) = dfdl_core::encoding::decode_sub_byte_char_strict(code, delim_encoding)
+            let Some(actual) =
+                dfdl_core::encoding::decode_sub_byte_char_strict(code, delim_encoding)
             else {
                 return Err(DFDLError::new_static(
                     DFDLErrorKind::Parse,
@@ -288,7 +289,9 @@ impl<'a> ParserEngine<'a> {
                     "Delimiter mismatch: end of data reached",
                 )
             })?;
-            if dfdl_core::encoding::decode_sub_byte_char_strict(code, delim_encoding) == Some(expected) {
+            if dfdl_core::encoding::decode_sub_byte_char_strict(code, delim_encoding)
+                == Some(expected)
+            {
                 return Ok(());
             }
             return Err(DFDLError::new_static(
@@ -421,7 +424,8 @@ impl<'a> ParserEngine<'a> {
                     None
                 }
             }
-            dfdl_core::encoding::EncodingKind::Utf16Be | dfdl_core::encoding::EncodingKind::Utf16Le => {
+            dfdl_core::encoding::EncodingKind::Utf16Be
+            | dfdl_core::encoding::EncodingKind::Utf16Le => {
                 // Read the first 16-bit code unit in the configured endianness.
                 let (Ok(b0), Ok(b1)) = (reader.read_bits(8), reader.read_bits(8)) else {
                     let _ = reader.rollback(cp);
@@ -459,7 +463,8 @@ impl<'a> ParserEngine<'a> {
                     None
                 }
             }
-            dfdl_core::encoding::EncodingKind::Utf32Be | dfdl_core::encoding::EncodingKind::Utf32Le => {
+            dfdl_core::encoding::EncodingKind::Utf32Be
+            | dfdl_core::encoding::EncodingKind::Utf32Le => {
                 // Read 4 bytes and convert to a Unicode scalar value in configured endianness.
                 let mut quad = [0u8; 4];
                 for slot in &mut quad {
@@ -688,7 +693,8 @@ impl<'a> ParserEngine<'a> {
             }
             0x85 if matches!(
                 delim_encoding,
-                dfdl_core::encoding::EncodingKind::Iso8859_1 | dfdl_core::encoding::EncodingKind::Iso8859_13
+                dfdl_core::encoding::EncodingKind::Iso8859_1
+                    | dfdl_core::encoding::EncodingKind::Iso8859_13
             ) =>
             {
                 // Single-byte 0x85 is NEL in ISO-8859-1 and ISO-8859-13 (not in ASCII or CP1252).
@@ -764,7 +770,8 @@ impl<'a> ParserEngine<'a> {
                     // Probe CRLF before LF/CR to honor longest-match preference in sub-byte streams.
                     for cand in [&b"\r\n"[..], &b"\n"[..], &b"\r"[..]] {
                         let trial = reader.checkpoint();
-                        if Self::match_sub_byte_on(reader, delim_encoding, cb, cand, false).is_ok() {
+                        if Self::match_sub_byte_on(reader, delim_encoding, cb, cand, false).is_ok()
+                        {
                             matched = true;
                             break;
                         }
@@ -797,13 +804,8 @@ impl<'a> ParserEngine<'a> {
                         dfdl_core::encoding::EncodingKind::Utf8 => {
                             // DFDL §6.3.1.2 Table 2: %NL; does NOT match U+2029.
                             // Probe CRLF (2 bytes) before LF/CR (1 byte), NEL (2 bytes), and LS (3 bytes).
-                            let cands: [&[u8]; 5] = [
-                                b"\r\n",
-                                b"\n",
-                                b"\r",
-                                &[0xC2, 0x85],
-                                &[0xE2, 0x80, 0xA8],
-                            ];
+                            let cands: [&[u8]; 5] =
+                                [b"\r\n", b"\n", b"\r", &[0xC2, 0x85], &[0xE2, 0x80, 0xA8]];
                             for cand in cands {
                                 let trial = reader.checkpoint();
                                 if Self::match_byte_slice_on(reader, cand, false).is_ok() {
@@ -938,9 +940,8 @@ impl<'a> ParserEngine<'a> {
                 }
                 // Direct 8-bit check for Latin-1 (`0..=0xFF`) and 7-bit ASCII supersets; guarded by
                 // `encoding_char_bits().is_none()` so sub-byte encodings still decode `cb`-bit units.
-                let is_latin1_direct =
-                    *val <= 0xFF
-                        && matches!(delim_encoding, dfdl_core::encoding::EncodingKind::Iso8859_1);
+                let is_latin1_direct = *val <= 0xFF
+                    && matches!(delim_encoding, dfdl_core::encoding::EncodingKind::Iso8859_1);
                 let is_ascii_direct = *val < 0x80
                     && matches!(
                         delim_encoding,
@@ -1019,7 +1020,7 @@ impl<'a> ParserEngine<'a> {
         let start_cp = reader.checkpoint();
         if let Some(bo) = req_bo.filter(|&bo| bo != prev_bo) {
             // DFDL §11.3/§11.4 forbids switching bitOrder mid-byte; verify byte alignment first.
-            dfdl_core::kernel::shared::framing::check_bit_order_byte_boundary(reader.position().0)?;
+            dfdl_kernel::shared::framing::check_bit_order_byte_boundary(reader.position().0)?;
             reader.set_bit_order(bo);
         }
         for token in tokens {
@@ -1062,7 +1063,8 @@ impl<'a> ParserEngine<'a> {
                             || (expected_bytes.is_ascii() && delim_encoding.is_ascii_superset()))
                         {
                             if let Ok(s) = core::str::from_utf8(expected_bytes) {
-                                dyn_bytes = dfdl_core::encoding::encode_text_string(s, delim_encoding);
+                                dyn_bytes =
+                                    dfdl_core::encoding::encode_text_string(s, delim_encoding);
                                 &dyn_bytes
                             } else {
                                 expected_bytes.as_slice()
@@ -1137,7 +1139,7 @@ impl<'a> ParserEngine<'a> {
         let start_cp = reader.checkpoint();
         if let Some(bo) = req_bo.filter(|&bo| bo != prev_bo) {
             // Enforce byte-boundary alignment before applying encoding-mandated `BitOrder`.
-            dfdl_core::kernel::shared::framing::check_bit_order_byte_boundary(reader.position().0)?;
+            dfdl_kernel::shared::framing::check_bit_order_byte_boundary(reader.position().0)?;
             reader.set_bit_order(bo);
         }
         for token in tokens {
@@ -1229,7 +1231,7 @@ impl<'a> ParserEngine<'a> {
         tokens: &[DelimToken],
         ignore_case: bool,
     ) -> DFDLResult<()> {
-        Self::match_single_delim_tokens_on(self.reader, &self.delim_encoding, tokens, ignore_case)
+        Self::match_single_delim_tokens_on(self.reader, &self.delim_scope.encoding, tokens, ignore_case)
     }
 
     /// Formats a short human-readable preview of the next byte or bits at `self.reader`
@@ -1309,7 +1311,7 @@ impl<'a> ParserEngine<'a> {
         // Dedicated fast path for standalone `%NL;` on byte-aligned standard encodings.
         // If `peek_nl_bits_fast` returns `None`, execution falls through to token parsing.
         if delimiter == "%NL;" {
-            if let Some(res) = Self::peek_nl_bits_fast(self.reader, &self.delim_encoding) {
+            if let Some(res) = Self::peek_nl_bits_fast(self.reader, &self.delim_scope.encoding) {
                 if let Some(bits) = res {
                     return self.reader.skip_bits(bits);
                 }
@@ -1326,16 +1328,20 @@ impl<'a> ParserEngine<'a> {
         // Requires UTF-8 or ASCII-compatible encoding, ASCII-only case folding when `delim_ignore_case`
         // is enabled, and absence of alternative-splitting whitespace, `%` entities, or `\` escapes.
         if self.reader.is_byte_aligned()
-            && (matches!(self.delim_encoding, dfdl_core::encoding::EncodingKind::Utf8)
-                || (matches!(self.delim_encoding, dfdl_core::encoding::EncodingKind::Ascii)
-                    && delimiter.is_ascii()))
-            && (!self.delim_ignore_case || delimiter.is_ascii())
-            && !delimiter.bytes().any(|b| b == b' ' || b == b'\t' || b == b'\r' || b == b'\n' || b == b'%' || b == b'\\')
+            && (matches!(self.delim_scope.encoding, dfdl_core::encoding::EncodingKind::Utf8)
+                || (matches!(
+                    self.delim_scope.encoding,
+                    dfdl_core::encoding::EncodingKind::Ascii
+                ) && delimiter.is_ascii()))
+            && (!self.delim_scope.ignore_case || delimiter.is_ascii())
+            && !delimiter.bytes().any(|b| {
+                b == b' ' || b == b'\t' || b == b'\r' || b == b'\n' || b == b'%' || b == b'\\'
+            })
         {
             let matched = if let Some(slice) = self.reader.peek_bytes(delimiter.len()) {
                 // Contiguous buffer path: compare directly without allocating or checkpointing.
                 slice.get(..delimiter.len()).is_some_and(|cand| {
-                    if self.delim_ignore_case {
+                    if self.delim_scope.ignore_case {
                         cand.eq_ignore_ascii_case(delimiter.as_bytes())
                     } else {
                         cand == delimiter.as_bytes()
@@ -1347,8 +1353,10 @@ impl<'a> ParserEngine<'a> {
                 let mut ok = true;
                 for &expected in delimiter.as_bytes() {
                     match self.reader.read_bits(8) {
-                        Ok(b) if self.delim_ignore_case && (b as u8).eq_ignore_ascii_case(&expected) => {}
-                        Ok(b) if !self.delim_ignore_case && (b as u8) == expected => {}
+                        Ok(b)
+                            if self.delim_scope.ignore_case
+                                && (b as u8).eq_ignore_ascii_case(&expected) => {}
+                        Ok(b) if !self.delim_scope.ignore_case && (b as u8) == expected => {}
                         _ => {
                             ok = false;
                             break;
@@ -1388,7 +1396,7 @@ impl<'a> ParserEngine<'a> {
             };
             let cp = self.reader.checkpoint();
             let tokens = parse_single_delim_tokens(alt)?;
-            match self.match_single_delim_tokens_with_case(&tokens, self.delim_ignore_case) {
+            match self.match_single_delim_tokens_with_case(&tokens, self.delim_scope.ignore_case) {
                 Ok(()) => return Ok(()),
                 Err(e) if e.is_fatal() => {
                     // Fatal errors (e.g. unrecoverable IO/framing violations) bypass mismatch formatting.
@@ -1415,7 +1423,7 @@ impl<'a> ParserEngine<'a> {
             // Checkpoint each trial independently so the next alternative starts from `start`.
             let cp = self.reader.checkpoint();
             let tokens = parse_single_delim_tokens(alt)?;
-            match self.match_single_delim_tokens_with_case(&tokens, self.delim_ignore_case) {
+            match self.match_single_delim_tokens_with_case(&tokens, self.delim_scope.ignore_case) {
                 Ok(()) => {
                     // Measure exact bit span consumed by this alternative relative to `start`.
                     let consumed = self
@@ -1442,7 +1450,7 @@ impl<'a> ParserEngine<'a> {
         // Re-match the winning alternative to advance `self.reader` to the exact end position.
         if let Some((_, alt)) = best {
             let tokens = parse_single_delim_tokens(alt)?;
-            return self.match_single_delim_tokens_with_case(&tokens, self.delim_ignore_case);
+            return self.match_single_delim_tokens_with_case(&tokens, self.delim_scope.ignore_case);
         }
         // All alternatives failed: emit formatted mismatch error at original cursor position.
         let found = self.peek_found_delim_preview();
@@ -1451,7 +1459,6 @@ impl<'a> ParserEngine<'a> {
             delimiter, found, delimiter
         );
         Err(DFDLError::new(DFDLErrorKind::Parse, &err_msg))
-
     }
 
     /// Non-destructively probes a pre-compiled `CompiledDelimiter` at `reader`'s current position
@@ -1715,11 +1722,35 @@ impl<'a> ParserEngine<'a> {
     pub(crate) fn peek_literal_delimiter(&mut self, delimiter: &str) -> bool {
         Self::peek_literal_delimiter_bits_on(
             self.reader,
-            &self.delim_encoding,
-            self.delim_ignore_case,
+            &self.delim_scope.encoding,
+            self.delim_scope.ignore_case,
             delimiter,
         )
         .is_some()
+    }
+
+    /// Like [`Self::peek_literal_delimiter`], but surfaces fatal `SchemaDefinition` errors
+    /// from invalid dynamic delimiter entity syntax (e.g. `"%BOGUS;"`) instead of swallowing
+    /// them as non-matches (`AUD-F08`).
+    pub(crate) fn try_peek_literal_delimiter(&mut self, delimiter: &str) -> DFDLResult<bool> {
+        if delimiter.is_empty() {
+            return Ok(false);
+        }
+        // Validate delimiter token syntax upfront when not on the plain ASCII literal fast path.
+        if !Self::is_simple_ascii_delimiter(delimiter) && delimiter != "%NL;" {
+            if !delimiter
+                .bytes()
+                .any(|b| b == b' ' || b == b'\t' || b == b'\r' || b == b'\n')
+            {
+                let _ = parse_single_delim_tokens(delimiter)?;
+            } else {
+                let alternatives = split_delimiter_alternatives(delimiter);
+                for alt in &alternatives {
+                    let _ = parse_single_delim_tokens(alt)?;
+                }
+            }
+        }
+        Ok(self.peek_literal_delimiter(delimiter))
     }
 
     /// Non-destructively measures the longest match length (in bits) of `delimiter` at
@@ -1743,8 +1774,8 @@ impl<'a> ParserEngine<'a> {
     pub(crate) fn peek_delimiter_match_length(&mut self, delimiter: &str) -> Option<usize> {
         Self::peek_literal_delimiter_bits_on(
             self.reader,
-            &self.delim_encoding,
-            self.delim_ignore_case,
+            &self.delim_scope.encoding,
+            self.delim_scope.ignore_case,
             delimiter,
         )
     }
@@ -1777,7 +1808,7 @@ impl<'a> ParserEngine<'a> {
         match_len: usize,
     ) -> Option<String>
     where
-        I: Iterator<Item = &'b dfdl_core::schema::semantic::InScopeDelimiter>,
+        I: Iterator<Item = &'b dfdl_sir::semantic::InScopeDelimiter>,
     {
         for delim in delims {
             // Prefer the pre-compiled delimiter table when cached on `InScopeDelimiter`.
@@ -1825,9 +1856,12 @@ impl<'a> ParserEngine<'a> {
     /// # Normative References
     ///
     /// - [DFDL 1.0 §12.3.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570152)
-    pub(crate) fn find_longer_in_scope_terminator(&mut self, sep_match_len: usize) -> Option<String> {
+    pub(crate) fn find_longer_in_scope_terminator(
+        &mut self,
+        sep_match_len: usize,
+    ) -> Option<String> {
         // Skip iteration completely when neither stack holds an enclosing delimiter.
-        if self.in_scope_delimiters.is_empty() && self.in_scope_terminators.is_empty() {
+        if self.delim_scope.in_scope_delimiters.is_empty() && self.delim_scope.in_scope_terminators.is_empty() {
             return None;
         }
         let reader = &mut *self.reader;
@@ -1835,15 +1869,12 @@ impl<'a> ParserEngine<'a> {
         // (`!mirrored_in_delimiters` avoids re-probing terminators already pushed onto `in_scope_delimiters`).
         Self::find_longer_in_delim_iter(
             reader,
-            self.in_scope_delimiters
-                .iter()
-                .rev()
-                .chain(
-                    self.in_scope_terminators
-                        .iter()
-                        .rev()
-                        .filter(|d| !d.mirrored_in_delimiters),
-                ),
+            self.delim_scope.in_scope_delimiters.iter().rev().chain(
+                self.delim_scope.in_scope_terminators
+                    .iter()
+                    .rev()
+                    .filter(|d| !d.mirrored_in_delimiters),
+            ),
             sep_match_len,
         )
     }
@@ -1873,12 +1904,16 @@ impl<'a> ParserEngine<'a> {
         term_match_len: usize,
     ) -> Option<String> {
         // Fast exit when no enclosing component terminators are currently in scope.
-        if self.in_scope_terminators.is_empty() {
+        if self.delim_scope.in_scope_terminators.is_empty() {
             return None;
         }
         let reader = &mut *self.reader;
         // Reverse order ensures innermost enclosing terminators are tested before outer ones.
-        Self::find_longer_in_delim_iter(reader, self.in_scope_terminators.iter().rev(), term_match_len)
+        Self::find_longer_in_delim_iter(
+            reader,
+            self.delim_scope.in_scope_terminators.iter().rev(),
+            term_match_len,
+        )
     }
 
     /// Returns `true` if any in-scope enclosing delimiter or terminator matches strictly more than
@@ -1899,7 +1934,8 @@ impl<'a> ParserEngine<'a> {
     ///
     /// - [DFDL 1.0 §12.3.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570152)
     pub(crate) fn is_in_scope_terminator_longer(&mut self, sep_match_len: usize) -> bool {
-        self.find_longer_in_scope_terminator(sep_match_len).is_some()
+        self.find_longer_in_scope_terminator(sep_match_len)
+            .is_some()
     }
 
     /// Matches a component's own `terminator`, enforcing `DFDL 1.0 §12.2`/`§12.3.2` longest-match
@@ -1930,7 +1966,7 @@ impl<'a> ParserEngine<'a> {
     /// - [DFDL 1.0 §12.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570149)
     /// - [DFDL 1.0 §12.3.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570152)
     pub(crate) fn match_own_terminator(&mut self, terminator: &str) -> DFDLResult<()> {
-        if !self.in_scope_terminators.is_empty() {
+        if !self.delim_scope.in_scope_terminators.is_empty() {
             // Measure how many bits the component's own terminator matches at the current cursor;
             // if `None`, fall through to `match_literal_delimiter` for standard mismatch reporting.
             if let Some(t_len) = self.peek_delimiter_match_length(terminator) {
@@ -1967,24 +2003,27 @@ impl<'a> ParserEngine<'a> {
     /// - [DFDL 1.0 §12.3.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570152)
     pub(crate) fn peek_any_in_scope_terminator(&mut self) -> bool {
         // Iterate innermost-to-outermost so common inner terminators short-circuit first.
-        self.in_scope_terminators.iter().rev().any(|delim| match delim.compiled {
-            // Fast probe via pre-compiled token table when available on `InScopeDelimiter`.
-            Some(ref compiled) => Self::peek_compiled_delimiter_bits_on(
-                self.reader,
-                &delim.encoding,
-                delim.ignore_case,
-                compiled,
-            )
-            .is_some(),
-            // Fallback probe for dynamically built or uncompiled terminator entries.
-            None => Self::peek_literal_delimiter_bits_on(
-                self.reader,
-                &delim.encoding,
-                delim.ignore_case,
-                &delim.text,
-            )
-            .is_some(),
-        })
+        self.delim_scope.in_scope_terminators
+            .iter()
+            .rev()
+            .any(|delim| match delim.compiled {
+                // Fast probe via pre-compiled token table when available on `InScopeDelimiter`.
+                Some(ref compiled) => Self::peek_compiled_delimiter_bits_on(
+                    self.reader,
+                    &delim.encoding,
+                    delim.ignore_case,
+                    compiled,
+                )
+                .is_some(),
+                // Fallback probe for dynamically built or uncompiled terminator entries.
+                None => Self::peek_literal_delimiter_bits_on(
+                    self.reader,
+                    &delim.encoding,
+                    delim.ignore_case,
+                    &delim.text,
+                )
+                .is_some(),
+            })
     }
 
     /// Non-destructively checks whether any active in-scope delimiter or non-mirrored terminator
@@ -2005,15 +2044,15 @@ impl<'a> ParserEngine<'a> {
     /// - [DFDL 1.0 §12.3.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570152)
     pub(crate) fn peek_any_in_scope_delimiter(&mut self) -> bool {
         // Fast exit when no enclosing delimiters or terminators are active.
-        if self.in_scope_delimiters.is_empty() && self.in_scope_terminators.is_empty() {
+        if self.delim_scope.in_scope_delimiters.is_empty() && self.delim_scope.in_scope_terminators.is_empty() {
             return false;
         }
         // Probe `in_scope_delimiters` first, then any unmirrored `in_scope_terminators`.
-        self.in_scope_delimiters
+        self.delim_scope.in_scope_delimiters
             .iter()
             .rev()
             .chain(
-                self.in_scope_terminators
+                self.delim_scope.in_scope_terminators
                     .iter()
                     .rev()
                     .filter(|d| !d.mirrored_in_delimiters),
@@ -2059,7 +2098,7 @@ impl<'a> ParserEngine<'a> {
     /// - [DFDL 1.0 §12.3.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570152)
     pub(crate) fn peek_outer_in_scope_delimiter(&mut self, outer_delims_len: usize) -> bool {
         // Guard against out-of-bounds prefix lengths if stack depth changed unexpectedly.
-        let Some(outer_delims) = self.in_scope_delimiters.get(..outer_delims_len) else {
+        let Some(outer_delims) = self.delim_scope.in_scope_delimiters.get(..outer_delims_len) else {
             return false;
         };
         // Check from nearest outer delimiter backward to the outermost delimiter.
@@ -2111,31 +2150,42 @@ impl<'a> ParserEngine<'a> {
         // Save entry position so `self.reader` is untouched on both `true` and `false` returns.
         let cp = self.reader.checkpoint();
         while !self.reader.is_eof() {
-            // Stop successfully once an enclosing delimiter distinct from `delimiter` is reached;
-            // ignore empty or `%ES;` entries so zero-length delimiters do not prematurely terminate.
-            let at_outer_delim = self.in_scope_delimiters.iter().rev().any(|d| {
-                !d.text.is_empty()
-                    && d.text != "%ES;"
-                    && d.text != delimiter
-                    && match d.compiled {
-                        // Use pre-compiled delimiter when present for faster lookahead.
-                        Some(ref compiled) => Self::peek_compiled_delimiter_bits_on(
-                            self.reader,
-                            &d.encoding,
-                            d.ignore_case,
-                            compiled,
-                        )
-                        .is_some(),
-                        // Fall back to raw delimiter text probing when uncompiled.
-                        None => Self::peek_literal_delimiter_bits_on(
-                            self.reader,
-                            &d.encoding,
-                            d.ignore_case,
-                            &d.text,
-                        )
-                        .is_some(),
-                    }
-            });
+            // Stop successfully once an enclosing delimiter or unmirrored terminator distinct
+            // from `delimiter` is reached; ignore empty or `%ES;` entries.
+            let at_outer_delim = self
+                .delim_scope
+                .in_scope_delimiters
+                .iter()
+                .rev()
+                .chain(
+                    self.delim_scope.in_scope_terminators
+                        .iter()
+                        .rev()
+                        .filter(|d| !d.mirrored_in_delimiters),
+                )
+                .any(|d| {
+                    !d.text.is_empty()
+                        && d.text != "%ES;"
+                        && d.text != delimiter
+                        && match d.compiled {
+                            // Use pre-compiled delimiter when present for faster lookahead.
+                            Some(ref compiled) => Self::peek_compiled_delimiter_bits_on(
+                                self.reader,
+                                &d.encoding,
+                                d.ignore_case,
+                                compiled,
+                            )
+                            .is_some(),
+                            // Fall back to raw delimiter text probing when uncompiled.
+                            None => Self::peek_literal_delimiter_bits_on(
+                                self.reader,
+                                &d.encoding,
+                                d.ignore_case,
+                                &d.text,
+                            )
+                            .is_some(),
+                        }
+                });
             if at_outer_delim {
                 break;
             }
@@ -2185,7 +2235,7 @@ impl<'a> ParserEngine<'a> {
         let mut count: usize = 0;
         while !self.reader.is_eof() {
             // Stop once a distinct non-empty / non-`%ES;` enclosing delimiter is reached.
-            let at_outer_delim = self.in_scope_delimiters.iter().rev().any(|d| {
+            let at_outer_delim = self.delim_scope.in_scope_delimiters.iter().rev().any(|d| {
                 !d.text.is_empty()
                     && d.text != "%ES;"
                     && d.text != delimiter

@@ -32,17 +32,17 @@
 )]
 
 // Re-export the parent evaluator module and its internal submodules for child test suites.
-pub(super) use super::*;
 pub(super) use super::context::*;
 pub(super) use super::functions::*;
 pub(super) use super::helpers::*;
 pub(super) use super::navigation::*;
 pub(super) use super::operators::*;
+pub(super) use super::*;
 // Re-export expression AST nodes, infoset tree fixtures, qualified names, and `no_std` heap allocation.
-pub(super) use dfdl_core::expr::ast::{BinaryOp, ExprAst, UnaryOp};
-pub(super) use dfdl_infoset::tree::{InfosetDocument, InfosetElement, InfosetNode};use dfdl_core::types::QName;
 pub(super) use alloc::boxed::Box;
-
+pub(super) use dfdl_core::expr::ast::{BinaryOp, ExprAst, UnaryOp};
+use dfdl_types::types::QName;
+pub(super) use dfdl_infoset::tree::{InfosetDocument, InfosetElement, InfosetNode};
 
 /// Tests for numeric arithmetic, exact `xs:decimal` rounding, division/NaN rules, and coercion.
 mod arithmetic;

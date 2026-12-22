@@ -2,7 +2,7 @@
 
 ## 1. Zero-Panic Mandate
 
-In all production crates (`dfdl-core`, `dfdl-xml`, `dfdl-schema`), code MUST be panic-free by design.
+In all 14 `#![no_std]` + `alloc` core crates (`dfdl-encodings`, `dfdl-xml`, `dfdl-regex`, `dfdl-types`, `dfdl-io`, `dfdl-infoset`, `dfdl-core`, `dfdl-expression`, `dfdl-hir`, `dfdl-parser`, `dfdl-unparser`, `dfdl-validator`, `dfdl-schema`, `dfdl-layers`), code MUST be panic-free by design. Optional host/`std` crates (including `dfdl-fallback-conformance`, `dfdl-jit`, `dfdl-dump`, `dfdl-benchmark`, `dfdl-example`, `dfdl-payload-generator`, and `dfdl-tests`) follow the same workspace Clippy lints in production paths.
 
 ### 1.1 Prohibited Language Constructs in Production
 - `panic!`, `todo!`, `unimplemented!`, `unreachable!`
@@ -47,4 +47,5 @@ Before declaring any section complete, the following checklist MUST be verified:
 - [ ] No `unwrap()`, `expect()`, `panic!()`, `todo!()`, or `unimplemented!()` exist in non-test production files.
 - [ ] Recursive calls are eliminated or bounded by an explicit stack-depth counter.
 - [ ] Iterators and loop increments have progress guarantees to prevent infinite loops.
-- [ ] Binary builds successfully for `thumbv7m-none-eabi` (`#![no_std]`).
+- [ ] Binary builds successfully for `thumbv7m-none-eabi` (`#![no_std]`) across all 14 core crates.
+- [ ] Adversarial fuzz targets in `fuzz/` (`fuzz_xml`, `fuzz_schema`, `fuzz_parser`, `fuzz_regex`, `fuzz_layers`) and deterministic `crates/dfdl-tests/tests/fuzz_smoke.rs` pass with zero panics under bounded limits.

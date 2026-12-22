@@ -44,6 +44,7 @@
 //!   [XML Schema 1.0 Regular Expressions](https://www.w3.org/TR/xmlschema-2/#regexs).
 
 #![cfg_attr(not(feature = "std"), no_std)]
+#![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
 extern crate alloc;
@@ -64,8 +65,8 @@ pub use error::{MatchError, RegexError, RegexErrorKind, RegexWarning};
 use compiler::{compile_ast, validate_xsd_pattern, Program};
 use parser::parse;
 use vm::{
-    vm_match_anchored, vm_match_anchored_with_scratch, vm_search_from,
-    vm_search_from_with_scratch, VmScratch, VmSlots,
+    vm_match_anchored, vm_match_anchored_with_scratch, vm_search_from, vm_search_from_with_scratch,
+    VmScratch, VmSlots,
 };
 
 /// Reusable VM scratch buffer context shared across pattern evaluations.
@@ -102,27 +103,69 @@ pub const DEFAULT_MAX_NESTING_DEPTH: usize = 64;
 ///
 /// Each bytecode instruction dispatch consumes one step from this budget; exceeding it
 /// aborts backtracking with [`MatchError::StepLimitExceeded`].
-pub const DEFAULT_MAX_STEPS: usize = 32_000_000;
+///
+/// Aligned with `ResourceLimits::max_regex_steps` (`16_000_000`, calibrated for a full
+/// 1 MiB `MAX_PATTERN_LOOKAHEAD_BYTES` scan at ~15 VM steps/byte). Callers enforcing a
+/// tighter budget still clamp execution via `self.options.max_steps.min(max_steps)`.
+pub const DEFAULT_MAX_STEPS: usize = 16_000_000;
 
 /// Configuration limits controlling pattern compilation and backtracking execution.
 ///
 /// Pass to [`DfdlRegex::with_options`] or [`DfdlRegex::xsd_with_options`] to tighten or
-/// relax parser nesting limits and VM ReDoS step budgets relative to the defaults.
+/// relax parser nesting limits and VM ReDoS step/stack budgets relative to the defaults.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct CompileOptions {
     /// Maximum allowed nesting depth for groups and character classes (1-based level count).
     pub max_nesting_depth: usize,
     /// Maximum VM execution steps allowed per search/match invocation before aborting.
     pub max_steps: usize,
+    /// Maximum backtrack choice frames permitted on the VM backtrack stack (OOM guard).
+    pub max_backtrack_frames: usize,
+    /// Maximum undo-log entries permitted on the VM undo stack (OOM guard).
+    pub max_undo_entries: usize,
 }
 
 impl Default for CompileOptions {
-    /// Constructs default compilation and execution limits using
-    /// [`DEFAULT_MAX_NESTING_DEPTH`] and [`DEFAULT_MAX_STEPS`].
+    /// Constructs default compilation and execution limits using bounded ReDoS/OOM caps.
     fn default() -> Self {
         Self {
             max_nesting_depth: DEFAULT_MAX_NESTING_DEPTH,
             max_steps: DEFAULT_MAX_STEPS,
+            max_backtrack_frames: vm::DEFAULT_MAX_BACKTRACK_FRAMES,
+            max_undo_entries: vm::DEFAULT_MAX_UNDO_ENTRIES,
+        }
+    }
+}
+
+impl CompileOptions {
+    /// Derives bounded regex VM limits from an abstract caller work budget.
+    ///
+    /// Caps `max_steps` at `max_work` and scales backtrack/undo stack limits
+    /// proportionally so embedded callers can bound both CPU and memory usage
+    /// from a single `ResourceLimits::max_expression_work` budget.
+    #[must_use]
+    pub const fn for_work_budget(max_work: usize) -> Self {
+        let frames = max_work >> 4;
+        let max_backtrack_frames = if frames < 256 {
+            256
+        } else if frames > vm::DEFAULT_MAX_BACKTRACK_FRAMES {
+            vm::DEFAULT_MAX_BACKTRACK_FRAMES
+        } else {
+            frames
+        };
+        let undo = max_work >> 3;
+        let max_undo_entries = if undo < 512 {
+            512
+        } else if undo > vm::DEFAULT_MAX_UNDO_ENTRIES {
+            vm::DEFAULT_MAX_UNDO_ENTRIES
+        } else {
+            undo
+        };
+        Self {
+            max_nesting_depth: DEFAULT_MAX_NESTING_DEPTH,
+            max_steps: max_work,
+            max_backtrack_frames,
+            max_undo_entries,
         }
     }
 }
@@ -326,7 +369,9 @@ impl DfdlRegex {
         // Parse into AST while enforcing nesting bounds and recording any `\w`/`\W` warnings.
         let parsed = parse(pattern, options.max_nesting_depth)?;
         // Lower AST to bytecode (also validates lookbehind bounds and constructs start prefilter).
-        let program = compile_ast(&parsed.root, parsed.capture_count)?;
+        let mut program = compile_ast(&parsed.root, parsed.capture_count)?;
+        program.max_backtrack_frames = options.max_backtrack_frames;
+        program.max_undo_entries = options.max_undo_entries;
         Ok(Self {
             pattern: pattern.to_string(),
             options,
@@ -384,7 +429,9 @@ impl DfdlRegex {
         }
         // Rewrite literal `^`/`$` and reject DFDL-only constructs (lookaround, `\b`, lazy, etc.).
         validate_xsd_pattern(&mut parsed.root)?;
-        let program = compile_ast(&parsed.root, parsed.capture_count)?;
+        let mut program = compile_ast(&parsed.root, parsed.capture_count)?;
+        program.max_backtrack_frames = options.max_backtrack_frames;
+        program.max_undo_entries = options.max_undo_entries;
         Ok(Self {
             pattern: pattern.to_string(),
             options,
@@ -478,10 +525,14 @@ impl DfdlRegex {
     /// - [XML Schema 1.0 Regular Expressions](https://www.w3.org/TR/xmlschema-2/#regexs)
     pub fn try_is_full_match(&self, text: &str) -> Result<bool, MatchError> {
         // Passing `Some(text.len())` as `required_end` forces full consumption before accepting.
-        Ok(
-            vm_match_anchored(&self.program, text, 0, Some(text.len()), self.options.max_steps)?
-                .is_some(),
-        )
+        Ok(vm_match_anchored(
+            &self.program,
+            text,
+            0,
+            Some(text.len()),
+            self.options.max_steps,
+        )?
+        .is_some())
     }
 
     /// Convenience wrapper for [`Self::try_is_full_match`] returning `false` on VM errors.
@@ -614,8 +665,7 @@ impl DfdlRegex {
     /// - [DFDL 1.0 §12.3.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570155)
     pub fn try_match_prefix_len(&self, text: &str) -> Result<Option<usize>, MatchError> {
         // Anchored at offset 0 with `required_end = None` so the first accepting prefix wins.
-        let Some(slots) =
-            vm_match_anchored(&self.program, text, 0, None, self.options.max_steps)?
+        let Some(slots) = vm_match_anchored(&self.program, text, 0, None, self.options.max_steps)?
         else {
             return Ok(None);
         };
@@ -650,12 +700,25 @@ impl DfdlRegex {
         text: &str,
         scratch: &mut RegexScratch,
     ) -> Result<Option<usize>, MatchError> {
+        self.try_match_prefix_len_with_scratch_and_steps(text, scratch, self.options.max_steps)
+    }
+
+    /// Like [`Self::try_match_prefix_len_with_scratch`], overriding the VM step budget with
+    /// `self.options.max_steps.min(max_steps)` so caller-tightened runtime budgets always apply
+    /// to pre-compiled schema regexes (`AUD-F09`).
+    pub fn try_match_prefix_len_with_scratch_and_steps(
+        &self,
+        text: &str,
+        scratch: &mut RegexScratch,
+        max_steps: usize,
+    ) -> Result<Option<usize>, MatchError> {
+        let effective_steps = self.options.max_steps.min(max_steps);
         let Some(slots) = vm_match_anchored_with_scratch(
             &self.program,
             text,
             0,
             None,
-            self.options.max_steps,
+            effective_steps,
             &mut scratch.0,
         )?
         else {
@@ -690,16 +753,14 @@ impl DfdlRegex {
         text: &str,
         scratch: &mut RegexScratch,
     ) -> Result<bool, MatchError> {
-        Ok(self.try_match_prefix_len_with_scratch(text, scratch)?.is_some())
+        Ok(self
+            .try_match_prefix_len_with_scratch(text, scratch)?
+            .is_some())
     }
 
     /// Convenience wrapper for [`Self::try_is_match_at_start_with_scratch`] returning `false` on VM errors.
     #[must_use]
-    pub fn is_match_at_start_with_scratch(
-        &self,
-        text: &str,
-        scratch: &mut RegexScratch,
-    ) -> bool {
+    pub fn is_match_at_start_with_scratch(&self, text: &str, scratch: &mut RegexScratch) -> bool {
         self.try_is_match_at_start_with_scratch(text, scratch)
             .unwrap_or(false)
     }
@@ -728,11 +789,7 @@ impl DfdlRegex {
 
     /// Convenience wrapper for [`Self::try_is_full_match_with_scratch`] returning `false` on VM errors.
     #[must_use]
-    pub fn is_full_match_with_scratch(
-        &self,
-        text: &str,
-        scratch: &mut RegexScratch,
-    ) -> bool {
+    pub fn is_full_match_with_scratch(&self, text: &str, scratch: &mut RegexScratch) -> bool {
         self.try_is_full_match_with_scratch(text, scratch)
             .unwrap_or(false)
     }
@@ -749,7 +806,11 @@ impl DfdlRegex {
     ///
     /// # Errors
     /// Returns [`MatchError`] if VM execution exhausts `options.max_steps` or stack bounds.
-    pub fn try_captures_at(&self, text: &str, start: usize) -> Result<Option<Captures>, MatchError> {
+    pub fn try_captures_at(
+        &self,
+        text: &str,
+        start: usize,
+    ) -> Result<Option<Captures>, MatchError> {
         // Reject out-of-bounds start offsets without invoking the VM.
         if start > text.len() {
             return Ok(None);
@@ -946,15 +1007,31 @@ mod tests {
     #[test]
     fn unicode_properties_posix_scripts_and_blocks() {
         assert!(DfdlRegex::new(r"\p{L}+").unwrap().is_full_match("αβγ"));
-        assert!(DfdlRegex::new(r"\p{IsLetter}+").unwrap().is_full_match("Abc"));
-        assert!(DfdlRegex::new(r"\p{Greek}+").unwrap().is_full_match("Ωμέγα"));
-        assert!(DfdlRegex::new(r"\p{IsCyrillic}+").unwrap().is_full_match("Привет"));
-        assert!(DfdlRegex::new(r"\p{InBasicLatin}+").unwrap().is_full_match("ABC123!"));
-        assert!(!DfdlRegex::new(r"\p{InBasicLatin}").unwrap().is_full_match("é"));
-        assert!(DfdlRegex::new(r"\p{Block=Latin-1_Supplement}").unwrap().is_full_match("é"));
+        assert!(DfdlRegex::new(r"\p{IsLetter}+")
+            .unwrap()
+            .is_full_match("Abc"));
+        assert!(DfdlRegex::new(r"\p{Greek}+")
+            .unwrap()
+            .is_full_match("Ωμέγα"));
+        assert!(DfdlRegex::new(r"\p{IsCyrillic}+")
+            .unwrap()
+            .is_full_match("Привет"));
+        assert!(DfdlRegex::new(r"\p{InBasicLatin}+")
+            .unwrap()
+            .is_full_match("ABC123!"));
+        assert!(!DfdlRegex::new(r"\p{InBasicLatin}")
+            .unwrap()
+            .is_full_match("é"));
+        assert!(DfdlRegex::new(r"\p{Block=Latin-1_Supplement}")
+            .unwrap()
+            .is_full_match("é"));
         assert!(DfdlRegex::new(r"\p{Alnum}+").unwrap().is_full_match("é12"));
-        assert!(DfdlRegex::new(r"[[:xdigit:]]+").unwrap().is_full_match("DeadBeef09"));
-        assert!(DfdlRegex::new(r"\h+\v+").unwrap().is_full_match(" \t\u{00A0}\r\n"));
+        assert!(DfdlRegex::new(r"[[:xdigit:]]+")
+            .unwrap()
+            .is_full_match("DeadBeef09"));
+        assert!(DfdlRegex::new(r"\h+\v+")
+            .unwrap()
+            .is_full_match(" \t\u{00A0}\r\n"));
         // Unrecognized Unicode block/property names must fail compilation cleanly.
         assert!(DfdlRegex::new(r"\p{UnknownBlockXYZ}").is_err());
     }
@@ -1038,7 +1115,10 @@ mod tests {
 
         // Positive lookbehind (fixed and bounded variable length, including UTF-8 multibyte)
         let lb = DfdlRegex::new(r"(?<=foo)bar").unwrap();
-        assert_eq!(lb.find("xxfoobar").map(|m| (m.start(), m.end())), Some((5, 8)));
+        assert_eq!(
+            lb.find("xxfoobar").map(|m| (m.start(), m.end())),
+            Some((5, 8))
+        );
         assert!(!lb.is_match("xxbar"));
 
         let lb_var = DfdlRegex::new(r"(?<=a{1,3})b").unwrap();
@@ -1131,7 +1211,10 @@ mod tests {
 
         // \G anchors at search start offset
         let g = DfdlRegex::new(r"\G[a-z]+").unwrap();
-        assert_eq!(g.find_at("123abc", 3).map(|m| (m.start(), m.end())), Some((3, 6)));
+        assert_eq!(
+            g.find_at("123abc", 3).map(|m| (m.start(), m.end())),
+            Some((3, 6))
+        );
         assert!(g.find_at("123abc", 0).is_none());
     }
 
@@ -1140,13 +1223,23 @@ mod tests {
     #[test]
     fn invalid_quantifiers_preserve_java_style_messages() {
         let e1 = DfdlRegex::new(r"[a-z]{1, 2}").unwrap_err();
-        assert!(e1.message().contains("Unclosed counted closure near index"), "got: {e1}");
+        assert!(
+            e1.message().contains("Unclosed counted closure near index"),
+            "got: {e1}"
+        );
 
         let e2 = DfdlRegex::new(r"[a-z]{B}").unwrap_err();
-        assert!(e2.message().contains("Illegal repetition near index"), "got: {e2}");
+        assert!(
+            e2.message().contains("Illegal repetition near index"),
+            "got: {e2}"
+        );
 
         let e3 = DfdlRegex::new(r"*").unwrap_err();
-        assert!(e3.message().contains("Dangling meta character '*' near index"), "got: {e3}");
+        assert!(
+            e3.message()
+                .contains("Dangling meta character '*' near index"),
+            "got: {e3}"
+        );
     }
 
     /// Verifies zero-width loop termination (`(a*)*`, `(?>a*)+`, `(a?){2,5}`), full-match
@@ -1173,6 +1266,7 @@ mod tests {
             CompileOptions {
                 max_nesting_depth: 64,
                 max_steps: 5_000,
+                ..CompileOptions::default()
             },
         )
         .unwrap();
@@ -1225,8 +1319,7 @@ mod tests {
         assert!(!alt_re.is_full_match("rhythm"));
 
         // Regression pattern for DFDL-708 character class containing escaped `-` and `^`.
-        let dfdl708 =
-            DfdlRegex::new_xsd_pattern(r"[.A-Za-z0-9!#$%&'*+\-/=?\^_`{|}~]+").unwrap();
+        let dfdl708 = DfdlRegex::new_xsd_pattern(r"[.A-Za-z0-9!#$%&'*+\-/=?\^_`{|}~]+").unwrap();
         assert!(dfdl708.is_full_match("john.doe"));
         assert!(!dfdl708.is_full_match("john:doe"));
 
@@ -1289,7 +1382,10 @@ mod tests {
             re_ci.program.start_prefilter,
             crate::compiler::StartPrefilter::AsciiBitmap(_)
         ));
-        assert_eq!(re_ci.find("xxAbCyy").map(|m| (m.start(), m.end())), Some((2, 5)));
+        assert_eq!(
+            re_ci.find("xxAbCyy").map(|m| (m.start(), m.end())),
+            Some((2, 5))
+        );
 
         // Alternation `foo|bar` builds a combined `AsciiBitmap` covering `'f'` and `'b'`.
         let re_alt = DfdlRegex::new(r"foo|bar").unwrap();
@@ -1297,14 +1393,23 @@ mod tests {
             re_alt.program.start_prefilter,
             crate::compiler::StartPrefilter::AsciiBitmap(_)
         ));
-        assert_eq!(re_alt.find("zzz bar").map(|m| (m.start(), m.end())), Some((4, 7)));
+        assert_eq!(
+            re_alt.find("zzz bar").map(|m| (m.start(), m.end())),
+            Some((4, 7))
+        );
 
         // Unicode `\d+` and `\p{L}+` fall back appropriately without missing non-ASCII starts.
         let re_digit = DfdlRegex::new(r"\d+").unwrap();
-        assert_eq!(re_digit.find("id=42").map(|m| (m.start(), m.end())), Some((3, 5)));
+        assert_eq!(
+            re_digit.find("id=42").map(|m| (m.start(), m.end())),
+            Some((3, 5))
+        );
 
         let re_unicode = DfdlRegex::new(r"\p{L}+").unwrap();
-        assert_eq!(re_unicode.find("123café4").map(|m| (m.start(), m.end())), Some((3, 8)));
+        assert_eq!(
+            re_unicode.find("123café4").map(|m| (m.start(), m.end())),
+            Some((3, 8))
+        );
 
         // Single RegexScratch::new() reused across multiple distinct patterns with differing capture/counter counts
         let mut shared = RegexScratch::new();
@@ -1316,7 +1421,10 @@ mod tests {
                 .map(|m| (m.start(), m.end())),
             Some((2, 5))
         );
-        assert_eq!(re_simple.match_prefix_len_with_scratch("123abc", &mut shared), Some(3));
+        assert_eq!(
+            re_simple.match_prefix_len_with_scratch("123abc", &mut shared),
+            Some(3)
+        );
         assert!(re_cap.is_match_at_start_with_scratch("aaab", &mut shared));
         assert!(re_simple.is_full_match_with_scratch("9876", &mut shared));
         assert!(!re_simple.is_full_match_with_scratch("98a", &mut shared));
@@ -1341,6 +1449,7 @@ mod tests {
             CompileOptions {
                 max_nesting_depth: 128,
                 max_steps: 100_000,
+                ..CompileOptions::default()
             },
         )
         .unwrap();
@@ -1350,21 +1459,89 @@ mod tests {
     }
 
     /// Verifies that linear backtracking stack growth hits [`MatchError::BacktrackLimitExceeded`]
-    /// before exhausting memory or reaching the default 32M VM step limit.
+    /// before exhausting memory or reaching the step limit.
     #[test]
     fn backtrack_stack_limit_prevents_unbounded_growth() {
-        // Greedy `a*` appends undo records and backtrack frames linearly per matched 'a';
-        // >262,144 'a's hits the undo/backtrack bounded cap cleanly before 32M VM steps.
+        // Skipping undo logging when `backtrack_stack` is empty keeps `a*b` at 1 undo entry
+        // per backtrack frame, so `DEFAULT_MAX_BACKTRACK_FRAMES` (65,536) triggers first.
         let re = DfdlRegex::new("a*b").unwrap();
         // Arrange: input longer than `DEFAULT_MAX_BACKTRACK_FRAMES` with no trailing `'b'`.
         let input = "a".repeat(crate::vm::DEFAULT_MAX_BACKTRACK_FRAMES + 16);
-        // Act & Assert: VM aborts once the undo log reaches `DEFAULT_MAX_UNDO_ENTRIES`.
+        // Act & Assert: VM aborts once `backtrack_stack` reaches `DEFAULT_MAX_BACKTRACK_FRAMES`.
         let err = re.try_is_match(&input).unwrap_err();
         assert_eq!(
             err,
             MatchError::BacktrackLimitExceeded {
-                limit: crate::vm::DEFAULT_MAX_UNDO_ENTRIES
+                limit: crate::vm::DEFAULT_MAX_BACKTRACK_FRAMES
             }
         );
+    }
+
+    /// Verifies that reluctant linear scans keep `undo_log` at O(1) when `backtrack_stack` is
+    /// empty, while genuine backtracking still reverts captured slots cleanly.
+    #[test]
+    fn reluctant_scan_uses_constant_undo_log_and_preserves_capture_rollback() {
+        let re = DfdlRegex::with_options(
+            r"a*?(?=ZZ)",
+            CompileOptions {
+                max_steps: 2_000_000,
+                ..CompileOptions::default()
+            },
+        )
+        .unwrap();
+        let mut input = "a".repeat(200_000);
+        input.push_str("ZZ");
+        let mut scratch = RegexScratch::default();
+        assert_eq!(
+            re.try_match_prefix_len_with_scratch_and_steps(&input, &mut scratch, 2_000_000)
+                .unwrap(),
+            Some(200_000)
+        );
+
+        // Ensure capture group 1 from failed branch 1 is reverted cleanly before branch 2 succeeds.
+        let cap_re = DfdlRegex::new(r"(a+)(b)|a+c").unwrap();
+        let caps = cap_re.try_captures("aaac").unwrap().expect("should match");
+        let g0 = caps.get(0).expect("group 0");
+        assert_eq!((g0.start, g0.end), (0, 4));
+        assert!(caps.get(1).is_none());
+    }
+
+    /// Verifies `AUD-016`: custom `CompileOptions` caps (`max_backtrack_frames` and
+    /// `max_undo_entries`) are propagated to the VM and enforce exact bounds.
+    #[test]
+    fn test_aud016_custom_backtrack_and_undo_limits() {
+        // Tight backtrack-frame cap must stop `a*b` well below the default 65,536 frames.
+        let frame_re = DfdlRegex::with_options(
+            "a*b",
+            CompileOptions {
+                max_nesting_depth: 64,
+                max_steps: 100_000,
+                max_backtrack_frames: 16,
+                max_undo_entries: 10_000,
+            },
+        )
+        .unwrap();
+        let err_frames = frame_re.try_is_match(&"a".repeat(32)).unwrap_err();
+        assert_eq!(err_frames, MatchError::BacktrackLimitExceeded { limit: 16 });
+
+        // Tight undo-entry cap must stop `a*b` before the backtrack-frame cap triggers.
+        let undo_re = DfdlRegex::with_options(
+            "a*b",
+            CompileOptions {
+                max_nesting_depth: 64,
+                max_steps: 100_000,
+                max_backtrack_frames: 10_000,
+                max_undo_entries: 12,
+            },
+        )
+        .unwrap();
+        let err_undo = undo_re.try_is_match(&"a".repeat(32)).unwrap_err();
+        assert_eq!(err_undo, MatchError::BacktrackLimitExceeded { limit: 12 });
+
+        // `for_work_budget` scales both caps proportionally from a single work budget.
+        let scaled = CompileOptions::for_work_budget(4_096);
+        assert_eq!(scaled.max_steps, 4_096);
+        assert_eq!(scaled.max_backtrack_frames, 256);
+        assert_eq!(scaled.max_undo_entries, 512);
     }
 }

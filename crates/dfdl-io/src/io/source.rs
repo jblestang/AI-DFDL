@@ -26,10 +26,10 @@
 //! - [DFDL 1.0 §12.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570144) (Length Units and Framing)
 //! - [DFDL 1.0 §12.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570150) (Explicit Lengths)
 
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::io::traits::ByteSource;
-use dfdl_types::BitOffset;
+use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_types::util::{checked_add_usize, get_checked, get_slice_checked};
+use dfdl_types::BitOffset;
 
 /// Implements `ByteSource` wrapping a contiguous in-memory byte slice.
 ///

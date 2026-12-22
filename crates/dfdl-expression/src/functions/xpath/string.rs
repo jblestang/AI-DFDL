@@ -40,10 +40,10 @@ use alloc::vec::Vec;
 
 use super::super::shared::resolve_zero_arg_context_str;
 use super::super::FnCallCtx;
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::context::ExprContext;
-use dfdl_infoset::value::DfdlValue;
 use dfdl_core::util::get_checked;
+use dfdl_infoset::value::DfdlValue;
+use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 
 /// Rounds `v` according to XPath 2.0 `fn:round` (half toward `+∞`) in `#![no_std]`.
 ///
@@ -175,9 +175,9 @@ pub(super) fn eval(
                 }
                 use core::fmt::Write;
                 let mut res = String::new();
+                // Preserve `.0` on finite whole `Float`s for Apache Daffodil TDML compatibility (`Functions.tdml::concat_03`).
                 for arg in args {
                     match arg {
-                        // Append `.0` to finite whole floats lacking decimal/exponent markers to match XPath/Daffodil lexical style.
                         DfdlValue::Float(f) if f.is_finite() => {
                             let tmp = format!("{}", f);
                             res.push_str(&tmp);
@@ -185,7 +185,6 @@ pub(super) fn eval(
                                 res.push_str(".0");
                             }
                         }
-                        // All other values use their standard `Display` lexical representation.
                         _ => {
                             let _ = write!(res, "{}", arg);
                         }
@@ -199,33 +198,45 @@ pub(super) fn eval(
                     // Zero-argument form inspects the current infoset context item.
                     resolve_zero_arg_context_str(ctx)?
                 } else {
-                    let arg = get_checked(args, 0)?;
-                    format!("{}", arg)
+                    require_string_arg(get_checked(args, 0)?, "fn:string-length")?.to_string()
                 };
                 Ok(DfdlValue::Long(s.chars().count() as i64))
             }
             // `fn:substring($source, $startingLoc[, $length])`: 1-based Unicode character slice.
             "substring" => {
                 let str_arg = get_checked(args, 0)?;
+                let s = require_string_arg(str_arg, "fn:substring")?;
                 let start_arg = get_checked(args, 1)?;
                 let len_arg = args.get(2);
 
-                // Materialize Unicode scalar characters once so 1-based indices map to `chars[idx]`.
-                let s = format!("{}", str_arg);
-                let chars: Vec<char> = s.chars().collect();
-                let char_count = chars.len();
-                // Empty source strings always yield `""` regardless of numeric bounds (once types/values check out or per fast path).
-                if char_count == 0 {
-                    return Ok(Some(DfdlValue::String(String::new())));
+                // Validate numeric types BEFORE any empty-source early return (XPath 2.0 §7.4.3).
+                let start_f64 = if matches!(start_arg, DfdlValue::String(_)) {
+                    None
+                } else {
+                    dfdl_value_to_f64_opt(start_arg)
                 }
-
-                // Coerce and round the 1-based start offset per XPath 2.0 §7.4.3.
-                let start_f64 = dfdl_value_to_f64_opt(start_arg).ok_or_else(|| {
+                .ok_or_else(|| {
                     DFDLError::new_static(
                         DFDLErrorKind::TypeError,
                         "Type Error: fn:substring start position must be numeric",
                     )
                 })?;
+                if let Some(la) = len_arg {
+                    if matches!(la, DfdlValue::String(_)) || dfdl_value_to_f64_opt(la).is_none() {
+                        return Err(DFDLError::new_static(
+                            DFDLErrorKind::TypeError,
+                            "Type Error: fn:substring length must be numeric",
+                        ));
+                    }
+                }
+
+                // Materialize Unicode scalar characters once so 1-based indices map to `chars[idx]`.
+                let chars: Vec<char> = s.chars().collect();
+                let char_count = chars.len();
+                // Empty source strings always yield `""` after argument type checks succeed.
+                if char_count == 0 {
+                    return Ok(Some(DfdlValue::String(String::new())));
+                }
                 let r_start = xpath_round(start_f64);
                 // `NaN` or `+INF` start positions never intersect finite character positions `[1..N]`.
                 if r_start.is_nan() || r_start == f64::INFINITY {
@@ -275,14 +286,12 @@ pub(super) fn eval(
             }
             // `fn:substring-before($arg1, $arg2)`: prefix before first occurrence of `$arg2`.
             "substring-before" => {
-                let s1 = format!("{}", get_checked(args, 0)?);
-                let s2 = format!("{}", get_checked(args, 1)?);
-                // XPath 2.0 §7.5.4: empty `$arg2` always returns `""`.
+                let s1 = require_string_arg(get_checked(args, 0)?, "fn:substring-before")?;
+                let s2 = require_string_arg(get_checked(args, 1)?, "fn:substring-before")?;
                 if s2.is_empty() {
                     return Ok(Some(DfdlValue::String(String::new())));
                 }
-                // Return slice before first match, or `""` when `$arg2` is absent.
-                if let Some(pos) = s1.find(&s2) {
+                if let Some(pos) = s1.find(s2) {
                     Ok(DfdlValue::String(s1.get(..pos).unwrap_or("").to_string()))
                 } else {
                     Ok(DfdlValue::String(String::new()))
@@ -290,14 +299,12 @@ pub(super) fn eval(
             }
             // `fn:substring-after($arg1, $arg2)`: suffix after first occurrence of `$arg2`.
             "substring-after" => {
-                let s1 = format!("{}", get_checked(args, 0)?);
-                let s2 = format!("{}", get_checked(args, 1)?);
-                // XPath 2.0 §7.5.5: empty `$arg2` returns `$arg1` unchanged.
+                let s1 = require_string_arg(get_checked(args, 0)?, "fn:substring-after")?;
+                let s2 = require_string_arg(get_checked(args, 1)?, "fn:substring-after")?;
                 if s2.is_empty() {
-                    return Ok(Some(DfdlValue::String(s1)));
+                    return Ok(Some(DfdlValue::String(s1.to_string())));
                 }
-                // Advance past the matched byte length of `$arg2`; absent match yields `""`.
-                if let Some(pos) = s1.find(&s2) {
+                if let Some(pos) = s1.find(s2) {
                     let after_pos = pos.saturating_add(s2.len());
                     Ok(DfdlValue::String(
                         s1.get(after_pos..).unwrap_or("").to_string(),
@@ -308,37 +315,37 @@ pub(super) fn eval(
             }
             // `fn:contains($arg1, $arg2)`: true iff `$arg2` occurs as a substring of `$arg1`.
             "contains" => {
-                let s1 = format!("{}", get_checked(args, 0)?);
-                let s2 = format!("{}", get_checked(args, 1)?);
-                Ok(DfdlValue::Boolean(s1.contains(&s2)))
+                let s1 = require_string_arg(get_checked(args, 0)?, "fn:contains")?;
+                let s2 = require_string_arg(get_checked(args, 1)?, "fn:contains")?;
+                Ok(DfdlValue::Boolean(s1.contains(s2)))
             }
             // `fn:starts-with($arg1, $arg2)`: true iff `$arg1` begins with `$arg2`.
             "starts-with" => {
-                let s1 = format!("{}", get_checked(args, 0)?);
-                let s2 = format!("{}", get_checked(args, 1)?);
-                Ok(DfdlValue::Boolean(s1.starts_with(&s2)))
+                let s1 = require_string_arg(get_checked(args, 0)?, "fn:starts-with")?;
+                let s2 = require_string_arg(get_checked(args, 1)?, "fn:starts-with")?;
+                Ok(DfdlValue::Boolean(s1.starts_with(s2)))
             }
             // `fn:ends-with($arg1, $arg2)`: true iff `$arg1` ends with `$arg2`.
             "ends-with" => {
-                let s1 = format!("{}", get_checked(args, 0)?);
-                let s2 = format!("{}", get_checked(args, 1)?);
-                Ok(DfdlValue::Boolean(s1.ends_with(&s2)))
+                let s1 = require_string_arg(get_checked(args, 0)?, "fn:ends-with")?;
+                let s2 = require_string_arg(get_checked(args, 1)?, "fn:ends-with")?;
+                Ok(DfdlValue::Boolean(s1.ends_with(s2)))
             }
             // `fn:upper-case($arg)`: full Unicode uppercase mapping via `str::to_uppercase`.
             "upper-case" => {
-                let s = format!("{}", get_checked(args, 0)?);
+                let s = require_string_arg(get_checked(args, 0)?, "fn:upper-case")?;
                 Ok(DfdlValue::String(s.to_uppercase()))
             }
             // `fn:lower-case($arg)`: full Unicode lowercase mapping via `str::to_lowercase`.
             "lower-case" => {
-                let s = format!("{}", get_checked(args, 0)?);
+                let s = require_string_arg(get_checked(args, 0)?, "fn:lower-case")?;
                 Ok(DfdlValue::String(s.to_lowercase()))
             }
             // `fn:compare($comparand1, $comparand2)`: Unicode codepoint ordering returning `-1`, `0`, or `1`.
             "compare" => {
-                let s1 = format!("{}", get_checked(args, 0)?);
-                let s2 = format!("{}", get_checked(args, 1)?);
-                let cmp = match s1.cmp(&s2) {
+                let s1 = require_string_arg(get_checked(args, 0)?, "fn:compare")?;
+                let s2 = require_string_arg(get_checked(args, 1)?, "fn:compare")?;
+                let cmp = match s1.cmp(s2) {
                     core::cmp::Ordering::Less => -1,
                     core::cmp::Ordering::Equal => 0,
                     core::cmp::Ordering::Greater => 1,
@@ -353,4 +360,15 @@ pub(super) fn eval(
     };
     // Flip `DFDLResult<Option<DfdlValue>>` into the `Option<DFDLResult<DfdlValue>>` dispatch contract.
     inner().transpose()
+}
+
+/// Enforces that an XPath string-function argument is strictly `xs:string` (DFDL §18.3).
+fn require_string_arg<'a>(val: &'a DfdlValue, fn_name: &str) -> DFDLResult<&'a str> {
+    match val {
+        DfdlValue::String(s) => Ok(s.as_str()),
+        _ => Err(DFDLError::new(
+            DFDLErrorKind::TypeError,
+            &format!("Type Error: {} argument must be xs:string", fn_name),
+        )),
+    }
 }

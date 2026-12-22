@@ -72,11 +72,11 @@ pub const MAX_BASE64_DECODED_BYTES: usize = 64 * 1024 * 1024;
 /// - [RFC 4648 (Base64)](https://www.rfc-editor.org/rfc/rfc4648)
 /// - [RFC 2045 §6.8](https://www.rfc-editor.org/rfc/rfc2045#section-6.8)
 pub fn decode_base64_mime_checked(input: &[u8], max_bytes: usize) -> DFDLResult<(Vec<u8>, usize)> {
-    // Estimate decoded capacity (3/4 of input plus 1 quantum slack), capped at max_bytes.
-    let cap = (input.len().saturating_mul(3) / 4).saturating_add(3);
+    // Do NOT pre-allocate proportional to `input.len()` before seeing non-whitespace symbols;
+    // cap initial reservation to a small slack so whitespace-only inputs cannot amplify memory.
+    let init_cap = (input.len().saturating_mul(3) / 4).min(4096).min(max_bytes);
     let mut decoded = Vec::new();
-    // Reserve upfront without risking OOM panic on maliciously large input lengths.
-    decoded.try_reserve(cap.min(max_bytes)).map_err(|_| {
+    decoded.try_reserve(init_cap).map_err(|_| {
         DFDLError::new_static(
             DFDLErrorKind::ImplementationLimit,
             "Implementation Limit: Memory allocation failed decoding base64_MIME layer",
@@ -146,14 +146,24 @@ pub fn decode_base64_mime_checked(input: &[u8], max_bytes: usize) -> DFDLResult<
             // Emit 1 byte for 'xx==' (3rd slot is 0xFE) or 2 bytes for 'xxx='.
             let d0 = quantum.first().copied().unwrap_or(0) as u32;
             let d1 = quantum.get(1).copied().unwrap_or(0) as u32;
-            let out_len = if quantum.get(2).copied() == Some(0xFE) { 1 } else { 2 };
-            // Enforce decoded byte limit before pushing the final partial quantum bytes.
+            let out_len = if quantum.get(2).copied() == Some(0xFE) {
+                1
+            } else {
+                2
+            };
+            // Enforce decoded byte limit and reserve fallibly before pushing final partial quantum bytes.
             if decoded.len().saturating_add(out_len) > max_bytes {
                 return Err(DFDLError::new_static(
                     DFDLErrorKind::ImplementationLimit,
                     "Implementation Limit: Base64 decoded output exceeded maximum limit",
                 ));
             }
+            decoded.try_reserve(out_len).map_err(|_| {
+                DFDLError::new_static(
+                    DFDLErrorKind::ImplementationLimit,
+                    "Implementation Limit: Memory allocation failed decoding base64_MIME layer",
+                )
+            })?;
             // Pack top 6 bits of d0 and upper 2 bits of d1 into byte 0.
             decoded.push(((d0 << 2) | (d1 >> 4)) as u8);
             if out_len == 2 {
@@ -190,13 +200,19 @@ pub fn decode_base64_mime_checked(input: &[u8], max_bytes: usize) -> DFDLResult<
 
         // Flush full 4-symbol (24-bit) quantum into 3 decoded bytes.
         if q_len == 4 {
-            // Check output limit before writing 3 bytes.
+            // Check output limit and reserve fallibly before writing 3 bytes.
             if decoded.len().saturating_add(3) > max_bytes {
                 return Err(DFDLError::new_static(
                     DFDLErrorKind::ImplementationLimit,
                     "Implementation Limit: Base64 decoded output exceeded maximum limit",
                 ));
             }
+            decoded.try_reserve(3).map_err(|_| {
+                DFDLError::new_static(
+                    DFDLErrorKind::ImplementationLimit,
+                    "Implementation Limit: Memory allocation failed decoding base64_MIME layer",
+                )
+            })?;
             let d0 = quantum.first().copied().unwrap_or(0) as u32;
             let d1 = quantum.get(1).copied().unwrap_or(0) as u32;
             let d2 = quantum.get(2).copied().unwrap_or(0) as u32;
@@ -270,12 +286,32 @@ pub fn decode_base64_mime(input: &[u8]) -> Vec<u8> {
 /// - [RFC 2045 §6.8](https://www.rfc-editor.org/rfc/rfc2045#section-6.8)
 pub fn try_encode_base64_mime(input: &[u8]) -> DFDLResult<Vec<u8>> {
     // Standard 64-symbol Base64 alphabet lookup table (indices 0..=63).
-    const B64_CHARS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    // Estimate output length (4/3 of input plus CRLF/padding headroom).
-    let cap = (input.len().saturating_mul(4) / 3).saturating_add(64);
+    const B64_CHARS: &[u8; 64] =
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    // Compute exact MIME output length including `\r\n` wraps after every 76 Base64 chars.
+    let b64_len = input.len().div_ceil(3).checked_mul(4).ok_or_else(|| {
+        DFDLError::new_static(
+            DFDLErrorKind::ImplementationLimit,
+            "Implementation Limit: base64_MIME encoded length overflow",
+        )
+    })?;
+    let crlf_count = if b64_len > 76 {
+        b64_len.saturating_sub(1) / 76
+    } else {
+        0
+    };
+    let exact_cap = crlf_count
+        .checked_mul(2)
+        .and_then(|c| b64_len.checked_add(c))
+        .ok_or_else(|| {
+            DFDLError::new_static(
+                DFDLErrorKind::ImplementationLimit,
+                "Implementation Limit: base64_MIME encoded length overflow",
+            )
+        })?;
     let mut out = Vec::new();
-    // Guard against OOM panic on very large input slices.
-    out.try_reserve(cap).map_err(|_| {
+    // Guard against OOM panic and avoid unchecked reallocations during encoding.
+    out.try_reserve_exact(exact_cap).map_err(|_| {
         DFDLError::new_static(
             DFDLErrorKind::ImplementationLimit,
             "Implementation Limit: Memory allocation failed encoding base64_MIME layer",
@@ -294,7 +330,9 @@ pub fn try_encode_base64_mime(input: &[u8]) -> DFDLResult<Vec<u8>> {
         match chunk.len() {
             // Full 3-byte (24-bit) input group -> 4 Base64 characters, no padding.
             3 => {
-                if let (Some(&c0), Some(&c1), Some(&c2)) = (chunk.first(), chunk.get(1), chunk.get(2)) {
+                if let (Some(&c0), Some(&c1), Some(&c2)) =
+                    (chunk.first(), chunk.get(1), chunk.get(2))
+                {
                     let n = ((c0 as u32) << 16) | ((c1 as u32) << 8) | (c2 as u32);
                     if let (Some(&b0), Some(&b1), Some(&b2), Some(&b3)) = (
                         B64_CHARS.get(((n >> 18) & 0x3f) as usize),
@@ -428,5 +466,37 @@ impl Layer for Base64MimeLayer {
         // Replace raw binary buffer with MIME Base64 bytes prior to outer stream emission.
         *buffer = try_encode_base64_mime(buffer)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Regression test for `AUD-009`: whitespace-only Base64 input must not allocate
+    /// proportional to input length, and exact-capacity encoding requires zero reallocs.
+    #[test]
+    fn test_aud009_base64_whitespace_and_exact_encode_cap() {
+        let ws = alloc::vec![b' '; 1024 * 1024];
+        let (decoded, consumed) = match decode_base64_mime_checked(&ws, MAX_BASE64_DECODED_BYTES) {
+            Ok(v) => v,
+            Err(e) => {
+                assert_eq!("ok", e.message.as_str());
+                return;
+            }
+        };
+        assert!(decoded.is_empty());
+        assert_eq!(consumed, 0);
+        assert!(decoded.capacity() <= 4096);
+
+        let raw = alloc::vec![0xABu8; 4096];
+        let encoded = match try_encode_base64_mime(&raw) {
+            Ok(v) => v,
+            Err(e) => {
+                assert_eq!("ok", e.message.as_str());
+                return;
+            }
+        };
+        assert_eq!(encoded.len(), encoded.capacity());
     }
 }

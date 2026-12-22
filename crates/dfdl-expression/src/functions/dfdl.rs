@@ -60,14 +60,13 @@ use alloc::string::String;
 
 use super::shared::{cast_to_int, eval_hex_binary_cast};
 use super::FnCallCtx;
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::context::ExprContext;
 use crate::helpers::*;
-use dfdl_infoset::state::ElementState;
-use dfdl_infoset::value::DfdlValue;
 use dfdl_core::infoset::InfosetDocumentQueryExt;
 use dfdl_core::util::get_checked;
-
+use dfdl_infoset::state::ElementState;
+use dfdl_infoset::value::DfdlValue;
+use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 
 /// Extracts the ISO-8601 / XML Schema timezone suffix from a lexical calendar string.
 ///
@@ -94,7 +93,7 @@ use dfdl_core::util::get_checked;
 /// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/)
 fn extract_calendar_tz_suffix(s: &str) -> String {
     let trimmed = s.trim();
-    // Normalize UTC indicator `'Z'` to explicit zero offset `"+00:00"`.
+    // Normalize UTC indicators `'Z'` and `"-00:00"` to canonical `"+00:00"` (DFDL §18.5.3 Table 66).
     if trimmed.ends_with('Z') {
         return String::from("+00:00");
     }
@@ -107,6 +106,9 @@ fn extract_calendar_tz_suffix(s: &str) -> String {
         // Verify `'+'` or `'-'` at `len - 6` and `':'` at `len - 3` before slicing.
         if matches!(sign, Some(b'+' | b'-')) && colon == Some(b':') {
             if let Some(sub) = trimmed.get(tz_start..) {
+                if sub == "-00:00" {
+                    return String::from("+00:00");
+                }
                 return String::from(sub);
             }
         }
@@ -135,24 +137,18 @@ fn extract_calendar_tz_suffix(s: &str) -> String {
 /// - [DFDL 1.0 §12.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570150)
 /// - [DFDL 1.0 §18.5.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570225)
 pub(super) fn parse_length_units(units: &str) -> DFDLResult<&'static str> {
-    if units.eq_ignore_ascii_case("bits") {
-        // Bit unit canonical form.
-        Ok("bits")
-    } else if units.eq_ignore_ascii_case("bytes") {
-        // Byte unit canonical form.
-        Ok("bytes")
-    } else if units.eq_ignore_ascii_case("characters") {
-        // Character unit canonical form.
-        Ok("characters")
-    } else {
-        // Reject unrecognized unit strings as a schema definition error.
-        Err(DFDLError::new(
+    // DFDL §18.5.3: length unit keywords are strictly lowercase.
+    match units {
+        "bits" => Ok("bits"),
+        "bytes" => Ok("bytes"),
+        "characters" => Ok("characters"),
+        _ => Err(DFDLError::new(
             DFDLErrorKind::SchemaDefinition,
             &format!(
                 "Schema Definition Error: Invalid units '{}'; expected 'bits', 'bytes', or 'characters'",
                 units
             ),
-        ))
+        )),
     }
 }
 
@@ -275,7 +271,9 @@ fn eval_dfdl_property(args: &[DfdlValue], ctx: &ExprContext) -> DFDLResult<DfdlV
                 eval_with_frame(&ast)
             }
             // Non-expression string literal (with `{{` / `}}` already unescaped by `PropertySyntax::parse`).
-            dfdl_core::expr::PropertySyntax::Literal(lit) => Ok(DfdlValue::String(String::from(lit))),
+            dfdl_core::expr::PropertySyntax::Literal(lit) => {
+                Ok(DfdlValue::String(String::from(lit)))
+            }
             // Unclosed `{` in property string is a schema definition syntax error.
             dfdl_core::expr::PropertySyntax::UnterminatedExpression(raw) => {
                 Err(dfdl_core::expr::PropertySyntax::unterminated_error(raw))
@@ -332,19 +330,21 @@ fn eval_dfdl_property(args: &[DfdlValue], ctx: &ExprContext) -> DFDLResult<DfdlV
 /// - [DFDL 1.0 §18.5.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570225)
 /// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/)
 pub(crate) fn check_term_constraints(
-    _schema: &dfdl_core::schema::semantic::SemanticSchema,
-    term: &dfdl_core::schema::semantic::SemanticTerm,
+    _schema: &dfdl_sir::semantic::SemanticSchema,
+    term: &dfdl_sir::semantic::SemanticTerm,
     target_val: &DfdlValue,
-) -> bool {
-    // Stage 1: Validate XSD restricting facets (enumerations, patterns, min/max, lengths).
-    let mut is_valid = term
-        .validation()
-        .is_none_or(|v| v.validate_facets(target_val));
+) -> DFDLResult<bool> {
+    // Stage 1: Validate XSD restricting facets (enumerations, patterns, min/max, lengths),
+    // propagating regex VM resource aborts as fatal `ImplementationLimit`.
+    let mut is_valid = match term.validation() {
+        Some(v) => v.try_validate_facets(target_val)?,
+        None => true,
+    };
     if is_valid {
         if let Some(st) = term.simple_type() {
             // Stage 2: Enforce XSD `fixed` attribute using logical equality for the declared type.
             if let Some(expected_fixed) = term.fixed_value() {
-                if !dfdl_core::kernel::shared::coercion::dfdl_values_logically_equal(
+                if !dfdl_kernel::shared::coercion::dfdl_values_logically_equal(
                     target_val,
                     expected_fixed,
                     st,
@@ -361,85 +361,91 @@ pub(crate) fn check_term_constraints(
                     // Note: `!is_neg` guards unsigned types against negative values even if
                     // `as_i128()` could normalize sign separately.
                     match st {
-                            // `xs:int`: signed 32-bit `[-2_147_483_648..=2_147_483_647]`.
-                            dfdl_infoset::DfdlSimpleType::Int => {
-                                is_valid = i32::try_from(v).is_ok();
-                            }
-                            // `xs:long`: signed 64-bit `[-9_223_372_036_854_775_808..=9_223_372_036_854_775_807]`.
-                            dfdl_infoset::DfdlSimpleType::Long => {
-                                is_valid = i64::try_from(v).is_ok();
-                            }
-                            // `xs:short`: signed 16-bit `[-32_768..=32_767]`.
-                            dfdl_infoset::DfdlSimpleType::Short => {
-                                is_valid = i16::try_from(v).is_ok();
-                            }
-                            // `xs:byte`: signed 8-bit `[-128..=127]`.
-                            dfdl_infoset::DfdlSimpleType::Byte => {
-                                is_valid = i8::try_from(v).is_ok();
-                            }
-                            // `xs:unsignedInt`: unsigned 32-bit `[0..=4_294_967_295]`.
-                            dfdl_infoset::DfdlSimpleType::UnsignedInt => {
-                                is_valid = !is_neg && u32::try_from(v).is_ok();
-                            }
-                            // `xs:unsignedShort`: unsigned 16-bit `[0..=65_535]`.
-                            dfdl_infoset::DfdlSimpleType::UnsignedShort => {
-                                is_valid = !is_neg && u16::try_from(v).is_ok();
-                            }
-                            // `xs:unsignedByte`: unsigned 8-bit `[0..=255]`.
-                            dfdl_infoset::DfdlSimpleType::UnsignedByte => {
-                                is_valid = !is_neg && u8::try_from(v).is_ok();
-                            }
-                            // `xs:unsignedLong`: unsigned 64-bit `[0..=18_446_744_073_709_551_615]`.
-                            dfdl_infoset::DfdlSimpleType::UnsignedLong => {
-                                is_valid = !is_neg && u64::try_from(v).is_ok();
-                            }
-                            // `xs:nonNegativeInteger`: unbounded integer `>= 0` (unbounded `xs:integer` falls
-                            // through to `_` because any `i128` value is already an exact integer).
-                            dfdl_infoset::DfdlSimpleType::NonNegativeInteger => {
-                                is_valid = !is_neg && v >= 0;
-                            }
-                            // Non-integer types (`String`, `Decimal`, `Float`, `Double`, etc.) rely on Stage 1 facets.
-                            _ => {}
+                        // `xs:int`: signed 32-bit `[-2_147_483_648..=2_147_483_647]`.
+                        dfdl_infoset::DfdlSimpleType::Int => {
+                            is_valid = i32::try_from(v).is_ok();
                         }
-                    } else if matches!(
-                        st,
-                        dfdl_infoset::DfdlSimpleType::Int
-                            | dfdl_infoset::DfdlSimpleType::Long
-                            | dfdl_infoset::DfdlSimpleType::Short
-                            | dfdl_infoset::DfdlSimpleType::Byte
-                            | dfdl_infoset::DfdlSimpleType::UnsignedInt
-                            | dfdl_infoset::DfdlSimpleType::UnsignedShort
-                            | dfdl_infoset::DfdlSimpleType::UnsignedByte
-                            | dfdl_infoset::DfdlSimpleType::UnsignedLong
-                    ) {
-                        // Values that cannot convert to `i128` (non-integral or out-of-range decimals)
-                        // cannot satisfy any fixed-width signed/unsigned primitive integer type.
-                        is_valid = false;
-                    } else if matches!(
-                        st,
-                        dfdl_infoset::DfdlSimpleType::Integer
-                            | dfdl_infoset::DfdlSimpleType::NonNegativeInteger
-                    ) {
-                        // Arbitrarily wide decimal strings for `xs:integer` / `xs:nonNegativeInteger`
-                        // must have no non-zero fractional digits (so `"42.00"` passes while
-                        // `"42.5"` fails) and (for `xs:nonNegativeInteger`) no leading `'-'`.
-                        if let DfdlValue::Decimal(s) = target_val {
-                            let has_non_zero_frac = s
-                                .split_once('.')
-                                .is_some_and(|(_, f)| f.chars().any(|c| c != '0'));
-                            // Reject fractional values or negative signs on `xs:nonNegativeInteger`.
-                            if has_non_zero_frac
-                                || (st == dfdl_infoset::DfdlSimpleType::NonNegativeInteger
-                                    && s.starts_with('-'))
-                            {
-                                is_valid = false;
-                            }
+                        // `xs:long`: signed 64-bit `[-9_223_372_036_854_775_808..=9_223_372_036_854_775_807]`.
+                        dfdl_infoset::DfdlSimpleType::Long => {
+                            is_valid = i64::try_from(v).is_ok();
+                        }
+                        // `xs:short`: signed 16-bit `[-32_768..=32_767]`.
+                        dfdl_infoset::DfdlSimpleType::Short => {
+                            is_valid = i16::try_from(v).is_ok();
+                        }
+                        // `xs:byte`: signed 8-bit `[-128..=127]`.
+                        dfdl_infoset::DfdlSimpleType::Byte => {
+                            is_valid = i8::try_from(v).is_ok();
+                        }
+                        // `xs:unsignedInt`: unsigned 32-bit `[0..=4_294_967_295]`.
+                        dfdl_infoset::DfdlSimpleType::UnsignedInt => {
+                            is_valid = !is_neg && u32::try_from(v).is_ok();
+                        }
+                        // `xs:unsignedShort`: unsigned 16-bit `[0..=65_535]`.
+                        dfdl_infoset::DfdlSimpleType::UnsignedShort => {
+                            is_valid = !is_neg && u16::try_from(v).is_ok();
+                        }
+                        // `xs:unsignedByte`: unsigned 8-bit `[0..=255]`.
+                        dfdl_infoset::DfdlSimpleType::UnsignedByte => {
+                            is_valid = !is_neg && u8::try_from(v).is_ok();
+                        }
+                        // `xs:unsignedLong`: unsigned 64-bit `[0..=18_446_744_073_709_551_615]`.
+                        dfdl_infoset::DfdlSimpleType::UnsignedLong => {
+                            is_valid = !is_neg && u64::try_from(v).is_ok();
+                        }
+                        // `xs:nonNegativeInteger`: unbounded integer `>= 0` (unbounded `xs:integer` falls
+                        // through to `_` because any `i128` value is already an exact integer).
+                        dfdl_infoset::DfdlSimpleType::NonNegativeInteger => {
+                            is_valid = !is_neg && v >= 0;
+                        }
+                        // Non-integer types (`String`, `Decimal`, `Float`, `Double`, etc.) rely on Stage 1 facets.
+                        _ => {}
+                    }
+                } else if matches!(
+                    st,
+                    dfdl_infoset::DfdlSimpleType::Int
+                        | dfdl_infoset::DfdlSimpleType::Long
+                        | dfdl_infoset::DfdlSimpleType::Short
+                        | dfdl_infoset::DfdlSimpleType::Byte
+                        | dfdl_infoset::DfdlSimpleType::UnsignedInt
+                        | dfdl_infoset::DfdlSimpleType::UnsignedShort
+                        | dfdl_infoset::DfdlSimpleType::UnsignedByte
+                        | dfdl_infoset::DfdlSimpleType::UnsignedLong
+                ) {
+                    // Values that cannot convert to `i128` (non-integral or out-of-range decimals)
+                    // cannot satisfy any fixed-width signed/unsigned primitive integer type.
+                    is_valid = false;
+                } else if matches!(
+                    st,
+                    dfdl_infoset::DfdlSimpleType::Integer
+                        | dfdl_infoset::DfdlSimpleType::NonNegativeInteger
+                ) {
+                    // Arbitrarily wide decimal strings for `xs:integer` / `xs:nonNegativeInteger`
+                    // must have no non-zero fractional digits (so `"42.00"` passes while
+                    // `"42.5"` fails) and (for `xs:nonNegativeInteger`) no leading `'-'`.
+                    if let DfdlValue::Decimal(s) = target_val {
+                        let trimmed = s.trim();
+                        let has_non_zero_frac = trimmed
+                            .split_once('.')
+                            .is_some_and(|(_, f)| f.chars().any(|c| c != '0'));
+                        let is_neg_nonzero = trimmed.starts_with('-')
+                            && trimmed
+                                .bytes()
+                                .skip(1)
+                                .any(|b| b.is_ascii_digit() && b != b'0');
+                        // Reject fractional values or strictly negative values on `xs:nonNegativeInteger`.
+                        if has_non_zero_frac
+                            || (st == dfdl_infoset::DfdlSimpleType::NonNegativeInteger
+                                && is_neg_nonzero)
+                        {
+                            is_valid = false;
                         }
                     }
                 }
             }
+        }
     }
-    is_valid
+    Ok(is_valid)
 }
 
 /// Evaluates a built-in function in the DFDL 1.0 (`dfdl:`) namespace.
@@ -507,336 +513,320 @@ pub(super) fn eval(
     // errors cleanly while `_ => return Ok(None)` signals an unknown function name.
     let inner = || -> DFDLResult<Option<DfdlValue>> {
         let arm_res: DFDLResult<DfdlValue> = match name.local_name.as_str() {
-        // Compute value or content length in `"bits"`, `"bytes"`, or `"characters"`.
-        // Note: `valueLength` and `contentLength` currently share the same scalar
-        // sizing calculation once the evaluated node value is passed in.
-        "valueLength" | "contentLength" => {
-            // Defensive arity check in case `eval` is invoked directly without `arity()` gating.
-            if args.len() != 2 {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
-                    &alloc::format!(
+            // Non-path scalar values are rejected per DFDL 1.0 §18.5.3 (and `Functions.tdml::valueLength_15`
+            // / `contentLength_5`): `dfdl:valueLength` and `dfdl:contentLength` require a path expression.
+            "valueLength" | "contentLength" => {
+                // Defensive arity check in case `eval` is invoked directly without `arity()` gating.
+                if args.len() != 2 {
+                    return Err(DFDLError::new(
+                        DFDLErrorKind::SchemaDefinition,
+                        &alloc::format!(
                         "Schema Definition Error: dfdl:{} requires 2 arguments (node, lengthUnits)",
                         name.local_name
                     ),
+                    ));
+                }
+                // Validate `lengthUnits` first so invalid unit strings still report the unit SDE.
+                let val = get_checked(args, 0)?;
+                let units = format!("{}", get_checked(args, 1)?);
+                let _unit_kind = parse_length_units(&units)?;
+                return Err(DFDLError::new(
+                    DFDLErrorKind::SchemaDefinition,
+                    &format!(
+                        "Schema Definition Error: expected a path expression for dfdl:{}, got {}",
+                        name.local_name,
+                        val.simple_type().display_name()
+                    ),
                 ));
             }
-            // Extract node/value argument and canonicalize the requested length unit.
-            let val = get_checked(args, 0)?;
-            let units = format!("{}", get_checked(args, 1)?);
-            let unit_kind = parse_length_units(&units)?;
-            // Determine whether the context element uses `dfdl:representation="text"`
-            // by inspecting its compiled framing plan; defaults to binary (`false`)
-            // when no schema or framing plan is attached.
-            let is_text_repr = ctx
-                .schema
-                .and_then(|sch| {
-                    // Resolve the final non-empty step's local name to look up its term ID.
-                    let clean = ctx
+            // Validate and decode `%...;` DFDL character entities in a string.
+            // Converts non-string values via their lexical `Display` representation first.
+            "decodeDFDLEntities" => {
+                let arg = get_checked(args, 0)?;
+                let DfdlValue::String(s) = arg else {
+                    return Err(DFDLError::new_static(
+                        DFDLErrorKind::TypeError,
+                        "Type Error: dfdl:decodeDFDLEntities argument must be xs:string",
+                    ));
+                };
+                // Reject malformed, unknown, or raw-delimiter entity syntax before decoding.
+                dfdl_core::expr::properties::validate_decode_dfdl_entities(s)?;
+                // Replace valid DFDL character entities (`%NL;`, `%SP;`, `%#...;`, `%%`) with chars.
+                Ok(DfdlValue::String(
+                    dfdl_core::expr::properties::decode_dfdl_character_entities(s),
+                ))
+            }
+            // Escape control/special characters in a string using DFDL `%...;` entities.
+            "encodeDFDLEntities" => {
+                let arg = get_checked(args, 0)?;
+                let DfdlValue::String(s) = arg else {
+                    return Err(DFDLError::new_static(
+                        DFDLErrorKind::TypeError,
+                        "Type Error: dfdl:encodeDFDLEntities argument must be xs:string",
+                    ));
+                };
+                Ok(DfdlValue::String(
+                    dfdl_core::expr::properties::encode_dfdl_character_entities(s),
+                ))
+            }
+            // Check XSD facets, `fixed`, and primitive numeric bounds for a node or value.
+            "checkConstraints" => {
+                // Match `lib.rs:1374`: 1-arg scalar non-path calls are SDEs (`AUD-F20`).
+                if !args.is_empty() {
+                    return Err(DFDLError::new_static(
+                        DFDLErrorKind::SchemaDefinition,
+                        "Schema Definition Error: dfdl:checkConstraints argument must be a path expression",
+                    ));
+                }
+                // Look up the current context element's materialized value in `ctx.doc` (0-arg form).
+                let target_val = if let Some(val) = ctx
+                    .doc
+                    .and_then(|doc| {
+                        doc.find_element_with_context(ctx.current_path, ctx.occurs_index)
+                    })
+                    .and_then(|elem| match &elem.state {
+                        // Extract element value for 0-arg calls; missing values (e.g., forward/self
+                        // references during unparsing) trigger a retryable suspension below.
+                        ElementState::Value(val) => Some(val.clone()),
+                        _ => None,
+                    }) {
+                    val
+                } else {
+                    // Element does not have a value yet: raise a retryable suspension error
+                    // (`NodeHasNoValue`) so unparsing/validation can resume once populated.
+                    let elem_name = ctx
                         .current_path
                         .last_step()
-                        .map(|s| s.local_name())
-                        .filter(|s| !s.is_empty())?;
-                    let tid = sch.find_term_by_name(clean)?;
-                    Some(
-                        sch.framing_plan(tid)?.representation
-                            == dfdl_core::schema::types::Representation::Text,
-                    )
-                })
-                .unwrap_or(false);
-            // Character-unit lengths count Unicode scalar values (`chars().count()`),
-            // returning immediately rather than converting through `byte_len`.
-            if unit_kind == "characters" {
-                match val {
-                    // Strings always have an exact character count regardless of representation.
-                    DfdlValue::String(s) => {
-                        return Ok(Some(DfdlValue::Long(s.chars().count() as i64)));
-                    }
-                    // HexBinary has no character length; other text-represented values measure their formatted text.
-                    _ if is_text_repr && !matches!(val, DfdlValue::HexBinary(_)) => {
-                        return Ok(Some(DfdlValue::Long(format!("{}", val).chars().count() as i64)));
-                    }
-                    // Binary non-string values fall through to byte/bit sizing below.
-                    _ => {}
-                }
-            }
-            // Compute byte length: UTF-8/raw bytes for strings/hexBinary, formatted text when
-            // `is_text_repr` holds, or fixed binary primitive widths (1, 2, 4, 8 bytes).
-            let byte_len = match val {
-                // `xs:string`: UTF-8 byte count.
-                DfdlValue::String(s) => s.len(),
-                // `xs:hexBinary`: raw octet length.
-                DfdlValue::HexBinary(b) => b.len(),
-                // Text-represented scalars: byte length of their lexical formatted representation.
-                _ if is_text_repr => format!("{}", val).len(),
-                // 8-bit binary primitives (`xs:byte`, `xs:unsignedByte`, `xs:boolean`).
-                DfdlValue::Byte(_) | DfdlValue::UnsignedByte(_) | DfdlValue::Boolean(_) => 1,
-                // 16-bit binary primitives (`xs:short`, `xs:unsignedShort`).
-                DfdlValue::Short(_) | DfdlValue::UnsignedShort(_) => 2,
-                // 32-bit binary primitives (`xs:int`, `xs:unsignedInt`, `xs:float`).
-                DfdlValue::Int(_) | DfdlValue::UnsignedInt(_) | DfdlValue::Float(_) => 4,
-                // 64-bit binary primitives (`xs:long`, `xs:unsignedLong`, `xs:double`).
-                DfdlValue::Long(_) | DfdlValue::UnsignedLong(_) | DfdlValue::Double(_) => 8,
-                // Fallback for `Decimal`, `Date`, `Time`, `DateTime`, etc.: formatted byte length.
-                _ => format!("{}", val).len(),
-            };
-            // Convert bytes to bits via saturating multiply when `"bits"` was requested;
-            // otherwise return `byte_len` directly as `xs:long`.
-            match unit_kind {
-                "bits" => Ok(DfdlValue::Long((byte_len.saturating_mul(8)) as i64)),
-                _ => Ok(DfdlValue::Long(byte_len as i64)),
-            }
-        }
-        // Validate and decode `%...;` DFDL character entities in a string.
-        // Converts non-string values via their lexical `Display` representation first.
-        "decodeDFDLEntities" => {
-            let arg = get_checked(args, 0)?;
-            let s = format!("{}", arg);
-            // Reject malformed, unknown, or raw-delimiter entity syntax before decoding.
-            dfdl_core::expr::properties::validate_decode_dfdl_entities(&s)?;
-            // Replace valid DFDL character entities (`%NL;`, `%SP;`, `%#...;`, `%%`) with chars.
-            Ok(DfdlValue::String(
-                dfdl_core::expr::properties::decode_dfdl_character_entities(&s),
-            ))
-        }
-        // Escape control/special characters in a string using DFDL `%...;` entities.
-        // Literal `'%'` characters are doubled to `"%%"` so round-tripping through
-        // `decodeDFDLEntities` preserves the original string.
-        "encodeDFDLEntities" => {
-            let arg = get_checked(args, 0)?;
-            let s = format!("{}", arg);
-            Ok(DfdlValue::String(
-                dfdl_core::expr::properties::encode_dfdl_character_entities(&s),
-            ))
-        }
-        // Check XSD facets, `fixed`, and primitive numeric bounds for a node or value.
-        "checkConstraints" => {
-            // Use the explicit argument when provided (1-arg form); otherwise look up
-            // the current context element's materialized value in `ctx.doc` (0-arg form).
-            let target_val = if let Some(arg) = args.first() {
-                arg.clone()
-            } else if let Some(val) = ctx
-                .doc
-                .and_then(|doc| doc.find_element_with_context(ctx.current_path, ctx.occurs_index))
-                .and_then(|elem| match &elem.state {
-                    // Extract element value for 0-arg calls; missing values (e.g., forward/self
-                    // references during unparsing) trigger a retryable suspension below.
-                    ElementState::Value(val) => Some(val.clone()),
-                    _ => None,
-                })
-            {
-                val
-            } else {
-                // Element does not have a value yet: raise a retryable suspension error
-                // (`NodeHasNoValue`) so unparsing/validation can resume once populated.
-                let elem_name = ctx
-                    .current_path
-                    .last_step()
-                    .map(|s| s.raw_target())
-                    .unwrap_or("");
-                let msg = alloc::format!(
+                        .map(|s| s.raw_target())
+                        .unwrap_or("");
+                    let msg = alloc::format!(
                     "Expression Evaluation Error: Self referencing element '{}' does not have a value",
                     elem_name
                 );
-                return Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg)
-                    .with_code(dfdl_types::error::DFDLErrorCode::NodeHasNoValue)
-                    .into_suspension_retryable());
-            };
-            let target_path = ctx.current_path;
-            // Locate the schema term by full path first, falling back to a local-name
-            // scan across `terms_iter()` when the runtime path differs from schema nesting.
-            if let Some(sch) = ctx.schema {
-                let term_opt = sch.find_term_by_path(target_path).or_else(|| {
-                    target_path
-                        .last_step()
-                        .map(|s| s.local_name())
-                        .and_then(|last_name| {
-                            sch.terms_iter()
-                                .find(|t| t.name.local_name.as_str() == last_name)
-                        })
-                });
-                // Delegate facet, `fixed`, and integer-range checks to `check_term_constraints`.
-                if let Some(term) = term_opt {
-                    return Ok(Some(DfdlValue::Boolean(check_term_constraints(
-                        sch,
-                        term,
-                        &target_val,
-                    ))));
+                    return Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg)
+                        .with_code(dfdl_types::error::DFDLErrorCode::NodeHasNoValue)
+                        .into_suspension_retryable());
+                };
+                let target_path = ctx.current_path;
+                // Locate the schema term by full path first, falling back to a local-name
+                // scan across `terms_iter()` when the runtime path differs from schema nesting.
+                if let Some(sch) = ctx.schema {
+                    let term_opt = sch.find_term_by_path(target_path).or_else(|| {
+                        target_path
+                            .last_step()
+                            .map(|s| s.local_name())
+                            .and_then(|last_name| {
+                                sch.terms_iter()
+                                    .find(|t| t.name.local_name.as_str() == last_name)
+                            })
+                    });
+                    // Delegate facet, `fixed`, and integer-range checks to `check_term_constraints`.
+                    if let Some(term) = term_opt {
+                        return Ok(Some(DfdlValue::Boolean(check_term_constraints(
+                            sch,
+                            term,
+                            &target_val,
+                        )?)));
+                    }
                 }
+                // Without a matching schema term in scope (e.g., standalone expression tests),
+                // there are no schema facets or `fixed` restrictions to fail, so constraints pass.
+                Ok(DfdlValue::Boolean(true))
             }
-            // Without a matching schema term in scope (e.g., standalone expression tests),
-            // there are no schema facets or `fixed` restrictions to fail, so constraints pass.
-            Ok(DfdlValue::Boolean(true))
-        }
-        // Return the 1-based index of the current array element occurrence (`xs:long`).
-        "occursIndex" => {
-            // DFDL §18.5.3 forbids calling `dfdl:occursIndex()` outside an array context.
-            if !ctx.in_array_context {
-                return Err(DFDLError::new_static(
+            // Return the 1-based index of the current array element occurrence (`xs:long`).
+            "occursIndex" => {
+                // DFDL §18.5.3 forbids calling `dfdl:occursIndex()` outside an array context.
+                if !ctx.in_array_context {
+                    return Err(DFDLError::new_static(
                     DFDLErrorKind::SchemaDefinition,
                     "Schema Definition Error: dfdl:occursIndex() cannot be called outside an array",
                 ));
+                }
+                // `ctx.occurs_index` is already 1-based; widen `usize` to `i64` for `xs:long`.
+                Ok(DfdlValue::Long(ctx.occurs_index as i64))
             }
-            // `ctx.occurs_index` is already 1-based; widen `usize` to `i64` for `xs:long`.
-            Ok(DfdlValue::Long(ctx.occurs_index as i64))
-        }
-        // Test whether `args[0]` lies within `[args[1], args[2]]` (inclusive) or `(args[1], args[2])` (exclusive).
-        "checkRangeInclusive" | "checkRangeExclusive" => {
-            // Unpack value (`a0`), lower bound (`a1`), and upper bound (`a2`).
-            let a0 = get_checked(args, 0)?;
-            let a1 = get_checked(args, 1)?;
-            let a2 = get_checked(args, 2)?;
-            // All three arguments (value, lower bound, upper bound) must have numeric simple types.
-            if !a0.simple_type().is_numeric()
-                || !a1.simple_type().is_numeric()
-                || !a2.simple_type().is_numeric()
-            {
-                let msg = alloc::format!(
+            // Test whether `args[0]` lies within `[args[1], args[2]]` (inclusive) or `(args[1], args[2])` (exclusive).
+            "checkRangeInclusive" | "checkRangeExclusive" => {
+                // Unpack value (`a0`), lower bound (`a1`), and upper bound (`a2`).
+                let a0 = get_checked(args, 0)?;
+                let a1 = get_checked(args, 1)?;
+                let a2 = get_checked(args, 2)?;
+                // All three arguments (value, lower bound, upper bound) must have numeric simple types.
+                if !a0.simple_type().is_numeric()
+                    || !a1.simple_type().is_numeric()
+                    || !a2.simple_type().is_numeric()
+                {
+                    let msg = alloc::format!(
                     "Schema Definition Error: Cannot call dfdl:{} with non-numeric types: {}, {}, {}",
                     name.local_name,
                     a0.type_name(),
                     a1.type_name(),
                     a2.type_name()
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                }
+                // Delegate comparisons to `operators::eval_cmp` so cross-type numeric promotion
+                // (e.g., `Int` vs `Decimal` vs `Double`) matches standard DFDL comparison rules.
+                if name.local_name == "checkRangeInclusive" {
+                    // Inclusive lower bound: `a0 >= a1` (ordering is not `Less`).
+                    let ge = crate::operators::eval_cmp(">=", a0.clone(), a1.clone(), |o| {
+                        o != core::cmp::Ordering::Less
+                    })?;
+                    // Inclusive upper bound: `a0 <= a2` (ordering is not `Greater`).
+                    let le = crate::operators::eval_cmp("<=", a0.clone(), a2.clone(), |o| {
+                        o != core::cmp::Ordering::Greater
+                    })?;
+                    // Both bounds must evaluate to `true` (e.g. `NaN` comparisons evaluate to `false`).
+                    Ok(DfdlValue::Boolean(
+                        ge == DfdlValue::Boolean(true) && le == DfdlValue::Boolean(true),
+                    ))
+                } else {
+                    // Exclusive lower bound: `a0 > a1` (ordering is strictly `Greater`).
+                    let gt = crate::operators::eval_cmp(">", a0.clone(), a1.clone(), |o| {
+                        o == core::cmp::Ordering::Greater
+                    })?;
+                    // Exclusive upper bound: `a0 < a2` (ordering is strictly `Less`).
+                    let lt = crate::operators::eval_cmp("<", a0.clone(), a2.clone(), |o| {
+                        o == core::cmp::Ordering::Less
+                    })?;
+                    // Both strict inequalities must hold simultaneously.
+                    Ok(DfdlValue::Boolean(
+                        gt == DfdlValue::Boolean(true) && lt == DfdlValue::Boolean(true),
+                    ))
+                }
             }
-            // Delegate comparisons to `operators::eval_cmp` so cross-type numeric promotion
-            // (e.g., `Int` vs `Decimal` vs `Double`) matches standard DFDL comparison rules.
-            if name.local_name == "checkRangeInclusive" {
-                // Inclusive lower bound: `a0 >= a1` (ordering is not `Less`).
-                let ge = crate::operators::eval_cmp(
-                    ">=",
-                    a0.clone(),
-                    a1.clone(),
-                    |o| o != core::cmp::Ordering::Less,
-                )?;
-                // Inclusive upper bound: `a0 <= a2` (ordering is not `Greater`).
-                let le = crate::operators::eval_cmp(
-                    "<=",
-                    a0.clone(),
-                    a2.clone(),
-                    |o| o != core::cmp::Ordering::Greater,
-                )?;
-                // Both bounds must evaluate to `true` (e.g. `NaN` comparisons evaluate to `false`).
-                Ok(DfdlValue::Boolean(
-                    ge == DfdlValue::Boolean(true) && le == DfdlValue::Boolean(true),
-                ))
-            } else {
-                // Exclusive lower bound: `a0 > a1` (ordering is strictly `Greater`).
-                let gt = crate::operators::eval_cmp(
-                    ">",
-                    a0.clone(),
-                    a1.clone(),
-                    |o| o == core::cmp::Ordering::Greater,
-                )?;
-                // Exclusive upper bound: `a0 < a2` (ordering is strictly `Less`).
-                let lt = crate::operators::eval_cmp(
-                    "<",
-                    a0.clone(),
-                    a2.clone(),
-                    |o| o == core::cmp::Ordering::Less,
-                )?;
-                // Both strict inequalities must hold simultaneously.
-                Ok(DfdlValue::Boolean(
-                    gt == DfdlValue::Boolean(true) && lt == DfdlValue::Boolean(true),
-                ))
+            // Predicate checking whether `args[0]` (`xs:string`) contains unescaped `%...;` DFDL entities.
+            "containsDFDLEntities" => {
+                let arg = get_checked(args, 0)?;
+                let DfdlValue::String(s) = arg else {
+                    return Err(DFDLError::new_static(
+                        DFDLErrorKind::TypeError,
+                        "Type Error: dfdl:containsDFDLEntities argument must be xs:string",
+                    ));
+                };
+                Ok(DfdlValue::Boolean(contains_dfdl_entities_str(s)))
             }
-        }
-        // Predicate checking whether `args[0]` contains unescaped `%...;` DFDL entities.
-        "containsDFDLEntities" => {
-            let arg = get_checked(args, 0)?;
-            let s = alloc::format!("{}", arg);
-            Ok(DfdlValue::Boolean(contains_dfdl_entities_str(&s)))
-        }
-        // Delegate dynamic property lookup to `#[inline(never)]` helper to bound stack usage.
-        "property" => eval_dfdl_property(args, ctx),
-        // Extract ISO-8601 timezone offset from an `xs:dateTime` value (`""` if unzoned).
-        // `extract_date_str` rejects `Date` / `Time` / non-calendar arguments with SDE.
-        "timeZoneFromDateTime" => {
-            let mut buf = dfdl_infoset::IsoStackBuf::new();
-            let s = extract_date_str_in(get_checked(args, 0)?, "DateTime", &mut buf)?;
-            Ok(DfdlValue::String(extract_calendar_tz_suffix(s)))
-        }
-        // Extract ISO-8601 timezone offset from an `xs:time` value (`""` if unzoned).
-        // `extract_date_str_in` rejects `Date` / `DateTime` / non-calendar arguments with SDE.
-        "timeZoneFromTime" => {
-            let mut buf = dfdl_infoset::IsoStackBuf::new();
-            let s = extract_date_str_in(get_checked(args, 0)?, "Time", &mut buf)?;
-            Ok(DfdlValue::String(extract_calendar_tz_suffix(s)))
-        }
-        // Extract ISO-8601 timezone offset from an `xs:date` value (`""` if unzoned).
-        // `extract_date_str_in` rejects `Time` / `DateTime` / non-calendar arguments with SDE.
-        "timeZoneFromDate" => {
-            let mut buf = dfdl_infoset::IsoStackBuf::new();
-            let s = extract_date_str_in(get_checked(args, 0)?, "Date", &mut buf)?;
-            Ok(DfdlValue::String(extract_calendar_tz_suffix(s)))
-        }
-        // DFDL §18.5.4 integer constructors (`is_dfdl_ns = true` enables `'x'`-prefixed hex literals).
-        // Unlike `xs:*` casts, `'x'`-prefixed hex strings are parsed as big-endian
-        // unsigned/two's-complement bit patterns bounded by `size_of::<T>() * 2` hex digits
-        // (`MaxHexDigitsExceeded` on overflow), and runtime range/syntax errors use `proc_kind`.
-        // Cast argument to `xs:int` (32-bit signed, up to 8 hex digits).
-        "int" => {
-            let arg = get_checked(args, 0)?;
-            cast_to_int!(arg, "int", i32, Int, proc_kind, proc_pfx, true)
-        }
-        // Cast argument to `xs:long` (64-bit signed, up to 16 hex digits).
-        "long" => {
-            let arg = get_checked(args, 0)?;
-            cast_to_int!(arg, "long", i64, Long, proc_kind, proc_pfx, true)
-        }
-        // Cast argument to `xs:short` (16-bit signed, up to 4 hex digits).
-        "short" => {
-            let arg = get_checked(args, 0)?;
-            cast_to_int!(arg, "short", i16, Short, proc_kind, proc_pfx, true)
-        }
-        // Cast argument to `xs:byte` (8-bit signed, up to 2 hex digits).
-        "byte" => {
-            let arg = get_checked(args, 0)?;
-            cast_to_int!(arg, "byte", i8, Byte, proc_kind, proc_pfx, true)
-        }
-        // Cast argument to `xs:unsignedByte` (8-bit unsigned, up to 2 hex digits).
-        "unsignedByte" => {
-            let arg = get_checked(args, 0)?;
-            cast_to_int!(arg, "unsignedByte", u8, UnsignedByte, proc_kind, proc_pfx, true)
-        }
-        // Cast argument to `xs:unsignedShort` (16-bit unsigned, up to 4 hex digits).
-        "unsignedShort" => {
-            let arg = get_checked(args, 0)?;
-            cast_to_int!(arg, "unsignedShort", u16, UnsignedShort, proc_kind, proc_pfx, true)
-        }
-        // Cast argument to `xs:unsignedInt` (32-bit unsigned, up to 8 hex digits).
-        "unsignedInt" => {
-            let arg = get_checked(args, 0)?;
-            cast_to_int!(arg, "unsignedInt", u32, UnsignedInt, proc_kind, proc_pfx, true)
-        }
-        // Cast argument to `xs:unsignedLong` (64-bit unsigned, up to 16 hex digits).
-        "unsignedLong" => {
-            let arg = get_checked(args, 0)?;
-            cast_to_int!(arg, "unsignedLong", u64, UnsignedLong, proc_kind, proc_pfx, true)
-        }
-        // Cast argument to `xs:hexBinary` (`is_xsd = false` allows integer-to-big-endian bytes):
-        // fixed unsigned types emit full width, `Int`/`Long`/`Decimal` emit minimal signed
-        // two's-complement bytes, and strings require an even count of ASCII hex digits.
-        "hexBinary" => {
-            let arg = get_checked(args, 0)?;
-            eval_hex_binary_cast(arg, false, proc_kind, proc_pfx)
-        }
-        // Inspect bit `$bitPos` (`1..=8`, 1-based LSB-first) of an unsigned-byte integer value.
-        "testBit" => {
-            // Defensive arity check when `eval` is called outside `arity()` pre-validation.
-            if args.len() != 2 {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
-                    "Schema Definition Error: dfdl:testBit requires 2 arguments",
-                ));
+            // Delegate dynamic property lookup to `#[inline(never)]` helper to bound stack usage.
+            "property" => eval_dfdl_property(args, ctx),
+            // Extract ISO-8601 timezone offset from an `xs:dateTime` value (`""` if unzoned).
+            // `extract_date_str` rejects `Date` / `Time` / non-calendar arguments with SDE.
+            "timeZoneFromDateTime" => {
+                let mut buf = dfdl_infoset::IsoStackBuf::new();
+                let s = extract_date_str_in(get_checked(args, 0)?, "DateTime", &mut buf)?;
+                Ok(DfdlValue::String(extract_calendar_tz_suffix(s)))
             }
-            // `data_arg` is the byte value `[0..=255]`; `pos_arg` is the 1-based bit index `[1..=8]`.
-            let data_arg = get_checked(args, 0)?;
-            let pos_arg = get_checked(args, 1)?;
-            // Extract integral value for `$data`; accept all signed/unsigned integer variants
-            // as well as integer-valued `Decimal` strings (without `'.'`), rejecting floats and strings.
-            let data_i128 = match data_arg {
+            // Extract ISO-8601 timezone offset from an `xs:time` value (`""` if unzoned).
+            // `extract_date_str_in` rejects `Date` / `DateTime` / non-calendar arguments with SDE.
+            "timeZoneFromTime" => {
+                let mut buf = dfdl_infoset::IsoStackBuf::new();
+                let s = extract_date_str_in(get_checked(args, 0)?, "Time", &mut buf)?;
+                Ok(DfdlValue::String(extract_calendar_tz_suffix(s)))
+            }
+            // Extract ISO-8601 timezone offset from an `xs:date` value (`""` if unzoned).
+            // `extract_date_str_in` rejects `Time` / `DateTime` / non-calendar arguments with SDE.
+            "timeZoneFromDate" => {
+                let mut buf = dfdl_infoset::IsoStackBuf::new();
+                let s = extract_date_str_in(get_checked(args, 0)?, "Date", &mut buf)?;
+                Ok(DfdlValue::String(extract_calendar_tz_suffix(s)))
+            }
+            // DFDL §18.5.4 integer constructors (`is_dfdl_ns = true` enables `'x'`-prefixed hex literals).
+            // Unlike `xs:*` casts, `'x'`-prefixed hex strings are parsed as big-endian
+            // unsigned/two's-complement bit patterns bounded by `size_of::<T>() * 2` hex digits
+            // (`MaxHexDigitsExceeded` on overflow), and runtime range/syntax errors use `proc_kind`.
+            // Cast argument to `xs:int` (32-bit signed, up to 8 hex digits).
+            "int" => {
+                let arg = get_checked(args, 0)?;
+                cast_to_int!(arg, "int", i32, Int, proc_kind, proc_pfx, true)
+            }
+            // Cast argument to `xs:long` (64-bit signed, up to 16 hex digits).
+            "long" => {
+                let arg = get_checked(args, 0)?;
+                cast_to_int!(arg, "long", i64, Long, proc_kind, proc_pfx, true)
+            }
+            // Cast argument to `xs:short` (16-bit signed, up to 4 hex digits).
+            "short" => {
+                let arg = get_checked(args, 0)?;
+                cast_to_int!(arg, "short", i16, Short, proc_kind, proc_pfx, true)
+            }
+            // Cast argument to `xs:byte` (8-bit signed, up to 2 hex digits).
+            "byte" => {
+                let arg = get_checked(args, 0)?;
+                cast_to_int!(arg, "byte", i8, Byte, proc_kind, proc_pfx, true)
+            }
+            // Cast argument to `xs:unsignedByte` (8-bit unsigned, up to 2 hex digits).
+            "unsignedByte" => {
+                let arg = get_checked(args, 0)?;
+                cast_to_int!(
+                    arg,
+                    "unsignedByte",
+                    u8,
+                    UnsignedByte,
+                    proc_kind,
+                    proc_pfx,
+                    true
+                )
+            }
+            // Cast argument to `xs:unsignedShort` (16-bit unsigned, up to 4 hex digits).
+            "unsignedShort" => {
+                let arg = get_checked(args, 0)?;
+                cast_to_int!(
+                    arg,
+                    "unsignedShort",
+                    u16,
+                    UnsignedShort,
+                    proc_kind,
+                    proc_pfx,
+                    true
+                )
+            }
+            // Cast argument to `xs:unsignedInt` (32-bit unsigned, up to 8 hex digits).
+            "unsignedInt" => {
+                let arg = get_checked(args, 0)?;
+                cast_to_int!(
+                    arg,
+                    "unsignedInt",
+                    u32,
+                    UnsignedInt,
+                    proc_kind,
+                    proc_pfx,
+                    true
+                )
+            }
+            // Cast argument to `xs:unsignedLong` (64-bit unsigned, up to 16 hex digits).
+            "unsignedLong" => {
+                let arg = get_checked(args, 0)?;
+                cast_to_int!(
+                    arg,
+                    "unsignedLong",
+                    u64,
+                    UnsignedLong,
+                    proc_kind,
+                    proc_pfx,
+                    true
+                )
+            }
+            // Cast argument to `xs:hexBinary` (`is_xsd = false` allows integer-to-big-endian bytes):
+            // fixed unsigned types emit full width, `Int`/`Long`/`Decimal` emit minimal signed
+            // two's-complement bytes, and strings require an even count of ASCII hex digits.
+            "hexBinary" => {
+                let arg = get_checked(args, 0)?;
+                eval_hex_binary_cast(arg, false, proc_kind, proc_pfx)
+            }
+            // Inspect bit `$bitPos` (`1..=8`, 1-based LSB-first) of an unsigned-byte integer value.
+            "testBit" => {
+                // Defensive arity check when `eval` is called outside `arity()` pre-validation.
+                if args.len() != 2 {
+                    return Err(DFDLError::new_static(
+                        DFDLErrorKind::SchemaDefinition,
+                        "Schema Definition Error: dfdl:testBit requires 2 arguments",
+                    ));
+                }
+                // `data_arg` is the byte value `[0..=255]`; `pos_arg` is the 1-based bit index `[1..=8]`.
+                let data_arg = get_checked(args, 0)?;
+                let pos_arg = get_checked(args, 1)?;
+                // Extract integral value for `$data`; accept all signed/unsigned integer variants
+                // as well as integer-valued `Decimal` strings (without `'.'`), rejecting floats and strings.
+                let data_i128 = match data_arg {
                 // Signed and unsigned fixed-width integers widen losslessly to `i128`.
                 DfdlValue::Byte(v) => i128::from(*v),
                 DfdlValue::UnsignedByte(v) => i128::from(*v),
@@ -869,71 +859,73 @@ pub(super) fn eval(
                     ));
                 }
             };
-            // `$data` must fit in `[0..=255]` (`xs:unsignedByte`); out-of-range is a runtime processing error.
-            let byte_u8 = if (0..=255).contains(&data_i128) {
-                data_i128 as u8
-            } else {
-                return Err(DFDLError::new(
+                // `$data` must fit in `[0..=255]` (`xs:unsignedByte`); out-of-range is a runtime processing error.
+                let byte_u8 = if (0..=255).contains(&data_i128) {
+                    data_i128 as u8
+                } else {
+                    return Err(DFDLError::new(
                     proc_kind,
                     &format!(
                         "{}: dfdl:testBit argument 1 value {} is out of unsignedByte range (0..=255)",
                         proc_pfx, data_i128
                     ),
                 ));
-            };
-            // Extract integral `$bitPos`; strings and fractional decimals are explicitly rejected
-            // even though `as_i128()` could otherwise parse numeric strings.
-            let pos = match pos_arg {
-                // Reject `xs:string` positions even if lexically numeric.
-                DfdlValue::String(_) => None,
-                // Accept `xs:decimal` only when it has no fractional decimal point.
-                DfdlValue::Decimal(s) => {
-                    let t = s.trim();
-                    if t.contains('.') {
-                        None
-                    } else {
-                        t.parse::<i128>().ok()
+                };
+                // Extract integral `$bitPos`; strings and fractional decimals are explicitly rejected
+                // even though `as_i128()` could otherwise parse numeric strings.
+                let pos = match pos_arg {
+                    // Reject `xs:string` positions even if lexically numeric.
+                    DfdlValue::String(_) => None,
+                    // Accept `xs:decimal` only when it has no fractional decimal point.
+                    DfdlValue::Decimal(s) => {
+                        let t = s.trim();
+                        if t.contains('.') {
+                            None
+                        } else {
+                            t.parse::<i128>().ok()
+                        }
                     }
+                    // All integer variants (`Byte`..`UnsignedLong`) convert via `as_i128()`; floats yield `None`.
+                    _ => pos_arg.as_i128(),
                 }
-                // All integer variants (`Byte`..`UnsignedLong`) convert via `as_i128()`; floats yield `None`.
-                _ => pos_arg.as_i128(),
-            }
-            .ok_or_else(|| {
-                DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
-                    "Schema Definition Error: dfdl:testBit $bitPos must be an integer",
-                )
-            })?;
-            // Enforce 1-based single-byte bit position bounds `[1..=8]`.
-            if !(1..=8).contains(&pos) {
-                return Err(DFDLError::new(
+                .ok_or_else(|| {
+                    DFDLError::new_static(
+                        DFDLErrorKind::SchemaDefinition,
+                        "Schema Definition Error: dfdl:testBit $bitPos must be an integer",
+                    )
+                })?;
+                // Enforce 1-based single-byte bit position bounds `[1..=8]`.
+                if !(1..=8).contains(&pos) {
+                    return Err(DFDLError::new(
                     DFDLErrorKind::SchemaDefinition,
                     &format!(
                         "Schema Definition Error: dfdl:testBit $bitPos must be between 1 and 8 (inclusive). Was {}",
                         pos
                     ),
                 ));
+                }
+                // Convert 1-based `pos` (`1..=8`) to 0-based bit shift (`0..=7`, LSB-first)
+                // using `saturating_sub` to avoid underflow, then isolate bit 0.
+                let shift = (pos as u32).saturating_sub(1);
+                Ok(DfdlValue::Boolean(((byte_u8 >> shift) & 1) != 0))
             }
-            // Convert 1-based `pos` (`1..=8`) to 0-based bit shift (`0..=7`, LSB-first)
-            // using `saturating_sub` to avoid underflow, then isolate bit 0.
-            let shift = (pos as u32).saturating_sub(1);
-            Ok(DfdlValue::Boolean(((byte_u8 >> shift) & 1) != 0))
-        }
-        // Pack 8 individual bit arguments (`0` or `1`) into a single `xs:unsignedByte`.
-        // Argument `idx` (`0..=7`) controls bit `1u8 << idx` (`idx = 0` is LSB `0x01`, `idx = 7` is MSB `0x80`).
-        "setBits" => {
-            // Defensive arity check when `eval` is called outside `arity()` pre-validation.
-            if args.len() != 8 {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
-                    "Schema Definition Error: dfdl:setBits requires 8 arguments",
-                ));
-            }
-            // Accumulator for the resulting 8-bit unsigned byte.
-            let mut acc: u8 = 0;
-            for (idx, a) in args.iter().enumerate() {
-                // Parse each bit argument as an integer; reject strings, floats, and fractional decimals.
-                let b = match a {
+            // Pack 8 individual bit arguments (`0` or `1`) into a single `xs:unsignedByte`.
+            // Argument `idx` (`0..=7`) controls bit `1u8 << idx` (`idx = 0` is LSB `0x01`, `idx = 7` is MSB `0x80`).
+            "setBits" => {
+                // Defensive arity check when `eval` is called outside `arity()` pre-validation.
+                if args.len() != 8 {
+                    return Err(DFDLError::new_static(
+                        DFDLErrorKind::SchemaDefinition,
+                        "Schema Definition Error: dfdl:setBits requires 8 arguments",
+                    ));
+                }
+                // Accumulator for the resulting 8-bit unsigned byte.
+                let mut acc: u8 = 0;
+                for (idx, a) in args.iter().enumerate() {
+                    // Parse each bit argument as `xs:boolean` (DFDL §18.5.3 Table 66) or integer `0`/`1`
+                    // (Apache Daffodil TDML compatibility: `setBits_0`, `setBits_2`).
+                    let b = match a {
+                    DfdlValue::Boolean(flag) => i128::from(*flag),
                     // Integer variants convert losslessly to `i128`.
                     DfdlValue::Byte(v) => i128::from(*v),
                     DfdlValue::UnsignedByte(v) => i128::from(*v),
@@ -960,25 +952,25 @@ pub(super) fn eval(
                         ));
                     }
                 };
-                // Enforce `{0, 1}` domain per bit argument (diagnostics report 1-based bit index).
-                if b != 0 && b != 1 {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
-                        &format!(
+                    // Enforce `{0, 1}` domain per bit argument (diagnostics report 1-based bit index).
+                    if b != 0 && b != 1 {
+                        return Err(DFDLError::new(
+                            DFDLErrorKind::SchemaDefinition,
+                            &format!(
                             "Schema Definition Error: dfdl:setBits bit {} must be 0 or 1, got {}",
                             idx.saturating_add(1),
                             b
                         ),
-                    ));
+                        ));
+                    }
+                    // Set bit `idx` (`0..=7`) when the bit argument equals `1`.
+                    if b == 1 {
+                        acc |= 1u8 << (idx as u32);
+                    }
                 }
-                // Set bit `idx` (`0..=7`) when the bit argument equals `1`.
-                if b == 1 {
-                    acc |= 1u8 << (idx as u32);
-                }
+                // Return the packed octet as `xs:unsignedByte`.
+                Ok(DfdlValue::UnsignedByte(acc))
             }
-            // Return the packed octet as `xs:unsignedByte`.
-            Ok(DfdlValue::UnsignedByte(acc))
-        }
             // Unrecognized `dfdl:` function name; let dispatcher report unsupported function.
             _ => return Ok(None),
         };

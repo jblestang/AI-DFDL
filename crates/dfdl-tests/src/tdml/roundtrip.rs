@@ -65,8 +65,8 @@ use dfdl_core::io::sink::VecByteSink;
 use dfdl_core::io::source::SliceByteSource;
 use dfdl_core::io::traits::{BitOrder, ByteOrder};
 use dfdl_parser::ParserEngine;
+use dfdl_sir::SemanticSchema;
 use dfdl_unparser::UnparserEngine;
-use dfdl_core::schema::SemanticSchema;
 
 use super::upstream_defects::{
     find_stale_expected_infoset, is_upstream_defect, matches_upstream_defect, UpstreamDefectKind,
@@ -143,7 +143,7 @@ pub(super) struct RoundtripContext<'a> {
     pub(super) tc: &'a TdmlTestCase,
     /// Compiled DFDL schema used to instantiate round-trip engines and schema-aware XML checks.
     pub(super) schema: &'a SemanticSchema,
-/// External DFDL variable `(name, value)` bindings applied to every round-trip pass.
+    /// External DFDL variable `(name, value)` bindings applied to every round-trip pass.
     ///
     /// Corresponds to `<tdml:defineConfig>` / test-level `<dfdl:defineVariable>` bindings.
     pub(super) ext_bindings: &'a [(String, String)],
@@ -155,6 +155,11 @@ pub(super) struct RoundtripContext<'a> {
     ///
     /// Must mirror the Pass 1 parser setting so XPath expressions behave identically on re-parse.
     pub(super) allow_expression_result_coercion: bool,
+    /// Whether `xs:dateTime` millisecond truncation is enabled on re-parse engines and verification.
+    pub(super) truncate_datetime_to_millis: bool,
+    /// `true` when `truncate_datetime_to_millis` was auto-enabled for a cataloged upstream
+    /// Daffodil ICU4J millisecond-truncation fixture (reported under `report.xfailed`).
+    pub(super) auto_millis_defect: bool,
     /// `true` when the expected document uses `LeastSignificantBitFirst` tail-bit ordering.
     pub(super) is_lsbf: bool,
     /// `true` when unparsed sub-byte output may match an 8-bit-padded TDML `<document>` fixture.
@@ -200,7 +205,11 @@ impl TdmlRunner {
         tc.document_bit_order
             .as_deref()
             // Inspect the final part because trailing partial-byte padding sits at the end.
-            .or_else(|| tc.document_parts.last().and_then(|p| p.bit_order.as_deref()))
+            .or_else(|| {
+                tc.document_parts
+                    .last()
+                    .and_then(|p| p.bit_order.as_deref())
+            })
             .map(|bo| bo == "LSBFirst")
             .unwrap_or_else(|| {
                 // Fall back to the compiled root element's framing when TDML omits bitOrder.
@@ -306,6 +315,7 @@ impl TdmlRunner {
         ext_bindings: &[(String, String)],
         escalate_warnings: bool,
         allow_expression_result_coercion: bool,
+        truncate_datetime_to_millis: bool,
     ) -> Result<(InfosetDocument, Vec<String>), DFDLError> {
         // Wrap the unparsed byte buffer in an in-memory byte source for BitReader.
         let rt_src = SliceByteSource::new(bytes);
@@ -325,8 +335,9 @@ impl TdmlRunner {
         // Secondary round-trip passes run unvalidated; Pass 1 already verified validation errors.
         rt_parser.set_validation_mode(dfdl_core::kernel::ValidationMode::Off);
         rt_parser.set_escalate_warnings(escalate_warnings);
-        // Preserve expression result coercion compatibility mode configured for the test suite.
+        // Preserve expression result coercion and millisecond-truncation tunables on re-parse.
         rt_parser.set_allow_expression_result_coercion(allow_expression_result_coercion);
+        rt_parser.set_truncate_datetime_to_millis(truncate_datetime_to_millis);
         // Validation is disabled above, so discard the empty validation diagnostic vector.
         let (rt_doc, _) = rt_parser.parse_document_with_diagnostics()?;
         let rt_warnings = rt_parser.warnings().to_vec();
@@ -543,7 +554,7 @@ impl TdmlRunner {
         let schema = ctx.schema;
         let rt_mode = RoundTripMode::from_attr(tc.round_trip.as_deref());
         let mut outcome_failure: Option<String> = None;
-        let mut used_xfailed = false;
+        let mut used_xfailed = ctx.auto_millis_defect;
 
         // Three-pass parser verification: Pass 1b unparse(out1) -> Pass 2 reparse(doc2) ->
         // verify doc2 == expected_xml -> Pass 2b unparse(out2) -> verify out2 == out1.
@@ -570,6 +581,7 @@ impl TdmlRunner {
                         ctx.ext_bindings,
                         ctx.escalate_warnings,
                         ctx.allow_expression_result_coercion,
+                        ctx.truncate_datetime_to_millis,
                     ) {
                         Ok((doc2, w2)) => {
                             rt_warnings.extend(w2);
@@ -657,15 +669,38 @@ impl TdmlRunner {
         let mut skip_roundtrip = false;
         let mut used_ns_mismatch = false;
         let mut used_unsigned_zero = false;
+        let mut used_datetime_millis = ctx.truncate_datetime_to_millis;
 
-        // First try strict schema-aware infoset comparison against the TDML expected XML.
-        if Self::verify_infoset_with_schema(
-            public_doc,
-            expected_xml,
-            schema,
-            tc.root_ns.as_deref(),
-        ) {
+        // First try strict schema-aware infoset comparison (or millis-truncated when the
+        // `truncate_datetime_to_millis` engine tunable is explicitly enabled).
+        let pass1_ok = if ctx.truncate_datetime_to_millis {
+            Self::verify_infoset_with_schema_truncating_datetime_millis(
+                public_doc,
+                expected_xml,
+                schema,
+                tc.root_ns.as_deref(),
+            )
+        } else {
+            Self::verify_infoset_with_schema(
+                public_doc,
+                expected_xml,
+                schema,
+                tc.root_ns.as_deref(),
+            )
+        };
+        if pass1_ok {
             // Pass 1 infoset verified.
+        } else if is_upstream_defect(&tc.name, UpstreamDefectKind::DaffodilMillisDateTimeFixture)
+            && Self::verify_infoset_with_schema_truncating_datetime_millis(
+                public_doc,
+                expected_xml,
+                schema,
+                tc.root_ns.as_deref(),
+            )
+        {
+            // Cataloged upstream DAFFODIL-3086 fixture expecting JVM millisecond truncation.
+            used_xfailed = true;
+            used_datetime_millis = true;
         } else if (expected_xml.trim().is_empty()
             && is_upstream_defect(&tc.name, UpstreamDefectKind::EmptyExpectedInfoset))
             || Self::parse_infoset_xml(expected_xml)
@@ -797,6 +832,7 @@ impl TdmlRunner {
                                 ctx.ext_bindings,
                                 ctx.escalate_warnings,
                                 ctx.allow_expression_result_coercion,
+                                ctx.truncate_datetime_to_millis,
                             ) {
                                 Ok((doc2, w2)) => {
                                     rt_warnings.extend(w2);
@@ -813,6 +849,14 @@ impl TdmlRunner {
                                     } else if used_unsigned_zero {
                                         // Re-apply `-0.0` / `0.0` equivalence comparator on Pass 2.
                                         Self::verify_infoset_with_schema_allowing_unsigned_zero(
+                                            &doc2,
+                                            effective_expected_xml,
+                                            schema,
+                                            tc.root_ns.as_deref(),
+                                        )
+                                    } else if used_datetime_millis {
+                                        // Re-apply scoped `DAFFODIL-3086` millisecond truncation on Pass 2.
+                                        Self::verify_infoset_with_schema_truncating_datetime_millis(
                                             &doc2,
                                             effective_expected_xml,
                                             schema,
@@ -968,6 +1012,7 @@ impl TdmlRunner {
                             ctx.ext_bindings,
                             ctx.escalate_warnings,
                             ctx.allow_expression_result_coercion,
+                            ctx.truncate_datetime_to_millis,
                         ) {
                             Ok((doc1, w1)) => {
                                 rt_warnings.extend(w1);
@@ -1003,6 +1048,7 @@ impl TdmlRunner {
                             ctx.ext_bindings,
                             ctx.escalate_warnings,
                             ctx.allow_expression_result_coercion,
+                            ctx.truncate_datetime_to_millis,
                         ) {
                             Ok((doc1, w1)) => {
                                 rt_warnings.extend(w1);
@@ -1058,6 +1104,7 @@ impl TdmlRunner {
                             ctx.ext_bindings,
                             ctx.escalate_warnings,
                             ctx.allow_expression_result_coercion,
+                            ctx.truncate_datetime_to_millis,
                         ) {
                             Ok((doc1, w1)) => {
                                 rt_warnings.extend(w1);
@@ -1093,6 +1140,7 @@ impl TdmlRunner {
                                                 ctx.ext_bindings,
                                                 ctx.escalate_warnings,
                                                 ctx.allow_expression_result_coercion,
+                                                ctx.truncate_datetime_to_millis,
                                             ) {
                                                 Ok((doc3, w3)) => {
                                                     rt_warnings.extend(w3);
@@ -1160,6 +1208,7 @@ impl TdmlRunner {
                 ctx.ext_bindings,
                 ctx.escalate_warnings,
                 ctx.allow_expression_result_coercion,
+                ctx.truncate_datetime_to_millis,
             )
             // Require both zero unexpected round-trip warnings and an equivalent public infoset.
             .is_ok_and(|(public_rt_doc, rt_warnings)| {

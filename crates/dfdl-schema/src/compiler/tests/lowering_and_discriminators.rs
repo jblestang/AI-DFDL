@@ -75,7 +75,7 @@ fn test_schema_doc_imports_and_chameleon_includes() {
       <xs:element name="root" type="xs:string"/>
     </xs:schema>"#;
     // Custom schema-location resolver supplying `sub.xsd` in-memory without touching the filesystem.
-    let compiler = SchemaCompiler::new();
+    let compiler = SchemaCompiler::compat();
     let mut resolver = |loc: &str| -> Option<String> {
         // Match only the expected relative location; unknown imports return `None`.
         if loc == "sub.xsd" {
@@ -85,7 +85,9 @@ fn test_schema_doc_imports_and_chameleon_includes() {
         }
     };
     // Assert: mismatched import namespace triggers a compile-time SDE.
-    assert!(compiler.compile_str_with_resolver(main_xsd, &mut resolver).is_err());
+    assert!(compiler
+        .compile_str_with_resolver(main_xsd, &mut resolver)
+        .is_err());
 
     // Arrange a targetless chameleon schema exporting a named format, group, complexType, and simpleType.
     // Because `cham.xsd` omits `targetNamespace`, all top-level definitions adopt the host's namespace on include.
@@ -170,7 +172,9 @@ fn test_schema_doc_definition_errors() {
       <xs:element name="root" type="xs:string"/>
     </xs:schema>"#;
     // Assert: global symbol table rejects duplicate named group definitions.
-    assert!(SchemaCompiler::new().compile_str(schema_dup_group).is_err());
+    assert!(SchemaCompiler::compat()
+        .compile_str(schema_dup_group)
+        .is_err());
 
     // Case 2: two `<xs:complexType>` definitions sharing the name `CT`.
     // Duplicate complexType name -> SDE
@@ -184,7 +188,7 @@ fn test_schema_doc_definition_errors() {
       <xs:element name="root" type="CT"/>
     </xs:schema>"#;
     // Assert: global symbol table rejects duplicate complexType definitions.
-    assert!(SchemaCompiler::new().compile_str(schema_dup_ct).is_err());
+    assert!(SchemaCompiler::compat().compile_str(schema_dup_ct).is_err());
 
     // Case 3: two `<xs:simpleType>` definitions sharing the name `ST`.
     // Duplicate simpleType name -> SDE
@@ -194,7 +198,7 @@ fn test_schema_doc_definition_errors() {
       <xs:element name="root" type="ST"/>
     </xs:schema>"#;
     // Assert: global symbol table rejects duplicate simpleType definitions.
-    assert!(SchemaCompiler::new().compile_str(schema_dup_st).is_err());
+    assert!(SchemaCompiler::compat().compile_str(schema_dup_st).is_err());
 
     // Case 4: `dfdl:hiddenGroupRef` is prohibited on the top-level `<xs:sequence>` of a `<xs:complexType>`.
     // In DFDL §14.5, a hidden group reference must be nested inside an enclosing sequence or choice.
@@ -207,7 +211,7 @@ fn test_schema_doc_definition_errors() {
       <xs:element name="root" type="CT"/>
     </xs:schema>"#;
     // Assert: top-level complexType sequence carrying `hiddenGroupRef` is rejected.
-    assert!(SchemaCompiler::new().compile_str(schema_ct_hgr).is_err());
+    assert!(SchemaCompiler::compat().compile_str(schema_ct_hgr).is_err());
 
     // Case 5: Daffodil `dfdlx:repType` enumeration mapping requires at least one `<xs:enumeration>` facet
     // to define how physical representation values map to logical enumeration strings.
@@ -219,7 +223,9 @@ fn test_schema_doc_definition_errors() {
       <xs:element name="root" type="RepST"/>
     </xs:schema>"#;
     // Assert: `repType` without enumeration facets triggers an SDE.
-    assert!(SchemaCompiler::new().compile_str(schema_rep_no_enum).is_err());
+    assert!(SchemaCompiler::compat()
+        .compile_str(schema_rep_no_enum)
+        .is_err());
 
     // Case 6: `base` QName must not contain surrounding whitespace (untrimmed QNames are invalid).
     // SimpleType with whitespace in restriction base -> SDE
@@ -230,7 +236,9 @@ fn test_schema_doc_definition_errors() {
       <xs:element name="root" type="WsST"/>
     </xs:schema>"#;
     // Assert: whitespace-padded `base` attribute is rejected during simpleType parsing.
-    assert!(SchemaCompiler::new().compile_str(schema_ws_base).is_err());
+    assert!(SchemaCompiler::compat()
+        .compile_str(schema_ws_base)
+        .is_err());
 }
 
 /// Verifies base-relative path and URI normalization in `resolve_schema_location`.
@@ -253,23 +261,44 @@ fn test_schema_location_resolution_helper() {
 
     // Absolute paths, explicit URI schemes, and targets lacking a base location stay unchanged.
     // Absolute and URI schemes returned verbatim
-    assert_eq!(resolve_schema_location(None, "/abs/path.xsd"), "/abs/path.xsd");
+    assert_eq!(
+        resolve_schema_location(None, "/abs/path.xsd"),
+        "/abs/path.xsd"
+    );
     // Explicit `http://` scheme bypasses base-relative joining even when `base_loc` is present.
-    assert_eq!(resolve_schema_location(Some("base/"), "http://example.com/a.xsd"), "http://example.com/a.xsd");
+    assert_eq!(
+        resolve_schema_location(Some("base/"), "http://example.com/a.xsd"),
+        "http://example.com/a.xsd"
+    );
     // Explicit `urn:` scheme likewise bypasses base-relative joining.
-    assert_eq!(resolve_schema_location(Some("base/"), "urn:dfdl:test"), "urn:dfdl:test");
+    assert_eq!(
+        resolve_schema_location(Some("base/"), "urn:dfdl:test"),
+        "urn:dfdl:test"
+    );
     // Without a base location (`None`), relative paths are preserved as-is.
     assert_eq!(resolve_schema_location(None, "rel.xsd"), "rel.xsd");
 
     // Relative targets resolve against `base_loc`'s parent directory and normalize `..` segments.
     // Relative with slash
-    assert_eq!(resolve_schema_location(Some("dir/main.xsd"), "sub.xsd"), "dir/sub.xsd");
+    assert_eq!(
+        resolve_schema_location(Some("dir/main.xsd"), "sub.xsd"),
+        "dir/sub.xsd"
+    );
     // Single `..` pops `sub` from `dir/sub` while staying unrooted.
-    assert_eq!(resolve_schema_location(Some("dir/sub/main.xsd"), "../other.xsd"), "dir/other.xsd");
+    assert_eq!(
+        resolve_schema_location(Some("dir/sub/main.xsd"), "../other.xsd"),
+        "dir/other.xsd"
+    );
     // Leading `/` on `base_loc` is preserved after resolving `..` out of `dir/`.
-    assert_eq!(resolve_schema_location(Some("/root/dir/main.xsd"), "../peer/other.xsd"), "/root/peer/other.xsd");
+    assert_eq!(
+        resolve_schema_location(Some("/root/dir/main.xsd"), "../peer/other.xsd"),
+        "/root/peer/other.xsd"
+    );
     // A base location without `/` has no directory component, so `target_loc` is returned directly.
-    assert_eq!(resolve_schema_location(Some("no_slash"), "sub.xsd"), "sub.xsd");
+    assert_eq!(
+        resolve_schema_location(Some("no_slash"), "sub.xsd"),
+        "sub.xsd"
+    );
 }
 
 /// Verifies validation SDEs for model groups (`<xs:choice>`, `<xs:sequence>`, `<xs:group>`).
@@ -302,7 +331,9 @@ fn test_groups_validation_and_errors() {
       </xs:element>
     </xs:schema>"#;
     // Assert: optional direct choice branch fails schema validation.
-    assert!(SchemaCompiler::new().compile_str(schema_choice_opt).is_err());
+    assert!(SchemaCompiler::compat()
+        .compile_str(schema_choice_opt)
+        .is_err());
 
     // Case 2: DFDL disallows `default` values on array elements (`maxOccurs > 1`), including choice branches.
     // Choice branch default value on array -> SDE
@@ -317,7 +348,9 @@ fn test_groups_validation_and_errors() {
       </xs:element>
     </xs:schema>"#;
     // Assert: defaulting an array choice branch fails with an SDE.
-    assert!(SchemaCompiler::new().compile_str(schema_choice_arr_def).is_err());
+    assert!(SchemaCompiler::compat()
+        .compile_str(schema_choice_arr_def)
+        .is_err());
 
     // Case 3: duplicate branch element names inside an `<xs:choice>` violate DFDL UPA/branch uniqueness.
     // Choice branch duplicate element name -> SDE
@@ -332,7 +365,9 @@ fn test_groups_validation_and_errors() {
       </xs:element>
     </xs:schema>"#;
     // Assert: colliding branch names inside `<xs:choice>` are rejected.
-    assert!(SchemaCompiler::new().compile_str(schema_choice_dup).is_err());
+    assert!(SchemaCompiler::compat()
+        .compile_str(schema_choice_dup)
+        .is_err());
 
     // Case 4: named `<xs:group>` definitions cannot use `dfdl:hiddenGroupRef` on their outer sequence.
     // Group definition with hiddenGroupRef -> SDE
@@ -344,7 +379,9 @@ fn test_groups_validation_and_errors() {
       <xs:element name="root" type="xs:string"/>
     </xs:schema>"#;
     // Assert: named group whose root sequence is a hidden group ref fails validation.
-    assert!(SchemaCompiler::new().compile_str(schema_grp_hgr).is_err());
+    assert!(SchemaCompiler::compat()
+        .compile_str(schema_grp_hgr)
+        .is_err());
 
     // Case 5: a sequence carrying `dfdl:hiddenGroupRef` must be empty of child particles.
     // Sequence with hiddenGroupRef and children -> SDE
@@ -359,7 +396,9 @@ fn test_groups_validation_and_errors() {
       </xs:element>
     </xs:schema>"#;
     // Assert: mixing `dfdl:hiddenGroupRef` with inline child elements is rejected.
-    assert!(SchemaCompiler::new().compile_str(schema_seq_hgr_children).is_err());
+    assert!(SchemaCompiler::compat()
+        .compile_str(schema_seq_hgr_children)
+        .is_err());
 
     // Case 6: XML Schema Element Declarations Consistent constraint rejects same-named siblings with distinct types.
     // Model group with same element name but different types -> SDE
@@ -374,7 +413,9 @@ fn test_groups_validation_and_errors() {
       </xs:element>
     </xs:schema>"#;
     // Assert: inconsistent sibling types (`xs:string` vs `xs:int`) trigger an SDE.
-    assert!(SchemaCompiler::new().compile_str(schema_diff_types).is_err());
+    assert!(SchemaCompiler::compat()
+        .compile_str(schema_diff_types)
+        .is_err());
 }
 
 /// Verifies compilation and lowering of `dfdl:choiceDispatchKey` with scalar and ranged branch keys.
@@ -413,8 +454,12 @@ fn test_lower_choice_dispatch_keys_and_ranges() {
       </xs:element>
     </xs:schema>"#;
     // Act & Assert: lowering parses both single keys and inclusive integer ranges without error.
-    let res = SchemaCompiler::new().compile_str(schema_dispatch);
-    assert!(res.is_ok(), "Failed choice dispatch compile: {:?}", res.err());
+    let res = SchemaCompiler::compat().compile_str(schema_dispatch);
+    assert!(
+        res.is_ok(),
+        "Failed choice dispatch compile: {:?}",
+        res.err()
+    );
 }
 
 /// Verifies lowering of `<xs:sequence>` separator positions and suppression policies.
@@ -447,7 +492,7 @@ fn test_lower_sequence_delimiters_and_suppression() {
       </xs:element>
     </xs:schema>"#;
     // Assert: infix separator + `trailingEmpty` suppression policy compiles cleanly.
-    assert!(SchemaCompiler::new().compile_str(schema_seq_sep).is_ok());
+    assert!(SchemaCompiler::compat().compile_str(schema_seq_sep).is_ok());
 
     // Case 2: prefix semicolon-separated sequence (`;a;b`) where each item is preceded by `;`.
     // Prefix and postfix separator positions
@@ -463,7 +508,9 @@ fn test_lower_sequence_delimiters_and_suppression() {
       </xs:element>
     </xs:schema>"#;
     // Assert: prefix separator position compiles cleanly.
-    assert!(SchemaCompiler::new().compile_str(schema_prefix_sep).is_ok());
+    assert!(SchemaCompiler::compat()
+        .compile_str(schema_prefix_sep)
+        .is_ok());
 }
 
 /// Verifies lowering of text numeric and boolean formatting properties.
@@ -497,7 +544,9 @@ fn test_lower_text_numbers_and_booleans_formatting() {
         dfdl:textNumberRounding="pattern" dfdl:textNumberCheckPolicy="lax"/>
     </xs:schema>"##;
     // Assert: text decimal formatting properties lower without error.
-    assert!(SchemaCompiler::new().compile_str(schema_text_num).is_ok());
+    assert!(SchemaCompiler::compat()
+        .compile_str(schema_text_num)
+        .is_ok());
 
     // Case 2: 4-character padded text boolean with custom true/false representations and center trimming.
     // Text boolean with true/false reps, pad character, justification
@@ -507,7 +556,7 @@ fn test_lower_text_numbers_and_booleans_formatting() {
         dfdl:textBooleanJustification="center" dfdl:textPadKind="padChar" dfdl:textStringPadCharacter="_"/>
     </xs:schema>"#;
     // Act & Assert: text boolean formatting and pad properties lower cleanly.
-    let res = SchemaCompiler::new().compile_str(schema_text_bool);
+    let res = SchemaCompiler::compat().compile_str(schema_text_bool);
     assert!(res.is_ok(), "text_bool err: {:?}", res.err());
 }
 
@@ -550,7 +599,7 @@ fn test_lower_alignment_skips_and_occurs() {
       </xs:element>
     </xs:schema>"#;
     // Assert: alignment and skip framing properties lower into IR.
-    let res = SchemaCompiler::new().compile_str(schema_align);
+    let res = SchemaCompiler::compat().compile_str(schema_align);
     assert!(res.is_ok(), "align err: {:?}", res.err());
 
     // Case 2: text arrays lowered with `parsed` (greedy until parse failure) and `stopValue`
@@ -570,7 +619,7 @@ fn test_lower_alignment_skips_and_occurs() {
       </xs:element>
     </xs:schema>"#;
     // Assert: both dynamic `occursCountKind` modes lower cleanly.
-    assert!(SchemaCompiler::new().compile_str(schema_occurs).is_ok());
+    assert!(SchemaCompiler::compat().compile_str(schema_occurs).is_ok());
 }
 
 /// Verifies lowering of packed decimal, BCD, IEEE float, boolean, and hexBinary binary representations.
@@ -623,7 +672,7 @@ fn test_lower_binary_types_and_representations() {
       </xs:element>
     </xs:schema>"#;
     // Act & Assert: all binary representation variants lower cleanly.
-    let res = SchemaCompiler::new().compile_str(schema_packed);
+    let res = SchemaCompiler::compat().compile_str(schema_packed);
     assert!(res.is_ok(), "packed err: {:?}", res.err());
 }
 
@@ -651,7 +700,9 @@ fn test_lower_validation_error_paths() {
       <xs:element name="root" type="xs:string" minOccurs="5" maxOccurs="2"/>
     </xs:schema>"#;
     // Assert: invalid occurrence range fails during element validation.
-    assert!(SchemaCompiler::new().compile_str(schema_min_gt_max).is_err());
+    assert!(SchemaCompiler::compat()
+        .compile_str(schema_min_gt_max)
+        .is_err());
 
     // Case 2: `occursCountKind="fixed"` requires `minOccurs == maxOccurs` (1 != 3).
     // occursCountKind="fixed" with minOccurs != maxOccurs -> SDE
@@ -659,7 +710,9 @@ fn test_lower_validation_error_paths() {
       <xs:element name="root" type="xs:string" minOccurs="1" maxOccurs="3" dfdl:occursCountKind="fixed"/>
     </xs:schema>"#;
     // Assert: mismatched fixed occurrence bounds fail validation.
-    assert!(SchemaCompiler::new().compile_str(schema_fixed_mismatch).is_err());
+    assert!(SchemaCompiler::compat()
+        .compile_str(schema_fixed_mismatch)
+        .is_err());
 
     // Case 3: `occursCountKind="expression"` requires `dfdl:occursCount` to supply the count XPath expression.
     // occursCountKind="expression" without dfdl:occursCount -> SDE
@@ -667,7 +720,9 @@ fn test_lower_validation_error_paths() {
       <xs:element name="root" type="xs:string" minOccurs="0" maxOccurs="5" dfdl:occursCountKind="expression"/>
     </xs:schema>"#;
     // Assert: missing `dfdl:occursCount` under `expression` kind triggers an SDE.
-    assert!(SchemaCompiler::new().compile_str(schema_expr_missing).is_err());
+    assert!(SchemaCompiler::compat()
+        .compile_str(schema_expr_missing)
+        .is_err());
 
     // Case 4: binary representation cannot use `lengthKind="delimited"` for numeric types (DFDL §12.3).
     // Binary data with lengthKind="delimited" -> SDE
@@ -675,7 +730,9 @@ fn test_lower_validation_error_paths() {
       <xs:element name="root" type="xs:int" dfdl:representation="binary" dfdl:lengthKind="delimited" dfdl:terminator=";"/>
     </xs:schema>"#;
     // Assert: binary integer with delimited length triggers an SDE.
-    assert!(SchemaCompiler::new().compile_str(schema_bin_delim).is_err());
+    assert!(SchemaCompiler::compat()
+        .compile_str(schema_bin_delim)
+        .is_err());
 
     // Case 5: lower inclusive bound (`100`) exceeds upper inclusive bound (`50`), making the value space empty.
     // MinInclusive > MaxInclusive -> SDE
@@ -689,7 +746,9 @@ fn test_lower_validation_error_paths() {
       <xs:element name="root" type="BadRange"/>
     </xs:schema>"#;
     // Assert: inverted inclusive range facet triggers an SDE.
-    assert!(SchemaCompiler::new().compile_str(schema_min_gt_max_inc).is_err());
+    assert!(SchemaCompiler::compat()
+        .compile_str(schema_min_gt_max_inc)
+        .is_err());
 
     // Case 6: XML Schema Part 2 forbids specifying both `minInclusive` and `minExclusive` in one restriction.
     // MinExclusive and MinInclusive both specified -> SDE
@@ -703,7 +762,9 @@ fn test_lower_validation_error_paths() {
       <xs:element name="root" type="BothMin"/>
     </xs:schema>"#;
     // Assert: conflicting lower-bound facets trigger an SDE.
-    assert!(SchemaCompiler::new().compile_str(schema_both_min).is_err());
+    assert!(SchemaCompiler::compat()
+        .compile_str(schema_both_min)
+        .is_err());
 }
 
 /// Reproduces Link 16 (STANAG 5516) J12.7 sequence compilation and discriminator parsing.
@@ -847,9 +908,13 @@ fn test_link16_j12_7_sequence_reproduction() {
     </xs:schema>"#;
 
     // Arrange: compile with explicit root `Message_J12_7` (bypassing automatic root selection).
-    let compiler = SchemaCompiler::new();
+    let compiler = SchemaCompiler::compat();
     let compiled_res = compiler.compile_str_with_root(schema_xml, Some("Message_J12_7"));
-    assert!(compiled_res.is_ok(), "compile schema: {:?}", compiled_res.err());
+    assert!(
+        compiled_res.is_ok(),
+        "compile schema: {:?}",
+        compiled_res.err()
+    );
     // Early guard mirrors the assertion above so subsequent parsing operates on a valid compiled schema.
     let Ok(compiled) = compiled_res else {
         return;
@@ -882,7 +947,11 @@ fn test_link16_j12_7_sequence_reproduction() {
     let mut parser = dfdl_parser::ParserEngine::new(&compiled, &mut reader);
     let parse_res = parser.parse_document();
     // Assert: parsing succeeds and produces exactly 2 children (`Word_J12.7I` and `Word_J12.7C1`) under `Message_J12_7`.
-    assert!(parse_res.is_ok(), "Expected parse to succeed but got {:?}", parse_res);
+    assert!(
+        parse_res.is_ok(),
+        "Expected parse to succeed but got {:?}",
+        parse_res
+    );
     if let Ok(doc) = parse_res {
         // Verify root infoset node presence and child element count.
         assert!(doc.root.is_some(), "root exists");
@@ -956,9 +1025,13 @@ fn test_discriminator_in_complex_root_with_target_namespace() {
     </xs:schema>"#;
 
     // Compile explicitly against `Message_J12_7` so `Word_J12.7I` is parsed as a qualified child ref.
-    let compiler = SchemaCompiler::new();
+    let compiler = SchemaCompiler::compat();
     let compiled_res = compiler.compile_str_with_root(schema_xml, Some("Message_J12_7"));
-    assert!(compiled_res.is_ok(), "compile schema: {:?}", compiled_res.err());
+    assert!(
+        compiled_res.is_ok(),
+        "compile schema: {:?}",
+        compiled_res.err()
+    );
     let Ok(compiled) = compiled_res else {
         return;
     };
@@ -985,7 +1058,11 @@ fn test_discriminator_in_complex_root_with_target_namespace() {
     // Act & Assert: inner-sequence discriminator evaluates to true and parsing completes cleanly.
     let mut parser = dfdl_parser::ParserEngine::new(&compiled, &mut reader);
     let parse_res = parser.parse_document();
-    assert!(parse_res.is_ok(), "Expected parse to succeed: {:?}", parse_res);
+    assert!(
+        parse_res.is_ok(),
+        "Expected parse to succeed: {:?}",
+        parse_res
+    );
 }
 
 /// Unit test reproducing the exact discriminator parse error reported when input data does not
@@ -1045,9 +1122,13 @@ fn test_reproduce_discriminator_parse_error() {
     </xs:schema>"#;
 
     // Compile explicitly against `Message_J12_7` to match the production entry element.
-    let compiler = SchemaCompiler::new();
+    let compiler = SchemaCompiler::compat();
     let compiled_res = compiler.compile_str_with_root(schema_xml, Some("Message_J12_7"));
-    assert!(compiled_res.is_ok(), "compile schema: {:?}", compiled_res.err());
+    assert!(
+        compiled_res.is_ok(),
+        "compile schema: {:?}",
+        compiled_res.err()
+    );
     let Ok(compiled) = compiled_res else {
         return;
     };
@@ -1075,7 +1156,10 @@ fn test_reproduce_discriminator_parse_error() {
     let mut parser = dfdl_parser::ParserEngine::new(&compiled, &mut reader);
     let parse_res = parser.parse_document();
     // Assert: discriminator failure produces a parse error quoting the exact failed expression.
-    assert!(parse_res.is_err(), "Expected parse to fail with discriminator error");
+    assert!(
+        parse_res.is_err(),
+        "Expected parse to fail with discriminator error"
+    );
     // Format the `DFDLError` and verify the failing predicate text is preserved verbatim in diagnostics.
     let err = parse_res.unwrap_err();
     let err_str = alloc::format!("{}", err);
@@ -1106,7 +1190,7 @@ fn test_reproduce_discriminator_parse_error() {
 #[test]
 fn test_polymorphic_group_multiplicity_ambiguity_rejected() {
     // Arrange: reusable group `g` shared across scalar (`e1`) and array (`e2`) `foo` contexts.
-    let compiler = SchemaCompiler::new();
+    let compiler = SchemaCompiler::compat();
     let schema_xml = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
         xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/"
         xmlns:tns="urn:test:poly"
@@ -1164,7 +1248,7 @@ fn test_polymorphic_group_multiplicity_ambiguity_rejected() {
 #[test]
 fn test_circular_define_format_cycle_rejected() {
     // Arrange: two named formats forming a mutual reference cycle (`f1 -> f2 -> f1`).
-    let compiler = SchemaCompiler::new();
+    let compiler = SchemaCompiler::compat();
     let schema_xml = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
         xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/"
         xmlns:tns="urn:test:cyc"
@@ -1180,7 +1264,9 @@ fn test_circular_define_format_cycle_rejected() {
     let err = compiler.compile_str(schema_xml).unwrap_err();
     assert_eq!(err.kind, DFDLErrorKind::SchemaDefinition);
     assert!(
-        alloc::format!("{}", err).to_ascii_lowercase().contains("cycle"),
+        alloc::format!("{}", err)
+            .to_ascii_lowercase()
+            .contains("cycle"),
         "expected cycle diagnostic, got: {err}"
     );
 }
@@ -1202,7 +1288,7 @@ fn test_circular_define_format_cycle_rejected() {
 /// - [DFDL 1.0 §8.1.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570099)
 #[test]
 fn test_section8_1_local_property_non_leakage_and_policy_check() {
-    let compiler = SchemaCompiler::new();
+    let compiler = SchemaCompiler::compat();
 
     // Case 1: compile to HIR and inspect resolved properties on `child`.
     // In DFDL §8.1, format properties on an element or sequence apply only to that component,
@@ -1285,7 +1371,7 @@ fn test_section8_1_local_property_non_leakage_and_policy_check() {
 #[test]
 fn test_strict_root_and_ref_lookup_no_case_or_ns_fallback() {
     // Arrange a simple qualified schema defining a single global `root` element in `urn:real`.
-    let compiler = SchemaCompiler::new();
+    let compiler = SchemaCompiler::compat();
     let schema_xml = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
         xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/"
         xmlns:tns="urn:real"
@@ -1296,10 +1382,14 @@ fn test_strict_root_and_ref_lookup_no_case_or_ns_fallback() {
     </xs:schema>"#;
 
     // 1. Exact local root succeeds (matches global `root` in the sole schema `targetNamespace`).
-    assert!(compiler.compile_str_with_root(schema_xml, Some("root")).is_ok());
+    assert!(compiler
+        .compile_str_with_root(schema_xml, Some("root"))
+        .is_ok());
     // 2. Wrong case root fails (no eq_ignore_ascii_case fallback)
     // XML element names are strictly case-sensitive (`"Root" != "root"`).
-    let err_case = compiler.compile_str_with_root(schema_xml, Some("Root")).unwrap_err();
+    let err_case = compiler
+        .compile_str_with_root(schema_xml, Some("Root"))
+        .unwrap_err();
     assert_eq!(err_case.kind, DFDLErrorKind::SchemaDefinition);
     // 3. Wrong namespace root fails (no namespace-dropping fallback)
     // Clark-notation `{urn:other}root` does not match `targetNamespace="urn:real"`.

@@ -2,7 +2,7 @@
 //!
 //! # Architecture Role
 //! Implements the `Encoding` trait for fixed-width 32-bit Unicode Transformation Format
-//! (`UTF-32BE` and `UTF-32LE`) in a `no_std + alloc` environment within `dfdl-core`.
+//! (`UTF-32BE` and `UTF-32LE`) in a `no_std + alloc` environment within `dfdl-encodings`.
 //!
 //! # Key Invariants
 //! - Each character code unit occupies exactly 4 bytes (32 bits), requiring `8`-bit mandatory
@@ -13,21 +13,18 @@
 //!   (UTF-16 surrogates `0xD800..=0xDFFF` or values `> 0x10FFFF`) and any trailing incomplete
 //!   1-to-3-byte tail are replaced by U+FFFD (`'\u{FFFD}'`).
 //!
-//! # Normative References
-//! - [DFDL 1.0 §11](https://daffodil.apache.org/docs/dfdl/#_Toc62570133) (Character encodings and `dfdl:encoding`)
-//! - [DFDL 1.0 §11.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570134) (Encoding names and fixed/variable width properties)
-//! - [DFDL 1.0 §11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570135) (Encoding error policy: `replace` vs `error`)
-//! - [DFDL 1.0 §11.2.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570136) (Malformed input and replacement character handling)
-//! - [DFDL 1.0 §11.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570139) (Mandatory alignment and unit width for encodings)
-//! - [DFDL 1.0 §12.1.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570146) (Alignment units and byte-aligned text elements)
+//! # Normative References (GFD-R-P.240)
+//! - [DFDL 1.0 §11](https://daffodil.apache.org/docs/dfdl/#_Toc62570133) — Common Content and Framing Properties (`dfdl:encoding`)
+//! - [DFDL 1.0 §11.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570134) — Unicode Byte Order Mark (BOM) (no stripping)
+//! - [DFDL 1.0 §11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570135) — Character Encoding and Decoding Errors (`replace` vs `error`)
+//! - [DFDL 1.0 §12.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570144) — Aligned Data & Mandatory Text Alignment
 
 extern crate alloc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::error::EncodingResult;
-use crate::error::try_push;
 use super::traits::Encoding;
+use crate::error::{try_extend_from_slice, try_push, try_push_char, EncodingResult};
 
 /// UTF-32 character encoding handler with configurable endianness.
 ///
@@ -48,9 +45,13 @@ pub struct Utf32Encoding {
 
 impl Utf32Encoding {
     /// Canonical `UTF-32BE` (Big-Endian) encoding instance (`is_big_endian = true`).
-    pub const BE: Self = Self { is_big_endian: true };
+    pub const BE: Self = Self {
+        is_big_endian: true,
+    };
     /// Canonical `UTF-32LE` (Little-Endian) encoding instance (`is_big_endian = false`).
-    pub const LE: Self = Self { is_big_endian: false };
+    pub const LE: Self = Self {
+        is_big_endian: false,
+    };
 }
 
 impl Default for Utf32Encoding {
@@ -74,12 +75,10 @@ impl Default for Utf32Encoding {
 /// `Ok(String)` containing the decoded Unicode text with replacement characters applied.
 ///
 /// # Errors
-/// Never returns `Err` directly; decoding follows `encodingErrorPolicy="replace"`, while
-/// strict callers inspect `utf32_has_malformed` beforehand.
+/// Returns [`EncodingError::AllocationFailed`](crate::EncodingError::AllocationFailed) on OOM.
 ///
 /// # Normative References
 /// - [DFDL 1.0 §11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570135)
-/// - [DFDL 1.0 §11.2.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570136)
 fn decode_utf32(bytes: &[u8], is_big_endian: bool) -> EncodingResult<String> {
     let mut out = String::new();
     let mut i = 0usize;
@@ -97,38 +96,27 @@ fn decode_utf32(bytes: &[u8], is_big_endian: bool) -> EncodingResult<String> {
         };
         // Substitute U+FFFD for surrogates (0xD800..=0xDFFF) or code points > 0x10FFFF.
         let ch = char::from_u32(code_point).unwrap_or('\u{FFFD}');
-        out.push(ch);
+        try_push_char(&mut out, ch)?;
         i = i.saturating_add(4);
     }
     // Any trailing 1..=3 leftover bytes form an incomplete code unit; emit one U+FFFD.
     if i < bytes.len() {
-        out.push('\u{FFFD}');
+        try_push_char(&mut out, '\u{FFFD}')?;
     }
     Ok(out)
 }
 
 /// Decodes raw UTF-32 bytes into `(String, Vec<usize>)` tracking per-character byte offsets.
 ///
-/// Mirrors `decode_utf32` while recording the 0-based starting byte index in `bytes` for each
-/// emitted `char` (including any `U+FFFD` replacement), followed by a final sentinel entry
-/// equal to `bytes.len()`.
-///
-/// # Arguments
-/// * `bytes` - Raw input byte slice in UTF-32 representation (0-based byte indexing).
-/// * `is_big_endian` - `true` for `UTF-32BE`, `false` for `UTF-32LE`.
-///
-/// # Returns
-/// A tuple `(text, offsets)` where `offsets.len() == text.chars().count() + 1` (assuming
-/// allocation succeeds via `try_push`), `offsets[k]` is the byte offset of the `k`-th
-/// character, and the final entry equals `bytes.len()`.
+/// On OOM, stops cleanly without emitting a spurious trailing `U+FFFD`.
 ///
 /// # Normative References
 /// - [DFDL 1.0 §11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570135)
-/// - [DFDL 1.0 §11.2.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570136)
 fn decode_utf32_with_offsets(bytes: &[u8], is_big_endian: bool) -> (String, Vec<usize>) {
     let mut out = String::new();
     let mut offsets = Vec::new();
     let mut i = 0usize;
+    let mut oom = false;
     // Iterate over full 4-byte code units using saturating arithmetic for bounds safety.
     while i.saturating_add(3) < bytes.len() {
         let b0 = *bytes.get(i).unwrap_or(&0) as u32;
@@ -143,18 +131,29 @@ fn decode_utf32_with_offsets(bytes: &[u8], is_big_endian: bool) -> (String, Vec<
         };
         // Map invalid scalar values (surrogates or values > 0x10FFFF) to U+FFFD.
         let ch = char::from_u32(code_point).unwrap_or('\u{FFFD}');
-        // Record the 0-based starting byte offset before advancing by 4 bytes.
-        let _ = try_push(&mut offsets, i);
-        out.push(ch);
+        if try_push(&mut offsets, i).is_err() || try_push_char(&mut out, ch).is_err() {
+            if offsets.len() > out.chars().count() {
+                offsets.pop();
+            }
+            oom = true;
+            break;
+        }
         i = i.saturating_add(4);
     }
     // Emit a single U+FFFD and its starting byte offset for any truncated trailing unit.
-    if i < bytes.len() {
-        let _ = try_push(&mut offsets, i);
-        out.push('\u{FFFD}');
+    if !oom
+        && i < bytes.len()
+        && (try_push(&mut offsets, i).is_err() || try_push_char(&mut out, '\u{FFFD}').is_err())
+    {
+        if offsets.len() > out.chars().count() {
+            offsets.pop();
+        }
+        oom = true;
     }
-    // Append the total byte length as the end-of-stream sentinel offset.
-    let _ = try_push(&mut offsets, bytes.len());
+    if !oom {
+        // Append the total byte length as the end-of-stream sentinel offset.
+        let _ = try_push(&mut offsets, bytes.len());
+    }
     (out, offsets)
 }
 
@@ -237,28 +236,18 @@ impl Encoding for Utf32Encoding {
     /// Serializes a Unicode `&str` into 4-byte UTF-32 code units in the configured endianness.
     ///
     /// Every Rust `char` is already a valid Unicode scalar value, so encoding is lossless and
-    /// requires no replacement characters.
-    ///
-    /// # Arguments
-    /// * `text` - Input UTF-8 Rust string slice to encode.
-    ///
-    /// # Returns
-    /// `Vec<u8>` of length `text.chars().count() * 4`.
+    /// requires no replacement characters. Truncates cleanly on OOM without panicking.
     fn encode_text_string(&self, text: &str) -> Vec<u8> {
         let mut out = Vec::new();
         for c in text.chars() {
             let u = c as u32;
-            // Emit 4 bytes per scalar value in big-endian or little-endian order.
-            if self.is_big_endian {
-                out.push((u >> 24) as u8);
-                out.push((u >> 16) as u8);
-                out.push((u >> 8) as u8);
-                out.push((u & 0xFF) as u8);
+            let bytes = if self.is_big_endian {
+                u.to_be_bytes()
             } else {
-                out.push((u & 0xFF) as u8);
-                out.push((u >> 8) as u8);
-                out.push((u >> 16) as u8);
-                out.push((u >> 24) as u8);
+                u.to_le_bytes()
+            };
+            if try_extend_from_slice(&mut out, &bytes).is_err() {
+                break;
             }
         }
         out
@@ -279,7 +268,7 @@ impl Encoding for Utf32Encoding {
     /// Returns `32`, the fixed code-unit width of UTF-32 in bits.
     ///
     /// # Normative References
-    /// - [DFDL 1.0 §11.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570139)
+    /// - [DFDL 1.0 §11](https://daffodil.apache.org/docs/dfdl/#_Toc62570133)
     #[inline]
     fn unit_bits(&self) -> usize {
         32
@@ -288,8 +277,7 @@ impl Encoding for Utf32Encoding {
     /// Returns `8`, the mandatory byte alignment in bits required by DFDL for UTF-32 text.
     ///
     /// # Normative References
-    /// - [DFDL 1.0 §11.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570139)
-    /// - [DFDL 1.0 §12.1.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570146)
+    /// - [DFDL 1.0 §12.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570144)
     #[inline]
     fn mandatory_alignment_bits(&self) -> usize {
         8

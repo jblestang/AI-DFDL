@@ -73,11 +73,11 @@ mod statements;
 extern crate alloc;
 use alloc::string::String;
 
+use crate::ParserEngine;
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::infoset::{DfdlSimpleType, InfosetBuilder};
-use crate::ParserEngine;
-use dfdl_core::schema::semantic::{DelimiterKind, SemanticTerm, SemanticTermKind};
-use dfdl_core::schema::types::{
+use dfdl_sir::semantic::{DelimiterKind, SemanticTerm, SemanticTermKind};
+use dfdl_sir::types::{
     AlignmentKind, EmptyValueDelimiterPolicy, LengthKind, NilValueDelimiterPolicy, Representation,
 };
 
@@ -138,6 +138,19 @@ pub(super) struct OccurrenceFrameState {
     pub(super) matched_stop_value: bool,
 }
 
+/// Flags controlling framing, PoU, and stop-value behavior for single element occurrences.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct OccurrenceFlags {
+    /// Whether this occurrence executes inside an occurrence-level Point of Uncertainty.
+    pub(crate) is_occurrence_pou: bool,
+    /// Whether the enclosing model group specifies `dfdl:initiatedContent="yes"`.
+    pub(crate) parent_initiated_content: bool,
+    /// Whether element-level framing (`leadingSkip`, alignment, `bitOrder`, `trailingSkip`) applies.
+    pub(crate) apply_framing: bool,
+    /// Whether to evaluate `dfdl:occursStopValue` matching for `occursCountKind="stopValue"`.
+    pub(crate) check_stop_value: bool,
+}
+
 impl<'a> ParserEngine<'a> {
     /// Evaluates a DFDL delimiter property (`initiator`, `terminator`, or `separator`) from Schema IR
     /// and validates runtime character-entity syntax when computed by an expression.
@@ -180,15 +193,14 @@ impl<'a> ParserEngine<'a> {
         elem_name: Option<&str>,
     ) -> DFDLResult<Option<String>> {
         // Dynamic delimiter expressions are keyed by `ExprOrigin::DynamicProperty(prop_name)` in SIR.
-        let origin = dfdl_core::schema::semantic::ExprOrigin::DynamicProperty(prop_name);
+        let origin = dfdl_sir::semantic::ExprOrigin::DynamicProperty(prop_name);
         if let Some(ast) = self.schema.term_expr_ast(term.id, origin) {
             // Bind the exact XML namespace prefix table captured at schema compile time for this origin.
             let ns = self.schema.term_origin_namespaces(term.id, origin);
             let evaluated = self.evaluate_ast_at(ast, builder, elem_name, Some(ns))?;
             // Validate DFDL entity escapes (e.g., `%NL;`, `%WSP*;`, `%%`) on runtime-evaluated values.
             dfdl_core::expr::properties::entities::validate_dfdl_property_entities_evaluated(
-                prop_name,
-                &evaluated,
+                prop_name, &evaluated,
             )?;
             // Treat an empty runtime evaluation result identically to an absent delimiter.
             return Ok((!evaluated.is_empty()).then_some(evaluated));
@@ -228,7 +240,9 @@ impl<'a> ParserEngine<'a> {
         // Only delimited length scanning is ambiguous with empty-matching terminators; explicit/implicit
         // lengths bound content independently.
         if length_kind == LengthKind::Delimited
-            && term_str.split_whitespace().any(Self::delim_token_matches_empty)
+            && term_str
+                .split_whitespace()
+                .any(Self::delim_token_matches_empty)
         {
             // Report `%ES;` distinctly because `%ES;` cannot appear as a standalone alternative here.
             if term_str.split_whitespace().any(|tok| tok == "%ES;") {
@@ -287,53 +301,46 @@ impl<'a> ParserEngine<'a> {
     /// - [DFDL 1.0 §9.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570125) (Evaluation Order for Statement Annotations)
     /// - [DFDL 1.0 §11.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570139) (`dfdl:bitOrder`)
     /// - [DFDL 1.0 §12](https://daffodil.apache.org/docs/dfdl/#_Toc62570143) (Framing)
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn parse_single_element_occurrence_with_stop(
         &mut self,
         term: &'a SemanticTerm,
         builder: &mut InfosetBuilder,
-        is_occurrence_pou: bool,
-        parent_initiated_content: bool,
-        apply_framing: bool,
-        check_stop_value: bool,
+        flags: OccurrenceFlags,
         matched_stop_value: &mut bool,
         treat_as_absent_out: &mut bool,
     ) -> DFDLResult<()> {
+        let OccurrenceFlags { apply_framing, .. } = flags;
         // Track the active term ID for `dfdl:property()` and error diagnostics; restored on exit.
         let prev_term_id = self.current_term_id;
         self.current_term_id = Some(term.id);
         // Reset out-flag defensively so callers never observe a stale `true` on early failure.
         *treat_as_absent_out = false;
         // Skip delimiter encoding/case snapshot overhead for purely binary unframed elements unless
-        // nillability, dynamic/unsignaled UTF encoding, own delimiters, or active enclosing delimiters
+        // nillability, dynamic encoding, own delimiters, or active enclosing delimiters
         // require text delimiter matching.
         let needs_delim_setup = term.framing.representation == Representation::Text
             || term.is_nillable()
             || term.framing.has_dynamic_encoding
-            || term.framing.unsignaled_utf_bits != 0
             || !term.framing.initiator.is_none()
             || !term.framing.terminator.is_none()
-            || !self.in_scope_delimiters.is_empty()
-            || !self.in_scope_terminators.is_empty();
+            || !self.delim_scope.in_scope_delimiters.is_empty()
+            || !self.delim_scope.in_scope_terminators.is_empty();
 
         // Isolate dynamic `byteOrder`/`encoding` overrides to this occurrence frame.
         let prev_overrides = core::mem::take(&mut self.dynamic_overrides);
         let (saved_delim_enc, saved_delim_case) = if needs_delim_setup {
             let term_enc = self.schema.encoding(term.framing.encoding_id);
-            // Update `delim_encoding` whenever the term's static encoding differs or dynamic/UTF-BOM
+            // Update `delim_encoding` whenever the term's static encoding differs or dynamic
             // encoding resolution may mutate it later in the inner phase.
-            let enc = if self.delim_encoding != *term_enc
-                || term.framing.has_dynamic_encoding
-                || term.framing.unsignaled_utf_bits != 0
-            {
-                Some(core::mem::replace(&mut self.delim_encoding, *term_enc))
+            let enc = if self.delim_scope.encoding != *term_enc || term.framing.has_dynamic_encoding {
+                Some(core::mem::replace(&mut self.delim_scope.encoding, *term_enc))
             } else {
                 None
             };
             // Sync delimiter case-sensitivity (`dfdl:ignoreCase`) only when it changes for this term.
-            let case = if self.delim_ignore_case != term.framing.ignore_case {
+            let case = if self.delim_scope.ignore_case != term.framing.ignore_case {
                 Some(core::mem::replace(
-                    &mut self.delim_ignore_case,
+                    &mut self.delim_scope.ignore_case,
                     term.framing.ignore_case,
                 ))
             } else {
@@ -379,10 +386,7 @@ impl<'a> ParserEngine<'a> {
                 self.parse_single_element_occurrence_inner(
                     term,
                     builder,
-                    is_occurrence_pou,
-                    parent_initiated_content,
-                    apply_framing,
-                    check_stop_value,
+                    flags,
                     matched_stop_value,
                     treat_as_absent_out,
                 )?;
@@ -405,10 +409,10 @@ impl<'a> ParserEngine<'a> {
         })();
         // Restore delimiter encoding, delimiter case flag, dynamic overrides, and active term ID.
         if let Some(enc) = saved_delim_enc {
-            self.delim_encoding = enc;
+            self.delim_scope.encoding = enc;
         }
         if let Some(case) = saved_delim_case {
-            self.delim_ignore_case = case;
+            self.delim_scope.ignore_case = case;
         }
         self.dynamic_overrides = prev_overrides;
         self.current_term_id = prev_term_id;
@@ -474,8 +478,7 @@ impl<'a> ParserEngine<'a> {
                     && term.framing.representation == Representation::Text)
         });
         // Prefixed and `repType` elements defer alignment to their length-prefix / representation codec.
-        if is_simple_eff_text && term.framing.length_kind != LengthKind::Prefixed && !has_rep_type
-        {
+        if is_simple_eff_text && term.framing.length_kind != LengthKind::Prefixed && !has_rep_type {
             let enc = self.eff_encoding_sir(term);
             self.enforce_mandatory_text_alignment(&enc, term.framing.alignment_kind)?;
         }
@@ -541,7 +544,7 @@ impl<'a> ParserEngine<'a> {
                     self.enforce_mandatory_text_alignment(&enc, term.framing.alignment_kind)?;
                 }
                 let post_mta_pos = self.reader.position().0;
-                let init_matched = self.peek_literal_delimiter(&init);
+                let init_matched = self.try_peek_literal_delimiter(&init)?;
                 if init_matched {
                     self.match_literal_delimiter(&init)?;
                     let post_init_pos = self.reader.position().0;
@@ -564,8 +567,7 @@ impl<'a> ParserEngine<'a> {
                     // Helper probing whether a simple `lengthKind="explicit"` element has static/dynamic length 0
                     // without advancing the reader across length expression evaluation.
                     let is_zero_fixed_len = |this: &mut Self| -> DFDLResult<bool> {
-                        if !state.is_simple_elem
-                            || term.framing.length_kind != LengthKind::Explicit
+                        if !state.is_simple_elem || term.framing.length_kind != LengthKind::Explicit
                         {
                             return Ok(false);
                         }
@@ -596,7 +598,7 @@ impl<'a> ParserEngine<'a> {
                         && state.evdp == EmptyValueDelimiterPolicy::Terminator
                         && match simple_term.as_deref() {
                             Some(t) => {
-                                self.peek_literal_delimiter(t)
+                                self.try_peek_literal_delimiter(t)?
                                     || (!state.is_occurrence_pou
                                         && self.can_omit_document_final_terminator_sir(term))
                             }
@@ -608,16 +610,17 @@ impl<'a> ParserEngine<'a> {
                         }
                     {
                         // Under emptyValueDelimiterPolicy='terminator', only the initiator is
-                            // omitted on empty content when the element's own terminator follows.
-                            state.skipped_init_for_evdp_term = true;
-                        } else {
-                            // Capture a 1-byte lookahead preview for diagnostics on missing initiator.
-                            let found_preview = match self.reader.peek_bytes(1).and_then(|b| b.first().copied()) {
+                        // omitted on empty content when the element's own terminator follows.
+                        state.skipped_init_for_evdp_term = true;
+                    } else {
+                        // Capture a 1-byte lookahead preview for diagnostics on missing initiator.
+                        let found_preview =
+                            match self.reader.peek_bytes(1).and_then(|b| b.first().copied()) {
                                 Some(byte) if byte.is_ascii() => alloc::format!("{}", byte as char),
                                 Some(byte) => alloc::format!("0x{:02X}", byte),
                                 None => String::from("EOF"),
                             };
-                            return Err(DFDLError::new(
+                        return Err(DFDLError::new(
                                 DFDLErrorKind::Parse,
                                 &alloc::format!(
                                     "Parse Error: Init('{}') - {}: Delimiter not found! Was looking for ({}) but found \"{}\" instead (Initiator '{}' not found for element '{}')",
@@ -629,9 +632,9 @@ impl<'a> ParserEngine<'a> {
                                     term.name.local_name
                                 ),
                             ));
-                        }
                     }
                 }
+            }
         } else if state.parent_initiated_content {
             // Distinguish an omitted `dfdl:initiator` attribute (static SDE) from an attribute
             // explicitly defined as empty string `""` (Runtime SDE).
@@ -754,10 +757,13 @@ impl<'a> ParserEngine<'a> {
                         let post_mta_pos = self.reader.position().0;
                         let term_raw = static_term.unwrap_or(&term_str);
                         self.match_own_terminator(&term_str).map_err(|e| {
-                            DFDLError::new(
-                                DFDLErrorKind::Parse,
-                                &alloc::format!("Terminator '{}' not found: {}", term_raw, e.message),
-                            )
+                            crate::preserve_fatal_or_parse(e, |err| {
+                                alloc::format!(
+                                    "Terminator '{}' not found: {}",
+                                    term_raw,
+                                    err.message
+                                )
+                            })
                         })?;
                         // Undo mandatory text alignment when a non-empty-only terminator (e.g., `%WSP*;`)
                         // matched zero bits so position does not drift.
@@ -821,18 +827,20 @@ impl<'a> ParserEngine<'a> {
     /// - [DFDL 1.0 §13.15](https://daffodil.apache.org/docs/dfdl/#_Toc62570179) (`dfdl:nilValueDelimiterPolicy`)
     /// - [DFDL 1.0 §14.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570187) (`dfdl:initiatedContent`)
     /// - [DFDL 1.0 §17](https://daffodil.apache.org/docs/dfdl/#_Toc62570212) (`dfdl:inputValueCalc`)
-    #[allow(clippy::too_many_arguments)]
     fn parse_single_element_occurrence_inner(
         &mut self,
         term: &SemanticTerm,
         builder: &mut InfosetBuilder,
-        is_occurrence_pou: bool,
-        parent_initiated_content: bool,
-        apply_framing: bool,
-        check_stop_value: bool,
+        flags: OccurrenceFlags,
         matched_stop_value: &mut bool,
         treat_as_absent_out: &mut bool,
     ) -> DFDLResult<()> {
+        let OccurrenceFlags {
+            is_occurrence_pou,
+            parent_initiated_content,
+            apply_framing,
+            check_stop_value,
+        } = flags;
         // Hidden status is inherited from enclosing hidden groups or set directly on the term.
         let is_hidden = self.in_hidden_group || term.framing.is_hidden;
         let is_ivc = term.has_ivc();
@@ -861,7 +869,7 @@ impl<'a> ParserEngine<'a> {
             }
             // Mirror any runtime-evaluated encoding into `delim_encoding` for subsequent delimiter matching.
             if let Some(ref dyn_enc) = self.dynamic_overrides.encoding {
-                self.delim_encoding = *dyn_enc;
+                self.delim_scope.encoding = *dyn_enc;
             }
         }
 
@@ -923,7 +931,8 @@ impl<'a> ParserEngine<'a> {
             // Nillable elements in initiated content must require the initiator on nil occurrences too.
             if term.is_nillable()
                 && matches!(
-                    term.nil_plan(self.schema).map(|n| n.nil_value_delimiter_policy),
+                    term.nil_plan(self.schema)
+                        .map(|n| n.nil_value_delimiter_policy),
                     Some(NilValueDelimiterPolicy::None | NilValueDelimiterPolicy::Terminator)
                 )
             {
@@ -955,8 +964,9 @@ impl<'a> ParserEngine<'a> {
                         simple_term.as_ref(),
                         &mut state,
                     ),
-                SemanticTermKind::ComplexElement { child_id, .. } => self
-                    .parse_complex_occurrence(term, *child_id, builder, &mut state),
+                SemanticTermKind::ComplexElement { child_id, .. } => {
+                    self.parse_complex_occurrence(term, *child_id, builder, &mut state)
+                }
                 _ => Ok(()),
             };
             self.parse_occurrence_terminator(term, builder, &state, inner_res)

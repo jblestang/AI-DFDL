@@ -8,18 +8,18 @@ mod tests {
     use core::mem::size_of;
 
     use dfdl_core::encoding::EncodingKind;
-    use dfdl_infoset::DfdlSimpleType;
-    use dfdl_io::io::{BitOrder, ByteOrder};
-    use dfdl_core::schema::types::DfdlProp;
     use dfdl_hir::ir::{
         CompiledElement, CompiledSequence, CompiledType, ResolvedProperties, TermKind,
     };
-    use dfdl_core::schema::semantic::arena_eligibility::{
+    use dfdl_hir::SchemaBuilder;
+    use dfdl_infoset::DfdlSimpleType;
+    use dfdl_io::io::{BitOrder, ByteOrder};
+    use dfdl_sir::semantic::arena_eligibility::{
         compute_direct_arena_parse, compute_direct_arena_unparse,
     };
-    use dfdl_core::schema::semantic::lowering::{SchemaCapabilities, SemanticSchema};
-    use dfdl_core::schema::types::{LengthKind, OccursCountKind, Representation};
-    use dfdl_hir::SchemaBuilder;
+    use dfdl_sir::semantic::lowering::{SchemaCapabilities, SemanticSchema};
+    use dfdl_sir::types::DfdlProp;
+    use dfdl_sir::types::{LengthKind, OccursCountKind, Representation};
     use dfdl_types::QName;
 
     /// Verifies compact struct sizes and non-destructive toggling of direct-arena capability bits.

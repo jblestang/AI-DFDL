@@ -1,7 +1,7 @@
 //! `dfdl-schema`: XSD and DFDL 1.0 Schema Compiler crate.
 //!
 //! Transforms XML Schema 1.0 documents enriched with DFDL 1.0 annotations into executable
-//! `dfdl_hir::ir::CompiledSchema` HIR and `dfdl_core::schema::SemanticSchema` IR.
+//! `dfdl_hir::ir::CompiledSchema` HIR and `dfdl_sir::SemanticSchema` IR.
 //! Operates strictly under `#![no_std]` + `alloc` and is panic-free by design, returning
 //! structured `DFDLError` diagnostics for malformed XML, schema definition errors, and
 //! resource-limit violations.
@@ -55,6 +55,7 @@
 //! - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/) (XSD built-in datatypes)
 
 #![no_std]
+#![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
 extern crate alloc;
@@ -94,7 +95,7 @@ mod tests {
     #[test]
     fn test_schema_compiler_basic_xsd() {
         // Arrange: build a minimal schema with a big-endian document format overridden on `Header`.
-        let compiler = SchemaCompiler::new();
+        let compiler = SchemaCompiler::compat();
         let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.dfdl.org/7793">
     <xs:annotation>
@@ -127,7 +128,7 @@ mod tests {
     #[test]
     fn test_schema_compiler_complex_sequence() {
         // Arrange: define `Packet` with an inline binary/text sequence and an integer `default` value.
-        let compiler = SchemaCompiler::new();
+        let compiler = SchemaCompiler::compat();
         let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.dfdl.org/7793">
     <xs:element name="Packet">
@@ -179,7 +180,7 @@ mod tests {
     #[test]
     fn test_schema_compiler_named_group_resolution() {
         // Arrange: declare a top-level `HeaderGroup` and reference it inside `Record`.
-        let compiler = SchemaCompiler::new();
+        let compiler = SchemaCompiler::compat();
         let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.dfdl.org/7793">
     <xs:group name="HeaderGroup">
@@ -216,7 +217,7 @@ mod tests {
     #[test]
     fn test_schema_compiler_multi_file_include() {
         // Arrange: main schema includes `common.xsd`, which defines `CommonGroup`.
-        let compiler = SchemaCompiler::new();
+        let compiler = SchemaCompiler::compat();
         let main_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.dfdl.org/7793">
     <xs:include schemaLocation="common.xsd"/>
@@ -265,7 +266,7 @@ mod tests {
     #[test]
     fn test_schema_compiler_circular_include() {
         // Arrange: create a two-node include cycle (`main.xsd` <-> `b.xsd`).
-        let compiler = SchemaCompiler::new();
+        let compiler = SchemaCompiler::compat();
         let main_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.dfdl.org/7793">
     <xs:include schemaLocation="b.xsd"/>
@@ -310,14 +311,18 @@ mod tests {
     #[test]
     fn test_schema_compiler_define_and_set_variables() {
         // Arrange: declare `intVar` with default `42` and attach a `setVariable` statement in `Record`.
-        let compiler = SchemaCompiler::new();
+        let compiler = SchemaCompiler::compat();
         let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.dfdl.org/7793">
     <dfdl:defineVariable name="intVar" type="xs:int" defaultValue="42"/>
     <xs:element name="Record">
         <xs:complexType>
             <xs:sequence>
-                <dfdl:setVariable ref="intVar" value="100"/>
+                <xs:annotation>
+                    <xs:appinfo source="http://www.ogf.org/dfdl/">
+                        <dfdl:setVariable ref="intVar" value="100"/>
+                    </xs:appinfo>
+                </xs:annotation>
                 <xs:element name="Field" type="xs:int" dfdl:length="4" dfdl:lengthKind="explicit" dfdl:representation="binary" dfdl:byteOrder="bigEndian"/>
             </xs:sequence>
         </xs:complexType>
@@ -347,7 +352,7 @@ mod tests {
     #[test]
     fn test_schema_compiler_built_in_types() {
         // Arrange: configure a text-mode sequence exercising six distinct XSD built-in types.
-        let compiler = SchemaCompiler::new();
+        let compiler = SchemaCompiler::compat();
         let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.dfdl.org/7793" xmlns:dfdlx="http://www.ogf.org/dfdl/dfdl-1.0/extensions">
     <xs:annotation>
@@ -388,7 +393,7 @@ mod tests {
     #[test]
     fn test_schema_compiler_xs_documentation_handling() {
         // Arrange: place `<xs:documentation>` before `<xs:appinfo>` in the schema header annotation.
-        let compiler = SchemaCompiler::new();
+        let compiler = SchemaCompiler::compat();
         let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.dfdl.org/7793">
     <xs:annotation>
@@ -420,7 +425,7 @@ mod tests {
     #[test]
     fn test_schema_compiler_duplicate_format_merging() {
         // Arrange: split disjoint default `<dfdl:format>` properties between main and included schemas.
-        let compiler = SchemaCompiler::new();
+        let compiler = SchemaCompiler::compat();
         let main_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.dfdl.org/7793">
     <xs:annotation>

@@ -37,7 +37,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 // Dense 0-based schema graph node identifier shared across HIR and SIR.
-use dfdl_core::schema::common::NodeId;
+use dfdl_sir::common::NodeId;
 // Interned, fully scoped DFDL format properties attached to each term.
 use super::properties::ResolvedProperties;
 // Primitive XSD/DFDL scalar types and typed infoset values for defaults.
@@ -192,6 +192,8 @@ pub struct CompiledSchema {
     /// Inverse of the `allowExpressionResultCoercion` tunable. Defaults to `false`, i.e.
     /// automatic coercion of expression results to target types is allowed.
     disallow_expression_result_coercion: bool,
+    /// Opt-in Daffodil/ICU compatibility tunable truncating `xs:dateTime` fractional seconds to millis.
+    truncate_datetime_to_millis: bool,
     /// Schema Definition Warnings (SDW) accumulated during HIR construction.
     warnings: Vec<alloc::string::String>,
     /// Optional source file path or model identifier associated with this compiled schema.
@@ -219,6 +221,8 @@ pub(crate) struct CompiledSchemaParts {
     pub max_skip_length_in_bytes: usize,
     /// When `true`, disallows implicit coercion of DFDL expression result types.
     pub disallow_expression_result_coercion: bool,
+    /// When `true`, truncates parsed `xs:dateTime` fractional seconds to millisecond precision.
+    pub truncate_datetime_to_millis: bool,
     /// Accumulated Schema Definition Warnings emitted during schema construction.
     pub warnings: Vec<alloc::string::String>,
     /// Optional source file name or diagnostic identifier for this schema.
@@ -254,7 +258,7 @@ impl CompiledSchema {
         parts: CompiledSchemaParts,
     ) -> dfdl_types::error::DFDLResult<Self> {
         // Enforce all structural HIR invariants prior to sealing the immutable schema.
-        crate::builder::validate_hir_structural_parts(&parts)?;
+        super::validation::validate_hir_structural_parts(&parts)?;
         // Move validated parts directly into the immutable `CompiledSchema`.
         Ok(Self {
             root_element_id: parts.root_element_id,
@@ -266,6 +270,7 @@ impl CompiledSchema {
             max_hex_binary_length_in_bytes: parts.max_hex_binary_length_in_bytes,
             max_skip_length_in_bytes: parts.max_skip_length_in_bytes,
             disallow_expression_result_coercion: parts.disallow_expression_result_coercion,
+            truncate_datetime_to_millis: parts.truncate_datetime_to_millis,
             warnings: parts.warnings,
             source_name: parts.source_name,
         })
@@ -291,6 +296,7 @@ impl CompiledSchema {
             max_hex_binary_length_in_bytes: self.max_hex_binary_length_in_bytes,
             max_skip_length_in_bytes: self.max_skip_length_in_bytes,
             disallow_expression_result_coercion: self.disallow_expression_result_coercion,
+            truncate_datetime_to_millis: self.truncate_datetime_to_millis,
             warnings: self.warnings,
             source_name: self.source_name,
         }
@@ -328,6 +334,7 @@ impl CompiledSchema {
             max_hex_binary_length_in_bytes: None,
             max_skip_length_in_bytes: dfdl_types::limits::DEFAULT_MAX_SKIP_LENGTH_IN_BYTES,
             disallow_expression_result_coercion: false,
+            truncate_datetime_to_millis: false,
             warnings: Vec::new(),
             source_name: None,
         }
@@ -462,6 +469,13 @@ impl CompiledSchema {
         self.disallow_expression_result_coercion
     }
 
+    /// Returns `true` when `xs:dateTime` fractional seconds are truncated to milliseconds.
+    #[inline]
+    #[must_use]
+    pub const fn truncate_datetime_to_millis(&self) -> bool {
+        self.truncate_datetime_to_millis
+    }
+
     /// Consumes this schema and returns it with diagnostic warnings filtered by `keep`.
     ///
     /// Filtering warnings affects only diagnostic metadata and preserves all structural HIR invariants.
@@ -574,7 +588,7 @@ impl CompiledSchema {
     /// - [DFDL 1.0 §18.5.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570224) (Path Navigation)
     /// - [XPath 2.0](https://www.w3.org/TR/xpath20/)
     #[must_use]
-    pub fn find_term_by_path(&self, path: &dfdl_core::types::InfosetPath) -> Option<&CompiledTerm> {
+    pub fn find_term_by_path(&self, path: &dfdl_core::expr::path::InfosetPath) -> Option<&CompiledTerm> {
         let steps = path.steps();
         // Empty path resolves directly to the schema root element.
         if steps.is_empty() {
@@ -622,11 +636,13 @@ impl CompiledSchema {
             let mut match_ids: Vec<NodeId> = Vec::new();
             let mut visited: Vec<NodeId> = Vec::new();
             super::path_match::collect_direct_child_element_ids(
-                self.terms(),
+                &super::path_match::ChildElementQuery {
+                    terms: self.terms(),
+                    step,
+                    in_scope_namespaces: &[],
+                    policy: self.unqualified_path_step_policy(),
+                },
                 curr_term.id,
-                step,
-                &[],
-                self.unqualified_path_step_policy(),
                 true,
                 &mut visited,
                 &mut match_ids,

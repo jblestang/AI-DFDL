@@ -9,7 +9,7 @@ use alloc::format;
 use alloc::string::String;
 
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
-use crate::types::QName;
+use dfdl_types::types::QName;
 
 /// Standard XPath 2.0 Functions & Operators namespace URI (`fn:` / `xpath:`).
 pub const FN_NS: &str = "http://www.w3.org/2005/xpath-functions";
@@ -174,10 +174,22 @@ pub fn dfdl_arity(local: &str) -> Option<(usize, usize)> {
     match local {
         "occursIndex" => Some((0, 0)),
         "checkConstraints" => Some((0, 1)),
-        "containsDFDLEntities" | "decodeDFDLEntities" | "encodeDFDLEntities"
-        | "timeZoneFromDateTime" | "timeZoneFromTime" | "timeZoneFromDate" | "int"
-        | "long" | "short" | "byte" | "unsignedLong" | "unsignedInt" | "unsignedShort"
-        | "unsignedByte" | "hexBinary" | "property" => Some((1, 1)),
+        "containsDFDLEntities"
+        | "decodeDFDLEntities"
+        | "encodeDFDLEntities"
+        | "timeZoneFromDateTime"
+        | "timeZoneFromTime"
+        | "timeZoneFromDate"
+        | "int"
+        | "long"
+        | "short"
+        | "byte"
+        | "unsignedLong"
+        | "unsignedInt"
+        | "unsignedShort"
+        | "unsignedByte"
+        | "hexBinary"
+        | "property" => Some((1, 1)),
         "valueLength" | "contentLength" | "testBit" => Some((2, 2)),
         "checkRangeInclusive" | "checkRangeExclusive" => Some((3, 3)),
         "setBits" => Some((8, 8)),

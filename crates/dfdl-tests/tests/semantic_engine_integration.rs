@@ -1,4 +1,4 @@
-//! Integration tests exercising `dfdl_core::schema::semantic` lowered SIR plans
+//! Integration tests exercising `dfdl_sir::semantic` lowered SIR plans
 //! end-to-end across `dfdl_parser::ParserEngine` and `dfdl_unparser::UnparserEngine`.
 
 #![allow(
@@ -15,9 +15,14 @@ use alloc::vec;
 use dfdl_core::encoding::EncodingKind;
 use dfdl_core::infoset::{DfdlSimpleType, DfdlValue};
 use dfdl_core::io::ByteOrder;
-use dfdl_core::schema::types::{AlignmentKind, AlignmentUnits, BinaryBooleanRep, BinaryCalendarRep, BinaryNumberRep, DfdlProp, LengthKind, LengthUnits, OccursCountKind, Representation, SequenceKind};
-use dfdl_hir::ir::{CompiledChoice, CompiledElement, CompiledSequence, CompiledType, ResolvedProperties, TermKind};
 use dfdl_core::types::QName;
+use dfdl_hir::ir::{
+    CompiledChoice, CompiledElement, CompiledSequence, CompiledType, ResolvedProperties, TermKind,
+};
+use dfdl_sir::types::{
+    AlignmentKind, AlignmentUnits, BinaryBooleanRep, BinaryCalendarRep, BinaryNumberRep, DfdlProp,
+    LengthKind, LengthUnits, OccursCountKind, Representation, SequenceKind,
+};
 
 /// Verifies end-to-end unparse and parse execution for backward `outputValueCalc`
 /// (no start-bit tracking) versus forward `outputValueCalc` referencing `dfdl:valueLength`
@@ -57,9 +62,9 @@ fn test_gate5c_differential_unparse_backward_forward_and_predicate_value_length(
     use dfdl_core::infoset::state::ElementState;
     use dfdl_core::infoset::tree::{InfosetDocument, InfosetElement, InfosetNode};
     use dfdl_core::io::{BitOrder, BitReader, BitWriter, ByteOrder, SliceByteSource, VecByteSink};
+    use dfdl_hir::builder::SchemaBuilder;
     use dfdl_parser::ParserEngine;
     use dfdl_unparser::UnparserEngine;
-    use dfdl_hir::builder::SchemaBuilder;
 
     // Shared big-endian implicit-length binary properties with manual 1-bit alignment.
     let clean_bin = ResolvedProperties {
@@ -162,19 +167,27 @@ fn test_gate5c_differential_unparse_backward_forward_and_predicate_value_length(
     // Leaving `mirror` absent lets `UnparserEngine` compute `mirror = 41 + 1 = 42` during serialization.
     let mut root_el = InfosetElement::complex(QName::local("root"));
     // Populate single child `payload = 41` so `mirror` is synthesized strictly by OVC.
-    root_el.children.push(InfosetNode::Element(InfosetElement::simple(
-        // Element name matching schema `payload` term.
-        QName::local("payload"),
-        // Integer payload value `41` (`0x00000029`).
-        ElementState::Value(DfdlValue::Int(41)),
-    )));
+    root_el
+        .children
+        .push(InfosetNode::Element(InfosetElement::simple(
+            // Element name matching schema `payload` term.
+            QName::local("payload"),
+            // Integer payload value `41` (`0x00000029`).
+            ElementState::Value(DfdlValue::Int(41)),
+        )));
     let doc_back = InfosetDocument::with_root(root_el);
 
     // Act & Assert Case A: unparse produces `[41, 42]` as big-endian 32-bit ints, and re-parse yields 2 children.
     // Because `mirror` reads backward `../payload`, `UnparserEngine` resolves it eagerly without creating
     // a suspension or recording `unparsed_start_bits`.
-    let mut writer_a = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-    UnparserEngine::new(&schema_back, &mut writer_a).unparse_document(&doc_back).unwrap();
+    let mut writer_a = BitWriter::new(
+        VecByteSink::new(),
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    UnparserEngine::new(&schema_back, &mut writer_a)
+        .unparse_document(&doc_back)
+        .unwrap();
     // Flush any pending bits before extracting the byte vector.
     writer_a.flush().unwrap();
     let bytes_a = writer_a.into_sink().into_vec();
@@ -220,8 +233,10 @@ fn test_gate5c_differential_unparse_backward_forward_and_predicate_value_length(
             ResolvedProperties {
                 // Predicate expression `dfdl:valueLength(../body[1], 'bytes') idiv 4` evaluates to 1 (`4 idiv 4`).
                 output_value_calc_prop: Some(
-                    DfdlProp::parse_str("{ ../body[dfdl:valueLength(../body[1], 'bytes') idiv 4] }")
-                        .unwrap(),
+                    DfdlProp::parse_str(
+                        "{ ../body[dfdl:valueLength(../body[1], 'bytes') idiv 4] }",
+                    )
+                    .unwrap(),
                 ),
                 ..clean_bin.clone()
             },
@@ -296,16 +311,24 @@ fn test_gate5c_differential_unparse_backward_forward_and_predicate_value_length(
     // Only `body = 99` is populated in the input infoset; `hdr` is omitted and synthesized by OVC.
     let mut root_fwd_el = InfosetElement::complex(QName::local("root"));
     // Populate single `body` occurrence with `99` (`0x63`).
-    root_fwd_el.children.push(InfosetNode::Element(InfosetElement::simple(
-        // Element name matching `body` array node.
-        QName::local("body"),
-        // Integer payload value `99`.
-        ElementState::Value(DfdlValue::Int(99)),
-    )));
+    root_fwd_el
+        .children
+        .push(InfosetNode::Element(InfosetElement::simple(
+            // Element name matching `body` array node.
+            QName::local("body"),
+            // Integer payload value `99`.
+            ElementState::Value(DfdlValue::Int(99)),
+        )));
     let doc_fwd = InfosetDocument::with_root(root_fwd_el);
-    let mut writer_b = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
+    let mut writer_b = BitWriter::new(
+        VecByteSink::new(),
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
     // Unparse triggers suspension on `hdr`, writes `body`, then backpatches `hdr` from `body[4 idiv 4]`.
-    UnparserEngine::new(&schema_fwd, &mut writer_b).unparse_document(&doc_fwd).unwrap();
+    UnparserEngine::new(&schema_fwd, &mut writer_b)
+        .unparse_document(&doc_fwd)
+        .unwrap();
     // Flush buffered bits before inspecting the output vector.
     writer_b.flush().unwrap();
     let bytes_b = writer_b.into_sink().into_vec();
@@ -352,9 +375,9 @@ fn test_gate_e_fused_fixed_binary_differential_and_invariants() {
     use dfdl_core::io::source::SliceByteSource;
     use dfdl_core::io::traits::BitOrder;
     use dfdl_core::kernel::ValidationMode;
+    use dfdl_hir::builder::SchemaBuilder;
     use dfdl_parser::ParserEngine;
     use dfdl_unparser::UnparserEngine;
-    use dfdl_hir::builder::SchemaBuilder;
 
     // Helper closure constructing explicit-bit-length MSB-first binary properties.
     // Sets two's complement integer encoding, explicit bit width, and 1-bit alignment so adjacent
@@ -393,124 +416,138 @@ fn test_gate_e_fused_fixed_binary_differential_and_invariants() {
     // Field 1: 3-bit big-endian unsigned integer (`sub3`, bit span `[0..3)`).
     // Tests extracting unaligned top 3 bits of byte 0 (`0b101` = 5).
     // Unsigned sub-byte extraction must mask without sign extension.
-    let f1 = b.add_term_with_props(
-        QName::local("sub3"),
-        TermKind::Element(CompiledElement {
-            // 3-bit unsigned integer spans top nibble bits 7..5 of wire byte 0.
-            name: QName::local("sub3"),
-            type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedByte),
-            // Fixed singleton occurrence `[1..1]` required for flat sequence step fusion.
-            min_occurs: 1,
-            max_occurs: Some(1),
-            is_nillable: false,
-            default_value: None,
-        }),
-        bin_props(3, false, ByteOrder::BigEndian),
-    ).unwrap();
+    let f1 = b
+        .add_term_with_props(
+            QName::local("sub3"),
+            TermKind::Element(CompiledElement {
+                // 3-bit unsigned integer spans top nibble bits 7..5 of wire byte 0.
+                name: QName::local("sub3"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedByte),
+                // Fixed singleton occurrence `[1..1]` required for flat sequence step fusion.
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            bin_props(3, false, ByteOrder::BigEndian),
+        )
+        .unwrap();
     // Field 2: 5-bit big-endian signed integer (`sub5`, bit span `[3..8)`, completes byte 0).
     // Tests two's complement sign extension from bit 4 (`0b11110` = -2).
     // Completing byte 0 validates carryless continuation across unaligned bit offsets.
-    let f2 = b.add_term_with_props(
-        QName::local("sub5"),
-        TermKind::Element(CompiledElement {
-            // Signed 5-bit two's complement scalar spans bits `[3..8)` before byte-1 boundary.
-            name: QName::local("sub5"),
-            type_ir: CompiledType::Simple(DfdlSimpleType::Byte),
-            // Required singleton occurrence `[1..1]`.
-            min_occurs: 1,
-            max_occurs: Some(1),
-            is_nillable: false,
-            default_value: None,
-        }),
-        bin_props(5, true, ByteOrder::BigEndian),
-    ).unwrap();
+    let f2 = b
+        .add_term_with_props(
+            QName::local("sub5"),
+            TermKind::Element(CompiledElement {
+                // Signed 5-bit two's complement scalar spans bits `[3..8)` before byte-1 boundary.
+                name: QName::local("sub5"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::Byte),
+                // Required singleton occurrence `[1..1]`.
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            bin_props(5, true, ByteOrder::BigEndian),
+        )
+        .unwrap();
     // Field 3: 12-bit big-endian unsigned integer (`sub12a`, bit span `[8..20)` across byte boundary).
     // Spans full byte 1 (`0xAB`) plus upper nibble of byte 2 (`0xC` -> `0xABC` = 2748).
     // Multi-byte big-endian bitfield tests MSB-first shifting across byte 1 and 2.
-    let f3 = b.add_term_with_props(
-        QName::local("sub12a"),
-        TermKind::Element(CompiledElement {
-            // Requires `UnsignedShort` container since 12 bits exceed `UnsignedByte` range (`0..4095`).
-            name: QName::local("sub12a"),
-            type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedShort),
-            // Required singleton occurrence `[1..1]`.
-            min_occurs: 1,
-            max_occurs: Some(1),
-            is_nillable: false,
-            default_value: None,
-        }),
-        bin_props(12, false, ByteOrder::BigEndian),
-    ).unwrap();
+    let f3 = b
+        .add_term_with_props(
+            QName::local("sub12a"),
+            TermKind::Element(CompiledElement {
+                // Requires `UnsignedShort` container since 12 bits exceed `UnsignedByte` range (`0..4095`).
+                name: QName::local("sub12a"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedShort),
+                // Required singleton occurrence `[1..1]`.
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            bin_props(12, false, ByteOrder::BigEndian),
+        )
+        .unwrap();
     // Field 4: 12-bit big-endian signed integer (`sub12b`, bit span `[20..32)`, completes 32-bit word 0).
     // Spans lower nibble of byte 2 (`0x7`) plus full byte 3 (`0xFE` -> `0x7FE` = 2046).
     // Unaligned signed bitfield re-aligns the stream onto byte 4 after bit 31.
-    let f4 = b.add_term_with_props(
-        QName::local("sub12b"),
-        TermKind::Element(CompiledElement {
-            // Signed 12-bit `xs:short` starting at nibble offset 4 of byte 2.
-            name: QName::local("sub12b"),
-            type_ir: CompiledType::Simple(DfdlSimpleType::Short),
-            // Required singleton occurrence `[1..1]`.
-            min_occurs: 1,
-            max_occurs: Some(1),
-            is_nillable: false,
-            default_value: None,
-        }),
-        bin_props(12, true, ByteOrder::BigEndian),
-    ).unwrap();
+    let f4 = b
+        .add_term_with_props(
+            QName::local("sub12b"),
+            TermKind::Element(CompiledElement {
+                // Signed 12-bit `xs:short` starting at nibble offset 4 of byte 2.
+                name: QName::local("sub12b"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::Short),
+                // Required singleton occurrence `[1..1]`.
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            bin_props(12, true, ByteOrder::BigEndian),
+        )
+        .unwrap();
     // Field 5: 16-bit little-endian unsigned integer (`leU16`, bit span `[32..48)`).
     // Exercises little-endian byte swapping (`0x1234` encoded as `[0x34, 0x12]`).
     // Verifies byte-order transitions mid-sequence without flushing the fused plan.
-    let f5 = b.add_term_with_props(
-        QName::local("leU16"),
-        TermKind::Element(CompiledElement {
-            // Little-endian 16-bit integer breaks big-endian homogeneity to verify per-step endianness.
-            name: QName::local("leU16"),
-            type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedShort),
-            // Required singleton occurrence `[1..1]`.
-            min_occurs: 1,
-            max_occurs: Some(1),
-            is_nillable: false,
-            default_value: None,
-        }),
-        bin_props(16, false, ByteOrder::LittleEndian),
-    ).unwrap();
+    let f5 = b
+        .add_term_with_props(
+            QName::local("leU16"),
+            TermKind::Element(CompiledElement {
+                // Little-endian 16-bit integer breaks big-endian homogeneity to verify per-step endianness.
+                name: QName::local("leU16"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedShort),
+                // Required singleton occurrence `[1..1]`.
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            bin_props(16, false, ByteOrder::LittleEndian),
+        )
+        .unwrap();
     // Field 6: 32-bit little-endian IEEE 754 single-precision float (`leF32`, bit span `[48..80)`).
     // Exercises little-endian IEEE-754 `f32` decoding/encoding (`-3.5f32`).
     let mut f6_props = bin_props(32, false, ByteOrder::LittleEndian);
     // Keep mutable binding uniform with neighbor field builders.
     let _ = &mut f6_props;
-    let f6 = b.add_term_with_props(
-        QName::local("leF32"),
-        TermKind::Element(CompiledElement {
-            // 32-bit IEEE binary float in little-endian wire byte order.
-            name: QName::local("leF32"),
-            type_ir: CompiledType::Simple(DfdlSimpleType::Float),
-            // Required singleton occurrence `[1..1]`.
-            min_occurs: 1,
-            max_occurs: Some(1),
-            is_nillable: false,
-            default_value: None,
-        }),
-        f6_props,
-    ).unwrap();
+    let f6 = b
+        .add_term_with_props(
+            QName::local("leF32"),
+            TermKind::Element(CompiledElement {
+                // 32-bit IEEE binary float in little-endian wire byte order.
+                name: QName::local("leF32"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::Float),
+                // Required singleton occurrence `[1..1]`.
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            f6_props,
+        )
+        .unwrap();
     // Field 7: 64-bit big-endian IEEE 754 double-precision float (`beF64`, bit span `[80..144)`).
     // Exercises big-endian IEEE-754 `f64` decoding/encoding (`12.25f64`).
     let f7_props = bin_props(64, false, ByteOrder::BigEndian);
-    let f7 = b.add_term_with_props(
-        QName::local("beF64"),
-        TermKind::Element(CompiledElement {
-            // 64-bit IEEE binary double in big-endian wire byte order.
-            name: QName::local("beF64"),
-            type_ir: CompiledType::Simple(DfdlSimpleType::Double),
-            // Required singleton occurrence `[1..1]`.
-            min_occurs: 1,
-            max_occurs: Some(1),
-            is_nillable: false,
-            default_value: None,
-        }),
-        f7_props,
-    ).unwrap();
+    let f7 = b
+        .add_term_with_props(
+            QName::local("beF64"),
+            TermKind::Element(CompiledElement {
+                // 64-bit IEEE binary double in big-endian wire byte order.
+                name: QName::local("beF64"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::Double),
+                // Required singleton occurrence `[1..1]`.
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            f7_props,
+        )
+        .unwrap();
     // Field 8: 8-bit binary boolean (`flag`, true=1, false=0, bit span `[144..152)`).
     // Exercises `BinaryBoolean` fast-path step with explicit integer representations `1` / `0`.
     let mut f8_props = bin_props(8, false, ByteOrder::BigEndian);
@@ -523,20 +560,22 @@ fn test_gate_e_fused_fixed_binary_differential_and_invariants() {
         ..Default::default()
     }));
     // Register boolean leaf `flag` at `bit [144..152)`.
-    let f8 = b.add_term_with_props(
-        QName::local("flag"),
-        TermKind::Element(CompiledElement {
-            // 8-bit binary boolean decoded strictly via `1 -> true` and `0 -> false`.
-            name: QName::local("flag"),
-            type_ir: CompiledType::Simple(DfdlSimpleType::Boolean),
-            // Required singleton occurrence `[1..1]`.
-            min_occurs: 1,
-            max_occurs: Some(1),
-            is_nillable: false,
-            default_value: None,
-        }),
-        f8_props,
-    ).unwrap();
+    let f8 = b
+        .add_term_with_props(
+            QName::local("flag"),
+            TermKind::Element(CompiledElement {
+                // 8-bit binary boolean decoded strictly via `1 -> true` and `0 -> false`.
+                name: QName::local("flag"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::Boolean),
+                // Required singleton occurrence `[1..1]`.
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            f8_props,
+        )
+        .unwrap();
     // Field 9: 4-byte ASCII string (`tag`, bit span `[152..184)`) with `maxLength = 4` facet
     // and strict `encodingErrorPolicy="error"` so non-ASCII `0xFF` triggers `DFDLErrorKind::Parse`.
     let mut f9_props = ResolvedProperties {
@@ -563,19 +602,21 @@ fn test_gate_e_fused_fixed_binary_differential_and_invariants() {
     // Facet `maxLength = 4` triggers `any_step_has_facets = true` on `FixedBinarySequencePlan`.
     f9_props.facets.max_length = Some(4);
     // Register 4-byte ASCII string leaf `tag` at `bit [152..184)`.
-    let f9 = b.add_term_with_props(
-        QName::local("tag"),
-        TermKind::Element(CompiledElement {
-            // 4-byte ASCII string validated against `maxLength = 4` and `encodingErrorPolicy="error"`.
-            name: QName::local("tag"),
-            type_ir: CompiledType::Simple(DfdlSimpleType::String),
-            min_occurs: 1,
-            max_occurs: Some(1),
-            is_nillable: false,
-            default_value: None,
-        }),
-        f9_props,
-    ).unwrap();
+    let f9 = b
+        .add_term_with_props(
+            QName::local("tag"),
+            TermKind::Element(CompiledElement {
+                // 4-byte ASCII string validated against `maxLength = 4` and `encodingErrorPolicy="error"`.
+                name: QName::local("tag"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            f9_props,
+        )
+        .unwrap();
 
     // Enclosing ordered byte-aligned sequence (`required_alignment_bits = 8`) and root element `Rec`.
     let seq_props = ResolvedProperties {
@@ -589,35 +630,39 @@ fn test_gate_e_fused_fixed_binary_differential_and_invariants() {
         ..Default::default()
     };
     // Sequence concatenating all 9 fixed-width binary/ASCII steps in wire order.
-    let seq_id = b.add_term_with_props(
-        QName::local("Seq"),
-        TermKind::Sequence(CompiledSequence {
-            // Linear sequence order matches exact bitstream field positions `0..184`.
-            members: vec![f1, f2, f3, f4, f5, f6, f7, f8, f9],
-        }),
-        seq_props,
-    ).unwrap();
+    let seq_id = b
+        .add_term_with_props(
+            QName::local("Seq"),
+            TermKind::Sequence(CompiledSequence {
+                // Linear sequence order matches exact bitstream field positions `0..184`.
+                members: vec![f1, f2, f3, f4, f5, f6, f7, f8, f9],
+            }),
+            seq_props,
+        )
+        .unwrap();
     // Complex root element `Rec` wrapping `Seq`.
-    let root_id = b.add_term_with_props(
-        QName::local("Rec"),
-        TermKind::Element(CompiledElement {
-            // Top-level complex record container `[1..1]` entered by parser/unparser engines.
-            name: QName::local("Rec"),
-            type_ir: CompiledType::Complex(seq_id),
-            min_occurs: 1,
-            max_occurs: Some(1),
-            is_nillable: false,
-            default_value: None,
-        }),
-        ResolvedProperties {
-            // Match byte alignment and MSB-first binary properties of `Seq`.
-            representation: Representation::Binary,
-            bit_order: BitOrder::MostSignificantBitFirst,
-            alignment: 1,
-            alignment_units: AlignmentUnits::Bytes,
-            ..Default::default()
-        },
-    ).unwrap();
+    let root_id = b
+        .add_term_with_props(
+            QName::local("Rec"),
+            TermKind::Element(CompiledElement {
+                // Top-level complex record container `[1..1]` entered by parser/unparser engines.
+                name: QName::local("Rec"),
+                type_ir: CompiledType::Complex(seq_id),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties {
+                // Match byte alignment and MSB-first binary properties of `Seq`.
+                representation: Representation::Binary,
+                bit_order: BitOrder::MostSignificantBitFirst,
+                alignment: 1,
+                alignment_units: AlignmentUnits::Bytes,
+                ..Default::default()
+            },
+        )
+        .unwrap();
     // Build HIR and lower to `SemanticSchema`.
     // `build().unwrap()` resolves implicit alignment and interns property sets before lowering.
     b.set_root(root_id);
@@ -636,7 +681,10 @@ fn test_gate_e_fused_fixed_binary_differential_and_invariants() {
     //   [144..152) flag (8b bool)
     //   [152..184) tag  (4B ASCII with maxLength=4)
     let seq_plan = schema.sequence_plan(seq_id).unwrap();
-    let fb = seq_plan.fixed_binary.as_ref().expect("synthetic sequence must qualify");
+    let fb = seq_plan
+        .fixed_binary
+        .as_ref()
+        .expect("synthetic sequence must qualify");
     // 184 bits == 23 bytes total across all 9 flattened steps.
     // Confirms sub-byte, IEEE float, bool, and fixed ASCII fields all lowered into one linear plan.
     assert_eq!(fb.total_bits, 184);
@@ -650,7 +698,7 @@ fn test_gate_e_fused_fixed_binary_differential_and_invariants() {
     // Adding 8 bits to `fbp.total_bits` causes a mismatch against the sum of step bit widths.
     let mut bad_sem = schema.clone();
     bad_sem.mutate_semantic_term_for_test(seq_id, |s| {
-        if let dfdl_core::schema::semantic::SemanticTermKind::Sequence(ref mut sp) = s.kind {
+        if let dfdl_sir::semantic::SemanticTermKind::Sequence(ref mut sp) = s.kind {
             if let Some(ref mut fbp) = sp.fixed_binary {
                 // Corrupt `total_bits` from 184 to 192 while leaving step array unchanged.
                 fbp.total_bits = fbp.total_bits.saturating_add(8);
@@ -659,7 +707,9 @@ fn test_gate_e_fused_fixed_binary_differential_and_invariants() {
     });
     // Invariant verifier catches `fbp.total_bits != sum(steps)` and fails loudly.
     assert_eq!(
-        dfdl_hir::lowering::verify_invariants(&bad_sem, hir.terms()).unwrap_err().kind,
+        dfdl_hir::lowering::verify_invariants(&bad_sem, hir.terms())
+            .unwrap_err()
+            .kind,
         DFDLErrorKind::InternalInvariant
     );
 
@@ -677,16 +727,24 @@ fn test_gate_e_fused_fixed_binary_differential_and_invariants() {
     payload.extend_from_slice(&12.25f64.to_bits().to_be_bytes()); // beF64
     payload.push(1); // flag = true
     payload.extend_from_slice(b"ABCD"); // tag
-    // Assert exact wire length equals `184 / 8 = 23` bytes.
+                                        // Assert exact wire length equals `184 / 8 = 23` bytes.
     assert_eq!(payload.len(), 23);
 
     // 4. Differential parse & unparse check across `ValidationMode`s.
     // Both `Off`, `Limited` (facet-checked), and `Full` modes must match the general engine
     // on infoset output, diagnostic count, and byte-exact unparsed wire output.
-    for mode in [ValidationMode::Off, ValidationMode::Limited, ValidationMode::Full] {
+    for mode in [
+        ValidationMode::Off,
+        ValidationMode::Limited,
+        ValidationMode::Full,
+    ] {
         // Parse via fused `FixedBinarySequencePlan` fast path.
         // Fast path reads all 9 steps directly without per-element term recursion.
-        let mut r_fast = BitReader::new(SliceByteSource::new(&payload), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
+        let mut r_fast = BitReader::new(
+            SliceByteSource::new(&payload),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
         let mut e_fast = ParserEngine::new(&schema, &mut r_fast);
         // Apply validation mode (`Off`, `Limited`, or `Full`) to fused parser.
         e_fast.set_validation_mode(mode);
@@ -694,7 +752,11 @@ fn test_gate_e_fused_fixed_binary_differential_and_invariants() {
 
         // Parse via general fallback engine and assert identical infosets & diagnostics.
         // `with_force_general_exec(true)` bypasses the fused plan to verify reference semantics.
-        let mut r_gen = BitReader::new(SliceByteSource::new(&payload), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
+        let mut r_gen = BitReader::new(
+            SliceByteSource::new(&payload),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
         let mut e_gen = ParserEngine::new(&schema, &mut r_gen).with_force_general_exec(true);
         // Apply matching validation mode to oracle general parser.
         e_gen.set_validation_mode(mode);
@@ -705,7 +767,11 @@ fn test_gate_e_fused_fixed_binary_differential_and_invariants() {
 
         // Unparse via fused fast path.
         // Serializes sub-byte fields, endianness switches, IEEE floats, boolean, and ASCII tag.
-        let mut w_fast = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
+        let mut w_fast = BitWriter::new(
+            VecByteSink::new(),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
         let mut u_fast = UnparserEngine::new(&schema, &mut w_fast);
         // Enforce identical facet validation mode during fast-path unparsing.
         u_fast.set_validation_mode(mode);
@@ -713,7 +779,11 @@ fn test_gate_e_fused_fixed_binary_differential_and_invariants() {
 
         // Unparse via general engine and verify byte-for-byte identity with input payload.
         // Exercises standard per-member term dispatch as oracle against fused fast-path unparsing.
-        let mut w_gen = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
+        let mut w_gen = BitWriter::new(
+            VecByteSink::new(),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
         let mut u_gen = UnparserEngine::new(&schema, &mut w_gen).with_force_general_exec(true);
         // Enforce matching validation mode on general-engine unparse oracle.
         u_gen.set_validation_mode(mode);
@@ -735,18 +805,29 @@ fn test_gate_e_fused_fixed_binary_differential_and_invariants() {
         let slice = payload.get(..trunc).unwrap_or(&[]);
         // Run fused fast-path parser on truncated prefix.
         // Truncations test partial-byte bit-reader errors before step completion.
-        let mut r_fast = BitReader::new(SliceByteSource::new(slice), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
+        let mut r_fast = BitReader::new(
+            SliceByteSource::new(slice),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
         let mut e_fast = ParserEngine::new(&schema, &mut r_fast);
         // Expect parse/EOF error on fast-path engine.
         let err_fast = e_fast.parse_document().unwrap_err();
 
         // Run general engine on the same truncated prefix and assert identical error classification.
-        let mut r_gen = BitReader::new(SliceByteSource::new(slice), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
+        let mut r_gen = BitReader::new(
+            SliceByteSource::new(slice),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
         let mut e_gen = ParserEngine::new(&schema, &mut r_gen).with_force_general_exec(true);
         // Expect matching error kind from general-engine fallback.
         let err_gen = e_gen.parse_document().unwrap_err();
         // Fast path and general engine must agree on exact EOF/Parse error kind at byte `trunc`.
-        assert_eq!(err_fast.kind, err_gen.kind, "truncation mismatch at {trunc}");
+        assert_eq!(
+            err_fast.kind, err_gen.kind,
+            "truncation mismatch at {trunc}"
+        );
     }
 
     // 6. Malformed ASCII byte parity (`encodingErrorPolicy="error"`) cleanly matches general parser.
@@ -759,9 +840,28 @@ fn test_gate_e_fused_fixed_binary_differential_and_invariants() {
     }
     // Parse with both engines on the non-ASCII wire buffer and compare error kinds.
     // Fused fast-path must fail strictly rather than clamping/replacing invalid ASCII octets.
-    let err_f = ParserEngine::new(&schema, &mut BitReader::new(SliceByteSource::new(&bad_ascii), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian)).parse_document().unwrap_err();
+    let err_f = ParserEngine::new(
+        &schema,
+        &mut BitReader::new(
+            SliceByteSource::new(&bad_ascii),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        ),
+    )
+    .parse_document()
+    .unwrap_err();
     // Forced general-engine oracle checks the same strict `encodingErrorPolicy="error"` rule.
-    let err_g = ParserEngine::new(&schema, &mut BitReader::new(SliceByteSource::new(&bad_ascii), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian)).with_force_general_exec(true).parse_document().unwrap_err();
+    let err_g = ParserEngine::new(
+        &schema,
+        &mut BitReader::new(
+            SliceByteSource::new(&bad_ascii),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        ),
+    )
+    .with_force_general_exec(true)
+    .parse_document()
+    .unwrap_err();
     // Both engines must abort with `DFDLErrorKind::Parse` rather than substituting U+FFFD.
     assert_eq!(err_f.kind, DFDLErrorKind::Parse);
     assert_eq!(err_f.kind, err_g.kind);
@@ -819,13 +919,13 @@ fn test_sir_bcd_numeric_layout_lowering_and_roundtrip() {
     use dfdl_core::infoset::state::ElementState;
     use dfdl_core::infoset::tree::InfosetNode;
     use dfdl_core::io::bitstream::{BitReader, BitWriter};
-    use dfdl_core::io::{SliceByteSource, VecByteSink};
     use dfdl_core::io::traits::{BitOrder, ByteOrder};
-    use dfdl_parser::ParserEngine;
-    use dfdl_unparser::UnparserEngine;
+    use dfdl_core::io::{SliceByteSource, VecByteSink};
     use dfdl_hir::builder::SchemaBuilder;
     use dfdl_hir::ir::CalendarProperties;
-    use dfdl_core::schema::semantic::{BcdFieldKind, FixedBinaryScalarCodec};
+    use dfdl_parser::ParserEngine;
+    use dfdl_sir::semantic::{BcdFieldKind, FixedBinaryScalarCodec};
+    use dfdl_unparser::UnparserEngine;
 
     // Helper closure constructing explicit-byte-length strict BCD calendar properties.
     // Standardizes representation (`Binary`), explicit byte length, and bit alignment so every
@@ -853,7 +953,7 @@ fn test_sir_bcd_numeric_layout_lowering_and_roundtrip() {
             // Explicit pattern disables implicit ISO pattern defaults.
             calendar_pattern_kind_explicit: true,
             // Strict calendar validation rejects out-of-range months/days/hours.
-            calendar_check_policy: dfdl_core::schema::types::CalendarCheckPolicy::Strict,
+            calendar_check_policy: dfdl_sir::types::CalendarCheckPolicy::Strict,
             // Static calendar pattern string compiled into `BcdNumericLayout` at SIR lowering.
             calendar_pattern_prop: Some(DfdlProp::Constant(String::from(pat))),
             // Two-digit year pivot (`00..cs-1` -> 2000+, `cs..99` -> 1900+).
@@ -871,30 +971,43 @@ fn test_sir_bcd_numeric_layout_lowering_and_roundtrip() {
 
     // Helper closure registering a required scalar BCD calendar element in `SchemaBuilder`.
     // Each scalar element occupies `1..=1` occurrence and delegates pattern/TZ setup to `make_bcd_props`.
-    let add_cal_elem =
-        |b: &mut SchemaBuilder, name: &str, st: DfdlSimpleType, byte_len: usize, pat: &str, tz: Option<&str>, cs: u8| {
-            b.add_term_with_props(
-                QName::local(name),
-                TermKind::Element(CompiledElement {
-                    // Preserve field local name (`t24`, `t12`, `d4`, `d2`, `dt`, `tnonutc`).
-                    name: QName::local(name),
-                    type_ir: CompiledType::Simple(st),
-                    // Mandatory singleton scalar (`minOccurs = 1, maxOccurs = 1`) eligible for step fusion.
-                    min_occurs: 1,
-                    max_occurs: Some(1),
-                    is_nillable: false,
-                    default_value: None,
-                }),
-                make_bcd_props(byte_len, pat, tz, cs),
-            )
-            .unwrap()
-        };
+    let add_cal_elem = |b: &mut SchemaBuilder,
+                        name: &str,
+                        st: DfdlSimpleType,
+                        byte_len: usize,
+                        pat: &str,
+                        tz: Option<&str>,
+                        cs: u8| {
+        b.add_term_with_props(
+            QName::local(name),
+            TermKind::Element(CompiledElement {
+                // Preserve field local name (`t24`, `t12`, `d4`, `d2`, `dt`, `tnonutc`).
+                name: QName::local(name),
+                type_ir: CompiledType::Simple(st),
+                // Mandatory singleton scalar (`minOccurs = 1, maxOccurs = 1`) eligible for step fusion.
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            make_bcd_props(byte_len, pat, tz, cs),
+        )
+        .unwrap()
+    };
 
     // Arrange: 6 BCD calendar elements exercising all fast-path `BcdFieldKind` layouts plus fallback:
     // `[3B + 3B + 4B + 3B + 7B + 3B = 23 bytes total]`.
     let mut b = SchemaBuilder::new();
     // 3 bytes: 24-hour time `HHmmss` in UTC (6 nibbles = 24 bits).
-    let t24 = add_cal_elem(&mut b, "t24", DfdlSimpleType::Time, 3, "HHmmss", Some("UTC"), 53);
+    let t24 = add_cal_elem(
+        &mut b,
+        "t24",
+        DfdlSimpleType::Time,
+        3,
+        "HHmmss",
+        Some("UTC"),
+        53,
+    );
     // 3 bytes: 12-hour time `hhmmss` with omitted timezone.
     let t12 = add_cal_elem(&mut b, "t12", DfdlSimpleType::Time, 3, "hhmmss", None, 53);
     // 4 bytes: 4-digit year date `yyyyMMdd` (8 nibbles = 32 bits).
@@ -981,14 +1094,20 @@ fn test_sir_bcd_numeric_layout_lowering_and_roundtrip() {
 
     // Act: lower and verify the sequence qualifies for `FixedBinarySequencePlan` with 6 BCD steps.
     let sem = b.build_semantic().unwrap();
-    let fb = sem.sequence_plan(seq).unwrap().fixed_binary.as_ref().unwrap();
+    let fb = sem
+        .sequence_plan(seq)
+        .unwrap()
+        .fixed_binary
+        .as_ref()
+        .unwrap();
     assert_eq!(fb.steps.len(), 6);
 
     // Helper closure extracting the compiled `Option<BcdNumericLayout>` for step `idx`.
     // Looks up the lowered `CalendarPlan` from the semantic calendar pool via `calendar_id`.
     let cal_layout = |idx: usize| {
         // Every member in `seq` must have lowered to `FixedBinaryScalarCodec::BinaryBcdCalendar`.
-        let FixedBinaryScalarCodec::BinaryBcdCalendar { calendar_id, .. } = fb.steps[idx].codec else {
+        let FixedBinaryScalarCodec::BinaryBcdCalendar { calendar_id, .. } = fb.steps[idx].codec
+        else {
             panic!("expected BinaryBcdCalendar at step {}", idx);
         };
         sem.calendar(calendar_id).unwrap().bcd_layout
@@ -999,34 +1118,59 @@ fn test_sir_bcd_numeric_layout_lowering_and_roundtrip() {
     // Confirms 24-hour clock slot ordering across 3 byte-aligned nibble pairs.
     let l_t24 = cal_layout(0).expect("HHmmss layout");
     assert_eq!(
-        l_t24.active_slots().iter().map(|s| s.kind).collect::<Vec<_>>(),
-        vec![BcdFieldKind::Hour24, BcdFieldKind::Minute, BcdFieldKind::Second]
+        l_t24
+            .active_slots()
+            .iter()
+            .map(|s| s.kind)
+            .collect::<Vec<_>>(),
+        vec![
+            BcdFieldKind::Hour24,
+            BcdFieldKind::Minute,
+            BcdFieldKind::Second
+        ]
     );
     // Step 1 (`hhmmss` no TZ): 3 slots `[Hour12, Minute, Second]`.
     // Confirms `hh` pattern lowers distinctly to `BcdFieldKind::Hour12` rather than `Hour24`.
     let l_t12 = cal_layout(1).expect("hhmmss layout");
     assert_eq!(
-        l_t12.active_slots().iter().map(|s| s.kind).collect::<Vec<_>>(),
-        vec![BcdFieldKind::Hour12, BcdFieldKind::Minute, BcdFieldKind::Second]
+        l_t12
+            .active_slots()
+            .iter()
+            .map(|s| s.kind)
+            .collect::<Vec<_>>(),
+        vec![
+            BcdFieldKind::Hour12,
+            BcdFieldKind::Minute,
+            BcdFieldKind::Second
+        ]
     );
     // Step 2 (`yyyyMMdd`): 3 slots `[Year4, Month, Day]` (Year4 spans 2 bytes / 4 nibbles).
     let l_d4 = cal_layout(2).expect("yyyyMMdd layout");
     assert_eq!(
-        l_d4.active_slots().iter().map(|s| s.kind).collect::<Vec<_>>(),
+        l_d4.active_slots()
+            .iter()
+            .map(|s| s.kind)
+            .collect::<Vec<_>>(),
         vec![BcdFieldKind::Year4, BcdFieldKind::Month, BcdFieldKind::Day]
     );
     // Step 3 (`yyMMdd`): 3 slots `[Year2, Month, Day]`.
     // Confirms 2-digit year pattern compiles to `BcdFieldKind::Year2` alongside `century_start`.
     let l_d2 = cal_layout(3).expect("yyMMdd layout");
     assert_eq!(
-        l_d2.active_slots().iter().map(|s| s.kind).collect::<Vec<_>>(),
+        l_d2.active_slots()
+            .iter()
+            .map(|s| s.kind)
+            .collect::<Vec<_>>(),
         vec![BcdFieldKind::Year2, BcdFieldKind::Month, BcdFieldKind::Day]
     );
     // Step 4 (`yyyyMMddHHmmss` UTC): 6 slots covering full 7-byte date + time.
     // Verifies maximum 6-slot timestamp layout combining 4-digit year through seconds.
     let l_dt = cal_layout(4).expect("yyyyMMddHHmmss layout");
     assert_eq!(
-        l_dt.active_slots().iter().map(|s| s.kind).collect::<Vec<_>>(),
+        l_dt.active_slots()
+            .iter()
+            .map(|s| s.kind)
+            .collect::<Vec<_>>(),
         vec![
             BcdFieldKind::Year4,
             BcdFieldKind::Month,
@@ -1037,17 +1181,27 @@ fn test_sir_bcd_numeric_layout_lowering_and_roundtrip() {
         ]
     );
     // Non-UTC timezone `"+02:00"` cannot use timezone-free fast BCD layout -> `None`.
-    assert!(cal_layout(5).is_none(), "non-UTC timezone must disable fast BCD layout");
+    assert!(
+        cal_layout(5).is_none(),
+        "non-UTC timezone must disable fast BCD layout"
+    );
 
     // Lax `calendarCheckPolicy` retains `bcd_layout` (for unparsing) while marking `check_policy = Lax`.
     // Allows fast unparsing even when `check_policy = Lax` delegates lenient overflow checks on parse.
     let mut lax_props = make_bcd_props(3, "HHmmss", Some("UTC"), 53);
     if let Some(ref mut c) = lax_props.calendar {
-        c.calendar_check_policy = dfdl_core::schema::types::CalendarCheckPolicy::Lax;
+        c.calendar_check_policy = dfdl_sir::types::CalendarCheckPolicy::Lax;
     }
     // Lower standalone `CalendarPlan` and verify Lax policy preserves `bcd_layout`.
-    let lax_plan = dfdl_hir::lowering::calendar::calendar_plan_from_term_props(DfdlSimpleType::Time, &lax_props).unwrap();
-    assert_eq!(lax_plan.check_policy, dfdl_core::schema::types::CalendarCheckPolicy::Lax);
+    let lax_plan = dfdl_hir::lowering::calendar::calendar_plan_from_term_props(
+        DfdlSimpleType::Time,
+        &lax_props,
+    )
+    .unwrap();
+    assert_eq!(
+        lax_plan.check_policy,
+        dfdl_sir::types::CalendarCheckPolicy::Lax
+    );
     assert!(lax_plan.bcd_layout.is_some());
 
     // 23-byte wire payload encoding all 6 BCD fields back-to-back (including leap day 2024-02-29).
@@ -1184,8 +1338,8 @@ fn test_pr2_hir_and_sir_independent_lifecycle() {
     use dfdl_core::io::bitstream::BitReader;
     use dfdl_core::io::source::SliceByteSource;
     use dfdl_core::io::traits::{BitOrder, ByteOrder};
-    use dfdl_parser::ParserEngine;
     use dfdl_hir::builder::SchemaBuilder;
+    use dfdl_parser::ParserEngine;
 
     // Arrange: build a single implicit-length binary unsigned-byte (`xs:unsignedByte`) HIR schema.
     let mut builder = SchemaBuilder::new();
@@ -1265,19 +1419,19 @@ fn test_pr2_hir_and_sir_independent_lifecycle() {
 /// - [DFDL 1.0 §18](https://daffodil.apache.org/docs/dfdl/#_Toc62570215) (DFDL Expression Language)
 #[test]
 fn test_aud_17_02_zero_runtime_reparsing_on_compiled_schemas() {
-    use dfdl_core::schema::semantic::ExprOrigin;
     use dfdl_core::io::bitstream::{BitReader, BitWriter};
     use dfdl_core::io::sink::VecByteSink;
     use dfdl_core::io::source::SliceByteSource;
     use dfdl_core::io::traits::{BitOrder, ByteOrder};
-    use dfdl_parser::ParserEngine;
-    use dfdl_unparser::UnparserEngine;
     use dfdl_hir::builder::SchemaBuilder;
-    use dfdl_core::schema::common::{
+    use dfdl_parser::ParserEngine;
+    use dfdl_sir::common::{
         CompiledAssert, CompiledEscapeScheme, EscapeCharacterPolicy, EscapeKind, FailureType,
         NilKind, TestKind,
     };
-    use dfdl_core::schema::types::DfdlPropExpr;
+    use dfdl_sir::semantic::ExprOrigin;
+    use dfdl_sir::types::DfdlPropExpr;
+    use dfdl_unparser::UnparserEngine;
 
     // Pair valid precompiled ASTs with unparseable raw text (`{ %%%must_not_reparse }`) so any
     // runtime fallback to `parse_expr()` would immediately fail parse/unparse/lookup.
@@ -1456,7 +1610,9 @@ fn test_aud_17_02_zero_runtime_reparsing_on_compiled_schemas() {
     assert!(sem
         .term_expr_ast(leaf_b, ExprOrigin::EscapeScheme("escapeCharacter"))
         .is_some());
-    assert!(sem.lookup_dfdl_property_ast(leaf_b, "escapeCharacter").is_some());
+    assert!(sem
+        .lookup_dfdl_property_ast(leaf_b, "escapeCharacter")
+        .is_some());
 
     // Roundtrip parse + unparse on `b"hi^,there"` (escaped comma) executes purely via precompiled ASTs.
     // Input `hi^,there` must unescape `^,` using `leaf_a`'s `escapeCharacter` AST (`^`) to `"hi,there"`.
@@ -1485,6 +1641,11 @@ fn test_aud_17_02_zero_runtime_reparsing_on_compiled_schemas() {
     assert_eq!(sink.into_vec(), b"hi^,there");
     // Introspection still returns the original raw text string AND the precompiled AST handle.
     // Confirms raw string text was preserved purely for property inspection, never runtime execution.
-    assert_eq!(sem.lookup_dfdl_property(leaf_a, "escapeCharacter").unwrap(), poisoned_raw);
-    assert!(sem.lookup_dfdl_property_ast(leaf_a, "escapeCharacter").is_some());
+    assert_eq!(
+        sem.lookup_dfdl_property(leaf_a, "escapeCharacter").unwrap(),
+        poisoned_raw
+    );
+    assert!(sem
+        .lookup_dfdl_property_ast(leaf_a, "escapeCharacter")
+        .is_some());
 }

@@ -34,8 +34,8 @@
 use alloc::string::{String, ToString};
 use alloc::sync::Arc;
 
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::ir::{DfdlProp, LengthKind, LengthUnits, PrefixLengthDescriptor};
+use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 
 use super::super::store::PropertyStore;
 
@@ -91,7 +91,7 @@ pub(super) struct LengthProps {
 /// Resolves DFDL §12.3 length calculation properties from `store` and optional `parent`.
 ///
 /// Inheritable properties (`lengthKind`, `lengthUnits`, `prefixIncludesPrefixLength`) fall back
-/// to `parent` and DFDL defaults, whereas element-specific properties (`length`, `lengthPattern`,
+/// to `parent` and Compat-mode fallbacks (DFDL 1.0 §10 forbids implicit defaults under `StrictDfdl10`), whereas element-specific properties (`length`, `lengthPattern`,
 /// `prefixLengthType`) are read locally from `store`.
 ///
 /// # Arguments
@@ -188,7 +188,9 @@ pub(super) fn resolve_length(
             dfdl_core::expr::PropertySyntax::Expression(_) => (None, Some(s.to_string())),
             // Unclosed `{` is a static Schema Definition Error regardless of `lengthKind`.
             dfdl_core::expr::PropertySyntax::UnterminatedExpression(unterminated) => {
-                return Err(dfdl_core::expr::PropertySyntax::unterminated_error(unterminated));
+                return Err(dfdl_core::expr::PropertySyntax::unterminated_error(
+                    unterminated,
+                ));
             }
             // Literal value: extract `usize` if valid, otherwise keep `lit` for error reporting or non-explicit fallback.
             dfdl_core::expr::PropertySyntax::Literal(lit) => {
@@ -216,7 +218,7 @@ pub(super) fn resolve_length(
         }
     }
 
-    // Resolve `lengthUnits` (`bytes` by default per DFDL §12.3.7).
+    // Resolve `lengthUnits` (Compat-mode fallback `"bytes"`; DFDL 1.0 §10 requires explicit definition under `StrictDfdl10`).
     let lu_str = store.resolve_property(parent, "lengthUnits", "bytes");
     let length_units = match lu_str {
         "bits" => LengthUnits::Bits,
@@ -237,18 +239,21 @@ pub(super) fn resolve_length(
         .map(PrefixLengthDescriptor::for_builtin);
 
     // Resolve whether the binary/text prefix length includes the prefix's own storage size.
-    let prefix_includes_prefix_length =
-        match store.resolve_property(parent, "prefixIncludesPrefixLength", "no") {
-            "yes" => true,
-            "no" => false,
-            other => {
-                let msg = alloc::format!(
+    let prefix_includes_prefix_length = match store.resolve_property(
+        parent,
+        "prefixIncludesPrefixLength",
+        "no",
+    ) {
+        "yes" => true,
+        "no" => false,
+        other => {
+            let msg = alloc::format!(
                     "Schema Definition Error: Invalid value '{}' for property 'prefixIncludesPrefixLength'. Must be 'yes' or 'no'.",
                     other
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
-            }
-        };
+            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+        }
+    };
 
     // Parse `length` into `DfdlProp<usize>`; enforce errors only when `lengthKind="explicit"`.
     let length_prop = if let Some(s) = len_str {

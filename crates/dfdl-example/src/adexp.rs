@@ -34,7 +34,7 @@
 
 use dfdl_core::infoset::state::ElementState;
 use dfdl_core::infoset::tree::{InfosetDocument, InfosetElement, InfosetNode};
-use dfdl_core::schema::SemanticSchema;
+use dfdl_sir::SemanticSchema;
 
 use crate::{parse_adexp_message, ExampleError};
 
@@ -292,7 +292,9 @@ impl AdexpMessageView {
                 // hold nested subfields or BEGIN/END block contents.
                 match &sub_elem.state {
                     ElementState::Value(ref v) => vals.push(v.to_string()),
-                    ElementState::NoValue => view.extract_structured_field(local, sub_elem, &mut vals),
+                    ElementState::NoValue => {
+                        view.extract_structured_field(local, sub_elem, &mut vals)
+                    }
                     _ => {}
                 }
             }
@@ -362,7 +364,11 @@ impl AdexpMessageView {
                     Self::get_child_elem_val(sub_elem, "LATTD"),
                     Self::get_child_elem_val(sub_elem, "LONGTD"),
                 ) {
-                    self.geos.push(AdexpGeo { geoid, lattd, longtd });
+                    self.geos.push(AdexpGeo {
+                        geoid,
+                        lattd,
+                        longtd,
+                    });
                 }
             }
             "CFL" => {
@@ -564,7 +570,9 @@ impl AdexpMessageView {
         }
 
         // Emit a normalized textual representation because `SENDER`/`RECVR` are nested (`NoValue`).
-        vals.push(format!("-SENDER -FAC {sender_fac} -RECVR -FAC {recvr_fac} -SEQNUM {seqnum}"));
+        vals.push(format!(
+            "-SENDER -FAC {sender_fac} -RECVR -FAC {recvr_fac} -SEQNUM {seqnum}"
+        ));
         AdexpRefData {
             sender_fac,
             recvr_fac,
@@ -674,10 +682,12 @@ impl AdexpMessageView {
     /// ADEXP tag names are consistent regardless of input casing.
     ///
     /// # Returns
-    /// A `HashMap<String, usize>` mapping uppercase ADEXP tag names to their occurrence counts.
+    /// A `BTreeMap<String, usize>` mapping uppercase ADEXP tag names to their occurrence counts
+    /// in deterministic sorted key order.
     #[must_use]
-    pub fn tag_occurrence_counts(&self) -> std::collections::HashMap<String, usize> {
-        let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    pub fn tag_occurrence_counts(&self) -> std::collections::BTreeMap<String, usize> {
+        let mut counts: std::collections::BTreeMap<String, usize> =
+            std::collections::BTreeMap::new();
         for (tag, _) in &self.fields {
             // Normalize tag key to uppercase and increment with saturation to avoid overflow.
             let entry = counts.entry(tag.to_ascii_uppercase()).or_insert(0);
@@ -874,7 +884,9 @@ impl AdexpMessageView {
     /// Inspects `self.fields` for an exact `"BEGIN"` tag whose trimmed value equals `"RTEPTS"`.
     #[must_use]
     pub fn has_rtepts(&self) -> bool {
-        self.fields.iter().any(|(t, v)| t == "BEGIN" && v.trim() == "RTEPTS")
+        self.fields
+            .iter()
+            .any(|(t, v)| t == "BEGIN" && v.trim() == "RTEPTS")
     }
 
     /// Returns all `RTEPTS` route points parsed and validated natively by the DFDL schema:
@@ -1013,11 +1025,43 @@ pub fn get_tag_occurrence_rule(tag: &str) -> AdexpOccurrenceRule {
 
     // Authorized repeatable ADEXP primary/secondary tags and block delimiters per SPEC-107.
     const REPEATABLE_TAGS: &[&str] = &[
-        "FAC", "PT", "PTID", "ETO", "TO", "FL", "ATSRT", "DCT", "SID", "STAR",
-        "EETFIR", "AIRROUTE", "FLBLOCK", "REFATSRTE", "VALPERIOD", "GEO", "GEOID",
-        "LATTD", "LONGTD", "BEGIN", "END", "SENDER", "RECVR", "SEQNUM", "NUM",
-        "STAY", "STAYIDENT", "TIME", "COMMENT", "ERR", "ERRCAUSE", "TEXT",
-        "BEG", "COORDATA", "REFDATA", "MSGREF", "PART",
+        "FAC",
+        "PT",
+        "PTID",
+        "ETO",
+        "TO",
+        "FL",
+        "ATSRT",
+        "DCT",
+        "SID",
+        "STAR",
+        "EETFIR",
+        "AIRROUTE",
+        "FLBLOCK",
+        "REFATSRTE",
+        "VALPERIOD",
+        "GEO",
+        "GEOID",
+        "LATTD",
+        "LONGTD",
+        "BEGIN",
+        "END",
+        "SENDER",
+        "RECVR",
+        "SEQNUM",
+        "NUM",
+        "STAY",
+        "STAYIDENT",
+        "TIME",
+        "COMMENT",
+        "ERR",
+        "ERRCAUSE",
+        "TEXT",
+        "BEG",
+        "COORDATA",
+        "REFDATA",
+        "MSGREF",
+        "PART",
     ];
 
     // Repeatable tags have unbounded `max_occurs` (`None`); all other tags default to scalar (`Some(1)`).
@@ -1196,10 +1240,12 @@ impl From<AdexpStructureError> for ExampleError {
 /// - [DFDL 1.0 §16](https://daffodil.apache.org/docs/dfdl/#_Toc62570198) (Array Elements and Optional Elements)
 pub fn validate_adexp_occurrences(doc: &InfosetDocument) -> Result<(), AdexpOccurrenceError> {
     // Map an empty infoset (missing root) to a missing mandatory `TITLE` error.
-    let view = AdexpMessageView::from_infoset(doc).ok_or_else(|| AdexpOccurrenceError::MissingMandatoryTag {
-        tag: "TITLE".to_string(),
-        min: 1,
-        count: 0,
+    let view = AdexpMessageView::from_infoset(doc).ok_or_else(|| {
+        AdexpOccurrenceError::MissingMandatoryTag {
+            tag: "TITLE".to_string(),
+            min: 1,
+            count: 0,
+        }
     })?;
     view.validate_occurrences()
 }

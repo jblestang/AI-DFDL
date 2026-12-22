@@ -15,9 +15,8 @@
 //!
 //! - `dfdl:bitOrder = "leastSignificantBitFirst"` cannot be combined with an explicit static
 //!   `dfdl:byteOrder = "bigEndian"`.
-//! - When `dfdl:byteOrder` is a DFDL expression, `unsignaled_utf_bits` records whether a static
-//!   `dfdl:encoding` is an unsignaled 16-bit or 32-bit Unicode scheme (`UTF-16`, `UCS-2`, `UTF-32`,
-//!   `UCS-4`) so runtime evaluation can apply the dynamic byte order.
+//! - Per GFD-R-P.240 §11 (pp. 79–80), `dfdl:byteOrder` never establishes byte order for
+//!   text/strings; unsignaled Unicode names resolve to big-endian unconditionally.
 //! - `dfdl:alignment` in `bytes` must be `"implicit"` or a power of two in `[1, 2^30]`; in
 //!   `bits`, it must be `"implicit"` or any integer in `[1, 2^30]`.
 //! - `dfdl:leadingSkip` and `dfdl:trailingSkip` are converted to bytes (rounding up with
@@ -61,14 +60,14 @@
 
 use alloc::string::String;
 
-use dfdl_core::encoding::traits::Encoding;
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
-use dfdl_io::io::traits::{BitOrder, ByteOrder};
-use dfdl_types::limits::ResourceLimits;
 use crate::ir::{
     AlignmentKind, AlignmentUnits, DfdlProp, EmptyElementParsePolicy, EmptyValueDelimiterPolicy,
     Representation, Utf16Width,
 };
+use dfdl_core::encoding::traits::Encoding;
+use dfdl_io::io::traits::{BitOrder, ByteOrder};
+use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::limits::ResourceLimits;
 
 use super::super::keys::PropertyKey;
 use super::super::store::PropertyStore;
@@ -106,7 +105,10 @@ pub fn parse_byte_order(value: &str) -> DFDLResult<ByteOrder> {
         // Any other token violates the DFDL byteOrder enumeration facet.
         other => Err(DFDLError::new(
             DFDLErrorKind::SchemaDefinition,
-            &alloc::format!("Schema Definition Error: Unknown value for byteOrder property: {}", other),
+            &alloc::format!(
+                "Schema Definition Error: Unknown value for byteOrder property: {}",
+                other
+            ),
         )),
     }
 }
@@ -150,9 +152,8 @@ pub(super) struct FramingProps {
     pub bit_order: BitOrder,
     /// Static `EncodingKind` resolved from `dfdl:encoding`, or `Utf8` fallback when dynamic.
     ///
-    /// Unsignaled Unicode names (`UTF-16`, `UCS-2`, `UTF-32`, `UCS-4`) are disambiguated using
-    /// the static `byte_order` unless `byte_order_prop` is an expression (tracked via
-    /// `unsignaled_utf_bits`).
+    /// Per GFD-R-P.240 §11 (pp. 79–80), unsignaled Unicode names (`UTF-16`, `UCS-2`, `UTF-32`,
+    /// `UCS-4`) always resolve to big-endian regardless of `dfdl:byteOrder`.
     pub encoding: dfdl_core::encoding::EncodingKind,
     /// Compiled `DfdlProp<EncodingKind>` preserving literal vs runtime expression form.
     ///
@@ -189,11 +190,6 @@ pub(super) struct FramingProps {
     /// Preserves exact bit-level mandatory alignment (e.g., 8, 16, 32, or sub-byte) even when
     /// `alignment_units` is `Bytes`.
     pub implicit_alignment_bits: usize,
-    /// Bit width (`16` or `32`) of an unsignaled UTF/UCS encoding when `byteOrder` is an expression; `0` otherwise.
-    ///
-    /// Allows runtime evaluation to pick `Utf16Be`/`Utf16Le` or `Utf32Be`/`Utf32Le` once the
-    /// dynamic `byteOrder` expression resolves.
-    pub unsignaled_utf_bits: u8,
     /// Units (`Bytes` or `Bits`) governing `alignment`, `leadingSkip`, and `trailingSkip`.
     pub alignment_units: AlignmentUnits,
     /// Whether alignment is inserted automatically (`Automatic`) or checked manually (`Manual`).
@@ -218,9 +214,9 @@ pub(super) struct FramingProps {
     pub terminator_prop: Option<DfdlProp<String>>,
     /// `true` when `dfdl:documentFinalTerminatorCanBeMissing` is `"yes"`; `false` otherwise.
     pub document_final_terminator_can_be_missing: bool,
-    /// Controls which delimiters are required for empty values (`Both` by default).
+    /// Controls which delimiters are required for empty values (Compat-mode fallback `Both`).
     pub empty_value_delimiter_policy: EmptyValueDelimiterPolicy,
-    /// Controls whether empty simple elements are treated as empty or absent (`TreatAsEmpty` by default).
+    /// Controls whether empty simple elements are treated as empty or absent (Compat-mode fallback `TreatAsEmpty`).
     pub empty_element_parse_policy: EmptyElementParsePolicy,
     /// UTF-16 code unit width interpretation (`Fixed` 16-bit UCS-2 vs `Variable` surrogate pairs).
     pub utf16_width: Utf16Width,
@@ -300,9 +296,9 @@ pub(super) fn resolve_framing(
     let byte_order_explicit = bo_opt.is_some();
     let bo_str = bo_opt.unwrap_or("bigEndian");
     // Compiles `{ expr }` into an AST or validates a constant literal via `parse_byte_order`.
-    let byte_order_prop = DfdlProp::parse_with(bo_str, parse_byte_order)?;
+    let mut byte_order_prop = DfdlProp::parse_with(bo_str, parse_byte_order)?;
     // Use BigEndian as a static placeholder when byteOrder is computed at runtime.
-    let byte_order = match &byte_order_prop {
+    let mut byte_order = match &byte_order_prop {
         DfdlProp::Constant(bo) => *bo,
         DfdlProp::Expression(_) => ByteOrder::BigEndian,
     };
@@ -320,22 +316,26 @@ pub(super) fn resolve_framing(
             return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
         }
     };
-    // DFDL §11.1: leastSignificantBitFirst is incompatible with an explicit bigEndian byteOrder.
-    // Note: if byteOrder is omitted (`!byte_order_explicit`) or dynamic, no static error is raised here.
-    if bit_order == BitOrder::LeastSignificantBitFirst
-        && byte_order_explicit
-        && matches!(byte_order_prop, DfdlProp::Constant(ByteOrder::BigEndian))
-    {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::SchemaDefinition,
-            "Schema Definition Error: byteOrder 'bigEndian' is not allowed when bitOrder is 'leastSignificantBitFirst'",
-        ));
+    // DFDL §11.3: leastSignificantBitFirst is only valid with littleEndian byteOrder.
+    // Reject explicit `bigEndian`; when `byteOrder` was omitted, default the effective
+    // byteOrder to `LittleEndian` so an illegal `(BigEndian, LSBF)` state cannot form.
+    if bit_order == BitOrder::LeastSignificantBitFirst {
+        if byte_order_explicit
+            && matches!(byte_order_prop, DfdlProp::Constant(ByteOrder::BigEndian))
+        {
+            return Err(DFDLError::new_static(
+                DFDLErrorKind::SchemaDefinition,
+                "Schema Definition Error: byteOrder 'bigEndian' is not allowed when bitOrder is 'leastSignificantBitFirst'",
+            ));
+        }
+        if !byte_order_explicit {
+            byte_order = ByteOrder::LittleEndian;
+            byte_order_prop = DfdlProp::Constant(ByteOrder::LittleEndian);
+        }
     }
 
-    // --- 4. Character encoding (DFDL §11.2, inherited, expression-capable, default "UTF-8") ---
+    // --- 4. Character encoding (DFDL §11, inherited, expression-capable, default "UTF-8") ---
     let encoding_raw = store.resolve_property(parent, "encoding", "UTF-8");
-    // Records 16 or 32 if encoding is unsignaled UTF/UCS and byteOrder is a runtime expression.
-    let mut unsignaled_utf_bits: u8 = 0;
     let encoding_prop = DfdlProp::parse_with(encoding_raw, |raw| {
         // Reject empty or whitespace-only encoding literals statically.
         if raw.trim().is_empty() {
@@ -344,12 +344,8 @@ pub(super) fn resolve_framing(
                 "Schema Definition Error: Property 'encoding' cannot be empty",
             ));
         }
-        // Preserve unsignaled UTF width so runtime byteOrder evaluation can pick BE vs LE.
-        if byte_order_prop.is_expression() {
-            unsignaled_utf_bits = dfdl_core::encoding::EncodingKind::unsignaled_utf_bits(raw);
-        }
-        // Resolve the charset name using the static byteOrder to disambiguate UTF-16/UTF-32.
-        dfdl_core::encoding::parse_name_with_byte_order(raw, byte_order).map_err(|_| {
+        // Per GFD-R-P.240 §11 (pp. 79–80), `dfdl:byteOrder` never affects text encodings.
+        dfdl_core::encoding::EncodingKind::parse_name(raw).map_err(|_| {
             DFDLError::new(
                 DFDLErrorKind::SchemaDefinition,
                 &alloc::format!(
@@ -431,9 +427,13 @@ pub(super) fn resolve_framing(
             });
             // Decode permitted character entities and verify the result is one of the 5 DFDL newlines:
             // CR (\r), LF (\n), CRLF (\r\n), NEL (\u{0085}), or LS (\u{2028}).
-            let decoded = dfdl_core::expr::properties::entities::decode_dfdl_character_entities(lit);
+            let decoded =
+                dfdl_core::expr::properties::entities::decode_dfdl_character_entities(lit);
             let is_valid = !has_disallowed_entity
-                && matches!(decoded.as_str(), "\r" | "\n" | "\r\n" | "\u{0085}" | "\u{2028}");
+                && matches!(
+                    decoded.as_str(),
+                    "\r" | "\n" | "\r\n" | "\u{0085}" | "\u{2028}"
+                );
             if !is_valid {
                 return Err(DFDLError::new(
                     DFDLErrorKind::SchemaDefinition,
@@ -499,6 +499,8 @@ pub(super) fn resolve_framing(
         }
     } else {
         // Explicit numeric alignment: must be in [1, 2^30], and a power of 2 when units are Bytes.
+        // Per OGF GFD.240 §12.1 (and `ContentFramingProps.tdml::alignmentPacked7BitASCII_05`),
+        // `alignmentUnits="bits"` permits any positive integer (e.g., 5 or 6 bits).
         match align_str.trim().parse::<usize>() {
             Ok(v)
                 if v > 0
@@ -625,8 +627,9 @@ pub(super) fn resolve_framing(
         dfdl_core::expr::properties::entities::validate_dfdl_property_entities("fillByte", fb)?;
         let tokens = dfdl_core::expr::properties::entity_parser::parse_entity_tokens(fb);
         // Fast path: a single raw byte entity such as `%#r00;` specifies the byte value directly.
-        if let [dfdl_core::expr::properties::entity_parser::RawEntityToken::RawByte { byte, .. }] =
-            tokens.as_slice()
+        if let [dfdl_core::expr::properties::entity_parser::RawEntityToken::RawByte {
+            byte, ..
+        }] = tokens.as_slice()
         {
             *byte
         } else {
@@ -734,20 +737,23 @@ pub(super) fn resolve_framing(
     };
 
     // --- 18. Empty element parse policy (DFDL §9.4, inherited, default "treatAsEmpty") ---
-    let empty_element_parse_policy =
-        match store.resolve_property(parent, "emptyElementParsePolicy", "treatAsEmpty") {
-            // Empty representation for a required/optional simple element is treated as missing/absent.
-            "treatAsAbsent" => EmptyElementParsePolicy::TreatAsAbsent,
-            // Empty representation yields an empty string/default value in the Infoset (default).
-            "treatAsEmpty" => EmptyElementParsePolicy::TreatAsEmpty,
-            other => {
-                let msg = alloc::format!(
+    let empty_element_parse_policy = match store.resolve_property(
+        parent,
+        "emptyElementParsePolicy",
+        "treatAsEmpty",
+    ) {
+        // Empty representation for a required/optional simple element is treated as missing/absent.
+        "treatAsAbsent" => EmptyElementParsePolicy::TreatAsAbsent,
+        // Empty representation yields an empty string/default value in the Infoset (default).
+        "treatAsEmpty" => EmptyElementParsePolicy::TreatAsEmpty,
+        other => {
+            let msg = alloc::format!(
                     "Schema Definition Error: Invalid value '{}' for property 'emptyElementParsePolicy'. Must be 'treatAsEmpty' or 'treatAsAbsent'.",
                     other
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
-            }
-        };
+            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+        }
+    };
 
     // --- 19. Assemble intermediate FramingProps, deriving bit-width metadata from `encoding` ---
     // Note: `encoding_char_bits` and `encoding_unit_bits` reflect the static `encoding` (or `Utf8`
@@ -769,7 +775,6 @@ pub(super) fn resolve_framing(
         alignment,
         alignment_is_implicit,
         implicit_alignment_bits,
-        unsignaled_utf_bits,
         alignment_units,
         alignment_kind,
         leading_skip,

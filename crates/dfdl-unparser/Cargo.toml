@@ -2,24 +2,28 @@
 name = "dfdl-unparser"
 version = "0.1.0"
 edition = "2021"
+publish = false
 authors = ["DFDL Engine Developers"]
 description = "Streaming suspension-replay DFDL 1.0 unparser engine"
 license = "MIT OR Apache-2.0"
 
 [features]
 default = []
-std = ["dfdl-core/std", "dfdl-expression/std"]
-test-helpers = ["dfdl-core/test-helpers"]
+std = ["dfdl-core/std", "dfdl-sir/std", "dfdl-kernel/std", "dfdl-expression/std"]
+test-helpers = ["dfdl-core/test-helpers", "dfdl-sir/test-helpers", "dfdl-kernel/test-helpers"]
 
 [dependencies]
 dfdl-core = { path = "../dfdl-core", default-features = false }
 dfdl-expression = { path = "../dfdl-expression", default-features = false }
+dfdl-kernel = { path = "../dfdl-kernel", default-features = false }
+dfdl-sir = { path = "../dfdl-sir", default-features = false }
 
 [dev-dependencies]
 dfdl-core = { path = "../dfdl-core", features = ["test-helpers"] }
-dfdl-hir = { path = "../dfdl-hir", features = ["std"] }
+dfdl-hir = { path = "../dfdl-hir", features = ["std", "test-helpers"] }
+dfdl-kernel = { path = "../dfdl-kernel", features = ["test-helpers"] }
 dfdl-layers = { path = "../dfdl-layers", features = ["std", "test-layers"] }
-dfdl-parser = { path = "../dfdl-parser" }
+dfdl-sir = { path = "../dfdl-sir", features = ["test-helpers"] }
 
 [lints]
 workspace = true

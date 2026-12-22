@@ -20,6 +20,8 @@ pub mod events;
 pub mod iso_calendar;
 /// Unicode Private Use Area (PUA) remapping for XML-illegal characters.
 pub mod pua;
+/// Primitive and built-in derived simple type descriptors (`DfdlSimpleType`).
+pub mod simple_type;
 /// Element lifecycle state tracking for Infoset nodes.
 pub mod state;
 /// In-memory Infoset tree (`InfosetDocument`, `InfosetElement`, `InfosetNode`), walk, and serializer.
@@ -36,7 +38,12 @@ pub use calendar::{
     CalendarTz, IsoStackBuf,
 };
 pub use events::{InfosetEvent, InfosetEventSink, InfosetSource};
-pub use pua::{remap_pua_to_raw_chars, remap_raw_chars_to_pua};
+pub use pua::{
+    remap_pua_to_raw_chars, remap_pua_to_raw_chars_legacy, remap_raw_chars_to_pua,
+    try_remap_pua_to_raw_chars, try_remap_pua_to_raw_chars_legacy, try_remap_raw_chars_to_pua,
+};
 pub use state::ElementState;
-pub use tree::{InfosetDocument, InfosetElement, InfosetNode, InfosetTreeSource};
+pub use tree::{
+    InfosetDocument, InfosetElement, InfosetNode, InfosetTreeSource, DFDL_INFOSET_VERSION,
+};
 pub use value::{DfdlSimpleType, DfdlValue};

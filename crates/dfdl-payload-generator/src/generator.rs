@@ -15,8 +15,8 @@
 //!
 //! # Key Invariants
 //!
-//! - **Deterministic PRNG state**: `PayloadGenerator` stores a `FastPrng` value (`Copy`) that is
-//!   cloned into each `ValidPayloadBuilder` call, while byte-level syntax corruptions advance
+//! - **Deterministic PRNG state**: `PayloadGenerator` holds a non-`Copy` `FastPrng` and passes
+//!   `&mut self.prng` into every `ValidPayloadBuilder` call so successive payloads are distinct.
 //!   `self.prng` directly.
 //! - **Strict budget enforcement**: `GenerationLimits` bounds message counts, per-payload byte
 //!   lengths (via post-unparse truncation), and cumulative output stream/PCAP byte sizes.
@@ -37,7 +37,7 @@ use std::io::Write;
 
 use dfdl_core::error::DFDLResult;
 use dfdl_core::infoset::value::DfdlValue;
-use dfdl_core::schema::SemanticSchema;
+use dfdl_sir::SemanticSchema;
 
 use crate::pcap::{LinkType, NetworkConfig, PcapWriter, TransportProtocol};
 use crate::prng::FastPrng;
@@ -471,7 +471,11 @@ impl<'a> PayloadGenerator<'a> {
     ///
     /// Propagates any schema traversal or DFDL unparsing error from [`Self::generate_valid_with_config`].
     pub fn generate_valid(&mut self) -> DFDLResult<GeneratedPayload> {
-        self.generate_valid_with_config(GenerationConfig::default(), "VALID_NOMINAL", "Valid nominal payload")
+        self.generate_valid_with_config(
+            GenerationConfig::default(),
+            "VALID_NOMINAL",
+            "Valid nominal payload",
+        )
     }
 
     /// Generates a valid payload with specified configuration.
@@ -509,8 +513,9 @@ impl<'a> PayloadGenerator<'a> {
         if config.max_payload_size.is_none() {
             config.max_payload_size = self.limits.max_payload_size;
         }
-        let mut builder = ValidPayloadBuilder::new(self.schema, &self.analysis, self.prng, config)
-            .with_post_processor(self.post_processor);
+        let mut builder =
+            ValidPayloadBuilder::new(self.schema, &self.analysis, &mut self.prng, config)
+                .with_post_processor(self.post_processor);
         let mut bytes = builder.generate_bytes()?;
         // Enforce post-unparse byte cap directly in case the unparsed frame or post-processor exceeded it.
         if let Some(max_p) = self.limits.max_payload_size {
@@ -551,7 +556,10 @@ impl<'a> PayloadGenerator<'a> {
     ///
     /// - [DFDL 1.0 §12](https://daffodil.apache.org/docs/dfdl/#_Toc62570143) (Framing and Delimiters)
     /// - [DFDL 1.0 §15.1.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570196) (`dfdl:choiceDispatchKey`)
-    pub fn generate_syntax_anomaly(&mut self, anomaly: SyntaxAnomaly) -> DFDLResult<GeneratedPayload> {
+    pub fn generate_syntax_anomaly(
+        &mut self,
+        anomaly: SyntaxAnomaly,
+    ) -> DFDLResult<GeneratedPayload> {
         match anomaly {
             SyntaxAnomaly::WrongDispatchKey {
                 ref discriminator_name,
@@ -562,13 +570,9 @@ impl<'a> PayloadGenerator<'a> {
                 if config.max_payload_size.is_none() {
                     config.max_payload_size = self.limits.max_payload_size;
                 }
-                let mut builder = ValidPayloadBuilder::new(
-                    self.schema,
-                    &self.analysis,
-                    self.prng,
-                    config,
-                )
-                .with_post_processor(self.post_processor);
+                let mut builder =
+                    ValidPayloadBuilder::new(self.schema, &self.analysis, &mut self.prng, config)
+                        .with_post_processor(self.post_processor);
                 let mut doc = builder.build_infoset()?;
                 // Overwrite the discriminator element value in-place; ignore missing target if schema lacks it.
                 if let Some(ref mut root) = doc.root {
@@ -644,19 +648,18 @@ impl<'a> PayloadGenerator<'a> {
     ///
     /// - [DFDL 1.0 §5.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570059) (Simple Types and Facets)
     /// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/) (Enumeration and Range Facets)
-    pub fn generate_semantic_anomaly(&mut self, anomaly: SemanticAnomaly) -> DFDLResult<GeneratedPayload> {
+    pub fn generate_semantic_anomaly(
+        &mut self,
+        anomaly: SemanticAnomaly,
+    ) -> DFDLResult<GeneratedPayload> {
         // Inherit generator per-payload size limit when using default GenerationConfig.
         let mut config = GenerationConfig::default();
         if config.max_payload_size.is_none() {
             config.max_payload_size = self.limits.max_payload_size;
         }
-        let mut builder = ValidPayloadBuilder::new(
-            self.schema,
-            &self.analysis,
-            self.prng,
-            config,
-        )
-        .with_post_processor(self.post_processor);
+        let mut builder =
+            ValidPayloadBuilder::new(self.schema, &self.analysis, &mut self.prng, config)
+                .with_post_processor(self.post_processor);
         let mut doc = builder.build_infoset()?;
         // Inject semantic violation (falls back to first leaf mutation if named target is absent).
         let _ = SemanticAnomalyInjector::apply(&mut doc, &anomaly);
@@ -773,7 +776,8 @@ impl<'a> PayloadGenerator<'a> {
         }
 
         // 5. Syntactic Anomalies: Trailing Garbage / Overflow
-        let p_garbage = self.generate_syntax_anomaly(SyntaxAnomaly::TrailingGarbage { garbage_bytes: 8 })?;
+        let p_garbage =
+            self.generate_syntax_anomaly(SyntaxAnomaly::TrailingGarbage { garbage_bytes: 8 })?;
         if !try_push(&mut suite, p_garbage) {
             return Ok(suite);
         }
@@ -813,7 +817,10 @@ impl<'a> PayloadGenerator<'a> {
         for (discriminator_name, valid_keys) in self.analysis.find_choice_discriminators() {
             // Synthesize an out-of-set numeric key (+99 above max) when all known keys are ASCII digits;
             // otherwise use a sentinel string unmatched by any branch key.
-            let invalid_key = if valid_keys.iter().all(|s| s.chars().all(|c| c.is_ascii_digit())) {
+            let invalid_key = if valid_keys
+                .iter()
+                .all(|s| s.chars().all(|c| c.is_ascii_digit()))
+            {
                 let max_key = valid_keys
                     .iter()
                     .filter_map(|s| s.parse::<u64>().ok())
@@ -838,7 +845,11 @@ impl<'a> PayloadGenerator<'a> {
         // 9. Semantic Anomalies: Wrong Enum Values
         for field in &enum_fields {
             // Match numeric vs textual enumeration representation so unparsing succeeds while facet validation fails.
-            let invalid_enum = if field.enumerations.iter().all(|s| s.chars().all(|c| c.is_ascii_digit())) {
+            let invalid_enum = if field
+                .enumerations
+                .iter()
+                .all(|s| s.chars().all(|c| c.is_ascii_digit()))
+            {
                 let max_val = field
                     .enumerations
                     .iter()
@@ -920,7 +931,10 @@ impl<'a> PayloadGenerator<'a> {
 
         // 12. Ensure at least one semantic anomaly is present in the exhaustive suite (if limits allow)
         // Guarantees negative semantic coverage even for schemas lacking enums, bounds, or fixed values.
-        if !suite.iter().any(|p| matches!(p.mode, PayloadMode::SemanticAnomaly(_))) {
+        if !suite
+            .iter()
+            .any(|p| matches!(p.mode, PayloadMode::SemanticAnomaly(_)))
+        {
             let target_name = self
                 .analysis
                 .all_elements
@@ -1032,7 +1046,8 @@ impl<'a> PayloadGenerator<'a> {
                 TransportProtocol::Udp { .. } => payload.bytes.len().saturating_add(42),
             };
             // Account for the 16-byte PCAP packet record header plus captured frame bytes up to `snaplen`.
-            let packet_record_len = 16usize.saturating_add(frame_len.min(self.pcap_writer.snaplen as usize));
+            let packet_record_len =
+                16usize.saturating_add(frame_len.min(self.pcap_writer.snaplen as usize));
 
             // Stop prior to writing the next packet if appending it would exceed `max_total_size`.
             if let Some(max_bytes) = self.limits.max_total_size {
@@ -1072,7 +1087,10 @@ impl<'a> PayloadGenerator<'a> {
 
         // Flag `reached_message_limit` when either the requested `count` or `max_messages` was satisfied.
         if (count > 0 && report.message_count >= count)
-            || self.limits.max_messages.is_some_and(|m| report.message_count >= m)
+            || self
+                .limits
+                .max_messages
+                .is_some_and(|m| report.message_count >= m)
         {
             report.reached_message_limit = true;
         }
@@ -1290,7 +1308,8 @@ impl<'a> PayloadGenerator<'a> {
         for i in 0..target_count {
             let name = format!("VALID_PACKET_{}", i);
             let desc = format!("Valid payload sequence packet #{}", i);
-            let payload = self.generate_valid_with_config(GenerationConfig::default(), &name, &desc)?;
+            let payload =
+                self.generate_valid_with_config(GenerationConfig::default(), &name, &desc)?;
 
             // Stop prior to pushing if adding this payload's raw bytes would exceed `max_total_size`.
             if let Some(max_total) = self.limits.max_total_size {
@@ -1346,7 +1365,8 @@ impl<'a> PayloadGenerator<'a> {
             for i in 0..target_count {
                 let name = format!("VALID_PACKET_{}", i);
                 let desc = format!("Valid payload sequence packet #{}", i);
-                let p = self.generate_valid_with_config(GenerationConfig::default(), &name, &desc)?;
+                let p =
+                    self.generate_valid_with_config(GenerationConfig::default(), &name, &desc)?;
                 let p_len = p.bytes.len();
                 seq.push(p);
 
@@ -1364,10 +1384,12 @@ impl<'a> PayloadGenerator<'a> {
         };
         // Delegate final byte-exact truncation/limit accounting to `write_pcap`, mapping IO errors to `Unparse`.
         self.write_pcap(w, &payloads, config, transport)
-            .map_err(|e| dfdl_core::error::DFDLError::new(
-                dfdl_core::error::DFDLErrorKind::Unparse,
-                &e.to_string(),
-            ))
+            .map_err(|e| {
+                dfdl_core::error::DFDLError::new(
+                    dfdl_core::error::DFDLErrorKind::Unparse,
+                    &e.to_string(),
+                )
+            })
     }
 
     /// Exports an exclusively valid PCAP capture directly as a byte vector.
@@ -1451,10 +1473,12 @@ impl<'a> PayloadGenerator<'a> {
         // Synthesize the complete positive/negative test matrix, then stream/cycle it into PCAP.
         let suite = self.generate_exhaustive_suite()?;
         self.write_cycled_pcap(w, &suite, count, config, transport)
-            .map_err(|e| dfdl_core::error::DFDLError::new(
-                dfdl_core::error::DFDLErrorKind::Unparse,
-                &e.to_string(),
-            ))
+            .map_err(|e| {
+                dfdl_core::error::DFDLError::new(
+                    dfdl_core::error::DFDLErrorKind::Unparse,
+                    &e.to_string(),
+                )
+            })
     }
 
     /// Exports an exhaustive PCAP capture directly as a byte vector.
@@ -1507,5 +1531,45 @@ impl<'a> PayloadGenerator<'a> {
         let mut buf = Vec::new();
         let report = self.write_exhaustive_pcap(&mut buf, count, config, transport)?;
         Ok((buf, report))
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod aud017_tests {
+    use super::*;
+
+    /// Verifies `AUD-017`: `generate_valid_sequence(5)` advances `FastPrng` state across
+    /// iterations and emits distinct pseudorandom payloads rather than 5 identical copies.
+    #[test]
+    fn test_aud017_generate_valid_sequence_advances_prng() {
+        let xsd = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+                               xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+            <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+                <dfdl:format representation="binary" byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+                             alignment="1" alignmentUnits="bits" lengthKind="implicit" lengthUnits="bytes"
+                             encoding="US-ASCII" encodingErrorPolicy="error" fillByte="%#r00;"
+                             binaryNumberRep="binary" binaryNumberCheckPolicy="lax" sequenceKind="ordered" initiatedContent="no"
+                             initiator="" terminator="" separator="" floating="no"
+                             leadingSkip="0" trailingSkip="0"/>
+            </xs:appinfo></xs:annotation>
+            <xs:element name="Msg"><xs:complexType><xs:sequence>
+                <xs:element name="a" type="xs:unsignedInt"/>
+                <xs:element name="b" type="xs:unsignedInt"/>
+            </xs:sequence></xs:complexType></xs:element>
+        </xs:schema>"#;
+        let schema = dfdl_schema::SchemaCompiler::new()
+            .compile_str(xsd)
+            .expect("compile schema");
+        let mut gen = PayloadGenerator::new(&schema, 42);
+        let seq = gen.generate_valid_sequence(5).expect("generate 5");
+        assert_eq!(seq.len(), 5);
+        let unique: std::collections::BTreeSet<&[u8]> =
+            seq.iter().map(|p| p.bytes.as_slice()).collect();
+        assert!(
+            unique.len() > 1,
+            "expected distinct payloads, got {:?}",
+            seq
+        );
     }
 }

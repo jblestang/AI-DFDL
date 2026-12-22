@@ -16,18 +16,17 @@
 //! # Key Invariants
 //!
 //! - Strict mapping accepts only `'0'` (`0`) and `'1'` (`1`).
-//! - `decode_sub_byte_char` maps `1` to `'1'` and any other integer value to `'0'`.
+//! - `decode_sub_byte_char` maps `0` -> `'0'`, `1` -> `'1'`, and any other value to `'\u{FFFD}'`.
 //! - Unmappable characters default to replacement code `0` (`'0'`) under `replace` policy.
 //!
-//! Normative reference: [DFDL 1.0 §11](https://daffodil.apache.org/docs/dfdl/#_Toc62570133), [DFDL 1.0 §11.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570134), [DFDL 1.0 §11.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570140), [DFDL 1.0 §12.1.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570146), [DFDL 1.0 Appendix D](https://daffodil.apache.org/docs/dfdl/#_Toc62570252).
+//! Normative references (GFD-R-P.240): [DFDL 1.0 §11](https://daffodil.apache.org/docs/dfdl/#_Toc62570133), [DFDL 1.0 §11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570135), [DFDL 1.0 §12.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570144), [DFDL 1.0 §33 Appendix D](https://daffodil.apache.org/docs/dfdl/#_Toc62570252).
 
 extern crate alloc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use crate::error::{try_push, try_push_char, try_reserve_string, try_reserve_vec, EncodingResult};
 use crate::traits::Encoding;
-use crate::error::EncodingResult;
-use crate::error::try_push;
 
 /// 1-bit binary character encoding handler (`X-DFDL-BITS`).
 ///
@@ -79,37 +78,33 @@ impl Encoding for BitsEncoding {
     /// - [DFDL 1.0 §11](https://daffodil.apache.org/docs/dfdl/#_Toc62570133)
     /// - [DFDL 1.0 §11.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570140)
     fn decode_text_bytes(&self, bytes: &[u8]) -> EncodingResult<String> {
-        // Each 1-bit code unit expands to a single-byte ASCII '0' or '1'.
-        let mut out = String::with_capacity(bytes.len());
+        let mut out = String::new();
+        try_reserve_string(&mut out, bytes.len())?;
         for &b in bytes {
-            out.push(self.decode_sub_byte_char(b as u64));
+            try_push_char(&mut out, self.decode_sub_byte_char(u64::from(b)))?;
         }
         Ok(out)
     }
 
     /// Decodes unpacked code-unit bytes into text alongside 0-based byte offset mappings.
     ///
-    /// # Arguments
-    ///
-    /// - `bytes`: Slice of unpacked per-character code-unit bytes.
-    ///
-    /// # Returns
-    ///
-    /// Tuple `(text, offsets)` where `offsets` has length `bytes.len() + 1`, `offsets[i]` is the
-    /// 0-based byte index in `bytes` for character `i`, and `offsets[bytes.len()] == bytes.len()`.
-    ///
-    /// # Normative References
-    ///
-    /// - [DFDL 1.0 §11.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570140)
+    /// On OOM, stops cleanly keeping `offsets` aligned with decoded characters.
     fn decode_text_bytes_with_offsets(&self, bytes: &[u8]) -> (String, Vec<usize>) {
-        // `decode_text_bytes` is infallible here, so `unwrap_or_default` is purely defensive.
-        let text = self.decode_text_bytes(bytes).unwrap_or_default();
-        // Record 1:1 byte-to-character offsets including the trailing end offset.
-        let mut offsets = Vec::with_capacity(bytes.len().saturating_add(1));
-        for i in 0..=bytes.len() {
-            // Ignore allocation failure since the trait signature is infallible.
-            let _ = try_push(&mut offsets, i);
+        let mut text = String::new();
+        let mut offsets = Vec::new();
+        let _ = try_reserve_string(&mut text, bytes.len());
+        let _ = try_reserve_vec(&mut offsets, bytes.len().saturating_add(1));
+        for (i, &b) in bytes.iter().enumerate() {
+            if try_push(&mut offsets, i).is_err()
+                || try_push_char(&mut text, self.decode_sub_byte_char(u64::from(b))).is_err()
+            {
+                if offsets.len() > text.chars().count() {
+                    offsets.pop();
+                }
+                return (text, offsets);
+            }
         }
+        let _ = try_push(&mut offsets, bytes.len());
         (text, offsets)
     }
 
@@ -117,30 +112,26 @@ impl Encoding for BitsEncoding {
     ///
     /// Characters outside `'0'..='1'` are replaced with `sub_byte_replacement_code()` (`0`),
     /// leaving bit-packing across byte boundaries to the bitstream writer.
-    ///
-    /// # Arguments
-    ///
-    /// - `text`: Input string slice of Unicode scalar values to encode.
-    ///
-    /// # Returns
-    ///
-    /// `Vec<u8>` with one byte per input `char`, holding `0` or `1` in its least significant bit.
-    ///
-    /// # Normative References
-    ///
-    /// - [DFDL 1.0 §11.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570134)
-    /// - [DFDL 1.0 §11.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570140)
     fn encode_text_string(&self, text: &str) -> Vec<u8> {
-        // Pre-size for 1 byte per ASCII character; grows if input contains multi-byte chars.
-        let mut out = Vec::with_capacity(text.len());
+        let mut out = Vec::new();
+        let _ = try_reserve_vec(&mut out, text.len());
         for ch in text.chars() {
-            // Fallback `(replacement, 8)` is unreachable because `char_bits()` returns `Some(1)`.
             let (code, _) = self
                 .encode_sub_byte_char(ch)
                 .unwrap_or((self.sub_byte_replacement_code(), 8));
-            out.push(code as u8);
+            if try_push(&mut out, code as u8).is_err() {
+                break;
+            }
         }
         out
+    }
+
+    /// Returns `true` if any unpacked byte in `bytes` is outside `{0, 1}`.
+    #[inline]
+    fn has_malformed_input(&self, bytes: &[u8]) -> bool {
+        bytes
+            .iter()
+            .any(|&b| self.decode_sub_byte_char_strict(u64::from(b)).is_none())
     }
 
     /// Returns the first character in `text` that cannot be strictly encoded as a binary bit.
@@ -158,7 +149,8 @@ impl Encoding for BitsEncoding {
     /// - [DFDL 1.0 §11.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570134)
     #[inline]
     fn find_unmappable_char(&self, text: &str) -> Option<char> {
-        text.chars().find(|&c| self.strict_sub_byte_code(c).is_none())
+        text.chars()
+            .find(|&c| self.strict_sub_byte_code(c).is_none())
     }
 
     /// Number of bits per character code unit (`Some(1)` bit for binary character encoding).
@@ -204,26 +196,27 @@ impl Encoding for BitsEncoding {
         1
     }
 
-    /// Decodes a 1-bit integer code point (`0` or `1`) into `'0'` or `'1'`.
-    ///
-    /// # Arguments
-    ///
-    /// - `code`: Unsigned integer code point; `1` yields `'1'`, and `0` (or any other value) yields `'0'`.
-    ///
-    /// # Returns
-    ///
-    /// `'1'` if `code == 1`, otherwise `'0'`.
+    /// Decodes a 1-bit integer code point (`0` or `1`) into `'0'` or `'1'`, else `'\u{FFFD}'`.
     ///
     /// # Normative References
     ///
     /// - [DFDL 1.0 §11.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570140)
     #[inline]
     fn decode_sub_byte_char(&self, code: u64) -> char {
-        // Only exact value 1 maps to '1'; 0 and any out-of-range code collapse to '0'.
-        if code == 1 {
-            '1'
-        } else {
-            '0'
+        match code {
+            0 => '0',
+            1 => '1',
+            _ => '\u{FFFD}',
+        }
+    }
+
+    /// Strictly decodes a 1-bit code point (`0` or `1`), returning `None` otherwise.
+    #[inline]
+    fn decode_sub_byte_char_strict(&self, code: u64) -> Option<char> {
+        match code {
+            0 => Some('0'),
+            1 => Some('1'),
+            _ => None,
         }
     }
 

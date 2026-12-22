@@ -16,18 +16,18 @@
 //!   8-bit byte alignment (`mandatory_alignment_bits = 8`).
 //! - Every input byte decodes to exactly one Unicode `char`, so offset vectors
 //!   always hold `bytes.len() + 1` entries (`0..=bytes.len()`).
-//! - Unmappable Unicode characters encode to `b'?'` (`0x3F`) in lossy mode;
-//!   strict unparsing inspects `find_unmappable_char` beforehand.
+//! - Unmappable Unicode characters encode to `b'?'` (`0x3F`, matching Apache Daffodil /
+//!   JVM charset replacement rather than ICU `0x1A` SUB) in lossy mode; strict unparsing
+//!   inspects `find_unmappable_char` beforehand.
 //!
-//! Normative references: [DFDL 1.0 §11](https://daffodil.apache.org/docs/dfdl/#_Toc62570133), [DFDL 1.0 §11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570135), [DFDL 1.0 §12.1.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570146), [DFDL 1.0 Appendix D](https://daffodil.apache.org/docs/dfdl/#_Toc62570252).
+//! Normative references (GFD-R-P.240): [DFDL 1.0 §11](https://daffodil.apache.org/docs/dfdl/#_Toc62570133), [DFDL 1.0 §11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570135), [DFDL 1.0 §12.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570144), [DFDL 1.0 §33 Appendix D](https://daffodil.apache.org/docs/dfdl/#_Toc62570252).
 
 extern crate alloc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::error::EncodingResult;
-use crate::error::try_push;
 use super::traits::Encoding;
+use crate::error::{try_push, try_push_char, try_reserve_string, try_reserve_vec, EncodingResult};
 
 /// ISO-8859-1 (Latin-1) character encoding handler.
 ///
@@ -62,52 +62,51 @@ impl Encoding for Iso8859_1Encoding {
     /// Always returns `Ok(String)` with character count equal to `bytes.len()`.
     ///
     /// # Errors
-    /// Infallible because all 256 byte values are valid ISO-8859-1 code points.
+    /// Returns [`EncodingError::AllocationFailed`](crate::EncodingError::AllocationFailed) on OOM.
     fn decode_text_bytes(&self, bytes: &[u8]) -> EncodingResult<String> {
-        // Allocate at least 1 byte per input octet (U+0080..=U+00FF expand to 2 UTF-8 bytes).
-        let mut out = String::with_capacity(bytes.len());
+        let mut out = String::new();
+        try_reserve_string(&mut out, bytes.len())?;
         for &b in bytes {
             // Identity mapping between ISO-8859-1 bytes and the first 256 Unicode code points.
-            out.push(b as char);
+            try_push_char(&mut out, b as char)?;
         }
         Ok(out)
     }
 
     /// Decodes `bytes` as ISO-8859-1 and returns 1:1 character starting byte offsets.
     ///
-    /// # Arguments
-    /// - `bytes`: Raw input octets to decode.
-    ///
-    /// # Returns
-    /// A tuple `(text, offsets)` where `offsets[i] == i` for `0 <= i <= bytes.len()`.
+    /// On OOM, stops cleanly keeping `offsets` aligned with decoded characters.
     fn decode_text_bytes_with_offsets(&self, bytes: &[u8]) -> (String, Vec<usize>) {
-        // Decode all bytes losslessly; ISO-8859-1 decoding cannot fail.
-        let text = self.decode_text_bytes(bytes).unwrap_or_default();
-        // Reserve bytes.len() character indices plus the terminal total-length entry.
-        let mut offsets = Vec::with_capacity(bytes.len().saturating_add(1));
-        for i in 0..=bytes.len() {
-            let _ = try_push(&mut offsets, i);
+        let mut text = String::new();
+        let mut offsets = Vec::new();
+        let _ = try_reserve_string(&mut text, bytes.len());
+        let _ = try_reserve_vec(&mut offsets, bytes.len().saturating_add(1));
+        for (i, &b) in bytes.iter().enumerate() {
+            if try_push(&mut offsets, i).is_err() || try_push_char(&mut text, b as char).is_err() {
+                if offsets.len() > text.chars().count() {
+                    offsets.pop();
+                }
+                return (text, offsets);
+            }
         }
+        let _ = try_push(&mut offsets, bytes.len());
         (text, offsets)
     }
 
     /// Encodes a Unicode string into ISO-8859-1 bytes.
     ///
     /// Scalars in `U+0000..=U+00FF` are truncated to `u8`; scalars above
-    /// `U+00FF` are replaced with `b'?'` (`0x3F`).
-    ///
-    /// # Arguments
-    /// - `text`: Unicode string to encode.
-    ///
-    /// # Returns
-    /// A `Vec<u8>` containing one byte per Unicode scalar in `text`.
+    /// `U+00FF` are replaced with `b'?'` (`0x3F`, matching Apache Daffodil / JVM replacement).
     fn encode_text_string(&self, text: &str) -> Vec<u8> {
-        let mut out = Vec::with_capacity(text.len());
+        let mut out = Vec::new();
+        let _ = try_reserve_vec(&mut out, text.len());
         for ch in text.chars() {
             let u = ch as u32;
             // Only code points <= 255 exist in ISO-8859-1; higher code points fall back to '?'.
             let b = if u <= 255 { u as u8 } else { b'?' };
-            out.push(b);
+            if try_push(&mut out, b).is_err() {
+                break;
+            }
         }
         out
     }
@@ -134,7 +133,7 @@ impl Encoding for Iso8859_1Encoding {
     /// Returns the mandatory alignment width in bits (`8`, i.e., byte-aligned).
     ///
     /// # Normative References
-    /// - [DFDL 1.0 §12.1.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570146)
+    /// - [DFDL 1.0 §12.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570144)
     #[inline]
     fn mandatory_alignment_bits(&self) -> usize {
         8
@@ -251,49 +250,50 @@ impl Encoding for Cp1252Encoding {
     /// Always returns `Ok(String)` containing one Unicode `char` per input byte.
     ///
     /// # Errors
-    /// Infallible in lossy mode; callers enforcing strict error policy must
-    /// check `has_malformed_input`.
+    /// Returns [`EncodingError::AllocationFailed`](crate::EncodingError::AllocationFailed) on OOM;
+    /// callers enforcing strict error policy must check `has_malformed_input`.
     fn decode_text_bytes(&self, bytes: &[u8]) -> EncodingResult<String> {
-        let mut out = String::with_capacity(bytes.len());
+        let mut out = String::new();
+        try_reserve_string(&mut out, bytes.len())?;
         for &b in bytes {
-            out.push(Self::decode_byte(b));
+            try_push_char(&mut out, Self::decode_byte(b))?;
         }
         Ok(out)
     }
 
     /// Decodes `bytes` as Windows-1252 and returns 1:1 character starting byte offsets.
     ///
-    /// # Arguments
-    /// - `bytes`: Raw input octets to decode.
-    ///
-    /// # Returns
-    /// A tuple `(text, offsets)` where `offsets[i] == i` for `0 <= i <= bytes.len()`.
+    /// On OOM, stops cleanly keeping `offsets` aligned with decoded characters.
     fn decode_text_bytes_with_offsets(&self, bytes: &[u8]) -> (String, Vec<usize>) {
-        // Decode lossily; every byte yields one character including U+FFFD holes.
-        let text = self.decode_text_bytes(bytes).unwrap_or_default();
-        // Reserve bytes.len() character offsets plus the trailing total-length sentinel.
-        let mut offsets = Vec::with_capacity(bytes.len().saturating_add(1));
-        for i in 0..=bytes.len() {
-            let _ = try_push(&mut offsets, i);
+        let mut text = String::new();
+        let mut offsets = Vec::new();
+        let _ = try_reserve_string(&mut text, bytes.len());
+        let _ = try_reserve_vec(&mut offsets, bytes.len().saturating_add(1));
+        for (i, &b) in bytes.iter().enumerate() {
+            if try_push(&mut offsets, i).is_err()
+                || try_push_char(&mut text, Self::decode_byte(b)).is_err()
+            {
+                if offsets.len() > text.chars().count() {
+                    offsets.pop();
+                }
+                return (text, offsets);
+            }
         }
+        let _ = try_push(&mut offsets, bytes.len());
         (text, offsets)
     }
 
     /// Encodes a Unicode string into Windows-1252 bytes.
     ///
-    /// Unmappable characters (those for which `encode_char` returns `None`)
-    /// fall back to `b'?'` (`0x3F`).
-    ///
-    /// # Arguments
-    /// - `text`: Unicode string to encode.
-    ///
-    /// # Returns
-    /// A `Vec<u8>` containing one Windows-1252 byte per scalar value in `text`.
+    /// Unmappable characters fall back to `b'?'` (`0x3F`, matching Apache Daffodil / JVM replacement).
     fn encode_text_string(&self, text: &str) -> Vec<u8> {
-        let mut out = Vec::with_capacity(text.len());
+        let mut out = Vec::new();
+        let _ = try_reserve_vec(&mut out, text.len());
         for ch in text.chars() {
             // Substitute unrepresentable scalars with '?' under replace semantics.
-            out.push(Self::encode_char(ch).unwrap_or(b'?'));
+            if try_push(&mut out, Self::encode_char(ch).unwrap_or(b'?')).is_err() {
+                break;
+            }
         }
         out
     }
@@ -332,7 +332,7 @@ impl Encoding for Cp1252Encoding {
     /// Returns the mandatory alignment width in bits (`8`, i.e., byte-aligned).
     ///
     /// # Normative References
-    /// - [DFDL 1.0 §12.1.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570146)
+    /// - [DFDL 1.0 §12.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570144)
     #[inline]
     fn mandatory_alignment_bits(&self) -> usize {
         8

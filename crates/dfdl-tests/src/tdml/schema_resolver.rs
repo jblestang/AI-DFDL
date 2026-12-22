@@ -46,7 +46,7 @@ use dfdl_xml::{XmlEvent, XmlReader};
 use super::parser::{read_xml_file_to_string, resolve_external_file_string};
 use super::upstream_defects::{is_upstream_defect, UpstreamDefectKind};
 use super::{
-    IBM_GENERAL_PURPOSE_FORMAT_XSD, SchemaCacheKey, TdmlRunner, TdmlTestCase, TdmlTestSuite,
+    SchemaCacheKey, TdmlRunner, TdmlTestCase, TdmlTestSuite, IBM_GENERAL_PURPOSE_FORMAT_XSD,
 };
 
 /// Result of resolving the primary schema for a single `TdmlTestCase`.
@@ -120,6 +120,8 @@ pub(super) struct CaseConfig {
     /// property or element type (`allowExpressionResultCoercion`, defaults to `true`
     /// unless `"false"`).
     pub(super) allow_expression_result_coercion: bool,
+    /// Whether `xs:dateTime` fractional seconds truncate to milliseconds (`truncateDateTimeToMillis`).
+    pub(super) truncate_datetime_to_millis: bool,
     /// Policy controlling how unqualified XPath path steps match elements in
     /// namespaced schemas (`unqualifiedPathStepPolicy`, defaulting to
     /// `UnqualifiedPathStepPolicy::PreferDefaultNamespace`).
@@ -177,6 +179,7 @@ impl CaseConfig {
             warn_floating: self.warn_floating,
             escalate_warnings: self.escalate_warnings,
             allow_expression_result_coercion: self.allow_expression_result_coercion,
+            truncate_datetime_to_millis: self.truncate_datetime_to_millis,
             check_delimiter_encoding: self.check_delimiter_encoding,
             suppressed_warnings: self.suppressed_warnings.clone(),
             unqualified_path_step_policy: self.unqualified_path_step_policy,
@@ -262,6 +265,16 @@ impl CaseConfig {
             Some("limited") => dfdl_core::kernel::ValidationMode::Limited,
             Some("full") | Some("on") => dfdl_core::kernel::ValidationMode::Full,
             _ => dfdl_core::kernel::ValidationMode::Off,
+        }
+    }
+
+    /// Returns the raw custom validator SPI name when `tc.validation` is not one of the
+    /// built-in TDML validation modes (`"off"`, `"limited"`, `"full"`, `"on"`), so callers
+    /// fail loudly or XFail explicitly instead of silently downgrading to `Off` (`AUD-010`).
+    pub(super) fn custom_validator_name(tc: &TdmlTestCase) -> Option<&str> {
+        match tc.validation.as_deref() {
+            None | Some("off") | Some("limited") | Some("full") | Some("on") => None,
+            Some(custom) => Some(custom),
         }
     }
 }
@@ -512,10 +525,7 @@ fn parse_sbt_schemas(repo_root: &std::path::Path) -> Vec<String> {
 ///
 /// * `path` - File path whose parent directory should be tracked.
 /// * `resolved_dirs` - Accumulator of unique resolved directories.
-fn record_resolved_parent(
-    path: &std::path::Path,
-    resolved_dirs: &mut Vec<std::path::PathBuf>,
-) {
+fn record_resolved_parent(path: &std::path::Path, resolved_dirs: &mut Vec<std::path::PathBuf>) {
     if let Some(parent) = path.parent() {
         push_unique_dir(resolved_dirs, parent.to_path_buf());
     }
@@ -702,7 +712,10 @@ pub(super) fn resolve_case_schema_and_dirs(
 
                 // Precompiled `.bin` parser models map back to `.xsd` sources via `build.sbt`.
                 let sbt_schemas = if clean_model.ends_with(".bin") {
-                    repo_root.as_deref().map(parse_sbt_schemas).unwrap_or_default()
+                    repo_root
+                        .as_deref()
+                        .map(parse_sbt_schemas)
+                        .unwrap_or_default()
                 } else {
                     Vec::new()
                 };
@@ -982,7 +995,7 @@ pub(super) fn load_case_config_tunables_and_bindings(
     suite: &TdmlTestSuite,
     tc: &TdmlTestCase,
     base_dir: Option<&std::path::Path>,
-) -> CaseConfig {
+) -> Result<CaseConfig, String> {
     let effective_config = tc.config.as_deref().or(suite.default_config.as_deref());
     let mut file_tunables = Vec::new();
     let mut file_bindings = Vec::new();
@@ -1018,12 +1031,28 @@ pub(super) fn load_case_config_tunables_and_bindings(
                         .and_then(|p| read_xml_file_to_string(p).ok())
                 });
             // Stream `<tunables>` child elements and `<bind name="...">` entries from the config XML.
-            if let Some(content) = content_opt {
+            // Return an explicit error when a referenced external `.xml` config is missing or malformed (`AUD-F19`).
+            let Some(content) = content_opt else {
+                return Err(format!(
+                    "Test '{}' missing external config XML '{}'",
+                    tc.name, cfg_name
+                ));
+            };
+            {
                 let mut r = XmlReader::new(&content);
                 let mut in_tunables = false;
                 let mut curr_tunable_name = None;
                 let mut curr_bind_name = None;
-                while let Ok(Some(ev)) = r.next_event() {
+                loop {
+                    let ev_opt = r.next_event().map_err(|e| {
+                        format!(
+                            "Test '{}' malformed external config XML '{}': {:?}",
+                            tc.name, cfg_name, e
+                        )
+                    })?;
+                    let Some(ev) = ev_opt else {
+                        break;
+                    };
                     match ev {
                         XmlEvent::StartElement {
                             name, attributes, ..
@@ -1084,8 +1113,7 @@ pub(super) fn load_case_config_tunables_and_bindings(
     // Tri-state required-property tunables: `"true"` => SDE (`require_*`), `"false"` => SDW (`warn_*`).
     let require_encoding_error_policy =
         tunable("requireEncodingErrorPolicyProperty") == Some("true");
-    let warn_encoding_error_policy =
-        tunable("requireEncodingErrorPolicyProperty") == Some("false");
+    let warn_encoding_error_policy = tunable("requireEncodingErrorPolicyProperty") == Some("false");
     let require_text_bidi = tunable("requireTextBidiProperty") == Some("true");
     let warn_text_bidi = tunable("requireTextBidiProperty") == Some("false");
     let require_floating = tunable("requireFloatingProperty") == Some("true");
@@ -1102,12 +1130,13 @@ pub(super) fn load_case_config_tunables_and_bindings(
         .unwrap_or_default();
     let allow_expression_result_coercion =
         tunable("allowExpressionResultCoercion") != Some("false");
+    // Opt-in Daffodil/ICU millisecond truncation tunable for `xs:dateTime`.
+    let truncate_datetime_to_millis =
+        tunable("truncateDateTimeToMillis").is_some_and(|v| v.eq_ignore_ascii_case("true"));
     // Map unqualified XPath step matching policy (defaulting to `PreferDefaultNamespace`).
     let unqualified_path_step_policy = match tunable("unqualifiedPathStepPolicy") {
         Some("noNamespace") => dfdl_core::types::UnqualifiedPathStepPolicy::NoNamespace,
-        Some("defaultNamespace") => {
-            dfdl_core::types::UnqualifiedPathStepPolicy::DefaultNamespace
-        }
+        Some("defaultNamespace") => dfdl_core::types::UnqualifiedPathStepPolicy::DefaultNamespace,
         _ => dfdl_core::types::UnqualifiedPathStepPolicy::PreferDefaultNamespace,
     };
     let max_hex_binary_length_in_bytes =
@@ -1126,7 +1155,7 @@ pub(super) fn load_case_config_tunables_and_bindings(
     );
     let check_delimiter_encoding = !delim_enc_defect;
 
-    CaseConfig {
+    Ok(CaseConfig {
         file_bindings,
         allow_signed_len1,
         max_occurs_bounds,
@@ -1139,11 +1168,12 @@ pub(super) fn load_case_config_tunables_and_bindings(
         escalate_warnings,
         suppressed_warnings,
         allow_expression_result_coercion,
+        truncate_datetime_to_millis,
         unqualified_path_step_policy,
         max_hex_binary_length_in_bytes,
         invalid_restriction_policy,
         missing_property_policy: dfdl_schema::MissingPropertyPolicy::Compat,
         check_delimiter_encoding,
         delim_enc_defect,
-    }
+    })
 }

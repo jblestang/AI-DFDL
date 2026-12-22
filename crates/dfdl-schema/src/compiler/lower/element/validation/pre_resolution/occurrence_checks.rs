@@ -26,9 +26,9 @@
 //! - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/) (Constraining facets and `xs:anyURI`)
 
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
-use dfdl_core::expr::{PropertyKey};
-use dfdl_hir::properties::{PropertyScope, PropertyStore};
+use dfdl_core::expr::PropertyKey;
 use dfdl_hir::ir::CompiledType;
+use dfdl_hir::properties::{PropertyScope, PropertyStore};
 
 use crate::compiler::{validate_simple_type_facets, SchemaCompiler};
 use crate::xsd_ast::XsdElement;
@@ -86,7 +86,12 @@ impl SchemaCompiler<'_> {
     ) -> DFDLResult<()> {
         // Validate XSD constraining facets for simple-type elements under the configured restriction policy.
         if let CompiledType::Simple(st) = *compiled_type {
-            validate_simple_type_facets(st, effective_elem_props, &elem.name.local_name, self.invalid_restriction_policy)?;
+            validate_simple_type_facets(
+                st,
+                effective_elem_props,
+                &elem.name.local_name,
+                self.invalid_restriction_policy,
+            )?;
         }
 
         // Reject `<xs:restriction>` definitions whose `base` attribute was omitted during parsing.

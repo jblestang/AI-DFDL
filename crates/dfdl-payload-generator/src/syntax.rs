@@ -219,7 +219,10 @@ impl SyntaxAnomalyInjector {
                 // Number of bits to shift the previous byte's remainder left into the next byte.
                 let inv_shift = 8u8.saturating_sub(shift);
                 // Bitmask extracting the `shift` least-significant bits carried into the next byte.
-                let mask = 1u8.checked_shl(u32::from(shift)).unwrap_or(0).wrapping_sub(1);
+                let mask = 1u8
+                    .checked_shl(u32::from(shift))
+                    .unwrap_or(0)
+                    .wrapping_sub(1);
                 // Output grows by 1 byte to retain the final trailing carry bits.
                 let mut shifted = Vec::with_capacity(corrupted.len().saturating_add(1));
                 let mut carry = 0u8;

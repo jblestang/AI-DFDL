@@ -4,7 +4,7 @@
 //!
 //! Serves as the parser-side delimiter facade by:
 //! - Re-exporting direction-agnostic delimiter tokenization and Unicode matching helpers from
-//!   `dfdl_core::kernel::shared::delimiters`.
+//!   `dfdl_kernel::shared::delimiters`.
 //! - Evaluating static and dynamic (`{ expr }`) delimiter properties (`initiator`, `separator`,
 //!   `terminator`) against the current `ParserEngine` expression context (`with_expr_context`).
 //! - Exposing low-level byte, character, and sub-byte delimiter scanning routines via `scanning`.
@@ -35,7 +35,7 @@ use dfdl_core::infoset::{DfdlValue, InfosetBuilder};
 use super::ParserEngine;
 /// Re-exports direction-agnostic delimiter tokenization, character-entity matching,
 /// and case-folding utilities shared between parser and unparser kernels.
-pub(crate) use dfdl_core::kernel::shared::delimiters::*;
+pub(crate) use dfdl_kernel::shared::delimiters::*;
 
 impl<'a> ParserEngine<'a> {
     /// Test convenience wrapper for evaluating a raw delimiter property string without an active
@@ -100,12 +100,12 @@ impl<'a> ParserEngine<'a> {
     /// - [DFDL 1.0 §18](https://daffodil.apache.org/docs/dfdl/#_Toc62570215)
     pub(crate) fn evaluate_delim_sir_cow<'p>(
         &mut self,
-        term: &dfdl_core::schema::semantic::SemanticTerm,
+        term: &dfdl_sir::semantic::SemanticTerm,
         prop_name: &'static str,
         static_raw: Option<&'p str>,
         builder: &InfosetBuilder,
     ) -> DFDLResult<alloc::borrow::Cow<'p, str>> {
-        let origin = dfdl_core::schema::semantic::ExprOrigin::DynamicProperty(prop_name);
+        let origin = dfdl_sir::semantic::ExprOrigin::DynamicProperty(prop_name);
         // Check whether the semantic IR compiled a runtime expression AST for this property.
         if let Some(ast) = self.schema.term_expr_ast(term.id, origin) {
             let ns = self.schema.term_origin_namespaces(term.id, origin);
@@ -215,9 +215,9 @@ impl<'a> ParserEngine<'a> {
             // Plain literal or `{{`-escaped literal: return the unescaped slice as an owned String.
             dfdl_core::expr::PropertySyntax::Literal(lit) => Ok(alloc::string::String::from(lit)),
             // Unescaped opening `{` without a closing `}` violates DFDL §6.3.2.
-            dfdl_core::expr::PropertySyntax::UnterminatedExpression(unterminated) => {
-                Err(dfdl_core::expr::PropertySyntax::unterminated_error(unterminated))
-            }
+            dfdl_core::expr::PropertySyntax::UnterminatedExpression(unterminated) => Err(
+                dfdl_core::expr::PropertySyntax::unterminated_error(unterminated),
+            ),
             // `{ expr }`: parse inner XPath text and evaluate in the parser's expression context.
             dfdl_core::expr::PropertySyntax::Expression(inner) => {
                 let ast = dfdl_core::expr::parse_expr(inner)?;
@@ -229,7 +229,6 @@ impl<'a> ParserEngine<'a> {
 
 // Low-level bitstream/UTF-8 delimiter scanning, longest-match disambiguation, and escape-scheme helpers.
 mod scanning;
-
 
 // Unit tests covering PropertySyntax escaping, entity matching, and delimiter expression evaluation.
 #[cfg(test)]

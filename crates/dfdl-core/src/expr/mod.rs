@@ -45,6 +45,7 @@
 pub mod ast;
 pub mod fn_signatures;
 pub mod parser;
+pub mod path;
 pub mod properties;
 pub mod variables;
 
@@ -53,9 +54,7 @@ use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 pub use ast::{BinaryOp, ExprAst, UnaryOp};
 pub use fn_signatures::FnNamespace;
 pub use parser::parse_expr;
-pub use properties::{
-    DefinedProperties, NsEnvId, PropertyBinding, PropertyKey, PropertyKeyName,
-};
+pub use properties::{DefinedProperties, NsEnvId, PropertyBinding, PropertyKey, PropertyKeyName};
 pub use variables::{DfdlVariable, VariableCheckpoint, VariableMap};
 
 /// Syntactic classification of a raw DFDL property value (DFDL 1.0 §6.3.1, §6.3.2).
@@ -413,9 +412,7 @@ fn validate_ast_namespaces(
             Ok(())
         }
         // Unary and binary operators forward validation to their operand subexpressions.
-        ExprAst::Unary { expr, .. } => {
-            validate_ast_namespaces(expr, raw_expr, in_scope_namespaces)
-        }
+        ExprAst::Unary { expr, .. } => validate_ast_namespaces(expr, raw_expr, in_scope_namespaces),
         ExprAst::Binary { left, right, .. } => {
             validate_ast_namespaces(left, raw_expr, in_scope_namespaces)?;
             validate_ast_namespaces(right, raw_expr, in_scope_namespaces)
@@ -469,5 +466,3 @@ fn check_prefix(
     }
     Ok(())
 }
-
-

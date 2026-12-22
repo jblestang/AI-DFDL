@@ -47,8 +47,8 @@ use dfdl_core::io::bitstream::BitReader;
 use dfdl_core::io::source::SliceByteSource;
 use dfdl_core::io::traits::{BitOrder, ByteOrder};
 use dfdl_parser::ParserEngine;
-use dfdl_core::schema::SemanticSchema;
 use dfdl_schema::SchemaCompiler;
+use dfdl_sir::SemanticSchema;
 
 /// Unified error type for `dfdl-example` schema compilation, parsing, PCAP extraction, and CLI helpers.
 ///
@@ -205,7 +205,8 @@ pub const STANAG5602_SIMPLE_DFDL_XSD: &str = include_str!("../schemas/stanag5602
 pub const LINK16_DFDL_XSD: &str = include_str!("../schemas/link16.dfdl.xsd");
 
 /// Embedded NATO STANAG 5602 (SIMPLE) Control & Management DFDL schema XML source string (`../schemas/stanag5602_control.dfdl.xsd`).
-pub const STANAG5602_CONTROL_DFDL_XSD: &str = include_str!("../schemas/stanag5602_control.dfdl.xsd");
+pub const STANAG5602_CONTROL_DFDL_XSD: &str =
+    include_str!("../schemas/stanag5602_control.dfdl.xsd");
 
 /// Compiles the embedded STANAG 5602 (SIMPLE) DFDL schema with an optional distinguished root element.
 ///
@@ -404,26 +405,43 @@ pub fn infoset_to_xml(doc: &InfosetDocument) -> String {
     // Emit the standard XML 1.0 UTF-8 prologue before any root element.
     let mut xml = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
     if let Some(ref root) = doc.root {
+        // Declare `xmlns:xsi` on the root only when at least one visible element is nilled.
+        let needs_xsi = !root.is_hidden && has_visible_nil(root);
         // Begin recursive serialization at nesting depth 0.
-        format_element_xml(root, 0, &mut xml);
+        format_element_xml(root, 0, needs_xsi, &mut xml);
     }
     xml
 }
 
+/// Returns `true` when `elem` or any visible descendant has `ElementState::Nil`.
+fn has_visible_nil(elem: &InfosetElement) -> bool {
+    if elem.is_hidden {
+        return false;
+    }
+    if matches!(elem.state, ElementState::Nil) {
+        return true;
+    }
+    elem.children.iter().any(|child| match child {
+        InfosetNode::Element(ref child_elem) => has_visible_nil(child_elem),
+    })
+}
+
 /// Recursively formats a single `InfosetElement` as indented XML into `out`.
 ///
-/// Leaf elements (when `elem.children.is_empty()`) are rendered according to `elem.state`:
-/// - `ElementState::Value(v)` -> `<tag>escaped_value</tag>`
+/// Hidden elements (from DFDL hidden groups) are omitted per DFDL 1.0 §4.1.
+/// Leaf elements (when `elem` has no visible children) are rendered according to `elem.state`:
+/// - `ElementState::Value(v)` -> `<tag>escaped_pua_value</tag>`
 /// - `ElementState::Empty` -> `<tag/>`
 /// - `ElementState::Nil` -> `<tag xsi:nil="true"/>`
 /// - Any other state (`NoValue`, etc.) -> `<tag/>`
 ///
-/// Complex elements (non-empty `elem.children`) open `<tag>\n`, recurse into each
-/// `InfosetNode::Element` child at `indent.saturating_add(1)`, and emit a matching `</tag>\n`.
+/// Complex elements (non-empty visible children) open `<tag>\n`, recurse into each
+/// visible `InfosetNode::Element` child at `indent.saturating_add(1)`, and emit `</tag>\n`.
 ///
 /// # Arguments
 /// - `elem`: Infoset element node to format using its `local_name`.
 /// - `indent`: 0-based element nesting depth (`indent * 2` ASCII spaces per line).
+/// - `declare_xsi_ns`: When `true`, emits `xmlns:xsi="..."` on this element's opening tag.
 /// - `out`: Destination string buffer appended in place.
 ///
 /// # Normative References
@@ -431,23 +449,44 @@ pub fn infoset_to_xml(doc: &InfosetDocument) -> String {
 /// - [DFDL 1.0 §4.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570051)
 /// - [DFDL 1.0 §4.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570054)
 /// - [DFDL 1.0 §4.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570055)
-fn format_element_xml(elem: &InfosetElement, indent: usize, out: &mut String) {
+fn format_element_xml(
+    elem: &InfosetElement,
+    indent: usize,
+    declare_xsi_ns: bool,
+    out: &mut String,
+) {
+    // DFDL 1.0 §4.1: hidden-group elements never appear in the serialized infoset.
+    if elem.is_hidden {
+        return;
+    }
     let tag = &elem.name.local_name;
+    let xsi_attr = if declare_xsi_ns {
+        " xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\""
+    } else {
+        ""
+    };
     // Emit leading indentation (`2 * indent` spaces) for the opening tag.
     for _ in 0..indent {
         out.push_str("  ");
     }
 
-    if elem.children.is_empty() {
+    // Treat complex containers whose children are all hidden as having no visible children.
+    let has_visible_child = elem.children.iter().any(|child| match child {
+        InfosetNode::Element(ref c) => !c.is_hidden,
+    });
+
+    if !has_visible_child {
         // Leaf / simple element: format based on its DFDL infoset value/nil/empty state.
         match &elem.state {
             ElementState::Value(v) => {
                 out.push('<');
                 out.push_str(tag);
+                out.push_str(xsi_attr);
                 out.push('>');
-                // Format the typed infoset value and escape XML reserved characters.
+                // Remap XML-1.0-illegal control characters to DFDL PUA before XML escaping.
                 let val_str = format!("{}", v);
-                escape_xml_content(&val_str, out);
+                let pua_str = dfdl_core::infoset::remap_raw_chars_to_pua(&val_str);
+                escape_xml_content(&pua_str, out);
                 out.push_str("</");
                 out.push_str(tag);
                 out.push_str(">\n");
@@ -455,32 +494,36 @@ fn format_element_xml(elem: &InfosetElement, indent: usize, out: &mut String) {
             ElementState::Empty => {
                 out.push('<');
                 out.push_str(tag);
+                out.push_str(xsi_attr);
                 out.push_str("/>\n");
             }
             ElementState::Nil => {
                 // Mark explicitly nilled DFDL elements with `xsi:nil="true"` per DFDL §4.2.
                 out.push('<');
                 out.push_str(tag);
+                out.push_str(xsi_attr);
                 out.push_str(" xsi:nil=\"true\"/>\n");
             }
             _ => {
                 // Fallback for `NoValue` or transient states without children.
                 out.push('<');
                 out.push_str(tag);
+                out.push_str(xsi_attr);
                 out.push_str("/>\n");
             }
         }
     } else {
-        // Complex element: emit opening tag, recursively format child elements, then closing tag.
+        // Complex element: emit opening tag, recursively format visible children, then closing tag.
         out.push('<');
         out.push_str(tag);
+        out.push_str(xsi_attr);
         out.push_str(">\n");
 
         for child in &elem.children {
             match child {
                 InfosetNode::Element(ref child_elem) => {
                     // Use `saturating_add` to prevent integer overflow on extreme nesting depths.
-                    format_element_xml(child_elem, indent.saturating_add(1), out);
+                    format_element_xml(child_elem, indent.saturating_add(1), false, out);
                 }
             }
         }
@@ -626,7 +669,11 @@ mod tests {
             }
         }
         // Ensure all expected Cat034 numerical fields were visited and checked.
-        assert!(checked_fields >= 7, "Expected at least 7 checked numerical facet fields, got {}", checked_fields);
+        assert!(
+            checked_fields >= 7,
+            "Expected at least 7 checked numerical facet fields, got {}",
+            checked_fields
+        );
     }
 
     /// Verifies that `ASTERIX_DFDL_XSD` preserves custom `urn:eurocontrol:asterix` `<xs:appinfo>`
@@ -707,7 +754,11 @@ mod tests {
             }
         }
         // Confirm every expected Cat048 facet field was encountered and validated.
-        assert!(checked_cat48_facets >= 10, "Expected at least 10 checked Cat048 facets, got {}", checked_cat48_facets);
+        assert!(
+            checked_cat48_facets >= 10,
+            "Expected at least 10 checked Cat048 facets, got {}",
+            checked_cat48_facets
+        );
     }
 
     /// Verifies end-to-end extraction of `SAMPLE_CAT_034_048_PCAP`: validates the little-endian
@@ -758,10 +809,13 @@ mod tests {
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
   <xs:annotation>
     <xs:appinfo source="http://www.ogf.org/dfdl/">
-      <dfdl:format representation="binary" byteOrder="bigEndian" binaryNumberRep="binary"
+      <dfdl:format representation="binary" byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+                   binaryNumberRep="binary" binaryNumberCheckPolicy="lax"
                    lengthUnits="bytes" alignment="1" alignmentUnits="bytes" lengthKind="implicit"
                    leadingSkip="0" trailingSkip="0" initiator="" terminator="" separator=""
-                   encoding="ISO-8859-1" textBidi="no" floating="no" fillByte="%#r00;" occursCountKind="implicit"/>
+                   sequenceKind="ordered" initiatedContent="no"
+                   encoding="ISO-8859-1" textBidi="no" floating="no" fillByte="%#r00;"
+                   occursCountKind="implicit"/>
     </xs:appinfo>
   </xs:annotation>
   <xs:element name="Record">
@@ -819,10 +873,13 @@ mod tests {
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
   <xs:annotation>
     <xs:appinfo source="http://www.ogf.org/dfdl/">
-      <dfdl:format representation="binary" byteOrder="bigEndian" binaryNumberRep="binary"
+      <dfdl:format representation="binary" byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+                   binaryNumberRep="binary" binaryNumberCheckPolicy="lax"
                    lengthUnits="bytes" alignment="1" alignmentUnits="bytes" lengthKind="implicit"
                    leadingSkip="0" trailingSkip="0" initiator="" terminator="" separator=""
-                   encoding="ISO-8859-1" textBidi="no" floating="no" fillByte="%#r00;" occursCountKind="implicit"/>
+                   sequenceKind="ordered" initiatedContent="no"
+                   encoding="ISO-8859-1" textBidi="no" floating="no" fillByte="%#r00;"
+                   occursCountKind="implicit"/>
     </xs:appinfo>
   </xs:annotation>
   <xs:element name="Record">
@@ -867,5 +924,45 @@ mod tests {
         assert!(xml_c.contains("<fspec1>0</fspec1>"));
         assert!(!xml_c.contains("<fspec2>"));
         assert!(!xml_c.contains("<item010>"));
+    }
+
+    /// Verifies `AUD-022`: `infoset_to_xml` omits hidden elements, declares `xmlns:xsi` on
+    /// the root when any visible descendant is nilled, and remaps raw control chars to PUA.
+    #[test]
+    fn test_aud022_infoset_to_xml_hidden_xsi_nil_and_pua() {
+        use dfdl_core::infoset::{
+            DfdlValue, ElementState, InfosetDocument, InfosetElement, InfosetNode,
+        };
+        use dfdl_core::types::QName;
+
+        let mut hidden = InfosetElement::simple(
+            QName::local("secret"),
+            ElementState::Value(DfdlValue::String("xyz".to_string())),
+        );
+        hidden.is_hidden = true;
+        let nil_elem = InfosetElement::simple(QName::local("opt"), ElementState::Nil);
+        let ctrl_elem = InfosetElement::simple(
+            QName::local("msg"),
+            ElementState::Value(DfdlValue::String("a\x00b".to_string())),
+        );
+        let mut root = InfosetElement::complex(QName::local("root"));
+        root.children.push(InfosetNode::Element(hidden));
+        root.children.push(InfosetNode::Element(nil_elem));
+        root.children.push(InfosetNode::Element(ctrl_elem));
+        let mut doc = InfosetDocument::new();
+        doc.root = Some(root);
+
+        let xml = infoset_to_xml(&doc);
+        assert!(
+            xml.contains("xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\""),
+            "missing xmlns:xsi: {xml}"
+        );
+        assert!(!xml.contains("secret"), "hidden element leaked: {xml}");
+        assert!(
+            xml.contains("<opt xsi:nil=\"true\"/>"),
+            "missing nil elem: {xml}"
+        );
+        assert!(!xml.contains('\x00'), "raw NUL leaked: {xml}");
+        assert!(xml.contains('\u{E000}'), "missing PUA remapped NUL: {xml}");
     }
 }

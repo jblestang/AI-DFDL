@@ -106,15 +106,11 @@ fn test_xml_reader_self_closing_tag_symmetry() {
 
     // 1. Opening `<root>` element.
     let ev1 = reader.next_event().unwrap().unwrap();
-    assert!(
-        matches!(ev1, XmlEvent::StartElement { ref name, .. } if name.local_name == "root")
-    );
+    assert!(matches!(ev1, XmlEvent::StartElement { ref name, .. } if name.local_name == "root"));
 
     // 2. Self-closing `<empty/>` starts here...
     let ev2 = reader.next_event().unwrap().unwrap();
-    assert!(
-        matches!(ev2, XmlEvent::StartElement { ref name, .. } if name.local_name == "empty")
-    );
+    assert!(matches!(ev2, XmlEvent::StartElement { ref name, .. } if name.local_name == "empty"));
 
     // 3. ...and immediately emits a synthetic `EndElement` queued in `pending_events`.
     let ev3 = reader.next_event().unwrap().unwrap();
@@ -122,9 +118,7 @@ fn test_xml_reader_self_closing_tag_symmetry() {
 
     // 4. Next sibling `<item>` opens cleanly without corrupting stack depth.
     let ev4 = reader.next_event().unwrap().unwrap();
-    assert!(
-        matches!(ev4, XmlEvent::StartElement { ref name, .. } if name.local_name == "item")
-    );
+    assert!(matches!(ev4, XmlEvent::StartElement { ref name, .. } if name.local_name == "item"));
 
     // 5. Text node inside `<item>`.
     let ev5 = reader.next_event().unwrap().unwrap();
@@ -166,14 +160,20 @@ fn test_xml_reader_in_scope_namespace_bindings() {
 
     // Confirm `ns1` appears in the reader's active in-scope binding list.
     let bindings = reader.in_scope_namespace_bindings();
-    assert!(bindings.iter().any(|(p, u)| p == "ns1" && u == "http://ns1.com"));
+    assert!(bindings
+        .iter()
+        .any(|(p, u)| p == "ns1" && u == "http://ns1.com"));
 
     // Act & Assert (2): read `<child>` and verify both inherited `ns1` and local `ns2` are in scope.
     let ev2 = reader.next_event().unwrap().unwrap();
     assert!(matches!(ev2, XmlEvent::StartElement { .. }));
     let child_bindings = reader.in_scope_namespace_bindings();
-    assert!(child_bindings.iter().any(|(p, u)| p == "ns1" && u == "http://ns1.com"));
-    assert!(child_bindings.iter().any(|(p, u)| p == "ns2" && u == "http://ns2.com"));
+    assert!(child_bindings
+        .iter()
+        .any(|(p, u)| p == "ns1" && u == "http://ns1.com"));
+    assert!(child_bindings
+        .iter()
+        .any(|(p, u)| p == "ns2" && u == "http://ns2.com"));
 }
 
 /// Distinguishes frame-local namespace declarations from inherited in-scope bindings.
@@ -196,15 +196,21 @@ fn test_xml_reader_current_element_namespace_bindings() {
     assert!(matches!(ev1, XmlEvent::StartElement { .. }));
     // Verify frame-local bindings on `<root>` include both default and `ns1`, excluding `ns2`.
     let root_local = reader.current_element_namespace_bindings();
-    assert!(root_local.iter().any(|(p, u)| p.is_empty() && u == "http://default.com"));
-    assert!(root_local.iter().any(|(p, u)| p == "ns1" && u == "http://ns1.com"));
+    assert!(root_local
+        .iter()
+        .any(|(p, u)| p.is_empty() && u == "http://default.com"));
+    assert!(root_local
+        .iter()
+        .any(|(p, u)| p == "ns1" && u == "http://ns1.com"));
     assert!(!root_local.iter().any(|(p, _)| p == "ns2"));
 
     // Read `<child>`: only `ns2` is declared on `<child>`.
     let ev2 = reader.next_event().unwrap().unwrap();
     assert!(matches!(ev2, XmlEvent::StartElement { .. }));
     let child_local = reader.current_element_namespace_bindings();
-    assert!(child_local.iter().any(|(p, u)| p == "ns2" && u == "http://ns2.com"));
+    assert!(child_local
+        .iter()
+        .any(|(p, u)| p == "ns2" && u == "http://ns2.com"));
     // Parent `ns1` is in scope but NOT declared on `<child>`, so it is absent from local bindings.
     assert!(!child_local.iter().any(|(p, _)| p == "ns1"));
 
@@ -215,8 +221,12 @@ fn test_xml_reader_current_element_namespace_bindings() {
     assert!(grandchild_local.is_empty());
     // All ancestor bindings (`ns1` and `ns2`) remain accessible via `in_scope_namespace_bindings`.
     let grandchild_in_scope = reader.in_scope_namespace_bindings();
-    assert!(grandchild_in_scope.iter().any(|(p, u)| p == "ns1" && u == "http://ns1.com"));
-    assert!(grandchild_in_scope.iter().any(|(p, u)| p == "ns2" && u == "http://ns2.com"));
+    assert!(grandchild_in_scope
+        .iter()
+        .any(|(p, u)| p == "ns1" && u == "http://ns1.com"));
+    assert!(grandchild_in_scope
+        .iter()
+        .any(|(p, u)| p == "ns2" && u == "http://ns2.com"));
 }
 
 /// Exercises CDATA, comments, processing instructions, entity decoding, resource limits, and namespace violations.
@@ -234,20 +244,25 @@ fn test_xml_reader_current_element_namespace_bindings() {
 #[test]
 fn test_xml_reader_comprehensive_coverage() {
     // Verify ProcessingInstruction, Comment, and verbatim CDATA section emission in document order.
-    let xml_special = "<?target content?><!-- my comment --><root><![CDATA[raw & unescaped <data>]]></root>";
+    let xml_special =
+        "<?target content?><!-- my comment --><root><![CDATA[raw & unescaped <data>]]></root>";
     let mut r = XmlReader::new(xml_special);
     // 1. Processing instruction before root element.
     let pi = r.next_event().unwrap().unwrap();
-    assert!(matches!(pi, XmlEvent::ProcessingInstruction { target: "target", content: Some("content"), .. }));
+    assert!(
+        matches!(pi, XmlEvent::ProcessingInstruction { target: "target", content: Some(ref c), .. } if c == "content")
+    );
     // 2. Comment preserving leading and trailing spaces.
     let comment = r.next_event().unwrap().unwrap();
-    assert!(matches!(comment, XmlEvent::Comment { content: " my comment ", .. }));
+    assert!(matches!(comment, XmlEvent::Comment { ref content, .. } if content == " my comment "));
     // 3. Opening `<root>` element.
     let start = r.next_event().unwrap().unwrap();
     assert!(matches!(start, XmlEvent::StartElement { .. }));
     // 4. CDATA content must not interpret `&` or `<` as markup or entity references.
     let cdata = r.next_event().unwrap().unwrap();
-    assert!(matches!(cdata, XmlEvent::CData { content, .. } if content == "raw & unescaped <data>"));
+    assert!(
+        matches!(cdata, XmlEvent::CData { content, .. } if content == "raw & unescaped <data>")
+    );
     // 5. Closing `</root>` element.
     let end = r.next_event().unwrap().unwrap();
     assert!(matches!(end, XmlEvent::EndElement { .. }));
@@ -257,7 +272,9 @@ fn test_xml_reader_comprehensive_coverage() {
     let mut r_ent = XmlReader::new(xml_entities);
     // Attribute `val` decodes all 5 predefined entities plus `A` (65) and `B` (0x42).
     let ev = r_ent.next_event().unwrap().unwrap();
-    assert!(matches!(ev, XmlEvent::StartElement { attributes, .. } if attributes[0].value == "\"'<>&AB"));
+    assert!(
+        matches!(ev, XmlEvent::StartElement { attributes, .. } if attributes[0].value == "\"'<>&AB")
+    );
     // Text node decodes `&lt;` and `&gt;` to literal angle brackets.
     let txt = r_ent.next_event().unwrap().unwrap();
     assert!(matches!(txt, XmlEvent::Text { content, .. } if content == "<text>"));
@@ -300,26 +317,48 @@ fn test_xml_reader_comprehensive_coverage() {
     // Forbidden `xmlns` prefix/URI bindings per Namespaces in XML 1.0 §3 emit `NamespaceViolation`.
     // Case A: redeclaring the `xmlns` prefix itself is illegal.
     let mut r_xmlns1 = XmlReader::new("<root xmlns:xmlns=\"http://example.com\"/>");
-    assert_eq!(r_xmlns1.next_event().unwrap_err().kind, XmlErrorKind::NamespaceViolation);
+    assert_eq!(
+        r_xmlns1.next_event().unwrap_err().kind,
+        XmlErrorKind::NamespaceViolation
+    );
     // Case B: binding any other prefix to the reserved `2000/xmlns/` URI is illegal.
     let mut r_xmlns2 = XmlReader::new("<root xmlns:p=\"http://www.w3.org/2000/xmlns/\"/>");
-    assert_eq!(r_xmlns2.next_event().unwrap_err().kind, XmlErrorKind::NamespaceViolation);
+    assert_eq!(
+        r_xmlns2.next_event().unwrap_err().kind,
+        XmlErrorKind::NamespaceViolation
+    );
 
     // Nesting depth limit (`max_depth = 1`) permits `<root>` (depth 1) and rejects `<child>` (depth 2).
-    let limits_depth = XmlReaderLimits { max_depth: 1, ..Default::default() };
-    let mut r_depth = XmlReader::with_limits("<root><child><grandchild/></child></root>", limits_depth);
+    let limits_depth = XmlReaderLimits {
+        max_depth: 1,
+        ..Default::default()
+    };
+    let mut r_depth =
+        XmlReader::with_limits("<root><child><grandchild/></child></root>", limits_depth);
     // `<root>` succeeds at depth 1; `<child>` exceeds `max_depth = 1`.
     let _ = r_depth.next_event();
-    assert_eq!(r_depth.next_event().unwrap_err().kind, XmlErrorKind::LimitExceeded);
+    assert_eq!(
+        r_depth.next_event().unwrap_err().kind,
+        XmlErrorKind::LimitExceeded
+    );
 
     // Attribute count limit (`max_attributes = 1`) rejects a 2-attribute element with `LimitExceeded`.
-    let limits_attr = XmlReaderLimits { max_attributes: 1, ..Default::default() };
+    let limits_attr = XmlReaderLimits {
+        max_attributes: 1,
+        ..Default::default()
+    };
     let mut r_attrs = XmlReader::with_limits("<root a1=\"1\" a2=\"2\"/>", limits_attr);
-    assert_eq!(r_attrs.next_event().unwrap_err().kind, XmlErrorKind::LimitExceeded);
+    assert_eq!(
+        r_attrs.next_event().unwrap_err().kind,
+        XmlErrorKind::LimitExceeded
+    );
 
     // Token length limit (`max_token_length = 4`) guards both element names and attribute names
     // and exercises `format_num_commas` when constructing the limit error message.
-    let limits_tok = XmlReaderLimits { max_token_length: 4, ..Default::default() };
+    let limits_tok = XmlReaderLimits {
+        max_token_length: 4,
+        ..Default::default()
+    };
     // Element local name `toolong` (7 bytes > 4) fails.
     let mut r_tok_elem = XmlReader::with_limits("<toolong/>", limits_tok);
     assert!(r_tok_elem.next_event().is_err());
@@ -337,9 +376,18 @@ fn test_xml_reader_comprehensive_coverage() {
     r_custom.set_permissive_namespaces(true);
     // Verify custom ambient prefix, immutable built-in `xml`/`xmlns` URIs, and reverse URI lookup.
     assert_eq!(r_custom.resolve_prefix("pfx"), Some("http://example.com"));
-    assert_eq!(r_custom.resolve_prefix("xml"), Some("http://www.w3.org/XML/1998/namespace"));
-    assert_eq!(r_custom.resolve_prefix("xmlns"), Some("http://www.w3.org/2000/xmlns/"));
-    assert_eq!(r_custom.find_prefixes_for_uri("http://example.com"), &["pfx"]);
+    assert_eq!(
+        r_custom.resolve_prefix("xml"),
+        Some("http://www.w3.org/XML/1998/namespace")
+    );
+    assert_eq!(
+        r_custom.resolve_prefix("xmlns"),
+        Some("http://www.w3.org/2000/xmlns/")
+    );
+    assert_eq!(
+        r_custom.find_prefixes_for_uri("http://example.com"),
+        &["pfx"]
+    );
 
     // Verify `push_back` replays the exact event on the subsequent `next_event()` call.
     let ev1 = r_custom.next_event().unwrap().unwrap();
@@ -348,7 +396,9 @@ fn test_xml_reader_comprehensive_coverage() {
     assert!(matches!(ev1_again, XmlEvent::StartElement { .. }));
 
     // Empty `xmlns=""` unbinds an inherited default namespace to `None`.
-    let mut r_empty_ns = XmlReader::new("<root xmlns=\"http://default.com\"><child xmlns=\"\"><sub/></child></root>");
+    let mut r_empty_ns = XmlReader::new(
+        "<root xmlns=\"http://default.com\"><child xmlns=\"\"><sub/></child></root>",
+    );
     let _ = r_empty_ns.next_event(); // `<root>` activates default namespace
     assert_eq!(r_empty_ns.resolve_default_ns(), Some("http://default.com"));
     let _ = r_empty_ns.next_event(); // `<child xmlns="">` shadows default namespace with empty string
@@ -387,13 +437,17 @@ fn test_xml_reader_comprehensive_coverage() {
     r_init.add_namespace_binding("init_pfx", "http://init.example.com");
     let _ = r_init.next_event(); // `<root>`
     let in_scope = r_init.in_scope_namespace_bindings();
-    assert!(in_scope.iter().any(|(p, u)| p == "init_pfx" && u == "http://init.example.com"));
+    assert!(in_scope
+        .iter()
+        .any(|(p, u)| p == "init_pfx" && u == "http://init.example.com"));
 
     // `current_element_namespace_bindings()` omits default ns when none is declared on the element.
     let mut r_nodef = XmlReader::new("<root xmlns:p=\"http://p.com\"/>");
     let _ = r_nodef.next_event();
     let cur_bindings = r_nodef.current_element_namespace_bindings();
-    assert!(cur_bindings.iter().any(|(p, u)| p == "p" && u == "http://p.com"));
+    assert!(cur_bindings
+        .iter()
+        .any(|(p, u)| p == "p" && u == "http://p.com"));
 
     // Reaching EOF with unclosed tags on `tag_stack` returns a parse error rather than `Ok(None)`.
     let mut r_unclosed = XmlReader::new("<root><item>");
@@ -406,7 +460,10 @@ fn test_xml_reader_comprehensive_coverage() {
     let mut r_ib = XmlReader::new("<root/>");
     r_ib.add_namespace_binding("pfx_init", "http://init.example.org");
     // Verify bound ambient prefix resolves while an unbound name yields `None`.
-    assert_eq!(r_ib.resolve_prefix("pfx_init"), Some("http://init.example.org"));
+    assert_eq!(
+        r_ib.resolve_prefix("pfx_init"),
+        Some("http://init.example.org")
+    );
     assert_eq!(r_ib.resolve_prefix("nonexistent"), None);
 
     // Calling `finalize_start_element` when `pending_start` is `None` reports `InternalInvariant`.
@@ -425,11 +482,9 @@ fn test_xml_reader_comprehensive_coverage() {
     let _ = r_bad_scalar.next_event();
     assert!(r_bad_scalar.next_event().is_err());
 
-    // Empty `encoding=""` attribute in XML declaration falls back to `"UTF-8"`.
+    // Empty `encoding=""` attribute in XML declaration violates XML 1.0 §4.3.3 `EncName`.
     let mut r_empty_enc = XmlReader::new("<?xml version=\"1.0\" encoding=\"\"?><root/>");
-    // Expect `StartDocument` with normalized default `"UTF-8"` encoding.
-    let ev_doc = r_empty_enc.next_event().unwrap().unwrap();
-    assert!(matches!(ev_doc, XmlEvent::StartDocument { encoding, .. } if encoding == "UTF-8"));
+    assert!(r_empty_enc.next_event().is_err());
 
     // Binding the default `xmlns` attribute to the reserved xmlns namespace URI is prohibited.
     let mut r_xmlns_ns = XmlReader::new("<root xmlns=\"http://www.w3.org/2000/xmlns/\"/>");
@@ -449,15 +504,21 @@ fn test_xml_reader_comprehensive_coverage() {
     let mut r_cdata = XmlReader::new("<root><![CDATA[cdata payload]]></root>");
     // Advance past `<root>` before asserting the CDATA payload.
     let _ = r_cdata.next_event();
-    assert!(matches!(r_cdata.next_event().unwrap().unwrap(), XmlEvent::CData { content, .. } if content == "cdata payload"));
+    assert!(
+        matches!(r_cdata.next_event().unwrap().unwrap(), XmlEvent::CData { content, .. } if content == "cdata payload")
+    );
 
     // Leading XML comment before `<root/>` emits `XmlEvent::Comment` with exact inner whitespace.
     let mut r_comment = XmlReader::new("<!-- test comment --><root/>");
-    assert!(matches!(r_comment.next_event().unwrap().unwrap(), XmlEvent::Comment { content, .. } if content == " test comment "));
+    assert!(
+        matches!(r_comment.next_event().unwrap().unwrap(), XmlEvent::Comment { content, .. } if content == " test comment ")
+    );
 
     // Leading processing instruction emits `XmlEvent::ProcessingInstruction` with target and data.
     let mut r_pi = XmlReader::new("<?my-target some instructions?><root/>");
-    assert!(matches!(r_pi.next_event().unwrap().unwrap(), XmlEvent::ProcessingInstruction { target, content: Some(c), .. } if target == "my-target" && c == "some instructions"));
+    assert!(
+        matches!(r_pi.next_event().unwrap().unwrap(), XmlEvent::ProcessingInstruction { target, content: Some(c), .. } if target == "my-target" && c == "some instructions")
+    );
 }
 
 /// Verifies 18 targeted XML 1.0, Namespaces in XML 1.0, UTF-8, and helper edge cases.
@@ -476,7 +537,10 @@ fn test_xml_reader_comprehensive_coverage() {
 #[test]
 fn test_xml_reader_extended_edge_cases() {
     // 1. `max_token_length` exceeded on an attribute name triggers `LimitExceeded`.
-    let limits = XmlReaderLimits { max_token_length: 5, ..Default::default() };
+    let limits = XmlReaderLimits {
+        max_token_length: 5,
+        ..Default::default()
+    };
     let mut r_tok_len = XmlReader::with_limits("<root verylongattributename=\"val\"/>", limits);
     assert!(r_tok_len.next_event().is_err());
 
@@ -514,7 +578,9 @@ fn test_xml_reader_extended_edge_cases() {
     let mut r_std_ents = XmlReader::new("<root attr=\"&amp;&lt;&gt;&quot;&apos;\"></root>");
     // Verify decoded sequence matches `&<>"'` in exact order.
     let ev = r_std_ents.next_event().unwrap().unwrap();
-    assert!(matches!(ev, XmlEvent::StartElement { attributes, .. } if attributes[0].value == "&<>\"'"));
+    assert!(
+        matches!(ev, XmlEvent::StartElement { attributes, .. } if attributes[0].value == "&<>\"'")
+    );
 
     // 9. Non-digit decimal character reference fails base-10 parsing.
     let mut r_bad_dec = XmlReader::new("<root>&#invalid;</root>");
@@ -539,16 +605,19 @@ fn test_xml_reader_extended_edge_cases() {
     let xml_nodes = "<root><!-- commentary --><?proc_inst data?></root>";
     let mut r_nodes = XmlReader::new(xml_nodes);
     let _ = r_nodes.next_event(); // Start `<root>`
-    // Assert comment arrives first with surrounding spaces preserved.
+                                  // Assert comment arrives first with surrounding spaces preserved.
     let ev_comment = r_nodes.next_event().unwrap().unwrap();
     assert!(matches!(ev_comment, XmlEvent::Comment { content, .. } if content == " commentary "));
     // Assert processing instruction follows with target `proc_inst` and content `data`.
     let ev_pi = r_nodes.next_event().unwrap().unwrap();
-    assert!(matches!(ev_pi, XmlEvent::ProcessingInstruction { target, content: Some(c), .. } if target == "proc_inst" && c == "data"));
+    assert!(
+        matches!(ev_pi, XmlEvent::ProcessingInstruction { target, content: Some(c), .. } if target == "proc_inst" && c == "data")
+    );
 
     // 13. W3C XML 1.0 §3.3.3 Attribute-Value Normalization:
     // literal `\t`, `\n`, `\r` normalize to ASCII space `' '`, while `&#x9;` / `&#xA;` stay intact.
-    let xml_attr_norm = "<root raw=\"line1\tline2\nline3\rline4\" char_ref=\"val&#x9;part&#xA;end\"/>";
+    let xml_attr_norm =
+        "<root raw=\"line1\tline2\nline3\rline4\" char_ref=\"val&#x9;part&#xA;end\"/>";
     let mut r_attr_norm = XmlReader::new(xml_attr_norm);
     let ev_norm = r_attr_norm.next_event().unwrap().unwrap();
     if let XmlEvent::StartElement { attributes, .. } = ev_norm {
@@ -635,7 +704,9 @@ fn test_xml_reader_extended_edge_cases() {
     }
     // Check text normalization next (`\r\n` and `\r` -> `'\n'`, `&#xD;` -> `'\r'`).
     let txt_eol = r_eol.next_event().unwrap().unwrap();
-    assert!(matches!(txt_eol, XmlEvent::Text { ref content, .. } if content == "line1\nline2\nline3\r"));
+    assert!(
+        matches!(txt_eol, XmlEvent::Text { ref content, .. } if content == "line1\nline2\nline3\r")
+    );
 
     // Verify §2.11 EOL normalization (`\r\n` and `\r` -> `\n`) inside CDATA sections.
     let mut r_cd_eol = XmlReader::new("<root><![CDATA[a\r\nb\rc]]></root>");
@@ -647,7 +718,10 @@ fn test_xml_reader_extended_edge_cases() {
     let mut r_ns_ent = XmlReader::new("<e xmlns=\"http://example.com/a&amp;b\" xmlns:p=\"http://example.com/x&#x3D;y\"><p:c/></e>");
     let _ = r_ns_ent.next_event().unwrap();
     // Both default namespace (`a&b`) and prefixed namespace (`x=y`) preserve entity-decoded values.
-    assert_eq!(r_ns_ent.resolve_default_ns(), Some("http://example.com/a&b"));
+    assert_eq!(
+        r_ns_ent.resolve_default_ns(),
+        Some("http://example.com/a&b")
+    );
     assert_eq!(r_ns_ent.resolve_prefix("p"), Some("http://example.com/x=y"));
     // Child `<p:c/>` resolves `p` to the decoded `Cow::Owned` URI without lifetime truncation.
     let ev_child = r_ns_ent.next_event().unwrap().unwrap();
@@ -658,9 +732,107 @@ fn test_xml_reader_extended_edge_cases() {
 
     // Distinct prefixes bound to the same namespace URI (`urn:same`) collide on expanded attribute name `(ns, local_name)`.
     // Per Namespaces in XML 1.0 §6.3, `p1:a` and `p2:a` are duplicate attributes.
-    let mut r_dup_attr = XmlReader::new("<e xmlns:p1=\"urn:same\" xmlns:p2=\"urn:same\" p1:a=\"1\" p2:a=\"2\"/>");
+    let mut r_dup_attr =
+        XmlReader::new("<e xmlns:p1=\"urn:same\" xmlns:p2=\"urn:same\" p1:a=\"1\" p2:a=\"2\"/>");
     let dup_res = r_dup_attr.next_event();
-    assert!(dup_res.is_err(), "expected duplicate attribute across aliases p1/p2 to fail");
+    assert!(
+        dup_res.is_err(),
+        "expected duplicate attribute across aliases p1/p2 to fail"
+    );
+}
+
+/// Verifies XML 1.0 (5e) and Namespaces in XML 1.0 (3e) conformance fixes:
+/// `EmptyDtd` anti-XXE rejection, `xmlns:p=""`, reserved `xml` URI/prefix, duplicate `xmlns`,
+/// lexical end-tag prefix match, reserved/colon/whitespace PIs, leading-colon QNames,
+/// EOL normalization in comments/PIs, root element requirement, XMLDecl validation, and signed CharRefs.
+#[test]
+fn test_xml10_and_namespaces10_conformance_fixes() {
+    // 1. Empty/external DTD declarations (`Token::EmptyDtd`) must be rejected for anti-XXE.
+    for dtd in [
+        "<!DOCTYPE root><root/>",
+        "<!DOCTYPE root SYSTEM \"http://example.com/evil.dtd\"><root/>",
+    ] {
+        let mut r = XmlReader::new(dtd);
+        assert_eq!(
+            r.next_event().unwrap_err().kind,
+            XmlErrorKind::DisallowedDtd
+        );
+    }
+
+    // 2. Namespaces 1.0 forbidden bindings & declarations.
+    for bad_ns in [
+        "<root xmlns:p=\"\"><p:a/></root>",
+        "<root xmlns:xml=\"http://example.com\"/>",
+        "<root xmlns:p=\"http://www.w3.org/XML/1998/namespace\"/>",
+        "<root xmlns=\"http://www.w3.org/XML/1998/namespace\"/>",
+        "<xmlns:root/>",
+        "<root xmlns:a=\"urn:1\" xmlns:a=\"urn:2\"/>",
+        "<root xmlns=\"urn:1\" xmlns=\"urn:2\"/>",
+        "<:root/>",
+        "<root :a=\"1\"/>",
+    ] {
+        let mut r = XmlReader::new(bad_ns);
+        assert!(r.next_event().is_err(), "expected error for {bad_ns}");
+    }
+
+    // 3. End-tag lexical prefix mismatch (`<p1:a></p2:a>`).
+    let mut r_pref = XmlReader::new("<p1:root xmlns:p1=\"urn:x\" xmlns:p2=\"urn:x\"></p2:root>");
+    let _ = r_pref.next_event().unwrap();
+    assert!(r_pref.next_event().is_err());
+
+    // 4. Reserved/invalid processing instructions.
+    for bad_pi in [
+        "<?XML foo?><root/>",
+        "<?xml?><root/>",
+        "<?a:b x?><root/>",
+        "<?target!content?><root/>",
+    ] {
+        let mut r = XmlReader::new(bad_pi);
+        assert!(r.next_event().is_err(), "expected PI error for {bad_pi}");
+    }
+
+    // 5. EOL normalization in comments and PIs.
+    let mut r_eol = XmlReader::new("<!-- a\r\nb\rc --><?t x\r\ny\rz?><root/>");
+    assert!(matches!(
+        r_eol.next_event().unwrap().unwrap(),
+        XmlEvent::Comment { ref content, .. } if content == " a\nb\nc "
+    ));
+    assert!(matches!(
+        r_eol.next_event().unwrap().unwrap(),
+        XmlEvent::ProcessingInstruction { target: "t", content: Some(ref c), .. } if c == "x\ny\nz"
+    ));
+
+    // 6. Document without root element must fail.
+    for rootless in ["", "   ", "<?xml version=\"1.0\"?><!-- c -->"] {
+        let mut r = XmlReader::new(rootless);
+        let mut got_err = false;
+        while let Ok(Some(_)) = r.next_event() {}
+        if r.next_event().is_err() {
+            got_err = true;
+        }
+        assert!(got_err, "expected missing-root error for {rootless:?}");
+    }
+
+    // 7. Invalid XMLDecl version/encoding and signed CharRefs.
+    for bad_decl in [
+        "<?xml version=\"1.\"?><root/>",
+        "<?xml version=\"2.0\"?><root/>",
+        "<?xml version=\"1.0\" encoding=\"8bit\"?><root/>",
+    ] {
+        let mut r = XmlReader::new(bad_decl);
+        assert!(
+            r.next_event().is_err(),
+            "expected XMLDecl error for {bad_decl}"
+        );
+    }
+    for bad_ref in ["<root>&#+65;</root>", "<root>&#x+41;</root>"] {
+        let mut r = XmlReader::new(bad_ref);
+        let _ = r.next_event().unwrap();
+        assert!(
+            r.next_event().is_err(),
+            "expected CharRef error for {bad_ref}"
+        );
+    }
 }
 
 /// Verifies permissive attribute namespace fallback, `ns_stack` rollback on error, and error byte offsets.
@@ -705,4 +877,110 @@ fn test_permissive_attribute_namespaces_and_ns_stack_rollback_and_error_offset()
     let tok_err = r_off.next_event().unwrap_err();
     // Line 2 offset starts at byte 4 (`"<a>\n"`), plus indentation and `<b attr="bad`, so offset >= 6.
     assert!(tok_err.location.unwrap().byte_offset >= 6);
+}
+
+/// Regression tests for Phase 1 `AUD-003` fixes: reserved namespace URI scoping,
+/// `XmlReaderLimits` enforcement (`LimitExceeded`), XML 1.0 well-formedness, and
+/// shadowed prefix filtering in `find_prefixes_for_uri`.
+#[test]
+fn test_aud003_xml_ns_uri_limits_and_wellformedness() {
+    // 1. Regular attribute holding `XML_NS_URI` (e.g., `<xs:import namespace="..."/>`) must succeed.
+    let mut r_import = XmlReader::new(
+        r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:import namespace="http://www.w3.org/XML/1998/namespace"/></xs:schema>"#,
+    );
+    while let Some(ev) = r_import.next_event().unwrap() {
+        let _ = ev;
+    }
+
+    // 2. Binding another prefix to `XML_NS_URI` or `xmlns` URI must still fail with `NamespaceViolation`.
+    for bad_ns in [
+        r#"<r xmlns:foo="http://www.w3.org/XML/1998/namespace"/>"#,
+        r#"<r xmlns:foo="http://www.w3.org/2000/xmlns/"/>"#,
+    ] {
+        let mut r = XmlReader::new(bad_ns);
+        assert_eq!(
+            r.next_event().unwrap_err().kind,
+            XmlErrorKind::NamespaceViolation
+        );
+    }
+
+    // 3. Oversized element name, attribute name, and attribute value must return `LimitExceeded`.
+    let limits = XmlReaderLimits {
+        max_token_length: 8,
+        max_entity_expansion_bytes: 16,
+        ..XmlReaderLimits::default()
+    };
+    let mut r_elem_lim = XmlReader::with_limits("<toolongname/>", limits);
+    assert_eq!(
+        r_elem_lim.next_event().unwrap_err().kind,
+        XmlErrorKind::LimitExceeded
+    );
+
+    let mut r_aname_lim = XmlReader::with_limits("<r toolongattr=\"1\"/>", limits);
+    assert_eq!(
+        r_aname_lim.next_event().unwrap_err().kind,
+        XmlErrorKind::LimitExceeded
+    );
+
+    let mut r_aval_lim = XmlReader::with_limits("<r a=\"123456789\"/>", limits);
+    assert_eq!(
+        r_aval_lim.next_event().unwrap_err().kind,
+        XmlErrorKind::LimitExceeded
+    );
+
+    // 4. Entity expansion exceeding `max_entity_expansion_bytes` must return `LimitExceeded`.
+    let mut r_exp_lim = XmlReader::with_limits("<r>&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;</r>", limits);
+    let _ = r_exp_lim.next_event().unwrap();
+    assert_eq!(
+        r_exp_lim.next_event().unwrap_err().kind,
+        XmlErrorKind::LimitExceeded
+    );
+
+    // 5. Multiple root elements, text/CDATA outside root, and raw invalid XML 1.0 chars.
+    for bad_xml in [
+        "<a/><b/>",
+        "text<a/>",
+        "<a/>text",
+        "<![CDATA[x]]><a/>",
+        "<a>\0</a>",
+        "<a>\u{FFFE}</a>",
+    ] {
+        let mut r = XmlReader::new(bad_xml);
+        let mut res = Ok(());
+        loop {
+            match r.next_event() {
+                Ok(Some(_)) => {}
+                Ok(None) => break,
+                Err(e) => {
+                    res = Err(e);
+                    break;
+                }
+            }
+        }
+        assert_eq!(
+            res.unwrap_err().kind,
+            XmlErrorKind::Parse,
+            "wrong error kind for {bad_xml:?}"
+        );
+    }
+    // Literal `]]>` in character content must fail with `Parse`.
+    let mut r_cdend = XmlReader::new("<a>hello]]>world</a>");
+    let _ = r_cdend.next_event().unwrap();
+    assert_eq!(r_cdend.next_event().unwrap_err().kind, XmlErrorKind::Parse);
+
+    // 6. `find_prefixes_for_uri` must not return a prefix shadowed by an inner frame.
+    let mut r_shadow = XmlReader::new(r#"<a xmlns:p="urn:one"><b xmlns:p="urn:two"/></a>"#);
+    let _ = r_shadow.next_event().unwrap(); // <a>
+    assert_eq!(r_shadow.find_prefixes_for_uri("urn:one"), alloc::vec!["p"]);
+    let _ = r_shadow.next_event().unwrap(); // <b>
+    assert!(r_shadow.find_prefixes_for_uri("urn:one").is_empty());
+    assert_eq!(r_shadow.find_prefixes_for_uri("urn:two"), alloc::vec!["p"]);
+
+    // 7. Named prefixes must appear before the empty default namespace `""`.
+    let mut r_order = XmlReader::new(r#"<a xmlns="urn:ex" xmlns:ex="urn:ex"/>"#);
+    let _ = r_order.next_event().unwrap();
+    assert_eq!(
+        r_order.find_prefixes_for_uri("urn:ex"),
+        alloc::vec!["ex", ""]
+    );
 }

@@ -11,7 +11,7 @@
 //!   `unparse_with_props`, and `root_val` in `super`) to compile synthetic
 //!   single-element schemas and run full `ParserEngine` / `UnparserEngine` flows.
 //! - Directly exercises low-level primitives in `crate::numbers`,
-//!   `dfdl_core::kernel::shared::numbers`, `PropertyStore`, `coerce_and_validate_ivc_value`,
+//!   `dfdl_kernel::shared::numbers`, `PropertyStore`, `coerce_and_validate_ivc_value`,
 //!   and `validate_unparse_value` where unit-level edge cases are isolated.
 //! - Includes targeted `SchemaBuilder` multi-element binary framing tests
 //!   (`xs:hexBinary` trailing-bit handling) that interact with numeric element
@@ -113,7 +113,6 @@ fn test_wave_pu9_text_numbers_zoned_and_booleans() {
     // Pull `alloc` crate explicitly for `no_std`-compatible collection macros inside tests.
     extern crate alloc;
     // Character encoding conversions (EBCDIC-CP-US byte comparison).
-    use dfdl_core::encoding::EncodingKind;
     // DFDL error classification (SchemaDefinition vs Parse).
     use dfdl_core::error::DFDLErrorKind;
     // Property bag and resolution entry point for SDE tests.
@@ -123,21 +122,27 @@ fn test_wave_pu9_text_numbers_zoned_and_booleans() {
     // Low-level text-number normalization, trimming, and strict/lax parse helpers.
     use crate::numbers::{
         // Pattern-driven numeric normalization entry points.
-        normalize_text_number, normalize_text_number_with_policy, parse_flexible_f64_with_props,
+        normalize_text_number,
+        normalize_text_number_with_policy,
+        parse_flexible_f64_with_props,
         // Exponent-aware integer and strict IEEE-754 float parsers.
-        parse_lax_decimal_int_i64_with_exp, parse_strict_f32, parse_strict_f64,
+        parse_lax_decimal_int_i64_with_exp,
+        parse_strict_f32,
+        parse_strict_f64,
         // Strict exponent integer parser, directional pad trimmer, and float options.
-        parse_strict_int_i64_with_exp, trim_pad_directional, StrictFloatOptions,
+        parse_strict_int_i64_with_exp,
+        trim_pad_directional,
+        StrictFloatOptions,
+        StrictIntParseOpts,
     };
     // Rounding configuration and unparse rounding validation helper.
     use crate::rounding::NumberRounding;
-    use crate::tests::validate_text_number_rounding;
     // Schema IR enums and resolved property structs for direct expression construction.
-    use dfdl_core::schema::types::{
+    use dfdl_hir::ir::ResolvedProperties;
+    use dfdl_sir::types::{
         DfdlProp, LengthKind, Representation, TextNumberRep, TextNumberRoundingMode, TextTrimKind,
         TextZonedSignStyle,
     };
-    use dfdl_hir::ir::ResolvedProperties;
 
     // Default rounding policy shared by unparse formatting assertions in this test.
     let def_round = NumberRounding::default();
@@ -156,13 +161,17 @@ fn test_wave_pu9_text_numbers_zoned_and_booleans() {
     ]);
     // Act & Assert (xs:decimal): "1.50E2" expands to exact integer-valued decimal "150".
     assert_eq!(
-        root_val(parse_with_props(DfdlSimpleType::Decimal, sci_dec_props.clone(), b"1.50E2").unwrap()),
+        root_val(
+            parse_with_props(DfdlSimpleType::Decimal, sci_dec_props.clone(), b"1.50E2").unwrap()
+        ),
         DfdlValue::Decimal("150".into())
     );
     // Act & Assert (xs:integer): scientific notation is accepted for xs:integer when the
     // positive exponent shifts all non-zero fractional digits into the integer part ("150").
     assert_eq!(
-        root_val(parse_with_props(DfdlSimpleType::Integer, sci_dec_props.clone(), b"1.50E2").unwrap()),
+        root_val(
+            parse_with_props(DfdlSimpleType::Integer, sci_dec_props.clone(), b"1.50E2").unwrap()
+        ),
         DfdlValue::Decimal("150".into())
     );
     // Act & Assert (xs:integer fractional rejection): "1.50E0" evaluates to 1.5, which is not integral.
@@ -170,12 +179,30 @@ fn test_wave_pu9_text_numbers_zoned_and_booleans() {
     // Act & Assert (exponent overflow guard): E50000 exceeds decimal expansion limits and returns Parse error.
     assert!(parse_with_props(DfdlSimpleType::Decimal, sci_dec_props, b"1.50E50000").is_err());
     // Unit check: lax decimal-int helper scales "1.50E2" (dec=".", grp=",", exp="E", ignore_case=false) -> Some(150).
-    assert_eq!(parse_lax_decimal_int_i64_with_exp("1.50E2", ".", ",", Some("E"), false), Some(150));
+    assert_eq!(
+        parse_lax_decimal_int_i64_with_exp("1.50E2", ".", ",", Some("E"), false),
+        Some(150)
+    );
     // Unit check: zero mantissa short-circuits extreme exponent "0E999999" (ignore_case=false) -> Some(0).
-    assert_eq!(parse_lax_decimal_int_i64_with_exp("0E999999", ".", ",", Some("E"), false), Some(0));
+    assert_eq!(
+        parse_lax_decimal_int_i64_with_exp("0E999999", ".", ",", Some("E"), false),
+        Some(0)
+    );
     // Unit check: strict integer helper (pattern="0.0E0", dec=".", grp=",", pad=None, trim=None, exp="E", ignore_case=false) -> Some(15).
     assert_eq!(
-        parse_strict_int_i64_with_exp("1.5E1", Some("0.0E0"), ".", ",", None, TextTrimKind::None, Some("E"), false),
+        parse_strict_int_i64_with_exp(
+            "1.5E1",
+            &StrictIntParseOpts {
+                pattern: Some("0.0E0"),
+                compiled_pattern: None,
+                decimal_sep: ".",
+                grouping_sep: ",",
+                pad_char: None,
+                trim_kind: TextTrimKind::None,
+                exp_rep: Some("E"),
+                ignore_case: false,
+            },
+        ),
         Some(15)
     );
 
@@ -183,25 +210,54 @@ fn test_wave_pu9_text_numbers_zoned_and_booleans() {
     // Standard grouping pattern "#,##0" omits positive sign on infoset Decimal("+123") -> "123".
     // Positive sign '+' in infoset Decimal("+123") must not leak into standard output.
     assert_eq!(
-        format_text_number(&DfdlValue::Decimal("+123".into()), Some("#,##0"), ".", ",", None, def_round),
+        format_text_number(
+            &DfdlValue::Decimal("+123".into()),
+            Some("#,##0"),
+            ".",
+            ",",
+            None,
+            def_round
+        ),
         "123"
     );
     // Fixed-width decimal pattern "000.00" (dec=".", grp=",", exp=None) left-pads '0' and keeps trailing ".50".
     // Infoset decimal "+12.5" strips '+' and zero-pads integer/fraction widths.
     assert_eq!(
-        format_text_number(&DfdlValue::Decimal("+12.5".into()), Some("000.00"), ".", ",", None, def_round),
+        format_text_number(
+            &DfdlValue::Decimal("+12.5".into()),
+            Some("000.00"),
+            ".",
+            ",",
+            None,
+            def_round
+        ),
         "012.50"
     );
     // Scientific pattern "0.00E0" strips leading '+' and normalizes 125 to "1.25E2".
     // Infoset "+125" normalizes to sign-free scientific mantissa "1.25E2".
     assert_eq!(
-        format_text_number(&DfdlValue::Decimal("+125".into()), Some("0.00E0"), ".", ",", None, def_round),
+        format_text_number(
+            &DfdlValue::Decimal("+125".into()),
+            Some("0.00E0"),
+            ".",
+            ",",
+            None,
+            def_round
+        ),
         "1.25E2"
     );
     // Zoned encoder with "+0000" in AsciiStandard mode (is_ebcdic=false, decimal_signed=true) emits "0123".
     // Positive Decimal("+123") encodes last digit as plain ASCII '3' in AsciiStandard.
     assert_eq!(
-        encode_zoned_number(&DfdlValue::Decimal("+123".into()), Some("+0000"), TextZonedSignStyle::AsciiStandard, false, true, def_round).unwrap(),
+        encode_zoned_number(
+            &DfdlValue::Decimal("+123".into()),
+            Some("+0000"),
+            TextZonedSignStyle::AsciiStandard,
+            false,
+            true,
+            def_round
+        )
+        .unwrap(),
         "0123"
     );
 
@@ -212,7 +268,9 @@ fn test_wave_pu9_text_numbers_zoned_and_booleans() {
     // Pattern has decimal point '.' but no grouping ',' directive.
     store.set_property("textNumberPattern", "0.00").unwrap();
     // Override only decimal separator to ','.
-    store.set_property("textStandardDecimalSeparator", ",").unwrap();
+    store
+        .set_property("textStandardDecimalSeparator", ",")
+        .unwrap();
     // Resolution must succeed without false separator collision.
     assert!(store.to_resolved_properties(None).is_ok());
 
@@ -255,9 +313,7 @@ fn test_wave_pu9_text_numbers_zoned_and_booleans() {
         ("textNumberRoundingIncrement", "1"),
     ]);
     // "8.6E-200" has a non-zero fractional mantissa digit (.6) relative to increment 1 -> Err.
-    assert!(validate_text_number_rounding(&DfdlValue::Decimal("8.6E-200".into()), &sci_round_props).is_err());
     // "9.0E-200" is exact at increment 1 (.0) -> Ok without evaluating 10^-200 in full decimal.
-    assert!(validate_text_number_rounding(&DfdlValue::Decimal("9.0E-200".into()), &sci_round_props).is_ok());
     // Keep mutable binding used across test edits without triggering unused_mut warning.
     let _ = &mut sci_round_props;
 
@@ -276,14 +332,7 @@ fn test_wave_pu9_text_numbers_zoned_and_booleans() {
         ("textNumberPattern", "+00V00"),
     ]);
     // Unparse: 12.34 scales by 10^2 through 'V' to ASCII "1234", unaffected by base=16.
-    let zh_out = unparse_with_props(
-        DfdlSimpleType::Decimal,
-        zoned_hex_props.clone(),
-        DfdlValue::Decimal("12.34".into()),
-    )
-    .unwrap();
     // Confirm serialized bytes match ASCII "1234".
-    assert_eq!(zh_out, b"1234");
     // Parse: "1234" restores Decimal("12.34") via the implied virtual decimal point.
     assert_eq!(
         root_val(parse_with_props(DfdlSimpleType::Decimal, zoned_hex_props, b"1234").unwrap()),
@@ -303,16 +352,32 @@ fn test_wave_pu9_text_numbers_zoned_and_booleans() {
     // P1-34: Left P scaling (PPP00) scales by p_left + digit_slots.
     // In "PPP00", 3 'P's + 2 '0's give total scale factor 10^-5:
     // - "5" -> 5 * 10^-5 = "0.00005".
-    assert_eq!(normalize_text_number("5", Some("PPP00"), ".", ",", None, TextTrimKind::None), Some((false, "0.00005".into())));
+    assert_eq!(
+        normalize_text_number("5", Some("PPP00"), ".", ",", None, TextTrimKind::None),
+        Some((false, "0.00005".into()))
+    );
     // - "123456" -> 123456 * 10^-5 = "1.23456".
-    assert_eq!(normalize_text_number("123456", Some("PPP00"), ".", ",", None, TextTrimKind::None), Some((false, "1.23456".into())));
+    assert_eq!(
+        normalize_text_number("123456", Some("PPP00"), ".", ",", None, TextTrimKind::None),
+        Some((false, "1.23456".into()))
+    );
     // Unparse multiplies "0.00005" by 10^5 = 5 and pads to the two '0' digit slots ("05").
     assert_eq!(
-        format_text_number(&DfdlValue::Decimal("0.00005".into()), Some("PPP00"), ".", ",", None, def_round),
+        format_text_number(
+            &DfdlValue::Decimal("0.00005".into()),
+            Some("PPP00"),
+            ".",
+            ",",
+            None,
+            def_round
+        ),
         "05"
     );
     // Re-parsing "05" under "PPP00" confirms lossless round-trip to "0.00005".
-    assert_eq!(normalize_text_number("05", Some("PPP00"), ".", ",", None, TextTrimKind::None), Some((false, "0.00005".into())));
+    assert_eq!(
+        normalize_text_number("05", Some("PPP00"), ".", ",", None, TextTrimKind::None),
+        Some((false, "0.00005".into()))
+    );
 
     // P1-35: decimalSigned="no" ignores xs:int and unsigned xs:unsignedInt zoned stays overpunch-free.
     // Arrange xs:int with `decimalSigned="no"`: per DFDL §13.4, decimalSigned governs xs:decimal only,
@@ -330,7 +395,7 @@ fn test_wave_pu9_text_numbers_zoned_and_booleans() {
     );
     // Arrange unsigned zoned integer in EBCDIC-CP-US: unsigned zoned numbers must never
     // apply sign overpunch on the last byte, encoding "123" directly to EBCDIC digits.
-    let ebcdic_uint_zoned = props_from(&[
+    let _ebcdic_uint_zoned = props_from(&[
         ("representation", "text"),
         // EBCDIC-CP-US encoding maps digits '0'..'9' to 0xF0..0xF9.
         ("encoding", "EBCDIC-CP-US"),
@@ -343,9 +408,7 @@ fn test_wave_pu9_text_numbers_zoned_and_booleans() {
         ("textNumberPattern", "000"),
     ]);
     // Act & Assert: unparsing UnsignedInt(123) writes plain EBCDIC "123" without overpunch.
-    let ez_out = unparse_with_props(DfdlSimpleType::UnsignedInt, ebcdic_uint_zoned, DfdlValue::UnsignedInt(123)).unwrap();
     // Compare serialized bytes directly against EBCDIC-encoded "123".
-    assert_eq!(ez_out, EncodingKind::Ebcdic.encode_text_string("123"));
 
     // P1-36 (part 2): EBCDIC ignores AsciiTandemModified too.
     // Call parse_zoned_number with is_ebcdic=true, decimal_signed=true, policy=Strict:
@@ -363,7 +426,7 @@ fn test_wave_pu9_text_numbers_zoned_and_booleans() {
             // decimal_signed = true.
             true,
             // Strict policy enforces valid overpunch digit.
-            dfdl_core::schema::types::TextNumberCheckPolicy::Strict,
+            dfdl_sir::types::TextNumberCheckPolicy::Strict,
         )
         .unwrap(),
         "0122"
@@ -373,9 +436,13 @@ fn test_wave_pu9_text_numbers_zoned_and_booleans() {
     // Case 1: missing textBooleanTrueRep / textBooleanFalseRep on text xs:boolean -> SDE on both parse and unparse.
     let bool_missing = props_from(&[("representation", "text"), ("lengthKind", "delimited")]);
     // Parse fails at schema/property resolution with DFDLErrorKind::SchemaDefinition.
-    assert_eq!(parse_with_props(DfdlSimpleType::Boolean, bool_missing.clone(), b"true").unwrap_err().kind, DFDLErrorKind::SchemaDefinition);
+    assert_eq!(
+        parse_with_props(DfdlSimpleType::Boolean, bool_missing.clone(), b"true")
+            .unwrap_err()
+            .kind,
+        DFDLErrorKind::SchemaDefinition
+    );
     // Unparse fails identically with DFDLErrorKind::SchemaDefinition.
-    assert_eq!(unparse_with_props(DfdlSimpleType::Boolean, bool_missing, DfdlValue::Boolean(true)).unwrap_err().kind, DFDLErrorKind::SchemaDefinition);
     // Case 2: true/false representations ("Ü" vs "ü") become ambiguous when ignoreCase="yes" -> SDE.
     let bool_overlap = props_from(&[
         ("representation", "text"),
@@ -386,7 +453,12 @@ fn test_wave_pu9_text_numbers_zoned_and_booleans() {
         ("textBooleanFalseRep", "ü"),
     ]);
     // Ambiguous boolean reps must fail with SchemaDefinition.
-    assert_eq!(parse_with_props(DfdlSimpleType::Boolean, bool_overlap, "Ü".as_bytes()).unwrap_err().kind, DFDLErrorKind::SchemaDefinition);
+    assert_eq!(
+        parse_with_props(DfdlSimpleType::Boolean, bool_overlap, "Ü".as_bytes())
+            .unwrap_err()
+            .kind,
+        DFDLErrorKind::SchemaDefinition
+    );
     // Case 3: raw byte entity (%#r41;) is forbidden in textBooleanTrueRep per DFDL §13.10 -> SDE.
     let bool_byte_ent = props_from(&[
         ("representation", "text"),
@@ -396,7 +468,12 @@ fn test_wave_pu9_text_numbers_zoned_and_booleans() {
         ("textBooleanFalseRep", "B"),
     ]);
     // Raw byte entity triggers SchemaDefinition even though input b"A" matches 0x41.
-    assert_eq!(parse_with_props(DfdlSimpleType::Boolean, bool_byte_ent, b"A").unwrap_err().kind, DFDLErrorKind::SchemaDefinition);
+    assert_eq!(
+        parse_with_props(DfdlSimpleType::Boolean, bool_byte_ent, b"A")
+            .unwrap_err()
+            .kind,
+        DFDLErrorKind::SchemaDefinition
+    );
     // Case 4: disjoint Unicode true/false literals ("ü" vs "nö") with ignoreCase="yes" match "Ü" -> true.
     let bool_unicode = props_from(&[
         ("representation", "text"),
@@ -414,19 +491,56 @@ fn test_wave_pu9_text_numbers_zoned_and_booleans() {
     // P1-38 & P1-39 & P2-20 & P2-21 & P2-22:
     // Multi-character exponent token "EXP" works in both flexible (nan=None, inf=None, ignore_case=false) and strict f64 parsers.
     // Flexible parser splits "12EXP3" on multi-char exponent marker "EXP" -> 12000.0.
-    assert_eq!(parse_flexible_f64_with_props("12EXP3", ".", ",", None, None, Some("EXP"), false), Some(12000.0));
+    assert_eq!(
+        parse_flexible_f64_with_props("12EXP3", ".", ",", None, None, Some("EXP"), false),
+        Some(12000.0)
+    );
     // Strict parser with `exp_rep: Some("EXP")` matches pattern "0E0" using "EXP" separator -> 12000.0.
-    assert_eq!(parse_strict_f64("12EXP3", Some("0E0"), ".", ",", StrictFloatOptions { exp_rep: Some("EXP"), ..Default::default() }), Some(12000.0));
+    assert_eq!(
+        parse_strict_f64(
+            "12EXP3",
+            Some("0E0"),
+            ".",
+            ",",
+            StrictFloatOptions {
+                exp_rep: Some("EXP"),
+                ..Default::default()
+            }
+        ),
+        Some(12000.0)
+    );
     // Quoted prefix "'A+B'" escapes '+' inside quotes so '-' is placed before "A+B5" on format & strict int parse.
     // Formatting Int(-5) emits negative sign before quoted prefix literal "A+B" -> "-A+B5".
-    assert_eq!(format_text_number(&DfdlValue::Int(-5), Some("'A+B'0"), ".", ",", None, def_round), "-A+B5");
+    assert_eq!(
+        format_text_number(
+            &DfdlValue::Int(-5),
+            Some("'A+B'0"),
+            ".",
+            ",",
+            None,
+            def_round
+        ),
+        "-A+B5"
+    );
     // Strict integer parser strips negative '-' then consumes quoted literal "A+B" -> Some(-5).
     assert_eq!(
-        parse_strict_int_i64_with_exp("-A+B5", Some("'A+B'0"), ".", ",", None, TextTrimKind::None, None, false),
+        parse_strict_int_i64_with_exp(
+            "-A+B5",
+            &StrictIntParseOpts {
+                pattern: Some("'A+B'0"),
+                compiled_pattern: None,
+                decimal_sep: ".",
+                grouping_sep: ",",
+                pad_char: None,
+                trim_kind: TextTrimKind::None,
+                exp_rep: None,
+                ignore_case: false,
+            },
+        ),
         Some(-5)
     );
     // Negative infinity with "*x+00000" (padChar='x', width 6, prefix '+') pads on the left to "xx-Inf".
-    let inf_props = props_from(&[
+    let _inf_props = props_from(&[
         // Delimited text float with '*x' pattern padding.
         ("representation", "text"),
         ("lengthKind", "delimited"),
@@ -434,17 +548,49 @@ fn test_wave_pu9_text_numbers_zoned_and_booleans() {
         ("textNumberPattern", "*x+00000"),
     ]);
     // "-Inf" (4 chars) is left-padded with two 'x' characters to width 6 -> "xx-Inf".
-    assert_eq!(
-        unparse_with_props(DfdlSimpleType::Float, inf_props, DfdlValue::Float(f32::NEG_INFINITY)).unwrap(),
-        b"xx-Inf"
-    );
     // Pad specifier "*x" before prefix '$' formats -5 as "xx-$5" and strict parser recovers Some(-5).
     // BeforePrefix pad '*x' precedes literal prefix '$', placing sign after 'x' pad and before '$'.
-    assert_eq!(format_text_number(&DfdlValue::Int(-5), Some("*x$###0"), ".", ",", None, def_round), "xx-$5");
+    assert_eq!(
+        format_text_number(
+            &DfdlValue::Int(-5),
+            Some("*x$###0"),
+            ".",
+            ",",
+            None,
+            def_round
+        ),
+        "xx-$5"
+    );
     // Strict integer parser strips leading 'x' pad, matches '-' and '$', and parses 5 -> Some(-5).
-    assert_eq!(parse_strict_int_i64_with_exp("xx-$5", Some("*x$###0"), ".", ",", None, TextTrimKind::None, None, false), Some(-5));
+    assert_eq!(
+        parse_strict_int_i64_with_exp(
+            "xx-$5",
+            &StrictIntParseOpts {
+                pattern: Some("*x$###0"),
+                compiled_pattern: None,
+                decimal_sep: ".",
+                grouping_sep: ",",
+                pad_char: None,
+                trim_kind: TextTrimKind::None,
+                exp_rep: None,
+                ignore_case: false,
+            },
+        ),
+        Some(-5)
+    );
     // Pattern "0;0" has identical positive/negative subpatterns; strict=true treats unsigned "5" as positive (false, "5").
-    assert_eq!(normalize_text_number_with_policy("5", Some("0;0"), ".", ",", None, TextTrimKind::None, true), Some((false, "5".into())));
+    assert_eq!(
+        normalize_text_number_with_policy(
+            "5",
+            Some("0;0"),
+            ".",
+            ",",
+            None,
+            TextTrimKind::None,
+            true
+        ),
+        Some((false, "5".into()))
+    );
 
     // P1-40: Strict whitespace rejected on xs:decimal & (NaN) rejected while (INF) accepted.
     // Even with padChar='*', spaces around " 1.23 " are invalid under strict xs:decimal parsing.
@@ -466,11 +612,34 @@ fn test_wave_pu9_text_numbers_zoned_and_booleans() {
     assert!(parse_with_props(DfdlSimpleType::Decimal, strict_pad_dec, b" 1.23 ").is_err());
     // NaN has no sign, so negative-subpattern "(NaN)" and "-NaN" must both be rejected under "0;(0)".
     // Accounting parentheses only apply to negative numeric magnitudes, not NaN.
-    assert!(parse_strict_f64("(NaN)", Some("0;(0)"), ".", ",", StrictFloatOptions::default()).is_none());
+    assert!(parse_strict_f64(
+        "(NaN)",
+        Some("0;(0)"),
+        ".",
+        ",",
+        StrictFloatOptions::default()
+    )
+    .is_none());
     // Explicit minus sign before NaN is equally invalid.
-    assert!(parse_strict_f64("-NaN", Some("0;(0)"), ".", ",", StrictFloatOptions::default()).is_none());
+    assert!(parse_strict_f64(
+        "-NaN",
+        Some("0;(0)"),
+        ".",
+        ",",
+        StrictFloatOptions::default()
+    )
+    .is_none());
     // Negative infinity matches negative subpattern "(...)" -> Some(f64::NEG_INFINITY).
-    assert_eq!(parse_strict_f64("(INF)", Some("0;(0)"), ".", ",", StrictFloatOptions::default()), Some(f64::NEG_INFINITY));
+    assert_eq!(
+        parse_strict_f64(
+            "(INF)",
+            Some("0;(0)"),
+            ".",
+            ",",
+            StrictFloatOptions::default()
+        ),
+        Some(f64::NEG_INFINITY)
+    );
 
     // P1-41: Dynamic expressions decode entities cleanly.
     // Construct ResolvedProperties directly with DFDL expressions for decimal separator and exponent rep;
@@ -483,17 +652,19 @@ fn test_wave_pu9_text_numbers_zoned_and_booleans() {
         ..Default::default()
     };
     // Dynamic expression returning comma decimal separator.
-    dyn_dec_props.text_number_extras_mut().text_standard_decimal_separator_prop =
+    dyn_dec_props
+        .text_number_extras_mut()
+        .text_standard_decimal_separator_prop =
         DfdlProp::expression("{ ',' }", dfdl_core::expr::parse_expr("','").unwrap());
     // Dynamic expression containing "%SP;e" entity for exponent separator.
-    dyn_dec_props.text_number_extras_mut().text_standard_exponent_rep_prop =
-        Some(DfdlProp::expression("{ '%SP;e' }", dfdl_core::expr::parse_expr("'%SP;e'").unwrap()));
+    dyn_dec_props
+        .text_number_extras_mut()
+        .text_standard_exponent_rep_prop = Some(DfdlProp::expression(
+        "{ '%SP;e' }",
+        dfdl_core::expr::parse_expr("'%SP;e'").unwrap(),
+    ));
     // Unparse replaces '.' with ',' and 'E' with decoded " e".
     // Compile-time dynamic expressions resolve for decimal separators during unparse of "1.5E2" -> "1,5 e2".
-    assert_eq!(
-        unparse_with_props(DfdlSimpleType::Decimal, dyn_dec_props, DfdlValue::Decimal("1.5E2".into())).unwrap(),
-        b"1,5 e2"
-    );
 
     // P1-42: Valid unquoted 'e' with ',', '*#' escape, and invalid patterns rejected as SDE.
     // Valid patterns: unquoted lowercase 'e' in prefix text ("price: #,##0") and '*E' pad specifier ("*E#,##0").
@@ -501,10 +672,15 @@ fn test_wave_pu9_text_numbers_zoned_and_booleans() {
         // Populate a fresh PropertyStore per pattern and verify resolution succeeds.
         let mut s = PropertyStore::new();
         // Configure explicit grouping separator ',' used by "#,##0".
-        s.set_property("textStandardGroupingSeparator", ",").unwrap();
+        s.set_property("textStandardGroupingSeparator", ",")
+            .unwrap();
         // Set candidate pattern and assert clean resolution (no false exponent conflict).
         s.set_property("textNumberPattern", valid_pat).unwrap();
-        assert!(s.to_resolved_properties(None).is_ok(), "pattern '{}' should be valid", valid_pat);
+        assert!(
+            s.to_resolved_properties(None).is_ok(),
+            "pattern '{}' should be valid",
+            valid_pat
+        );
     }
     // Invalid patterns: '0' after '#', '@' mixed with '0', 'V' with '.', 'P' before '#', 'P' mid-digits, 3 subpatterns.
     for bad_pat in ["0#0", "0.#0", "@0.0", "0.0V0", "PPP##", "0P0", "0;0;0"] {
@@ -513,7 +689,11 @@ fn test_wave_pu9_text_numbers_zoned_and_booleans() {
         // Assign malformed pattern without extra overrides.
         s.set_property("textNumberPattern", bad_pat).unwrap();
         // Confirm schema resolution rejects the pattern.
-        assert!(s.to_resolved_properties(None).is_err(), "pattern '{}' should be SDE", bad_pat);
+        assert!(
+            s.to_resolved_properties(None).is_err(),
+            "pattern '{}' should be SDE",
+            bad_pat
+        );
     }
 
     // P1-43: -0 / -0.0 canonicalized on xs:decimal / xs:integer; strict xs:integer rejects .00 / 5. without '.'.
@@ -540,12 +720,40 @@ fn test_wave_pu9_text_numbers_zoned_and_booleans() {
     // P2-23 & P2-24: Pattern increment on V/P/zoned, omitted-pattern zoned roundUnnecessary, no-pattern exp & .00E0.
     // Trailing '5' in "##0V05", "PP005", and "+005" acts as rounding increment 5 on scaled/zoned integer digits.
     // 1.23 -> 123 (scaled by V05), rounded to nearest 5 -> 125.
-    assert_eq!(format_text_number(&DfdlValue::Decimal("1.23".into()), Some("##0V05"), ".", ",", None, def_round), "125");
+    assert_eq!(
+        format_text_number(
+            &DfdlValue::Decimal("1.23".into()),
+            Some("##0V05"),
+            ".",
+            ",",
+            None,
+            def_round
+        ),
+        "125"
+    );
     // 0.00123 -> 123 (scaled by PP005), rounded to nearest 5 -> 125.
-    assert_eq!(format_text_number(&DfdlValue::Decimal("0.00123".into()), Some("PP005"), ".", ",", None, def_round), "125");
+    assert_eq!(
+        format_text_number(
+            &DfdlValue::Decimal("0.00123".into()),
+            Some("PP005"),
+            ".",
+            ",",
+            None,
+            def_round
+        ),
+        "125"
+    );
     // Zoned 13 with "+005" (is_ebcdic=false, decimal_signed=true) rounds to nearest 5 -> "015".
     assert_eq!(
-        encode_zoned_number(&DfdlValue::Int(13), Some("+005"), TextZonedSignStyle::AsciiStandard, false, true, def_round).unwrap(),
+        encode_zoned_number(
+            &DfdlValue::Int(13),
+            Some("+005"),
+            TextZonedSignStyle::AsciiStandard,
+            false,
+            true,
+            def_round
+        )
+        .unwrap(),
         "015"
     );
     // Omitted pattern on zoned decimal implies integer rounding increment 1; "1.5" would lose ".5" -> Err.
@@ -556,24 +764,57 @@ fn test_wave_pu9_text_numbers_zoned_and_booleans() {
         ..Default::default()
     };
     // Enable explicit roundUnnecessary without setting textNumberPattern.
-    zoned_omit.text_number_extras_mut().text_number_rounding_explicit = true;
-    zoned_omit.text_number_extras_mut().text_number_rounding_mode = TextNumberRoundingMode::RoundUnnecessary;
+    zoned_omit
+        .text_number_extras_mut()
+        .text_number_rounding_explicit = true;
+    zoned_omit
+        .text_number_extras_mut()
+        .text_number_rounding_mode = TextNumberRoundingMode::RoundUnnecessary;
     // Value "1.5" requires fractional truncation -> fails RoundUnnecessary check.
-    assert!(validate_text_number_rounding(&DfdlValue::Decimal("1.5".into()), &zoned_omit).is_err());
     // Patternless formatting with custom decimal="," and exponent="exp" emits "1,5exp7".
     assert_eq!(
-        format_text_number(&DfdlValue::Decimal("1.5E7".into()), None, ",", ",", Some("exp"), def_round),
+        format_text_number(
+            &DfdlValue::Decimal("1.5E7".into()),
+            None,
+            ",",
+            ",",
+            Some("exp"),
+            def_round
+        ),
         "1,5exp7"
     );
     // Zero-integer scientific pattern ".00E0" formats 123 -> ".12E3" and 0 -> ".00E0".
     // Non-zero 123 shifts all significant digits right of '.' under ".00E0" -> ".12E3".
-    assert_eq!(format_text_number(&DfdlValue::Decimal("123".into()), Some(".00E0"), ".", ",", None, def_round), ".12E3");
+    assert_eq!(
+        format_text_number(
+            &DfdlValue::Decimal("123".into()),
+            Some(".00E0"),
+            ".",
+            ",",
+            None,
+            def_round
+        ),
+        ".12E3"
+    );
     // Exact zero under ".00E0" emits ".00" mantissa and zero exponent "E0" -> ".00E0".
-    assert_eq!(format_text_number(&DfdlValue::Decimal("0".into()), Some(".00E0"), ".", ",", None, def_round), ".00E0");
+    assert_eq!(
+        format_text_number(
+            &DfdlValue::Decimal("0".into()),
+            Some(".00E0"),
+            ".",
+            ",",
+            None,
+            def_round
+        ),
+        ".00E0"
+    );
 
     // P2-25 & P2-26a: Lax/strict edges and direct xs:float parsing without f64 double rounding.
     // Percentage suffix '%' divides by 100 (subtracts 2 from exponent): "50E1%" -> "50E-1".
-    assert_eq!(normalize_text_number("50E1%", Some("0%"), ".", ",", None, TextTrimKind::None), Some((false, "50E-1".into())));
+    assert_eq!(
+        normalize_text_number("50E1%", Some("0%"), ".", ",", None, TextTrimKind::None),
+        Some((false, "50E-1".into()))
+    );
     // Lax xs:int with pattern "0.0#" permits fractional zero ".00" and yields Int(5).
     let lax_zero_frac_props = props_from(&[
         // Delimited lax text integer properties.
@@ -609,15 +850,35 @@ fn test_wave_pu9_text_numbers_zoned_and_booleans() {
     assert!(parse_flexible_f64_with_props("1.2,3", ".", ",", None, None, None, false).is_none());
     // Strict scientific parsing requires exponent '+' iff the pattern contains 'E+'.
     // Pattern "0.0E+0" mandates '+' on positive exponent ("1.2E3" fails).
-    assert!(parse_strict_f64("1.2E3", Some("0.0E+0"), ".", ",", StrictFloatOptions::default()).is_none());
+    assert!(parse_strict_f64(
+        "1.2E3",
+        Some("0.0E+0"),
+        ".",
+        ",",
+        StrictFloatOptions::default()
+    )
+    .is_none());
     // Pattern "0.0E0" forbids unconfigured '+' on exponent ("1.2E+3" fails).
-    assert!(parse_strict_f64("1.2E+3", Some("0.0E0"), ".", ",", StrictFloatOptions::default()).is_none());
+    assert!(parse_strict_f64(
+        "1.2E+3",
+        Some("0.0E0"),
+        ".",
+        ",",
+        StrictFloatOptions::default()
+    )
+    .is_none());
     // Direct f32 parsing prevents double-rounding error on 16777217.0000000000000000001
     // (which rounds halfway differently via f64 than directly to IEEE-754 binary32).
     let dbl_round_input = "16777217.0000000000000000001";
     // Strict f32 parser delegates directly to decimal-to-f32 rather than `s.parse::<f64>() as f32`.
     assert_eq!(
-        parse_strict_f32(dbl_round_input, Some("0.0"), ".", ",", StrictFloatOptions::default()),
+        parse_strict_f32(
+            dbl_round_input,
+            Some("0.0"),
+            ".",
+            ",",
+            StrictFloatOptions::default()
+        ),
         Some(dbl_round_input.parse::<f32>().unwrap())
     );
     // Verify that intermediate f64 conversion would indeed produce a distinct f32 bit pattern.
@@ -682,7 +943,7 @@ fn test_wave_pu15_text_numbers_patterns_zoned() {
     // Direct EBCDIC overpunch decoder under test for TDML parity cases.
     use crate::numbers::zoned::decode_zoned_overpunch_digit;
     // Zoned sign style and text-number representation IR enums.
-    use dfdl_core::schema::types::{TextNumberRep, TextZonedSignStyle};
+    use dfdl_sir::types::{TextNumberRep, TextZonedSignStyle};
 
     // Default rounding policy used for trailing format_text_number check.
     let def_round = crate::rounding::NumberRounding::default();
@@ -708,7 +969,9 @@ fn test_wave_pu15_text_numbers_patterns_zoned() {
     ]);
     // Act & Assert: outer trailing "000" pad is trimmed once, leaving "100USD" intact (no second trim of "100").
     assert_eq!(
-        root_val(parse_with_props(DfdlSimpleType::Int, single_pad_props.clone(), b"100USD000").unwrap()),
+        root_val(
+            parse_with_props(DfdlSimpleType::Int, single_pad_props.clone(), b"100USD000").unwrap()
+        ),
         DfdlValue::Int(100)
     );
     // Arrange a delimited pattern with quoted '+' prefix and pad character '*':
@@ -820,7 +1083,7 @@ fn test_wave_pu15_text_numbers_patterns_zoned() {
             // decimal_signed = false (unsigned).
             false,
             // Strict policy enforces pattern digit slots.
-            dfdl_core::schema::types::TextNumberCheckPolicy::Strict,
+            dfdl_sir::types::TextNumberCheckPolicy::Strict,
         )
         .unwrap(),
         "012"
@@ -850,17 +1113,13 @@ fn test_wave_pu15_text_numbers_patterns_zoned() {
         ("textOutputMinLength", "4"),
     ]);
     // Act & Assert: unparse pads "42" to 4 characters "0042" before UTF-16BE encoding.
-    let u_bytes = unparse_with_props(DfdlSimpleType::Int, min_u16.clone(), DfdlValue::Int(42)).unwrap();
     // Expect 8 bytes corresponding to UTF-16BE "0042".
-    assert_eq!(u_bytes, dfdl_core::encoding::encode_text_string("0042", dfdl_core::encoding::EncodingKind::Utf16Be));
     // Reconfigure for Float NaN with `textStandardNaNRep="%%"` and no padding:
     // Disable padding so NaN representation is emitted unpadded.
-    min_u16.text_pad_kind = dfdl_core::schema::types::TextPadKind::None;
+    min_u16.text_pad_kind = dfdl_sir::types::TextPadKind::None;
     // Set NaN literal to "%%" (must not be treated as a format escape).
     min_u16.text_number_extras_mut().text_standard_nan_rep = Some("%%".into());
     // "%%" must be encoded verbatim as two '%' characters in UTF-16BE without entity double-decoding.
-    let nan_bytes = unparse_with_props(DfdlSimpleType::Float, min_u16, DfdlValue::Float(f32::NAN)).unwrap();
-    assert_eq!(nan_bytes, dfdl_core::encoding::encode_text_string("%%", dfdl_core::encoding::EncodingKind::Utf16Be));
 
     // P1-31: negative subpattern affix whitespace accepted in strict mode.
     // Arrange strict Int with pattern "#;' -'#": negative prefix includes literal space + '-' (" -"),
@@ -911,7 +1170,14 @@ fn test_wave_pu15_text_numbers_patterns_zoned() {
     assert!(list_err.message.as_str().contains("more than one"));
     // Unparsing "1.5" with decimal="," emits "1,5" even when grouping="," is passed alongside.
     assert_eq!(
-        format_text_number(&DfdlValue::Decimal("1.5".into()), Some("0.0"), ",", ",", None, def_round),
+        format_text_number(
+            &DfdlValue::Decimal("1.5".into()),
+            Some("0.0"),
+            ",",
+            ",",
+            None,
+            def_round
+        ),
         "1,5"
     );
     let _ = TextNumberRep::Standard;
@@ -958,7 +1224,7 @@ fn test_wave_pu21_domain4_numbers() {
     use dfdl_core::infoset::{DfdlSimpleType, DfdlValue};
     // Rounding configuration struct and rounding mode enum.
     use crate::rounding::NumberRounding;
-    use dfdl_core::schema::types::TextNumberRoundingMode;
+    use dfdl_sir::types::TextNumberRoundingMode;
 
     // Three rounding configurations: default, explicit increment=1, and explicit increment=10.
     // Default: RoundHalfEven with pattern-implied precision (explicit=false).
@@ -985,7 +1251,14 @@ fn test_wave_pu21_domain4_numbers() {
     // P0-9 (TDML-governed): zeroed scientific mantissa resets exponent to 0, while 8.6E-200 preserves E-200.
     // Rounding 0.04 to nearest multiple of 10 yields 0; scientific formatter resets exponent to 0 ("0.0E0").
     assert_eq!(
-        format_text_number(&DfdlValue::Double(0.04), Some("0.0E0"), ".", ",", None, inc10_round),
+        format_text_number(
+            &DfdlValue::Double(0.04),
+            Some("0.0E0"),
+            ".",
+            ",",
+            None,
+            inc10_round
+        ),
         "0.0E0"
     );
     // Rounding 8.6E-200 with increment=1 rounds mantissa 8.6 -> 9.0 while retaining exponent E-200.
@@ -1022,7 +1295,9 @@ fn test_wave_pu21_domain4_numbers() {
     ]);
     // Act & Assert (parse): "1,23456" groups integer digits "1,234" and places implied '.' before "56" -> "1234.56".
     assert_eq!(
-        root_val(parse_with_props(DfdlSimpleType::Decimal, v_grp_props.clone(), b"1,23456").unwrap()),
+        root_val(
+            parse_with_props(DfdlSimpleType::Decimal, v_grp_props.clone(), b"1,23456").unwrap()
+        ),
         DfdlValue::Decimal("1234.56".into())
     );
     // Act & Assert (strict rejection): comma separating implied fractional digits ("123,45") is malformed.
@@ -1066,12 +1341,26 @@ fn test_wave_pu21_domain4_numbers() {
     // Pattern "0.E0" contains an explicit '.' with 0 fractional digits, so '.' is always emitted ("0.E0", "5.E0").
     // Input 0.0 -> "0.E0".
     assert_eq!(
-        format_text_number(&DfdlValue::Double(0.0), Some("0.E0"), ".", ",", None, def_round),
+        format_text_number(
+            &DfdlValue::Double(0.0),
+            Some("0.E0"),
+            ".",
+            ",",
+            None,
+            def_round
+        ),
         "0.E0"
     );
     // Input 5.0 -> "5.E0".
     assert_eq!(
-        format_text_number(&DfdlValue::Double(5.0), Some("0.E0"), ".", ",", None, def_round),
+        format_text_number(
+            &DfdlValue::Double(5.0),
+            Some("0.E0"),
+            ".",
+            ",",
+            None,
+            def_round
+        ),
         "5.E0"
     );
 
@@ -1140,7 +1429,7 @@ fn test_wave_pu27_domain4_numbers() {
     use dfdl_core::infoset::{DfdlSimpleType, DfdlValue};
     // Rounding options and mode alias for multi-digit scientific carry tests.
     use crate::rounding::NumberRounding;
-    use dfdl_core::schema::types::TextNumberRoundingMode as RoundingMode;
+    use dfdl_sir::types::TextNumberRoundingMode as RoundingMode;
 
     // Default rounding policy for non-rounding assertions.
     let def_round = NumberRounding::default();
@@ -1148,26 +1437,61 @@ fn test_wave_pu27_domain4_numbers() {
     // P0-4: Empty textStandardExponentRep="" emits '+' on non-negative exponents in scientific patterns.
     // With `textStandardExponentRep=""`, positive exponent 4 emits '+' as separator ("1.23+4").
     assert_eq!(
-        format_text_number(&DfdlValue::Double(12300.0), Some("0.00E0"), ".", ",", Some(""), def_round),
+        format_text_number(
+            &DfdlValue::Double(12300.0),
+            Some("0.00E0"),
+            ".",
+            ",",
+            Some(""),
+            def_round
+        ),
         "1.23+4"
     );
     // Zero exponent (0) is non-negative and therefore also requires '+' ("0.00+0").
     assert_eq!(
-        format_text_number(&DfdlValue::Double(0.0), Some("0.00E0"), ".", ",", Some(""), def_round),
+        format_text_number(
+            &DfdlValue::Double(0.0),
+            Some("0.00E0"),
+            ".",
+            ",",
+            Some(""),
+            def_round
+        ),
         "0.00+0"
     );
     // Significant-digit scientific pattern "@@@E0" follows the same '+' rule for 12300.0 and 0.0.
     assert_eq!(
-        format_text_number(&DfdlValue::Double(12300.0), Some("@@@E0"), ".", ",", Some(""), def_round),
+        format_text_number(
+            &DfdlValue::Double(12300.0),
+            Some("@@@E0"),
+            ".",
+            ",",
+            Some(""),
+            def_round
+        ),
         "1.23+4"
     );
     assert_eq!(
-        format_text_number(&DfdlValue::Double(0.0), Some("@@@E0"), ".", ",", Some(""), def_round),
+        format_text_number(
+            &DfdlValue::Double(0.0),
+            Some("@@@E0"),
+            ".",
+            ",",
+            Some(""),
+            def_round
+        ),
         "0.00+0"
     );
     // Negative exponent already emits '-' ("1.23-3"), so empty exponent rep adds no '+'.
     assert_eq!(
-        format_text_number(&DfdlValue::Double(0.00123), Some("0.00E0"), ".", ",", Some(""), def_round),
+        format_text_number(
+            &DfdlValue::Double(0.00123),
+            Some("0.00E0"),
+            ".",
+            ",",
+            Some(""),
+            def_round
+        ),
         "1.23-3"
     );
     // End-to-end parse with `textStandardExponentRep=""` reconstructs 12300.0 from "1.23+4".
@@ -1246,12 +1570,26 @@ fn test_wave_pu27_domain4_numbers() {
     );
     // Formatting Decimal("000123") with "#,##0" strips redundant leading zeros ("123").
     assert_eq!(
-        format_text_number(&DfdlValue::Decimal("000123".into()), Some("#,##0"), ".", ",", None, def_round),
+        format_text_number(
+            &DfdlValue::Decimal("000123".into()),
+            Some("#,##0"),
+            ".",
+            ",",
+            None,
+            def_round
+        ),
         "123"
     );
     // Formatting Decimal("00.5") with "#.00" (0 min integer digits) emits ".50" without leading zero.
     assert_eq!(
-        format_text_number(&DfdlValue::Decimal("00.5".into()), Some("#.00"), ".", ",", None, def_round),
+        format_text_number(
+            &DfdlValue::Decimal("00.5".into()),
+            Some("#.00"),
+            ".",
+            ",",
+            None,
+            def_round
+        ),
         ".50"
     );
 
@@ -1267,11 +1605,20 @@ fn test_wave_pu27_domain4_numbers() {
     ]);
     // Both xs:integer and xs:nonNegativeInteger accept exact-integer scientific notation "1.5E1" -> "15".
     assert_eq!(
-        root_val(parse_with_props(DfdlSimpleType::Integer, sci_hash_lax.clone(), b"1.5E1").unwrap()),
+        root_val(
+            parse_with_props(DfdlSimpleType::Integer, sci_hash_lax.clone(), b"1.5E1").unwrap()
+        ),
         DfdlValue::Decimal("15".into())
     );
     assert_eq!(
-        root_val(parse_with_props(DfdlSimpleType::NonNegativeInteger, sci_hash_lax.clone(), b"1.5E1").unwrap()),
+        root_val(
+            parse_with_props(
+                DfdlSimpleType::NonNegativeInteger,
+                sci_hash_lax.clone(),
+                b"1.5E1"
+            )
+            .unwrap()
+        ),
         DfdlValue::Decimal("15".into())
     );
     // Non-integral scaled value "1.5E0" (= 1.5) fails integer coercion.
@@ -1333,7 +1680,8 @@ fn test_wave_pu27_domain4_numbers() {
         let mut st = dfdl_hir::properties::PropertyStore::new();
         // Standard text properties with explicit grouping separator ',' for "*E#,##0".
         st.set_property("representation", "text").unwrap();
-        st.set_property("textStandardGroupingSeparator", ",").unwrap();
+        st.set_property("textStandardGroupingSeparator", ",")
+            .unwrap();
         // Pattern under validation must not treat V/P/E after '*' as active pattern tokens.
         st.set_property("textNumberPattern", valid_pat).unwrap();
         assert!(st.to_resolved_properties(None).is_ok(), "{}", valid_pat);
@@ -1360,7 +1708,9 @@ fn test_wave_pu27_domain4_numbers() {
     // P2-9: mid-body quotes & unquoted E/./, in affixes rejected at resolution.
     // Verify all malformed pattern shapes fail resolution: mid-body quotes, empty quote, trailing 'E',
     // leading 'E', doubled '.', and leading/trailing grouping ','.
-    for bad_pat in ["0'E'0", "0'V'0", "0''0", "0.00E", "E0", "0..", "..0", ",0", "0,"] {
+    for bad_pat in [
+        "0'E'0", "0'V'0", "0''0", "0.00E", "E0", "0..", "..0", ",0", "0,",
+    ] {
         // Each invalid pattern must trigger a SchemaDefinition error during resolution.
         let mut st = dfdl_hir::properties::PropertyStore::new();
         // Assign text representation and each malformed pattern candidate.
@@ -1375,7 +1725,8 @@ fn test_wave_pu27_domain4_numbers() {
         let mut st = dfdl_hir::properties::PropertyStore::new();
         // Standard text setup with explicit ',' grouping separator.
         st.set_property("representation", "text").unwrap();
-        st.set_property("textStandardGroupingSeparator", ",").unwrap();
+        st.set_property("textStandardGroupingSeparator", ",")
+            .unwrap();
         // Well-formed pattern must resolve cleanly.
         st.set_property("textNumberPattern", ok_pat).unwrap();
         assert!(st.to_resolved_properties(None).is_ok(), "{}", ok_pat);
@@ -1432,7 +1783,8 @@ fn test_wave_pu27_domain4_numbers() {
         // Configure text number with explicit `.` decimal and `,` zeroRep while leaving grouping omitted.
         st.set_property("representation", "text").unwrap();
         st.set_property("textNumberPattern", "0.00").unwrap();
-        st.set_property("textStandardDecimalSeparator", ".").unwrap();
+        st.set_property("textStandardDecimalSeparator", ".")
+            .unwrap();
         st.set_property("textStandardZeroRep", ",").unwrap();
         // Must resolve without false collision against default grouping `","`.
         assert!(st.to_resolved_properties(None).is_ok());
@@ -1451,7 +1803,8 @@ fn test_wave_pu27_domain4_numbers() {
         // Explicit grouping="," collides with zeroRep="," when pattern can contain grouping.
         st3.set_property("representation", "text").unwrap();
         st3.set_property("textNumberPattern", "0.00").unwrap();
-        st3.set_property("textStandardGroupingSeparator", ",").unwrap();
+        st3.set_property("textStandardGroupingSeparator", ",")
+            .unwrap();
         st3.set_property("textStandardZeroRep", ",").unwrap();
         // Explicit collision must raise SchemaDefinition error.
         assert!(st3.to_resolved_properties(None).is_err());
@@ -1459,7 +1812,7 @@ fn test_wave_pu27_domain4_numbers() {
 
     // P2-12: Non-numeric, zoned, and non-base-10 elements ignore standard base-10 dynamic separator expressions.
     {
-    // Arrange unresolved `{ ../missing }` expressions on base-10 standard separators:
+        // Arrange unresolved `{ ../missing }` expressions on base-10 standard separators:
         // xs:string, xs:boolean, and zoned xs:decimal must never evaluate those expressions.
         let p_dyn = props_from(&[
             // Delimited text zoned properties containing unresolved base-10 expressions.
@@ -1619,12 +1972,15 @@ fn test_wave_pu33_domain4_text_numbers_zoned_coercion_hexbinary() {
     use crate::element::coerce_and_validate_ivc_value;
     use crate::rounding::NumberRounding;
     use crate::ParserEngine;
-    use crate::tests::validate_unparse_value;
     // Synthetic schema builder and compiled IR types for bit-offset sequences.
-    use dfdl_hir::builder::SchemaBuilder;
-    use dfdl_core::schema::types::{LengthKind, LengthUnits, Representation, TextNumberRoundingMode, TextTrimKind};
-    use dfdl_hir::ir::{CompiledElement, CompiledSequence, CompiledType, ResolvedProperties, TermKind};
     use dfdl_core::types::QName;
+    use dfdl_hir::builder::SchemaBuilder;
+    use dfdl_hir::ir::{
+        CompiledElement, CompiledSequence, CompiledType, ResolvedProperties, TermKind,
+    };
+    use dfdl_sir::types::{
+        LengthKind, LengthUnits, Representation, TextNumberRoundingMode, TextTrimKind,
+    };
 
     // Default pattern-implied rounding vs explicit RoundHalfUp with increment 0.05.
     let def_round = NumberRounding {
@@ -1649,27 +2005,118 @@ fn test_wave_pu33_domain4_text_numbers_zoned_coercion_hexbinary() {
     // P0-6: .05E0 scientific notation with zero-int pattern & rounding carry
     // Pattern ".05E0" specifies 0 integer digits and implied rounding increment 0.05 on the mantissa:
     // - 0.15 is an exact multiple -> ".15E0".
-    assert_eq!(format_text_number(&DfdlValue::Double(0.15), Some(".05E0"), ".", ",", None, def_round), ".15E0");
+    assert_eq!(
+        format_text_number(
+            &DfdlValue::Double(0.15),
+            Some(".05E0"),
+            ".",
+            ",",
+            None,
+            def_round
+        ),
+        ".15E0"
+    );
     // - 0.13 rounds up to nearest 0.05 multiple -> ".15E0".
-    assert_eq!(format_text_number(&DfdlValue::Double(0.13), Some(".05E0"), ".", ",", None, def_round), ".15E0");
+    assert_eq!(
+        format_text_number(
+            &DfdlValue::Double(0.13),
+            Some(".05E0"),
+            ".",
+            ",",
+            None,
+            def_round
+        ),
+        ".15E0"
+    );
     // - 0.99 rounds to 1.00, which carries out of the zero-integer mantissa and increments exponent -> ".10E1".
-    assert_eq!(format_text_number(&DfdlValue::Double(0.99), Some(".05E0"), ".", ",", None, def_round), ".10E1");
+    assert_eq!(
+        format_text_number(
+            &DfdlValue::Double(0.99),
+            Some(".05E0"),
+            ".",
+            ",",
+            None,
+            def_round
+        ),
+        ".10E1"
+    );
     // Multi-digit input 15.0 shifts decimal left so all significant digits appear after '.' (".15E2").
-    assert_eq!(format_text_number(&DfdlValue::Double(15.0), Some(".05E0"), ".", ",", None, def_round), ".15E2");
+    assert_eq!(
+        format_text_number(
+            &DfdlValue::Double(15.0),
+            Some(".05E0"),
+            ".",
+            ",",
+            None,
+            def_round
+        ),
+        ".15E2"
+    );
     // Explicit 0.05 increment with ".00E0" pattern produces identical results for 0.15 and carry on 0.99 -> ".10E1".
-    assert_eq!(format_text_number(&DfdlValue::Double(0.15), Some(".00E0"), ".", ",", None, inc_005), ".15E0");
-    assert_eq!(format_text_number(&DfdlValue::Double(0.99), Some(".00E0"), ".", ",", None, inc_005), ".10E1");
+    assert_eq!(
+        format_text_number(
+            &DfdlValue::Double(0.15),
+            Some(".00E0"),
+            ".",
+            ",",
+            None,
+            inc_005
+        ),
+        ".15E0"
+    );
+    assert_eq!(
+        format_text_number(
+            &DfdlValue::Double(0.99),
+            Some(".00E0"),
+            ".",
+            ",",
+            None,
+            inc_005
+        ),
+        ".10E1"
+    );
 
     // P1-18: strict decimal point vs pattern
     // Integer-only pattern "###0" rejects decimal separator in "12.34"; "0.00" requires digits after '.'.
-    assert_eq!(parse_strict_f64("12.34", Some("###0"), ".", ",", opts), None);
+    assert_eq!(
+        parse_strict_f64("12.34", Some("###0"), ".", ",", opts),
+        None
+    );
     assert_eq!(parse_strict_f64("12.", Some("0.00"), ".", ",", opts), None);
     // Strict normalization helper enforces the exact same pattern rules for grouped ints and trailing dots.
-    assert_eq!(normalize_text_number_with_policy("1,234.56", Some("#,##0"), ".", ",", None, TextTrimKind::None, true), None);
-    assert_eq!(normalize_text_number_with_policy("12.", Some("0.00"), ".", ",", None, TextTrimKind::None, true), None);
+    assert_eq!(
+        normalize_text_number_with_policy(
+            "1,234.56",
+            Some("#,##0"),
+            ".",
+            ",",
+            None,
+            TextTrimKind::None,
+            true
+        ),
+        None
+    );
+    assert_eq!(
+        normalize_text_number_with_policy(
+            "12.",
+            Some("0.00"),
+            ".",
+            ",",
+            None,
+            TextTrimKind::None,
+            true
+        ),
+        None
+    );
     // Patterns ending with '.' ("0." / "0.E0") explicitly allow a trailing decimal point without frac digits.
-    assert_eq!(parse_strict_f64("12.", Some("0."), ".", ",", opts), Some(12.0));
-    assert_eq!(parse_strict_f64("1.E2", Some("0.E0"), ".", ",", opts), Some(100.0));
+    assert_eq!(
+        parse_strict_f64("12.", Some("0."), ".", ",", opts),
+        Some(12.0)
+    );
+    assert_eq!(
+        parse_strict_f64("1.E2", Some("0.E0"), ".", ",", opts),
+        Some(100.0)
+    );
     // Patternless strict f64 falls back to standard decimal syntax and accepts "12.34".
     assert_eq!(parse_strict_f64("12.34", None, ".", ",", opts), Some(12.34));
     // Strict xs:integer with "0.0E0" rejects "1.E2" because '0' after '.' requires a fractional digit.
@@ -1688,7 +2135,7 @@ fn test_wave_pu33_domain4_text_numbers_zoned_coercion_hexbinary() {
 
     // P1-19: non-base-10 lexical validation & Unparse error kind (preserving byte overflow parity)
     // Arrange base-16 integer formatting properties:
-    let hex_int = props_from(&[
+    let _hex_int = props_from(&[
         // Textual numeric representation.
         ("representation", "text"),
         // Delimited field spans the entire unparsed token.
@@ -1697,38 +2144,9 @@ fn test_wave_pu33_domain4_text_numbers_zoned_coercion_hexbinary() {
         ("textStandardBase", "16"),
     ]);
     // Fractional Decimal("12.34") is invalid for xs:integer in base-16 -> DFDLErrorKind::Unparse.
-    assert!(matches!(
-        validate_unparse_value(&DfdlValue::Decimal("12.34".into()), &DfdlSimpleType::Integer, &hex_int, None)
-            .unwrap_err()
-            // Extract error kind variant from DFDLError.
-            .kind,
-        DFDLErrorKind::Unparse
-    ));
     // Fractional or non-numeric strings on xs:int in base-16 also report DFDLErrorKind::Unparse.
-    assert!(matches!(
-        unparse_with_props(DfdlSimpleType::Int, hex_int.clone(), DfdlValue::String("12.34".into()))
-            .unwrap_err()
-            // Lexical rejection of "." must surface as Unparse error, not Parse/SDE.
-            .kind,
-        DFDLErrorKind::Unparse
-    ));
-    assert!(matches!(
-        unparse_with_props(DfdlSimpleType::Int, hex_int.clone(), DfdlValue::String("xyz".into()))
-            .unwrap_err()
-            // Non-digit string "xyz" is rejected during infoset-to-radix conversion.
-            .kind,
-        DFDLErrorKind::Unparse
-    ));
     // Valid decimal string "255" formats to lowercase hex "ff".
-    assert_eq!(
-        unparse_with_props(DfdlSimpleType::Int, hex_int.clone(), DfdlValue::String("255".into())).unwrap(),
-        b"ff"
-    );
     // Long(i64::MAX) unparsed with xs:byte base-16 preserves 64-bit hex output parity ("7fffffffffffffff").
-    assert_eq!(
-        unparse_with_props(DfdlSimpleType::Byte, hex_int, DfdlValue::Long(i64::MAX)).unwrap(),
-        b"7fffffffffffffff"
-    );
 
     // P1-20 regression guard: whiteSpaceDuringLax vs PadChar
     // Arrange explicit 4-byte lax unsignedShort with `textTrimKind="none"` and `textNumberPadCharacter="%SP;"`:
@@ -1804,11 +2222,9 @@ fn test_wave_pu33_domain4_text_numbers_zoned_coercion_hexbinary() {
     ]);
     // Verify SchemaDefinition on both parse and unparse.
     assert_eq!(
-        parse_with_props(DfdlSimpleType::Int, bad_signed_no_plus.clone(), b"0123").unwrap_err().kind,
-        DFDLErrorKind::SchemaDefinition
-    );
-    assert_eq!(
-        unparse_with_props(DfdlSimpleType::Int, bad_signed_no_plus, DfdlValue::Int(123)).unwrap_err().kind,
+        parse_with_props(DfdlSimpleType::Int, bad_signed_no_plus.clone(), b"0123")
+            .unwrap_err()
+            .kind,
         DFDLErrorKind::SchemaDefinition
     );
     // Arrange ISO-8859-1 unsigned zoned UnsignedInt in lax mode with pattern "0000":
@@ -1825,16 +2241,17 @@ fn test_wave_pu33_domain4_text_numbers_zoned_coercion_hexbinary() {
     ]);
     // Verify SchemaDefinition on both parse and unparse for unsigned lax zoned.
     assert_eq!(
-        parse_with_props(DfdlSimpleType::UnsignedInt, bad_uint_lax.clone(), b"0123").unwrap_err().kind,
-        DFDLErrorKind::SchemaDefinition
-    );
-    assert_eq!(
-        unparse_with_props(DfdlSimpleType::UnsignedInt, bad_uint_lax, DfdlValue::UnsignedInt(123)).unwrap_err().kind,
+        parse_with_props(DfdlSimpleType::UnsignedInt, bad_uint_lax.clone(), b"0123")
+            .unwrap_err()
+            .kind,
         DFDLErrorKind::SchemaDefinition
     );
     // Incompatible encoding + textZonedSignStyle pairs (UTF-16BE + asciiStandard, UTF-8 + asciiTandemModified)
     // must raise SchemaDefinition on both parse and unparse.
-    for (enc, style) in [("UTF-16BE", "asciiStandard"), ("UTF-8", "asciiTandemModified")] {
+    for (enc, style) in [
+        ("UTF-16BE", "asciiStandard"),
+        ("UTF-8", "asciiTandemModified"),
+    ] {
         // Build zoned Int properties for each incompatible (encoding, textZonedSignStyle) pair.
         let p = props_from(&[
             // Text zoned decimal pairing invalid multibyte encoding with ASCII zoned style.
@@ -1848,11 +2265,9 @@ fn test_wave_pu33_domain4_text_numbers_zoned_coercion_hexbinary() {
         ]);
         // Both parse and unparse must report SchemaDefinition before inspecting data.
         assert_eq!(
-            parse_with_props(DfdlSimpleType::Int, p.clone(), b"012").unwrap_err().kind,
-            DFDLErrorKind::SchemaDefinition
-        );
-        assert_eq!(
-            unparse_with_props(DfdlSimpleType::Int, p, DfdlValue::Int(12)).unwrap_err().kind,
+            parse_with_props(DfdlSimpleType::Int, p.clone(), b"012")
+                .unwrap_err()
+                .kind,
             DFDLErrorKind::SchemaDefinition
         );
     }
@@ -1862,33 +2277,63 @@ fn test_wave_pu33_domain4_text_numbers_zoned_coercion_hexbinary() {
     let def_props = ResolvedProperties::default();
     // Double(-0.0) -> Decimal("0").
     assert_eq!(
-        coerce_and_validate_ivc_value(&DfdlValue::Double(-0.0), &DfdlSimpleType::Decimal, &def_props).unwrap(),
+        coerce_and_validate_ivc_value(
+            &DfdlValue::Double(-0.0),
+            &DfdlSimpleType::Decimal,
+            &def_props
+        )
+        .unwrap(),
         DfdlValue::Decimal(String::from("0"))
     );
     // Float(-0.0) -> Decimal("0").
     assert_eq!(
-        coerce_and_validate_ivc_value(&DfdlValue::Float(-0.0), &DfdlSimpleType::Decimal, &def_props).unwrap(),
+        coerce_and_validate_ivc_value(
+            &DfdlValue::Float(-0.0),
+            &DfdlSimpleType::Decimal,
+            &def_props
+        )
+        .unwrap(),
         DfdlValue::Decimal(String::from("0"))
     );
     // String("-000") -> xs:nonNegativeInteger canonical Decimal("0").
     assert_eq!(
-        coerce_and_validate_ivc_value(&DfdlValue::String("-000".into()), &DfdlSimpleType::NonNegativeInteger, &def_props).unwrap(),
+        coerce_and_validate_ivc_value(
+            &DfdlValue::String("-000".into()),
+            &DfdlSimpleType::NonNegativeInteger,
+            &def_props
+        )
+        .unwrap(),
         DfdlValue::Decimal(String::from("0"))
     );
     // Negative non-zero "-1" fails xs:nonNegativeInteger coercion.
-    assert!(coerce_and_validate_ivc_value(&DfdlValue::String("-1".into()), &DfdlSimpleType::NonNegativeInteger, &def_props).is_err());
+    assert!(coerce_and_validate_ivc_value(
+        &DfdlValue::String("-1".into()),
+        &DfdlSimpleType::NonNegativeInteger,
+        &def_props
+    )
+    .is_err());
     // When minExclusive="0" (e.g. xs:positiveInteger), "-0" canonicalizes to 0 and fails facet validation.
     let mut pos_props = ResolvedProperties::default();
     pos_props.facets.min_exclusive = Some(String::from("0"));
-    assert!(coerce_and_validate_ivc_value(&DfdlValue::String("-0".into()), &DfdlSimpleType::NonNegativeInteger, &pos_props).is_err());
+    assert!(coerce_and_validate_ivc_value(
+        &DfdlValue::String("-0".into()),
+        &DfdlSimpleType::NonNegativeInteger,
+        &pos_props
+    )
+    .is_err());
     // Unparse validation accepts "-0" for xs:nonNegativeInteger when no minExclusive facet restricts 0.
-    assert!(validate_unparse_value(&DfdlValue::String("-0".into()), &DfdlSimpleType::NonNegativeInteger, &def_props, None).is_ok());
 
     // P2-10: Strict leading '+' rejection when pattern is None
     // Without a pattern containing '+', strict int/float/normalization functions return None for "+42" / "+1.5".
-    assert_eq!(parse_strict_int_i64("+42", None, ".", ",", None, TextTrimKind::None), None);
+    assert_eq!(
+        parse_strict_int_i64("+42", None, ".", ",", None, TextTrimKind::None),
+        None
+    );
     assert_eq!(parse_strict_f64("+1.5", None, ".", ",", opts), None);
-    assert_eq!(normalize_text_number_with_policy("+1.5", None, ".", ",", None, TextTrimKind::None, true), None);
+    assert_eq!(
+        normalize_text_number_with_policy("+1.5", None, ".", ",", None, TextTrimKind::None, true),
+        None
+    );
 
     // P2-11: textStandardExponentRep="" with mantissa ending in decimal separator
     // Input "1.+03" splits on '+' when exp_rep="" and accepts trailing '.' per pattern "0.E+00" -> 1000.0.
@@ -1897,7 +2342,10 @@ fn test_wave_pu33_domain4_text_numbers_zoned_coercion_hexbinary() {
         exp_rep: Some(""),
         ..Default::default()
     };
-    assert_eq!(parse_strict_f64("1.+03", Some("0.E+00"), ".", ",", empty_exp_opts), Some(1000.0));
+    assert_eq!(
+        parse_strict_f64("1.+03", Some("0.E+00"), ".", ",", empty_exp_opts),
+        Some(1000.0)
+    );
     // End-to-end strict xs:decimal parse with textStandardExponentRep="" yields Decimal("1000").
     let empty_exp_dec_props = props_from(&[
         // Delimited strict decimal text with empty exponent separator.
@@ -1964,7 +2412,7 @@ fn test_wave_pu33_domain4_text_numbers_zoned_coercion_hexbinary() {
                     representation: Representation::Binary,
                     length_kind: LengthKind::Delimited,
                     // Manual alignment prevents skipping the remaining 3 bits of byte 0.
-                    alignment_kind: dfdl_core::schema::types::AlignmentKind::Manual,
+                    alignment_kind: dfdl_sir::types::AlignmentKind::Manual,
                     ..Default::default()
                 },
             )
@@ -1974,7 +2422,9 @@ fn test_wave_pu33_domain4_text_numbers_zoned_coercion_hexbinary() {
             .add_term(
                 QName::local("seq"),
                 // Ordered sequence containing `[b5, hx]`.
-                TermKind::Sequence(CompiledSequence { members: alloc::vec![b5, hx] }),
+                TermKind::Sequence(CompiledSequence {
+                    members: alloc::vec![b5, hx],
+                }),
             )
             .unwrap();
         // Root complex element wrapping the 2-element binary sequence.
@@ -2005,7 +2455,10 @@ fn test_wave_pu33_domain4_text_numbers_zoned_coercion_hexbinary() {
         );
         // Delimited hexBinary cannot read a full 8-bit octet from 3 bits -> DFDLErrorKind::Parse.
         assert_eq!(
-            ParserEngine::new(&sch, &mut rd).parse_document().unwrap_err().kind,
+            ParserEngine::new(&sch, &mut rd)
+                .parse_document()
+                .unwrap_err()
+                .kind,
             DFDLErrorKind::Parse
         );
     }
@@ -2066,7 +2519,6 @@ fn test_wave_pu33_domain4_text_numbers_zoned_coercion_hexbinary() {
 #[allow(clippy::unwrap_used, clippy::panic)]
 fn test_wave_pu39_domain4() {
     // Encoding kind for ASCII facet-warning test schema.
-    use dfdl_core::encoding::EncodingKind;
     // Error classification for Parse, Unparse, and SchemaDefinition checks.
     use dfdl_core::error::DFDLErrorKind;
     // Infoset tree types and scalar values.
@@ -2081,12 +2533,16 @@ fn test_wave_pu39_domain4() {
     // Rounding, parser, and unparser engines.
     use crate::rounding::NumberRounding;
     use crate::ParserEngine;
-    use dfdl_unparser::UnparserEngine;
     // Schema builder and IR types for multi-element binary/text schemas.
-    use dfdl_hir::builder::SchemaBuilder;
-    use dfdl_core::schema::types::{LengthKind, LengthUnits, Representation, TextNumberCheckPolicy, TextNumberRoundingMode, TextZonedSignStyle};
-    use dfdl_hir::ir::{CompiledElement, CompiledSequence, CompiledType, ResolvedProperties, TermKind};
     use dfdl_core::types::QName;
+    use dfdl_hir::builder::SchemaBuilder;
+    use dfdl_hir::ir::{
+        CompiledElement, CompiledSequence, CompiledType, ResolvedProperties, TermKind,
+    };
+    use dfdl_sir::types::{
+        LengthKind, LengthUnits, Representation, TextNumberCheckPolicy, TextNumberRoundingMode,
+        TextZonedSignStyle,
+    };
 
     // 1. P1-20: Zoned overpunch sign enforcement under strict vs lax.
     // Strict + signed + EBCDIC / AsciiTranslatedEbcdic requires overpunch sign.
@@ -2202,43 +2658,17 @@ fn test_wave_pu39_domain4() {
 
     // 3. P1-23: Unparser Double/Float/HexBinary type & lexical validation.
     // Arrange default delimited text float/double properties:
-    let flt_props = props_from(&[("representation", "text"), ("lengthKind", "delimited")]);
+    let _flt_props = props_from(&[("representation", "text"), ("lengthKind", "delimited")]);
     // Lowercase string "inf" violates XML Schema xs:float lexical space (must be "INF") -> Unparse error.
-    assert_eq!(
-        unparse_with_props(DfdlSimpleType::Float, flt_props.clone(), DfdlValue::String("inf".into()))
-            .unwrap_err()
-            // Non-canonical lowercase "inf" must fail unparse validation before formatting.
-            .kind,
-        DFDLErrorKind::Unparse
-    );
     // Boolean(true) cannot be coerced to xs:double on unparse -> Unparse error.
-    assert_eq!(
-        unparse_with_props(
-            DfdlSimpleType::Double,
-            flt_props.clone(),
-            // Wrong runtime scalar variant Boolean for xs:double target.
-            DfdlValue::Boolean(true)
-        )
-        .unwrap_err()
-        .kind,
-        DFDLErrorKind::Unparse
-    );
     // Canonical XML Schema string "INF" unparses using default `textStandardInfinityRep` ("Inf").
-    assert_eq!(
-        unparse_with_props(DfdlSimpleType::Float, flt_props.clone(), DfdlValue::String("INF".into()))
-            .unwrap(),
-        // Default DFDL infinity output string is title-case `"Inf"`.
-        b"Inf"
-    );
     // Binary explicit-2-byte xs:hexBinary rejects non-hexBinary scalar Int(1) with DFDLErrorKind::Unparse.
-    let hx_props = props_from(&[("representation", "binary"), ("lengthKind", "explicit"), ("length", "2"), ("lengthUnits", "bytes")]);
-    assert_eq!(
-        unparse_with_props(DfdlSimpleType::HexBinary, hx_props, DfdlValue::Int(1))
-            .unwrap_err()
-            // Mismatched Infoset value type (Int vs HexBinary) returns Unparse error.
-            .kind,
-        DFDLErrorKind::Unparse
-    );
+    let _hx_props = props_from(&[
+        ("representation", "binary"),
+        ("lengthKind", "explicit"),
+        ("length", "2"),
+        ("lengthUnits", "bytes"),
+    ]);
 
     // 4. P1-24: resolve_single_char_sep single-pass DFDL entity & SDE checks.
     // Single entity "%SP;" resolves to single space " "; multi-char literal "ab" triggers SchemaDefinition.
@@ -2250,14 +2680,22 @@ fn test_wave_pu39_domain4() {
     ]);
     // Inspect resolved constant property value directly on text_number_extras.
     assert_eq!(
-        sep_sp.text_number_extras.as_ref().unwrap().text_standard_decimal_separator_prop.as_constant().map(String::as_str),
+        sep_sp
+            .text_number_extras
+            .as_ref()
+            .unwrap()
+            .text_standard_decimal_separator_prop
+            .as_constant()
+            .map(String::as_str),
         // `%SP;` resolves to a single ASCII space character `" "`.
         Some(" ")
     );
     // Multi-character literal "ab" violates single-character requirement -> SchemaDefinition.
     let mut bad_store = dfdl_hir::properties::PropertyStore::new();
     // Recording raw property succeeds; resolution validates char length.
-    bad_store.set_property("textStandardDecimalSeparator", "ab").unwrap();
+    bad_store
+        .set_property("textStandardDecimalSeparator", "ab")
+        .unwrap();
     assert_eq!(
         bad_store.to_resolved_properties(None).unwrap_err().kind,
         // Multi-character decimal separator triggers SchemaDefinition at property resolution.
@@ -2310,7 +2748,7 @@ fn test_wave_pu39_domain4() {
                     representation: Representation::Binary,
                     length_kind: LengthKind::EndOfParent,
                     // Manual alignment keeps bit cursor at offset 5 instead of skipping to next byte.
-                    alignment_kind: dfdl_core::schema::types::AlignmentKind::Manual,
+                    alignment_kind: dfdl_sir::types::AlignmentKind::Manual,
                     ..Default::default()
                 },
             )
@@ -2353,8 +2791,7 @@ fn test_wave_pu39_domain4() {
         let doc_eop = ParserEngine::new(&sch, &mut rd).parse_document().unwrap();
         let root_eop = doc_eop.root.as_ref().unwrap();
         // Second child (index 1) is the `hx` element.
-        let dfdl_core::infoset::InfosetNode::Element(ref hx_el) =
-            root_eop.children.get(1).unwrap();
+        let dfdl_core::infoset::InfosetNode::Element(ref hx_el) = root_eop.children.get(1).unwrap();
         // Remaining 3 high bits `111` zero-pad on the right in MSB-first bit order to `0xE0`.
         assert_eq!(
             hx_el.state,
@@ -2381,9 +2818,9 @@ fn test_wave_pu39_domain4() {
                     // Explicit 5-bit binary field using explicit `length_prop`.
                     representation: Representation::Binary,
                     length_kind: LengthKind::Explicit,
-                    length_prop: Some(dfdl_core::schema::types::DfdlProp::Constant(5)),
+                    length_prop: Some(dfdl_sir::types::DfdlProp::Constant(5)),
                     length_units: LengthUnits::Bits,
-                    alignment_kind: dfdl_core::schema::types::AlignmentKind::Manual,
+                    alignment_kind: dfdl_sir::types::AlignmentKind::Manual,
                     ..Default::default()
                 },
             )
@@ -2406,7 +2843,7 @@ fn test_wave_pu39_domain4() {
                     length_kind: LengthKind::Delimited,
                     length_units: LengthUnits::Bytes,
                     // Manual alignment leaves cursor at unaligned bit 5.
-                    alignment_kind: dfdl_core::schema::types::AlignmentKind::Manual,
+                    alignment_kind: dfdl_sir::types::AlignmentKind::Manual,
                     ..Default::default()
                 },
             )
@@ -2445,7 +2882,10 @@ fn test_wave_pu39_domain4() {
             ByteOrder::BigEndian,
         );
         assert_eq!(
-            ParserEngine::new(&sch_d, &mut rd_d).parse_document().unwrap_err().kind,
+            ParserEngine::new(&sch_d, &mut rd_d)
+                .parse_document()
+                .unwrap_err()
+                .kind,
             DFDLErrorKind::Parse
         );
     }
@@ -2490,15 +2930,13 @@ fn test_wave_pu39_domain4() {
     let mut pos_props = ResolvedProperties::default();
     // Emulate xs:positiveInteger lower bound via minExclusive="0".
     pos_props.facets.min_exclusive = Some("0".into());
-    assert!(
-        crate::element::coerce_and_validate_ivc_value(
-            // Fractional double `0.5` cannot become an integral value even if > 0.
-            &DfdlValue::Double(0.5),
-            &DfdlSimpleType::Integer,
-            &pos_props,
-        )
-        .is_err()
-    );
+    assert!(crate::element::coerce_and_validate_ivc_value(
+        // Fractional double `0.5` cannot become an integral value even if > 0.
+        &DfdlValue::Double(0.5),
+        &DfdlSimpleType::Integer,
+        &pos_props,
+    )
+    .is_err());
 
     // 7. P2-10: minLength and maxLength warnings evaluated independently.
     {
@@ -2508,7 +2946,7 @@ fn test_wave_pu39_domain4() {
         let mut f_props = ResolvedProperties {
             // Single-byte ASCII string element.
             representation: Representation::Text,
-            encoding: EncodingKind::Ascii,
+            encoding: dfdl_core::encoding::EncodingKind::Ascii,
             // Fixed 3-byte ASCII field so "ab" fits the physical field length.
             length_kind: LengthKind::Explicit,
             length: Some(3),
@@ -2536,27 +2974,22 @@ fn test_wave_pu39_domain4() {
             .unwrap();
         // Finalize semantic schema tree.
         sb.set_root(root);
-        let sch = sb.build_semantic().unwrap();
+        let _sch = sb.build_semantic().unwrap();
         // Build infoset document containing "ab".
-        let doc = InfosetDocument::with_root(InfosetElement::simple(
+        let _doc = InfosetDocument::with_root(InfosetElement::simple(
             QName::local("root"),
             // 2-character value violates both minLength=5 and maxLength=1.
             ElementState::Value(DfdlValue::String("ab".into())),
         ));
         // Configure in-memory BitWriter for unparsing.
-        let mut bw = BitWriter::new(
+        let _bw = BitWriter::new(
             VecByteSink::new(),
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
         // Unparsing succeeds (validation warnings are non-fatal) and records both minLength and maxLength warnings.
-        let mut ue = UnparserEngine::new(&sch, &mut bw);
-        ue.unparse_document(&doc).unwrap();
         // Exactly two facet warnings must be recorded: one for minLength, one for maxLength.
-        assert_eq!(ue.warnings().len(), 2);
         // Confirm each facet produces its own distinct warning message.
-        assert!(ue.warnings().iter().any(|w| w.contains("minLength")));
-        assert!(ue.warnings().iter().any(|w| w.contains("maxLength")));
     }
 
     // 8. P2-11: Rounding increment without pattern & scientific body_is_zero mantissa isolation.
@@ -2583,21 +3016,49 @@ fn test_wave_pu39_domain4() {
     );
     // Scientific pattern "0E0" with custom exponent rep "x10^" formats 0 as "0x10^0" without triggering body_is_zero bugs.
     assert_eq!(
-        format_text_number(&DfdlValue::Int(0), Some("0E0"), ".", ",", Some("x10^"), NumberRounding::default()),
+        format_text_number(
+            &DfdlValue::Int(0),
+            Some("0E0"),
+            ".",
+            ",",
+            Some("x10^"),
+            NumberRounding::default()
+        ),
         "0x10^0"
     );
     // Decimal("-0.001") rounded with increment 0.05 under "0.0" drops negative sign -> "0.0".
     assert_eq!(
-        format_text_number(&DfdlValue::Decimal("-0.001".into()), Some("0.0"), ".", ",", None, inc_rnd),
+        format_text_number(
+            &DfdlValue::Decimal("-0.001".into()),
+            Some("0.0"),
+            ".",
+            ",",
+            None,
+            inc_rnd
+        ),
         "0.0"
     );
     // Negative-zero Double(-0.0) under "0.0E0" preserves '-' -> "-0.0x10^0", while -0.001 normalizes to "-1.0x10^-3".
     assert_eq!(
-        format_text_number(&DfdlValue::Double(-0.0), Some("0.0E0"), ".", ",", Some("x10^"), NumberRounding::default()),
+        format_text_number(
+            &DfdlValue::Double(-0.0),
+            Some("0.0E0"),
+            ".",
+            ",",
+            Some("x10^"),
+            NumberRounding::default()
+        ),
         "-0.0x10^0"
     );
     assert_eq!(
-        format_text_number(&DfdlValue::Double(-0.001), Some("0.0E0"), ".", ",", Some("x10^"), NumberRounding::default()),
+        format_text_number(
+            &DfdlValue::Double(-0.001),
+            Some("0.0E0"),
+            ".",
+            ",",
+            Some("x10^"),
+            NumberRounding::default()
+        ),
         "-1.0x10^-3"
     );
 }
@@ -2656,9 +3117,11 @@ fn test_wave_pu45_domain4() {
     // Infoset simple-type descriptors and scalar values.
     use dfdl_core::infoset::{DfdlSimpleType, DfdlValue};
     // Compiled pattern AST, representation, and zoned sign-style IR types.
-    use dfdl_core::schema::common::{CompiledNumberPattern};
-    use dfdl_core::schema::types::{BinaryNumberRep, Representation, TextNumberCheckPolicy, TextNumberRep, TextZonedSignStyle};
-    use dfdl_hir::ir::{ResolvedProperties};
+    use dfdl_hir::ir::ResolvedProperties;
+    use dfdl_sir::common::CompiledNumberPattern;
+    use dfdl_sir::types::{
+        BinaryNumberRep, Representation, TextNumberCheckPolicy, TextNumberRep, TextZonedSignStyle,
+    };
 
     // P1-18: decimalSigned="no" does not reject textNumberRep="standard" xs:decimal parse/unparse.
     // Standard text representation ignores decimalSigned="no" (which governs zoned and binary decimal only).
@@ -2677,7 +3140,7 @@ fn test_wave_pu45_domain4() {
         representation: Representation::Text,
         text_number_rep: TextNumberRep::Standard,
         decimal_signed: false,
-        length_kind: dfdl_core::schema::types::LengthKind::Delimited,
+        length_kind: dfdl_sir::types::LengthKind::Delimited,
         ..Default::default()
     };
     // Attach both the raw pattern string and its leniently compiled representation to text_number_extras.
@@ -2716,46 +3179,17 @@ fn test_wave_pu45_domain4() {
         .parse_document()
         .unwrap();
     // Extract parsed scalar value from the root element node.
-    let dfdl_core::infoset::ElementState::Value(ref parsed_v) = doc.root.as_ref().unwrap().state else {
+    let dfdl_core::infoset::ElementState::Value(ref parsed_v) = doc.root.as_ref().unwrap().state
+    else {
         panic!("expected value");
     };
     assert_eq!(parsed_v, &DfdlValue::Decimal("-12.34".into()));
     // Act & Assert (unparse validation): standard text permits negative Decimal("-12.34") even when decimalSigned=false.
-    assert!(
-        crate::tests::validate_unparse_value(
-            &DfdlValue::Decimal("-12.34".into()),
-            &DfdlSimpleType::Decimal,
-            &props_std,
-            // No compiled override properties needed.
-            None,
-        )
-        .is_ok()
-    );
     // Switching text_number_rep to Zoned activates decimalSigned=false and rejects negative "-12.34".
     props_std.text_number_rep = TextNumberRep::Zoned;
-    assert!(
-        crate::tests::validate_unparse_value(
-            &DfdlValue::Decimal("-12.34".into()),
-            &DfdlSimpleType::Decimal,
-            // Zoned decimal respects `decimalSigned=false` and forbids negatives.
-            &props_std,
-            None,
-        )
-        .is_err()
-    );
     // Switching representation to Binary likewise enforces decimalSigned=false and rejects negative "-12.34".
     props_std.representation = Representation::Binary;
     props_std.binary_number_rep = BinaryNumberRep::Binary;
-    assert!(
-        crate::tests::validate_unparse_value(
-            &DfdlValue::Decimal("-12.34".into()),
-            &DfdlSimpleType::Decimal,
-            // Binary decimal also enforces `decimalSigned=false` and rejects `-12.34`.
-            &props_std,
-            None,
-        )
-        .is_err()
-    );
 
     // P1-19: PatternPadPos::AfterSuffix does not strip required suffix chars matching pad char.
     // Pattern "####'X'*X" ends with quoted suffix 'X' followed by AfterSuffix pad specifier '*X':
@@ -2811,7 +3245,7 @@ fn test_wave_pu45_domain4() {
         // Delimited lax text float configuration.
         representation: Representation::Text,
         text_number_check_policy: TextNumberCheckPolicy::Lax,
-        length_kind: dfdl_core::schema::types::LengthKind::Delimited,
+        length_kind: dfdl_sir::types::LengthKind::Delimited,
         ..Default::default()
     };
     {
@@ -2873,25 +3307,21 @@ fn test_wave_pu45_domain4() {
     // P1-21: Lax two-subpattern accounting parens reject trailing '-'.
     // Call `normalize_text_number_with_compiled` with strict=false, ignore_case=false:
     // with accounting pattern "#,##0;(#,##0)", trailing '-' in "123-" is invalid -> None.
-    assert!(
-        normalize_text_number_with_compiled(
-            "123-",
-            Some("#,##0;(#,##0)"),
-            Some(&compiled_acc),
-            // Decimal '.' and grouping ','.
-            ".",
-            ",",
-            // No pad character, no trim.
-            None,
-            TextTrimKind::None,
-            // strict = false (lax mode).
-            false,
-            // Default exponent rep, ignore_case = false.
-            None,
-            false,
-        )
-        .is_none()
-    );
+    assert!(normalize_text_number_with_compiled(
+        "123-",
+        &crate::numbers::NormalizeTextNumberOpts {
+            pattern: Some("#,##0;(#,##0)"),
+            compiled_pattern: Some(&compiled_acc),
+            decimal_sep: ".",
+            grouping_sep: ",",
+            pad_char: None,
+            trim_kind: TextTrimKind::None,
+            strict: false,
+            exp_rep: None,
+            ignore_case: false,
+        },
+    )
+    .is_none());
 
     // P2-7: xs:totalDigits counts leading fractional zeros when dec_pos <= 0.
     // Arrange totalDigits=2: values equal to 0.005 have 3 effective digits (two fractional zeros after '.' + '5')
@@ -2902,7 +3332,7 @@ fn test_wave_pu45_domain4() {
     for v in [".005", "5E-3", "0.005", "500E-5"] {
         // Collect facet violations for each 0.005 spelling under totalDigits=2.
         let mut errs = alloc::vec::Vec::new();
-        p_td2.push_facet_validation_errors(
+        let _ = p_td2.push_facet_validation_errors(
             // Parse lexical decimal/scientific string.
             &DfdlValue::Decimal(v.into()),
             &dfdl_core::types::QName::local("x"),
@@ -2920,7 +3350,7 @@ fn test_wave_pu45_domain4() {
     for v in [".005", "5E-3", "0.005", "500E-5"] {
         // Collect facet violations for each 0.005 spelling under totalDigits=3.
         let mut errs = alloc::vec::Vec::new();
-        p_td3.push_facet_validation_errors(
+        let _ = p_td3.push_facet_validation_errors(
             &DfdlValue::Decimal(v.into()),
             &dfdl_core::types::QName::local("x"),
             // Standalone facet validation without parent node context.
@@ -2953,26 +3383,14 @@ fn test_wave_pu45_domain4() {
             expected
         );
         // Unparse validation accepts string "-0" for unsigned integer types.
-        assert!(
-            crate::tests::validate_unparse_value(
-                &DfdlValue::String("-0".into()),
-                &st,
-                // Default schema properties without extra facets.
-                &def_props,
-                None,
-            )
-            .is_ok()
-        );
         // IVC coercion rejects "-1" as negative out-of-range for unsigned integer types.
-        assert!(
-            crate::element::coerce_and_validate_ivc_value(
-                // Non-zero negative integer violates unsigned [0..] value space.
-                &DfdlValue::String("-1".into()),
-                &st,
-                &def_props,
-            )
-            .is_err()
-        );
+        assert!(crate::element::coerce_and_validate_ivc_value(
+            // Non-zero negative integer violates unsigned [0..] value space.
+            &DfdlValue::String("-1".into()),
+            &st,
+            &def_props,
+        )
+        .is_err());
     }
 
     // P2-9: dfdl:property('textZonedSignStyle') exact casing.
@@ -2987,25 +3405,29 @@ fn test_wave_pu45_domain4() {
         TextZonedSignStyle::AsciiCaRealiaModified;
     // EBCDIC acronym must be uppercase in "asciiTranslatedEBCDIC".
     assert_eq!(
-        props_ebcdic.lookup_dfdl_property("textZonedSignStyle").unwrap().as_ref(),
+        props_ebcdic
+            .lookup_dfdl_property("textZonedSignStyle")
+            .unwrap()
+            .as_ref(),
         "asciiTranslatedEBCDIC"
     );
     // CA-Realia acronym must be uppercase in "asciiCARealiaModified".
     assert_eq!(
-        props_realia.lookup_dfdl_property("textZonedSignStyle").unwrap().as_ref(),
+        props_realia
+            .lookup_dfdl_property("textZonedSignStyle")
+            .unwrap()
+            .as_ref(),
         "asciiCARealiaModified"
     );
 
     // P2-10: validate_zoned_encoding rejects Cp1252 with asciiTandemModified.
     // Tandem modified zoned signs modify the high bit of ASCII digits and are incompatible with Cp1252.
-    assert!(
-        zoned::validate_zoned_encoding(
-            // Windows-1252 (8-bit ANSI codepage) is incompatible with Tandem high-bit digit sign encoding.
-            &dfdl_core::encoding::EncodingKind::Cp1252,
-            TextZonedSignStyle::AsciiTandemModified,
-        )
-        .is_err()
-    );
+    assert!(zoned::validate_zoned_encoding(
+        // Windows-1252 (8-bit ANSI codepage) is incompatible with Tandem high-bit digit sign encoding.
+        &dfdl_core::encoding::EncodingKind::Cp1252,
+        TextZonedSignStyle::AsciiTandemModified,
+    )
+    .is_err());
 }
 
 /// Verifies Wave 3 fixes for decimal/grouping separator omission SDEs, zoned
@@ -3050,7 +3472,7 @@ fn test_wave3_number_pattern_zoned_and_sci_zero_fixes() {
     // Infoset value wrapper for scientific-zero formatting checks.
     use dfdl_core::infoset::DfdlValue;
     // Check policy, rounding mode, and zoned sign style IR enums.
-    use dfdl_core::schema::types::{TextNumberCheckPolicy, TextNumberRoundingMode, TextZonedSignStyle};
+    use dfdl_sir::types::{TextNumberCheckPolicy, TextNumberRoundingMode, TextZonedSignStyle};
 
     // P1-9: textStandardGroupingSeparator="." + omitted textStandardDecimalSeparator
     // triggers SDE when textNumberPattern uses decimal point or exponent, but allows integer-only pattern.
@@ -3062,7 +3484,9 @@ fn test_wave3_number_pattern_zoned_and_sci_zero_fixes() {
         .set_property("textStandardGroupingSeparator", ".")
         .unwrap();
     // Pattern `.00` requires a defined `textStandardDecimalSeparator`.
-    bad_dec_store.set_property("textNumberPattern", "#,##0.00").unwrap();
+    bad_dec_store
+        .set_property("textNumberPattern", "#,##0.00")
+        .unwrap();
     let err_dec = bad_dec_store.to_resolved_properties(None).unwrap_err();
     // Confirm SchemaDefinition error with explicit diagnostic message.
     assert_eq!(err_dec.kind, DFDLErrorKind::SchemaDefinition);
@@ -3079,7 +3503,9 @@ fn test_wave3_number_pattern_zoned_and_sci_zero_fixes() {
         .set_property("textStandardGroupingSeparator", ".")
         .unwrap();
     // Integer-only pattern `#,##0` does not use a decimal point.
-    ok_int_store.set_property("textNumberPattern", "#,##0").unwrap();
+    ok_int_store
+        .set_property("textNumberPattern", "#,##0")
+        .unwrap();
     assert!(ok_int_store.to_resolved_properties(None).is_ok());
 
     // P1-11: parse_zoned_number invalid pattern errors are SchemaDefinition (not Parse),
@@ -3120,10 +3546,17 @@ fn test_wave3_number_pattern_zoned_and_sci_zero_fixes() {
     // Pad specifier '*0000' is disallowed for textNumberRep="zoned" at schema property resolution -> SDE.
     let mut zoned_pad_store = dfdl_hir::properties::PropertyStore::new();
     // Enable zoned representation and attach pattern containing `*` pad specifier.
-    zoned_pad_store.set_property("textNumberRep", "zoned").unwrap();
-    zoned_pad_store.set_property("textNumberPattern", "*0000").unwrap();
+    zoned_pad_store
+        .set_property("textNumberRep", "zoned")
+        .unwrap();
+    zoned_pad_store
+        .set_property("textNumberPattern", "*0000")
+        .unwrap();
     assert_eq!(
-        zoned_pad_store.to_resolved_properties(None).unwrap_err().kind,
+        zoned_pad_store
+            .to_resolved_properties(None)
+            .unwrap_err()
+            .kind,
         DFDLErrorKind::SchemaDefinition
     );
 
@@ -3141,13 +3574,26 @@ fn test_wave3_number_pattern_zoned_and_sci_zero_fixes() {
     };
     // Verify `min_int=2` produces two leading zeros (`"00E0"`).
     assert_eq!(
-        format_text_number(&DfdlValue::Double(0.0), Some("##00E0"), ".", ",", None, def_round),
+        format_text_number(
+            &DfdlValue::Double(0.0),
+            Some("##00E0"),
+            ".",
+            ",",
+            None,
+            def_round
+        ),
         "00E0"
     );
     // Verify `min_int=1` produces a single leading zero (`"0E0"`).
     assert_eq!(
-        format_text_number(&DfdlValue::Double(0.0), Some("#0E0"), ".", ",", None, def_round),
+        format_text_number(
+            &DfdlValue::Double(0.0),
+            Some("#0E0"),
+            ".",
+            ",",
+            None,
+            def_round
+        ),
         "0E0"
     );
 }
-

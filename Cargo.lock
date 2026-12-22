@@ -250,6 +250,7 @@ dependencies = [
  "dfdl-hir",
  "dfdl-parser",
  "dfdl-schema",
+ "dfdl-sir",
  "dfdl-unparser",
  "dfdl-validator",
  "dfdl-xml",
@@ -262,14 +263,8 @@ dependencies = [
  "dfdl-encodings",
  "dfdl-infoset",
  "dfdl-io",
- "dfdl-layers",
  "dfdl-regex",
  "dfdl-types",
- "icu_datetime",
- "icu_locale_core",
- "icu_locale_fallback",
- "icu_provider",
- "jiff",
  "pest",
  "pest_derive",
 ]
@@ -283,6 +278,7 @@ dependencies = [
  "dfdl-layers",
  "dfdl-parser",
  "dfdl-schema",
+ "dfdl-sir",
  "dfdl-unparser",
 ]
 
@@ -298,6 +294,7 @@ dependencies = [
  "dfdl-core",
  "dfdl-parser",
  "dfdl-schema",
+ "dfdl-sir",
 ]
 
 [[package]]
@@ -307,6 +304,8 @@ dependencies = [
  "dfdl-core",
  "dfdl-infoset",
  "dfdl-io",
+ "dfdl-kernel",
+ "dfdl-sir",
  "dfdl-types",
 ]
 
@@ -326,6 +325,7 @@ dependencies = [
  "dfdl-hir",
  "dfdl-infoset",
  "dfdl-io",
+ "dfdl-sir",
  "dfdl-types",
 ]
 
@@ -356,7 +356,24 @@ dependencies = [
  "dfdl-core",
  "dfdl-parser",
  "dfdl-schema",
+ "dfdl-sir",
  "dfdl-unparser",
+]
+
+[[package]]
+name = "dfdl-kernel"
+version = "0.1.0"
+dependencies = [
+ "dfdl-core",
+ "dfdl-infoset",
+ "dfdl-io",
+ "dfdl-sir",
+ "dfdl-types",
+ "icu_datetime",
+ "icu_locale_core",
+ "icu_locale_fallback",
+ "icu_provider",
+ "jiff",
 ]
 
 [[package]]
@@ -374,8 +391,9 @@ dependencies = [
  "dfdl-core",
  "dfdl-expression",
  "dfdl-hir",
+ "dfdl-kernel",
  "dfdl-layers",
- "dfdl-unparser",
+ "dfdl-sir",
  "xmlparser",
 ]
 
@@ -388,6 +406,7 @@ dependencies = [
  "dfdl-hir",
  "dfdl-parser",
  "dfdl-schema",
+ "dfdl-sir",
  "dfdl-unparser",
 ]
 
@@ -407,9 +426,22 @@ dependencies = [
  "dfdl-hir",
  "dfdl-layers",
  "dfdl-parser",
+ "dfdl-sir",
  "dfdl-unparser",
  "dfdl-validator",
  "dfdl-xml",
+]
+
+[[package]]
+name = "dfdl-sir"
+version = "0.1.0"
+dependencies = [
+ "dfdl-core",
+ "dfdl-infoset",
+ "dfdl-io",
+ "dfdl-types",
+ "pest",
+ "pest_derive",
 ]
 
 [[package]]
@@ -419,10 +451,15 @@ dependencies = [
  "dfdl-core",
  "dfdl-expression",
  "dfdl-hir",
+ "dfdl-jit",
+ "dfdl-kernel",
  "dfdl-layers",
  "dfdl-parser",
+ "dfdl-regex",
  "dfdl-schema",
+ "dfdl-sir",
  "dfdl-unparser",
+ "dfdl-validator",
  "dfdl-xml",
 ]
 
@@ -440,8 +477,9 @@ dependencies = [
  "dfdl-core",
  "dfdl-expression",
  "dfdl-hir",
+ "dfdl-kernel",
  "dfdl-layers",
- "dfdl-parser",
+ "dfdl-sir",
 ]
 
 [[package]]
@@ -451,6 +489,7 @@ dependencies = [
  "dfdl-core",
  "dfdl-hir",
  "dfdl-parser",
+ "dfdl-sir",
 ]
 
 [[package]]
@@ -739,7 +778,6 @@ dependencies = [
  "jiff-core",
  "jiff-static",
  "jiff-tzdb",
- "log",
  "portable-atomic",
  "portable-atomic-util",
  "serde_core",

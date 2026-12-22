@@ -104,11 +104,11 @@ type SequenceDelimiterPair<'a> = (Option<Cow<'a, str>>, Option<Cow<'a, str>>);
 
 // Parser engine, error/result types, infoset builder, element separator context, and SIR schema types.
 use super::super::ParserEngine;
+use crate::element;
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::infoset::InfosetBuilder;
-use crate::element;
-use dfdl_core::schema::semantic::{DelimiterKind, SemanticTerm, SemanticTermKind, SequencePlan};
-use dfdl_core::schema::types::{
+use dfdl_sir::semantic::{DelimiterKind, SemanticTerm, SemanticTermKind, SequencePlan};
+use dfdl_sir::types::{
     AlignmentKind, LengthUnits, NodeId, OccursCountKind, SeparatorPosition,
     SeparatorSuppressionPolicy, SequenceKind,
 };
@@ -199,7 +199,7 @@ impl<'a> ParserEngine<'a> {
     /// - [DFDL 1.0 §9.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570121)
     /// - [DFDL 1.0 §9.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570125)
     /// - [DFDL 1.0 §14](https://daffodil.apache.org/docs/dfdl/#_Toc62570181)
-    pub(in crate) fn parse_sequence_term(
+    pub(crate) fn parse_sequence_term(
         &mut self,
         term: &'a SemanticTerm,
         seq: &SequencePlan,
@@ -296,6 +296,7 @@ impl<'a> ParserEngine<'a> {
         // Record the stack depth of enclosing delimiters before this sequence's separator/terminator
         // so `apply_sequence_trailing_separator_policy` can inspect `in_scope_delimiters[..outer_delims_len]`.
         let outer_delims_len = self
+            .delim_scope
             .in_scope_delimiters
             .len()
             .saturating_sub(usize::from(eval_sep.is_some()))
@@ -328,12 +329,12 @@ impl<'a> ParserEngine<'a> {
         // Pop terminator first (LIFO order relative to push) so it does not shadow itself
         // during `parse_sequence_terminator`, and restore outer delimiter visibility on both Ok and Err.
         if eval_term.is_some() {
-            let _ = self.in_scope_terminators.pop();
-            let _ = self.in_scope_delimiters.pop();
+            let _ = self.delim_scope.in_scope_terminators.pop();
+            let _ = self.delim_scope.in_scope_delimiters.pop();
         }
         // Pop separator after terminator to restore exact pre-sequence `in_scope_delimiters` depth.
         if eval_sep.is_some() {
-            let _ = self.in_scope_delimiters.pop();
+            let _ = self.delim_scope.in_scope_delimiters.pop();
         }
         // Match the sequence terminator unless document-final terminator omission applies
         // (e.g., EOF reached on an optional final terminator per DFDL §12.2).
@@ -403,7 +404,10 @@ impl<'a> ParserEngine<'a> {
                     (None, true)
                 } else {
                     // `sd.is_empty` is true only when every alternative in the list is `%ES;`.
-                    (Some(alloc::borrow::Cow::Borrowed(sd.raw.as_ref())), sd.is_empty)
+                    (
+                        Some(alloc::borrow::Cow::Borrowed(sd.raw.as_ref())),
+                        sd.is_empty,
+                    )
                 }
             }
             None if !term.framing.initiator.is_none() => {
@@ -535,12 +539,13 @@ impl<'a> ParserEngine<'a> {
         };
         // Evaluate dfdl:terminator; an empty terminator string means no terminating delimiter is active.
         let eval_term = match self.schema.delimiter_static(term.framing.terminator) {
-            Some(sd) => (!sd.raw.is_empty()).then_some(alloc::borrow::Cow::Borrowed(sd.raw.as_ref())),
+            Some(sd) => {
+                (!sd.raw.is_empty()).then_some(alloc::borrow::Cow::Borrowed(sd.raw.as_ref()))
+            }
             None if term.framing.terminator.is_none() => None,
             None => {
                 // Dynamic terminator expression: empty string evaluates to `None` (no active terminator).
-                let evaluated =
-                    self.evaluate_delim_sir_cow(term, "terminator", None, builder)?;
+                let evaluated = self.evaluate_delim_sir_cow(term, "terminator", None, builder)?;
                 if evaluated.is_empty() {
                     None
                 } else {
@@ -611,6 +616,7 @@ impl<'a> ParserEngine<'a> {
             && sep_pos != SeparatorPosition::Postfix
             && eval_term.is_none()
             && self
+                .delim_scope
                 .in_scope_delimiters
                 .get(..outer_delims_len)
                 .is_some_and(|ds| ds.iter().any(|d| d.text == sep));
@@ -691,7 +697,11 @@ impl<'a> ParserEngine<'a> {
     ///
     /// - [DFDL 1.0 §12.1.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570146)
     /// - [DFDL 1.0 §12.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570149)
-    fn parse_sequence_terminator(&mut self, term: &SemanticTerm, terminator: &str) -> DFDLResult<()> {
+    fn parse_sequence_terminator(
+        &mut self,
+        term: &SemanticTerm,
+        terminator: &str,
+    ) -> DFDLResult<()> {
         let term_is_empty = Self::is_empty_only_delimiter(terminator);
         let pre_mta_cp = self.reader.checkpoint();
         // Skip MTA and bit-order enforcement when the terminator can only match empty (`%ES;`).
@@ -759,7 +769,6 @@ impl<'a> ParserEngine<'a> {
     /// - [DFDL 1.0 §14.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570187)
     /// - [DFDL 1.0 §14.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570192)
     /// - [DFDL 1.0 §16](https://daffodil.apache.org/docs/dfdl/#_Toc62570198)
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn parse_sequence_members(
         &mut self,
         term: &SemanticTerm,
@@ -775,10 +784,12 @@ impl<'a> ParserEngine<'a> {
                 term,
                 seq,
                 builder,
-                sep_opt,
-                sep_pos,
-                seq.separator_policy,
-                outer_delims_len,
+                crate::element::UnorderedSeqSepOpts {
+                    sep_opt,
+                    sep_pos,
+                    sep_policy: seq.separator_policy,
+                    outer_delims_len,
+                },
             )?;
             return Ok(None);
         }
@@ -836,8 +847,9 @@ impl<'a> ParserEngine<'a> {
             {
                 if let Some(sep) = sep_opt {
                     // Remove the innermost matching separator entry and keep it to push back below.
-                    if let Some(pos) = self.in_scope_delimiters.iter().rposition(|d| d.text == sep) {
-                        removed_sep_entry = Some(self.in_scope_delimiters.remove(pos));
+                    if let Some(pos) = self.delim_scope.in_scope_delimiters.iter().rposition(|d| d.text == sep)
+                    {
+                        removed_sep_entry = Some(self.delim_scope.in_scope_delimiters.remove(pos));
                     }
                 }
             }
@@ -924,7 +936,7 @@ impl<'a> ParserEngine<'a> {
             // Always restore temporarily popped trailing infix separator before propagating `member_res`.
             // Note: `try_push` pushes back onto `in_scope_delimiters` at the same relative depth.
             if let Some(entry) = removed_sep_entry {
-                let _ = dfdl_core::util::try_push(&mut self.in_scope_delimiters, entry);
+                let _ = dfdl_core::util::try_push(&mut self.delim_scope.in_scope_delimiters, entry);
             }
             if member_res.is_err() {
                 // Restore enclosing sibling state before unwinding via `?`.
@@ -997,12 +1009,11 @@ impl<'a> ParserEngine<'a> {
         self.has_following_enclosing_sibling = prev_following_sibling;
         // An infix sequence with 0 parsed elements has at most N-1 separators for N empty slots
         // because infix separators appear only *between* adjacent slots.
-        let max_trailing_seps =
-            if sep_pos == SeparatorPosition::Infix && total_element_count == 0 {
-                trailing_empty_slots.map(|k| k.saturating_sub(1))
-            } else {
-                trailing_empty_slots
-            };
+        let max_trailing_seps = if sep_pos == SeparatorPosition::Infix && total_element_count == 0 {
+            trailing_empty_slots.map(|k| k.saturating_sub(1))
+        } else {
+            trailing_empty_slots
+        };
         Ok(max_trailing_seps)
     }
 
@@ -1050,7 +1061,6 @@ impl<'a> ParserEngine<'a> {
     /// - [DFDL 1.0 §12.1.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570146)
     /// - [DFDL 1.0 §14.2.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570185)
     /// - [DFDL 1.0 §14.2.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570186)
-    #[allow(clippy::too_many_arguments)]
     fn parse_non_element_sequence_member(
         &mut self,
         term: &SemanticTerm,
@@ -1070,7 +1080,8 @@ impl<'a> ParserEngine<'a> {
             if let Some(sep) = sep_ctx.sep_opt {
                 if sep_ctx.sep_pos == SeparatorPosition::Prefix
                     || (sep_ctx.sep_pos == SeparatorPosition::Infix
-                        && (sep_ctx.total_element_count > 0 || sep_ctx.represented_members_seen > 0))
+                        && (sep_ctx.total_element_count > 0
+                            || sep_ctx.represented_members_seen > 0))
                 {
                     // Checkpoint reader prior to MTA alignment so failed/suppressed separators leave no side effect.
                     let pre_sep_mta_cp = self.reader.checkpoint();
@@ -1116,6 +1127,10 @@ impl<'a> ParserEngine<'a> {
                         }
                         let post_mta_pos = self.reader.position().0;
                         self.match_literal_delimiter(sep).map_err(|e| {
+                            // Never downgrade fatal errors (e.g. `ImplementationLimit`, `SchemaDefinition`).
+                            if e.is_fatal() {
+                                return e;
+                            }
                             DFDLError::new(
                                 DFDLErrorKind::Parse,
                                 &alloc::format!("seq prefix/infix sep failed: {}", e),
@@ -1235,7 +1250,8 @@ impl<'a> ParserEngine<'a> {
                 if sep_ctx.sep_pos == SeparatorPosition::Postfix
                     && !Self::is_empty_only_delimiter(sep)
                     && (must_have_postfix_sep
-                        || (!(sep_ctx.sep_policy == SeparatorSuppressionPolicy::TrailingEmptyStrict
+                        || (!(sep_ctx.sep_policy
+                            == SeparatorSuppressionPolicy::TrailingEmptyStrict
                             && self.peek_one_or_more_separators_to_group_end(sep))
                             && {
                                 // Optionally consume a postfix separator on an empty member when present and allowed;
@@ -1298,6 +1314,10 @@ impl<'a> ParserEngine<'a> {
                         let post_mta_pos = self.reader.position().0;
                         // Consume the postfix separator and attach schema context on mismatch.
                         self.match_literal_delimiter(sep).map_err(|e| {
+                            // Never downgrade fatal errors (e.g. `ImplementationLimit`, `SchemaDefinition`).
+                            if e.is_fatal() {
+                                return e;
+                            }
                             DFDLError::new(
                                 DFDLErrorKind::Parse,
                                 &alloc::format!("seq postfix sep failed: {}", e),
@@ -1370,20 +1390,20 @@ impl<'a> ParserEngine<'a> {
     /// - [DFDL 1.0 §13.10](https://daffodil.apache.org/docs/dfdl/#_Toc62570172)
     /// - [DFDL 1.0 §13.11](https://daffodil.apache.org/docs/dfdl/#_Toc62570173)
     /// - [DFDL 1.0 §14.2.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570184)
-    pub(in crate) fn try_parse_fixed_binary_sequence(
+    pub(crate) fn try_parse_fixed_binary_sequence(
         &mut self,
         term: &SemanticTerm,
         builder: &mut InfosetBuilder,
     ) -> DFDLResult<bool> {
         // Shared low-level binary scalar decoders used by both aligned-slice and bit-level paths.
         use dfdl_core::infoset::DfdlValue;
-        use dfdl_core::kernel::shared::binary_scalar::{
-            decode_aligned_int_slice, decode_aligned_raw_u64, decode_bcd_layout_strict,
-            decode_binary_boolean_bits, decode_binary_standard_int_bits,
-            decode_fixed_ascii_bytes_trimmed, effective_int_byte_order_parse,
-            reorder_float32_bits_parse, reorder_float64_bits_parse,
+        use dfdl_kernel::shared::binary_scalar::{
+            decode_aligned_int_slice, decode_aligned_raw_u64,
+            decode_bcd_layout_strict_with_reference_year, decode_binary_boolean_bits,
+            decode_binary_standard_int_bits, decode_fixed_ascii_bytes_trimmed,
+            effective_int_byte_order_parse, reorder_float32_bits_parse, reorder_float64_bits_parse,
         };
-        use dfdl_core::schema::semantic::FixedBinaryScalarCodec;
+        use dfdl_sir::semantic::FixedBinaryScalarCodec;
 
         // Respect diagnostic/testing override forcing the general SIR execution path.
         if self.force_general_exec {
@@ -1424,17 +1444,27 @@ impl<'a> ParserEngine<'a> {
             && self.dynamic_overrides.calendar_language.is_none()
             && self.dynamic_overrides.calendar_time_zone.is_none()
             && fb.steps.iter().all(|s| match s.codec {
-                FixedBinaryScalarCodec::BinaryBcdCalendar { calendar_id, .. } => self
-                    .schema
-                    .calendar(calendar_id)
-                    .is_some_and(|c| {
+                FixedBinaryScalarCodec::BinaryBcdCalendar { calendar_id, .. } => {
+                    self.schema.calendar(calendar_id).is_some_and(|c| {
                         // Non-strict or layout-less BCD calendars fall back to `parse_binary_calendar`.
                         c.bcd_layout.is_some()
-                            && c.check_policy == dfdl_core::schema::types::CalendarCheckPolicy::Strict
-                    }),
+                            && c.check_policy == dfdl_sir::types::CalendarCheckPolicy::Strict
+                    })
+                }
                 // Integers, IEEE floats, booleans, and fixed ASCII strings all support slice decoding.
                 _ => true,
             });
+
+        // Fall back to the general path if any fixed-array step exceeds configured occurrence limits
+        // so identical `ImplementationLimit` diagnostics are raised on both paths.
+        let max_occ_bound = self.schema.max_occurs_bounds();
+        if fb.steps.iter().any(|s| {
+            let count = s.repeat_count as usize;
+            max_occ_bound.is_some_and(|b| count > b) || !self.limits.check_array_occurrences(count)
+        }) {
+            self.fused_sequence_fallbacks = self.fused_sequence_fallbacks.saturating_add(1);
+            return Ok(false);
+        }
 
         // Count successful entry into the fused fixed-binary path for telemetry/diagnostics.
         self.fused_sequence_hits = self.fused_sequence_hits.saturating_add(1);
@@ -1509,11 +1539,9 @@ impl<'a> ParserEngine<'a> {
                             } => {
                                 // Decode signed/unsigned fixed-width integer directly from the aligned slice.
                                 // A `None` return indicates compiler/plan width inconsistency (`InternalInvariant`).
-                                let Some(v) = decode_aligned_int_slice(
-                                    occ_slice,
-                                    simple_type,
-                                    byte_order,
-                                ) else {
+                                let Some(v) =
+                                    decode_aligned_int_slice(occ_slice, simple_type, byte_order)
+                                else {
                                     slice_err = Some(DFDLError::new_static(
                                         DFDLErrorKind::InternalInvariant,
                                         "Fixed-binary aligned integer slice width mismatch",
@@ -1535,7 +1563,9 @@ impl<'a> ParserEngine<'a> {
                                 // Convert wire bytes into IEEE 754 `f32` according to DFDL byte order.
                                 let f = match byte_order {
                                     dfdl_core::io::ByteOrder::BigEndian => f32::from_be_bytes(arr),
-                                    dfdl_core::io::ByteOrder::LittleEndian => f32::from_le_bytes(arr),
+                                    dfdl_core::io::ByteOrder::LittleEndian => {
+                                        f32::from_le_bytes(arr)
+                                    }
                                 };
                                 DfdlValue::Float(f)
                             }
@@ -1552,7 +1582,9 @@ impl<'a> ParserEngine<'a> {
                                 // Convert wire bytes into IEEE 754 `f64` according to DFDL byte order.
                                 let d = match byte_order {
                                     dfdl_core::io::ByteOrder::BigEndian => f64::from_be_bytes(arr),
-                                    dfdl_core::io::ByteOrder::LittleEndian => f64::from_le_bytes(arr),
+                                    dfdl_core::io::ByteOrder::LittleEndian => {
+                                        f64::from_le_bytes(arr)
+                                    }
                                 };
                                 DfdlValue::Double(d)
                             }
@@ -1627,7 +1659,11 @@ impl<'a> ParserEngine<'a> {
                                     break 'aligned_steps;
                                 };
                                 // Strict BCD validation rejects invalid nibbles or out-of-range calendar components.
-                                match decode_bcd_layout_strict(layout, occ_slice) {
+                                match decode_bcd_layout_strict_with_reference_year(
+                                    layout,
+                                    occ_slice,
+                                    self.reference_year,
+                                ) {
                                     Ok(val) => val,
                                     Err(e) => {
                                         // Advance `off` past the invalid BCD field before propagating the error.
@@ -1649,11 +1685,11 @@ impl<'a> ParserEngine<'a> {
                                 &value,
                                 &step.name,
                                 Some(end_bit / 8),
-                                &mut self.validation_errors,
-                            );
+                                &mut self.diagnostics.errors,
+                            )?;
                             // Track how many validation diagnostics were dropped if the error cap was hit.
-                            self.validation_errors_dropped =
-                                self.validation_errors_dropped.saturating_add(dropped);
+                            self.diagnostics.errors_dropped =
+                                self.diagnostics.errors_dropped.saturating_add(dropped);
                         }
                         // Emit decoded scalar and its `(start_bit, bit_length)` span into the infoset.
                         // Note: unlike the bitstream cursor `off`, pushed infoset nodes remain in `builder`
@@ -1741,11 +1777,7 @@ impl<'a> ParserEngine<'a> {
                         let raw_u64 = self.reader.read_bits(bits_usize)?;
                         let int_bo = effective_int_byte_order_parse(byte_order, fb.bit_order);
                         let is_true = decode_binary_boolean_bits(
-                            raw_u64,
-                            bits_usize,
-                            int_bo,
-                            true_rep,
-                            false_rep,
+                            raw_u64, bits_usize, int_bo, true_rep, false_rep,
                         )?;
                         DfdlValue::Boolean(is_true)
                     }
@@ -1819,11 +1851,11 @@ impl<'a> ParserEngine<'a> {
                         &value,
                         &step.name,
                         Some(end_bit / 8),
-                        &mut self.validation_errors,
-                    );
+                        &mut self.diagnostics.errors,
+                    )?;
                     // Accumulate dropped validation count when diagnostics exceed capacity.
-                    self.validation_errors_dropped =
-                        self.validation_errors_dropped.saturating_add(dropped);
+                    self.diagnostics.errors_dropped =
+                        self.diagnostics.errors_dropped.saturating_add(dropped);
                 }
                 // Emit decoded scalar with its exact bit span into `InfosetBuilder`.
                 builder.push_simple_value_with_location(

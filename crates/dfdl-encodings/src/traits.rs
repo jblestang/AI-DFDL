@@ -1,20 +1,21 @@
 //! Core character encoding trait for DFDL text processing.
 //!
 //! Defines the `Encoding` abstraction shared by all byte-aligned and sub-byte character
-//! encodings in `dfdl-core`. Implementations convert between raw wire representations and
+//! encodings in `dfdl-encodings`. Implementations convert between raw wire representations and
 //! UTF-8 `String` values, report alignment and code-unit bit widths, and expose strict
 //! validation hooks (`find_unmappable_char`, `has_malformed_input`,
 //! `decode_sub_byte_char_strict`, `strict_sub_byte_code`) used when
 //! `dfdl:encodingErrorPolicy` is set to `"error"` rather than `"replace"`.
 //!
-//! Designed for `no_std` + `alloc` environments; infallible offset-tracking paths use
-//! fallible reservation helpers internally to avoid panicking on OOM.
+//! Designed for `no_std` + `alloc` environments; codecs use fallible reservation helpers
+//! internally to avoid panicking on OOM (returning `EncodingError::AllocationFailed` on
+//! fallible APIs and stopping cleanly on infallible trait methods).
 //!
-//! Normative references:
-//! - [DFDL 1.0 §11](https://daffodil.apache.org/docs/dfdl/#_Toc62570133)
-//! - [DFDL 1.0 §11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570135)
-//! - [DFDL 1.0 §11.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570139)
-//! - [DFDL 1.0 §12.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570144)
+//! Normative references (GFD-R-P.240):
+//! - [DFDL 1.0 §11](https://daffodil.apache.org/docs/dfdl/#_Toc62570133) — Common Content and Framing Properties
+//! - [DFDL 1.0 §11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570135) — Character Encoding and Decoding Errors
+//! - [DFDL 1.0 §12.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570144) — Aligned Data & Mandatory Text Alignment
+//! - [DFDL 1.0 §33 Appendix D](https://daffodil.apache.org/docs/dfdl/#_Toc62570252) — DFDL Standard Encodings
 
 extern crate alloc;
 use alloc::string::String;
@@ -118,11 +119,13 @@ pub trait Encoding: Send + Sync + 'static {
         None
     }
 
-    /// Returns the encoding unit width in bits (`8` by default).
+    /// Returns the stream stepping unit width in bits (`8` by default).
     ///
-    /// Represents the minimum step size (in bits) used when computing character counts and
-    /// byte-order swapping units (for example, `16` for UTF-16, `32` for UTF-32, and `1`
-    /// for bit-packed sub-byte encodings).
+    /// Represents the minimum step size (in bits) used by stream positioning and
+    /// byte-order unit handling (`16` for UTF-16/UCS-2, `32` for UTF-32, `8` for
+    /// single-byte/UTF-8 encodings, and `1` for bit-packed sub-byte encodings).
+    /// For the GFD-R-P.240 §33.4 / §33.5 character code-unit width (e.g., `6` or `7` bits
+    /// for packed ASCII), use `char_bits()` or `EncodingKind::char_width_bits()`.
     fn unit_bits(&self) -> usize {
         8
     }
@@ -149,16 +152,19 @@ pub trait Encoding: Send + Sync + 'static {
 
     /// Decodes a single integer code unit into a `char` for sub-byte encodings.
     ///
-    /// Invalid Unicode scalar values fall back to `'?'`.
+    /// Invalid Unicode scalar values (including values `> u32::MAX`, surrogates, or
+    /// code points `> 0x10FFFF`) fall back to `'\u{FFFD}'` per DFDL 1.0 §11.2.
     ///
     /// # Arguments
     /// * `code` - Raw integer code unit extracted from the bit stream.
     fn decode_sub_byte_char(&self, code: u64) -> char {
-        // Default treats the low 32 bits as a direct Unicode scalar code point.
-        core::char::from_u32(code as u32).unwrap_or('?')
+        self.decode_sub_byte_char_strict(code).unwrap_or('\u{FFFD}')
     }
 
     /// Strictly decodes an integer code unit in a sub-byte encoding.
+    ///
+    /// Uses `u32::try_from(code)` so values above `u32::MAX` are rejected without
+    /// truncation on 32-bit or 64-bit targets.
     ///
     /// # Arguments
     /// * `code` - Raw integer code unit extracted from the bit stream.
@@ -166,7 +172,7 @@ pub trait Encoding: Send + Sync + 'static {
     /// # Returns
     /// `Some(ch)` if `code` maps to a valid character in the encoding, or `None` if unmapped.
     fn decode_sub_byte_char_strict(&self, code: u64) -> Option<char> {
-        Some(self.decode_sub_byte_char(code))
+        u32::try_from(code).ok().and_then(core::char::from_u32)
     }
 
     /// Strictly maps a Unicode `char` to its integer code unit in a sub-byte encoding.

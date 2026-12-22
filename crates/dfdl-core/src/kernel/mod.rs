@@ -1,92 +1,26 @@
-//! Bidirectional DFDL execution kernel (parser, unparser, layer, state, and validator engines).
+//! Runtime kernel contracts and shared execution primitives.
 //!
-//! Coordinates schema-driven, single-pass streaming parsing, infoset-driven unparsing,
-//! pluggable DFDL layer extensions, runtime semantic state tracking, and portable fixed-binary
-//! validation under strict `#![no_std]` + `alloc` constraints.
+//! Hosts the pluggable `dfdlx:layer` extension trait/registry, runtime semantic value-state
+//! abstractions, `ValidationMode`, and direction-agnostic runtime primitives consumed by the
+//! sibling engine crates (`dfdl-parser`, `dfdl-unparser`, `dfdl-validator`, and `dfdl-expression`)
+//! under strict `#![no_std]` + `alloc` constraints.
 //!
 //! # Architecture Role
 //!
-//! The `kernel` module is the runtime execution layer of `dfdl-core`. It consumes compiled
-//! `SemanticSchema` plans produced by `schema::builder` and drives bitwise I/O over
-//! `BitReader` / `BitWriter`:
-//!
-//! ```text
-//!                    +------------------+
-//!                    |  SemanticSchema  |
-//!                    +--------+---------+
-//!                             |
-//!         +-------------------+-------------------+
-//!         |                   |                   |
-//!         v                   v                   v
-//! +---------------+   +---------------+   +-------------------+
-//! | ParserEngine  |   |UnparserEngine |   | PortableValidator |
-//! +-------+-------+   +-------+-------+   +---------+---------+
-//!         |                   |                     |
-//!         +---------+---------+                     |
-//!                   |                               |
-//!                   v                               v
-//!        +--------------------+          +--------------------+
-//!        | kernel::shared     |          | kernel::state      |
-//!        | kernel::layer      |          | (IndexedValueStore)|
-//!        +--------------------+          +--------------------+
-//!                   |
-//!                   v
-//!       BitReader / BitWriter <-> InfosetDocument
-//! ```
-//!
-//! - `parser`: Executes single-pass streaming parsing with Point-of-Uncertainty (`PoU`)
-//!   backtracking, framing/alignment, delimiter scanning, assertions/discriminators,
-//!   and `inputValueCalc` evaluation, emitting an `InfosetDocument`.
-//! - `unparser`: Serializes an `InfosetDocument` back to a bitstream, evaluating
-//!   `outputValueCalc`, padding/truncation, nillable representations, hidden-group
-//!   reconstruction, and deferred suspension resolution.
 //! - `layer`: Defines the `dfdlx:layer` extension trait and registry for stream transforms
 //!   (such as checksums, framing, or encoding layers) during parse and unparse.
 //! - `state`: Provides `SemanticValueView`, `IndexedValueStore`, and `InfosetBuilderView`
 //!   so expression evaluation and dispatch keys share identical semantics across full
-//!   infoset parsing and lightweight streaming validation.
-//! - `shared`: Houses direction-agnostic primitives (numbers, calendars, delimiters,
-//!   framing, rounding, coercion) below both `parser` and `unparser` to avoid cyclic
-//!   dependencies.
-//! - `validator`: Implements `PortableValidator` for allocation-free-on-healthy-path
-//!   fixed-binary structural and XSD validation over `&[u8]`.
+//!   infoset parsing (`dfdl-parser`) and lightweight streaming validation (`dfdl-validator`).
+//! - `ValidationMode`: Selects validation strength (`Off`, `Limited`, `Full`) across engines.
 //!
 //! # Key Invariants
 //!
 //! - **Panic-free `#![no_std]` + `alloc`**: All production kernel paths avoid panics and
 //!   propagate structured `DFDLError` values with explicit `DFDLErrorKind` classifications.
-//! - **Fail-fast Semantic IR invariants**: Missing or corrupt compiled plans in
-//!   `SemanticSchema` surface immediately as `DFDLErrorKind::InternalInvariant`.
-//! - **Byte-aligned charset and bit-order boundaries**: Text charset decoding/encoding and
-//!   `dfdl:bitOrder` transitions enforce byte alignment unless bit-level alignment applies.
-//! - **Round-trip symmetry and hidden-group isolation**: Hidden elements are stripped from
-//!   the public infoset per DFDL 1.0 §14.5 on parse and synthesized via
-//!   `dfdl:outputValueCalc` on unparse.
-//! - **Bounded speculative backtracking**: Choice branches and optional occurrences bracket
-//!   mutations with PoU checkpoints so failed branches leave neither residual infoset nodes
-//!   nor stale bitstream offsets.
-//!
-//! # Execution Flow
-//!
-//! 1. **Compile**: `SchemaBuilder` lowers schema definitions into a `SemanticSchema` with
-//!    precomputed framing, occurrence, validation, statement, and choice-dispatch plans.
-//! 2. **Bind**: Callers instantiate `ParserEngine::new(&schema, &mut reader)`,
-//!    `UnparserEngine::new(&schema, &mut writer)`, or `PortableValidator::new(&plan, config)`.
-//! 3. **Execute**:
-//!    - Parsing reads bitwise/text data, resolves PoUs and `inputValueCalc`, runs assertions,
-//!      and strips hidden elements before returning `InfosetDocument`.
-//!    - Unparsing traverses `InfosetDocument`, reconstructs hidden elements via
-//!      `outputValueCalc`, applies padding/nil rules, and drains deferred suspensions.
-//!    - Validation checks fixed-binary wires directly against `ValidatorPlan` ops.
-//!
-//! # Error Classification
-//!
-//! - `DFDLErrorKind::Parse`: Syntax mismatches, EOF/leftover-data errors, failed assertions,
-//!   alignment violations, and exhausted choice PoUs during parsing.
-//! - `DFDLErrorKind::Unparse`: Missing `nilValue`, unrepresentable values (such as negative
-//!   integers in non-base-10 text), and unsupported dynamic encodings during unparsing.
-//! - `DFDLErrorKind::InternalInvariant`: Missing or corrupt compiled Semantic IR plans,
-//!   failing fast rather than silently falling back to uncompiled defaults.
+//! - **Engine decoupling**: Direction-agnostic runtime primitives live in `dfdl-kernel`, and
+//!   concrete parser (`dfdl-parser`), unparser (`dfdl-unparser`), and portable validator
+//!   (`dfdl-validator`) engines live in sibling crates above this layer.
 //!
 //! # Target Environment
 //!
@@ -111,9 +45,6 @@
 /// Supports pluggable pre-parse and post-unparse byte-stream transformations
 /// without hardcoding format-specific transforms inside `ParserEngine` or `UnparserEngine`.
 pub mod layer;
-/// Direction-agnostic helpers shared by `dfdl-parser`, `dfdl-unparser`, expressions, and `dfdl-validator`.
-#[doc(hidden)]
-pub mod shared;
 /// Runtime semantic value-state abstractions (`SemanticValueView` and slot storage).
 ///
 /// Decouples expression lookup and choice-dispatch key resolution from concrete
@@ -146,4 +77,3 @@ pub use state::{
     SemanticValueView, SlotBinding, SlotError, SlotScopeFilter, SlotValue, StoreLimits,
     ValueSlotId,
 };
-

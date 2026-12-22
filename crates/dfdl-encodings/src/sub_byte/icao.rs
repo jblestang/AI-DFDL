@@ -14,21 +14,21 @@
 //! - Unmapped 6-bit codes (e.g., `27..=31`, `33..=47`, `58..=63`) and values
 //!   `> 0x3F` fail strict decoding (`None`) and emit U+FFFD (`'\u{FFFD}'`) in
 //!   lossy decoding; unmappable characters encode to replacement code `32` (`' '`).
+//! - Encoding folds lowercase ASCII `'a'..='z'` to uppercase (intentional extension;
+//!   note DFDL §11 `ignoreCase` applies only on parse).
 //!
-//! # Normative References
+//! # Normative References (GFD-R-P.240)
 //! - [DFDL 1.0 §11](https://daffodil.apache.org/docs/dfdl/#_Toc62570133)
 //! - [DFDL 1.0 §11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570135)
-//! - [DFDL 1.0 §11.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570140)
 //! - [DFDL 1.0 §12.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570144)
-//! - [DFDL 1.0 Appendix D](https://daffodil.apache.org/docs/dfdl/#_Toc62570252)
+//! - [DFDL 1.0 §33 Appendix D](https://daffodil.apache.org/docs/dfdl/#_Toc62570252)
 
 extern crate alloc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use crate::error::{try_push, try_push_char, try_reserve_string, try_reserve_vec, EncodingResult};
 use crate::traits::Encoding;
-use crate::error::EncodingResult;
-use crate::error::try_push;
 
 /// 6-bit ICAO Annex 10 character encoding handler (`X-DFDL-ICAO-6-BIT`).
 ///
@@ -63,56 +63,57 @@ impl Encoding for IcaoEncoding {
     /// # Returns
     /// `Ok(String)` containing one decoded Unicode scalar per input byte.
     fn decode_text_bytes(&self, bytes: &[u8]) -> EncodingResult<String> {
-        // Preallocate one byte per code since mapped ICAO outputs are ASCII (`'A'..='Z'`, `'0'..='9'`, `' '`).
-        let mut out = String::with_capacity(bytes.len());
+        let mut out = String::new();
+        try_reserve_string(&mut out, bytes.len())?;
         for &b in bytes {
-            out.push(self.decode_sub_byte_char(b as u64));
+            try_push_char(&mut out, self.decode_sub_byte_char(u64::from(b)))?;
         }
         Ok(out)
     }
 
     /// Decodes unpacked ICAO code bytes into text along with 1:1 byte offset mappings.
     ///
-    /// # Arguments
-    /// - `bytes`: Slice of unpacked 6-bit ICAO code bytes (one code point per byte).
-    ///
-    /// # Returns
-    /// A `(text, offsets)` tuple where `offsets` has length `bytes.len() + 1` and
-    /// maps character index `i` to byte offset `i`, ending with `bytes.len()`.
+    /// On OOM, stops cleanly keeping `offsets` aligned with decoded characters.
     fn decode_text_bytes_with_offsets(&self, bytes: &[u8]) -> (String, Vec<usize>) {
-        // Unpacked byte decoding is infallible; fall back defensively to empty.
-        let text = self.decode_text_bytes(bytes).unwrap_or_default();
-        let mut offsets = Vec::with_capacity(bytes.len().saturating_add(1));
-        // Emit 0..=bytes.len() offsets using `try_push` to guard allocation limits.
-        for i in 0..=bytes.len() {
-            let _ = try_push(&mut offsets, i);
+        let mut text = String::new();
+        let mut offsets = Vec::new();
+        let _ = try_reserve_string(&mut text, bytes.len());
+        let _ = try_reserve_vec(&mut offsets, bytes.len().saturating_add(1));
+        for (i, &b) in bytes.iter().enumerate() {
+            if try_push(&mut offsets, i).is_err()
+                || try_push_char(&mut text, self.decode_sub_byte_char(u64::from(b))).is_err()
+            {
+                if offsets.len() > text.chars().count() {
+                    offsets.pop();
+                }
+                return (text, offsets);
+            }
         }
+        let _ = try_push(&mut offsets, bytes.len());
         (text, offsets)
     }
 
     /// Encodes characters into unpacked 1-byte-per-codepoint ICAO code bytes.
-    ///
-    /// Unmappable characters fall back to `sub_byte_replacement_code()` (`32`, ASCII
-    /// space `' '`), conforming to replacement error policy.
-    ///
-    /// # Arguments
-    /// - `text`: Input UTF-8 string slice to encode character by character.
-    ///
-    /// # Returns
-    /// A `Vec<u8>` containing one 6-bit ICAO code byte per scalar in `text`.
-    ///
-    /// # Normative References
-    /// - [DFDL 1.0 §11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570135)
     fn encode_text_string(&self, text: &str) -> Vec<u8> {
-        let mut out = Vec::with_capacity(text.len());
+        let mut out = Vec::new();
+        let _ = try_reserve_vec(&mut out, text.len());
         for ch in text.chars() {
-            // Substitute code `32` (space) when `encode_sub_byte_char` returns `None`.
             let (code, _) = self
                 .encode_sub_byte_char(ch)
                 .unwrap_or((self.sub_byte_replacement_code(), 8));
-            out.push(code as u8);
+            if try_push(&mut out, code as u8).is_err() {
+                break;
+            }
         }
         out
+    }
+
+    /// Returns `true` if any unpacked byte in `bytes` is unmapped in ICAO 6-bit.
+    #[inline]
+    fn has_malformed_input(&self, bytes: &[u8]) -> bool {
+        bytes
+            .iter()
+            .any(|&b| self.decode_sub_byte_char_strict(u64::from(b)).is_none())
     }
 
     /// Returns the first character in `text` that cannot be represented in 6-bit ICAO.
@@ -128,7 +129,8 @@ impl Encoding for IcaoEncoding {
     /// - [DFDL 1.0 §11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570135)
     #[inline]
     fn find_unmappable_char(&self, text: &str) -> Option<char> {
-        text.chars().find(|&c| self.strict_sub_byte_code(c).is_none())
+        text.chars()
+            .find(|&c| self.strict_sub_byte_code(c).is_none())
     }
 
     /// Returns the bit width per ICAO character (`Some(6)` bits).

@@ -113,7 +113,7 @@
 //!   and expression lengths fall back to the interpreter.
 //! - `dfdl:occursCountKind`: `fixed` or `implicit` with `minOccurs == maxOccurs`.
 //! - `dfdl:binaryFloatRep`: `ieee` only (`ibm390Hex` / non-IEEE falls back).
-//! - `dfdl:binaryBooleanTrueRep` / `FalseRep`: default (`""`/`NotSpecified`, `1`/`0`) only.
+//! - `dfdl:binaryBooleanTrueRep` / `FalseRep`: default (`""`/`NotSpecified` for true, `0` for false) only.
 //! - `dfdl:choiceBranchKey` / `dfdl:initiator`: single-byte static tag on choice branch roots.
 //!
 //! # Choice Record Memory & Wire Layout
@@ -154,15 +154,25 @@
 
 use dfdl_core::infoset::DfdlSimpleType;
 use dfdl_core::io::traits::{BitOrder, ByteOrder};
-use dfdl_core::schema::semantic::{
+use dfdl_sir::semantic::{
     ContentBoundary, DelimiterKind, EffectFlags, FramingPlan, PhysicalCodecPlan, RuntimeValue,
     SemanticSchema, SemanticTermKind,
 };
-use dfdl_core::schema::types::{
+use dfdl_sir::types::{
     AlignmentKind, BinaryBooleanRep, BinaryFloatRep, NodeId, OccursCountKind, SequenceKind,
 };
 
 use crate::error::{JitError, JitResult};
+
+/// Mutable cursor and output buffers threaded through `JitRecordLayout::flatten_term`.
+struct FlattenState<'a> {
+    fields: &'a mut Vec<JitFieldMeta>,
+    arrays: &'a mut Vec<JitArrayMeta>,
+    branches: &'a mut Vec<JitBranchLayout>,
+    wire_bit_cursor: &'a mut usize,
+    dst_byte_cursor: &'a mut usize,
+    record_fill_byte: &'a mut Option<u8>,
+}
 
 /// Maximum record or wire size (16 MiB) accepted by the JIT compiler.
 ///
@@ -186,6 +196,10 @@ pub const MAX_JIT_ARRAY_ELEMENTS: usize = 65_536;
 /// indexed scalar fields (`name[0].field`, `name[1].field`, ...) during `flatten_term`.
 /// Capping complex arrays at 64 occurrences prevents quadratic Cranelift IR growth.
 ///
+/// Maximum total flattened scalar fields permitted in a single JIT layout (including unrolled
+/// complex arrays and non-loop scalar arrays) before falling back to the interpreter (`JIT-5`).
+pub const MAX_JIT_UNROLLED_FIELDS: usize = 512;
+
 /// # Normative References
 /// - [DFDL 1.0 §16.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570199) (`occursCountKind`)
 pub const MAX_JIT_COMPLEX_ARRAY_ELEMENTS: usize = 64;
@@ -324,7 +338,10 @@ impl JitArrayMeta {
             && self.wire_bit_offset.is_multiple_of(8)
             && self.wire_bit_stride == self.dst_elem_stride.saturating_mul(8)
             && matches!(self.dst_elem_stride, 1 | 2 | 4 | 8)
-            && !matches!(self.simple_type, DfdlSimpleType::String | DfdlSimpleType::HexBinary)
+            && !matches!(
+                self.simple_type,
+                DfdlSimpleType::String | DfdlSimpleType::HexBinary
+            )
     }
 }
 
@@ -523,7 +540,7 @@ impl JitRecordLayout {
         // variable delimiters) without traversing the entire semantic graph.
         let cap_report = schema.check_subtree_capability(
             root_id,
-            dfdl_core::schema::semantic::BackendProfile::NativeJitDecoder,
+            dfdl_sir::semantic::BackendProfile::NativeJitDecoder,
         );
         if !cap_report.is_supported() {
             // Surface the diagnostic reason from the capability report for debugging/logging.
@@ -572,20 +589,28 @@ impl JitRecordLayout {
         if root_framing.fill_byte_defined {
             Self::record_fill_byte(&mut record_fill_byte, root_framing.fill_byte)?;
         }
-
-        // Recursively flatten the root's child model group (sequence/choice/groupRef).
-        Self::flatten_term(
-            schema,
-            child_id,
-            &mut fields,
-            &mut arrays,
-            &mut branches,
+        // DFDL §12.1: root element leadingSkip and alignment precede its model group content (`JIT-6`).
+        if root_framing.leading_skip_bits > 0 {
+            wire_bit_cursor = wire_bit_cursor.saturating_add(root_framing.leading_skip_bits);
+            Self::record_fill_byte(&mut record_fill_byte, root_framing.fill_byte)?;
+        }
+        Self::apply_framing_alignment(
             &mut wire_bit_cursor,
-            &mut dst_byte_cursor,
-            false,
+            root_framing,
+            &root_term.name.local_name,
             &mut record_fill_byte,
-            "",
         )?;
+
+        let state = FlattenState {
+            fields: &mut fields,
+            arrays: &mut arrays,
+            branches: &mut branches,
+            wire_bit_cursor: &mut wire_bit_cursor,
+            dst_byte_cursor: &mut dst_byte_cursor,
+            record_fill_byte: &mut record_fill_byte,
+        };
+        // Recursively flatten the root's child model group (sequence/choice/groupRef).
+        Self::flatten_term(schema, child_id, state, false, "")?;
 
         // Compute wire byte requirement and 8-byte-aligned destination record size.
         let (min_wire_bytes, record_size) = if branches.is_empty() {
@@ -671,7 +696,8 @@ impl JitRecordLayout {
         }
         // Reject hybrid layouts that mix flat top-level fields/arrays with choice branches;
         // Cranelift codegen expects either a flat sequence or a discriminated branch table.
-        if (!self.fields.is_empty() || !self.arrays.is_empty()) && !self.choice_branches.is_empty() {
+        if (!self.fields.is_empty() || !self.arrays.is_empty()) && !self.choice_branches.is_empty()
+        {
             return Err(JitError::UnsupportedSchema(
                 "JIT layout cannot mix top-level fields/arrays and choice branches".to_string(),
             ));
@@ -834,16 +860,18 @@ impl JitRecordLayout {
         }
         // Compute destination span `[dst_base_offset .. dst_end)` with checked arithmetic
         // so malformed manually constructed arrays cannot wrap around `usize`.
-        let total_dst = arr
-            .count
-            .checked_mul(arr.dst_elem_stride)
-            .ok_or_else(|| JitError::UnsupportedSchema("JIT array dst size overflow".to_string()))?;
+        let total_dst = arr.count.checked_mul(arr.dst_elem_stride).ok_or_else(|| {
+            JitError::UnsupportedSchema("JIT array dst size overflow".to_string())
+        })?;
         let dst_end = arr
             .dst_base_offset
             .checked_add(total_dst)
             .ok_or_else(|| JitError::UnsupportedSchema("JIT array dst end overflow".to_string()))?;
         // Verify destination span fits inside record_size and Cranelift i32 Offset32 displacements.
-        if dst_end > record_size || i32::try_from(arr.dst_base_offset).is_err() || i32::try_from(total_dst).is_err() {
+        if dst_end > record_size
+            || i32::try_from(arr.dst_base_offset).is_err()
+            || i32::try_from(total_dst).is_err()
+        {
             return Err(JitError::UnsupportedSchema(format!(
                 "JIT array '{}' dst range [{}..{}) exceeds record_size {}",
                 arr.name, arr.dst_base_offset, dst_end, record_size
@@ -851,14 +879,12 @@ impl JitRecordLayout {
         }
         // Compute wire bit span `[wire_bit_offset .. bit_end)` and verify against wire_bits_limit;
         // every element access (including element `count - 1`) must remain in bounds.
-        let total_bits = arr
-            .count
-            .checked_mul(arr.wire_bit_stride)
-            .ok_or_else(|| JitError::UnsupportedSchema("JIT array bit length overflow".to_string()))?;
-        let bit_end = arr
-            .wire_bit_offset
-            .checked_add(total_bits)
-            .ok_or_else(|| JitError::UnsupportedSchema("JIT array wire bit end overflow".to_string()))?;
+        let total_bits = arr.count.checked_mul(arr.wire_bit_stride).ok_or_else(|| {
+            JitError::UnsupportedSchema("JIT array bit length overflow".to_string())
+        })?;
+        let bit_end = arr.wire_bit_offset.checked_add(total_bits).ok_or_else(|| {
+            JitError::UnsupportedSchema("JIT array wire bit end overflow".to_string())
+        })?;
         let wire_bits_limit = min_wire_bytes
             .checked_mul(8)
             .ok_or_else(|| JitError::UnsupportedSchema("wire bit limit overflow".to_string()))?;
@@ -1240,19 +1266,21 @@ impl JitRecordLayout {
     /// - [DFDL 1.0 §14.2.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570184) (`sequenceKind`)
     /// - [DFDL 1.0 §15.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570194) (Choice Resolution)
     /// - [DFDL 1.0 §16.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570199) (`occursCountKind`)
-    #[allow(clippy::too_many_arguments)]
     fn flatten_term(
         schema: &SemanticSchema,
         node_id: NodeId,
-        fields: &mut Vec<JitFieldMeta>,
-        arrays: &mut Vec<JitArrayMeta>,
-        branches: &mut Vec<JitBranchLayout>,
-        wire_bit_cursor: &mut usize,
-        dst_byte_cursor: &mut usize,
+        state: FlattenState<'_>,
         is_choice_branch_root: bool,
-        record_fill_byte: &mut Option<u8>,
         name_prefix: &str,
     ) -> JitResult<()> {
+        let FlattenState {
+            fields,
+            arrays,
+            branches,
+            wire_bit_cursor,
+            dst_byte_cursor,
+            record_fill_byte,
+        } = state;
         // Fetch semantic term node from schema graph.
         let term = schema.semantic_term(node_id).ok_or_else(|| {
             JitError::UnsupportedSchema("node not found in schema graph".to_string())
@@ -1294,13 +1322,15 @@ impl JitRecordLayout {
                     Self::flatten_term(
                         schema,
                         mp.member_id,
-                        fields,
-                        arrays,
-                        branches,
-                        wire_bit_cursor,
-                        dst_byte_cursor,
+                        FlattenState {
+                            fields,
+                            arrays,
+                            branches,
+                            wire_bit_cursor,
+                            dst_byte_cursor,
+                            record_fill_byte,
+                        },
                         false,
-                        record_fill_byte,
                         name_prefix,
                     )?;
                 }
@@ -1349,7 +1379,10 @@ impl JitRecordLayout {
                 })?;
                 // Elements using dfdl:outputValueCalc depend on runtime XPath evaluation
                 // during serialization and cannot be lowered to static JIT slots.
-                if analysis.local_effects.contains(EffectFlags::HAS_OUTPUT_VALUE_CALC) {
+                if analysis
+                    .local_effects
+                    .contains(EffectFlags::HAS_OUTPUT_VALUE_CALC)
+                {
                     return Err(JitError::UnsupportedSchema(format!(
                         "element '{}' uses calculated values (requires interpreter)",
                         elem_name
@@ -1424,7 +1457,20 @@ impl JitRecordLayout {
                                 elem_name, count, MAX_JIT_COMPLEX_ARRAY_ELEMENTS
                             )));
                         }
+                        // Guard against exponential unrolling of nested complex arrays (`JIT-5`).
+                        if fields.len() >= MAX_JIT_UNROLLED_FIELDS {
+                            return Err(JitError::UnsupportedSchema(format!(
+                                "unrolled JIT field count exceeds {} limit (requires interpreter)",
+                                MAX_JIT_UNROLLED_FIELDS
+                            )));
+                        }
                         for i in 0..count {
+                            if fields.len() >= MAX_JIT_UNROLLED_FIELDS {
+                                return Err(JitError::UnsupportedSchema(format!(
+                                    "unrolled JIT field count exceeds {} limit (requires interpreter)",
+                                    MAX_JIT_UNROLLED_FIELDS
+                                )));
+                            }
                             // Apply per-occurrence leadingSkip and alignment before descending into children.
                             if framing.leading_skip_bits > 0 {
                                 *wire_bit_cursor =
@@ -1443,13 +1489,15 @@ impl JitRecordLayout {
                             Self::flatten_term(
                                 schema,
                                 *child_id,
-                                fields,
-                                arrays,
-                                branches,
-                                wire_bit_cursor,
-                                dst_byte_cursor,
+                                FlattenState {
+                                    fields,
+                                    arrays,
+                                    branches,
+                                    wire_bit_cursor,
+                                    dst_byte_cursor,
+                                    record_fill_byte,
+                                },
                                 false,
-                                record_fill_byte,
                                 &child_prefix,
                             )?;
                         }
@@ -1485,8 +1533,7 @@ impl JitRecordLayout {
                 // the initiator byte acts as the branch discriminator tag checked before field reads.
                 if let DelimiterKind::Static(sd_id) = framing.initiator {
                     let byte_len = schema.static_delim(sd_id).map_or(0, |sd| sd.raw.len());
-                    *wire_bit_cursor =
-                        wire_bit_cursor.saturating_add(byte_len.saturating_mul(8));
+                    *wire_bit_cursor = wire_bit_cursor.saturating_add(byte_len.saturating_mul(8));
                 }
 
                 match &term.kind {
@@ -1546,7 +1593,8 @@ impl JitRecordLayout {
                                 }
                                 // Only IEEE-754 floats map directly to Cranelift f32/f64 values;
                                 // IBM 390 / VAX floating representations require the interpreter.
-                                if !matches!(float_rep, RuntimeValue::Static(BinaryFloatRep::Ieee)) {
+                                if !matches!(float_rep, RuntimeValue::Static(BinaryFloatRep::Ieee))
+                                {
                                     return Err(JitError::UnsupportedSchema(format!(
                                         "element '{}' uses non-IEEE binaryFloatRep (requires interpreter)",
                                         elem_name
@@ -1567,7 +1615,10 @@ impl JitRecordLayout {
                                     )));
                                 };
                                 // Default implicit widths: 64 bits for xs:double, 32 bits for xs:float.
-                                (explicit_bits.unwrap_or(if *is_double { 64 } else { 32 }), bo)
+                                (
+                                    explicit_bits.unwrap_or(if *is_double { 64 } else { 32 }),
+                                    bo,
+                                )
                             }
                             PhysicalCodecPlan::BinaryBoolean {
                                 true_rep,
@@ -1577,18 +1628,13 @@ impl JitRecordLayout {
                                 byte_order,
                                 bit_order,
                             } => {
-                                // Only standard DFDL binary booleans (false == 0, true == 1 or non-zero)
-                                // are JIT-eligible; custom integer sentinels fall back to interpreter.
+                                // Require `falseRep=0` and empty/unspecified `trueRep` so Cranelift's
+                                // `val != 0` decode and all-1s (`!0 & mask`) encode match §13.10 (`JIT-3`).
                                 let valid_true = matches!(
                                     true_rep,
-                                    BinaryBooleanRep::NotSpecified
-                                        | BinaryBooleanRep::Empty
-                                        | BinaryBooleanRep::Value(1)
+                                    BinaryBooleanRep::NotSpecified | BinaryBooleanRep::Empty
                                 );
-                                let valid_false = matches!(
-                                    false_rep,
-                                    BinaryBooleanRep::NotSpecified | BinaryBooleanRep::Value(0)
-                                );
+                                let valid_false = matches!(false_rep, BinaryBooleanRep::Value(0));
                                 if !valid_true || !valid_false {
                                     return Err(JitError::UnsupportedSchema(format!(
                                         "boolean element '{}' uses custom binaryBooleanTrueRep/FalseRep (requires interpreter)",
@@ -1662,8 +1708,11 @@ impl JitRecordLayout {
                                 ..
                             } => {
                                 // Only plain raw fixed-length strings (no padding/trimming/justification/
-                                // escape schemes) with a static encoding bypass text normalization.
-                                if !*is_plain_raw_text || !encoding.is_static() {
+                                // escape schemes/error policy) with a static encoding bypass text normalization.
+                                if !*is_plain_raw_text
+                                    || framing.encoding_error_policy_error
+                                    || !encoding.is_static()
+                                {
                                     return Err(JitError::UnsupportedSchema(format!(
                                         "string element '{}' text formatting/encoding requires interpreter",
                                         elem_name
@@ -1699,7 +1748,8 @@ impl JitRecordLayout {
                         };
 
                         // Derive destination storage width, signedness, and floating-point flags.
-                        let (dst_size, is_signed, is_float) = Self::get_dst_storage_info(*st, bit_len);
+                        let (dst_size, is_signed, is_float) =
+                            Self::get_dst_storage_info(*st, bit_len);
                         // Determine whether both wire start offset and bit length fall on byte boundaries;
                         // if either is unaligned, sub-byte bitfield extraction rules apply.
                         let is_byte_aligned =
@@ -1828,15 +1878,23 @@ impl JitRecordLayout {
                             // Unroll into indexed JitFieldMeta items whenever counted loop codegen is ineligible
                             // (e.g., count < 4, sub-byte bit stride, or String/HexBinary byte slices).
                             if !arr_meta.is_loop_eligible() {
+                                if fields.len().saturating_add(count) > MAX_JIT_UNROLLED_FIELDS {
+                                    return Err(JitError::UnsupportedSchema(format!(
+                                        "unrolling array '{}' ({} elements) exceeds {} field limit (requires interpreter)",
+                                        full_name, count, MAX_JIT_UNROLLED_FIELDS
+                                    )));
+                                }
                                 for i in 0..count {
                                     // Element `i` sits at `elem0_bit + i * bit_len` and `dst_base + i * dst_size`.
                                     fields.push(JitFieldMeta {
                                         name: format!("{full_name}[{i}]"),
                                         simple_type: *st,
-                                        wire_bit_offset: elem0_bit.saturating_add(i.saturating_mul(bit_len)),
+                                        wire_bit_offset: elem0_bit
+                                            .saturating_add(i.saturating_mul(bit_len)),
                                         wire_bit_length: bit_len,
                                         byte_order: wire_byte_order,
-                                        dst_offset: dst_base.saturating_add(i.saturating_mul(dst_size)),
+                                        dst_offset: dst_base
+                                            .saturating_add(i.saturating_mul(dst_size)),
                                         dst_size,
                                         is_signed,
                                         is_float,
@@ -1856,13 +1914,15 @@ impl JitRecordLayout {
                     SemanticTermKind::ComplexElement { child_id, .. } => Self::flatten_term(
                         schema,
                         *child_id,
-                        fields,
-                        arrays,
-                        branches,
-                        wire_bit_cursor,
-                        dst_byte_cursor,
+                        FlattenState {
+                            fields,
+                            arrays,
+                            branches,
+                            wire_bit_cursor,
+                            dst_byte_cursor,
+                            record_fill_byte,
+                        },
                         false,
-                        record_fill_byte,
                         name_prefix,
                     ),
                     // Non-element terms cannot appear inside the element-only branch above.
@@ -1891,9 +1951,7 @@ impl JitRecordLayout {
                 }
                 // Disallow dfdl:choiceDispatchKey (XPath expression dispatch) and explicit
                 // dfdl:choiceLength (fixed outer framing padding) which require interpreter logic.
-                if !choice_plan.is_jit_dispatch_compatible()
-                    || framing.explicit_bits().is_some()
-                {
+                if !choice_plan.is_jit_dispatch_compatible() || framing.explicit_bits().is_some() {
                     return Err(JitError::UnsupportedSchema(
                         "choice with choiceDispatchKey or explicit choiceLength requires interpreter"
                             .to_string(),
@@ -1903,25 +1961,19 @@ impl JitRecordLayout {
                 // branch is skipped, ensuring runtime discriminant values match schema order.
                 let mut discriminant_counter = 0u32;
                 let mut seen_tags: Vec<u64> = Vec::new();
-                let mut last_err: Option<JitError> = None;
                 for branch_plan in &choice_plan.branches {
-                    // Check branch capability; skip unsupported branches while tracking last_err
-                    // so a choice with at least one JIT-compatible branch can still compile if
-                    // all branches share compatible tags, or surface a clear error if none qualify.
+                    // Decline the entire choice if any branch is ineligible so valid branches
+                    // are never silently dropped and misreported as `UnknownBranch` (`JIT-6`).
                     let cap_br = schema.check_choice_branch_capability(
                         branch_plan.branch_id,
-                        dfdl_core::schema::semantic::BackendProfile::NativeJitDecoder,
+                        dfdl_sir::semantic::BackendProfile::NativeJitDecoder,
                     );
                     if !cap_br.is_supported() {
-                        // Record the first diagnostic reason and advance discriminant_counter so
-                        // subsequent branches retain their true 0-based schema branch index.
                         let reason = cap_br.first_reason().map_or_else(
                             || "choice branch is not JIT-eligible".to_string(),
                             |d| format!("{d}"),
                         );
-                        last_err = Some(JitError::UnsupportedSchema(reason));
-                        discriminant_counter = discriminant_counter.saturating_add(1);
-                        continue;
+                        return Err(JitError::UnsupportedSchema(reason));
                     }
                     // Key ranges require range comparisons not supported in single-byte tag dispatch.
                     if branch_plan.has_key_ranges {
@@ -1952,25 +2004,21 @@ impl JitRecordLayout {
                     let mut branch_wire_cursor = *wire_bit_cursor;
                     let mut branch_dst_cursor = *dst_byte_cursor;
 
-                    // Lower the branch subtree; an unsupported branch skips without aborting
-                    // remaining branches, unless zero branches succeed overall.
-                    if let Err(err) = Self::flatten_term(
+                    // Lower the branch subtree; abort JIT compilation if any branch fails (`JIT-6`).
+                    Self::flatten_term(
                         schema,
                         branch_plan.branch_id,
-                        &mut branch_fields,
-                        &mut branch_arrays,
-                        &mut dummy_branches,
-                        &mut branch_wire_cursor,
-                        &mut branch_dst_cursor,
+                        FlattenState {
+                            fields: &mut branch_fields,
+                            arrays: &mut branch_arrays,
+                            branches: &mut dummy_branches,
+                            wire_bit_cursor: &mut branch_wire_cursor,
+                            dst_byte_cursor: &mut branch_dst_cursor,
+                            record_fill_byte,
+                        },
                         true,
-                        record_fill_byte,
                         "",
-                    ) {
-                        // Skip branches whose internal terms fall outside JIT constraints.
-                        last_err = Some(err);
-                        discriminant_counter = discriminant_counter.saturating_add(1);
-                        continue;
-                    }
+                    )?;
                     // Nested choices inside branches are deferred to the interpreter.
                     if !dummy_branches.is_empty() {
                         return Err(JitError::UnsupportedSchema(
@@ -2002,13 +2050,11 @@ impl JitRecordLayout {
                     // Advance schema branch index for the next branch in choice_plan.branches.
                     discriminant_counter = discriminant_counter.saturating_add(1);
                 }
-                // Fail over to the interpreter if every branch in the choice was skipped.
+                // Fail over to the interpreter if the choice has no branches.
                 if branches.is_empty() {
-                    return Err(last_err.unwrap_or_else(|| {
-                        JitError::UnsupportedSchema(
-                            "choice has no JIT-compatible branches".to_string(),
-                        )
-                    }));
+                    return Err(JitError::UnsupportedSchema(
+                        "choice has no JIT-compatible branches".to_string(),
+                    ));
                 }
                 Ok(())
             }
@@ -2019,13 +2065,15 @@ impl JitRecordLayout {
                     return Self::flatten_term(
                         schema,
                         gref.ultimate_target,
-                        fields,
-                        arrays,
-                        branches,
-                        wire_bit_cursor,
-                        dst_byte_cursor,
+                        FlattenState {
+                            fields,
+                            arrays,
+                            branches,
+                            wire_bit_cursor,
+                            dst_byte_cursor,
+                            record_fill_byte,
+                        },
                         is_choice_branch_root,
-                        record_fill_byte,
                         name_prefix,
                     );
                 }
@@ -2040,13 +2088,15 @@ impl JitRecordLayout {
                 Self::flatten_term(
                     schema,
                     gref.immediate_target,
-                    fields,
-                    arrays,
-                    branches,
-                    wire_bit_cursor,
-                    dst_byte_cursor,
+                    FlattenState {
+                        fields,
+                        arrays,
+                        branches,
+                        wire_bit_cursor,
+                        dst_byte_cursor,
+                        record_fill_byte,
+                    },
                     is_choice_branch_root,
-                    record_fill_byte,
                     name_prefix,
                 )
             }

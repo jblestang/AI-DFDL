@@ -42,30 +42,8 @@ use dfdl_core::kernel::layer::{Layer, LayerParseContext, LayerParseInput, LayerU
 /// Supports all signed and unsigned integer `DfdlValue` variants (`Byte`,
 /// `Short`, `Int`, `Long`, `UnsignedByte`, `UnsignedShort`, `UnsignedInt`,
 /// `UnsignedLong`), widening to `i128` for uniform non-negativity checking
-/// before narrowing to `usize`.
-///
-/// # Arguments
-///
-/// * `variable_map` - Active DFDL variable scope containing `fixedLength`.
-///
-/// # Returns
-///
-/// Non-negative byte length (`>= 0`) converted to `usize`.
-///
-/// # Errors
-///
-/// - `DFDLErrorKind::SchemaDefinition` if `fixedLength` is undefined, is not
-///   an integer `DfdlValue`, or evaluates to a negative value.
-/// - `DFDLErrorKind::ImplementationLimit` if the non-negative value exceeds
-///   `usize::MAX` on the host target.
-fn read_fixed_length_var(variable_map: &VariableMap) -> DFDLResult<usize> {
-    // Require `fixedLength` to be declared in scope; no implicit default exists.
-    let val = variable_map.get_variable("fixedLength").ok_or_else(|| {
-        DFDLError::new_static(
-            DFDLErrorKind::SchemaDefinition,
-            "Schema Definition Error: fixedLength layer requires 'fixedLength' variable to be defined",
-        )
-    })?;
+/// Converts a `DfdlValue` to a non-negative `fixedLength` byte count.
+fn parse_fixed_length_value(val: &DfdlValue) -> DFDLResult<usize> {
     // Widen all integer variants into `i128` for a single signed range check.
     let n_i128: i128 = match val {
         DfdlValue::Byte(v) => i128::from(*v),
@@ -106,6 +84,19 @@ fn read_fixed_length_var(variable_map: &VariableMap) -> DFDLResult<usize> {
     })
 }
 
+/// Reads and validates the mandatory `fixedLength` variable without leaking `primitive_default`.
+fn read_fixed_length_var(variable_map: &VariableMap, is_parsing: bool) -> DFDLResult<usize> {
+    let val = variable_map
+        .read_variable_opt("fixedLength", is_parsing)?
+        .ok_or_else(|| {
+            DFDLError::new_static(
+                DFDLErrorKind::SchemaDefinition,
+                "Schema Definition Error: fixedLength layer requires 'fixedLength' variable to be defined",
+            )
+        })?;
+    parse_fixed_length_value(&val)
+}
+
 /// Layer implementation that bounds a child term to an explicit `fixedLength` byte count.
 ///
 /// Enforces exact-width framing in place during parsing and right-pads shorter
@@ -136,7 +127,9 @@ impl Layer for FixedLengthLayer {
     /// Returns `None` if `fixedLength` is unset or invalid so `parse_wrap` can
     /// surface the diagnostic `SchemaDefinition` or `ImplementationLimit` error.
     fn max_input_bytes(&self, variable_map: &VariableMap) -> Option<usize> {
-        read_fixed_length_var(variable_map).ok()
+        variable_map
+            .peek_variable_defined("fixedLength")
+            .and_then(|v| parse_fixed_length_value(v).ok())
     }
 
     /// Validates available input bytes and returns an in-place bit limit.
@@ -157,7 +150,7 @@ impl Layer for FixedLengthLayer {
         raw_bytes: &[u8],
         ctx: &mut LayerParseContext<'_>,
     ) -> DFDLResult<LayerParseInput> {
-        let fixed_len = read_fixed_length_var(ctx.variable_map)?;
+        let fixed_len = read_fixed_length_var(ctx.variable_map, true)?;
         // Ensure the physical stream provides the full fixed-length frame.
         if raw_bytes.len() < fixed_len {
             let msg = alloc::format!(
@@ -199,7 +192,7 @@ impl Layer for FixedLengthLayer {
         buffer: &mut Vec<u8>,
         ctx: &mut LayerUnparseContext<'_>,
     ) -> DFDLResult<()> {
-        let fixed_len = read_fixed_length_var(ctx.variable_map)?;
+        let fixed_len = read_fixed_length_var(ctx.variable_map, false)?;
         /// Maximum padding buffer size allowed for a single `fixedLength` layer unparse (64 MiB).
         const MAX_FIXED_LAYER_LEN: usize = 64 * 1024 * 1024;
         // Guard against unbounded memory allocation from huge schema-supplied lengths.
@@ -288,6 +281,25 @@ mod tests {
         assert!(matches!(
             layer.unparse_transform(&mut over, &mut u_ctx),
             Err(ref e) if e.kind == DFDLErrorKind::Unparse
+        ));
+    }
+
+    /// Regression test for `AUD-009`: declared-but-undefined `fixedLength` variable must
+    /// fail with `SchemaDefinition` instead of leaking `primitive_default = 0`.
+    #[test]
+    fn test_aud009_fixed_length_undefined_variable_errors() {
+        let layer = FixedLengthLayer;
+        let mut vars = VariableMap::new();
+        vars.define_variable(QName::local("fixedLength"), DfdlSimpleType::Int, None);
+        assert!(layer.max_input_bytes(&vars).is_none());
+        let mut p_ctx = LayerParseContext {
+            variable_map: &mut vars,
+            bit_limit: None,
+            current_position: 0,
+        };
+        assert!(matches!(
+            layer.parse_wrap(b"abc", &mut p_ctx),
+            Err(ref e) if e.kind == DFDLErrorKind::SchemaDefinition
         ));
     }
 }

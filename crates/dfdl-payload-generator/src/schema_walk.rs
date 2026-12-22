@@ -34,16 +34,26 @@
 //! - [DFDL 1.0 §23](https://daffodil.apache.org/docs/dfdl/#_Toc62570233) (DFDL Expression Language)
 //! - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/) (Simple Type Constraining Facets)
 
-use std::collections::{BTreeMap, BTreeSet};
 use dfdl_core::expr::ast::ExprAst;
 use dfdl_core::infoset::value::{DfdlSimpleType, DfdlValue};
-use dfdl_core::schema::semantic::{
+use dfdl_sir::semantic::{
     ChoiceParseDispatch, CompiledValidationPlan, ContentBoundary, ExprOrigin, OccurrencePlan,
     SemanticSchema, SemanticTerm, SemanticTermKind,
 };
-use dfdl_core::schema::types::{LengthKind, NodeId};
+use dfdl_sir::types::{LengthKind, NodeId};
+use std::collections::{BTreeMap, BTreeSet};
 
 use dfdl_core::types::StepTarget;
+
+/// Per-element inputs passed to `SchemaAnalysis::extract_element_info`.
+struct ElementExtractSpec<'a> {
+    element_type: AnalyzedElementType,
+    default_value: Option<&'a DfdlValue>,
+    occurrence: &'a OccurrencePlan,
+    validation: &'a CompiledValidationPlan,
+    estimated_offset: usize,
+    estimated_width: usize,
+}
 
 /// Recursively walks a compiled DFDL/XPath expression AST to extract the local name
 /// of the primary referenced schema element.
@@ -351,7 +361,10 @@ impl SchemaAnalysis {
         // Heuristic fallback for schemas where length fields use implicit/delimited framing.
         self.all_elements.iter().find(|e| {
             let lower = e.name.to_lowercase();
-            lower.contains("length") || lower.contains("len") || lower.contains("size") || lower.contains("count")
+            lower.contains("length")
+                || lower.contains("len")
+                || lower.contains("size")
+                || lower.contains("count")
         })
     }
 
@@ -529,12 +542,14 @@ impl SchemaAnalysis {
                 let info = Self::extract_element_info(
                     schema,
                     term,
-                    AnalyzedElementType::Simple(*simple_type),
-                    default_value.as_deref(),
-                    occurrence,
-                    validation,
-                    offset,
-                    width,
+                    ElementExtractSpec {
+                        element_type: AnalyzedElementType::Simple(*simple_type),
+                        default_value: default_value.as_deref(),
+                        occurrence,
+                        validation,
+                        estimated_offset: offset,
+                        estimated_width: width,
+                    },
                 );
                 self.record_element_info(info);
             }
@@ -555,12 +570,14 @@ impl SchemaAnalysis {
                 let info = Self::extract_element_info(
                     schema,
                     term,
-                    AnalyzedElementType::Complex(*child_id),
-                    default_value.as_deref(),
-                    occurrence,
-                    validation,
-                    offset,
-                    width,
+                    ElementExtractSpec {
+                        element_type: AnalyzedElementType::Complex(*child_id),
+                        default_value: default_value.as_deref(),
+                        occurrence,
+                        validation,
+                        estimated_offset: offset,
+                        estimated_width: width,
+                    },
                 );
                 self.record_element_info(info);
 
@@ -691,10 +708,7 @@ impl SchemaAnalysis {
     /// # Normative References
     ///
     /// - [DFDL 1.0 §12.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570150) (`dfdl:length`, `dfdl:lengthKind`, and `dfdl:lengthUnits`)
-    fn estimate_element_width(
-        term: &SemanticTerm,
-        simple_type: Option<DfdlSimpleType>,
-    ) -> usize {
+    fn estimate_element_width(term: &SemanticTerm, simple_type: Option<DfdlSimpleType>) -> usize {
         // 1. Prefer exact SIR static bit-length analysis when positive.
         if let Some(bits) = term.analysis.bit_length.exact().filter(|&b| b > 0) {
             return bits.div_ceil(8);
@@ -711,12 +725,16 @@ impl SchemaAnalysis {
         }
         // 4. Default byte widths by XSD/DFDL simple type when no static explicit length is known.
         match simple_type {
-            Some(DfdlSimpleType::Boolean | DfdlSimpleType::Byte | DfdlSimpleType::UnsignedByte) => 1,
+            Some(DfdlSimpleType::Boolean | DfdlSimpleType::Byte | DfdlSimpleType::UnsignedByte) => {
+                1
+            }
             Some(DfdlSimpleType::Short | DfdlSimpleType::UnsignedShort) => 2,
             Some(DfdlSimpleType::Int | DfdlSimpleType::UnsignedInt | DfdlSimpleType::Float) => 4,
             Some(DfdlSimpleType::Long | DfdlSimpleType::UnsignedLong | DfdlSimpleType::Double) => 8,
             Some(
-                DfdlSimpleType::Decimal | DfdlSimpleType::Integer | DfdlSimpleType::NonNegativeInteger,
+                DfdlSimpleType::Decimal
+                | DfdlSimpleType::Integer
+                | DfdlSimpleType::NonNegativeInteger,
             ) => 8,
             Some(DfdlSimpleType::String | DfdlSimpleType::HexBinary) => 4,
             Some(DfdlSimpleType::Time | DfdlSimpleType::Date | DfdlSimpleType::DateTime) => 8,
@@ -746,17 +764,19 @@ impl SchemaAnalysis {
     /// - [DFDL 1.0 §12](https://daffodil.apache.org/docs/dfdl/#_Toc62570143) (Framing, Initiators, Terminators, Length)
     /// - [DFDL 1.0 §16](https://daffodil.apache.org/docs/dfdl/#_Toc62570198) (Occurrences)
     /// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/) (Simple Type Facets)
-    #[allow(clippy::too_many_arguments)]
     fn extract_element_info(
         schema: &SemanticSchema,
         term: &SemanticTerm,
-        element_type: AnalyzedElementType,
-        default_value: Option<&DfdlValue>,
-        occurrence: &OccurrencePlan,
-        validation: &CompiledValidationPlan,
-        estimated_offset: usize,
-        estimated_width: usize,
+        spec: ElementExtractSpec<'_>,
     ) -> ElementFieldInfo {
+        let ElementExtractSpec {
+            element_type,
+            default_value,
+            occurrence,
+            validation,
+            estimated_offset,
+            estimated_width,
+        } = spec;
         let constraints = validation.constraints.as_ref();
         // Convert fixed bit lengths to whole bytes (ceil); preserve fixed character lengths verbatim.
         let length = match term.framing.content_boundary {
@@ -776,11 +796,13 @@ impl SchemaAnalysis {
             default_value: default_value.cloned(),
             length,
             // Format parsed AST for dynamic length expressions, or fall back to symbolic `expr#<id>`.
-            length_expr: schema.term_expr_entry(term.id, ExprOrigin::Length).map(|e| {
-                e.ast
-                    .as_ref()
-                    .map_or_else(|| format!("expr#{}", e.id.0), |ast| format!("{ast:?}"))
-            }),
+            length_expr: schema
+                .term_expr_entry(term.id, ExprOrigin::Length)
+                .map(|e| {
+                    e.ast
+                        .as_ref()
+                        .map_or_else(|| format!("expr#{}", e.id.0), |ast| format!("{ast:?}"))
+                }),
             length_kind: term.framing.length_kind,
             initiator: schema
                 .static_delim_raw(term.framing.initiator)
@@ -842,7 +864,7 @@ mod tests {
                 </xs:complexType>
             </xs:element>
         </xs:schema>"#;
-        let sch = dfdl_schema::SchemaCompiler::new()
+        let sch = dfdl_schema::SchemaCompiler::compat()
             .compile_str(xsd)
             .expect("compile schema");
 
@@ -853,11 +875,17 @@ mod tests {
         // the `GroupRef` element `wide` (16 bits) resolves to an estimated byte width of 2.
         assert_eq!(analysis.choice_branches.len(), 2);
         assert_eq!(
-            analysis.choice_branches.first().and_then(|b| b.branch_key.as_deref()),
+            analysis
+                .choice_branches
+                .first()
+                .and_then(|b| b.branch_key.as_deref()),
             Some("1")
         );
         assert_eq!(
-            analysis.choice_branches.get(1).and_then(|b| b.branch_key.as_deref()),
+            analysis
+                .choice_branches
+                .get(1)
+                .and_then(|b| b.branch_key.as_deref()),
             Some("10")
         );
         let wide = analysis

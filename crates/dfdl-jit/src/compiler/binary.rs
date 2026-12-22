@@ -46,8 +46,9 @@
 //!   host register order.
 //! - **Safe sub-byte windowing**: Unaligned bitfield emitters check `min_wire_bytes` so word
 //!   loads and read-modify-write stores never cross the end of an exact-sized buffer.
-//! - **Canonical booleans**: `DfdlSimpleType::Boolean` occupies 1 host byte (`dst_size == 1`)
-//!   and normalizes any non-zero representation to `1u8` and zero to `0u8`.
+//! - **Canonical booleans**: `DfdlSimpleType::Boolean` occupies 1 host byte (`dst_size == 1`);
+//!   decoding normalizes any non-zero representation to `1u8`, and encoding serializes non-zero
+//!   as all-1-bits (`!0 & mask`) per DFDL 1.0 §13.10 (`binaryBooleanTrueRep=""`).
 //!
 //! # Normative References
 //!
@@ -96,8 +97,9 @@ use super::unaligned_mem_flags;
 #[inline]
 fn offset_i32(offset: usize, label: &str) -> JitResult<i32> {
     // Reject offsets exceeding `i32::MAX` so Cranelift immediate displacements never wrap.
-    i32::try_from(offset)
-        .map_err(|_| JitError::CompilationFailed(format!("JIT {label} offset {offset} overflows i32")))
+    i32::try_from(offset).map_err(|_| {
+        JitError::CompilationFailed(format!("JIT {label} offset {offset} overflows i32"))
+    })
 }
 
 /// Sign-extends an extracted `wire_bit_length`-wide integer within `reg_type` when `field.is_signed`.
@@ -295,12 +297,30 @@ fn store_decoded_scalar(
     Ok(())
 }
 
+/// Converts any non-zero integer value of `src_type` to all-1-bits (`-1`, i.e. `!0 & mask`)
+/// of `target_type`, or `0` to `0`.
+///
+/// Matches DFDL 1.0 §13.10 and `encode_binary_boolean_bits` when `binaryBooleanTrueRep=""`
+/// and `binaryBooleanFalseRep="0"`. Sub-byte emitters mask the returned value to `bits`.
+fn nonzero_to_all_ones(
+    bcx: &mut FunctionBuilder,
+    val: Value,
+    src_type: types::Type,
+    target_type: types::Type,
+) -> Value {
+    let zero_src = bcx.ins().iconst(src_type, 0);
+    let cmp = bcx.ins().icmp(IntCC::NotEqual, val, zero_src);
+    let all_ones = bcx.ins().iconst(target_type, -1);
+    let zero_dst = bcx.ins().iconst(target_type, 0);
+    bcx.ins().select(cmp, all_ones, zero_dst)
+}
+
 /// Loads a host scalar from `src + field.dst_offset` and converts it to `target_type`.
 ///
 /// Used by both bitfield and byte-aligned encoding paths to read a host record field of width
 /// `field.dst_size` (`1`, `2`, `4`, or `8` bytes) and normalize it to `target_type` in host
 /// byte order. `DfdlSimpleType::Boolean` fields are validated to `dst_size == 1` and normalized
-/// to `0` or `1` before zero-extension.
+/// to `0` or all-1-bits (`!0 & mask`).
 ///
 /// # Arguments
 ///
@@ -338,7 +358,7 @@ fn load_encoded_scalar(
     target_type: types::Type,
 ) -> JitResult<Value> {
     let src_offset = offset_i32(field.dst_offset, "src")?;
-    // Normalize host booleans to canonical `0` or `1` so non-1 truthy bytes encode cleanly.
+    // Encode host booleans as `0` or all-1s (`!0 & mask`) per DFDL §13.10 (`JIT-3`).
     if field.simple_type == DfdlSimpleType::Boolean {
         if field.dst_size != 1 {
             return Err(JitError::CompilationFailed(format!(
@@ -346,18 +366,17 @@ fn load_encoded_scalar(
                 field.dst_size, field.name
             )));
         }
-        let v = bcx.ins().load(types::I8, unaligned_mem_flags(), src, src_offset);
-        let b = nonzero_to_bool_i8(bcx, v, types::I8);
-        return Ok(if target_type == types::I8 {
-            b
-        } else {
-            bcx.ins().uextend(target_type, b)
-        });
+        let v = bcx
+            .ins()
+            .load(types::I8, unaligned_mem_flags(), src, src_offset);
+        return Ok(nonzero_to_all_ones(bcx, v, types::I8, target_type));
     }
     // Load according to host slot size and adapt to `target_type` (callers mask bitfields as needed).
     let raw = match field.dst_size {
         1 => {
-            let v = bcx.ins().load(types::I8, unaligned_mem_flags(), src, src_offset);
+            let v = bcx
+                .ins()
+                .load(types::I8, unaligned_mem_flags(), src, src_offset);
             if target_type == types::I8 {
                 v
             } else {
@@ -367,7 +386,9 @@ fn load_encoded_scalar(
         }
         2 => {
             // Load 16-bit host slot; bitfield callers mask to `wire_bit_length`, so `uextend` suffices.
-            let v = bcx.ins().load(types::I16, unaligned_mem_flags(), src, src_offset);
+            let v = bcx
+                .ins()
+                .load(types::I16, unaligned_mem_flags(), src, src_offset);
             if target_type == types::I16 {
                 v
             } else if target_type.bits() < 16 {
@@ -379,7 +400,9 @@ fn load_encoded_scalar(
         }
         4 => {
             // Load 32-bit host slot (int32, uint32, or f32 raw bits) and adapt to `target_type`.
-            let v = bcx.ins().load(types::I32, unaligned_mem_flags(), src, src_offset);
+            let v = bcx
+                .ins()
+                .load(types::I32, unaligned_mem_flags(), src, src_offset);
             if target_type == types::I32 {
                 v
             } else if target_type.bits() < 32 {
@@ -390,7 +413,9 @@ fn load_encoded_scalar(
             }
         }
         8 => {
-            let v = bcx.ins().load(types::I64, unaligned_mem_flags(), src, src_offset);
+            let v = bcx
+                .ins()
+                .load(types::I64, unaligned_mem_flags(), src, src_offset);
             if target_type == types::I64 {
                 v
             } else {
@@ -406,6 +431,53 @@ fn load_encoded_scalar(
         }
     };
     Ok(raw)
+}
+
+/// Validated fused sub-byte bitfield group descriptor passed to decode/encode emitters.
+pub(super) struct FusedBitfieldGroup<'a> {
+    pub(super) start_byte: usize,
+    pub(super) word_bytes: usize,
+    pub(super) byte_order: ByteOrder,
+    pub(super) fields: &'a [JitFieldMeta],
+    pub(super) min_wire_bytes: usize,
+}
+
+/// Defense-in-depth bounds check ensuring a fused bitfield window and every member field
+/// remain strictly within `[0..min_wire_bytes]` and `[start_byte * 8 .. (start_byte + word_bytes) * 8]`.
+fn validate_fused_bitfield_bounds(group: &FusedBitfieldGroup<'_>) -> JitResult<()> {
+    let end_byte = group
+        .start_byte
+        .checked_add(group.word_bytes)
+        .ok_or_else(|| {
+            JitError::CompilationFailed("fused bitfield wire span overflows usize".into())
+        })?;
+    if end_byte > group.min_wire_bytes {
+        return Err(JitError::CompilationFailed(format!(
+            "fused bitfield window [{}..{end_byte}] exceeds min_wire_bytes ({})",
+            group.start_byte, group.min_wire_bytes
+        )));
+    }
+    let window_start_bit = group.start_byte.checked_mul(8).ok_or_else(|| {
+        JitError::CompilationFailed("fused bitfield start bit overflows usize".into())
+    })?;
+    let window_end_bit = end_byte.checked_mul(8).ok_or_else(|| {
+        JitError::CompilationFailed("fused bitfield end bit overflows usize".into())
+    })?;
+    for field in group.fields {
+        let field_end_bit = field
+            .wire_bit_offset
+            .checked_add(field.wire_bit_length)
+            .ok_or_else(|| {
+                JitError::CompilationFailed("fused bitfield member end bit overflows usize".into())
+            })?;
+        if field.wire_bit_offset < window_start_bit || field_end_bit > window_end_bit {
+            return Err(JitError::CompilationFailed(format!(
+                "fused bitfield member '{}' [{}, {}) escapes window [{window_start_bit}, {window_end_bit})",
+                field.name, field.wire_bit_offset, field_end_bit
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Emits fused sub-byte bitfield extraction from a single register load.
@@ -450,11 +522,16 @@ pub(super) fn emit_decode_fused_bitfields(
     bcx: &mut FunctionBuilder,
     src: Value,
     dst: Value,
-    start_byte: usize,
-    word_bytes: usize,
-    byte_order: ByteOrder,
-    fields: &[JitFieldMeta],
+    group: &FusedBitfieldGroup<'_>,
 ) -> JitResult<()> {
+    validate_fused_bitfield_bounds(group)?;
+    let FusedBitfieldGroup {
+        start_byte,
+        word_bytes,
+        byte_order,
+        fields,
+        ..
+    } = *group;
     // Byte-swap multi-byte wire words whenever wire endianness opposes host endianness.
     let needs_bswap = (byte_order == ByteOrder::BigEndian && cfg!(target_endian = "little"))
         || (byte_order == ByteOrder::LittleEndian && cfg!(target_endian = "big"));
@@ -463,13 +540,19 @@ pub(super) fn emit_decode_fused_bitfields(
     match word_bytes {
         1 => {
             // Single-byte window: no bswap needed; widen to I32 for uniform shift/mask arithmetic.
-            let byte = bcx.ins().load(types::I8, unaligned_mem_flags(), src, start_offset);
+            let byte = bcx
+                .ins()
+                .load(types::I8, unaligned_mem_flags(), src, start_offset);
             let ext = bcx.ins().uextend(types::I32, byte);
             for field in fields {
                 // Convert stream bit offset to 0-based MSB-first offset within this byte, then
                 // compute right-shift to align the field's LSB with bit 0.
-                let bit_in_byte = (field.wire_bit_offset.saturating_sub(start_byte.saturating_mul(8))) as u32;
-                let shift = 8u32.saturating_sub(bit_in_byte.saturating_add(field.wire_bit_length as u32));
+                let bit_in_byte = (field
+                    .wire_bit_offset
+                    .saturating_sub(start_byte.saturating_mul(8)))
+                    as u32;
+                let shift =
+                    8u32.saturating_sub(bit_in_byte.saturating_add(field.wire_bit_length as u32));
                 // Right-shift away trailing bits, mask to `wire_bit_length`, sign-extend, and store.
                 let shift_val = bcx.ins().iconst(types::I32, shift as i64);
                 let shifted = bcx.ins().ushr(ext, shift_val);
@@ -482,7 +565,9 @@ pub(super) fn emit_decode_fused_bitfields(
         }
         2 => {
             // Two-byte window: normalize word endianness once, then extract all member fields in I32.
-            let mut word = bcx.ins().load(types::I16, unaligned_mem_flags(), src, start_offset);
+            let mut word = bcx
+                .ins()
+                .load(types::I16, unaligned_mem_flags(), src, start_offset);
             if needs_bswap {
                 word = bcx.ins().bswap(word);
             }
@@ -490,8 +575,12 @@ pub(super) fn emit_decode_fused_bitfields(
             let ext = bcx.ins().uextend(types::I32, word);
             for field in fields {
                 // Right-shift count places the target field's LSB at bit 0 of the 16-bit window.
-                let bit_in_word = (field.wire_bit_offset.saturating_sub(start_byte.saturating_mul(8))) as u32;
-                let shift = 16u32.saturating_sub(bit_in_word.saturating_add(field.wire_bit_length as u32));
+                let bit_in_word = (field
+                    .wire_bit_offset
+                    .saturating_sub(start_byte.saturating_mul(8)))
+                    as u32;
+                let shift =
+                    16u32.saturating_sub(bit_in_word.saturating_add(field.wire_bit_length as u32));
                 let shift_val = bcx.ins().iconst(types::I32, shift as i64);
                 let shifted = bcx.ins().ushr(ext, shift_val);
                 // Isolate the `wire_bit_length` low bits and sign-extend if the DFDL type is signed.
@@ -504,14 +593,20 @@ pub(super) fn emit_decode_fused_bitfields(
         }
         4 => {
             // Four-byte window: native 32-bit register load + optional bswap covers up to 32-bit fields.
-            let mut word = bcx.ins().load(types::I32, unaligned_mem_flags(), src, start_offset);
+            let mut word = bcx
+                .ins()
+                .load(types::I32, unaligned_mem_flags(), src, start_offset);
             if needs_bswap {
                 word = bcx.ins().bswap(word);
             }
             for field in fields {
                 // Compute MSB-first bit offset within the 32-bit word and right-shift to bit 0.
-                let bit_in_word = (field.wire_bit_offset.saturating_sub(start_byte.saturating_mul(8))) as u32;
-                let shift = 32u32.saturating_sub(bit_in_word.saturating_add(field.wire_bit_length as u32));
+                let bit_in_word = (field
+                    .wire_bit_offset
+                    .saturating_sub(start_byte.saturating_mul(8)))
+                    as u32;
+                let shift =
+                    32u32.saturating_sub(bit_in_word.saturating_add(field.wire_bit_length as u32));
                 let shift_val = bcx.ins().iconst(types::I32, shift as i64);
                 let shifted = bcx.ins().ushr(word, shift_val);
                 // Compute mask in u64 first so `wire_bit_length == 32` does not overflow u32 shift.
@@ -525,14 +620,20 @@ pub(super) fn emit_decode_fused_bitfields(
         }
         8 => {
             // Eight-byte window: native 64-bit register load + optional bswap covers up to 64-bit fields.
-            let mut word = bcx.ins().load(types::I64, unaligned_mem_flags(), src, start_offset);
+            let mut word = bcx
+                .ins()
+                .load(types::I64, unaligned_mem_flags(), src, start_offset);
             if needs_bswap {
                 word = bcx.ins().bswap(word);
             }
             for field in fields {
                 // Compute MSB-first bit offset within the 64-bit word and shift field to bit 0.
-                let bit_in_word = (field.wire_bit_offset.saturating_sub(start_byte.saturating_mul(8))) as u32;
-                let shift = 64u32.saturating_sub(bit_in_word.saturating_add(field.wire_bit_length as u32));
+                let bit_in_word = (field
+                    .wire_bit_offset
+                    .saturating_sub(start_byte.saturating_mul(8)))
+                    as u32;
+                let shift =
+                    64u32.saturating_sub(bit_in_word.saturating_add(field.wire_bit_length as u32));
                 let shift_val = bcx.ins().iconst(types::I64, shift as i64);
                 let shifted = bcx.ins().ushr(word, shift_val);
                 // Guard against `1u64 << 64` shift overflow for full-width 64-bit fields.
@@ -600,11 +701,16 @@ pub(super) fn emit_encode_fused_bitfields(
     bcx: &mut FunctionBuilder,
     src: Value,
     dst: Value,
-    start_byte: usize,
-    word_bytes: usize,
-    byte_order: ByteOrder,
-    fields: &[JitFieldMeta],
+    group: &FusedBitfieldGroup<'_>,
 ) -> JitResult<()> {
+    validate_fused_bitfield_bounds(group)?;
+    let FusedBitfieldGroup {
+        start_byte,
+        word_bytes,
+        byte_order,
+        fields,
+        ..
+    } = *group;
     // Byte-swap on load and again before store when wire endianness differs from host.
     let needs_bswap = (byte_order == ByteOrder::BigEndian && cfg!(target_endian = "little"))
         || (byte_order == ByteOrder::LittleEndian && cfg!(target_endian = "big"));
@@ -613,13 +719,19 @@ pub(super) fn emit_encode_fused_bitfields(
     match word_bytes {
         1 => {
             // Load pre-existing wire byte to preserve any unowned/padding bits outside `fields`.
-            let existing = bcx.ins().load(types::I8, unaligned_mem_flags(), dst, start_offset);
+            let existing = bcx
+                .ins()
+                .load(types::I8, unaligned_mem_flags(), dst, start_offset);
             let mut acc = bcx.ins().uextend(types::I32, existing);
 
             for field in fields {
                 // Compute 0-based MSB-first position inside the byte and clear its lane in `acc`.
-                let bit_in_byte = (field.wire_bit_offset.saturating_sub(start_byte.saturating_mul(8))) as u32;
-                let shift = 8u32.saturating_sub(bit_in_byte.saturating_add(field.wire_bit_length as u32));
+                let bit_in_byte = (field
+                    .wire_bit_offset
+                    .saturating_sub(start_byte.saturating_mul(8)))
+                    as u32;
+                let shift =
+                    8u32.saturating_sub(bit_in_byte.saturating_add(field.wire_bit_length as u32));
                 let mask = (1u32 << field.wire_bit_length).saturating_sub(1);
                 // Restrict inverted clear mask to low 8 bits so upper I32 lanes remain clear.
                 let clear_mask = (!(mask << shift)) & 0xFF;
@@ -637,11 +749,14 @@ pub(super) fn emit_encode_fused_bitfields(
 
             // Commit the accumulated byte back to `dst` in one store.
             let final_b = bcx.ins().ireduce(types::I8, acc);
-            bcx.ins().store(unaligned_mem_flags(), final_b, dst, start_offset);
+            bcx.ins()
+                .store(unaligned_mem_flags(), final_b, dst, start_offset);
         }
         2 => {
             // Load existing 16-bit wire word and normalize to host bit-order before patching fields.
-            let mut existing = bcx.ins().load(types::I16, unaligned_mem_flags(), dst, start_offset);
+            let mut existing = bcx
+                .ins()
+                .load(types::I16, unaligned_mem_flags(), dst, start_offset);
             if needs_bswap {
                 existing = bcx.ins().bswap(existing);
             }
@@ -649,8 +764,12 @@ pub(super) fn emit_encode_fused_bitfields(
 
             for field in fields {
                 // Zero out the target bit-lane in `acc` before inserting the new field value.
-                let bit_in_word = (field.wire_bit_offset.saturating_sub(start_byte.saturating_mul(8))) as u32;
-                let shift = 16u32.saturating_sub(bit_in_word.saturating_add(field.wire_bit_length as u32));
+                let bit_in_word = (field
+                    .wire_bit_offset
+                    .saturating_sub(start_byte.saturating_mul(8)))
+                    as u32;
+                let shift =
+                    16u32.saturating_sub(bit_in_word.saturating_add(field.wire_bit_length as u32));
                 let mask = (1u32 << field.wire_bit_length).saturating_sub(1);
                 // Restrict clear mask to the 16-bit window.
                 let clear_mask = (!(mask << shift)) & 0xFFFF;
@@ -671,11 +790,14 @@ pub(super) fn emit_encode_fused_bitfields(
             if needs_bswap {
                 final_w = bcx.ins().bswap(final_w);
             }
-            bcx.ins().store(unaligned_mem_flags(), final_w, dst, start_offset);
+            bcx.ins()
+                .store(unaligned_mem_flags(), final_w, dst, start_offset);
         }
         4 => {
             // Load existing 32-bit wire word and normalize endianness prior to register accumulation.
-            let mut existing = bcx.ins().load(types::I32, unaligned_mem_flags(), dst, start_offset);
+            let mut existing = bcx
+                .ins()
+                .load(types::I32, unaligned_mem_flags(), dst, start_offset);
             if needs_bswap {
                 existing = bcx.ins().bswap(existing);
             }
@@ -683,8 +805,12 @@ pub(super) fn emit_encode_fused_bitfields(
 
             for field in fields {
                 // Compute lane shift within the 32-bit accumulator and clear previous bits in that lane.
-                let bit_in_word = (field.wire_bit_offset.saturating_sub(start_byte.saturating_mul(8))) as u32;
-                let shift = 32u32.saturating_sub(bit_in_word.saturating_add(field.wire_bit_length as u32));
+                let bit_in_word = (field
+                    .wire_bit_offset
+                    .saturating_sub(start_byte.saturating_mul(8)))
+                    as u32;
+                let shift =
+                    32u32.saturating_sub(bit_in_word.saturating_add(field.wire_bit_length as u32));
                 // Build mask in u64 so 32-bit fields do not overflow shift.
                 let mask = (1u64 << field.wire_bit_length).saturating_sub(1) as u32;
                 let clear_mask = !(mask << shift);
@@ -704,11 +830,14 @@ pub(super) fn emit_encode_fused_bitfields(
             if needs_bswap {
                 acc = bcx.ins().bswap(acc);
             }
-            bcx.ins().store(unaligned_mem_flags(), acc, dst, start_offset);
+            bcx.ins()
+                .store(unaligned_mem_flags(), acc, dst, start_offset);
         }
         8 => {
             // Load existing 64-bit wire word and normalize endianness prior to register accumulation.
-            let mut existing = bcx.ins().load(types::I64, unaligned_mem_flags(), dst, start_offset);
+            let mut existing = bcx
+                .ins()
+                .load(types::I64, unaligned_mem_flags(), dst, start_offset);
             if needs_bswap {
                 existing = bcx.ins().bswap(existing);
             }
@@ -716,8 +845,12 @@ pub(super) fn emit_encode_fused_bitfields(
 
             for field in fields {
                 // Compute lane shift within the 64-bit accumulator and clear target lane.
-                let bit_in_word = (field.wire_bit_offset.saturating_sub(start_byte.saturating_mul(8))) as u32;
-                let shift = 64u32.saturating_sub(bit_in_word.saturating_add(field.wire_bit_length as u32));
+                let bit_in_word = (field
+                    .wire_bit_offset
+                    .saturating_sub(start_byte.saturating_mul(8)))
+                    as u32;
+                let shift =
+                    64u32.saturating_sub(bit_in_word.saturating_add(field.wire_bit_length as u32));
                 // Guard against shift overflow for full 64-bit fields.
                 let mask = if field.wire_bit_length == 64 {
                     u64::MAX
@@ -741,7 +874,8 @@ pub(super) fn emit_encode_fused_bitfields(
             if needs_bswap {
                 acc = bcx.ins().bswap(acc);
             }
-            bcx.ins().store(unaligned_mem_flags(), acc, dst, start_offset);
+            bcx.ins()
+                .store(unaligned_mem_flags(), acc, dst, start_offset);
         }
         other => {
             // Reject unsupported fused window widths; optimizer only emits 1/2/4/8-byte windows.
@@ -823,12 +957,16 @@ pub(super) fn emit_decode_field(
         match byte_len {
             1 => {
                 // 1-byte scalar: endianness-invariant load directly into `store_decoded_scalar`.
-                let val = bcx.ins().load(types::I8, unaligned_mem_flags(), src, byte_offset);
+                let val = bcx
+                    .ins()
+                    .load(types::I8, unaligned_mem_flags(), src, byte_offset);
                 store_decoded_scalar(bcx, dst, field, val, types::I8)?;
             }
             2 => {
                 // 2-byte scalar: load I16, byte-swap when wire order differs from host, then store.
-                let mut val = bcx.ins().load(types::I16, unaligned_mem_flags(), src, byte_offset);
+                let mut val = bcx
+                    .ins()
+                    .load(types::I16, unaligned_mem_flags(), src, byte_offset);
                 if needs_bswap {
                     val = bcx.ins().bswap(val);
                 }
@@ -836,7 +974,9 @@ pub(super) fn emit_decode_field(
             }
             4 => {
                 // 4-byte scalar (int32 / uint32 / float32): load I32, normalize byte order, store.
-                let mut val = bcx.ins().load(types::I32, unaligned_mem_flags(), src, byte_offset);
+                let mut val = bcx
+                    .ins()
+                    .load(types::I32, unaligned_mem_flags(), src, byte_offset);
                 if needs_bswap {
                     val = bcx.ins().bswap(val);
                 }
@@ -844,7 +984,9 @@ pub(super) fn emit_decode_field(
             }
             8 => {
                 // 8-byte scalar (int64 / uint64 / float64): load I64, normalize byte order, store.
-                let mut val = bcx.ins().load(types::I64, unaligned_mem_flags(), src, byte_offset);
+                let mut val = bcx
+                    .ins()
+                    .load(types::I64, unaligned_mem_flags(), src, byte_offset);
                 if needs_bswap {
                     val = bcx.ins().bswap(val);
                 }
@@ -869,7 +1011,9 @@ pub(super) fn emit_decode_field(
 
         if span_bits <= 8 && avail_bytes >= 1 {
             // Bitfield resides completely within a single wire byte.
-            let byte = bcx.ins().load(types::I8, unaligned_mem_flags(), src, start_byte);
+            let byte = bcx
+                .ins()
+                .load(types::I8, unaligned_mem_flags(), src, start_byte);
             let ext = bcx.ins().uextend(types::I32, byte);
             // Right-shift away trailing bits, mask to `wire_bit_length`, and sign-extend if signed.
             let shift = 8u32.saturating_sub(span_bits);
@@ -882,7 +1026,9 @@ pub(super) fn emit_decode_field(
             store_decoded_scalar(bcx, dst, field, val, types::I32)?;
         } else if span_bits <= 16 && avail_bytes >= 2 {
             // Bitfield spans at most 2 bytes and `src` has >= 2 bytes available from `start_byte`.
-            let mut word = bcx.ins().load(types::I16, unaligned_mem_flags(), src, start_byte);
+            let mut word = bcx
+                .ins()
+                .load(types::I16, unaligned_mem_flags(), src, start_byte);
             if needs_bswap {
                 word = bcx.ins().bswap(word);
             }
@@ -898,7 +1044,9 @@ pub(super) fn emit_decode_field(
             store_decoded_scalar(bcx, dst, field, val, types::I32)?;
         } else if span_bits <= 32 && avail_bytes >= 4 {
             // Load 32-bit word enclosing the bitfield
-            let mut word = bcx.ins().load(types::I32, unaligned_mem_flags(), src, start_byte);
+            let mut word = bcx
+                .ins()
+                .load(types::I32, unaligned_mem_flags(), src, start_byte);
             if needs_bswap {
                 word = bcx.ins().bswap(word);
             }
@@ -915,7 +1063,9 @@ pub(super) fn emit_decode_field(
             store_decoded_scalar(bcx, dst, field, val, types::I32)?;
         } else if avail_bytes >= 8 {
             // 64-bit enclosing word
-            let mut word = bcx.ins().load(types::I64, unaligned_mem_flags(), src, start_byte);
+            let mut word = bcx
+                .ins()
+                .load(types::I64, unaligned_mem_flags(), src, start_byte);
             if needs_bswap {
                 word = bcx.ins().bswap(word);
             }
@@ -943,8 +1093,12 @@ pub(super) fn emit_decode_field(
                 // Guard against signed `i32` displacement overflow when stepping across `span_bytes`.
                 let byte_off = start_byte
                     .checked_add(offset_i32(i, "bitfield span")?)
-                    .ok_or_else(|| JitError::CompilationFailed("bitfield offset overflow".into()))?;
-                let b = bcx.ins().load(types::I8, unaligned_mem_flags(), src, byte_off);
+                    .ok_or_else(|| {
+                        JitError::CompilationFailed("bitfield offset overflow".into())
+                    })?;
+                let b = bcx
+                    .ins()
+                    .load(types::I8, unaligned_mem_flags(), src, byte_off);
                 let b64 = bcx.ins().uextend(types::I64, b);
                 let shl = bcx.ins().ishl(acc, eight);
                 acc = bcx.ins().bor(shl, b64);
@@ -1039,7 +1193,8 @@ pub(super) fn emit_encode_field(
             1 => {
                 // 1-byte scalar: load/normalize from host slot and write straight to wire.
                 let val = load_encoded_scalar(bcx, src, field, types::I8)?;
-                bcx.ins().store(unaligned_mem_flags(), val, dst, byte_offset);
+                bcx.ins()
+                    .store(unaligned_mem_flags(), val, dst, byte_offset);
             }
             2 => {
                 // 2-byte scalar: load I16, byte-swap to target wire endianness if required, store.
@@ -1047,7 +1202,8 @@ pub(super) fn emit_encode_field(
                 if needs_bswap {
                     val = bcx.ins().bswap(val);
                 }
-                bcx.ins().store(unaligned_mem_flags(), val, dst, byte_offset);
+                bcx.ins()
+                    .store(unaligned_mem_flags(), val, dst, byte_offset);
             }
             4 => {
                 // 4-byte scalar: load I32, byte-swap to target wire endianness if required, store.
@@ -1055,7 +1211,8 @@ pub(super) fn emit_encode_field(
                 if needs_bswap {
                     val = bcx.ins().bswap(val);
                 }
-                bcx.ins().store(unaligned_mem_flags(), val, dst, byte_offset);
+                bcx.ins()
+                    .store(unaligned_mem_flags(), val, dst, byte_offset);
             }
             8 => {
                 // 8-byte scalar: load I64, byte-swap to target wire endianness if required, store.
@@ -1063,7 +1220,8 @@ pub(super) fn emit_encode_field(
                 if needs_bswap {
                     val = bcx.ins().bswap(val);
                 }
-                bcx.ins().store(unaligned_mem_flags(), val, dst, byte_offset);
+                bcx.ins()
+                    .store(unaligned_mem_flags(), val, dst, byte_offset);
             }
             other => {
                 // Arbitrary-length byte-aligned blobs copy straight from `src + src_offset` to `dst + byte_offset`:
@@ -1084,7 +1242,9 @@ pub(super) fn emit_encode_field(
 
         if span_bits <= 8 && avail_bytes >= 1 {
             // Single-byte read-modify-write: preserve sibling bits in the same byte.
-            let existing = bcx.ins().load(types::I8, unaligned_mem_flags(), dst, start_byte);
+            let existing = bcx
+                .ins()
+                .load(types::I8, unaligned_mem_flags(), dst, start_byte);
             let ext_existing = bcx.ins().uextend(types::I32, existing);
             // Clear only `[shift .. shift + wire_bit_length)` inside the low byte.
             let shift = 8u32.saturating_sub(span_bits);
@@ -1101,10 +1261,13 @@ pub(super) fn emit_encode_field(
             let shifted = bcx.ins().ishl(masked, shift_val);
             let combined = bcx.ins().bor(cleared, shifted);
             let final_b = bcx.ins().ireduce(types::I8, combined);
-            bcx.ins().store(unaligned_mem_flags(), final_b, dst, start_byte);
+            bcx.ins()
+                .store(unaligned_mem_flags(), final_b, dst, start_byte);
         } else if span_bits <= 16 && avail_bytes >= 2 {
             // 16-bit enclosing read-modify-write with endianness normalization around patching.
-            let mut existing = bcx.ins().load(types::I16, unaligned_mem_flags(), dst, start_byte);
+            let mut existing = bcx
+                .ins()
+                .load(types::I16, unaligned_mem_flags(), dst, start_byte);
             if needs_bswap {
                 existing = bcx.ins().bswap(existing);
             }
@@ -1127,10 +1290,13 @@ pub(super) fn emit_encode_field(
             if needs_bswap {
                 final_w = bcx.ins().bswap(final_w);
             }
-            bcx.ins().store(unaligned_mem_flags(), final_w, dst, start_byte);
+            bcx.ins()
+                .store(unaligned_mem_flags(), final_w, dst, start_byte);
         } else if span_bits <= 32 && avail_bytes >= 4 {
             // 32-bit enclosing read-modify-write.
-            let mut existing = bcx.ins().load(types::I32, unaligned_mem_flags(), dst, start_byte);
+            let mut existing = bcx
+                .ins()
+                .load(types::I32, unaligned_mem_flags(), dst, start_byte);
             if needs_bswap {
                 existing = bcx.ins().bswap(existing);
             }
@@ -1151,10 +1317,13 @@ pub(super) fn emit_encode_field(
             if needs_bswap {
                 combined = bcx.ins().bswap(combined);
             }
-            bcx.ins().store(unaligned_mem_flags(), combined, dst, start_byte);
+            bcx.ins()
+                .store(unaligned_mem_flags(), combined, dst, start_byte);
         } else if avail_bytes >= 8 {
             // 64-bit enclosing read-modify-write when at least 8 bytes remain in `dst`.
-            let mut existing = bcx.ins().load(types::I64, unaligned_mem_flags(), dst, start_byte);
+            let mut existing = bcx
+                .ins()
+                .load(types::I64, unaligned_mem_flags(), dst, start_byte);
             if needs_bswap {
                 existing = bcx.ins().bswap(existing);
             }
@@ -1179,7 +1348,8 @@ pub(super) fn emit_encode_field(
             if needs_bswap {
                 combined = bcx.ins().bswap(combined);
             }
-            bcx.ins().store(unaligned_mem_flags(), combined, dst, start_byte);
+            bcx.ins()
+                .store(unaligned_mem_flags(), combined, dst, start_byte);
         } else {
             // Byte-by-byte fallback near the end of an exact-sized wire buffer: read `span_bytes`
             // big-endian into `I64`, patch the target bits, then store each byte MSB-first.
@@ -1189,8 +1359,12 @@ pub(super) fn emit_encode_field(
                 // Step byte-by-byte within `[start_byte .. start_byte + span_bytes)` without overrunning `dst`.
                 let byte_off = start_byte
                     .checked_add(offset_i32(i, "bitfield span")?)
-                    .ok_or_else(|| JitError::CompilationFailed("bitfield offset overflow".into()))?;
-                let b = bcx.ins().load(types::I8, unaligned_mem_flags(), dst, byte_off);
+                    .ok_or_else(|| {
+                        JitError::CompilationFailed("bitfield offset overflow".into())
+                    })?;
+                let b = bcx
+                    .ins()
+                    .load(types::I8, unaligned_mem_flags(), dst, byte_off);
                 let b64 = bcx.ins().uextend(types::I64, b);
                 let shl = bcx.ins().ishl(existing, eight);
                 existing = bcx.ins().bor(shl, b64);
@@ -1227,8 +1401,11 @@ pub(super) fn emit_encode_field(
                 let byte_u8 = bcx.ins().ireduce(types::I8, byte_u64);
                 let byte_off = start_byte
                     .checked_add(offset_i32(i, "bitfield span")?)
-                    .ok_or_else(|| JitError::CompilationFailed("bitfield offset overflow".into()))?;
-                bcx.ins().store(unaligned_mem_flags(), byte_u8, dst, byte_off);
+                    .ok_or_else(|| {
+                        JitError::CompilationFailed("bitfield offset overflow".into())
+                    })?;
+                bcx.ins()
+                    .store(unaligned_mem_flags(), byte_u8, dst, byte_off);
             }
         }
     }
@@ -1481,11 +1658,10 @@ pub(super) fn emit_encode_array_loop(
     let w_elem = bcx.ins().iadd(wire_ptr, byte_off);
     match stride {
         1 => {
-            // 1-byte elements: clamp non-zero host booleans to 1 before storing to wire.
-            // Host booleans are strictly 1-byte (`stride == 1`); wider strides encode raw integers/floats.
+            // 1-byte elements: encode non-zero host booleans as `0xFF` (`!0`) per §13.10 (`JIT-3`).
             let mut val = bcx.ins().load(types::I8, unaligned_mem_flags(), s_elem, 0);
             if arr.simple_type == DfdlSimpleType::Boolean {
-                val = nonzero_to_bool_i8(bcx, val, types::I8);
+                val = nonzero_to_all_ones(bcx, val, types::I8, types::I8);
             }
             bcx.ins().store(unaligned_mem_flags(), val, w_elem, 0);
         }

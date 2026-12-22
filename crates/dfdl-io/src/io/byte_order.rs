@@ -124,4 +124,3 @@ pub fn order_integer_bytes_unparse(val: u64, bits: usize, byte_order: crate::io:
     let reversed_full = order_integer_bytes(val & full_mask, full_bits, byte_order);
     (reversed_full << rem) | partial
 }
-

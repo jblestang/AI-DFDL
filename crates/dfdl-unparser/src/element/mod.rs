@@ -45,16 +45,17 @@ mod validation;
 // Re-export binary range helper for sibling unparser modules and tests.
 pub(crate) use binary::binary_value_fits_exact_bits;
 // Re-export text encoding and padding helpers for framing/prefix modules.
-pub(crate) use text::{
-    check_unmappable_text, encode_pad_bytes_for_unparse, pad_char_for_value,
-};
+pub(crate) use text::{check_unmappable_text, encode_pad_bytes_for_unparse, pad_char_for_value};
 // Re-export public element content measurement routines.
 pub use super::measure::{measure_element_content_bits, measure_element_content_bits_with_cache};
 // Re-export SIR-backed value validation entry point for element unparsing.
 pub(crate) use validation::validate_unparse_value_sir;
 // Re-export core rounding and unparse validators for cross-crate test wrappers.
 #[doc(hidden)]
-pub use validation::{validate_text_number_rounding_core, validate_unparse_value_core};
+pub use validation::{
+    validate_text_number_rounding_core, validate_unparse_value_core, TextNumberRoundingSpec,
+    UnparseValueValidationSpec,
+};
 // Re-export legacy and rounding validation helpers for unit tests inside `dfdl-unparser`.
 #[cfg(test)]
 #[doc(hidden)]
@@ -63,8 +64,8 @@ pub use validation::{validate_text_number_rounding, validate_unparse_value};
 use super::UnparserEngine;
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::infoset::value::DfdlValue;
-use dfdl_core::schema::semantic::{ExprOrigin, PhysicalCodecPlan, SemanticTerm};
-use dfdl_core::schema::types::{LengthKind, Representation};
+use dfdl_sir::semantic::{ExprOrigin, PhysicalCodecPlan, SemanticTerm};
+use dfdl_sir::types::{LengthKind, Representation};
 
 impl<'a> UnparserEngine<'a> {
     /// Serializes a simple scalar element using its authoritative precomputed SIR
@@ -118,7 +119,7 @@ impl<'a> UnparserEngine<'a> {
         let exact_bits = self
             .schema
             .term_analysis(term.id)
-            .and_then(dfdl_core::schema::semantic::TermAnalysis::constant_content_and_value_bits);
+            .and_then(dfdl_sir::semantic::TermAnalysis::constant_content_and_value_bits);
         self.unparse_simple_value_with_resolved_plan_and_exact(
             plan_opt,
             exact_bits,
@@ -201,12 +202,10 @@ impl<'a> UnparserEngine<'a> {
     ) -> DFDLResult<()> {
         if self.eff_length_kind(term) == LengthKind::Prefixed {
             // Only trust `plan_opt`'s representation when `simple_type` is known; untyped calls inspect `val`/`term`.
-            let is_eff_text = plan_opt
-                .filter(|_| simple_type.is_some())
-                .map_or_else(
-                    || super::is_effective_text_simple(val, simple_type, term),
-                    |p| p.effective_representation() == Representation::Text,
-                );
+            let is_eff_text = plan_opt.filter(|_| simple_type.is_some()).map_or_else(
+                || super::is_effective_text_simple(val, simple_type, term),
+                |p| p.effective_representation() == Representation::Text,
+            );
             // Emit prefix length around the payload closure; allow truncation for explicit-style text/binary rules.
             return self.unparse_with_prefix_length_exact(term, is_eff_text, exact_bits, |sub| {
                 sub.unparse_simple_payload_with_plan(plan_opt, val, term, simple_type, true)
@@ -275,12 +274,9 @@ impl<'a> UnparserEngine<'a> {
             Representation::Binary => {
                 self.unparse_binary_value_with_plan(codec_plan, val, term, simple_type)
             }
-            Representation::Text => self.unparse_text_value_for_type_with_trunc(
-                val,
-                term,
-                simple_type,
-                allow_truncate,
-            ),
+            Representation::Text => {
+                self.unparse_text_value_for_type_with_trunc(val, term, simple_type, allow_truncate)
+            }
         }
     }
 
@@ -309,7 +305,10 @@ impl<'a> UnparserEngine<'a> {
     /// - [DFDL 1.0 §12.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570150) — Length of Elements
     /// - [DFDL 1.0 §12.3.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570151) — `dfdl:lengthKind='explicit'`
     /// - [DFDL 1.0 §18.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570222) — Expression Evaluation
-    pub(crate) fn resolve_explicit_length(&mut self, term: &SemanticTerm) -> DFDLResult<Option<usize>> {
+    pub(crate) fn resolve_explicit_length(
+        &mut self,
+        term: &SemanticTerm,
+    ) -> DFDLResult<Option<usize>> {
         // Only `lengthKind='explicit'` carries a target `dfdl:length` value.
         if self.eff_length_kind(term) != LengthKind::Explicit {
             return Ok(None);
@@ -323,10 +322,9 @@ impl<'a> UnparserEngine<'a> {
             // Mark context as evaluating `dfdl:length` so self-referential/valueLength guards apply.
             ctx = ctx.with_evaluating_length_expr(true);
             let val = dfdl_expression::eval_expr(ast, &mut ctx)?;
-            return dfdl_core::kernel::shared::coercion::coerce_length_expr_value(&val).map(Some);
+            return dfdl_kernel::shared::coercion::coerce_length_expr_value(&val).map(Some);
         }
         // Fall back to the pre-resolved static constant length when `dfdl:length` is literal.
         Ok(self.eff_explicit_length_const(term))
     }
-
 }

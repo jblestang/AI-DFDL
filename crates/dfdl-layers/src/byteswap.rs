@@ -161,10 +161,12 @@ impl Layer for ByteSwapLayer {
         raw_bytes: &[u8],
         ctx: &mut LayerParseContext<'_>,
     ) -> DFDLResult<LayerParseInput> {
-        // Determine whether partial trailing words must trigger a parse error.
+        // Read the optional whole-word enforcement variable using validated lookup so
+        // declared-but-undefined variables surface as schema errors and valid reads
+        // record the `VariableRead` transition required by DFDL §7.7.
         let req_words = ctx
             .variable_map
-            .get_variable("requireLengthInWholeWords")
+            .read_variable_opt("requireLengthInWholeWords", true)?
             .is_some_and(|v| match v {
                 dfdl_core::infoset::value::DfdlValue::String(s) => {
                     s.eq_ignore_ascii_case("yes") || s.eq_ignore_ascii_case("true")
@@ -228,10 +230,12 @@ impl Layer for ByteSwapLayer {
         buffer: &mut Vec<u8>,
         ctx: &mut LayerUnparseContext<'_>,
     ) -> DFDLResult<()> {
-        // Determine whether partial trailing words must trigger an unparse error.
+        // Read the optional whole-word enforcement variable using validated lookup so
+        // declared-but-undefined variables surface as schema errors and valid reads
+        // record the `VariableRead` transition required by DFDL §7.7.
         let req_words = ctx
             .variable_map
-            .get_variable("requireLengthInWholeWords")
+            .read_variable_opt("requireLengthInWholeWords", false)?
             .is_some_and(|v| match v {
                 dfdl_core::infoset::value::DfdlValue::String(s) => {
                     s.eq_ignore_ascii_case("yes") || s.eq_ignore_ascii_case("true")
@@ -262,5 +266,104 @@ impl Layer for ByteSwapLayer {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dfdl_core::expr::variables::{VariableDirection, VariableMap};
+    use dfdl_core::infoset::value::{DfdlSimpleType, DfdlValue};
+    use dfdl_core::types::QName;
+
+    /// Verifies that `ByteSwapLayer` enforces validated variable reads for
+    /// `requireLengthInWholeWords` during both parsing and unparsing:
+    /// - Declared-but-undefined variable raises a `SchemaDefinition` error.
+    /// - Defined `"yes"` transitions variable state to `Read` (rejecting subsequent `set_variable`)
+    ///   and rejects odd byte lengths.
+    /// - Defined `"no"` transitions variable state to `Read` and permits odd byte lengths.
+    #[test]
+    fn test_byteswap_validates_require_length_in_whole_words() {
+        let layer = ByteSwapLayer {
+            word_size: SwapWordSize::Two,
+        };
+        let qn = QName::local("requireLengthInWholeWords");
+
+        // Case 1: Declared but undefined variable must fail on both parse and unparse.
+        let mut undef_map = VariableMap::new();
+        undef_map.define_variable_full(
+            qn.clone(),
+            DfdlSimpleType::String,
+            None,
+            VariableDirection::Both,
+            false,
+        );
+        let mut p_ctx = LayerParseContext {
+            variable_map: &mut undef_map,
+            bit_limit: None,
+            current_position: 0,
+        };
+        assert_eq!(
+            layer.parse_wrap(&[1, 2], &mut p_ctx).err().map(|e| e.kind),
+            Some(DFDLErrorKind::SchemaDefinition)
+        );
+        let mut buf = alloc::vec![1, 2];
+        let mut u_ctx = LayerUnparseContext {
+            variable_map: &mut undef_map,
+            bit_length: 16,
+        };
+        assert_eq!(
+            layer
+                .unparse_transform(&mut buf, &mut u_ctx)
+                .err()
+                .map(|e| e.kind),
+            Some(DFDLErrorKind::SchemaDefinition)
+        );
+
+        // Case 2: Defined `"yes"` rejects odd byte count and locks variable as `Read`.
+        let mut yes_map = VariableMap::new();
+        yes_map.define_variable_full(
+            qn.clone(),
+            DfdlSimpleType::String,
+            Some(DfdlValue::String(alloc::string::String::from("yes"))),
+            VariableDirection::Both,
+            false,
+        );
+        let mut p_ctx = LayerParseContext {
+            variable_map: &mut yes_map,
+            bit_limit: None,
+            current_position: 0,
+        };
+        assert_eq!(
+            layer
+                .parse_wrap(&[1, 2, 3], &mut p_ctx)
+                .err()
+                .map(|e| e.kind),
+            Some(DFDLErrorKind::Parse)
+        );
+        // Attempting to mutate the variable after reading must fail per DFDL §7.7.
+        assert!(yes_map
+            .set_variable(&qn, DfdlValue::String(alloc::string::String::from("no")),)
+            .is_err());
+
+        // Case 3: Defined `"no"` accepts odd byte count and locks variable as `Read`.
+        let mut no_map = VariableMap::new();
+        no_map.define_variable_full(
+            qn.clone(),
+            DfdlSimpleType::String,
+            Some(DfdlValue::String(alloc::string::String::from("no"))),
+            VariableDirection::Both,
+            false,
+        );
+        let mut u_ctx = LayerUnparseContext {
+            variable_map: &mut no_map,
+            bit_length: 24,
+        };
+        let mut odd_buf = alloc::vec![0x11, 0x22, 0x33];
+        assert!(layer.unparse_transform(&mut odd_buf, &mut u_ctx).is_ok());
+        assert_eq!(odd_buf, alloc::vec![0x22, 0x11, 0x33]);
+        assert!(no_map
+            .set_variable(&qn, DfdlValue::String(alloc::string::String::from("yes")),)
+            .is_err());
     }
 }

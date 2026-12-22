@@ -1,245 +1,253 @@
 //! HIR-to-SIR lowering for `PhysicalCodecPlan`.
 
+use crate::ir::{DfdlProp, ResolvedProperties};
 use alloc::boxed::Box;
 use dfdl_core::encoding::EncodingKind;
-use dfdl_core::schema::semantic::{PhysicalCodecPlan, RuntimeValue};
-use dfdl_core::schema::types::{
-    BinaryFloatRep, BinaryNumberRep, LengthKind,
-    LengthUnits, Representation, TextPadKind, TextTrimKind,
-};
 use dfdl_infoset::value::{
     effective_binary_signed, effective_virtual_point, is_binary_number_type,
 };
 use dfdl_infoset::DfdlSimpleType;
 use dfdl_io::io::ByteOrder;
-use crate::ir::{DfdlProp, ResolvedProperties};
+use dfdl_sir::semantic::{PhysicalCodecPlan, RuntimeValue};
+use dfdl_sir::types::{
+    BinaryFloatRep, BinaryNumberRep, LengthKind, LengthUnits, Representation, TextPadKind,
+    TextTrimKind,
+};
 
-    /// Classifies an element's `PhysicalCodecPlan` from its schema simple type and resolved
-    /// properties, wrapping `dfdlx:repType` enumerations in `PhysicalCodecPlan::RepType` and applying
-    /// mandatory representation overrides (`xs:string` to text, `xs:hexBinary` to binary).
-    ///
-    /// # Arguments
-    ///
-    /// - `simple_type`: Logical XSD/DFDL simple type of the element in the infoset.
-    /// - `props`: Fully inherited and defaulted DFDL `ResolvedProperties` for the element.
-    ///
-    /// # Returns
-    ///
-    /// A `PhysicalCodecPlan::RepType` wrapper when `dfdlx:repType` (or its resolved
-    /// `rep_simple_type`) is paired with non-empty `facets.rep_values`; otherwise the direct
-    /// wire `PhysicalCodecPlan` produced by `PhysicalCodecPlan::from_wire_simple_type`.
-    ///
-    /// # Normative References
-    ///
-    /// - [DFDL 1.0 §12.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570150) (`xs:string` / `xs:hexBinary` length & representation rules)
-    /// - [DFDL 1.0 §13.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570168) (Numeric binary representations)
-    #[must_use]
-    pub fn codec_from_simple_type(simple_type: DfdlSimpleType, props: &ResolvedProperties) -> PhysicalCodecPlan {
-        // Wrap enumerations backed by `dfdlx:repType` only when at least one `repValues` mapping
-        // exists; otherwise fall through to direct wire classification.
-        if (props.rep_type().is_some() || props.rep_simple_type().is_some())
-            && !props.facets.rep_values.is_empty()
-        {
-            // Fall back to `simple_type` when `rep_simple_type` was not separately resolved.
-            let rep_simple_type = props.rep_simple_type();
-            let eff_wire_st = rep_simple_type.unwrap_or(simple_type);
-            let wire_plan = Box::new(codec_from_wire_simple_type(eff_wire_st, props));
-            return PhysicalCodecPlan::RepType {
-                logical_type: simple_type,
-                rep_simple_type,
-                wire_plan,
-            };
-        }
-        codec_from_wire_simple_type(simple_type, props)
-    }
-
-    /// Classifies the wire `PhysicalCodecPlan` for `simple_type` with mandatory DFDL
-    /// representation overrides (without `RepType` wrapping).
-    ///
-    /// # Arguments
-    ///
-    /// - `simple_type`: Wire XSD/DFDL simple type to encode or decode.
-    /// - `props`: Resolved DFDL properties governing representation, length, encoding, and order.
-    ///
-    /// # Returns
-    ///
-    /// A binary or text `PhysicalCodecPlan` variant matching the effective representation.
-    ///
-    /// # Normative References
-    ///
-    /// - [DFDL 1.0 §13.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570159) (`dfdl:representation`)
-    /// - [DFDL 1.0 §13.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570163) (`xs:string` is always text)
-    /// - [DFDL 1.0 §13.15](https://daffodil.apache.org/docs/dfdl/#_Toc62570179) (`xs:hexBinary` is always binary)
-    #[must_use]
-    pub fn codec_from_wire_simple_type(simple_type: DfdlSimpleType, props: &ResolvedProperties) -> PhysicalCodecPlan {
-        // Per DFDL 1.0, `xs:string` always has text representation and `xs:hexBinary` always has
-        // binary representation, overriding any inherited `dfdl:representation` property.
-        let eff_rep = if simple_type == DfdlSimpleType::String {
-            Representation::Text
-        } else if simple_type == DfdlSimpleType::HexBinary {
-            Representation::Binary
-        } else {
-            props.representation
+/// Classifies an element's `PhysicalCodecPlan` from its schema simple type and resolved
+/// properties, wrapping `dfdlx:repType` enumerations in `PhysicalCodecPlan::RepType` and applying
+/// mandatory representation overrides (`xs:string` to text, `xs:hexBinary` to binary).
+///
+/// # Arguments
+///
+/// - `simple_type`: Logical XSD/DFDL simple type of the element in the infoset.
+/// - `props`: Fully inherited and defaulted DFDL `ResolvedProperties` for the element.
+///
+/// # Returns
+///
+/// A `PhysicalCodecPlan::RepType` wrapper when `dfdlx:repType` (or its resolved
+/// `rep_simple_type`) is paired with non-empty `facets.rep_values`; otherwise the direct
+/// wire `PhysicalCodecPlan` produced by `PhysicalCodecPlan::from_wire_simple_type`.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §12.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570150) (`xs:string` / `xs:hexBinary` length & representation rules)
+/// - [DFDL 1.0 §13.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570168) (Numeric binary representations)
+#[must_use]
+pub fn codec_from_simple_type(
+    simple_type: DfdlSimpleType,
+    props: &ResolvedProperties,
+) -> PhysicalCodecPlan {
+    // Wrap enumerations backed by `dfdlx:repType` only when at least one `repValues` mapping
+    // exists; otherwise fall through to direct wire classification.
+    if (props.rep_type().is_some() || props.rep_simple_type().is_some())
+        && !props.facets.rep_values.is_empty()
+    {
+        // Fall back to `simple_type` when `rep_simple_type` was not separately resolved.
+        let rep_simple_type = props.rep_simple_type();
+        let eff_wire_st = rep_simple_type.unwrap_or(simple_type);
+        let wire_plan = Box::new(codec_from_wire_simple_type(eff_wire_st, props));
+        return PhysicalCodecPlan::RepType {
+            logical_type: simple_type,
+            rep_simple_type,
+            wire_plan,
         };
+    }
+    codec_from_wire_simple_type(simple_type, props)
+}
 
-        // Dispatch to the representation-specific classifier.
-        match eff_rep {
-            Representation::Binary => codec_from_binary_simple_type(simple_type, props),
-            Representation::Text => codec_from_text_simple_type(simple_type, props),
+/// Classifies the wire `PhysicalCodecPlan` for `simple_type` with mandatory DFDL
+/// representation overrides (without `RepType` wrapping).
+///
+/// # Arguments
+///
+/// - `simple_type`: Wire XSD/DFDL simple type to encode or decode.
+/// - `props`: Resolved DFDL properties governing representation, length, encoding, and order.
+///
+/// # Returns
+///
+/// A binary or text `PhysicalCodecPlan` variant matching the effective representation.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §13.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570159) (`dfdl:representation`)
+/// - [DFDL 1.0 §13.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570163) (`xs:string` is always text)
+/// - [DFDL 1.0 §13.15](https://daffodil.apache.org/docs/dfdl/#_Toc62570179) (`xs:hexBinary` is always binary)
+#[must_use]
+pub fn codec_from_wire_simple_type(
+    simple_type: DfdlSimpleType,
+    props: &ResolvedProperties,
+) -> PhysicalCodecPlan {
+    // Per DFDL 1.0, `xs:string` always has text representation and `xs:hexBinary` always has
+    // binary representation, overriding any inherited `dfdl:representation` property.
+    let eff_rep = if simple_type == DfdlSimpleType::String {
+        Representation::Text
+    } else if simple_type == DfdlSimpleType::HexBinary {
+        Representation::Binary
+    } else {
+        props.representation
+    };
+
+    // Dispatch to the representation-specific classifier.
+    match eff_rep {
+        Representation::Binary => codec_from_binary_simple_type(simple_type, props),
+        Representation::Text => codec_from_text_simple_type(simple_type, props),
+    }
+}
+
+/// Classifies a binary `PhysicalCodecPlan` directly from `simple_type` and `props`.
+///
+/// Used both by `PhysicalCodecPlan::from_simple_type` and by standalone binary codec tests that supply
+/// `ResolvedProperties` directly without a `CompiledTerm`.
+///
+/// # Arguments
+///
+/// - `simple_type`: Target simple type to classify under binary representation rules.
+/// - `props`: Resolved DFDL properties providing `binaryNumberRep`, `lengthKind`, `length`,
+///   `lengthUnits`, `byteOrder`, `bitOrder`, `binaryFloatRep`, and boolean/calendar reps.
+///
+/// # Returns
+///
+/// One of the `Binary*` variants of `PhysicalCodecPlan`. Note that `is_binary_number_type`
+/// intercepts packed and BCD formats (`Packed`, `Ibm4690Packed`, `Bcd`) before standard
+/// two's-complement / arbitrary-precision binary dispatch.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §11.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570139) (`dfdl:byteOrder`, `dfdl:bitOrder`)
+/// - [DFDL 1.0 §13.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570168) (`dfdl:binaryNumberRep`, `dfdl:decimalSigned`, `dfdl:binaryDecimalVirtualPoint`)
+/// - [DFDL 1.0 §13.8](https://daffodil.apache.org/docs/dfdl/#_Toc62570170) (`dfdl:binaryFloatRep`)
+/// - [DFDL 1.0 §13.10](https://daffodil.apache.org/docs/dfdl/#_Toc62570172) (`dfdl:binaryBooleanTrueRep`, `dfdl:binaryBooleanFalseRep`)
+/// - [DFDL 1.0 §13.11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570175) (`dfdl:binaryCalendarRep`)
+#[must_use]
+pub fn codec_from_binary_simple_type(
+    simple_type: DfdlSimpleType,
+    props: &ResolvedProperties,
+) -> PhysicalCodecPlan {
+    // Precompute shared length and endianness descriptors across binary variants.
+    let explicit_bits = compute_static_explicit_bits(props);
+    let dynamic_length = is_dynamic_binary_length(props);
+    let byte_order = resolve_byte_order_prop(props);
+    let bit_order = props.bit_order;
+
+    // Integer and decimal types check `dfdl:binaryNumberRep` first because `packed`,
+    // `ibm4690Packed`, and `bcd` override standard fixed-width integer/decimal layouts.
+    if is_binary_number_type(simple_type) {
+        match props.binary_number_rep {
+            BinaryNumberRep::Packed | BinaryNumberRep::Ibm4690Packed => {
+                // IBM packed decimal: `virtual_point` applies only to `xs:decimal` (0 otherwise).
+                return PhysicalCodecPlan::BinaryPacked {
+                    simple_type,
+                    ibm4690: props.binary_number_rep == BinaryNumberRep::Ibm4690Packed,
+                    signed: effective_binary_signed(simple_type, props.decimal_signed),
+                    virtual_point: effective_virtual_point(
+                        simple_type,
+                        props.binary_decimal_virtual_point,
+                    ),
+                };
+            }
+            BinaryNumberRep::Bcd => {
+                // Unsigned BCD: nibble digits, optional virtual decimal point for `xs:decimal`.
+                return PhysicalCodecPlan::BinaryBcd {
+                    simple_type,
+                    virtual_point: effective_virtual_point(
+                        simple_type,
+                        props.binary_decimal_virtual_point,
+                    ),
+                };
+            }
+            // `BinaryNumberRep::Binary` falls through to the simple-type match below.
+            BinaryNumberRep::Binary => {}
         }
     }
 
-    /// Classifies a binary `PhysicalCodecPlan` directly from `simple_type` and `props`.
-    ///
-    /// Used both by `PhysicalCodecPlan::from_simple_type` and by standalone binary codec tests that supply
-    /// `ResolvedProperties` directly without a `CompiledTerm`.
-    ///
-    /// # Arguments
-    ///
-    /// - `simple_type`: Target simple type to classify under binary representation rules.
-    /// - `props`: Resolved DFDL properties providing `binaryNumberRep`, `lengthKind`, `length`,
-    ///   `lengthUnits`, `byteOrder`, `bitOrder`, `binaryFloatRep`, and boolean/calendar reps.
-    ///
-    /// # Returns
-    ///
-    /// One of the `Binary*` variants of `PhysicalCodecPlan`. Note that `is_binary_number_type`
-    /// intercepts packed and BCD formats (`Packed`, `Ibm4690Packed`, `Bcd`) before standard
-    /// two's-complement / arbitrary-precision binary dispatch.
-    ///
-    /// # Normative References
-    ///
-    /// - [DFDL 1.0 §11.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570139) (`dfdl:byteOrder`, `dfdl:bitOrder`)
-    /// - [DFDL 1.0 §13.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570168) (`dfdl:binaryNumberRep`, `dfdl:decimalSigned`, `dfdl:binaryDecimalVirtualPoint`)
-    /// - [DFDL 1.0 §13.8](https://daffodil.apache.org/docs/dfdl/#_Toc62570170) (`dfdl:binaryFloatRep`)
-    /// - [DFDL 1.0 §13.10](https://daffodil.apache.org/docs/dfdl/#_Toc62570172) (`dfdl:binaryBooleanTrueRep`, `dfdl:binaryBooleanFalseRep`)
-    /// - [DFDL 1.0 §13.11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570175) (`dfdl:binaryCalendarRep`)
-    #[must_use]
-    pub fn codec_from_binary_simple_type(simple_type: DfdlSimpleType, props: &ResolvedProperties) -> PhysicalCodecPlan {
-        // Precompute shared length and endianness descriptors across binary variants.
-        let explicit_bits = compute_static_explicit_bits(props);
-        let dynamic_length = is_dynamic_binary_length(props);
-        let byte_order = resolve_byte_order_prop(props);
-        let bit_order = props.bit_order;
-
-        // Integer and decimal types check `dfdl:binaryNumberRep` first because `packed`,
-        // `ibm4690Packed`, and `bcd` override standard fixed-width integer/decimal layouts.
-        if is_binary_number_type(simple_type) {
-            match props.binary_number_rep {
-                BinaryNumberRep::Packed | BinaryNumberRep::Ibm4690Packed => {
-                    // IBM packed decimal: `virtual_point` applies only to `xs:decimal` (0 otherwise).
-                    return PhysicalCodecPlan::BinaryPacked {
-                        simple_type,
-                        ibm4690: props.binary_number_rep == BinaryNumberRep::Ibm4690Packed,
-                        signed: effective_binary_signed(simple_type, props.decimal_signed),
-                        virtual_point: effective_virtual_point(
-                            simple_type,
-                            props.binary_decimal_virtual_point,
-                        ),
-                    };
-                }
-                BinaryNumberRep::Bcd => {
-                    // Unsigned BCD: nibble digits, optional virtual decimal point for `xs:decimal`.
-                    return PhysicalCodecPlan::BinaryBcd {
-                        simple_type,
-                        virtual_point: effective_virtual_point(
-                            simple_type,
-                            props.binary_decimal_virtual_point,
-                        ),
-                    };
-                }
-                // `BinaryNumberRep::Binary` falls through to the simple-type match below.
-                BinaryNumberRep::Binary => {}
-            }
-        }
-
-        // Standard binary layouts keyed by `DfdlSimpleType` with DFDL implicit bit widths.
-        match simple_type {
-            // 8-bit signed integer (`xs:byte`).
-            DfdlSimpleType::Byte => PhysicalCodecPlan::BinaryStandardInt {
-                simple_type,
-                signed: true,
-                implicit_bits: 8,
-                explicit_bits,
-                dynamic_length,
-                byte_order,
-                bit_order,
-            },
-            // 8-bit unsigned integer (`xs:unsignedByte`).
-            DfdlSimpleType::UnsignedByte => PhysicalCodecPlan::BinaryStandardInt {
-                simple_type,
-                signed: false,
-                implicit_bits: 8,
-                explicit_bits,
-                dynamic_length,
-                byte_order,
-                bit_order,
-            },
-            // 16-bit signed integer (`xs:short`).
-            DfdlSimpleType::Short => PhysicalCodecPlan::BinaryStandardInt {
-                simple_type,
-                signed: true,
-                implicit_bits: 16,
-                explicit_bits,
-                dynamic_length,
-                byte_order,
-                bit_order,
-            },
-            // 16-bit unsigned integer (`xs:unsignedShort`).
-            DfdlSimpleType::UnsignedShort => PhysicalCodecPlan::BinaryStandardInt {
-                simple_type,
-                signed: false,
-                implicit_bits: 16,
-                explicit_bits,
-                dynamic_length,
-                byte_order,
-                bit_order,
-            },
-            // 32-bit signed integer (`xs:int`).
-            DfdlSimpleType::Int => PhysicalCodecPlan::BinaryStandardInt {
-                simple_type,
-                signed: true,
-                implicit_bits: 32,
-                explicit_bits,
-                dynamic_length,
-                byte_order,
-                bit_order,
-            },
-            // 32-bit unsigned integer (`xs:unsignedInt`).
-            DfdlSimpleType::UnsignedInt => PhysicalCodecPlan::BinaryStandardInt {
-                simple_type,
-                signed: false,
-                implicit_bits: 32,
-                explicit_bits,
-                dynamic_length,
-                byte_order,
-                bit_order,
-            },
-            // 64-bit signed integer (`xs:long`).
-            DfdlSimpleType::Long => PhysicalCodecPlan::BinaryStandardInt {
-                simple_type,
-                signed: true,
-                implicit_bits: 64,
-                explicit_bits,
-                dynamic_length,
-                byte_order,
-                bit_order,
-            },
-            // 64-bit unsigned integer (`xs:unsignedLong`).
-            DfdlSimpleType::UnsignedLong => PhysicalCodecPlan::BinaryStandardInt {
-                simple_type,
-                signed: false,
-                implicit_bits: 64,
-                explicit_bits,
-                dynamic_length,
-                byte_order,
-                bit_order,
-            },
-            // Unbounded binary integers and fixed-point binary decimals (`xs:decimal` consults
-            // `decimal_signed` and `binary_decimal_virtual_point`; integer subtypes clamp virtual
-            // point to 0 and force signedness from the XSD type).
-            DfdlSimpleType::Decimal
-            | DfdlSimpleType::Integer
-            | DfdlSimpleType::NonNegativeInteger => PhysicalCodecPlan::BinaryDecimalOrBigInt {
+    // Standard binary layouts keyed by `DfdlSimpleType` with DFDL implicit bit widths.
+    match simple_type {
+        // 8-bit signed integer (`xs:byte`).
+        DfdlSimpleType::Byte => PhysicalCodecPlan::BinaryStandardInt {
+            simple_type,
+            signed: true,
+            implicit_bits: 8,
+            explicit_bits,
+            dynamic_length,
+            byte_order,
+            bit_order,
+        },
+        // 8-bit unsigned integer (`xs:unsignedByte`).
+        DfdlSimpleType::UnsignedByte => PhysicalCodecPlan::BinaryStandardInt {
+            simple_type,
+            signed: false,
+            implicit_bits: 8,
+            explicit_bits,
+            dynamic_length,
+            byte_order,
+            bit_order,
+        },
+        // 16-bit signed integer (`xs:short`).
+        DfdlSimpleType::Short => PhysicalCodecPlan::BinaryStandardInt {
+            simple_type,
+            signed: true,
+            implicit_bits: 16,
+            explicit_bits,
+            dynamic_length,
+            byte_order,
+            bit_order,
+        },
+        // 16-bit unsigned integer (`xs:unsignedShort`).
+        DfdlSimpleType::UnsignedShort => PhysicalCodecPlan::BinaryStandardInt {
+            simple_type,
+            signed: false,
+            implicit_bits: 16,
+            explicit_bits,
+            dynamic_length,
+            byte_order,
+            bit_order,
+        },
+        // 32-bit signed integer (`xs:int`).
+        DfdlSimpleType::Int => PhysicalCodecPlan::BinaryStandardInt {
+            simple_type,
+            signed: true,
+            implicit_bits: 32,
+            explicit_bits,
+            dynamic_length,
+            byte_order,
+            bit_order,
+        },
+        // 32-bit unsigned integer (`xs:unsignedInt`).
+        DfdlSimpleType::UnsignedInt => PhysicalCodecPlan::BinaryStandardInt {
+            simple_type,
+            signed: false,
+            implicit_bits: 32,
+            explicit_bits,
+            dynamic_length,
+            byte_order,
+            bit_order,
+        },
+        // 64-bit signed integer (`xs:long`).
+        DfdlSimpleType::Long => PhysicalCodecPlan::BinaryStandardInt {
+            simple_type,
+            signed: true,
+            implicit_bits: 64,
+            explicit_bits,
+            dynamic_length,
+            byte_order,
+            bit_order,
+        },
+        // 64-bit unsigned integer (`xs:unsignedLong`).
+        DfdlSimpleType::UnsignedLong => PhysicalCodecPlan::BinaryStandardInt {
+            simple_type,
+            signed: false,
+            implicit_bits: 64,
+            explicit_bits,
+            dynamic_length,
+            byte_order,
+            bit_order,
+        },
+        // Unbounded binary integers and fixed-point binary decimals (`xs:decimal` consults
+        // `decimal_signed` and `binary_decimal_virtual_point`; integer subtypes clamp virtual
+        // point to 0 and force signedness from the XSD type).
+        DfdlSimpleType::Decimal | DfdlSimpleType::Integer | DfdlSimpleType::NonNegativeInteger => {
+            PhysicalCodecPlan::BinaryDecimalOrBigInt {
                 simple_type,
                 signed: effective_binary_signed(simple_type, props.decimal_signed),
                 virtual_point: effective_virtual_point(
@@ -250,127 +258,131 @@ use crate::ir::{DfdlProp, ResolvedProperties};
                 dynamic_length,
                 byte_order,
                 bit_order,
-            },
-            // 32-bit `xs:float` or 64-bit `xs:double` (IEEE 754 or IBM 390 hex float).
-            DfdlSimpleType::Float | DfdlSimpleType::Double => PhysicalCodecPlan::BinaryFloat {
-                is_double: simple_type == DfdlSimpleType::Double,
-                float_rep: resolve_float_rep_prop(props),
-                explicit_bits,
-                dynamic_length,
-                byte_order,
-                bit_order,
-            },
-            // Binary boolean comparing integer bit patterns against true/false rep values.
-            DfdlSimpleType::Boolean => PhysicalCodecPlan::BinaryBoolean {
-                true_rep: props.binary_boolean_true_rep(),
-                false_rep: props.binary_boolean_false_rep(),
-                explicit_bits,
-                dynamic_length,
-                byte_order,
-                bit_order,
-            },
-            // Opaque binary octet stream (`xs:hexBinary`).
-            DfdlSimpleType::HexBinary => PhysicalCodecPlan::BinaryHex {
-                explicit_bits,
-                dynamic_length,
-                byte_order,
-            },
-            // Binary calendar representation (`binarySeconds`, `binaryMilliseconds`, or packed/BCD).
-            DfdlSimpleType::Date | DfdlSimpleType::Time | DfdlSimpleType::DateTime => {
-                PhysicalCodecPlan::BinaryCalendar {
-                    simple_type,
-                    rep: props.binary_calendar_rep(),
-                }
             }
-            // Direct binary-mode string carrier when `from_binary_simple_type` is called explicitly.
-            DfdlSimpleType::String => PhysicalCodecPlan::BinaryString { explicit_bits },
         }
+        // 32-bit `xs:float` or 64-bit `xs:double` (IEEE 754 or IBM 390 hex float).
+        DfdlSimpleType::Float | DfdlSimpleType::Double => PhysicalCodecPlan::BinaryFloat {
+            is_double: simple_type == DfdlSimpleType::Double,
+            float_rep: resolve_float_rep_prop(props),
+            explicit_bits,
+            dynamic_length,
+            byte_order,
+            bit_order,
+        },
+        // Binary boolean comparing integer bit patterns against true/false rep values.
+        DfdlSimpleType::Boolean => PhysicalCodecPlan::BinaryBoolean {
+            true_rep: props.binary_boolean_true_rep(),
+            false_rep: props.binary_boolean_false_rep(),
+            explicit_bits,
+            dynamic_length,
+            byte_order,
+            bit_order,
+        },
+        // Opaque binary octet stream (`xs:hexBinary`).
+        DfdlSimpleType::HexBinary => PhysicalCodecPlan::BinaryHex {
+            explicit_bits,
+            dynamic_length,
+            byte_order,
+        },
+        // Binary calendar representation (`binarySeconds`, `binaryMilliseconds`, or packed/BCD).
+        DfdlSimpleType::Date | DfdlSimpleType::Time | DfdlSimpleType::DateTime => {
+            PhysicalCodecPlan::BinaryCalendar {
+                simple_type,
+                rep: props.binary_calendar_rep(),
+            }
+        }
+        // Direct binary-mode string carrier when `from_binary_simple_type` is called explicitly.
+        DfdlSimpleType::String => PhysicalCodecPlan::BinaryString { explicit_bits },
     }
+}
 
-    /// Classifies a text `PhysicalCodecPlan` from `simple_type` and `props`.
-    ///
-    /// Resolves character encoding (`RuntimeValue<EncodingKind>`) and effective trimming mode
-    /// (`PadChar` mapped to `Leading`/`Trailing`/`Both` via type-specific justification), then
-    /// constructs the matching `Text*` variant.
-    ///
-    /// # Arguments
-    ///
-    /// - `simple_type`: Target simple type to classify under text representation rules.
-    /// - `props`: Resolved DFDL properties providing `encoding`, `textTrimKind`, `textPadKind`,
-    ///   `lengthKind`, `lengthUnits`, `textNumberRep`, `textStandardBase`, and string facets.
-    ///
-    /// # Returns
-    ///
-    /// One of the `Text*` variants of `PhysicalCodecPlan`. Numeric simple types fall into the
-    /// `_` arm producing `TextNumber`, with `text_standard_base` safely narrowed to `u8`
-    /// (defaulting to base `10` if out of `u8` range).
-    ///
-    /// # Normative References
-    ///
-    /// - [DFDL 1.0 §11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570135) (`dfdl:encoding`)
-    /// - [DFDL 1.0 §13.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570160) (`dfdl:textTrimKind`, `dfdl:textPadKind`)
-    /// - [DFDL 1.0 §13.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570163) (`xs:string` properties)
-    /// - [DFDL 1.0 §13.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570165) (`dfdl:textNumberRep`, `dfdl:textStandardBase`)
-    #[must_use]
-    pub fn codec_from_text_simple_type(simple_type: DfdlSimpleType, props: &ResolvedProperties) -> PhysicalCodecPlan {
-        let encoding = resolve_encoding_prop(props);
-        let trim_kind = props.effective_trim_kind(simple_type);
+/// Classifies a text `PhysicalCodecPlan` from `simple_type` and `props`.
+///
+/// Resolves character encoding (`RuntimeValue<EncodingKind>`) and effective trimming mode
+/// (`PadChar` mapped to `Leading`/`Trailing`/`Both` via type-specific justification), then
+/// constructs the matching `Text*` variant.
+///
+/// # Arguments
+///
+/// - `simple_type`: Target simple type to classify under text representation rules.
+/// - `props`: Resolved DFDL properties providing `encoding`, `textTrimKind`, `textPadKind`,
+///   `lengthKind`, `lengthUnits`, `textNumberRep`, `textStandardBase`, and string facets.
+///
+/// # Returns
+///
+/// One of the `Text*` variants of `PhysicalCodecPlan`. Numeric simple types fall into the
+/// `_` arm producing `TextNumber`, with `text_standard_base` safely narrowed to `u8`
+/// (defaulting to base `10` if out of `u8` range).
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570135) (`dfdl:encoding`)
+/// - [DFDL 1.0 §13.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570160) (`dfdl:textTrimKind`, `dfdl:textPadKind`)
+/// - [DFDL 1.0 §13.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570163) (`xs:string` properties)
+/// - [DFDL 1.0 §13.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570165) (`dfdl:textNumberRep`, `dfdl:textStandardBase`)
+#[must_use]
+pub fn codec_from_text_simple_type(
+    simple_type: DfdlSimpleType,
+    props: &ResolvedProperties,
+) -> PhysicalCodecPlan {
+    let encoding = resolve_encoding_prop(props);
+    let trim_kind = props.effective_trim_kind(simple_type);
 
-        match simple_type {
-            DfdlSimpleType::String => {
-                // Compute fixed bit width for JIT/fast-path fixed-length string codecs.
-                let fixed_bit_length = compute_fixed_text_bit_length(simple_type, props);
-                // Plain raw text eligibility requires static ASCII (or byte/bit-measured UTF-8)
-                // with no sub-byte char widths, error-policy decoding, trimming, padding, or
-                // specified-length truncation.
-                let is_plain_raw_text = !props.encoding_prop.is_expression()
-                    && (props.encoding == EncodingKind::Ascii
-                        || (props.encoding == EncodingKind::Utf8
-                            && props.length_units != LengthUnits::Characters))
-                    && props.encoding_char_bits.is_none()
-                    && !props.encoding_error_policy_error
-                    && props.text_trim_kind == TextTrimKind::None
-                    && props.text_pad_kind == TextPadKind::None
-                    && !props.truncate_specified_length_string;
+    match simple_type {
+        DfdlSimpleType::String => {
+            // Compute fixed bit width for JIT/fast-path fixed-length string codecs.
+            let fixed_bit_length = compute_fixed_text_bit_length(simple_type, props);
+            // Plain raw text eligibility requires static ASCII (or byte/bit-measured UTF-8)
+            // with no sub-byte char widths, trimming, padding, or specified-length truncation.
+            // `encodingErrorPolicy` is checked per backend via `FramingPlan::encoding_error_policy_error`
+            // so `PortableBinaryValidator` can support both `error` and `replace` while JIT declines `error`.
+            let is_plain_raw_text = !props.encoding_prop.is_expression()
+                && (props.encoding == EncodingKind::Ascii
+                    || (props.encoding == EncodingKind::Utf8
+                        && props.length_units != LengthUnits::Characters))
+                && props.encoding_char_bits.is_none()
+                && props.text_trim_kind == TextTrimKind::None
+                && props.text_pad_kind == TextPadKind::None
+                && !props.truncate_specified_length_string;
 
-                PhysicalCodecPlan::TextString {
-                    encoding,
-                    length_kind: props.length_kind,
-                    length_units: props.length_units,
-                    fixed_bit_length,
-                    is_plain_raw_text,
-                    trim_kind,
-                    string_as_xml: props.string_as_xml,
-                }
-            }
-            DfdlSimpleType::Boolean => PhysicalCodecPlan::TextBoolean {
+            PhysicalCodecPlan::TextString {
                 encoding,
+                length_kind: props.length_kind,
+                length_units: props.length_units,
+                fixed_bit_length,
+                is_plain_raw_text,
                 trim_kind,
-            },
-            DfdlSimpleType::Date | DfdlSimpleType::Time | DfdlSimpleType::DateTime => {
-                PhysicalCodecPlan::TextCalendar {
-                    simple_type,
-                    encoding,
-                    trim_kind,
-                }
+                string_as_xml: props.string_as_xml,
             }
-            DfdlSimpleType::HexBinary => PhysicalCodecPlan::TextHexBinary {
-                encoding,
-                trim_kind,
-            },
-            // Remaining simple types (`Byte`..`UnsignedLong`, `Integer`, `Decimal`, `Float`,
-            // `Double`) are numeric and share `TextNumber`.
-            _ => PhysicalCodecPlan::TextNumber {
+        }
+        DfdlSimpleType::Boolean => PhysicalCodecPlan::TextBoolean {
+            encoding,
+            trim_kind,
+        },
+        DfdlSimpleType::Date | DfdlSimpleType::Time | DfdlSimpleType::DateTime => {
+            PhysicalCodecPlan::TextCalendar {
                 simple_type,
                 encoding,
-                rep: props.text_number_rep,
-                // Fall back to decimal radix 10 if `text_standard_base` cannot fit in `u8`.
-                base: u8::try_from(props.text_standard_base).unwrap_or(10),
-                signed: effective_binary_signed(simple_type, props.decimal_signed),
                 trim_kind,
-            },
+            }
         }
+        DfdlSimpleType::HexBinary => PhysicalCodecPlan::TextHexBinary {
+            encoding,
+            trim_kind,
+        },
+        // Remaining simple types (`Byte`..`UnsignedLong`, `Integer`, `Decimal`, `Float`,
+        // `Double`) are numeric and share `TextNumber`.
+        _ => PhysicalCodecPlan::TextNumber {
+            simple_type,
+            encoding,
+            rep: props.text_number_rep,
+            // Fall back to decimal radix 10 if `text_standard_base` cannot fit in `u8`.
+            base: u8::try_from(props.text_standard_base).unwrap_or(10),
+            signed: effective_binary_signed(simple_type, props.decimal_signed),
+            trim_kind,
+        },
     }
+}
 
 /// Computes static explicit length in bits when `lengthKind="explicit"` and `length` is a
 /// constant in bits or bytes (returning `None` for expressions or `Characters` units).
@@ -395,7 +407,11 @@ fn compute_static_explicit_bits(props: &ResolvedProperties) -> Option<usize> {
         return None;
     }
     // Defer to runtime evaluation whenever `dfdl:length` is an expression `{ ... }`.
-    if props.length_prop.as_ref().is_some_and(DfdlProp::is_expression) {
+    if props
+        .length_prop
+        .as_ref()
+        .is_some_and(DfdlProp::is_expression)
+    {
         return None;
     }
     let len = props.length?;
@@ -429,7 +445,11 @@ fn is_dynamic_binary_length(props: &ResolvedProperties) -> bool {
         LengthKind::Implicit => false,
         // Explicit length is dynamic if `length` is an expression or was omitted/unresolved.
         LengthKind::Explicit => {
-            props.length_prop.as_ref().is_some_and(DfdlProp::is_expression) || props.length.is_none()
+            props
+                .length_prop
+                .as_ref()
+                .is_some_and(DfdlProp::is_expression)
+                || props.length.is_none()
         }
         // Remaining length kinds always depend on runtime input framing or expressions.
         LengthKind::Prefixed
@@ -546,7 +566,11 @@ fn compute_fixed_text_bit_length(
     match props.length_kind {
         LengthKind::Explicit => {
             // Dynamic `dfdl:length` expression cannot yield a static bit width.
-            if props.length_prop.as_ref().is_some_and(DfdlProp::is_expression) {
+            if props
+                .length_prop
+                .as_ref()
+                .is_some_and(DfdlProp::is_expression)
+            {
                 return None;
             }
             let len = props.length?;
@@ -556,9 +580,19 @@ fn compute_fixed_text_bit_length(
                 LengthUnits::Characters => {
                     // Use explicit/sub-byte char width if present; otherwise accept only fixed
                     // 8-bit single-byte encodings (excluding variable-width UTF-8).
-                    if let Some(cb) = props.encoding_char_bits.or_else(|| props.encoding.char_bits()) {
+                    if let Some(cb) = props
+                        .encoding_char_bits
+                        .or_else(|| props.encoding.char_bits())
+                    {
                         len.checked_mul(cb)
-                    } else if matches!(props.encoding, EncodingKind::Ascii | EncodingKind::Iso8859_1 | EncodingKind::Cp1252 | EncodingKind::Iso8859_13 | EncodingKind::Ebcdic) {
+                    } else if matches!(
+                        props.encoding,
+                        EncodingKind::Ascii
+                            | EncodingKind::Iso8859_1
+                            | EncodingKind::Cp1252
+                            | EncodingKind::Iso8859_13
+                            | EncodingKind::Ebcdic
+                    ) {
                         len.checked_mul(8)
                     } else {
                         None
@@ -569,7 +603,7 @@ fn compute_fixed_text_bit_length(
         LengthKind::Implicit => {
             // Under `lengthKind="implicit"`, a string has a fixed length only when XSD `length`
             // is specified or `minLength == maxLength`.
-            let facet_chars = if let Some(l) = props.facets.length {
+            let facet_len = if let Some(l) = props.facets.length {
                 Some(l)
             } else if let (Some(min_l), Some(max_l)) =
                 (props.facets.min_length, props.facets.max_length)
@@ -578,22 +612,37 @@ fn compute_fixed_text_bit_length(
             } else {
                 None
             }?;
-            // Convert fixed facet character count to bits using sub-byte `char_bits` or 8-bit
-            // unit width for ASCII, UTF-8, and single-byte encodings.
-            if let Some(cb) = props.encoding_char_bits.or_else(|| props.encoding.char_bits()) {
-                facet_chars.checked_mul(cb)
-            } else if matches!(
-                props.encoding,
-                EncodingKind::Ascii
-                    | EncodingKind::Utf8
-                    | EncodingKind::Iso8859_1
-                    | EncodingKind::Cp1252
-                    | EncodingKind::Iso8859_13
-                    | EncodingKind::Ebcdic
-            ) {
-                facet_chars.checked_mul(8)
-            } else {
-                None
+            match props.length_units {
+                LengthUnits::Bits => Some(facet_len),
+                LengthUnits::Bytes => facet_len.checked_mul(8),
+                LengthUnits::Characters => {
+                    // Variable-width UTF-8 under `lengthUnits="characters"` has no fixed bit length.
+                    if let Some(cb) = props
+                        .encoding_char_bits
+                        .or_else(|| props.encoding.char_bits())
+                    {
+                        facet_len.checked_mul(cb)
+                    } else if matches!(
+                        props.encoding,
+                        EncodingKind::Ascii
+                            | EncodingKind::Iso8859_1
+                            | EncodingKind::Cp1252
+                            | EncodingKind::Iso8859_13
+                            | EncodingKind::Ebcdic
+                    ) {
+                        facet_len.checked_mul(8)
+                    } else if matches!(props.encoding, EncodingKind::Ucs2Be | EncodingKind::Ucs2Le)
+                    {
+                        facet_len.checked_mul(16)
+                    } else if matches!(
+                        props.encoding,
+                        EncodingKind::Utf32Be | EncodingKind::Utf32Le
+                    ) {
+                        facet_len.checked_mul(32)
+                    } else {
+                        None
+                    }
+                }
             }
         }
         // Variable, delimited, and expression-based lengths have no static bit width.

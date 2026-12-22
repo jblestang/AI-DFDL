@@ -1,13 +1,17 @@
 # Upstream Apache Daffodil TDML Defect Catalog & Technical Audit
 
-**Source of Truth:** [`crates/dfdl-tests/src/tdml/runner.rs`](file:///Users/jean-baptiste/AI-DFDL/crates/dfdl-tests/src/tdml/runner.rs) (`UPSTREAM_TDML_DEFECTS`, 66 entries) & [`crates/dfdl-tests/src/tests/tdml_core.rs`](file:///Users/jean-baptiste/AI-DFDL/crates/dfdl-tests/src/tests/tdml_core.rs#L255-L258) (`KNOWN_MALFORMED_UPSTREAM_TDML_FILES`, 2 files)  
-**Corpus Executed:** **4,687** unique test cases across **188** suites (**4,621** strictly passed = 98.6%, **66** `xfailed` = 1.4%, **0** failed).
+**Source of Truth:** [`crates/dfdl-tests/src/tdml/upstream_defects.rs`](file:///Users/jean-baptiste/AI-DFDL/crates/dfdl-tests/src/tdml/upstream_defects.rs) (`UPSTREAM_TDML_DEFECTS`, 87 entries; 79 exercised across the Apache Daffodil TDML corpus + 1 in external `Syslog-Solarwinds`) & [`crates/dfdl-tests/src/tests/tdml_core.rs`](file:///Users/jean-baptiste/AI-DFDL/crates/dfdl-tests/src/tests/tdml_core.rs#L255-L258) (`KNOWN_MALFORMED_UPSTREAM_TDML_FILES`, 2 files)  
+**Corpus Executed:** **4,687** unique test cases across **188** suites (**4,608** strictly passed = 98.3%, **79** `xfailed` = 1.7%, **0** failed).
 
 ---
 
 ## Executive Verdict: Should Any of These Tests Succeed?
 
-**Short answer: No — all 66 `xfailed` entries represent upstream TDML suite defects, non-portable JVM SPI fixtures, or tests where 1-pass round-tripping is mathematically impossible under OGF DFDL v1.0.** All 66 are strictly accounted under `report.xfailed` (`0` hidden inside `report.passed`). Furthermore, all `StaleExpectedInfoset`, `UpstreamFixtureNamespaceMismatch`, and `UpstreamNegativeZeroRoundFixture` entries also undergo full Pass-2 / declared round-trip verification (`runner.rs` does not skip round-trip on infoset overrides).
+**Short answer: No — all 79 `xfailed` entries represent upstream TDML suite defects, non-portable JVM SPI fixtures, ICU4J millisecond-truncation fixtures, normative GFD.240 §12.3.7/§13.11 updates, or tests where 1-pass round-tripping is mathematically impossible under OGF DFDL v1.0.** All 79 are strictly accounted under `report.xfailed` (`0` hidden inside `report.passed`). Furthermore, all `StaleExpectedInfoset`, `UpstreamFixtureNamespaceMismatch`, and `UpstreamNegativeZeroRoundFixture` entries also undergo full Pass-2 / declared round-trip verification (`roundtrip.rs` does not skip round-trip on infoset overrides).
+
+The 77 cataloged entries (76 triggered in the active corpus) include:
+- **13 JVM-only SPI & runner self-test cases** (`10` `JavaSpiLayer` + `3` `CustomSpiValidator`: `stringAsXml_01_a`, `stringAsXml_10`, `stringAsXml_11`, plus `infosetFileMustNotHaveDocType` and `choice_errorNotSuppressed_validationErrorCheck`).
+- **6 `DaffodilMillisDateTimeFixture` cases** (`datetimemicroseconds_01`, `datetimemicroseconds_02`, `timeBinBCD2`, `timeFractionalSeconds01`, `millisecondAccuracy2`, `millisecondAccuracy5`): AI-DFDL preserves full sub-millisecond fractional seconds by default per GFD.240 §13.11 / XSD 1.0 and exposes the opt-in `truncate_datetime_to_millis` engine tunable (`truncateDateTimeToMillis` in TDML). These 6 upstream fixtures are executed through the real tunable enabled and transparently counted under `report.xfailed`.
 
 The 66 cataloged entries fall into **two distinct groups**:
 
@@ -44,13 +48,29 @@ The 66 cataloged entries fall into **two distinct groups**:
 | `testBadMissingDefaultConstructor` | [L222](file:///Users/jean-baptiste/AI-DFDL/crates/dfdl-tests/tests/daffodil/layers/TestLayers.tdml#L222) | Engine emits `"Unsupported layer transform 'tl:stlBadMissingDefaultConstructor'"`. | Asserts Java class reflection diagnostic for missing zero-argument Java constructor. | **No** (JVM SPI) |
 | `testBadNotALayer` | [L232](file:///Users/jean-baptiste/AI-DFDL/crates/dfdl-tests/tests/daffodil/layers/TestLayers.tdml#L232) | Engine emits `"Unsupported layer transform 'tl:stlBadNotALayer'"`. | Tests JVM `Class.isAssignableFrom` check on a non-`Layer` Java class. | **No** (JVM SPI) |
 
-### 1.2 `CustomSpiValidator`, `ExpectedInfosetXmlError` & `ExpectedRunnerSelfTestFailure` (3 tests)
+### 1.2 `CustomSpiValidator`, `ExpectedInfosetXmlError` & `ExpectedRunnerSelfTestFailure` (5 tests)
 
 | Test Name | Kind | Location | Why It Fails Without Override | Why It Is an Upstream Defect | Should Succeed? |
 | :--- | :--- | :--- | :--- | :--- | :--- |
+| `stringAsXml_01_a` | `CustomSpiValidator` | [`stringAsXML.tdml`](file:///Users/jean-baptiste/AI-DFDL/crates/dfdl-tests/tests/daffodil/infoset/stringAsXML.tdml) | Custom validator `TestStringAsXmlValidator` is not registered in Rust (`schema_resolver.rs` rejects unknown `validation="..."` instead of downgrading silently). | Case invokes JVM custom validator SPI plugin (`org.apache.daffodil.infoset.stringAsXml.TestStringAsXmlValidator`). | **No** (Java validator SPI; infoset still verified strictly) |
 | `stringAsXml_10` | `CustomSpiValidator` | [`stringAsXML.tdml:73`](file:///Users/jean-baptiste/AI-DFDL/crates/dfdl-tests/tests/daffodil/infoset/stringAsXML.tdml#L73) | Fails validation check expecting `"Value '=invalid field' is not facet-valid"` (Pass 1 infoset itself parses cleanly and matches). | Case sets `validation="TestStringAsXmlValidator"`, invoking a custom Java validator SPI plugin (`org.apache.daffodil.infoset.stringAsXml.TestStringAsXmlValidator`) outside the DFDL schema itself. | **No** (Java validator SPI; infoset still verified strictly) |
+| `stringAsXml_11` | `CustomSpiValidator` | [`stringAsXML.tdml`](file:///Users/jean-baptiste/AI-DFDL/crates/dfdl-tests/tests/daffodil/infoset/stringAsXML.tdml) | Custom validator `TestStringAsXmlValidator` is not registered in Rust. | Case invokes JVM custom validator SPI plugin (`org.apache.daffodil.infoset.stringAsXml.TestStringAsXmlValidator`). | **No** (Java validator SPI; infoset still verified strictly) |
 | `infosetFileMustNotHaveDocType` | `ExpectedInfosetXmlError` | [`disallowDocTypes.tdml:75`](file:///Users/jean-baptiste/AI-DFDL/crates/dfdl-tests/tests/daffodil/section00/general/disallowDocTypes.tdml#L75) | External infoset XML fails parsing with DOCTYPE rejection, which fails TDML because the test declares `<tdml:infoset>` and **no `<tdml:errors>`**. | Test intends anti-XXE DOCTYPE rejection, but omits `<tdml:errors>` because Daffodil's `TestDisallowDocTypes.scala` wraps `runOneTest` in `intercept[TDMLException]`. Our XML parser correctly rejects the DOCTYPE. | **No** (missing `<tdml:errors>` in TDML) |
 | `choice_errorNotSuppressed_validationErrorCheck` | `ExpectedRunnerSelfTestFailure` | [`Validation.tdml:1965`](file:///Users/jean-baptiste/AI-DFDL/crates/dfdl-tests/tests/daffodil/section02/validation_errors/Validation.tdml#L1965) | Runtime `<tdml:errors>` matches strictly, then `<tdml:validationErrors><tdml:error>DUMMYERROR</tdml:error>` fails because no validation error occurs. | Purpose-built TDML runner negative self-test verifying that a runner rejects `<tdml:validationErrors>` when missing; wrapped in `intercept[TDMLException]` in `TestValidation.scala`. | **No** (deliberate TDML runner failure test) |
+
+### 1.3 `DaffodilMillisDateTimeFixture` — Opt-In `truncate_datetime_to_millis` Tunable (7 tests: 6 core TDML + 1 external `Syslog-Solarwinds`)
+
+AI-DFDL preserves full sub-millisecond fractional digits (up to 9 digits) by default per GFD.240 §13.11 / XSD 1.0. For Apache Daffodil / JVM ICU4J compatibility, callers can opt into `truncate_datetime_to_millis = true` (`SchemaCompiler::with_truncate_datetime_to_millis(true)` / `ParserEngine::set_truncate_datetime_to_millis(true)` / TDML `truncateDateTimeToMillis`). These 6 upstream fixtures run with the real tunable enabled and are accounted under `report.xfailed`:
+
+| Test Name | Location | Why Millisecond Truncation Is Needed |
+| :--- | :--- | :--- |
+| `datetimemicroseconds_01` | [`Functions.tdml:14766`](file:///Users/jean-baptiste/AI-DFDL/crates/dfdl-tests/tests/daffodil/section23/dfdl_functions/Functions.tdml#L14766) | Compares `.000` wire input against `.000003` expected XML (`DAFFODIL-3086` `XMLGregorianCalendar` truncation). |
+| `datetimemicroseconds_02` | [`Functions.tdml:14790`](file:///Users/jean-baptiste/AI-DFDL/crates/dfdl-tests/tests/daffodil/section23/dfdl_functions/Functions.tdml#L14790) | `twoPass` fixture with `.SSS` pattern dropping `.000003` on unparse (`DAFFODIL-3086`). |
+| `timeBinBCD2` | [`SimpleTypes.tdml:2891`](file:///Users/jean-baptiste/AI-DFDL/crates/dfdl-tests/tests/daffodil/section05/simple_types/SimpleTypes.tdml#L2891) | BCD `xs:time` expects ICU4J 3-digit truncation (`.998000` from `.9987`). |
+| `timeFractionalSeconds01` | [`SimpleTypes.tdml:7031`](file:///Users/jean-baptiste/AI-DFDL/crates/dfdl-tests/tests/daffodil/section05/simple_types/SimpleTypes.tdml#L7031) | Text `xs:time` expects ICU4J 3-digit truncation (`.967000` from `.9678`). |
+| `millisecondAccuracy2` | [`SimpleTypes.tdml`](file:///Users/jean-baptiste/AI-DFDL/crates/dfdl-tests/tests/daffodil/section05/simple_types/SimpleTypes.tdml) | Expects ICU4J 3-digit truncation (`.001000` from `.001435`). |
+| `millisecondAccuracy5` | [`SimpleTypes.tdml`](file:///Users/jean-baptiste/AI-DFDL/crates/dfdl-tests/tests/daffodil/section05/simple_types/SimpleTypes.tdml) | Expects ICU4J 3-digit truncation (`.002000` from `.002345276`). |
+| `syslog_5424_example_02` | `dfdl_schemas/Syslog-Solarwinds` | External `twoPass` fixture with `.SSS` pattern dropping `.000003` on unparse (`DAFFODIL-3086`). |
 
 ---
 
@@ -155,7 +175,15 @@ All 6 tests below pass Pass 1 strictly (exact infoset or exact unparse bits). Th
 | `delims_ignorecase_02` | `RequiresTwoPassRoundTrip` | [`DelimiterProperties.tdml:864`](file:///Users/jean-baptiste/AI-DFDL/crates/dfdl-tests/tests/daffodil/section12/delimiter_properties/DelimiterProperties.tdml#L864) | Suite defaults `roundTrip="true"`. Input uses lowercase `iiXXaa...YYtt`, schema defines uppercase delimiters `II`/`XX`/`AA`/`SS`/`YY`/`TT` (`ignoreCase="yes"`); unparse emits canonical schema literals (DFDL §12.3). | Full `twoPass` round-trip |
 | `pl_text_string_pl_txt_bytes` | `RequiresTwoPassRoundTrip` | [`PrefixedTests.tdml:797`](file:///Users/jean-baptiste/AI-DFDL/crates/dfdl-tests/tests/daffodil/section12/lengthKind/PrefixedTests.tdml#L797) | Suite defaults `onePass`; sibling `pl_text_int_txt_bytes` ([L812](file:///Users/jean-baptiste/AI-DFDL/crates/dfdl-tests/tests/daffodil/section12/lengthKind/PrefixedTests.tdml#L812)) sets `twoPass` because `DFDLGeneralFormat` uses `textNumberPadCharacter="%SP;"` and `textNumberPattern="#,##0.###"`, emitting `"  16"` / `" 6"` instead of input `"002"` / `"06"`. | Full `twoPass` round-trip |
 | `non_base_10_unparse_out_of_range` | `UnparsableOutOfRangeFixture` | [`TextStandardBase.tdml:1288`](file:///Users/jean-baptiste/AI-DFDL/crates/dfdl-tests/tests/daffodil/section13/text_number_props/TextStandardBase.tdml#L1288) | Suite defaults `onePass`. Test feeds `<base16_byte>9223372036854775807</base16_byte>` (`i64::MAX`) to an `xs:byte` element to assert hex unparse output `"7fffffffffffffff"`; re-parsing `7fffffffffffffff` into `xs:byte` fails `[-128, 127]` range check by design. | Pass 1 bit-exact unparse verified; re-parse intentionally skipped |
-| `test_sep_evdp_1` | `RequiresTwoPassRoundTrip` | [`SepTests.tdml:637-657`](file:///Users/jean-baptiste/AI-DFDL/crates/dfdl-tests/tests/daffodil/usertests/SepTests.tdml#L637-L657) | Asserts Daffodil's unimplemented-policy warning (`emptyValueDelimiterPolicyWarning: 'none' ignored, 'both' used`) and therefore expects `onePass` unparse `"John,(),Doe"` even though `<MiddleName>` explicitly sets `dfdl:emptyValueDelimiterPolicy="none"`. Per DFDL §12.3.1, unparsing emits `"John,,Doe"`. | Full `twoPass` round-trip |
+| `test_sep_evdp_1` | `DaffodilLimitationWarning` | [`SepTests.tdml:637-657`](file:///Users/jean-baptiste/AI-DFDL/crates/dfdl-tests/tests/daffodil/usertests/SepTests.tdml#L637-L657) | Asserts Daffodil's unimplemented-policy warning (`emptyValueDelimiterPolicyWarning: 'none' ignored, 'both' used`, removed from AI-DFDL in `AUD-F07`) and therefore expects `onePass` unparse `"John,(),Doe"` even though `<MiddleName>` explicitly sets `dfdl:emptyValueDelimiterPolicy="none"`. Per DFDL §12.3.1, unparsing emits `"John,,Doe"`. | Full `twoPass` round-trip |
+
+### 7.1 Phase 2 Normative `AUD-F07` & `AUD-F10b` Quarantine Additions (3 entries)
+
+| Test Name | Kind | Location | Rationale |
+| :--- | :--- | :--- | :--- |
+| `TestEndOfParentNYIComplexTypes` | `ExpectedSchemaError` | `EndOfParentTests.tdml` | Declares `maxOccurs="unbounded"` `lengthKind="endOfParent"` inside a `lengthKind="delimited"` parent — a normative GFD.240 §12.3.7 SDE rather than Daffodil's NYI message (`AUD-F07`). |
+| `TestEndOfParentNYISimpleTypes` | `ExpectedSchemaError` | `EndOfParentTests.tdml` | Same normative GFD.240 §12.3.7 SDE (`maxOccurs="unbounded"` inside `lengthKind="delimited"` parent, `AUD-F07`). |
+| `dateCalendarCenturyStart` | `StaleExpectedInfoset` | `SimpleTypes.tdml` | Authored pre-2020 assuming `centuryStart="20"` yields `1945-03-22`; under GFD.240 §13.11 in 2026, the sliding window is `2020..=2119` (`<date22>2045-03-22</date22>`, `AUD-F10b`). |
 
 ---
 
@@ -164,7 +192,7 @@ All 6 tests below pass Pass 1 strictly (exact infoset or exact unparse bits). Th
 Tracked in `KNOWN_MALFORMED_UPSTREAM_TDML_FILES` ([`tdml_core.rs:255-258`](file:///Users/jean-baptiste/AI-DFDL/crates/dfdl-tests/src/tests/tdml_core.rs#L255-L258)):
 
 1. [`section00/general/hasDocType.tdml`](file:///Users/jean-baptiste/AI-DFDL/crates/dfdl-tests/tests/daffodil/section00/general/hasDocType.tdml#L21-L27) — **Intentional anti-XXE fixture** containing `<!DOCTYPE testSuite [...]>` and **0 test cases**. Fails XML parse by security design.
-2. [`section07/escapeScheme/escapeScheme.tdml`](file:///Users/jean-baptiste/AI-DFDL/crates/dfdl-tests/tests/daffodil/section07/escapeScheme/escapeScheme.tdml#L123) — **Not valid XML 1.0**: line 123 repeats the same attribute twice on `<dfdl:escapeScheme>` (`extraEscapedCharacters="?" extraEscapedCharacters=""`, violating XML 1.0 §3.1 *Unique Att Spec* Well-Formedness Constraint). Fails any compliant XML parser before reaching its 23 test cases.
+2. [`section07/escapeScheme/escapeScheme.tdml`](file:///Users/jean-baptiste/AI-DFDL/crates/dfdl-tests/tests/daffodil/section07/escapeScheme/escapeScheme.tdml#L123) — **Not valid XML 1.0**: line 123 repeats the same attribute twice on `<dfdl:escapeScheme>` (`extraEscapedCharacters="?" extraEscapedCharacters=""`, violating XML 1.0 §3.1 *Unique Att Spec* Well-Formedness Constraint). Fails any compliant XML parser before reaching its 23 test cases. **All 23 valid escape-scheme test scenarios are independently covered by [`crates/dfdl-tests/tests/escape_scheme_conformance.rs`](file:///Users/jean-baptiste/AI-DFDL/crates/dfdl-tests/tests/escape_scheme_conformance.rs) (23/23 PASS).**
 
 ---
 

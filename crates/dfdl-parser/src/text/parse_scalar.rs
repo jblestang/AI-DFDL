@@ -105,18 +105,22 @@ use alloc::vec::Vec;
 
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::infoset::{DfdlSimpleType, DfdlValue, InfosetBuilder};
-use dfdl_core::schema::semantic::CompiledNumberPattern;
-use dfdl_core::schema::semantic::{SemanticSchema, SemanticTerm, TextFormatPlan};
-use dfdl_core::schema::types::{LengthUnits, TextNumberCheckPolicy, TextNumberRep, TextPadKind, TextTrimKind};
+use dfdl_sir::semantic::CompiledNumberPattern;
+use dfdl_sir::semantic::{SemanticSchema, SemanticTerm, TextFormatPlan};
+use dfdl_sir::types::{
+    LengthUnits, TextNumberCheckPolicy, TextNumberRep, TextPadKind, TextTrimKind,
+};
 
-use super::super::calendar::{parse_calendar_from_text_with_compiled_opts, CalendarParseOpts};
+use super::super::calendar::{
+    parse_calendar_from_text_with_compiled_opts, CalendarParseOpts, CalendarPatternRef,
+};
 use super::super::numbers::{
-    convert_big_radix_to_dec, normalize_text_number_with_compiled,
-    parse_flexible_float_with_props, parse_lax_decimal_int_i64_with_exp,
-    parse_lax_decimal_uint_u64_with_exp, parse_strict_float_with_compiled,
-    parse_strict_int_i64_with_compiled, parse_strict_uint_u64_with_compiled,
-    resolve_compiled_pattern, resolve_pattern_affixes_and_sign_compiled, ParsedFloat,
-    StrictFloatOptions,
+    convert_big_radix_to_dec, normalize_text_number_with_compiled, parse_flexible_float_with_props,
+    parse_lax_decimal_int_i64_with_exp, parse_lax_decimal_uint_u64_with_exp,
+    parse_strict_float_with_compiled, parse_strict_int_i64_with_compiled,
+    parse_strict_uint_u64_with_compiled, resolve_compiled_pattern,
+    resolve_pattern_affixes_and_sign_compiled, NormalizeTextNumberOpts, ParsedFloat,
+    StrictFloatOptions, StrictIntParseOpts,
 };
 use super::super::ParserEngine;
 use super::zoned::parse_zoned_text_scalar;
@@ -440,14 +444,16 @@ impl<'a> TextNumberEvalCtx<'a> {
         if self.check_policy == TextNumberCheckPolicy::Strict {
             return parse_strict_int_i64_with_compiled(
                 s,
-                self.pattern_opt,
-                self.compiled_pat_opt,
-                &self.dec_sep,
-                &self.grp_sep,
-                self.num_pad_char_str,
-                self.trim_kind,
-                self.exp_rep_ref(),
-                self.ignore_case,
+                &StrictIntParseOpts {
+                    pattern: self.pattern_opt,
+                    compiled_pattern: self.compiled_pat_opt,
+                    decimal_sep: &self.dec_sep,
+                    grouping_sep: &self.grp_sep,
+                    pad_char: self.num_pad_char_str,
+                    trim_kind: self.trim_kind,
+                    exp_rep: self.exp_rep_ref(),
+                    ignore_case: self.ignore_case,
+                },
             );
         }
         // Lax base-10 mode: first attempt pattern-aware normalization (strips affixes,
@@ -455,15 +461,17 @@ impl<'a> TextNumberEvalCtx<'a> {
         // Pass `strict = false` because `Strict` returned above.
         if let Some((is_neg, mut norm_str)) = normalize_text_number_with_compiled(
             s,
-            self.pattern_opt,
-            self.compiled_pat_opt,
-            &self.dec_sep,
-            &self.grp_sep,
-            self.num_pad_char_str,
-            self.trim_kind,
-            false,
-            self.exp_rep_ref(),
-            self.ignore_case,
+            &NormalizeTextNumberOpts {
+                pattern: self.pattern_opt,
+                compiled_pattern: self.compiled_pat_opt,
+                decimal_sep: &self.dec_sep,
+                grouping_sep: &self.grp_sep,
+                pad_char: self.num_pad_char_str,
+                trim_kind: self.trim_kind,
+                strict: false,
+                exp_rep: self.exp_rep_ref(),
+                ignore_case: self.ignore_case,
+            },
         ) {
             // Expand scientific notation (capped at 20 digits, which bounds any valid `i64`
             // magnitude) before integer parsing.
@@ -544,28 +552,32 @@ impl<'a> TextNumberEvalCtx<'a> {
         if self.check_policy == TextNumberCheckPolicy::Strict {
             return parse_strict_uint_u64_with_compiled(
                 s,
-                self.pattern_opt,
-                self.compiled_pat_opt,
-                &self.dec_sep,
-                &self.grp_sep,
-                self.num_pad_char_str,
-                self.trim_kind,
-                self.exp_rep_ref(),
-                self.ignore_case,
+                &StrictIntParseOpts {
+                    pattern: self.pattern_opt,
+                    compiled_pattern: self.compiled_pat_opt,
+                    decimal_sep: &self.dec_sep,
+                    grouping_sep: &self.grp_sep,
+                    pad_char: self.num_pad_char_str,
+                    trim_kind: self.trim_kind,
+                    exp_rep: self.exp_rep_ref(),
+                    ignore_case: self.ignore_case,
+                },
             );
         }
         // Lax base-10 mode: normalize affixes/separators and expand scientific notation up to 20 digits.
         if let Some((is_neg, mut norm_str)) = normalize_text_number_with_compiled(
             s,
-            self.pattern_opt,
-            self.compiled_pat_opt,
-            &self.dec_sep,
-            &self.grp_sep,
-            self.num_pad_char_str,
-            self.trim_kind,
-            false,
-            self.exp_rep_ref(),
-            self.ignore_case,
+            &NormalizeTextNumberOpts {
+                pattern: self.pattern_opt,
+                compiled_pattern: self.compiled_pat_opt,
+                decimal_sep: &self.dec_sep,
+                grouping_sep: &self.grp_sep,
+                pad_char: self.num_pad_char_str,
+                trim_kind: self.trim_kind,
+                strict: false,
+                exp_rep: self.exp_rep_ref(),
+                ignore_case: self.ignore_case,
+            },
         ) {
             // Expand scientific notation up to 20 digits (`u64::MAX` is 20 decimal digits).
             if norm_str.contains('E') {
@@ -770,19 +782,27 @@ impl<'a> TextNumberEvalCtx<'a> {
         // Passes `strict = false` because `Strict` returned at the top of `parse_float`.
         if let Some((is_neg, norm_str)) = normalize_text_number_with_compiled(
             s,
-            self.pattern_opt,
-            self.compiled_pat_opt,
-            &self.dec_sep,
-            &self.grp_sep,
-            self.num_pad_char_str,
-            self.trim_kind,
-            false,
-            self.exp_rep_ref(),
-            self.ignore_case,
+            &NormalizeTextNumberOpts {
+                pattern: self.pattern_opt,
+                compiled_pattern: self.compiled_pat_opt,
+                decimal_sep: &self.dec_sep,
+                grouping_sep: &self.grp_sep,
+                pad_char: self.num_pad_char_str,
+                trim_kind: self.trim_kind,
+                strict: false,
+                exp_rep: self.exp_rep_ref(),
+                ignore_case: self.ignore_case,
+            },
         ) {
             // `norm_str` already normalized `exp_rep` -> `'E'`; do not pass `exp_rep` again.
             // NaN never takes pattern affixes or signs (bare NaN checked above).
             // Decimal separator is `"."` and grouping separator is `""` after normalization.
+            // `norm_str` already stripped sign and pattern affixes; reject residual leading signs
+            // (e.g., `"+-1.5"` or `"--1.5"`) instead of letting `parse_flexible_float_with_props`
+            // strip a second sign (`AUD-F17`).
+            if norm_str.starts_with(['+', '-']) {
+                return None;
+            }
             if let Some(pf) = parse_flexible_float_with_props(
                 &norm_str,
                 ".",
@@ -868,7 +888,9 @@ impl<'a> TextNumberEvalCtx<'a> {
                 DFDLErrorKind::Parse,
                 &alloc::format!(
                     "Parse Error: Parsed value {} ({}) out of range for {}",
-                    dec_val, clean, type_name
+                    dec_val,
+                    clean,
+                    type_name
                 ),
             ));
         }
@@ -880,7 +902,9 @@ impl<'a> TextNumberEvalCtx<'a> {
                     DFDLErrorKind::Parse,
                     &alloc::format!(
                         "Parse Error: Parsed value {} ({}) out of range for {}",
-                        dec_val, clean, type_name
+                        dec_val,
+                        clean,
+                        type_name
                     ),
                 ));
             }
@@ -904,7 +928,12 @@ impl<'a> TextNumberEvalCtx<'a> {
     ///
     /// * Non-base-10 diagnostics include both the decimal representation (`val_display`) and
     ///   trimmed raw radix text (`raw.trim()`) to match Daffodil-compatible diagnostic wording.
-    fn range_err(&self, val_display: &dyn core::fmt::Display, raw: &str, type_name: &str) -> DFDLError {
+    fn range_err(
+        &self,
+        val_display: &dyn core::fmt::Display,
+        raw: &str,
+        type_name: &str,
+    ) -> DFDLError {
         if self.base != 10 {
             // Non-base-10 diagnostics show both the base-10 value and trimmed raw radix literal.
             DFDLError::new(
@@ -951,14 +980,14 @@ impl<'a> TextNumberEvalCtx<'a> {
             if let Some(nan_s) = self.nan_rep {
                 // Non-empty `textStandardNaNRep` matches exact string or ASCII case-insensitively.
                 if !nan_s.is_empty()
-                    && (clean == nan_s
-                        || (self.ignore_case && clean.eq_ignore_ascii_case(nan_s)))
+                    && (clean == nan_s || (self.ignore_case && clean.eq_ignore_ascii_case(nan_s)))
                 {
                     return DFDLError::new(
                         DFDLErrorKind::Parse,
                         &alloc::format!(
                             "Parse Error: NaN ('{}') is Out of range for {}",
-                            clean, type_name
+                            clean,
+                            type_name
                         ),
                     );
                 }
@@ -977,7 +1006,8 @@ impl<'a> TextNumberEvalCtx<'a> {
                             DFDLErrorKind::Parse,
                             &alloc::format!(
                                 "Parse Error: Infinity ('{}') is Out of range for {}",
-                                clean, type_name
+                                clean,
+                                type_name
                             ),
                         );
                     }
@@ -1000,7 +1030,8 @@ impl<'a> TextNumberEvalCtx<'a> {
                         DFDLErrorKind::Parse,
                         &alloc::format!(
                             "Parse Error: Parsed value {} is Out of Range for {}",
-                            clean, type_name
+                            clean,
+                            type_name
                         ),
                     );
                 }
@@ -1029,7 +1060,11 @@ impl<'a> TextNumberEvalCtx<'a> {
         } else {
             DFDLError::new(
                 DFDLErrorKind::Parse,
-                &alloc::format!("Parse Error: Unable to parse {} from text: {}", type_name, clean),
+                &alloc::format!(
+                    "Parse Error: Unable to parse {} from text: {}",
+                    type_name,
+                    clean
+                ),
             )
         }
     }
@@ -1073,12 +1108,10 @@ impl<'a> TextNumberEvalCtx<'a> {
         // because `val_str` may still carry `textNumberPadCharacter` if generic trimming used `textPadChar`.
         // `Both` and `PadChar` both trim leading and trailing occurrences of `num_pad_char_str`.
         let zero_candidate_raw = match self.trim_kind {
-            TextTrimKind::Head => {
-                val_str.trim_start_matches(|c: char| self.num_pad_char_str.is_some_and(|p| p.contains(c)))
-            }
-            TextTrimKind::Tail => {
-                val_str.trim_end_matches(|c: char| self.num_pad_char_str.is_some_and(|p| p.contains(c)))
-            }
+            TextTrimKind::Head => val_str
+                .trim_start_matches(|c: char| self.num_pad_char_str.is_some_and(|p| p.contains(c))),
+            TextTrimKind::Tail => val_str
+                .trim_end_matches(|c: char| self.num_pad_char_str.is_some_and(|p| p.contains(c))),
             TextTrimKind::Both | TextTrimKind::PadChar => {
                 val_str.trim_matches(|c: char| self.num_pad_char_str.is_some_and(|p| p.contains(c)))
             }
@@ -1125,7 +1158,9 @@ impl<'a> TextNumberEvalCtx<'a> {
             DfdlSimpleType::UnsignedByte => Some(DfdlValue::UnsignedByte(0)),
             DfdlSimpleType::Float => Some(DfdlValue::Float(0.0)),
             DfdlSimpleType::Double => Some(DfdlValue::Double(0.0)),
-            DfdlSimpleType::Decimal | DfdlSimpleType::Integer | DfdlSimpleType::NonNegativeInteger => {
+            DfdlSimpleType::Decimal
+            | DfdlSimpleType::Integer
+            | DfdlSimpleType::NonNegativeInteger => {
                 Some(DfdlValue::Decimal(alloc::string::ToString::to_string("0")))
             }
             _ => None,
@@ -1151,7 +1186,11 @@ impl<'a> TextNumberEvalCtx<'a> {
     /// # Normative References
     ///
     /// * [XML Schema 1.0 Part 2 §3.3.16-3.3.19](https://www.w3.org/TR/xmlschema-2/) (`xs:long`, `xs:int`, `xs:short`, `xs:byte` value bounds)
-    fn parse_signed_int(&self, simple_type: DfdlSimpleType, val_str: &str) -> DFDLResult<DfdlValue> {
+    fn parse_signed_int(
+        &self,
+        simple_type: DfdlSimpleType,
+        val_str: &str,
+    ) -> DFDLResult<DfdlValue> {
         let type_name = simple_type.xsd_name();
         // Parse into `i64` first using base, check-policy, and pattern rules.
         let v = self
@@ -1197,7 +1236,11 @@ impl<'a> TextNumberEvalCtx<'a> {
     /// # Normative References
     ///
     /// * [XML Schema 1.0 Part 2 §3.3.21-3.3.24](https://www.w3.org/TR/xmlschema-2/) (`xs:unsignedLong`..`xs:unsignedByte` value bounds)
-    fn parse_unsigned_int(&self, simple_type: DfdlSimpleType, val_str: &str) -> DFDLResult<DfdlValue> {
+    fn parse_unsigned_int(
+        &self,
+        simple_type: DfdlSimpleType,
+        val_str: &str,
+    ) -> DFDLResult<DfdlValue> {
         let type_name = simple_type.xsd_name();
         // Recognizes numeric bodies (optionally with decimal point / exponent) after a leading `-`
         // so pattern-derived negative values (e.g. `(42)`) are detected in `normalized_storage`.
@@ -1344,35 +1387,39 @@ impl<'a> TextNumberEvalCtx<'a> {
             // Normalize base-10 input according to separators, grouping, padding, pattern, and exponent.
             if let Some((neg, mut norm_str)) = normalize_text_number_with_compiled(
                 raw,
-                self.pattern_opt,
-                self.compiled_pat_opt,
-                &self.dec_sep,
-                &self.grp_sep,
-                self.num_pad_char_str,
-                self.trim_kind,
-                is_strict,
-                self.exp_rep_ref(),
-                self.ignore_case,
+                &NormalizeTextNumberOpts {
+                    pattern: self.pattern_opt,
+                    compiled_pattern: self.compiled_pat_opt,
+                    decimal_sep: &self.dec_sep,
+                    grouping_sep: &self.grp_sep,
+                    pad_char: self.num_pad_char_str,
+                    trim_kind: self.trim_kind,
+                    strict: is_strict,
+                    exp_rep: self.exp_rep_ref(),
+                    ignore_case: self.ignore_case,
+                },
             ) {
                 // Record whether the mantissa originally contained a decimal point before expansion,
                 // because positive exponent scaling (e.g. `1.0E1` -> `10`) can remove the `.`.
-                had_dot_before_exp =
-                    norm_str.split('E').next().unwrap_or(&norm_str).contains('.');
+                had_dot_before_exp = norm_str
+                    .split('E')
+                    .next()
+                    .unwrap_or(&norm_str)
+                    .contains('.');
                 if norm_str.contains('E') {
                     // Expand scientific notation up to 10,000 digits to materialize canonical decimal text;
                     // reject extreme exponents to prevent unbounded allocation.
-                    norm_str = crate::rounding::expand_exponent_checked(
-                        &norm_str, 10_000,
-                    )
-                    .ok_or_else(|| {
-                        DFDLError::new(
-                            DFDLErrorKind::Parse,
-                            &alloc::format!(
-                                "Parse Error: {}: Unable to parse '{}' (exponent out of range)",
-                                dec_type_label, raw
-                            ),
-                        )
-                    })?;
+                    norm_str = crate::rounding::expand_exponent_checked(&norm_str, 10_000)
+                        .ok_or_else(|| {
+                            DFDLError::new(
+                                DFDLErrorKind::Parse,
+                                &alloc::format!(
+                                    "Parse Error: {}: Unable to parse '{}' (exponent out of range)",
+                                    dec_type_label,
+                                    raw
+                                ),
+                            )
+                        })?;
                 }
                 (norm_str, neg)
             } else {
@@ -1448,7 +1495,8 @@ impl<'a> TextNumberEvalCtx<'a> {
                 DFDLErrorKind::Parse,
                 &alloc::format!(
                     "Parse Error: Unable to parse value '{}' for {} (xs:decimal or xs:integer)",
-                    raw, dec_type_label
+                    raw,
+                    dec_type_label
                 ),
             ));
         }
@@ -1470,7 +1518,8 @@ impl<'a> TextNumberEvalCtx<'a> {
                     DFDLErrorKind::Parse,
                     &alloc::format!(
                         "Parse Error: {}: Unable to parse '{}' (xs:integer)",
-                        dec_type_label, raw
+                        dec_type_label,
+                        raw
                     ),
                 ));
             }
@@ -1481,10 +1530,10 @@ impl<'a> TextNumberEvalCtx<'a> {
                     // and a trailing dot (`5.`) is only valid if the pattern itself ends with `.`.
                     let pat_has_dot = self
                         .compiled_pat_opt
-                        .is_some_and(dfdl_core::schema::semantic::CompiledNumberPattern::has_decimal);
+                        .is_some_and(dfdl_sir::semantic::CompiledNumberPattern::has_decimal);
                     let pat_ends_dot = self
                         .compiled_pat_opt
-                        .is_some_and(dfdl_core::schema::semantic::CompiledNumberPattern::ends_with_dot);
+                        .is_some_and(dfdl_sir::semantic::CompiledNumberPattern::ends_with_dot);
                     if !pat_has_dot || (frac_part == Some("") && !pat_ends_dot) {
                         return Err(DFDLError::new(
                             DFDLErrorKind::Parse,
@@ -1510,7 +1559,11 @@ impl<'a> TextNumberEvalCtx<'a> {
         // Note: fractional trailing zeros are preserved on `xs:decimal` as formatted by `canon`.
         let canon_int = {
             let t = int_part.trim_start_matches('0');
-            if t.is_empty() { "0" } else { t }
+            if t.is_empty() {
+                "0"
+            } else {
+                t
+            }
         };
         // Integer types drop any `.000` suffix; decimal types keep non-empty fractional digits.
         let canon = if is_int_type {
@@ -1595,14 +1648,14 @@ impl<'a> ParserEngine<'a> {
     /// * [DFDL 1.0 §13.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570163) (Properties common to simple types with text representation)
     pub(super) fn decode_text_scalar_value_with_plan(
         &mut self,
-        plan: &dfdl_core::schema::semantic::PhysicalCodecPlan,
+        plan: &dfdl_sir::semantic::PhysicalCodecPlan,
         simple_type: DfdlSimpleType,
         term: &SemanticTerm,
         payload: TextScalarPayload,
         builder: &InfosetBuilder,
         elem_name: Option<&str>,
     ) -> DFDLResult<DfdlValue> {
-        use dfdl_core::schema::semantic::PhysicalCodecPlan;
+        use dfdl_sir::semantic::PhysicalCodecPlan;
 
         // Unwrap `RepType` indirection so we inspect the actual wire-level text plan.
         let wire_plan = match plan {
@@ -1644,7 +1697,9 @@ impl<'a> ParserEngine<'a> {
                 if val_str.len() == payload.raw_val_string.len() {
                     Ok(DfdlValue::String(payload.raw_val_string))
                 } else {
-                    Ok(DfdlValue::String(alloc::string::ToString::to_string(val_str)))
+                    Ok(DfdlValue::String(alloc::string::ToString::to_string(
+                        val_str,
+                    )))
                 }
             }
             PhysicalCodecPlan::TextHexBinary { .. } => {
@@ -1670,13 +1725,7 @@ impl<'a> ParserEngine<'a> {
                     let eff_enc = self.eff_encoding_sir(term);
                     let tf = term.text_format(self.schema);
                     let pattern_opt = tf.and_then(|t| t.text_number_pattern.as_deref());
-                    return parse_zoned_text_scalar(
-                        *num_st,
-                        val_str,
-                        pattern_opt,
-                        tf,
-                        &eff_enc,
-                    );
+                    return parse_zoned_text_scalar(*num_st, val_str, pattern_opt, tf, &eff_enc);
                 }
                 // Standard and non-base-10 numeric types share `decode_text_numeric`,
                 // passing both trimmed `val_str` and untrimmed `raw_val_str` for zero-rep checks.
@@ -1728,7 +1777,9 @@ impl<'a> ParserEngine<'a> {
     fn decode_text_hex_binary(&self, term: &SemanticTerm, bytes: Vec<u8>) -> DfdlValue {
         // First attempt to interpret the extracted bytes as text under the term's encoding
         // (e.g., ASCII/EBCDIC hex representation such as `"0A1F"`).
-        if let Ok(s) = dfdl_core::encoding::decode_text_bytes(&bytes, self.eff_encoding_ref_sir(term)) {
+        if let Ok(s) =
+            dfdl_core::encoding::decode_text_bytes(&bytes, self.eff_encoding_ref_sir(term))
+        {
             let trimmed = s.trim();
             // Only interpret as ASCII hex digits when non-empty, even-length, and purely hex
             // so arbitrary binary data or malformed strings fall back to raw octets.
@@ -1843,9 +1894,7 @@ impl<'a> ParserEngine<'a> {
                 true_rep_opt,
                 false_rep_opt,
                 ignore_case,
-                dfdl_core::schema::semantic::text_boolean_requires_equal_length_from_framing(
-                    &term.framing,
-                ),
+                dfdl_sir::semantic::text_boolean_requires_equal_length_from_framing(&term.framing),
                 term.framing.length_units == LengthUnits::Characters,
                 &enc,
             )?;
@@ -1973,17 +2022,20 @@ impl<'a> ParserEngine<'a> {
                 .or_else(|| cal.and_then(|c| c.time_zone.as_deref())),
             days_in_first_week: cal.map_or(1, |c| c.days_in_first_week),
             century_start: cal.map_or(53, |c| c.century_start),
+            reference_year: self.reference_year,
             calendar_language: eval_lang.as_deref(),
             calendar_observe_dst: cal.is_none_or(|c| c.observe_dst),
             trim_kind,
+            truncate_to_millis: self.truncate_datetime_to_millis,
         };
         // Invoke calendar parser with pre-compiled pattern (if static), check policy, and runtime options.
         let parsed = parse_calendar_from_text_with_compiled_opts(
             val_str,
-            eval_cal_pat.as_deref(),
-            cal.and_then(|c| c.compiled_pattern.as_ref()),
+            CalendarPatternRef {
+                pattern_opt: eval_cal_pat.as_deref(),
+                compiled_pattern_opt: cal.and_then(|c| c.compiled_pattern.as_ref()),
+            },
             Some(cal_pad_str),
-            trim_kind,
             simple_type,
             cal.map_or_else(Default::default, |c| c.check_policy),
             cal.map_or_else(Default::default, |c| c.first_day_of_week),
@@ -1992,13 +2044,23 @@ impl<'a> ParserEngine<'a> {
         // Convert the intermediate parsed calendar into the requested `DfdlValue` variant
         // (`_ =>` handles `DfdlSimpleType::Time`).
         match simple_type {
-            DfdlSimpleType::DateTime => Ok(DfdlValue::DateTime(
-                dfdl_core::infoset::CalendarDateTime::from(parsed),
-            )),
-            DfdlSimpleType::Date => {
-                Ok(DfdlValue::Date(dfdl_core::infoset::CalendarDate::from(parsed)))
+            DfdlSimpleType::DateTime => {
+                // Apply opt-in millisecond truncation when `truncate_datetime_to_millis` is enabled.
+                let dt_str = if self.truncate_datetime_to_millis {
+                    dfdl_core::infoset::iso_calendar::truncate_iso_datetime_to_millis(&parsed)
+                } else {
+                    parsed
+                };
+                Ok(DfdlValue::DateTime(
+                    dfdl_core::infoset::CalendarDateTime::from(dt_str),
+                ))
             }
-            _ => Ok(DfdlValue::Time(dfdl_core::infoset::CalendarTime::from(parsed))),
+            DfdlSimpleType::Date => Ok(DfdlValue::Date(dfdl_core::infoset::CalendarDate::from(
+                parsed,
+            ))),
+            _ => Ok(DfdlValue::Time(dfdl_core::infoset::CalendarTime::from(
+                parsed,
+            ))),
         }
     }
 
@@ -2092,7 +2154,7 @@ impl<'a> ParserEngine<'a> {
         // `require_single_char = true` enforces single-character/DFDL-entity rules).
         let dec_sep_static = tf.map_or(".", |t| t.text_standard_decimal_separator.as_str());
         let dec_sep_origin =
-            dfdl_core::schema::semantic::ExprOrigin::DynamicProperty("textStandardDecimalSeparator");
+            dfdl_sir::semantic::ExprOrigin::DynamicProperty("textStandardDecimalSeparator");
         let dec_sep: Cow<'_, str> = if uses_standard_base10_number {
             if let Some(ast) = self.schema.term_expr_ast(term.id, dec_sep_origin) {
                 // Dynamic expression overrides static `textStandardDecimalSeparator`.
@@ -2119,7 +2181,7 @@ impl<'a> ParserEngine<'a> {
         let grp_sep_static = tf.map_or("", |t| t.text_standard_grouping_separator.as_str());
         let mut eval_grp_sep_used = false;
         let grp_sep_origin =
-            dfdl_core::schema::semantic::ExprOrigin::DynamicProperty("textStandardGroupingSeparator");
+            dfdl_sir::semantic::ExprOrigin::DynamicProperty("textStandardGroupingSeparator");
         let grp_sep: Cow<'_, str> = if uses_standard_base10_number {
             if let Some(ast) = self.schema.term_expr_ast(term.id, grp_sep_origin) {
                 // Dynamic expression overrides static `textStandardGroupingSeparator`.
@@ -2150,7 +2212,7 @@ impl<'a> ParserEngine<'a> {
         // Resolve `textStandardExponentRep` dynamically unless already overridden by a caller scope
         // (`allow_multi_char`, i.e., `require_single_char = false`, since exponent reps may be multi-char).
         let exp_rep_origin =
-            dfdl_core::schema::semantic::ExprOrigin::DynamicProperty("textStandardExponentRep");
+            dfdl_sir::semantic::ExprOrigin::DynamicProperty("textStandardExponentRep");
         let eval_exp_rep = if uses_standard_base10_number
             && self.dynamic_overrides.text_standard_exponent_rep.is_none()
         {
@@ -2184,7 +2246,7 @@ impl<'a> ParserEngine<'a> {
         if uses_standard_base10_number {
             let dec_sep_explicit = tf.is_some_and(|t| t.text_standard_decimal_separator_explicit);
             let grp_sep_explicit = tf.is_some_and(|t| t.text_standard_grouping_separator_explicit);
-            dfdl_core::schema::semantic::validate_runtime_text_standard_distinctness_for_term(
+            dfdl_sir::semantic::validate_runtime_text_standard_distinctness_for_term(
                 self.schema,
                 term,
                 (!dec_sep.is_empty()).then_some((&dec_sep, dec_sep_explicit)),
@@ -2198,15 +2260,17 @@ impl<'a> ParserEngine<'a> {
             // and overflow falls through to `TextNumberEvalCtx` so DFDL-formatted range errors are produced.
             if pattern_opt.is_none()
                 && !val_str.is_empty()
-                && tf.and_then(|t| t.text_standard_zero_rep.as_deref()).is_none_or(str::is_empty)
+                && tf
+                    .and_then(|t| t.text_standard_zero_rep.as_deref())
+                    .is_none_or(str::is_empty)
             {
                 let val_bytes = val_str.as_bytes();
                 // Unsigned fast path requires purely ASCII digits; signed fast path also permits leading `-`.
                 let is_ascii_uint = val_bytes.iter().all(u8::is_ascii_digit);
                 let is_ascii_sint = is_ascii_uint
-                    || val_bytes
-                        .strip_prefix(b"-")
-                        .is_some_and(|rest| !rest.is_empty() && rest.iter().all(u8::is_ascii_digit));
+                    || val_bytes.strip_prefix(b"-").is_some_and(|rest| {
+                        !rest.is_empty() && rest.iter().all(u8::is_ascii_digit)
+                    });
                 if is_ascii_sint {
                     // Dispatch fixed-width signed and unsigned integer types directly via std `parse`.
                     // Note: arbitrary-precision `Integer` / `NonNegativeInteger` intentionally skip this
@@ -2290,15 +2354,17 @@ impl<'a> ParserEngine<'a> {
             // Normalize once here using the resolved strictness, separators, pad char, and exponent rep.
             normalize_text_number_with_compiled(
                 val_str,
-                pattern_opt,
-                compiled_pat_opt,
-                &dec_sep,
-                &grp_sep,
-                num_pad_char_str,
-                trim_kind,
-                check_policy == TextNumberCheckPolicy::Strict,
-                exp_rep.as_deref(),
-                ignore_case,
+                &NormalizeTextNumberOpts {
+                    pattern: pattern_opt,
+                    compiled_pattern: compiled_pat_opt,
+                    decimal_sep: &dec_sep,
+                    grouping_sep: &grp_sep,
+                    pad_char: num_pad_char_str,
+                    trim_kind,
+                    strict: check_policy == TextNumberCheckPolicy::Strict,
+                    exp_rep: exp_rep.as_deref(),
+                    ignore_case,
+                },
             )
             // Prepend `'-'` when `normalize_text_number_with_compiled` reports `is_neg` via pattern affixes.
             .map(|(is_neg, body)| {
@@ -2381,7 +2447,10 @@ impl<'a> ParserEngine<'a> {
                 .ok_or_else(|| {
                     DFDLError::new(
                         DFDLErrorKind::Parse,
-                        &alloc::format!("Parse Error: Unable to parse xs:float from text: '{}'", val_str),
+                        &alloc::format!(
+                            "Parse Error: Unable to parse xs:float from text: '{}'",
+                            val_str
+                        ),
                     )
                 }),
             // Double-precision IEEE 754 float; `into_f64` converts `ParsedFloat` to `f64` or fails on out-of-range.
@@ -2401,7 +2470,9 @@ impl<'a> ParserEngine<'a> {
             // Arbitrary-precision decimal and integer types stored in canonical lexical form.
             DfdlSimpleType::Decimal
             | DfdlSimpleType::Integer
-            | DfdlSimpleType::NonNegativeInteger => ctx.parse_decimal_or_integer(simple_type, val_str),
+            | DfdlSimpleType::NonNegativeInteger => {
+                ctx.parse_decimal_or_integer(simple_type, val_str)
+            }
             // Defensive guard: non-numeric simple types must be routed to string/boolean/calendar arms.
             _ => Err(DFDLError::new_static(
                 DFDLErrorKind::InternalInvariant,

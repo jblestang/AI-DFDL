@@ -64,7 +64,11 @@ impl<'a> ParserEngine<'a> {
     ///
     /// - [DFDL 1.0 §12.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570149)
     /// - [DFDL 1.0 §12.3.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570152)
-    pub(super) fn is_at_any_active_delimiter(&mut self, sep_str: Option<&str>, term_str: Option<&str>) -> bool {
+    pub(super) fn is_at_any_active_delimiter(
+        &mut self,
+        sep_str: Option<&str>,
+        term_str: Option<&str>,
+    ) -> bool {
         // Probe local separator; skip empty strings so inactive defaults never match.
         if let Some(sep) = sep_str {
             if !sep.is_empty() && self.peek_literal_delimiter(sep) {
@@ -114,8 +118,8 @@ impl<'a> ParserEngine<'a> {
             if !sep.is_empty() {
                 if let Some(bits) = Self::peek_literal_delimiter_bits_on(
                     self.reader,
-                    &self.delim_encoding,
-                    self.delim_ignore_case,
+                    &self.delim_scope.encoding,
+                    self.delim_scope.ignore_case,
                     sep,
                 ) {
                     max_bits = Some(max_bits.map_or(bits, |m| m.max(bits)));
@@ -127,8 +131,8 @@ impl<'a> ParserEngine<'a> {
             if !term.is_empty() {
                 if let Some(bits) = Self::peek_literal_delimiter_bits_on(
                     self.reader,
-                    &self.delim_encoding,
-                    self.delim_ignore_case,
+                    &self.delim_scope.encoding,
+                    self.delim_scope.ignore_case,
                     term,
                 ) {
                     max_bits = Some(max_bits.map_or(bits, |m| m.max(bits)));
@@ -139,17 +143,12 @@ impl<'a> ParserEngine<'a> {
         let reader = &mut *self.reader;
         // Probe enclosing delimiters innermost-first, plus unmirrored enclosing terminators;
         // mirrored terminators are already represented in `in_scope_delimiters`.
-        for d in self
-            .in_scope_delimiters
-            .iter()
-            .rev()
-            .chain(
-                self.in_scope_terminators
-                    .iter()
-                    .rev()
-                    .filter(|d| !d.mirrored_in_delimiters),
-            )
-        {
+        for d in self.delim_scope.in_scope_delimiters.iter().rev().chain(
+            self.delim_scope.in_scope_terminators
+                .iter()
+                .rev()
+                .filter(|d| !d.mirrored_in_delimiters),
+        ) {
             // Dispatch to pre-compiled matcher when available, preserving each scope's encoding/case.
             if let Some(bits) = match d.compiled {
                 Some(ref compiled) => Self::peek_compiled_delimiter_bits_on(
@@ -261,23 +260,23 @@ impl<'a> ParserEngine<'a> {
     ) -> bool {
         // Check local separator literal first.
         if let Some(sep) = sep_str {
-            if Self::peek_simple_ascii_delimiter_on(self.reader, sep, self.delim_ignore_case) {
+            if Self::peek_simple_ascii_delimiter_on(self.reader, sep, self.delim_scope.ignore_case) {
                 return true;
             }
         }
         // Check local terminator literal second.
         if let Some(term) = term_str {
-            if Self::peek_simple_ascii_delimiter_on(self.reader, term, self.delim_ignore_case) {
+            if Self::peek_simple_ascii_delimiter_on(self.reader, term, self.delim_scope.ignore_case) {
                 return true;
             }
         }
         // Reborrow `self.reader` to scan enclosing stacks innermost-first without borrowing `self`.
         let reader = &mut *self.reader;
-        self.in_scope_delimiters
+        self.delim_scope.in_scope_delimiters
             .iter()
             .rev()
             .chain(
-                self.in_scope_terminators
+                self.delim_scope.in_scope_terminators
                     .iter()
                     .rev()
                     .filter(|d| !d.mirrored_in_delimiters),
@@ -308,15 +307,15 @@ impl<'a> ParserEngine<'a> {
     /// - [DFDL 1.0 §12.3.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570152)
     pub(super) fn is_at_any_compiled_delimiter(
         &mut self,
-        compiled_sep: Option<&dfdl_core::schema::semantic::CompiledDelimiter>,
-        compiled_term: Option<&dfdl_core::schema::semantic::CompiledDelimiter>,
+        compiled_sep: Option<&dfdl_sir::semantic::CompiledDelimiter>,
+        compiled_term: Option<&dfdl_sir::semantic::CompiledDelimiter>,
     ) -> bool {
         // Probe pre-compiled local separator tokens/bytes.
         if let Some(sep) = compiled_sep {
             if Self::peek_compiled_delimiter_bits_on(
                 self.reader,
-                &self.delim_encoding,
-                self.delim_ignore_case,
+                &self.delim_scope.encoding,
+                self.delim_scope.ignore_case,
                 sep,
             )
             .is_some()
@@ -328,8 +327,8 @@ impl<'a> ParserEngine<'a> {
         if let Some(term) = compiled_term {
             if Self::peek_compiled_delimiter_bits_on(
                 self.reader,
-                &self.delim_encoding,
-                self.delim_ignore_case,
+                &self.delim_scope.encoding,
+                self.delim_scope.ignore_case,
                 term,
             )
             .is_some()
@@ -388,7 +387,7 @@ impl<'a> ParserEngine<'a> {
         term_str: Option<&str>,
     ) -> Option<[bool; 256]> {
         // Byte-aligned reader and ASCII-superset encoding are required for 1-byte stop indexing.
-        if !self.reader.is_byte_aligned() || !self.delim_encoding.is_ascii_superset() {
+        if !self.reader.is_byte_aligned() || !self.delim_scope.encoding.is_ascii_superset() {
             return None;
         }
 
@@ -400,20 +399,16 @@ impl<'a> ParserEngine<'a> {
                     return None;
                 }
                 if let Some(&b0) = s.as_bytes().first() {
-                    Self::mark_delimiter_stop_byte(&mut table, b0, self.delim_ignore_case);
+                    Self::mark_delimiter_stop_byte(&mut table, b0, self.delim_scope.ignore_case);
                 }
             }
         }
         // Validate and register first bytes for all enclosing delimiters and unmirrored terminators.
-        for delim in self
-            .in_scope_delimiters
-            .iter()
-            .chain(
-                self.in_scope_terminators
-                    .iter()
-                    .filter(|d| !d.mirrored_in_delimiters),
-            )
-        {
+        for delim in self.delim_scope.in_scope_delimiters.iter().chain(
+            self.delim_scope.in_scope_terminators
+                .iter()
+                .filter(|d| !d.mirrored_in_delimiters),
+        ) {
             if !delim.text.is_empty() {
                 // Any non-ASCII-superset scope or entity-bearing delimiter disables the ASCII fast path.
                 if !delim.encoding.is_ascii_superset()
@@ -459,12 +454,12 @@ impl<'a> ParserEngine<'a> {
     /// - [DFDL 1.0 §12.3.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570152)
     fn mark_compiled_delimiter_stop_bytes(
         table: &mut [bool; 256],
-        compiled: &dfdl_core::schema::semantic::CompiledDelimiter,
+        compiled: &dfdl_sir::semantic::CompiledDelimiter,
         enc: &dfdl_core::encoding::EncodingKind,
         ignore_case: bool,
         is_utf8_payload: bool,
     ) -> bool {
-        use dfdl_core::schema::semantic::{CompiledDelimToken, DelimToken};
+        use dfdl_sir::semantic::{CompiledDelimToken, DelimToken};
         // Only single-byte / UTF-8-lead-byte encodings map cleanly onto the 256-byte stop table.
         if !matches!(
             enc,
@@ -563,14 +558,14 @@ impl<'a> ParserEngine<'a> {
     /// - [DFDL 1.0 §12.3.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570152)
     pub(super) fn build_compiled_stop_table(
         &self,
-        compiled_sep: Option<&dfdl_core::schema::semantic::CompiledDelimiter>,
-        compiled_term: Option<&dfdl_core::schema::semantic::CompiledDelimiter>,
+        compiled_sep: Option<&dfdl_sir::semantic::CompiledDelimiter>,
+        compiled_term: Option<&dfdl_sir::semantic::CompiledDelimiter>,
         is_utf8_payload: bool,
     ) -> Option<[bool; 256]> {
         // Require byte alignment and UTF-8/ASCII delimiter encoding before indexing bytes.
         if !self.reader.is_byte_aligned()
             || !matches!(
-                self.delim_encoding,
+                self.delim_scope.encoding,
                 dfdl_core::encoding::EncodingKind::Utf8 | dfdl_core::encoding::EncodingKind::Ascii
             )
         {
@@ -582,16 +577,16 @@ impl<'a> ParserEngine<'a> {
             if !Self::mark_compiled_delimiter_stop_bytes(
                 &mut table,
                 compiled,
-                &self.delim_encoding,
-                self.delim_ignore_case,
+                &self.delim_scope.encoding,
+                self.delim_scope.ignore_case,
                 is_utf8_payload,
             ) {
                 return None;
             }
         }
         // Populate stop bytes from all active enclosing delimiters and unmirrored terminators.
-        for delim in self.in_scope_delimiters.iter().chain(
-            self.in_scope_terminators
+        for delim in self.delim_scope.in_scope_delimiters.iter().chain(
+            self.delim_scope.in_scope_terminators
                 .iter()
                 .filter(|d| !d.mirrored_in_delimiters),
         ) {
@@ -723,7 +718,10 @@ impl<'a> ParserEngine<'a> {
     /// # Normative References
     ///
     /// - [DFDL 1.0 §12.1.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570147) (Mandatory Alignment for Text)
-    pub(crate) fn check_mandatory_alignment(&self, encoding: &dfdl_core::encoding::EncodingKind) -> DFDLResult<()> {
+    pub(crate) fn check_mandatory_alignment(
+        &self,
+        encoding: &dfdl_core::encoding::EncodingKind,
+    ) -> DFDLResult<()> {
         let align = encoding.mandatory_alignment_bits();
 
         // Only encodings with alignment > 1 bit (typically 8-bit byte alignment) can misalign.
@@ -741,5 +739,4 @@ impl<'a> ParserEngine<'a> {
         }
         Ok(())
     }
-
 }

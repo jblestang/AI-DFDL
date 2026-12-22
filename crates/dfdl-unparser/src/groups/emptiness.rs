@@ -66,10 +66,8 @@ use dfdl_core::error::DFDLResult;
 use dfdl_core::infoset::state::ElementState;
 use dfdl_core::infoset::tree::{InfosetElement, InfosetNode};
 use dfdl_core::infoset::value::DfdlValue;
-use dfdl_core::schema::semantic::{
-    EffectFlags, SemanticSchema, SemanticTermKind, SequenceMemberPlan,
-};
-use dfdl_core::schema::types::{
+use dfdl_sir::semantic::{EffectFlags, SemanticSchema, SemanticTermKind, SequenceMemberPlan};
+use dfdl_sir::types::{
     EmptyValueDelimiterPolicy, EscapeKind, GenerateEscapeBlock, LengthKind, LengthUnits, NilKind,
     NilValueDelimiterPolicy, NodeId, OccursCountKind, Representation, SeparatorSuppressionPolicy,
     SequenceKind,
@@ -136,9 +134,10 @@ impl SubsequentOutputFlags {
         match self {
             // Convert `idx` safely to `u32` and guard `< 64` before shifting to avoid shift overflow
             // on 32-bit or 64-bit targets when `idx >= 64`.
-            Self::Inline(mask) => {
-                u32::try_from(idx).ok().filter(|&s| s < 64).is_some_and(|s| ((mask >> s) & 1) != 0)
-            }
+            Self::Inline(mask) => u32::try_from(idx)
+                .ok()
+                .filter(|&s| s < 64)
+                .is_some_and(|s| ((mask >> s) & 1) != 0),
             // Out-of-bounds indices conservatively report no subsequent output.
             Self::Heap(v) => v.get(idx).copied().unwrap_or(false),
         }
@@ -282,17 +281,19 @@ impl<'a> UnparserEngine<'a> {
                     // Greedily consume any contiguous child whose QName matches any visible element member.
                     while let Some(InfosetNode::Element(ref elem)) = parent.children.get(c) {
                         let matched_any = seq.members.iter().any(|m| {
-                            self.schema.semantic_term(m.member_id).is_some_and(|m_term| {
-                                // Only non-hidden element declarations can exist in the infoset.
-                                !m_term.framing.is_hidden
-                                    && m_term.is_element()
-                                    && m_term.name.local_name == elem.name.local_name
-                                    && match (&m_term.name.namespace, &elem.name.namespace) {
-                                        (Some(m_ns), Some(c_ns)) => m_ns == c_ns,
-                                        (None, None) => true,
-                                        _ => false,
-                                    }
-                            })
+                            self.schema
+                                .semantic_term(m.member_id)
+                                .is_some_and(|m_term| {
+                                    // Only non-hidden element declarations can exist in the infoset.
+                                    !m_term.framing.is_hidden
+                                        && m_term.is_element()
+                                        && m_term.name.local_name == elem.name.local_name
+                                        && match (&m_term.name.namespace, &elem.name.namespace) {
+                                            (Some(m_ns), Some(c_ns)) => m_ns == c_ns,
+                                            (None, None) => true,
+                                            _ => false,
+                                        }
+                                })
                         });
                         if matched_any {
                             c = c.saturating_add(1);
@@ -405,8 +406,8 @@ impl<'a> UnparserEngine<'a> {
         }
         self.current_term_id = Some(member_id);
         // Activate `dfdl:newVariableInstance` scope unless suppressed during stop-value probing.
-        let has_nvi = !self.suppress_stop_value_side_effects
-            && term.stmt_flags.has_new_variable_instances();
+        let has_nvi =
+            !self.suppress_stop_value_side_effects && term.stmt_flags.has_new_variable_instances();
         if has_nvi {
             if let Err(e) = self.execute_new_variable_instances(term) {
                 // Restore enclosing namespace and term ID before propagating NVI failure.
@@ -435,9 +436,9 @@ impl<'a> UnparserEngine<'a> {
                                 alloc::string::String::new(),
                             )))
                         }
-                        Some(dfdl_core::infoset::DfdlSimpleType::HexBinary) => {
-                            Some(alloc::borrow::Cow::Owned(DfdlValue::HexBinary(alloc::vec![])))
-                        }
+                        Some(dfdl_core::infoset::DfdlSimpleType::HexBinary) => Some(
+                            alloc::borrow::Cow::Owned(DfdlValue::HexBinary(alloc::vec![])),
+                        ),
                         _ => None,
                     },
                     // `NoValue`, `Nil`, and `Absent` carry no scalar value to validate here.
@@ -614,8 +615,7 @@ impl<'a> UnparserEngine<'a> {
             return false;
         };
         match &term.kind {
-            SemanticTermKind::SimpleElement { .. }
-            | SemanticTermKind::ComplexElement { .. } => {
+            SemanticTermKind::SimpleElement { .. } | SemanticTermKind::ComplexElement { .. } => {
                 // Only visible (non-hidden) elements can match infoset child elements.
                 !term.framing.is_hidden
                     && term.name.local_name == target_name.local_name
@@ -717,7 +717,11 @@ impl<'a> UnparserEngine<'a> {
                     if let Some(child_id) = term.complex_child_id() {
                         // Hidden complex elements still emit nothing if their inner group produces no output.
                         return (occurrence.min_occurs > 0 || has_ovc)
-                            && self.sequence_member_has_output_from(parent, child_id, start_cursor);
+                            && self.sequence_member_has_output_from(
+                                parent,
+                                child_id,
+                                start_cursor,
+                            );
                     }
                     // Hidden simple elements emit a default/OVC value whenever required or OVC-computed.
                     return occurrence.min_occurs > 0 || has_ovc;
@@ -1226,7 +1230,7 @@ impl<'a> UnparserEngine<'a> {
     /// - [DFDL 1.0 §12.3.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570151) (Length Properties)
     /// - [DFDL 1.0 §12.3.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570152) (Explicit and Implicit Lengths)
     /// - [DFDL 1.0 §18.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570228) (Unparser Suspensions)
-    pub(super) fn fixed_term_bit_width(schema: &SemanticSchema, term_id: NodeId) -> Option<usize> {
+    pub(crate) fn fixed_term_bit_width(schema: &SemanticSchema, term_id: NodeId) -> Option<usize> {
         let term = schema.semantic_term(term_id)?;
         // Complex elements have no single scalar bit width here.
         if let Some(st) = term.simple_type() {
@@ -1255,14 +1259,14 @@ impl<'a> UnparserEngine<'a> {
                     // variable/arbitrary-precision types (e.g., `Decimal`, `Integer`, `String`) return `None`.
                     return match st {
                         // 8-bit fixed binary scalar types.
-                        dfdl_core::infoset::DfdlSimpleType::Boolean
-                        | dfdl_core::infoset::DfdlSimpleType::Byte
+                        dfdl_core::infoset::DfdlSimpleType::Byte
                         | dfdl_core::infoset::DfdlSimpleType::UnsignedByte => Some(8),
                         // 16-bit fixed binary integer types.
                         dfdl_core::infoset::DfdlSimpleType::Short
                         | dfdl_core::infoset::DfdlSimpleType::UnsignedShort => Some(16),
-                        // 32-bit fixed binary integer and IEEE-754 single-precision float.
-                        dfdl_core::infoset::DfdlSimpleType::Int
+                        // 32-bit fixed binary boolean (DFDL §13.10), integer, and IEEE-754 float.
+                        dfdl_core::infoset::DfdlSimpleType::Boolean
+                        | dfdl_core::infoset::DfdlSimpleType::Int
                         | dfdl_core::infoset::DfdlSimpleType::UnsignedInt
                         | dfdl_core::infoset::DfdlSimpleType::Float => Some(32),
                         // 64-bit fixed binary integer and IEEE-754 double-precision float.
@@ -1305,7 +1309,11 @@ impl<'a> UnparserEngine<'a> {
     ///
     /// - [DFDL 1.0 §9.2.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570110) (Empty Representation)
     /// - [DFDL 1.0 §14.2.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570186) (Separator Suppression Policy)
-    pub(super) fn complex_element_is_empty(&self, parent: &InfosetElement, group_id: NodeId) -> bool {
+    pub(super) fn complex_element_is_empty(
+        &self,
+        parent: &InfosetElement,
+        group_id: NodeId,
+    ) -> bool {
         // Walk from child index 0 and ensure no trailing unmatched infoset children remain.
         let mut cursor = 0;
         let mut visited = Vec::new();
@@ -1588,8 +1596,9 @@ impl<'a> UnparserEngine<'a> {
         // non-zero fixed/implicit nil lengths, and the nil value token itself are all empty.
         if elem.nil_attribute == Some(true) || elem.state.is_nil() {
             let nil_plan = self.schema.term_nil_plan(term_id);
-            let nil_delim_policy = nil_plan
-                .map_or(NilValueDelimiterPolicy::None, |np| np.nil_value_delimiter_policy);
+            let nil_delim_policy = nil_plan.map_or(NilValueDelimiterPolicy::None, |np| {
+                np.nil_value_delimiter_policy
+            });
             // Check whether `dfdl:nilValueDelimiterPolicy` emits an initiator or terminator for nil.
             let has_delims = match nil_delim_policy {
                 NilValueDelimiterPolicy::Initiator => has_initiator,
@@ -1649,8 +1658,12 @@ impl<'a> UnparserEngine<'a> {
             && self.schema.term_escape_scheme(term_id).is_some_and(|s| {
                 s.escape_kind == EscapeKind::EscapeBlock
                     && s.generate_escape_block == GenerateEscapeBlock::Always
-                    && s.escape_block_start.as_deref().is_some_and(|st| !st.is_empty())
-                    && s.escape_block_end.as_deref().is_some_and(|en| !en.is_empty())
+                    && s.escape_block_start
+                        .as_deref()
+                        .is_some_and(|st| !st.is_empty())
+                    && s.escape_block_end
+                        .as_deref()
+                        .is_some_and(|en| !en.is_empty())
             })
         {
             return false;
@@ -1737,14 +1750,18 @@ impl<'a> UnparserEngine<'a> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::SubsequentOutputFlags;
-    use dfdl_core::encoding::EncodingKind;
-    use dfdl_core::infoset::{DfdlSimpleType, DfdlValue, InfosetDocument, InfosetElement, InfosetNode};
-    use dfdl_core::io::{BitOrder, BitWriter, ByteOrder, VecByteSink};
     use crate::UnparserEngine;
-    use dfdl_hir::builder::SchemaBuilder;
-    use dfdl_core::schema::types::{LengthKind, Representation, SeparatorSuppressionPolicy};
-    use dfdl_hir::ir::{CompiledElement, CompiledSequence, CompiledType, ResolvedProperties, TermKind};
+    use dfdl_core::encoding::EncodingKind;
+    use dfdl_core::infoset::{
+        DfdlSimpleType, DfdlValue, InfosetDocument, InfosetElement, InfosetNode,
+    };
+    use dfdl_core::io::{BitOrder, BitWriter, ByteOrder, VecByteSink};
     use dfdl_core::types::QName;
+    use dfdl_hir::builder::SchemaBuilder;
+    use dfdl_hir::ir::{
+        CompiledElement, CompiledSequence, CompiledType, ResolvedProperties, TermKind,
+    };
+    use dfdl_sir::types::{LengthKind, Representation, SeparatorSuppressionPolicy};
 
     /// Verifies `SubsequentOutputFlags` bit lookup, empty construction, `> 64` member heap
     /// fallback, and `<= 64` inline bitmask computation via `compute_subsequent_output_flags`.
@@ -1779,7 +1796,9 @@ mod tests {
             length_kind: LengthKind::Delimited,
             ..Default::default()
         };
-        child_props.terminator_prop = Some(dfdl_core::schema::types::DfdlProp::constant(alloc::string::String::new()));
+        child_props.terminator_prop = Some(dfdl_sir::types::DfdlProp::constant(
+            alloc::string::String::new(),
+        ));
         let mut ids = alloc::vec::Vec::new();
         let mut children = alloc::vec::Vec::new();
         // Populate schema fields `f0..f65`, inserting infoset values only at indices 0 and 64.
@@ -1805,7 +1824,9 @@ mod tests {
             if is_present {
                 children.push(InfosetNode::Element(InfosetElement::simple(
                     QName::local(&name),
-                    dfdl_core::infoset::ElementState::Value(DfdlValue::String(alloc::string::String::from("x"))),
+                    dfdl_core::infoset::ElementState::Value(DfdlValue::String(
+                        alloc::string::String::from("x"),
+                    )),
                 )));
             }
         }
@@ -1913,11 +1934,15 @@ mod tests {
 
         let leaf_lf = schema.semantic_term(leaf).unwrap();
         // Act & Assert: `%ES;` must not align or write bytes (bit offset stays at 3).
-        unparser.write_delimiter_with_mta("%ES;", leaf_lf, true).unwrap();
+        unparser
+            .write_delimiter_with_mta("%ES;", leaf_lf, true)
+            .unwrap();
         assert_eq!(unparser.writer.position().0, 3);
 
         // Act & Assert: plain literal `,` aligns to bit 8 (byte 1) and writes `,` (ending at bit 16).
-        unparser.write_delimiter_with_mta(",", leaf_lf, true).unwrap();
+        unparser
+            .write_delimiter_with_mta(",", leaf_lf, true)
+            .unwrap();
         assert_eq!(unparser.writer.position().0, 16);
 
         // Arrange: build a schema with `outputNewLine = "%CR;%LF;"` and verify `%NL;` writes `\r\n`.
@@ -1927,7 +1952,7 @@ mod tests {
             encoding: EncodingKind::Utf8,
             ..Default::default()
         };
-        props_crlf.ext_mut().output_new_line_prop = Some(dfdl_core::schema::types::DfdlProp::constant(
+        props_crlf.ext_mut().output_new_line_prop = Some(dfdl_sir::types::DfdlProp::constant(
             alloc::string::String::from("%CR;%LF;"),
         ));
         let leaf_crlf_id = b_crlf
@@ -1953,7 +1978,11 @@ mod tests {
         );
         let mut u_crlf = UnparserEngine::new(&schema_crlf, &mut w_crlf);
         u_crlf
-            .write_delimiter_with_mta("%NL;", schema_crlf.semantic_term(leaf_crlf_id).unwrap(), true)
+            .write_delimiter_with_mta(
+                "%NL;",
+                schema_crlf.semantic_term(leaf_crlf_id).unwrap(),
+                true,
+            )
             .unwrap();
         // Arrange: create a single-element root schema with an empty `InfosetDocument` sink check.
         let _ = InfosetDocument::new();

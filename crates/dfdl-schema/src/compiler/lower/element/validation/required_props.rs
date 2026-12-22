@@ -18,10 +18,13 @@
 use dfdl_core::encoding::EncodingKind;
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::expr::{DefinedProperties, PropertyKey};
-use dfdl_hir::properties::{PropertyStore};
 use dfdl_core::infoset::value::DfdlSimpleType;
-use dfdl_core::schema::types::{BinaryCalendarRep, EscapeKind, LengthKind, NilKind, Representation, SequenceKind, TextNumberRep, TextPadKind, TextTrimKind};
 use dfdl_hir::ir::{CompiledType, ResolvedProperties};
+use dfdl_hir::properties::PropertyStore;
+use dfdl_sir::types::{
+    BinaryCalendarRep, BinaryNumberRep, EscapeKind, LengthKind, NilKind, Representation,
+    SequenceKind, TextNumberRep, TextPadKind, TextTrimKind,
+};
 
 use crate::compiler::{MissingPropertyPolicy, SchemaCompiler};
 use crate::xsd_ast::XsdElement;
@@ -61,7 +64,12 @@ fn require(
 }
 
 /// Validates calendar-common properties applicable to both text and binary calendars (§13.11).
-fn require_calendar_common(def: DefinedProperties, kind: &str, name: &str) -> DFDLResult<()> {
+fn require_calendar_common(
+    def: DefinedProperties,
+    resolved_props: &ResolvedProperties,
+    kind: &str,
+    name: &str,
+) -> DFDLResult<()> {
     for key in [
         PropertyKey::CalendarPatternKind,
         PropertyKey::CalendarCheckPolicy,
@@ -72,6 +80,13 @@ fn require_calendar_common(def: DefinedProperties, kind: &str, name: &str) -> DF
         PropertyKey::CalendarLanguage,
     ] {
         require(def, key, kind, name)?;
+    }
+    // `calendarObserveDST` applies to both text and binary calendars whenever
+    // `calendarTimeZone` names a non-empty, non-UTC Olson/IANA time zone (§13.11 / §13.13).
+    if let Some(tz) = resolved_props.calendar_time_zone_str() {
+        if !tz.is_empty() && !tz.starts_with("UTC") {
+            require(def, PropertyKey::CalendarObserveDST, kind, name)?;
+        }
     }
     Ok(())
 }
@@ -87,6 +102,8 @@ fn require_escape_scheme_props(
         return Ok(());
     };
     require(def, PropertyKey::EscapeKind, kind, name)?;
+    // GFD.240 §13.2.1 Table 29 defines `escapeEscapeCharacter` and `extraEscapedCharacters`
+    // as optional on `<dfdl:escapeScheme>` (omitted means empty).
     match es.escape_kind {
         EscapeKind::EscapeCharacter => {
             require(def, PropertyKey::EscapeCharacter, kind, name)?;
@@ -115,10 +132,7 @@ fn require_encoding_group(
     require(def, PropertyKey::OutputNewLine, kind, name)?;
     // `utf16Width` applies only when the static encoding is UTF-16/UTF-16BE/UTF-16LE.
     if !resolved_props.encoding_prop.is_expression()
-        && matches!(
-            resolved_props.encoding,
-            EncodingKind::Utf16Be | EncodingKind::Utf16Le
-        )
+        && resolved_props.encoding.is_utf16()
     {
         require(def, PropertyKey::Utf16Width, kind, name)?;
     }
@@ -171,7 +185,9 @@ impl SchemaCompiler<'_> {
         let def = resolved_props.defined_properties;
         let has_ivc = resolved_props.input_value_calc_prop.is_some();
         let has_rep_type = resolved_props.rep_type().is_some();
-        let has_initiator = resolved_props.initiator_str().is_some_and(|s| !s.is_empty());
+        let has_initiator = resolved_props
+            .initiator_str()
+            .is_some_and(|s| !s.is_empty());
         let has_terminator = resolved_props
             .terminator_str()
             .is_some_and(|s| !s.is_empty());
@@ -208,7 +224,12 @@ impl SchemaCompiler<'_> {
                         require(def, PropertyKey::LengthUnits, "element", name)?;
                     }
                     if resolved_props.length_kind == LengthKind::Prefixed {
-                        require(def, PropertyKey::PrefixIncludesPrefixLength, "element", name)?;
+                        require(
+                            def,
+                            PropertyKey::PrefixIncludesPrefixLength,
+                            "element",
+                            name,
+                        )?;
                     }
                     // `representation` is not examined for `xs:string` or `xs:hexBinary` (§13 Table 24).
                     if !matches!(st, DfdlSimpleType::String | DfdlSimpleType::HexBinary) {
@@ -243,18 +264,27 @@ impl SchemaCompiler<'_> {
                             name,
                         )?;
                     }
+                    // Note: `emptyElementParsePolicy` is a `dfdlx:` extension rather than a
+                    // mandatory GFD.240 §10 property, so it is intentionally not required here.
                 }
             } else {
-                // Complex elements (DFDL-12-039R): inspect direct `lengthKind` so an inherited
-                // default format `lengthKind="explicit"` does not spuriously fail containers.
-                let direct_lk = elem.properties.get_property("lengthKind");
-                if matches!(direct_lk, Some("explicit" | "prefixed")) {
+                // Complex elements (GFDL-12-039R / §10): `lengthKind` is required in scope and
+                // we inspect the resolved `length_kind` (which incorporates `dfdl:ref` and
+                // `<dfdl:format>` rather than only direct attributes on `<xs:element>`).
+                require(def, PropertyKey::LengthKind, "element", name)?;
+                let eff_lk = resolved_props.length_kind;
+                if matches!(eff_lk, LengthKind::Explicit | LengthKind::Prefixed) {
                     require(def, PropertyKey::LengthUnits, "element", name)?;
                 }
-                if direct_lk == Some("prefixed") {
-                    require(def, PropertyKey::PrefixIncludesPrefixLength, "element", name)?;
+                if eff_lk == LengthKind::Prefixed {
+                    require(
+                        def,
+                        PropertyKey::PrefixIncludesPrefixLength,
+                        "element",
+                        name,
+                    )?;
                 }
-                if has_initiator || has_terminator || direct_lk == Some("pattern") {
+                if has_initiator || has_terminator || eff_lk == LengthKind::Pattern {
                     require_encoding_group(def, resolved_props, "element", name)?;
                 }
             }
@@ -362,6 +392,8 @@ impl SchemaCompiler<'_> {
         require(def, PropertyKey::TextPadKind, kind, name)?;
         require(def, PropertyKey::TextTrimKind, kind, name)?;
         require(def, PropertyKey::TextBidi, kind, name)?;
+        // GFD.240 §13.2.1: `escapeSchemeRef` must be in scope ("" means no escape scheme).
+        require(def, PropertyKey::EscapeSchemeRef, kind, name)?;
         require_escape_scheme_props(def, resolved_props, kind, name)?;
 
         let pads_or_trims = resolved_props.text_pad_kind == TextPadKind::PadChar
@@ -411,10 +443,15 @@ impl SchemaCompiler<'_> {
                 }
                 if resolved_props.text_number_rep == TextNumberRep::Standard {
                     require(def, PropertyKey::TextStandardBase, kind, name)?;
+                    // GFD.240 §13.6: `textNumberCheckPolicy` and `textStandardZeroRep` apply
+                    // to standard text numbers in all bases (2, 8, 10, 16).
+                    require(def, PropertyKey::TextNumberCheckPolicy, kind, name)?;
+                    require(def, PropertyKey::TextStandardZeroRep, kind, name)?;
                     if resolved_props.text_standard_base == 10 {
                         require(def, PropertyKey::TextNumberPattern, kind, name)?;
-                        require(def, PropertyKey::TextNumberCheckPolicy, kind, name)?;
-                        require(def, PropertyKey::TextStandardZeroRep, kind, name)?;
+                        // GFD.240 §13.6 requires decimal & grouping separators for base-10 standard text numbers.
+                        require(def, PropertyKey::TextStandardDecimalSeparator, kind, name)?;
+                        require(def, PropertyKey::TextStandardGroupingSeparator, kind, name)?;
                         // GFD.240 §13.6 requires `textStandardExponentRep` even without 'E' in pattern.
                         require(def, PropertyKey::TextStandardExponentRep, kind, name)?;
                         // GFD.240 §13.6 rounding properties for unparsing base-10 standard text numbers.
@@ -455,13 +492,7 @@ impl SchemaCompiler<'_> {
                 }
             }
             DfdlSimpleType::Date | DfdlSimpleType::Time | DfdlSimpleType::DateTime => {
-                require_calendar_common(def, kind, name)?;
-                // `calendarObserveDST` applies only to IANA/Olson time zones (non-empty, non-UTC).
-                if let Some(tz) = resolved_props.calendar_time_zone_str() {
-                    if !tz.is_empty() && !tz.starts_with("UTC") {
-                        require(def, PropertyKey::CalendarObserveDST, kind, name)?;
-                    }
-                }
+                require_calendar_common(def, resolved_props, kind, name)?;
                 if pads_or_trims {
                     require(def, PropertyKey::TextCalendarJustification, kind, name)?;
                     require(def, PropertyKey::TextCalendarPadCharacter, kind, name)?;
@@ -500,6 +531,10 @@ impl SchemaCompiler<'_> {
                 require(def, PropertyKey::BinaryNumberRep, kind, name)?;
                 require(def, PropertyKey::BinaryNumberCheckPolicy, kind, name)?;
                 require(def, PropertyKey::ByteOrder, kind, name)?;
+                // GFD.240 §13.7.1.3 requires `binaryPackedSignCodes` for packed binary numbers.
+                if resolved_props.binary_number_rep == BinaryNumberRep::Packed {
+                    require(def, PropertyKey::BinaryPackedSignCodes, kind, name)?;
+                }
                 if st == DfdlSimpleType::Decimal {
                     require(def, PropertyKey::DecimalSigned, kind, name)?;
                     require(def, PropertyKey::BinaryDecimalVirtualPoint, kind, name)?;
@@ -513,12 +548,16 @@ impl SchemaCompiler<'_> {
             DfdlSimpleType::Date | DfdlSimpleType::Time | DfdlSimpleType::DateTime => {
                 require(def, PropertyKey::BinaryCalendarRep, kind, name)?;
                 require(def, PropertyKey::ByteOrder, kind, name)?;
-                require_calendar_common(def, kind, name)?;
+                require_calendar_common(def, resolved_props, kind, name)?;
                 if matches!(
                     resolved_props.binary_calendar_rep(),
                     BinaryCalendarRep::BinarySeconds | BinaryCalendarRep::BinaryMilliseconds
                 ) {
                     require(def, PropertyKey::BinaryCalendarEpoch, kind, name)?;
+                }
+                // GFD.240 §13.13 requires `binaryPackedSignCodes` for packed binary calendars.
+                if resolved_props.binary_calendar_rep() == BinaryCalendarRep::Packed {
+                    require(def, PropertyKey::BinaryPackedSignCodes, kind, name)?;
                 }
             }
             DfdlSimpleType::String | DfdlSimpleType::HexBinary => {}
@@ -547,21 +586,28 @@ impl SchemaCompiler<'_> {
         require(def, PropertyKey::InitiatedContent, "sequence", "")?;
         require_common_framing(def, resolved_props, "sequence", "")?;
 
-        let has_sep = resolved_props.separator_str().is_some_and(|s| !s.is_empty());
-        let has_initiator = resolved_props.initiator_str().is_some_and(|s| !s.is_empty());
+        let has_sep = resolved_props
+            .separator_str()
+            .is_some_and(|s| !s.is_empty());
+        let has_initiator = resolved_props
+            .initiator_str()
+            .is_some_and(|s| !s.is_empty());
         let has_terminator = resolved_props
             .terminator_str()
             .is_some_and(|s| !s.is_empty());
         if has_sep {
             require(def, PropertyKey::SeparatorPosition, "sequence", "")?;
             if resolved_props.sequence_kind == SequenceKind::Ordered {
-                require(
-                    def,
-                    PropertyKey::SeparatorSuppressionPolicy,
-                    "sequence",
-                    "",
-                )?;
+                require(def, PropertyKey::SeparatorSuppressionPolicy, "sequence", "")?;
             }
+        }
+        if has_terminator {
+            require(
+                def,
+                PropertyKey::DocumentFinalTerminatorCanBeMissing,
+                "sequence",
+                "",
+            )?;
         }
         if has_sep || has_initiator || has_terminator {
             require_encoding_group(def, resolved_props, "sequence", "")?;
@@ -571,6 +617,10 @@ impl SchemaCompiler<'_> {
 
     /// Validates GFD.240 §10 required properties for a `<xs:choice>` when
     /// [`MissingPropertyPolicy::StrictDfdl10`] is enabled.
+    ///
+    /// Note: `choiceDispatchKey` is intentionally NOT required on every `<xs:choice>` per
+    /// GFD.240 §15.1.2 — omitting it (or setting `""`) disables direct key dispatch and is
+    /// standard across `DFDLGeneralFormatBase.dfdl.xsd` schemas.
     ///
     /// # Arguments
     /// * `resolved_props` — Resolved choice properties carrying `defined_properties`.
@@ -586,13 +636,27 @@ impl SchemaCompiler<'_> {
         }
         let def = resolved_props.defined_properties;
         require(def, PropertyKey::ChoiceLengthKind, "choice", "")?;
+        // GFD.240 §15.1.1 requires `choiceLength` when `choiceLengthKind="explicit"`.
+        if resolved_props.choice_length_kind == LengthKind::Explicit {
+            require(def, PropertyKey::ChoiceLength, "choice", "")?;
+        }
         require(def, PropertyKey::InitiatedContent, "choice", "")?;
         require_common_framing(def, resolved_props, "choice", "")?;
 
-        let has_initiator = resolved_props.initiator_str().is_some_and(|s| !s.is_empty());
+        let has_initiator = resolved_props
+            .initiator_str()
+            .is_some_and(|s| !s.is_empty());
         let has_terminator = resolved_props
             .terminator_str()
             .is_some_and(|s| !s.is_empty());
+        if has_terminator {
+            require(
+                def,
+                PropertyKey::DocumentFinalTerminatorCanBeMissing,
+                "choice",
+                "",
+            )?;
+        }
         if has_initiator || has_terminator {
             require_encoding_group(def, resolved_props, "choice", "")?;
         }

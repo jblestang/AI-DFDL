@@ -237,19 +237,32 @@ pub fn single_char_class(ch: char) -> ClassUnicode {
 
 /// Resolves a regex-syntax shorthand or property snippet (e.g. `"\\d"`, `"\\p{Nd}"`) into a
 /// [`ClassUnicode`].
-///
-/// Delegates UCD table lookup to `regex_syntax::parse` in default Unicode mode, ensuring
-/// zero duplicated Unicode tables in this crate while keeping `#![no_std]` compatibility.
+/// Maximum byte length allowed for a raw `\p{...}` / `\P{...}` property name (`AUD-F18`).
+const MAX_UNICODE_PROP_NAME_BYTES: usize = 64;
+
+/// Maximum byte length allowed for internal snippets passed to `regex_syntax` (`AUD-F18`).
+const MAX_REGEX_SYNTAX_SNIPPET_BYTES: usize = 72;
+
+/// Delegates UCD table lookup to `regex_syntax::ParserBuilder` in default Unicode mode with
+/// strict length and nesting bounds, ensuring zero duplicated Unicode tables and `#![no_std]`
+/// compatibility.
 ///
 /// # Arguments
 /// * `snippet` - Self-contained `regex_syntax` class expression (such as `r"\d"` or `r"\p{Lu}"`).
 ///
 /// # Returns
 /// `Some(ClassUnicode)` if `snippet` parses as a single Unicode character class, or `None`
-/// if parsing fails or produces a non-Unicode-class HIR node.
+/// if it exceeds length limits, fails parsing, or produces a non-Unicode-class HIR node.
 fn resolve_regex_syntax_class(snippet: &str) -> Option<ClassUnicode> {
-    // Parse with `regex_syntax` default flags (Unicode mode enabled).
-    let hir = regex_syntax::parse(snippet).ok()?;
+    if snippet.len() > MAX_REGEX_SYNTAX_SNIPPET_BYTES {
+        return None;
+    }
+    // Parse with `regex_syntax` default flags (Unicode mode enabled) and tight nesting cap.
+    let hir = regex_syntax::ParserBuilder::new()
+        .nest_limit(4)
+        .build()
+        .parse(snippet)
+        .ok()?;
     // Accept only single-class HIR nodes to guard against unexpected multi-node parses.
     match hir.into_kind() {
         HirKind::Class(Class::Unicode(cls)) => Some(cls),
@@ -270,9 +283,8 @@ fn resolve_regex_syntax_class(snippet: &str) -> Option<ClassUnicode> {
 #[must_use]
 pub fn perl_digit() -> ClassUnicode {
     // Delegate to `regex_syntax` `\d` (Unicode `\p{Nd}`), falling back to ASCII digits.
-    resolve_regex_syntax_class(r"\d").unwrap_or_else(|| {
-        ClassUnicode::new([ClassUnicodeRange::new('0', '9')])
-    })
+    resolve_regex_syntax_class(r"\d")
+        .unwrap_or_else(|| ClassUnicode::new([ClassUnicodeRange::new('0', '9')]))
 }
 
 /// Returns the Unicode whitespace class (`\s` with `UNICODE_CHARACTER_CLASS` enabled).
@@ -387,7 +399,8 @@ pub fn vertical_space() -> ClassUnicode {
 /// - [DFDL 1.0 §19](https://daffodil.apache.org/docs/dfdl/#_Toc62570229) — Word boundaries `\b` / `\B` in Unicode mode
 #[must_use]
 pub fn is_unicode_word_char(ch: char) -> bool {
-    regex_syntax::try_is_word_character(ch).unwrap_or_else(|_| ch.is_ascii_alphanumeric() || ch == '_')
+    regex_syntax::try_is_word_character(ch)
+        .unwrap_or_else(|_| ch.is_ascii_alphanumeric() || ch == '_')
 }
 
 /// Resolves a POSIX class name (such as `"Lower"`, `"lower"`, `"XDigit"`, `"xdigit"`, `"Alnum"`)
@@ -616,10 +629,13 @@ pub fn resolve_unicode_property(
     negated: bool,
     offset: usize,
 ) -> Result<ClassUnicode, RegexError> {
-    // Reject empty names or embedded class/brace delimiters before forwarding to `regex_syntax`.
+    // Reject empty, oversized, or non-allowlisted names before forwarding to `regex_syntax`.
     let trimmed = raw.trim();
     if trimmed.is_empty()
-        || trimmed.contains(['{', '}', '[', ']', '\\'])
+        || trimmed.len() > MAX_UNICODE_PROP_NAME_BYTES
+        || !trimmed.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'=' | b':' | b' ' | b'.')
+        })
     {
         return Err(RegexError::unicode_property(
             format!("Malformed Unicode character property near index {offset}"),
@@ -816,4 +832,38 @@ pub fn chars_equal_case_insensitive(a: char, b: char) -> bool {
         return a == b;
     }
     class_contains(&cls, b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unicode_property_allowlist_and_bounds() {
+        let long_name = "L".repeat(MAX_UNICODE_PROP_NAME_BYTES + 1);
+        for bad in [
+            "",
+            "   ",
+            long_name.as_str(),
+            "Lu}a{Ll",
+            "Lu\\d",
+            "Lu;rm",
+            "Lu\0",
+            "Greek\u{00E9}",
+            "L]a[",
+        ] {
+            assert!(
+                resolve_unicode_property(bad, false, 0).is_err(),
+                "expected Err for disallowed property name {bad:?}"
+            );
+        }
+        assert!(
+            resolve_regex_syntax_class(&"a".repeat(MAX_REGEX_SYNTAX_SNIPPET_BYTES + 1)).is_none()
+        );
+        assert!(resolve_unicode_property("Lu", false, 0).is_ok());
+        assert!(resolve_unicode_property("Alpha", false, 0).is_ok());
+        assert!(resolve_unicode_property("InBasicLatin", false, 0).is_ok());
+        assert!(resolve_unicode_property("Block=Greek", false, 0).is_ok());
+        assert!(resolve_unicode_property("IsAlphabetic", false, 0).is_ok());
+    }
 }

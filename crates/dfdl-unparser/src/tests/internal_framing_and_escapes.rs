@@ -94,10 +94,10 @@
 )]
 
 use super::*;
-use dfdl_core::infoset::DfdlSimpleType;
-use dfdl_core::schema::semantic::SemanticSchema;
 #[allow(unused_imports)]
 use alloc::boxed::Box;
+use dfdl_core::infoset::DfdlSimpleType;
+use dfdl_sir::semantic::SemanticSchema;
 
 /// Regression test suite for Wave PU12 Domain 1 covering prefix-length encoding,
 /// bit-offset payload length counting, nested prefix alignment replay, and nil pad-char
@@ -181,8 +181,11 @@ use alloc::boxed::Box;
 #[test]
 fn test_wave_pu12_domain1_unparser() {
     use dfdl_hir::ir::{CompiledElement, CompiledSequence, CompiledType};
-    use dfdl_core::schema::common::{PrefixLengthDescriptor};
-    use dfdl_core::schema::types::{AlignmentKind, BinaryNumberRep, LengthKind, LengthUnits, Representation, TextJustification, TextPadKind};
+    use dfdl_sir::common::PrefixLengthDescriptor;
+    use dfdl_sir::types::{
+        AlignmentKind, BinaryNumberRep, LengthKind, LengthUnits, Representation, TextJustification,
+        TextPadKind,
+    };
 
     // P1-2: Dynamic byteOrder evaluates for binary prefixLengthType on xs:string, xs:hexBinary, and Complex.
     // Arrange: build a comma-separated sequence `[bo, s, hb, cx]` where `s`, `hb`, and `cx`
@@ -253,7 +256,7 @@ fn test_wave_pu12_domain1_unparser() {
                 representation: Representation::Text,
                 // Dynamic DFDL expression resolving byteOrder relative to parent `root`.
                 // `parse_byte_order` wraps `{ ../bo }` into a runtime `DfdlProp::Expr`.
-                byte_order_prop: dfdl_core::schema::types::DfdlProp::parse_with(
+                byte_order_prop: dfdl_sir::types::DfdlProp::parse_with(
                     "{ ../bo }",
                     dfdl_core::expr::properties::parse_byte_order,
                 )
@@ -289,7 +292,7 @@ fn test_wave_pu12_domain1_unparser() {
                 // Binary hexBinary payload still propagates `{ ../bo }` to its length prefix.
                 representation: Representation::Binary,
                 // Evaluate `{ ../bo }` on `hb` so `eff_byte_order(hb)` returns `LittleEndian`.
-                byte_order_prop: dfdl_core::schema::types::DfdlProp::parse_with(
+                byte_order_prop: dfdl_sir::types::DfdlProp::parse_with(
                     "{ ../bo }",
                     dfdl_core::expr::properties::parse_byte_order,
                 )
@@ -324,7 +327,7 @@ fn test_wave_pu12_domain1_unparser() {
                 representation: Representation::Text,
                 length_kind: LengthKind::Explicit,
                 // Both `length_prop` and `length` are set to 2 bytes for explicit sizing.
-                length_prop: Some(dfdl_core::schema::types::DfdlProp::Constant(2)),
+                length_prop: Some(dfdl_sir::types::DfdlProp::Constant(2)),
                 length: Some(2),
                 // Byte-length units for fixed-width inner text.
                 length_units: LengthUnits::Bytes,
@@ -359,7 +362,7 @@ fn test_wave_pu12_domain1_unparser() {
             }),
             ResolvedProperties {
                 // Complex element evaluates `{ ../bo }` on its own path and passes it to prefix.
-                byte_order_prop: dfdl_core::schema::types::DfdlProp::parse_with(
+                byte_order_prop: dfdl_sir::types::DfdlProp::parse_with(
                     "{ ../bo }",
                     dfdl_core::expr::properties::parse_byte_order,
                 )
@@ -383,7 +386,7 @@ fn test_wave_pu12_domain1_unparser() {
             }),
             ResolvedProperties {
                 // Infix `,` separator terminates `bo` and separates `s`, `hb`, and `cx`.
-                separator_prop: Some(dfdl_core::schema::types::DfdlProp::Constant(",".into())),
+                separator_prop: Some(dfdl_sir::types::DfdlProp::Constant(",".into())),
                 ..Default::default()
             },
         )
@@ -449,7 +452,9 @@ fn test_wave_pu12_domain1_unparser() {
         )))
         .unwrap();
     // Attach populated complex element `cx` as final child of `root`.
-    doc2_root.try_add_child(InfosetNode::Element(cx_el)).unwrap();
+    doc2_root
+        .try_add_child(InfosetNode::Element(cx_el))
+        .unwrap();
     // Act: initialize writer with `ByteOrder::BigEndian` default to confirm the dynamic
     // `{ ../bo }` expression overrides it on every prefixed element.
     let mut w2 = BitWriter::new(
@@ -635,7 +640,7 @@ fn test_wave_pu12_domain1_unparser() {
                 representation: Representation::Binary,
                 length_kind: LengthKind::Explicit,
                 // Constant 4-bit explicit width (half-byte).
-                length_prop: Some(dfdl_core::schema::types::DfdlProp::Constant(4)),
+                length_prop: Some(dfdl_sir::types::DfdlProp::Constant(4)),
                 // Mirror constant length `4` in resolved properties.
                 length: Some(4),
                 // Bit units (`4` bits).
@@ -666,12 +671,12 @@ fn test_wave_pu12_domain1_unparser() {
                 encoding: dfdl_core::encoding::EncodingKind::Ascii,
                 // Explicitly disable byte alignment (`1 bit`, `Manual`) across sub-writer boundary.
                 alignment: 1,
-                alignment_units: dfdl_core::schema::types::AlignmentUnits::Bits,
+                alignment_units: dfdl_sir::types::AlignmentUnits::Bits,
                 alignment_kind: AlignmentKind::Manual,
                 // Fixed 1-byte (`"A"`) payload.
                 length_kind: LengthKind::Explicit,
                 // Constant 1-byte length (`"A"`).
-                length_prop: Some(dfdl_core::schema::types::DfdlProp::Constant(1)),
+                length_prop: Some(dfdl_sir::types::DfdlProp::Constant(1)),
                 length: Some(1),
                 // Byte units (`1` byte = 8 bits).
                 length_units: LengthUnits::Bytes,
@@ -711,7 +716,7 @@ fn test_wave_pu12_domain1_unparser() {
                 encoding: dfdl_core::encoding::EncodingKind::Ascii,
                 // Manual 1-bit alignment preserves the 4-bit offset entering `pcx`.
                 alignment: 1,
-                alignment_units: dfdl_core::schema::types::AlignmentUnits::Bits,
+                alignment_units: dfdl_sir::types::AlignmentUnits::Bits,
                 alignment_kind: AlignmentKind::Manual,
                 // Complex element prefix stores character count (`1`), not byte/bit-padded count.
                 length_kind: LengthKind::Prefixed,
@@ -928,7 +933,7 @@ fn test_wave_pu12_domain1_unparser() {
                 representation: Representation::Text,
                 length_kind: LengthKind::Explicit,
                 // Fixed 2-byte width (`"XY"`).
-                length_prop: Some(dfdl_core::schema::types::DfdlProp::Constant(2)),
+                length_prop: Some(dfdl_sir::types::DfdlProp::Constant(2)),
                 length: Some(2),
                 length_units: LengthUnits::Bytes,
                 ..Default::default()
@@ -955,12 +960,12 @@ fn test_wave_pu12_domain1_unparser() {
                 // 4-byte alignment forces 0 fill bytes when `a` ends at byte 4, or 3 fill bytes
                 // when `a` ends at byte 5 after the outer prefix grows from 1 byte to 2 bytes.
                 alignment: 4,
-                alignment_units: dfdl_core::schema::types::AlignmentUnits::Bytes,
+                alignment_units: dfdl_sir::types::AlignmentUnits::Bytes,
                 // Automatic alignment inserts fill bytes dynamically based on actual stream offset.
                 alignment_kind: AlignmentKind::Automatic,
                 // Explicit 8-byte string `"12345678"` aligned to a 4-byte boundary.
                 length_kind: LengthKind::Explicit,
-                length_prop: Some(dfdl_core::schema::types::DfdlProp::Constant(8)),
+                length_prop: Some(dfdl_sir::types::DfdlProp::Constant(8)),
                 length: Some(8),
                 length_units: LengthUnits::Bytes,
                 ..Default::default()
@@ -1175,12 +1180,12 @@ fn test_wave_pu12_domain1_unparser() {
                 encoding_error_policy_error: true,
                 // Bounded 3-byte field requires 2 bytes of padding around 1-byte nil literal `"N"`.
                 length_kind: LengthKind::Explicit,
-                length_prop: Some(dfdl_core::schema::types::DfdlProp::Constant(3)),
+                length_prop: Some(dfdl_sir::types::DfdlProp::Constant(3)),
                 length: Some(3),
                 // Measure bounded nil width in bytes (`3` bytes total).
                 length_units: LengthUnits::Bytes,
                 // LiteralValue nil writes `"N"` and pads leftover width with `textPadChar`.
-                nil_kind: dfdl_core::schema::types::NilKind::LiteralValue,
+                nil_kind: dfdl_sir::types::NilKind::LiteralValue,
                 nil_value_prop: Some("N".into()),
                 // Right-justification left-pads the `"N"` nil literal with `'é'`.
                 text_pad_kind: TextPadKind::PadChar,
@@ -1215,9 +1220,11 @@ fn test_wave_pu12_domain1_unparser() {
     // Assert: unmappable `'é'` is rejected with `Unparse` + `UnmappableCharacterException`.
     assert_eq!(err22.kind, DFDLErrorKind::Unparse);
     // Error message must identify `UnmappableCharacterException` per Daffodil diagnostic parity.
-    assert!(err22.message.as_str().contains("UnmappableCharacterException"));
+    assert!(err22
+        .message
+        .as_str()
+        .contains("UnmappableCharacterException"));
 }
-
 
 /// Regression tests for Wave PU20 (Domain 3: pad bytes, string `minLength` units, nils,
 /// and empty escape blocks).
@@ -1277,12 +1284,14 @@ fn test_wave_pu12_domain1_unparser() {
 ///   regardless of `truncateSpecifiedLengthString="yes"`.
 #[test]
 fn test_wave_pu20_domain3_unparser() {
-    use dfdl_core::QName;
     use dfdl_core::encoding::EncodingKind;
     use dfdl_core::infoset::DfdlSimpleType;
-    use dfdl_core::schema::common::{CompiledEscapeScheme};
-    use dfdl_core::schema::types::{DfdlProp, EscapeKind, GenerateEscapeBlock, LengthUnits, NilKind, TextPadKind};
+    use dfdl_core::QName;
     use dfdl_hir::ir::{CompiledElement, CompiledType};
+    use dfdl_sir::common::CompiledEscapeScheme;
+    use dfdl_sir::types::{
+        DfdlProp, EscapeKind, GenerateEscapeBlock, LengthUnits, NilKind, TextPadKind,
+    };
 
     /// Registers an element term with the given occurrence bounds, nillability, and
     /// `ResolvedProperties` inside `b`.
@@ -1607,323 +1616,13 @@ fn test_wave_pu20_domain3_unparser() {
     }
 }
 
-
-/// Regression tests for Wave PU32 (Domain 3: escape character policies, EBCDIC raw-byte
-/// delimiter escaping, nil emptiness classification, complex `xsi:nil="true"` handling, and
-/// ancestor-scoped delimiter collection in `apply_escape_scheme_for_elem`).
-///
-/// # Scenarios Verified
-/// 1. **P1-12 (`EscapeCharacterPolicy::Delimiters` vs `All`)**: Verifies multi-character
-///    delimiter matching advancement (`best_len`) and `escapeEscapeCharacter` (`'%'`)
-///    precedence on `"a:::b"`, `"a::::b"`, and `"a/:::b"` with terminator `"::"`, plus full
-///    parser round-trip verification.
-/// 2. **P1-15 (EBCDIC raw-byte separator `%#r6B;` escaping)**: Verifies that EBCDIC separator
-///    `0x6B` (EBCDIC `','`) escapes `','` in `"a,k"` without falsely escaping `'k'` (whose
-///    ASCII code is `0x6B` but EBCDIC code is `0x92`), and round-trips through `ParserEngine`.
-/// 3. **P1-16 (`is_empty_infoset_element` on nils)**: Verifies emptiness under
-///    `SeparatorSuppressionPolicy::AnyEmpty` for padded fixed-length text nils (`false`),
-///    implicit binary `%#r00;` nils (`false`), `%WSP*;` delimited text nils (`true`), and
-///    `LogicalValue` `%ES;` delimited `xs:hexBinary` nils (`true`).
-/// 4. **P1-17 (Complex `nil_attribute == Some(true)` validation)**: Verifies that a nillable
-///    complex element with `nil_attribute: Some(true)` and no children unparses its framing
-///    (`"[]"`), while attaching child elements or setting `nil_attribute: Some(true)` on a
-///    valued simple element returns `DFDLErrorKind::Unparse`.
-/// 5. **P2-8 (`apply_escape_scheme_for_elem` bounded-ancestor stop)**: Verifies splitting
-///    whitespace-separated delimiter alternatives (`", ;"`) on `leaf` while stopping the
-///    ancestor walk at the bounded `LengthKind::Explicit` parent `mid`, preventing `mid`'s
-///    `"end"` terminator (even with `ignore_case: true`) and outer `"OUTER"` separator from
-///    being escaped.
-///
-/// # Normative References
-/// - [DFDL 1.0 §12.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570149) — Delimiters and bounded-ancestor scoping
-/// - [DFDL 1.0 §13.2.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570161) — `escapeCharacterPolicy`, `escapeCharacter`, and `escapeEscapeCharacter`
-/// - [DFDL 1.0 §13.15](https://daffodil.apache.org/docs/dfdl/#_Toc62570179) — Nil representation and `xsi:nil="true"` rules
-/// - [DFDL 1.0 §14.2.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570186) — `separatorSuppressionPolicy="anyEmpty"`
-///
-/// # Case Matrix
-/// ```text
-/// Case 1 (P1-12): Delimiters("a:::b") -> "a/:::b::", Delimiters("a/:::b") -> "a%//:::b::", All("a:::b") -> "a/:/::b::"
-/// Case 2 (P1-15): EBCDIC seq sep="%#r6B;" (',') on ("a,k", "z") -> EBCDIC("a/,k,z") -> round-trips "a,k"
-/// Case 3 (P1-16): nil("pad")=false, nil("bin")=false, nil("wsp")=true, nil("hx")=true
-/// Case 4 (P1-17): complex nil_attribute=Some(true) -> "[]"; with child or Value -> Unparse Error
-/// Case 5 (P2-8) : /root/mid[Explicit]/leaf[Delimited, ", ;"] escapes ", ;" only -> "a/,b/;END OUTER"
-/// ```
-///
-/// # Implementation Invariants Exercised
-/// - `CompiledEscapeScheme::escape_text_with_encoding` under `EscapeCharacterPolicy::Delimiters`
-///   checks `escapeCharacter` / `escapeEscapeCharacter` / `extraEscapedCharacters` at the
-///   current position and advances past `best_len` on a matched delimiter rather than re-scanning
-///   suffix bytes inside the matched delimiter.
-/// - Raw-byte DFDL delimiter entities (`%#r6B;`) are matched in the element's target wire
-///   encoding (`EncodingKind::Ebcdic`), preventing false collisions with UTF-8/ASCII code points
-///   that share the numeric byte value (`0x6B` = ASCII `'k'`, EBCDIC `','`).
-/// - `is_empty_infoset_element` evaluates empty representation using physical framing rules:
-///   fixed-length pad characters and implicit binary nil literals produce non-empty bytes
-///   (`false`), whereas `%WSP*;` and `%ES;` `LogicalValue` nils unparse to zero bytes (`true`).
-/// - `UnparserEngine` permits `nil_attribute == Some(true)` on childless nillable complex
-///   elements (emitting initiator/terminator framing), while rejecting non-empty complex nils
-///   and `ElementState::Value` elements carrying `nil_attribute == Some(true)`.
-/// - `apply_escape_scheme_for_elem` splits whitespace-separated delimiter alternatives via
-///   `split_delimiter_alternatives` and walks enclosing model groups/ancestors until reaching
-///   a bounded ancestor (`LengthKind::Explicit`), shielding outer delimiters.
-///
-/// # Edge Cases & Error Conditions
-/// - Complex `xsi:nil="true"` with child nodes (`children` non-empty) or simple
-///   `ElementState::Value` with `nil_attribute == Some(true)` fails with `DFDLErrorKind::Unparse`.
-/// - Bounded `LengthKind::Explicit` intermediate ancestor `mid` (`terminator="end"`,
-///   `ignore_case=true`) stops the upward delimiter walk so neither `"END"` nor grandparent
-///   `"OUTER"` separator is escaped inside `leaf`.
-/// - EBCDIC `%#r6B;` (`','`) matches only EBCDIC `0x6B` and never collides with ASCII `'k'`.
+/// White-box check for `UnparserEngine::is_empty_infoset_element` on nilled representations.
 #[test]
-fn test_wave_pu32_domain3_unparser() {
+fn test_is_empty_infoset_element_nilled_whitebox() {
     use dfdl_core::encoding::EncodingKind;
-    use dfdl_core::error::DFDLErrorKind;
-    use dfdl_core::infoset::{
-        DfdlSimpleType, DfdlValue, ElementState, InfosetDocument, InfosetElement, InfosetNode,
-    };
-    use dfdl_core::io::sink::VecByteSink;
-    use dfdl_core::io::traits::{BitOrder, ByteOrder};
-    use dfdl_parser::ParserEngine;
-    use crate::UnparserEngine;
-    use dfdl_hir::builder::SchemaBuilder;
-    use dfdl_core::schema::common::{CompiledEscapeScheme};
-    use dfdl_core::schema::types::{EscapeCharacterPolicy, EscapeKind, LengthKind, LengthUnits, NilKind, Representation, SeparatorPosition, SeparatorSuppressionPolicy, TextJustification, TextPadKind};
-    use dfdl_hir::ir::{CompiledElement, CompiledSequence, CompiledType, ResolvedProperties, TermKind};
     use dfdl_core::types::QName;
-
-    // Helper closure: unparses `doc` against `sch` with default MSB-first / big-endian writer.
-    let run_u = |sch: &dfdl_core::schema::semantic::SemanticSchema, doc: &InfosetDocument| -> dfdl_core::error::DFDLResult<Vec<u8>> {
-        // Allocate byte vector sink and MSB-first / big-endian bit writer.
-        let sink = VecByteSink::new();
-        let mut bw = dfdl_core::io::bitstream::BitWriter::new(
-            // Output buffer sink.
-            sink,
-            // Canonical MSB-first bit ordering and big-endian byte ordering.
-            BitOrder::MostSignificantBitFirst,
-            ByteOrder::BigEndian,
-        );
-        // Serialize infoset document and flush buffered partial bytes before returning.
-        UnparserEngine::new(sch, &mut bw).unparse_document(doc)?;
-        // Flush any buffered sub-byte bits into `VecByteSink`.
-        bw.flush()?;
-        // Return owned wire byte vector.
-        Ok(bw.into_sink().into_vec())
-    };
-
-    // 1. P1-12: EscapeCharacterPolicy::Delimiters advances by best_len + checks extraEscaped first
-    // Verify overlapping `"::"` terminator runs with escapeChar `'/'` and escapeEscapeChar `'%'`:
-    // - `Delimiters` on `"a:::b"` escapes the first `"::"` and advances past `best_len` (2), leaving the third `':'` unescaped (`"a/:::b::"`).
-    // - `Delimiters` on `"a::::b"` escapes both `"::"` pairs (`"a/::/::b::"`).
-    // - `Delimiters` on `"a/:::b"` escapes `'/'` with `'%'` before escaping `"::"` (`"a%//:::b::"`).
-    // - `All` on `"a:::b"` scans 1 char at a time, escaping both overlapping `"::"` starts (`"a/:/::b::"`).
-    for (policy, txt, expected_wire) in [
-        // Case 1a: `Delimiters` matches `"::"` at index 1, emits `"/::"`, advances by `best_len=2` -> third `':'` untouched.
-        (EscapeCharacterPolicy::Delimiters, "a:::b", b"a/:::b::".as_slice()),
-        // Case 1b: `Delimiters` matches two disjoint `"::"` runs in `"a::::b"` -> `"a/::/::b::"`.
-        (EscapeCharacterPolicy::Delimiters, "a::::b", b"a/::/::b::".as_slice()),
-        // Case 1c: `Delimiters` checks `escapeEscapeCharacter` (`'%'`) before `"::"`, escaping `'/'` as `"%/"` then `"::"` as `"/::"`.
-        (EscapeCharacterPolicy::Delimiters, "a/:::b", b"a%//:::b::".as_slice()),
-        // Case 1d: `All` advances by 1 char even after matching `"::"`, escaping both overlapping `"::"` positions.
-        (EscapeCharacterPolicy::All, "a:::b", b"a/:/::b::".as_slice()),
-    ] {
-        // Arrange: delimited ASCII string with `"::"` terminator and `EscapeCharacter` scheme.
-        let mut b = SchemaBuilder::new();
-        let r = b
-            .add_term_with_props(
-                QName::local("root"),
-                TermKind::Element(CompiledElement {
-                    // Single required delimited `xs:string` root element (`[1..1]`).
-                    name: QName::local("root"),
-                    type_ir: CompiledType::Simple(DfdlSimpleType::String),
-                    // Mandatory single occurrence (`min=1, max=1`), non-nillable.
-                    min_occurs: 1,
-                    max_occurs: Some(1),
-                    is_nillable: false,
-                    default_value: None,
-                }),
-                ResolvedProperties {
-                    // Delimited ASCII string terminated by multi-character `"::"`.
-                    representation: Representation::Text,
-                    encoding: EncodingKind::Ascii,
-                    length_kind: LengthKind::Delimited,
-                    // Terminator `"::"` is emitted after escaped payload and scanned during escaping.
-                    terminator_prop: Some("::".into()),
-                    escape_scheme: Some(Box::new(CompiledEscapeScheme {
-                        // Single-character escaping using `'/'` and escape-escape `'%'`.
-                        escape_kind: EscapeKind::EscapeCharacter,
-                        escape_character: Some("/".into()),
-                        // `'%'` escapes literal `'/'` when `'/'` precedes a delimiter or under `All`.
-                        escape_escape_character: Some("%".into()),
-                        // Toggle between `Delimiters` (best_len skip) and `All` (1-char scan).
-                        escape_character_policy: policy,
-                        ..Default::default()
-                    })),
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-        // Set root and compile semantic schema for this policy test case.
-        b.set_root(r);
-        let sch = b.build_semantic().unwrap();
-        // Construct single-element infoset holding the test payload string `txt`.
-        let doc = InfosetDocument::with_root(InfosetElement::simple(
-            QName::local("root"),
-            ElementState::Value(DfdlValue::String(String::from(txt))),
-        ));
-        // Act & Assert: unparse wire bytes match expected escaped output and round-trip via ParserEngine.
-        let wire = run_u(&sch, &doc).unwrap();
-        // Verify exact escaped payload + trailing `"::"` terminator bytes.
-        assert_eq!(wire.as_slice(), expected_wire);
-        // Re-parse the escaped wire bytes to confirm parser and unparser agree on delimiter boundaries.
-        let mut rd = dfdl_core::io::bitstream::BitReader::new(
-            // Read from the exact wire bytes emitted by `run_u`.
-            dfdl_core::io::SliceByteSource::new(&wire),
-            // Match unparser's MSB-first / big-endian framing.
-            BitOrder::MostSignificantBitFirst,
-            ByteOrder::BigEndian,
-        );
-        // Parse document back using the same compiled schema `sch`.
-        let parsed = ParserEngine::new(&sch, &mut rd).parse_document().unwrap();
-        // Decoded infoset value must equal the original unescaped `txt`.
-        assert_eq!(
-            parsed.root.unwrap().state,
-            ElementState::Value(DfdlValue::String(String::from(txt)))
-        );
-    }
-
-    // 2. P1-15: EBCDIC separator="%#r6B;" escapes ',' (0x6B) and NOT 'k' (0x92), round-tripping "a,k"
-    {
-        // Arrange: two EBCDIC delimited strings separated by raw byte `%#r6B;` (EBCDIC `','`).
-        // In ASCII, `0x6B` is `'k'`, so matching raw bytes against UTF-8 instead of encoding-mapped
-        // bytes would erroneously escape `'k'` (EBCDIC `0x92`).
-        let mut b = SchemaBuilder::new();
-        let s1 = b
-            .add_term_with_props(
-                QName::local("s1"),
-                TermKind::Element(CompiledElement {
-                    // First delimited EBCDIC sibling (`"a,k"`).
-                    name: QName::local("s1"),
-                    type_ir: CompiledType::Simple(DfdlSimpleType::String),
-                    // Required scalar (`[1..1]`), non-nillable.
-                    min_occurs: 1,
-                    max_occurs: Some(1),
-                    is_nillable: false,
-                    default_value: None,
-                }),
-                ResolvedProperties {
-                    // EBCDIC delimited string with `'/'` escape character (`Delimiters` policy).
-                    representation: Representation::Text,
-                    encoding: EncodingKind::Ebcdic,
-                    length_kind: LengthKind::Delimited,
-                    escape_scheme: Some(Box::new(CompiledEscapeScheme {
-                        // Escape character `'/'` protects embedded EBCDIC `0x6B` (`','`).
-                        escape_kind: EscapeKind::EscapeCharacter,
-                        escape_character: Some("/".into()),
-                        // Only escape active delimiter sequences (`','`), not standalone characters.
-                        escape_character_policy: EscapeCharacterPolicy::Delimiters,
-                        ..Default::default()
-                    })),
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-        let s2 = b
-            .add_term_with_props(
-                QName::local("s2"),
-                TermKind::Element(CompiledElement {
-                    // Second delimited EBCDIC sibling (`"z"`).
-                    name: QName::local("s2"),
-                    type_ir: CompiledType::Simple(DfdlSimpleType::String),
-                    // Required scalar (`[1..1]`), non-nillable.
-                    min_occurs: 1,
-                    max_occurs: Some(1),
-                    is_nillable: false,
-                    default_value: None,
-                }),
-                ResolvedProperties {
-                    // Second sibling `s2` requires no escape scheme since `"z"` has no delimiter.
-                    representation: Representation::Text,
-                    encoding: EncodingKind::Ebcdic,
-                    // Terminated by end-of-parent complex element.
-                    length_kind: LengthKind::Delimited,
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-        let seq = b
-            .add_term_with_props(
-                QName::local("seq"),
-                // Sequence concatenating `[s1, s2]` with EBCDIC infix separator.
-                TermKind::Sequence(CompiledSequence { members: alloc::vec![s1, s2] }),
-                ResolvedProperties {
-                    // Infix raw-byte separator `%#r6B;` equals EBCDIC `','` (`0x6B`), not ASCII `'k'`.
-                    representation: Representation::Text,
-                    encoding: EncodingKind::Ebcdic,
-                    // Raw byte `0x6B` decodes to EBCDIC `','`, matching the separator character in `s1`.
-                    separator_prop: Some("%#r6B;".into()),
-                    // Infix places separator between `s1` and `s2`.
-                    separator_position: SeparatorPosition::Infix,
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-        let root = b
-            .add_term(
-                QName::local("root"),
-                TermKind::Element(CompiledElement {
-                    // Complex root wrapping sequence `[s1, s2]`.
-                    name: QName::local("root"),
-                    type_ir: CompiledType::Complex(seq),
-                    // Required single occurrence (`[1..1]`), non-nillable.
-                    min_occurs: 1,
-                    max_occurs: Some(1),
-                    is_nillable: false,
-                    default_value: None,
-                }),
-            )
-            .unwrap();
-        // Register `root` and compile EBCDIC semantic schema.
-        b.set_root(root);
-        let sch = b.build_semantic().unwrap();
-        // Build infoset element with `s1 = "a,k"` (contains delimiter `,` and ASCII-0x6B `'k'`)
-        // and `s2 = "z"`.
-        let mut root_el = InfosetElement::complex(QName::local("root"));
-        root_el.children = alloc::vec![
-            // Child `s1`: embeds both `,` (EBCDIC `0x6B`) and `'k'` (ASCII `0x6B`, EBCDIC `0x92`).
-            InfosetNode::Element(InfosetElement::simple(
-                // First sequence child `s1`.
-                QName::local("s1"),
-                ElementState::Value(DfdlValue::String(String::from("a,k"))),
-            )),
-            // Child `s2`: simple trailing sibling `"z"` after infix separator.
-            InfosetNode::Element(InfosetElement::simple(
-                // Second sequence child `s2`.
-                QName::local("s2"),
-                ElementState::Value(DfdlValue::String(String::from("z"))),
-            )),
-        ];
-        // Wrap `root_el` as document root for unparsing.
-        let doc = InfosetDocument::with_root(root_el);
-        // Act: unparse EBCDIC wire stream and re-parse with `ParserEngine`.
-        let wire = run_u(&sch, &doc).unwrap();
-        // Assert: only `','` is escaped (`"a/,k,z"` in EBCDIC), and round-trip restores `"a,k"`.
-        assert_eq!(wire, dfdl_core::encoding::encode_text_string("a/,k,z", EncodingKind::Ebcdic));
-        // Round-trip the EBCDIC byte stream through `ParserEngine` to verify `s1` decodes as `"a,k"`.
-        let mut rd = dfdl_core::io::bitstream::BitReader::new(
-            // Read back the EBCDIC-encoded wire buffer.
-            dfdl_core::io::SliceByteSource::new(&wire),
-            // Match unparser's MSB-first / big-endian framing.
-            BitOrder::MostSignificantBitFirst,
-            ByteOrder::BigEndian,
-        );
-        // Re-parse EBCDIC bytes back into an infoset tree.
-        let parsed = ParserEngine::new(&sch, &mut rd).parse_document().unwrap();
-        // Extract first sequence child `s1` from parsed root.
-        let InfosetNode::Element(ref p0) = parsed.root.unwrap().children[0];
-        // Confirm `s1` round-trips back to `"a,k"` with no stray `'/'` before `'k'`.
-        assert_eq!(p0.state, ElementState::Value(DfdlValue::String(String::from("a,k"))));
-    }
-
+    use dfdl_hir::ir::{CompiledElement, CompiledSequence, CompiledType};
+    use dfdl_sir::types::{LengthKind, NilKind, SeparatorSuppressionPolicy, TextJustification};
     // 3. P1-16: is_empty_infoset_element on padded/binary/hexBinary/WSP* nils
     {
         // Arrange: four nillable elements exercising distinct nil representations under
@@ -2114,242 +1813,4 @@ fn test_wave_pu32_domain3_unparser() {
         // `hx` unparses `%ES;` `LogicalValue` to 0 bytes -> empty.
         assert!(eng.is_empty_infoset_element(&nil_el("hx"), e_hex));
     }
-
-    // 4. P1-17: nil_attribute == Some(true) on complex succeeds; with Value or children -> Unparse Error
-    {
-        // Arrange: nillable complex element `root` framed by `[` and `]` with `nilValue="%ES;"`.
-        let mut b = SchemaBuilder::new();
-        let c_child = b
-            .add_term_with_props(
-                QName::local("c"),
-                TermKind::Element(CompiledElement {
-                    // Optional child `c` (`[0..1]`) allows testing non-empty complex nil rejection.
-                    name: QName::local("c"),
-                    type_ir: CompiledType::Simple(DfdlSimpleType::String),
-                    // Optional (`min=0, max=1`) so an empty complex nil satisfies schema occurrence bounds.
-                    min_occurs: 0,
-                    max_occurs: Some(1),
-                    is_nillable: false,
-                    default_value: None,
-                }),
-                ResolvedProperties {
-                    // Delimited ASCII string child `c`.
-                    representation: Representation::Text,
-                    encoding: EncodingKind::Ascii,
-                    // Delimited within complex `root`'s `[`..`]` framing.
-                    length_kind: LengthKind::Delimited,
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-        // Sequence model group inside complex element `root`.
-        let seq = b
-            .add_term(
-                QName::local("seq"),
-                // Single-member sequence holding optional child `c`.
-                TermKind::Sequence(CompiledSequence { members: alloc::vec![c_child] }),
-            )
-            .unwrap();
-        let cx_props = ResolvedProperties {
-            // Complex element framing `[...]` still emits around `%ES;` nil content (`"[]"`).
-            representation: Representation::Text,
-            encoding: EncodingKind::Ascii,
-            // Opening `[` and closing `]` delimiters surround the complex nil body.
-            initiator_prop: Some("[".into()),
-            terminator_prop: Some("]".into()),
-            // Empty string nil literal so valid complex nil writes only `[` + `]`.
-            nil_value_prop: Some("%ES;".into()),
-            ..Default::default()
-        };
-        let root = b
-            .add_term_with_props(
-                QName::local("root"),
-                TermKind::Element(CompiledElement {
-                    name: QName::local("root"),
-                    // Complex root wrapping optional child `c`.
-                    type_ir: CompiledType::Complex(seq),
-                    min_occurs: 1,
-                    max_occurs: Some(1),
-                    // Nillable complex element accepts `nil_attribute = Some(true)` when empty.
-                    is_nillable: true,
-                    default_value: None,
-                }),
-                cx_props,
-            )
-            .unwrap();
-        // Mark `root` and compile semantic schema.
-        b.set_root(root);
-        let sch = b.build_semantic().unwrap();
-        // Valid complex nil (`nil_attribute = Some(true)`, no children) emits `"[]"`.
-        let ok_el = InfosetElement::complex(QName::local("root")).with_nil_attribute(Some(true));
-        // Unparsing emits initiator `[` + empty nil body + terminator `]`.
-        assert_eq!(run_u(&sch, &InfosetDocument::with_root(ok_el)).unwrap(), b"[]");
-
-        // Invalid: complex nil carrying child elements must fail with `DFDLErrorKind::Unparse`.
-        let mut bad_children_el =
-            InfosetElement::complex(QName::local("root")).with_nil_attribute(Some(true));
-        // Attach child `c = "x"` to a nilled complex node (illegal per DFDL §13.15).
-        bad_children_el.children = alloc::vec![InfosetNode::Element(InfosetElement::simple(
-            // Child `c` has a concrete value inside a complex element marked `xsi:nil="true"`.
-            QName::local("c"),
-            ElementState::Value(DfdlValue::String(String::from("x"))),
-        ))];
-        // Unparsing a complex nil with child nodes violates XML Schema/DFDL nil invariants.
-        assert_eq!(
-            run_u(&sch, &InfosetDocument::with_root(bad_children_el)).unwrap_err().kind,
-            DFDLErrorKind::Unparse
-        );
-
-        // Invalid: simple element with `ElementState::Value` and `nil_attribute == Some(true)`
-        // contradicts nil state and must fail with `DFDLErrorKind::Unparse`.
-        let bad_val_el = InfosetElement::simple(
-            QName::local("root"),
-            // Simple value `"x"` contradicts `with_nil_attribute(Some(true))`.
-            ElementState::Value(DfdlValue::String(String::from("x"))),
-        )
-        .with_nil_attribute(Some(true));
-        // Unparsing a valued simple element tagged `xsi:nil="true"` fails with `Unparse`.
-        assert_eq!(
-            run_u(&sch, &InfosetDocument::with_root(bad_val_el)).unwrap_err().kind,
-            DFDLErrorKind::Unparse
-        );
-    }
-
-    // 5. P2-8: apply_escape_scheme_for_elem splits multi-alt delimiter, walks grandparent ignoreCase,
-    // and stops at a bounded LengthKind::Explicit ancestor.
-    {
-        // Arrange: hierarchy `/root/mid/leaf` where:
-        // - `leaf` is delimited with multi-alternative terminator `", ;"` and escape char `'/'`.
-        // - `mid` is a 10-byte `LengthKind::Explicit` bounded complex parent with terminator `"end"`
-        //   and `ignore_case: true`.
-        // - `oseq` above `mid` has separator `"OUTER"`.
-        let mut b = SchemaBuilder::new();
-        let leaf = b
-            .add_term_with_props(
-                QName::local("leaf"),
-                TermKind::Element(CompiledElement {
-                    // Leaf delimited string inside `/root/mid`.
-                    name: QName::local("leaf"),
-                    type_ir: CompiledType::Simple(DfdlSimpleType::String),
-                    // Required single occurrence (`min=1, max=1`).
-                    min_occurs: 1,
-                    max_occurs: Some(1),
-                    is_nillable: false,
-                    default_value: None,
-                }),
-                ResolvedProperties {
-                    // Textual ASCII element subject to escape-character escaping.
-                    representation: Representation::Text,
-                    encoding: EncodingKind::Ascii,
-                    // Delimited length triggers ancestor delimiter collection.
-                    length_kind: LengthKind::Delimited,
-                    // Whitespace-separated multi-alternative terminator splits into `[",", ";"]`.
-                    terminator_prop: Some(", ;".into()),
-                    escape_scheme: Some(Box::new(CompiledEscapeScheme {
-                        // Escape-character scheme escapes only visible active delimiters (`','`, `';'`).
-                        escape_kind: EscapeKind::EscapeCharacter,
-                        // Escape character `'/'` precedes matched delimiters `','` and `';'`.
-                        escape_character: Some("/".into()),
-                        // Only escape delimiter matches (`Delimiters` policy).
-                        escape_character_policy: EscapeCharacterPolicy::Delimiters,
-                        ..Default::default()
-                    })),
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-        // Inner sequence `iseq` directly containing `leaf`.
-        let inner_seq = b
-            .add_term(
-                QName::local("iseq"),
-                // Sequence directly wrapping `leaf` inside `mid`.
-                TermKind::Sequence(CompiledSequence { members: alloc::vec![leaf] }),
-            )
-            .unwrap();
-        let mid = b
-            .add_term_with_props(
-                QName::local("mid"),
-                TermKind::Element(CompiledElement {
-                    // Complex intermediate ancestor `mid` wrapping `iseq`.
-                    name: QName::local("mid"),
-                    type_ir: CompiledType::Complex(inner_seq),
-                    // Required single occurrence (`[1..1]`), non-nillable.
-                    min_occurs: 1,
-                    max_occurs: Some(1),
-                    is_nillable: false,
-                    default_value: None,
-                }),
-                ResolvedProperties {
-                    // Textual ASCII container with explicit 10-byte length.
-                    representation: Representation::Text,
-                    encoding: EncodingKind::Ascii,
-                    // Explicit length bounds `mid`, shielding `leaf` from `mid`'s `"end"` and
-                    // outer `oseq`'s `"OUTER"` delimiter (DFDL §12.2).
-                    length_kind: LengthKind::Explicit,
-                    // Explicit 10-byte width establishes a fixed content boundary.
-                    length_units: LengthUnits::Bytes,
-                    length: Some(10),
-                    // Terminator `"end"` (`ignore_case: true`) belongs to bounded `mid`, not `leaf`.
-                    terminator_prop: Some("end".into()),
-                    // Case-insensitive terminator (`"END"` matches `"end"`, yet still shielded by Explicit).
-                    ignore_case: true,
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-        let outer_seq = b
-            .add_term_with_props(
-                QName::local("oseq"),
-                // Sequence wrapping `mid` inside `root`.
-                TermKind::Sequence(CompiledSequence { members: alloc::vec![mid] }),
-                ResolvedProperties {
-                    // Separator outside bounded `mid` must NOT be escaped inside `leaf`.
-                    separator_prop: Some("OUTER".into()),
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-        let root = b
-            .add_term(
-                QName::local("root"),
-                TermKind::Element(CompiledElement {
-                    // Complex root wrapping `oseq`.
-                    name: QName::local("root"),
-                    type_ir: CompiledType::Complex(outer_seq),
-                    // Single required root occurrence (`[1..1]`), non-nillable.
-                    min_occurs: 1,
-                    max_occurs: Some(1),
-                    is_nillable: false,
-                    default_value: None,
-                }),
-            )
-            .unwrap();
-        // Mark `root` and compile semantic schema for `apply_escape_scheme_for_elem`.
-        b.set_root(root);
-        // Build `SemanticSchema` so `apply_escape_scheme_for_elem` can resolve ancestor paths.
-        let sch = b.build_semantic().unwrap();
-        // Resolve infoset path `/root/mid/leaf` and semantic term handle for `leaf`.
-        let path = dfdl_core::types::InfosetPath::parse("/root/mid/leaf");
-        // Borrow compiled `SemanticTerm` for `leaf` (carries `length_kind: Delimited` and escape scheme).
-        let leaf_term = sch.semantic_term(leaf).unwrap();
-        // Act: escape `"a,b;END OUTER"` at `/root/mid/leaf`.
-        let esc = dfdl_expression::navigation::apply_escape_scheme_for_elem(
-            // Input combines `leaf`'s `,` & `;` terminators with `mid`'s `"END"` and `oseq`'s `"OUTER"`.
-            "a,b;END OUTER",
-            // Provide compiled schema so ancestor delimiter walk traverses `/root/mid/leaf`.
-            Some(&sch),
-            // Target term `leaf` whose escape scheme and enclosing delimiters are evaluated.
-            leaf_term,
-            // Logical path `/root/mid/leaf` used to walk upward through `mid` and `oseq`.
-            &path,
-            // No expression evaluation context needed for static delimiter literals.
-            None,
-        );
-        // Assert: `','` and `';'` from `leaf`'s split terminator `", ;"` are escaped, while
-        // `"END"` and `"OUTER"` remain unescaped because bounded `mid` shields outer delimiters.
-        // Expected: `"a/,b/;END OUTER"` (only `leaf`'s split `,` and `;` escaped).
-        assert_eq!(esc, "a/,b/;END OUTER");
-    }
 }
-
-

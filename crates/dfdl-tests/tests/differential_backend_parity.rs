@@ -1,0 +1,1183 @@
+//! Comprehensive multi-backend differential parity suite (`AUD-F19`).
+//!
+//! Compares execution parity across:
+//! - `ParserEngine` (general path, `force_general_exec = true`)
+//! - `DirectArenaParser` (`parse_into_arena_checked`, `force_general_exec = false`)
+//! - `PortableValidator` (when `ValidatorPlan::compile` succeeds)
+//! - `JitDecoder` & `JitEncoder` under both `Standard` and `Aggressive` optimization levels
+//!   (when `JitRecordLayout::from_schema` succeeds)
+//! - `UnparserEngine` (general path) vs `UnparserEngine::unparse_arena` (arena fast path)
+//!
+//! Covers 26 distinct multi-feature DFDL 1.0 schemas with curated valid, truncated, and
+//! malformed inputs plus 32 deterministic PRNG payloads per schema (`>= 800` vectors).
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
+
+use dfdl_core::infoset::state::ElementState;
+use dfdl_core::infoset::tree::{InfosetDocument, InfosetElement, InfosetNode};
+use dfdl_core::infoset::InfosetArena;
+
+/// Bit-exact comparison of two `InfosetDocument` trees (`NaN == NaN`, `-0.0 != +0.0`).
+fn docs_bitwise_eq(a: &InfosetDocument, b: &InfosetDocument) -> bool {
+    match (&a.root, &b.root) {
+        (Some(ra), Some(rb)) => elems_bitwise_eq(ra, rb),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+fn elems_bitwise_eq(a: &InfosetElement, b: &InfosetElement) -> bool {
+    let state_eq = match (&a.state, &b.state) {
+        (ElementState::Value(va), ElementState::Value(vb)) => va.bitwise_eq(vb),
+        (ElementState::Nil, ElementState::Nil) | (ElementState::NoValue, ElementState::NoValue) => {
+            true
+        }
+        _ => false,
+    };
+    a.name == b.name
+        && a.is_hidden == b.is_hidden
+        && a.nil_attribute == b.nil_attribute
+        && state_eq
+        && a.children.len() == b.children.len()
+        && a.children.iter().zip(b.children.iter()).all(|(ca, cb)| {
+            let (InfosetNode::Element(ea), InfosetNode::Element(eb)) = (ca, cb);
+            elems_bitwise_eq(ea, eb)
+        })
+}
+use dfdl_core::io::{BitOrder, BitReader, BitWriter, ByteOrder, SliceByteSource, VecByteSink};
+use dfdl_core::limits::ResourceLimits;
+use dfdl_jit::{
+    compile_encoder_with_options, compile_record_with_options, JitOptimizationLevel,
+    JitRecordLayout,
+};
+use dfdl_parser::ParserEngine;
+use dfdl_schema::SchemaCompiler;
+use dfdl_unparser::UnparserEngine;
+use dfdl_validator::{PortableValidator, ValidatorConfig, ValidatorPlan};
+
+/// Deterministic xorshift64 PRNG for reproducible differential fuzz vectors.
+struct DiffPrng(u64);
+
+impl DiffPrng {
+    fn next_u64(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.0 = x;
+        x
+    }
+
+    fn fill_bytes(&mut self, len: usize) -> Vec<u8> {
+        let mut out = Vec::with_capacity(len);
+        for _ in 0..len {
+            out.push((self.next_u64() & 0xff) as u8);
+        }
+        out
+    }
+
+    fn mutate(&mut self, base: &[u8]) -> Vec<u8> {
+        let mut out = base.to_vec();
+        if out.is_empty() {
+            let n = (self.next_u64() as usize) % 16;
+            return self.fill_bytes(n);
+        }
+        let op = self.next_u64() % 4;
+        match op {
+            // Flip a random byte.
+            0 => {
+                let idx = (self.next_u64() as usize) % out.len();
+                out[idx] ^= 1u8 << ((self.next_u64() as u8) % 8);
+            }
+            // Truncate to a shorter prefix.
+            1 => {
+                let new_len = (self.next_u64() as usize) % out.len();
+                out.truncate(new_len);
+            }
+            // Append random trailing bytes.
+            2 => {
+                let n = 1 + ((self.next_u64() as usize) % 8);
+                let extra = self.fill_bytes(n);
+                out.extend_from_slice(&extra);
+            }
+            // Replace a byte with an arbitrary value.
+            _ => {
+                let idx = (self.next_u64() as usize) % out.len();
+                out[idx] = (self.next_u64() & 0xff) as u8;
+            }
+        }
+        out
+    }
+}
+
+/// Specification for one differential parity schema fixture.
+struct SchemaSpec {
+    name: &'static str,
+    xsd: &'static str,
+    curated: &'static [&'static [u8]],
+    /// Set to `false` when the schema intentionally allows non-byte-aligned trailing bits
+    /// or `bitOrder="leastSignificantBitFirst"` where byte-oriented `JitDecoder` differs.
+    check_jit: bool,
+    /// Set to `false` when `PortableValidator` is intentionally not expected to match
+    /// `ParserEngine` bit-for-bit on malformed inputs.
+    check_validator: bool,
+    /// Default PRNG payload size range when no curated sample exists.
+    max_rand_len: usize,
+}
+
+const BIN_HDR: &str = r#"<dfdl:format representation="binary" byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+    alignment="8" alignmentUnits="bits" lengthKind="explicit" lengthUnits="bytes"
+    encoding="US-ASCII" encodingErrorPolicy="error" fillByte="%#r00;"
+    binaryNumberRep="binary" binaryNumberCheckPolicy="lax" binaryFloatRep="ieee"
+    binaryBooleanTrueRep="1" binaryBooleanFalseRep="0"
+    sequenceKind="ordered" initiatedContent="no" initiator="" terminator="" separator=""
+    floating="no" leadingSkip="0" trailingSkip="0" occursCountKind="fixed"/>"#;
+
+fn schema_specs() -> Vec<SchemaSpec> {
+    vec![
+        // 1. Flat BE unsigned ints (u8, u16, u32, u64).
+        SchemaSpec {
+            name: "01_flat_be_uints",
+            xsd: r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+                <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+                    <dfdl:format representation="binary" byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+                        alignment="8" alignmentUnits="bits" lengthKind="implicit" lengthUnits="bytes"
+                        encoding="US-ASCII" encodingErrorPolicy="error" fillByte="%#r00;"
+                        binaryNumberRep="binary" binaryNumberCheckPolicy="lax"
+                        sequenceKind="ordered" initiatedContent="no" initiator="" terminator="" separator=""
+                        floating="no" leadingSkip="0" trailingSkip="0"/>
+                </xs:appinfo></xs:annotation>
+                <xs:element name="r"><xs:complexType><xs:sequence>
+                    <xs:element name="a" type="xs:unsignedByte"/>
+                    <xs:element name="b" type="xs:unsignedShort"/>
+                    <xs:element name="c" type="xs:unsignedInt"/>
+                    <xs:element name="d" type="xs:unsignedLong"/>
+                </xs:sequence></xs:complexType></xs:element>
+            </xs:schema>"#,
+            curated: &[
+                &[
+                    1, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d,
+                    0x0e, 0x0f,
+                ],
+                &[1, 2, 3],
+                &[],
+            ],
+            check_jit: true,
+            check_validator: true,
+            max_rand_len: 20,
+        },
+        // 2. Flat LE signed ints (i8, i16, i32, i64).
+        SchemaSpec {
+            name: "02_flat_le_sints",
+            xsd: r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+                <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+                    <dfdl:format representation="binary" byteOrder="littleEndian" bitOrder="mostSignificantBitFirst"
+                        alignment="8" alignmentUnits="bits" lengthKind="implicit" lengthUnits="bytes"
+                        encoding="US-ASCII" encodingErrorPolicy="error" fillByte="%#r00;"
+                        binaryNumberRep="binary" binaryNumberCheckPolicy="lax"
+                        sequenceKind="ordered" initiatedContent="no" initiator="" terminator="" separator=""
+                        floating="no" leadingSkip="0" trailingSkip="0"/>
+                </xs:appinfo></xs:annotation>
+                <xs:element name="r"><xs:complexType><xs:sequence>
+                    <xs:element name="a" type="xs:byte"/>
+                    <xs:element name="b" type="xs:short"/>
+                    <xs:element name="c" type="xs:int"/>
+                    <xs:element name="d" type="xs:long"/>
+                </xs:sequence></xs:complexType></xs:element>
+            </xs:schema>"#,
+            curated: &[
+                &[
+                    0xff, 0xfe, 0xff, 0xfc, 0xff, 0xff, 0xff, 0x01, 0, 0, 0, 0, 0, 0, 0,
+                ],
+                &[0x01, 0x02],
+                &[],
+            ],
+            check_jit: true,
+            check_validator: true,
+            max_rand_len: 20,
+        },
+        // 3. Mixed BE/LE IEEE-754 floats (xs:float, xs:double).
+        SchemaSpec {
+            name: "03_mixed_ieee_floats",
+            xsd: r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+                <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+                    <dfdl:format representation="binary" byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+                        alignment="8" alignmentUnits="bits" lengthKind="implicit" lengthUnits="bytes"
+                        encoding="US-ASCII" encodingErrorPolicy="error" fillByte="%#r00;"
+                        binaryFloatRep="ieee" binaryNumberRep="binary" binaryNumberCheckPolicy="lax"
+                        sequenceKind="ordered" initiatedContent="no" initiator="" terminator="" separator=""
+                        floating="no" leadingSkip="0" trailingSkip="0"/>
+                </xs:appinfo></xs:annotation>
+                <xs:element name="r"><xs:complexType><xs:sequence>
+                    <xs:element name="f_be" type="xs:float" dfdl:byteOrder="bigEndian"/>
+                    <xs:element name="d_le" type="xs:double" dfdl:byteOrder="littleEndian"/>
+                </xs:sequence></xs:complexType></xs:element>
+            </xs:schema>"#,
+            curated: &[
+                &[
+                    0x3f, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xf0, 0x3f,
+                ],
+                &[
+                    0x7f, 0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xf8, 0x7f,
+                ],
+                &[0x3f, 0x80],
+            ],
+            check_jit: true,
+            check_validator: true,
+            max_rand_len: 16,
+        },
+        // 4. Sub-byte MSB-first bitfields (1, 3, 4, 5, 7, 12 bits = 32 bits = 4 bytes).
+        SchemaSpec {
+            name: "04_subbyte_msb_bitfields",
+            xsd: r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+                <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+                    <dfdl:format representation="binary" byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+                        alignment="1" alignmentUnits="bits" lengthKind="explicit" lengthUnits="bits"
+                        encoding="US-ASCII" encodingErrorPolicy="error" fillByte="%#r00;"
+                        binaryNumberRep="binary" binaryNumberCheckPolicy="lax"
+                        sequenceKind="ordered" initiatedContent="no" initiator="" terminator="" separator=""
+                        floating="no" leadingSkip="0" trailingSkip="0"/>
+                </xs:appinfo></xs:annotation>
+                <xs:element name="r"><xs:complexType><xs:sequence>
+                    <xs:element name="b1" type="xs:unsignedByte" dfdl:length="1"/>
+                    <xs:element name="b3" type="xs:unsignedByte" dfdl:length="3"/>
+                    <xs:element name="b4" type="xs:unsignedByte" dfdl:length="4"/>
+                    <xs:element name="b5" type="xs:unsignedByte" dfdl:length="5"/>
+                    <xs:element name="b7" type="xs:unsignedByte" dfdl:length="7"/>
+                    <xs:element name="b12" type="xs:unsignedShort" dfdl:length="12"/>
+                </xs:sequence></xs:complexType></xs:element>
+            </xs:schema>"#,
+            curated: &[&[0b1010_1100, 0x12, 0x34, 0x56], &[0xff, 0xff], &[]],
+            check_jit: true,
+            check_validator: true,
+            max_rand_len: 8,
+        },
+        // 5. Sub-byte LSB-first bitfields.
+        SchemaSpec {
+            name: "05_subbyte_lsb_bitfields",
+            xsd: r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+                <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+                    <dfdl:format representation="binary" byteOrder="littleEndian" bitOrder="leastSignificantBitFirst"
+                        alignment="1" alignmentUnits="bits" lengthKind="explicit" lengthUnits="bits"
+                        encoding="US-ASCII" encodingErrorPolicy="error" fillByte="%#r00;"
+                        binaryNumberRep="binary" binaryNumberCheckPolicy="lax"
+                        sequenceKind="ordered" initiatedContent="no" initiator="" terminator="" separator=""
+                        floating="no" leadingSkip="0" trailingSkip="0"/>
+                </xs:appinfo></xs:annotation>
+                <xs:element name="r"><xs:complexType><xs:sequence>
+                    <xs:element name="a" type="xs:unsignedByte" dfdl:length="3"/>
+                    <xs:element name="b" type="xs:unsignedByte" dfdl:length="5"/>
+                    <xs:element name="c" type="xs:unsignedShort" dfdl:length="12"/>
+                    <xs:element name="d" type="xs:unsignedByte" dfdl:length="4"/>
+                </xs:sequence></xs:complexType></xs:element>
+            </xs:schema>"#,
+            curated: &[&[0b1010_1011, 0xcd, 0xef], &[0x01], &[]],
+            check_jit: false,
+            check_validator: true,
+            max_rand_len: 8,
+        },
+        // 6. Binary booleans (1-bit & 8-bit, trueRep=1, falseRep=0).
+        SchemaSpec {
+            name: "06_binary_booleans",
+            xsd: r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+                <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+                    <dfdl:format representation="binary" byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+                        alignment="1" alignmentUnits="bits" lengthKind="explicit" lengthUnits="bits"
+                        encoding="US-ASCII" encodingErrorPolicy="error" fillByte="%#r00;"
+                        binaryNumberRep="binary" binaryNumberCheckPolicy="lax"
+                        binaryBooleanTrueRep="1" binaryBooleanFalseRep="0"
+                        sequenceKind="ordered" initiatedContent="no" initiator="" terminator="" separator=""
+                        floating="no" leadingSkip="0" trailingSkip="0"/>
+                </xs:appinfo></xs:annotation>
+                <xs:element name="r"><xs:complexType><xs:sequence>
+                    <xs:element name="flag1" type="xs:boolean" dfdl:length="1"/>
+                    <xs:element name="pad" type="xs:unsignedByte" dfdl:length="7"/>
+                    <xs:element name="flag8" type="xs:boolean" dfdl:length="8"/>
+                </xs:sequence></xs:complexType></xs:element>
+            </xs:schema>"#,
+            curated: &[&[0x80, 0x01], &[0x00, 0x00], &[0x80, 0x02], &[0x80]],
+            check_jit: true,
+            check_validator: true,
+            max_rand_len: 4,
+        },
+        // 7. Fixed hexBinary + US-ASCII & UTF-8 strings.
+        SchemaSpec {
+            name: "07_fixed_hex_and_strings",
+            xsd: r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+                <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+                    <dfdl:format representation="binary" byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+                        alignment="8" alignmentUnits="bits" lengthKind="explicit" lengthUnits="bytes"
+                        encoding="US-ASCII" encodingErrorPolicy="error" fillByte="%#r00;"
+                        binaryNumberRep="binary" binaryNumberCheckPolicy="lax"
+                        textPadKind="none" textTrimKind="none" truncateSpecifiedLengthString="no"
+                        sequenceKind="ordered" initiatedContent="no" initiator="" terminator="" separator=""
+                        floating="no" leadingSkip="0" trailingSkip="0"/>
+                </xs:appinfo></xs:annotation>
+                <xs:element name="r"><xs:complexType><xs:sequence>
+                    <xs:element name="h" type="xs:hexBinary" dfdl:length="4"/>
+                    <xs:element name="a" type="xs:string" dfdl:length="4" dfdl:encoding="US-ASCII"/>
+                    <xs:element name="u" type="xs:string" dfdl:length="4" dfdl:encoding="UTF-8" dfdl:encodingErrorPolicy="replace"/>
+                </xs:sequence></xs:complexType></xs:element>
+            </xs:schema>"#,
+            curated: &[
+                b"\xde\xad\xbe\xefABCDwxyz",
+                b"\x00\x01\x02\x03abcd\xff\xfe\xfd\xfc",
+                b"short",
+            ],
+            check_jit: true,
+            check_validator: true,
+            max_rand_len: 16,
+        },
+        // 8. Framing: leadingSkip + alignment + trailingSkip + fillByte=0xAA.
+        SchemaSpec {
+            name: "08_framing_skip_align_fill",
+            xsd: r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+                <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+                    <dfdl:format representation="binary" byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+                        alignment="1" alignmentUnits="bytes" lengthKind="implicit" lengthUnits="bytes"
+                        encoding="US-ASCII" encodingErrorPolicy="error" fillByte="%#rAA;"
+                        binaryNumberRep="binary" binaryNumberCheckPolicy="lax"
+                        sequenceKind="ordered" initiatedContent="no" initiator="" terminator="" separator=""
+                        floating="no" leadingSkip="0" trailingSkip="0"/>
+                </xs:appinfo></xs:annotation>
+                <xs:element name="r"><xs:complexType><xs:sequence>
+                    <xs:element name="a" type="xs:unsignedByte" dfdl:leadingSkip="1"/>
+                    <xs:element name="b" type="xs:unsignedShort" dfdl:alignment="4" dfdl:trailingSkip="1"/>
+                    <xs:element name="c" type="xs:unsignedByte"/>
+                </xs:sequence></xs:complexType></xs:element>
+            </xs:schema>"#,
+            curated: &[
+                &[0xaa, 0x01, 0xaa, 0xaa, 0x02, 0x03, 0xaa, 0x04],
+                &[0xaa, 0x01, 0x02],
+                &[],
+            ],
+            check_jit: true,
+            check_validator: true,
+            max_rand_len: 12,
+        },
+        // 9. Fixed-count binary scalar array.
+        SchemaSpec {
+            name: "09_fixed_scalar_array",
+            xsd: r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+                <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+                    <dfdl:format representation="binary" byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+                        alignment="8" alignmentUnits="bits" lengthKind="implicit" lengthUnits="bytes"
+                        encoding="US-ASCII" encodingErrorPolicy="error" fillByte="%#r00;"
+                        binaryNumberRep="binary" binaryNumberCheckPolicy="lax"
+                        sequenceKind="ordered" initiatedContent="no" initiator="" terminator="" separator=""
+                        floating="no" leadingSkip="0" trailingSkip="0" occursCountKind="fixed"/>
+                </xs:appinfo></xs:annotation>
+                <xs:element name="r"><xs:complexType><xs:sequence>
+                    <xs:element name="x" type="xs:unsignedShort" minOccurs="4" maxOccurs="4"/>
+                </xs:sequence></xs:complexType></xs:element>
+            </xs:schema>"#,
+            curated: &[&[0, 1, 0, 2, 0, 3, 0, 4], &[0, 1, 0, 2], &[]],
+            check_jit: true,
+            check_validator: true,
+            max_rand_len: 12,
+        },
+        // 10. Fixed-count complex array.
+        SchemaSpec {
+            name: "10_fixed_complex_array",
+            xsd: r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+                <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+                    <dfdl:format representation="binary" byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+                        alignment="8" alignmentUnits="bits" lengthKind="implicit" lengthUnits="bytes"
+                        encoding="US-ASCII" encodingErrorPolicy="error" fillByte="%#r00;"
+                        binaryNumberRep="binary" binaryNumberCheckPolicy="lax"
+                        sequenceKind="ordered" initiatedContent="no" initiator="" terminator="" separator=""
+                        floating="no" leadingSkip="0" trailingSkip="0" occursCountKind="fixed"/>
+                </xs:appinfo></xs:annotation>
+                <xs:element name="r"><xs:complexType><xs:sequence>
+                    <xs:element name="item" minOccurs="3" maxOccurs="3"><xs:complexType><xs:sequence>
+                        <xs:element name="k" type="xs:unsignedByte"/>
+                        <xs:element name="v" type="xs:unsignedShort"/>
+                    </xs:sequence></xs:complexType></xs:element>
+                </xs:sequence></xs:complexType></xs:element>
+            </xs:schema>"#,
+            curated: &[&[1, 0, 10, 2, 0, 20, 3, 0, 30], &[1, 0, 10], &[]],
+            check_jit: true,
+            check_validator: true,
+            max_rand_len: 12,
+        },
+        // 11. Initiator-dispatched 1-byte binary choice.
+        SchemaSpec {
+            name: "11_initiator_binary_choice",
+            xsd: r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+                <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+                    <dfdl:format representation="binary" byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+                        alignment="8" alignmentUnits="bits" lengthKind="explicit" lengthUnits="bytes"
+                        encoding="US-ASCII" encodingErrorPolicy="error" fillByte="%#r00;"
+                        binaryNumberRep="binary" binaryNumberCheckPolicy="lax"
+                        sequenceKind="ordered" initiatedContent="yes" initiator="" terminator="" separator=""
+                        floating="no" leadingSkip="0" trailingSkip="0"/>
+                </xs:appinfo></xs:annotation>
+                <xs:element name="r"><xs:complexType><xs:choice>
+                    <xs:element name="a" type="xs:unsignedShort" dfdl:length="2" dfdl:initiator="A"/>
+                    <xs:element name="b" type="xs:unsignedInt" dfdl:length="4" dfdl:initiator="B"/>
+                </xs:choice></xs:complexType></xs:element>
+            </xs:schema>"#,
+            curated: &[b"A\x01\x02", b"B\x01\x02\x03\x04", b"C\x00\x00", b"A"],
+            check_jit: true,
+            check_validator: true,
+            max_rand_len: 8,
+        },
+        // 12. choiceDispatchKey binary choice with differing branch lengths.
+        SchemaSpec {
+            name: "12_dispatch_key_choice",
+            xsd: r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+                <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+                    <dfdl:format representation="binary" byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+                        alignment="8" alignmentUnits="bits" lengthKind="explicit" lengthUnits="bytes"
+                        encoding="US-ASCII" encodingErrorPolicy="error" fillByte="%#r00;"
+                        binaryNumberRep="binary" binaryNumberCheckPolicy="lax"
+                        sequenceKind="ordered" initiatedContent="no" initiator="" terminator="" separator=""
+                        floating="no" leadingSkip="0" trailingSkip="0"/>
+                </xs:appinfo></xs:annotation>
+                <xs:element name="r"><xs:complexType><xs:sequence>
+                    <xs:element name="tag" type="xs:unsignedByte" dfdl:length="1"/>
+                    <xs:choice dfdl:choiceDispatchKey="{ xs:string(./tag) }">
+                        <xs:element name="a" type="xs:unsignedShort" dfdl:length="2" dfdl:choiceBranchKey="1"/>
+                        <xs:element name="b" type="xs:unsignedInt" dfdl:length="4" dfdl:choiceBranchKey="2"/>
+                    </xs:choice>
+                </xs:sequence></xs:complexType></xs:element>
+            </xs:schema>"#,
+            curated: &[&[1, 0x0a, 0x0b], &[2, 1, 2, 3, 4], &[3, 0, 0], &[1, 0]],
+            check_jit: true,
+            check_validator: true,
+            max_rand_len: 8,
+        },
+        // 13. Nested choice inside choice.
+        SchemaSpec {
+            name: "13_nested_choice",
+            xsd: r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+                <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+                    <dfdl:format representation="binary" byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+                        alignment="8" alignmentUnits="bits" lengthKind="explicit" lengthUnits="bytes"
+                        encoding="US-ASCII" encodingErrorPolicy="error" fillByte="%#r00;"
+                        binaryNumberRep="binary" binaryNumberCheckPolicy="lax"
+                        sequenceKind="ordered" initiatedContent="no" initiator="" terminator="" separator=""
+                        floating="no" leadingSkip="0" trailingSkip="0"/>
+                </xs:appinfo></xs:annotation>
+                <xs:element name="r"><xs:complexType><xs:sequence>
+                    <xs:element name="t1" type="xs:unsignedByte" dfdl:length="1"/>
+                    <xs:choice dfdl:choiceDispatchKey="{ xs:string(./t1) }">
+                        <xs:sequence dfdl:choiceBranchKey="1">
+                            <xs:element name="t2" type="xs:unsignedByte" dfdl:length="1"/>
+                            <xs:choice dfdl:choiceDispatchKey="{ xs:string(./t2) }">
+                                <xs:element name="x" type="xs:unsignedByte" dfdl:length="1" dfdl:choiceBranchKey="10"/>
+                                <xs:element name="y" type="xs:unsignedShort" dfdl:length="2" dfdl:choiceBranchKey="20"/>
+                            </xs:choice>
+                        </xs:sequence>
+                        <xs:element name="z" type="xs:unsignedInt" dfdl:length="4" dfdl:choiceBranchKey="2"/>
+                    </xs:choice>
+                </xs:sequence></xs:complexType></xs:element>
+            </xs:schema>"#,
+            curated: &[
+                &[1, 10, 0x55],
+                &[1, 20, 0x11, 0x22],
+                &[2, 1, 2, 3, 4],
+                &[1, 99, 0],
+            ],
+            check_jit: true,
+            check_validator: true,
+            max_rand_len: 8,
+        },
+        // 14. dfdlx:repType + repValues + XSD enumeration / range facets.
+        SchemaSpec {
+            name: "14_reptype_and_facets",
+            xsd: r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+                        xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/"
+                        xmlns:dfdlx="http://www.ogf.org/dfdl/dfdl-1.0/extensions">
+                <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+                    <dfdl:format representation="binary" byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+                        alignment="8" alignmentUnits="bits" lengthKind="implicit" lengthUnits="bytes"
+                        encoding="US-ASCII" encodingErrorPolicy="error" fillByte="%#r00;"
+                        binaryNumberRep="binary" binaryNumberCheckPolicy="lax"
+                        sequenceKind="ordered" initiatedContent="no" initiator="" terminator="" separator=""
+                        floating="no" leadingSkip="0" trailingSkip="0"/>
+                </xs:appinfo></xs:annotation>
+                <xs:simpleType name="u8Rep">
+                    <xs:restriction base="xs:unsignedByte"/>
+                </xs:simpleType>
+                <xs:simpleType name="modeEnum" dfdlx:repType="u8Rep">
+                    <xs:restriction base="xs:string">
+                        <xs:enumeration value="OFF" dfdlx:repValues="0"/>
+                        <xs:enumeration value="ON" dfdlx:repValues="1"/>
+                    </xs:restriction>
+                </xs:simpleType>
+                <xs:simpleType name="pct">
+                    <xs:restriction base="xs:unsignedByte">
+                        <xs:minInclusive value="0"/><xs:maxInclusive value="100"/>
+                    </xs:restriction>
+                </xs:simpleType>
+                <xs:element name="r"><xs:complexType><xs:sequence>
+                    <xs:element name="mode" type="modeEnum"/>
+                    <xs:element name="level" type="pct"/>
+                </xs:sequence></xs:complexType></xs:element>
+            </xs:schema>"#,
+            curated: &[&[0, 50], &[1, 100], &[1, 200], &[9, 50]],
+            check_jit: false,
+            check_validator: true,
+            max_rand_len: 4,
+        },
+        // 15. Delimited UTF-8 CSV (infix separator + NL terminator).
+        SchemaSpec {
+            name: "15_delimited_csv",
+            xsd: r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+                <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+                    <dfdl:format representation="text" encoding="UTF-8" encodingErrorPolicy="replace"
+                        byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+                        alignment="1" alignmentUnits="bytes" lengthKind="delimited"
+                        sequenceKind="ordered" separatorPosition="infix" separatorSuppressionPolicy="anyEmpty"
+                        initiatedContent="no" initiator="" terminator="" separator=""
+                        textPadKind="none" textTrimKind="none" fillByte="%#r20;"
+                        documentFinalTerminatorCanBeMissing="no" emptyValueDelimiterPolicy="both"
+                        floating="no" leadingSkip="0" trailingSkip="0"/>
+                </xs:appinfo></xs:annotation>
+                <xs:element name="r"><xs:complexType><xs:sequence dfdl:separator="," dfdl:terminator="%NL;">
+                    <xs:element name="a" type="xs:string"/>
+                    <xs:element name="b" type="xs:string"/>
+                    <xs:element name="c" type="xs:string"/>
+                </xs:sequence></xs:complexType></xs:element>
+            </xs:schema>"#,
+            curated: &[b"foo,bar,baz\n", b",,z\n", b"no_nl,here"],
+            check_jit: false,
+            check_validator: false,
+            max_rand_len: 20,
+        },
+        // 16. Postfix separators + trailingEmpty suppression.
+        SchemaSpec {
+            name: "16_postfix_trailing_empty",
+            xsd: r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+                <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+                    <dfdl:format representation="text" encoding="US-ASCII" encodingErrorPolicy="replace"
+                        byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+                        alignment="1" alignmentUnits="bytes" lengthKind="delimited"
+                        sequenceKind="ordered" separatorPosition="postfix" separatorSuppressionPolicy="trailingEmpty"
+                        initiatedContent="no" initiator="" terminator="" separator=""
+                        textPadKind="none" textTrimKind="none" fillByte="%#r20;"
+                        documentFinalTerminatorCanBeMissing="no" emptyValueDelimiterPolicy="both"
+                        floating="no" leadingSkip="0" trailingSkip="0"/>
+                </xs:appinfo></xs:annotation>
+                <xs:element name="r"><xs:complexType><xs:sequence dfdl:separator=";">
+                    <xs:element name="a" type="xs:string" minOccurs="0"/>
+                    <xs:element name="b" type="xs:string" minOccurs="0"/>
+                    <xs:element name="c" type="xs:string" minOccurs="0"/>
+                </xs:sequence></xs:complexType></xs:element>
+            </xs:schema>"#,
+            curated: &[b"a;b;c;", b"a;", b""],
+            check_jit: false,
+            check_validator: false,
+            max_rand_len: 16,
+        },
+        // 17. Text numbers (xs:int, xs:decimal, xs:double, pad/trim).
+        SchemaSpec {
+            name: "17_text_numbers_pad_trim",
+            xsd: r##"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+                <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+                    <dfdl:format representation="text" encoding="US-ASCII" encodingErrorPolicy="replace"
+                        byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+                        alignment="1" alignmentUnits="bytes" lengthKind="delimited"
+                        sequenceKind="ordered" separatorPosition="infix" separatorSuppressionPolicy="never"
+                        initiatedContent="no" initiator="" terminator="" separator=""
+                        textNumberRep="standard" textStandardBase="10" textNumberCheckPolicy="lax"
+                        textNumberPattern="#,##0.###;-#,##0.###" textStandardZeroRep=""
+                        textStandardDecimalSeparator="." textStandardGroupingSeparator=","
+                        textStandardExponentRep="E" textStandardInfinityRep="Inf" textStandardNaNRep="NaN"
+                        textNumberRounding="explicit" textNumberRoundingMode="roundHalfEven" textNumberRoundingIncrement="0"
+                        textPadKind="none" textTrimKind="padChar" textNumberPadCharacter="%SP;"
+                        textNumberJustification="right" fillByte="%#r20;"
+                        emptyValueDelimiterPolicy="both" floating="no" leadingSkip="0" trailingSkip="0"/>
+                </xs:appinfo></xs:annotation>
+                <xs:element name="r"><xs:complexType><xs:sequence dfdl:separator=",">
+                    <xs:element name="i" type="xs:int"/>
+                    <xs:element name="d" type="xs:decimal"/>
+                    <xs:element name="f" type="xs:double"/>
+                </xs:sequence></xs:complexType></xs:element>
+            </xs:schema>"##,
+            curated: &[b" 42, -3.25, 1.5E2", b"0,0.0,NaN", b"+-1,2,3"],
+            check_jit: false,
+            check_validator: false,
+            max_rand_len: 20,
+        },
+        // 18. escapeCharacter escape scheme.
+        SchemaSpec {
+            name: "18_escape_character_scheme",
+            xsd: r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+                <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+                    <dfdl:defineEscapeScheme name="es">
+                        <dfdl:escapeScheme escapeKind="escapeCharacter" escapeCharacter="/"
+                            escapeEscapeCharacter="\" extraEscapedCharacters=";"
+                            generateEscapeBlock="whenNeeded" escapeCharacterPolicy="all"/>
+                    </dfdl:defineEscapeScheme>
+                    <dfdl:format representation="text" encoding="US-ASCII" encodingErrorPolicy="replace"
+                        byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+                        alignment="1" alignmentUnits="bytes" lengthKind="delimited"
+                        sequenceKind="ordered" separatorPosition="infix" separatorSuppressionPolicy="anyEmpty"
+                        initiatedContent="no" initiator="" terminator="" separator=""
+                        textPadKind="none" textTrimKind="none" fillByte="%#r20;"
+                        escapeSchemeRef="es" emptyValueDelimiterPolicy="both"
+                        floating="no" leadingSkip="0" trailingSkip="0"/>
+                </xs:appinfo></xs:annotation>
+                <xs:element name="r"><xs:complexType><xs:sequence dfdl:separator=",">
+                    <xs:element name="a" type="xs:string"/>
+                    <xs:element name="b" type="xs:string"/>
+                </xs:sequence></xs:complexType></xs:element>
+            </xs:schema>"#,
+            curated: &[b"a/,b,c/;d", b"plain,text", b"\\/,end"],
+            check_jit: false,
+            check_validator: false,
+            max_rand_len: 16,
+        },
+        // 19. escapeBlock escape scheme.
+        SchemaSpec {
+            name: "19_escape_block_scheme",
+            xsd: r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+                <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+                    <dfdl:defineEscapeScheme name="eb">
+                        <dfdl:escapeScheme escapeKind="escapeBlock" escapeBlockStart="&quot;" escapeBlockEnd="&quot;"
+                            escapeEscapeCharacter="&quot;" extraEscapedCharacters=""
+                            generateEscapeBlock="whenNeeded" escapeCharacterPolicy="all"/>
+                    </dfdl:defineEscapeScheme>
+                    <dfdl:format representation="text" encoding="US-ASCII" encodingErrorPolicy="replace"
+                        byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+                        alignment="1" alignmentUnits="bytes" lengthKind="delimited"
+                        sequenceKind="ordered" separatorPosition="infix" separatorSuppressionPolicy="anyEmpty"
+                        initiatedContent="no" initiator="" terminator="" separator=""
+                        textPadKind="none" textTrimKind="none" fillByte="%#r20;"
+                        escapeSchemeRef="eb" emptyValueDelimiterPolicy="both"
+                        floating="no" leadingSkip="0" trailingSkip="0"/>
+                </xs:appinfo></xs:annotation>
+                <xs:element name="r"><xs:complexType><xs:sequence dfdl:separator=",">
+                    <xs:element name="a" type="xs:string"/>
+                    <xs:element name="b" type="xs:string"/>
+                </xs:sequence></xs:complexType></xs:element>
+            </xs:schema>"#,
+            curated: &[b"\"a,b\",\"c\"\"d\"", b"hi,there", b"\"unclosed,val"],
+            check_jit: false,
+            check_validator: false,
+            max_rand_len: 18,
+        },
+        // 20. Nilable elements (nilKind=literalValue, nilValue="%ES; NIL").
+        SchemaSpec {
+            name: "20_nilable_literal_values",
+            xsd: r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+                <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+                    <dfdl:format representation="text" encoding="US-ASCII" encodingErrorPolicy="replace"
+                        byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+                        alignment="1" alignmentUnits="bytes" lengthKind="delimited"
+                        sequenceKind="ordered" separatorPosition="infix" separatorSuppressionPolicy="never"
+                        initiatedContent="no" initiator="" terminator="" separator=""
+                        nilKind="literalValue" nilValue="%ES; NIL" nilValueDelimiterPolicy="both"
+                        useNilForDefault="no" textPadKind="none" textTrimKind="none" fillByte="%#r20;"
+                        emptyValueDelimiterPolicy="both" floating="no" leadingSkip="0" trailingSkip="0"/>
+                </xs:appinfo></xs:annotation>
+                <xs:element name="r"><xs:complexType><xs:sequence dfdl:separator=",">
+                    <xs:element name="a" type="xs:string" nillable="true"/>
+                    <xs:element name="b" type="xs:string" nillable="true"/>
+                </xs:sequence></xs:complexType></xs:element>
+            </xs:schema>"#,
+            curated: &[b"NIL,hello", b",NIL", b"x,y"],
+            check_jit: false,
+            check_validator: false,
+            max_rand_len: 14,
+        },
+        // 21. Variable-length occursCountKind="expression" binary array.
+        SchemaSpec {
+            name: "21_var_occurs_expression",
+            xsd: r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+                <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+                    <dfdl:format representation="binary" byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+                        alignment="8" alignmentUnits="bits" lengthKind="implicit" lengthUnits="bytes"
+                        encoding="US-ASCII" encodingErrorPolicy="error" fillByte="%#r00;"
+                        binaryNumberRep="binary" binaryNumberCheckPolicy="lax"
+                        sequenceKind="ordered" initiatedContent="no" initiator="" terminator="" separator=""
+                        floating="no" leadingSkip="0" trailingSkip="0"/>
+                </xs:appinfo></xs:annotation>
+                <xs:element name="r"><xs:complexType><xs:sequence>
+                    <xs:element name="n" type="xs:unsignedByte"/>
+                    <xs:element name="items" type="xs:unsignedShort" minOccurs="0" maxOccurs="unbounded"
+                                dfdl:occursCountKind="expression" dfdl:occursCount="{ ../n }"/>
+                </xs:sequence></xs:complexType></xs:element>
+            </xs:schema>"#,
+            curated: &[&[0], &[2, 0, 1, 0, 2], &[3, 0, 1]],
+            check_jit: false,
+            check_validator: false,
+            max_rand_len: 10,
+        },
+        // 22. Variable-length occursCountKind="parsed" + testPattern="." discriminator.
+        SchemaSpec {
+            name: "22_parsed_array_dot_discrim",
+            xsd: r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+                <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+                    <dfdl:format representation="text" encoding="UTF-8" encodingErrorPolicy="error"
+                        byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+                        alignment="1" alignmentUnits="bytes" lengthKind="explicit" lengthUnits="bytes"
+                        sequenceKind="ordered" initiatedContent="no" initiator="" terminator="" separator=""
+                        textPadKind="none" textTrimKind="none" truncateSpecifiedLengthString="no"
+                        fillByte="%#r20;" floating="no" leadingSkip="0" trailingSkip="0"/>
+                </xs:appinfo></xs:annotation>
+                <xs:element name="r"><xs:complexType><xs:sequence>
+                    <xs:element name="ch" type="xs:string" dfdl:length="1" minOccurs="0" maxOccurs="16"
+                                dfdl:occursCountKind="parsed">
+                        <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+                            <dfdl:discriminator testKind="pattern" testPattern="."/>
+                        </xs:appinfo></xs:annotation>
+                    </xs:element>
+                </xs:sequence></xs:complexType></xs:element>
+            </xs:schema>"#,
+            curated: &[b"abcd", b"", b"a\xffb"],
+            check_jit: false,
+            check_validator: false,
+            max_rand_len: 10,
+        },
+        // 23. Unordered sequence with initiators and repeating members.
+        SchemaSpec {
+            name: "23_unordered_sequence",
+            xsd: r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+                <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+                    <dfdl:format representation="text" encoding="US-ASCII" encodingErrorPolicy="replace"
+                        byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+                        alignment="1" alignmentUnits="bytes" lengthKind="delimited"
+                        sequenceKind="ordered" separatorPosition="infix" separatorSuppressionPolicy="anyEmpty"
+                        initiatedContent="no" initiator="" terminator="" separator=""
+                        textPadKind="none" textTrimKind="none" fillByte="%#r20;"
+                        emptyValueDelimiterPolicy="both" floating="no" leadingSkip="0" trailingSkip="0"/>
+                </xs:appinfo></xs:annotation>
+                <xs:element name="r"><xs:complexType>
+                    <xs:sequence dfdl:sequenceKind="unordered" dfdl:separator=",">
+                        <xs:element name="a" type="xs:string" dfdl:initiator="A:" minOccurs="0" maxOccurs="4" dfdl:occursCountKind="parsed"/>
+                        <xs:element name="b" type="xs:string" dfdl:initiator="B:" minOccurs="0" maxOccurs="4" dfdl:occursCountKind="parsed"/>
+                    </xs:sequence>
+                </xs:complexType></xs:element>
+            </xs:schema>"#,
+            curated: &[b"B:1,A:2,B:3", b"A:x", b""],
+            check_jit: false,
+            check_validator: false,
+            max_rand_len: 16,
+        },
+        // 24. lengthKind="prefixed" + lengthKind="endOfParent" last child.
+        SchemaSpec {
+            name: "24_prefixed_and_end_of_parent",
+            xsd: r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+                <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+                    <dfdl:format representation="binary" byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+                        alignment="1" alignmentUnits="bytes" lengthKind="implicit" lengthUnits="bytes"
+                        encoding="US-ASCII" encodingErrorPolicy="error" fillByte="%#r00;"
+                        binaryNumberRep="binary" binaryNumberCheckPolicy="lax"
+                        prefixIncludesPrefixLength="no" textPadKind="none" textTrimKind="none"
+                        truncateSpecifiedLengthString="no"
+                        sequenceKind="ordered" initiatedContent="no" initiator="" terminator="" separator=""
+                        floating="no" leadingSkip="0" trailingSkip="0"/>
+                </xs:appinfo></xs:annotation>
+                <xs:simpleType name="u8Len" dfdl:lengthKind="explicit" dfdl:length="1" dfdl:lengthUnits="bytes">
+                    <xs:restriction base="xs:unsignedByte"/>
+                </xs:simpleType>
+                <xs:element name="r"><xs:complexType><xs:sequence>
+                    <xs:element name="head" type="xs:string" dfdl:lengthKind="prefixed" dfdl:prefixLengthType="u8Len" dfdl:lengthUnits="bytes"/>
+                    <xs:element name="box" dfdl:lengthKind="explicit" dfdl:length="6" dfdl:lengthUnits="bytes"><xs:complexType><xs:sequence>
+                        <xs:element name="tag" type="xs:unsignedShort"/>
+                        <xs:element name="rest" type="xs:string" dfdl:lengthKind="endOfParent"/>
+                    </xs:sequence></xs:complexType></xs:element>
+                </xs:sequence></xs:complexType></xs:element>
+            </xs:schema>"#,
+            curated: &[b"\x03abc\x00\x01wxyz", b"\x00\x00\x021234", b"\x05ab"],
+            check_jit: false,
+            check_validator: false,
+            max_rand_len: 14,
+        },
+        // 25. UTF-16BE / UTF-16LE utf16Width="fixed" (including lone surrogate).
+        SchemaSpec {
+            name: "25_utf16_fixed_lone_surrogate",
+            xsd: r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+                <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+                    <dfdl:format representation="text" encoding="UTF-16BE" utf16Width="fixed"
+                        encodingErrorPolicy="replace" byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+                        alignment="8" alignmentUnits="bits" lengthKind="explicit" lengthUnits="bytes"
+                        textPadKind="none" textTrimKind="none" truncateSpecifiedLengthString="no"
+                        sequenceKind="ordered" initiatedContent="no" initiator="" terminator="" separator=""
+                        fillByte="%#r00;" floating="no" leadingSkip="0" trailingSkip="0"/>
+                </xs:appinfo></xs:annotation>
+                <xs:element name="r"><xs:complexType><xs:sequence>
+                    <xs:element name="be" type="xs:string" dfdl:length="4" dfdl:encoding="UTF-16BE"/>
+                    <xs:element name="le" type="xs:string" dfdl:length="4" dfdl:encoding="UTF-16LE"/>
+                </xs:sequence></xs:complexType></xs:element>
+            </xs:schema>"#,
+            curated: &[
+                &[0xd8, 0x00, 0x00, 0x41, 0x42, 0x00, 0x01, 0xdc],
+                &[0x00, 0x61, 0x00, 0x62, 0x63, 0x00, 0x64, 0x00],
+                &[0x00, 0x61],
+            ],
+            check_jit: false,
+            check_validator: false,
+            max_rand_len: 10,
+        },
+        // 26. Calendar with calendarCenturyStart & calendarTimeZone + IVC/OVC.
+        SchemaSpec {
+            name: "26_calendar_and_ivc_ovc",
+            xsd: r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+                        xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/"
+                        xmlns:fn="http://www.w3.org/2005/xpath-functions">
+                <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+                    <dfdl:format representation="text" encoding="US-ASCII" encodingErrorPolicy="replace"
+                        byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+                        alignment="1" alignmentUnits="bytes" lengthKind="explicit" lengthUnits="bytes"
+                        calendarPatternKind="explicit" calendarPattern="yy-MM-dd"
+                        calendarCheckPolicy="strict" calendarTimeZone="America/New_York"
+                        calendarObserveDST="yes" calendarFirstDayOfWeek="Sunday"
+                        calendarDaysInFirstWeek="4" calendarCenturyStart="53" calendarLanguage="en"
+                        textCalendarJustification="left" textCalendarPadCharacter="%SP;"
+                        textPadKind="none" textTrimKind="none" fillByte="%#r20;"
+                        sequenceKind="ordered" initiatedContent="no" initiator="" terminator="" separator=""
+                        floating="no" leadingSkip="0" trailingSkip="0"/>
+                </xs:appinfo></xs:annotation>
+                <xs:element name="r"><xs:complexType><xs:sequence>
+                    <xs:element name="d" type="xs:date" dfdl:length="8"/>
+                    <xs:element name="len_field" type="xs:unsignedByte" dfdl:representation="binary"
+                                dfdl:length="1" dfdl:outputValueCalc="{ fn:string-length(xs:string(../d)) }"/>
+                    <xs:element name="tag" type="xs:string" dfdl:inputValueCalc="{ 'OK' }"/>
+                </xs:sequence></xs:complexType></xs:element>
+            </xs:schema>"#,
+            curated: &[b"24-07-04\x0a", b"99-12-31\x0a", b"xx-99-99\x0a"],
+            check_jit: false,
+            check_validator: false,
+            max_rand_len: 12,
+        },
+        // 27. Fixed-layout telemetry packet (JIT-eligible: BE header + fixed scalar array).
+        SchemaSpec {
+            name: "27_jit_telemetry_packet",
+            xsd: r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+                <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+                    <dfdl:format representation="binary" byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+                        alignment="8" alignmentUnits="bits" lengthKind="implicit" lengthUnits="bytes"
+                        encoding="US-ASCII" encodingErrorPolicy="error" fillByte="%#r00;"
+                        binaryNumberRep="binary" binaryNumberCheckPolicy="lax"
+                        sequenceKind="ordered" initiatedContent="no" initiator="" terminator="" separator=""
+                        floating="no" leadingSkip="0" trailingSkip="0" occursCountKind="fixed"/>
+                </xs:appinfo></xs:annotation>
+                <xs:element name="r"><xs:complexType><xs:sequence>
+                    <xs:element name="magic" type="xs:unsignedShort"/>
+                    <xs:element name="seq" type="xs:unsignedInt"/>
+                    <xs:element name="samples" type="xs:unsignedShort" minOccurs="8" maxOccurs="8"/>
+                </xs:sequence></xs:complexType></xs:element>
+            </xs:schema>"#,
+            curated: &[
+                &[
+                    0xca, 0xfe, 0, 0, 0, 1, 0, 1, 0, 2, 0, 3, 0, 4, 0, 5, 0, 6, 0, 7, 0, 8,
+                ],
+                &[0xca, 0xfe, 0, 0],
+                &[],
+            ],
+            check_jit: true,
+            check_validator: true,
+            max_rand_len: 26,
+        },
+    ]
+}
+
+#[test]
+fn test_differential_backend_parity_26_schemas() {
+    let _ = BIN_HDR;
+    let specs = schema_specs();
+    assert!(specs.len() >= 26, "expected >= 26 schemas");
+
+    let limits = ResourceLimits {
+        max_array_occurrences: 64,
+        max_nesting_depth: 32,
+        ..ResourceLimits::default()
+    };
+    let mut rng = DiffPrng(0xD1FF_BEEF_2026_1222);
+
+    let mut schemas_tested = 0usize;
+    let mut validator_eligible_schemas = 0usize;
+    let mut jit_eligible_schemas = 0usize;
+    let mut total_vectors = 0usize;
+
+    for spec in &specs {
+        let schema = SchemaCompiler::compat()
+            .compile_str(spec.xsd)
+            .unwrap_or_else(|e| panic!("schema '{}' failed to compile: {e}", spec.name));
+        schemas_tested += 1;
+
+        let validator_plan = if spec.check_validator {
+            ValidatorPlan::compile(&schema).ok()
+        } else {
+            None
+        };
+        if validator_plan.is_some() {
+            validator_eligible_schemas += 1;
+        }
+
+        let jit_codecs = if spec.check_jit {
+            JitRecordLayout::from_schema(&schema, None)
+                .ok()
+                .and_then(|layout| {
+                    let dec_std =
+                        compile_record_with_options(layout.clone(), JitOptimizationLevel::Standard)
+                            .ok()?;
+                    let enc_std = compile_encoder_with_options(
+                        layout.clone(),
+                        JitOptimizationLevel::Standard,
+                    )
+                    .ok()?;
+                    let dec_agg = compile_record_with_options(
+                        layout.clone(),
+                        JitOptimizationLevel::Aggressive,
+                    )
+                    .ok()?;
+                    let enc_agg = compile_encoder_with_options(
+                        layout.clone(),
+                        JitOptimizationLevel::Aggressive,
+                    )
+                    .ok()?;
+                    Some((layout, dec_std, enc_std, dec_agg, enc_agg))
+                })
+        } else {
+            None
+        };
+        if jit_codecs.is_some() {
+            jit_eligible_schemas += 1;
+        }
+
+        // Build test vectors: curated + 32 deterministic PRNG/mutated payloads.
+        let mut vectors: Vec<Vec<u8>> = spec.curated.iter().map(|b| b.to_vec()).collect();
+        for i in 0..32 {
+            if !spec.curated.is_empty() && i % 2 == 0 {
+                let base = spec.curated[i % spec.curated.len()];
+                vectors.push(rng.mutate(base));
+            } else {
+                let len = (rng.next_u64() as usize) % (spec.max_rand_len + 1);
+                vectors.push(rng.fill_bytes(len));
+            }
+        }
+
+        for (vidx, payload) in vectors.iter().enumerate() {
+            total_vectors += 1;
+
+            // 1. General ParserEngine.
+            let mut r_gen = BitReader::new(
+                SliceByteSource::new(payload),
+                BitOrder::MostSignificantBitFirst,
+                ByteOrder::BigEndian,
+            );
+            let gen_res = ParserEngine::new(&schema, &mut r_gen)
+                .with_limits(limits)
+                .with_force_general_exec(true)
+                .parse_document();
+            let gen_bits = r_gen.position().0;
+
+            // 2. DirectArenaParser / arena fast path.
+            let mut r_fast = BitReader::new(
+                SliceByteSource::new(payload),
+                BitOrder::MostSignificantBitFirst,
+                ByteOrder::BigEndian,
+            );
+            let mut arena = InfosetArena::new();
+            let fast_res = ParserEngine::new(&schema, &mut r_fast)
+                .with_limits(limits)
+                .with_force_general_exec(false)
+                .parse_into_arena_checked(&mut arena);
+            let fast_bits = r_fast.position().0;
+
+            match (&gen_res, &fast_res) {
+                (Ok(gen_doc), Ok(())) => {
+                    assert_eq!(
+                        gen_bits, fast_bits,
+                        "[{} v{vidx}] consumed bits mismatch: gen={gen_bits}, fast={fast_bits}",
+                        spec.name
+                    );
+                    let fast_doc = arena.to_document().expect("arena to_document");
+                    assert!(
+                        docs_bitwise_eq(gen_doc, &fast_doc),
+                        "[{} v{vidx}] infoset mismatch between general and arena parser:\n  gen={gen_doc:?}\n  fast={fast_doc:?}",
+                        spec.name
+                    );
+
+                    // 3. PortableValidator parity (processing-error & consumed bits).
+                    if let Some(plan) = &validator_plan {
+                        let mut validator = PortableValidator::new(plan.clone(), ValidatorConfig::default());
+                        let outcome = validator.validate(payload);
+                        assert!(
+                            outcome.processing_error.is_none(),
+                            "[{} v{vidx}] validator rejected valid parse: {:?}",
+                            spec.name,
+                            outcome.processing_error
+                        );
+                        assert_eq!(
+                            outcome.consumed_bits, gen_bits,
+                            "[{} v{vidx}] validator consumed_bits mismatch",
+                            spec.name
+                        );
+                    }
+
+                    // 4. Unparser parity (general vs unparse_arena).
+                    let mut w_gen = BitWriter::new(
+                        VecByteSink::new(),
+                        BitOrder::MostSignificantBitFirst,
+                        ByteOrder::BigEndian,
+                    );
+                    let u_gen = UnparserEngine::new(&schema, &mut w_gen)
+                        .with_limits(limits)
+                        .with_force_general_exec(true)
+                        .unparse_document(gen_doc);
+                    let mut w_fast = BitWriter::new(
+                        VecByteSink::new(),
+                        BitOrder::MostSignificantBitFirst,
+                        ByteOrder::BigEndian,
+                    );
+                    let u_fast = UnparserEngine::new(&schema, &mut w_fast)
+                        .with_limits(limits)
+                        .with_force_general_exec(false)
+                        .unparse_arena(&arena);
+                    let gen_bytes = match (u_gen, u_fast) {
+                        (Ok(()), Ok(())) => {
+                            let gb = w_gen.into_sink().into_vec();
+                            let fb = w_fast.into_sink().into_vec();
+                            assert_eq!(
+                                gb, fb,
+                                "[{} v{vidx}] unparse bytes mismatch: gen={gb:?}, fast={fb:?}",
+                                spec.name
+                            );
+                            Some(gb)
+                        }
+                        (Err(e1), Err(e2)) => {
+                            assert_eq!(
+                                e1.kind, e2.kind,
+                                "[{} v{vidx}] unparse error kind mismatch",
+                                spec.name
+                            );
+                            None
+                        }
+                        (r1, r2) => panic!(
+                            "[{} v{vidx}] unparse ok/err mismatch: gen={r1:?}, fast={r2:?}",
+                            spec.name
+                        ),
+                    };
+
+                    // 5. JIT Standard & Aggressive parity.
+                    if let Some((layout, dec_std, enc_std, dec_agg, enc_agg)) = &jit_codecs {
+                        let mut host_std = vec![0u8; layout.record_size];
+                        let mut host_agg = vec![0u8; layout.record_size];
+                        let n_std = dec_std.decode(payload, &mut host_std).unwrap_or_else(|e| {
+                            panic!("[{} v{vidx}] JIT Standard decode failed: {e}", spec.name)
+                        });
+                        let n_agg = dec_agg.decode(payload, &mut host_agg).unwrap_or_else(|e| {
+                            panic!("[{} v{vidx}] JIT Aggressive decode failed: {e}", spec.name)
+                        });
+                        assert_eq!(
+                            n_std * 8,
+                            gen_bits,
+                            "[{} v{vidx}] JIT Standard consumed bytes mismatch",
+                            spec.name
+                        );
+                        assert_eq!(
+                            n_agg * 8,
+                            gen_bits,
+                            "[{} v{vidx}] JIT Aggressive consumed bytes mismatch",
+                            spec.name
+                        );
+                        if let Some(ref gb) = gen_bytes {
+                            let mut out_std = vec![0u8; payload.len().max(gb.len()).max(layout.min_wire_bytes) + 16];
+                            let mut out_agg = vec![0u8; out_std.len()];
+                            let enc_n_std = enc_std
+                                .encode(&host_std, &mut out_std)
+                                .unwrap_or_else(|e| {
+                                    panic!("[{} v{vidx}] JIT Standard encode failed: {e}", spec.name)
+                                });
+                            let enc_n_agg = enc_agg
+                                .encode(&host_agg, &mut out_agg)
+                                .unwrap_or_else(|e| {
+                                    panic!("[{} v{vidx}] JIT Aggressive encode failed: {e}", spec.name)
+                                });
+                            assert_eq!(
+                                &out_std[..enc_n_std],
+                                gb.as_slice(),
+                                "[{} v{vidx}] JIT Standard encode bytes mismatch",
+                                spec.name
+                            );
+                            assert_eq!(
+                                &out_agg[..enc_n_agg],
+                                gb.as_slice(),
+                                "[{} v{vidx}] JIT Aggressive encode bytes mismatch",
+                                spec.name
+                            );
+                        }
+                    }
+                }
+                (Err(e1), Err(e2)) => {
+                    assert_eq!(
+                        e1.kind, e2.kind,
+                        "[{} v{vidx}] parse error kind mismatch: gen={e1:?}, fast={e2:?}",
+                        spec.name
+                    );
+                    if let Some(plan) = &validator_plan {
+                        let mut validator = PortableValidator::new(plan.clone(), ValidatorConfig::default());
+                        let outcome = validator.validate(payload);
+                        assert!(
+                            outcome.processing_error.is_some(),
+                            "[{} v{vidx}] validator accepted failed parse ({e1:?})",
+                            spec.name
+                        );
+                    }
+                    if let Some((layout, dec_std, _, dec_agg, _)) = &jit_codecs {
+                        // `JitDecoder` returns consumed wire bytes and permits trailing bytes,
+                        // whereas `ParserEngine::parse_document` rejects leftover data.
+                        let is_leftover = e1.message.as_str().contains("Left over data");
+                        let mut host = vec![0u8; layout.record_size];
+                        match dec_std.decode(payload, &mut host) {
+                            Ok(n) => assert!(
+                                is_leftover && n < payload.len(),
+                                "[{} v{vidx}] JIT Standard accepted failed non-leftover parse ({e1:?}), n={n}, len={}",
+                                spec.name,
+                                payload.len()
+                            ),
+                            Err(_) => assert!(
+                                !is_leftover,
+                                "[{} v{vidx}] JIT Standard rejected leftover-only parse ({e1:?})",
+                                spec.name
+                            ),
+                        }
+                        match dec_agg.decode(payload, &mut host) {
+                            Ok(n) => assert!(
+                                is_leftover && n < payload.len(),
+                                "[{} v{vidx}] JIT Aggressive accepted failed non-leftover parse ({e1:?}), n={n}, len={}",
+                                spec.name,
+                                payload.len()
+                            ),
+                            Err(_) => assert!(
+                                !is_leftover,
+                                "[{} v{vidx}] JIT Aggressive rejected leftover-only parse ({e1:?})",
+                                spec.name
+                            ),
+                        }
+                    }
+                }
+                (r1, r2) => panic!(
+                    "[{} v{vidx}] parse ok/err mismatch on payload {payload:?}: gen={r1:?}, fast={r2:?}",
+                    spec.name
+                ),
+            }
+        }
+    }
+
+    eprintln!(
+        "DIFFERENTIAL_PARITY_SUMMARY: schemas={schemas_tested} validator_eligible={validator_eligible_schemas} jit_eligible={jit_eligible_schemas} total_vectors={total_vectors}"
+    );
+    assert!(schemas_tested >= 26, "schemas_tested={schemas_tested}");
+    assert!(
+        validator_eligible_schemas >= 10,
+        "validator_eligible_schemas={validator_eligible_schemas}"
+    );
+    assert!(
+        jit_eligible_schemas >= 8,
+        "jit_eligible_schemas={jit_eligible_schemas}"
+    );
+    assert!(total_vectors >= 800, "total_vectors={total_vectors}");
+}

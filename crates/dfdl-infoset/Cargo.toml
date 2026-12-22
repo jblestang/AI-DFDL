@@ -2,6 +2,7 @@
 name = "dfdl-infoset"
 version = "0.1.0"
 edition = "2021"
+publish = false
 authors = ["DFDL Engine Developers"]
 description = "Pure #![no_std] DFDL Infoset data model, scalar values, calendars, events, and arena storage"
 license = "MIT OR Apache-2.0"

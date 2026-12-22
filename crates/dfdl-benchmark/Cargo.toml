@@ -2,12 +2,14 @@
 name = "dfdl-benchmark"
 version = "0.1.0"
 edition = "2021"
+publish = false
 authors = ["DFDL Engine Developers"]
 description = "Benchmarking and validation harness for AI-DFDL using FakeTDL military messaging assets"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
 dfdl-core = { path = "../dfdl-core", features = ["std"] }
+dfdl-sir = { path = "../dfdl-sir", features = ["std"] }
 dfdl-hir = { path = "../dfdl-hir", features = ["std"] }
 dfdl-parser = { path = "../dfdl-parser", features = ["std"] }
 dfdl-unparser = { path = "../dfdl-unparser", features = ["std"] }

@@ -9,7 +9,7 @@
 //!
 //! - Direction-agnostic pattern compilation, affix/sign extraction, grouping
 //!   validation, and virtual-decimal (`V`) / scaling (`P`) normalization live in
-//!   `dfdl_core::kernel::shared::numbers` and are re-exported here for sibling parser
+//!   `dfdl_kernel::shared::numbers` and are re-exported here for sibling parser
 //!   submodules.
 //! - This module adapts those shared primitives into concrete Rust targets
 //!   (`i64`, `u64`, `f32`, `f64`, `bool`, and normalized `ParsedFloat` values).
@@ -44,7 +44,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
-use dfdl_core::schema::types::TextTrimKind;
+use dfdl_sir::types::TextTrimKind;
 
 /// Strips outer whitespace, commas, and a single leading currency/prefix symbol for
 /// flexible test-only numeric parsing.
@@ -114,7 +114,9 @@ pub(crate) fn parse_flexible_int_i64(s: &str) -> Option<i64> {
     }
     // Handle negative hexadecimal literals without signed overflow on negation.
     if clean.starts_with("-0x") || clean.starts_with("-0X") {
-        return i64::from_str_radix(&clean[3..], 16).ok().and_then(|v| v.checked_neg());
+        return i64::from_str_radix(&clean[3..], 16)
+            .ok()
+            .and_then(|v| v.checked_neg());
     }
     // Accept decimal notation only when every fractional character is `'0'`.
     if let Some((int_part, dec_part)) = clean.split_once('.') {
@@ -263,8 +265,7 @@ fn parse_lax_decimal_abs_u64(
         }
         // Build canonical `<int>[.<dec>]E<exp>` string so `expand_exponent_checked` can shift the decimal point.
         let combined = if let Some(dec) = dec_part_opt {
-            if (clean_int.is_empty() && dec.is_empty())
-                || !dec.bytes().all(|b| b.is_ascii_digit())
+            if (clean_int.is_empty() && dec.is_empty()) || !dec.bytes().all(|b| b.is_ascii_digit())
             {
                 return None;
             }
@@ -557,19 +558,22 @@ pub(crate) fn parse_flexible_float_with_props(
     let eff_dec_sep = effective_decimal_sep(decimal_sep, grouping_sep);
     let clean = s.trim();
     // Recognize bare or signed NaN / Infinity tokens prior to numeric decomposition.
-    if let Some(special) = match_special_inf_nan(clean, nan_rep, inf_rep, ignore_case, true, true, true) {
+    if let Some(special) =
+        match_special_inf_nan(clean, nan_rep, inf_rep, ignore_case, true, true, true)
+    {
         return Some(special);
     }
-    // Strip an optional leading `+`, then record an optional leading `-`.
-    let s_ref = clean.strip_prefix('+').unwrap_or(clean);
-    if s_ref.is_empty() {
-        return None;
-    }
-    let (is_neg, core) = if let Some(stripped) = s_ref.strip_prefix('-') {
+    // Accept at most one leading sign (`+` OR `-`), rejecting double signs such as `"+-1.5"` (`AUD-F17`).
+    let (is_neg, core) = if let Some(stripped) = clean.strip_prefix('+') {
+        (false, stripped)
+    } else if let Some(stripped) = clean.strip_prefix('-') {
         (true, stripped)
     } else {
-        (false, s_ref)
+        (false, clean)
     };
+    if core.is_empty() {
+        return None;
+    }
     // Lax float parsing allows both `E` and `e` when `exp_rep` is default.
     let (mant_raw, exp_tail_opt) =
         split_exponent_parts(core, exp_rep, eff_dec_sep, ignore_case, false)?;
@@ -599,7 +603,9 @@ pub(crate) fn parse_flexible_float_with_props(
     }
     // Normalize any non-`.` decimal separator (e.g. `,`) to `.` for Rust's float parser.
     let norm_dec = if let Some((idx, sep_len)) = find_decimal_sep_in(&without_grp, eff_dec_sep) {
-        let matched = without_grp.get(idx..idx.saturating_add(sep_len)).unwrap_or("");
+        let matched = without_grp
+            .get(idx..idx.saturating_add(sep_len))
+            .unwrap_or("");
         if matched != "." && !matched.is_empty() {
             let mut out = String::with_capacity(without_grp.len());
             out.push_str(without_grp.get(..idx).unwrap_or(""));
@@ -675,16 +681,43 @@ pub(crate) fn parse_flexible_f64_with_props(
     exp_rep: Option<&str>,
     ignore_case: bool,
 ) -> Option<f64> {
-    parse_flexible_float_with_props(s, decimal_sep, grouping_sep, nan_rep, inf_rep, exp_rep, ignore_case)
-        .and_then(ParsedFloat::into_f64)
+    parse_flexible_float_with_props(
+        s,
+        decimal_sep,
+        grouping_sep,
+        nan_rep,
+        inf_rep,
+        exp_rep,
+        ignore_case,
+    )
+    .and_then(ParsedFloat::into_f64)
 }
-
-
 
 /// Re-exports direction-agnostic pattern compilation, separator matching,
 /// grouping validation, and virtual-decimal (`V`) / scaling (`P`) helpers
-/// from `dfdl_core::kernel::shared::numbers`.
-pub(crate) use dfdl_core::kernel::shared::numbers::*;
+/// from `dfdl_kernel::shared::numbers`.
+pub(crate) use dfdl_kernel::shared::numbers::*;
+
+/// Shared configuration for strict base-10 integer text parsing (`parse_strict_*`).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct StrictIntParseOpts<'a> {
+    /// Optional raw `dfdl:textNumberPattern` string (fallback when `compiled_pattern` is `None`).
+    pub(crate) pattern: Option<&'a str>,
+    /// Optional precompiled pattern from semantic compilation.
+    pub(crate) compiled_pattern: Option<&'a dfdl_sir::semantic::CompiledNumberPattern>,
+    /// Configured `dfdl:textStandardDecimalSeparator`.
+    pub(crate) decimal_sep: &'a str,
+    /// Configured `dfdl:textStandardGroupingSeparator`.
+    pub(crate) grouping_sep: &'a str,
+    /// Optional `dfdl:textNumberPadCharacter`.
+    pub(crate) pad_char: Option<&'a str>,
+    /// Directional trimming policy (`dfdl:textTrimKind`).
+    pub(crate) trim_kind: TextTrimKind,
+    /// Optional `dfdl:textStandardExponentRep`.
+    pub(crate) exp_rep: Option<&'a str>,
+    /// Whether exponent/affix matching ignores case.
+    pub(crate) ignore_case: bool,
+}
 
 /// Validates strict DFDL integer syntax (including padding, pattern affixes,
 /// grouping rules, virtual decimal `V`/`P` scaling, and optional scientific
@@ -724,18 +757,17 @@ pub(crate) use dfdl_core::kernel::shared::numbers::*;
 /// * [DFDL 1.0 §13.6.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570166) (ICU-style text number patterns)
 /// * [DFDL 1.0 §13.6.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570167) (`textNumberCheckPolicy="strict"`)
 /// * [DFDL 1.0 §13.7.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570169) (virtual decimal `V` and scaling `P`)
-#[allow(clippy::too_many_arguments)]
-fn parse_strict_int_abs(
-    s: &str,
-    pattern: Option<&str>,
-    compiled_pattern: Option<&dfdl_core::schema::semantic::CompiledNumberPattern>,
-    decimal_sep: &str,
-    grouping_sep: &str,
-    pad_char: Option<&str>,
-    trim_kind: TextTrimKind,
-    exp_rep: Option<&str>,
-    ignore_case: bool,
-) -> Option<(bool, u64)> {
+fn parse_strict_int_abs(s: &str, opts: &StrictIntParseOpts<'_>) -> Option<(bool, u64)> {
+    let StrictIntParseOpts {
+        pattern,
+        compiled_pattern,
+        decimal_sep,
+        grouping_sep,
+        pad_char,
+        trim_kind,
+        exp_rep,
+        ignore_case,
+    } = *opts;
     // Prefer precompiled pattern if provided; otherwise compile on demand.
     let compiled_cow = resolve_compiled_pattern(pattern, compiled_pattern);
     let compiled_ref = compiled_cow.as_deref();
@@ -835,18 +867,20 @@ fn parse_strict_int_abs(
     }
 
     // Split mantissa into integer and optional fractional parts around the effective decimal separator.
-    let (int_part, dec_part) = if let Some((idx, sep_len)) = find_decimal_sep_in(mant_str, eff_dec_sep)
-    {
-        (
-            mant_str.get(..idx).unwrap_or(""),
-            Some(mant_str.get(idx.saturating_add(sep_len)..).unwrap_or("")),
-        )
-    } else {
-        (mant_str, None)
-    };
+    let (int_part, dec_part) =
+        if let Some((idx, sep_len)) = find_decimal_sep_in(mant_str, eff_dec_sep) {
+            (
+                mant_str.get(..idx).unwrap_or(""),
+                Some(mant_str.get(idx.saturating_add(sep_len)..).unwrap_or("")),
+            )
+        } else {
+            (mant_str, None)
+        };
 
-    let pat_has_decimal = compiled_ref.is_some_and(dfdl_core::schema::semantic::CompiledNumberPattern::has_decimal);
-    let pat_ends_dot = compiled_ref.is_some_and(dfdl_core::schema::semantic::CompiledNumberPattern::ends_with_dot);
+    let pat_has_decimal =
+        compiled_ref.is_some_and(dfdl_sir::semantic::CompiledNumberPattern::has_decimal);
+    let pat_ends_dot =
+        compiled_ref.is_some_and(dfdl_sir::semantic::CompiledNumberPattern::ends_with_dot);
     if let Some(dec) = dec_part {
         // A decimal separator in input requires a decimal point in the compiled pattern.
         if !pat_has_decimal {
@@ -960,13 +994,16 @@ pub(crate) fn parse_strict_int_i64(
 ) -> Option<i64> {
     parse_strict_int_i64_with_exp(
         s,
-        pattern,
-        decimal_sep,
-        grouping_sep,
-        pad_char,
-        trim_kind,
-        None,
-        false,
+        &StrictIntParseOpts {
+            pattern,
+            compiled_pattern: None,
+            decimal_sep,
+            grouping_sep,
+            pad_char,
+            trim_kind,
+            exp_rep: None,
+            ignore_case: false,
+        },
     )
 }
 
@@ -994,29 +1031,11 @@ pub(crate) fn parse_strict_int_i64(
 ///
 /// * [DFDL 1.0 §13.6.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570166) (text number pattern syntax)
 /// * [DFDL 1.0 §13.6.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570167) (`textNumberCheckPolicy="strict"`)
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn parse_strict_int_i64_with_compiled(
     s: &str,
-    pattern: Option<&str>,
-    compiled_pattern: Option<&dfdl_core::schema::semantic::CompiledNumberPattern>,
-    decimal_sep: &str,
-    grouping_sep: &str,
-    pad_char: Option<&str>,
-    trim_kind: TextTrimKind,
-    exp_rep: Option<&str>,
-    ignore_case: bool,
+    opts: &StrictIntParseOpts<'_>,
 ) -> Option<i64> {
-    let (is_neg, abs_val) = parse_strict_int_abs(
-        s,
-        pattern,
-        compiled_pattern,
-        decimal_sep,
-        grouping_sep,
-        pad_char,
-        trim_kind,
-        exp_rep,
-        ignore_case,
-    )?;
+    let (is_neg, abs_val) = parse_strict_int_abs(s, opts)?;
     if is_neg {
         // Handle `|i64::MIN| == i64::MAX as u64 + 1` explicitly without signed overflow.
         let max_neg_abs = (i64::MAX as u64).saturating_add(1);
@@ -1051,28 +1070,8 @@ pub(crate) fn parse_strict_int_i64_with_compiled(
 /// # Returns
 ///
 /// `Some(i64)` on strict match within `i64` bounds; `None` otherwise.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn parse_strict_int_i64_with_exp(
-    s: &str,
-    pattern: Option<&str>,
-    decimal_sep: &str,
-    grouping_sep: &str,
-    pad_char: Option<&str>,
-    trim_kind: TextTrimKind,
-    exp_rep: Option<&str>,
-    ignore_case: bool,
-) -> Option<i64> {
-    parse_strict_int_i64_with_compiled(
-        s,
-        pattern,
-        None,
-        decimal_sep,
-        grouping_sep,
-        pad_char,
-        trim_kind,
-        exp_rep,
-        ignore_case,
-    )
+pub(crate) fn parse_strict_int_i64_with_exp(s: &str, opts: &StrictIntParseOpts<'_>) -> Option<i64> {
+    parse_strict_int_i64_with_compiled(s, opts)
 }
 
 /// Parses a strict unsigned 64-bit integer without custom exponent properties
@@ -1101,13 +1100,16 @@ pub(crate) fn parse_strict_uint_u64(
 ) -> Option<u64> {
     parse_strict_uint_u64_with_exp(
         s,
-        pattern,
-        decimal_sep,
-        grouping_sep,
-        pad_char,
-        trim_kind,
-        None,
-        false,
+        &StrictIntParseOpts {
+            pattern,
+            compiled_pattern: None,
+            decimal_sep,
+            grouping_sep,
+            pad_char,
+            trim_kind,
+            exp_rep: None,
+            ignore_case: false,
+        },
     )
 }
 
@@ -1136,29 +1138,11 @@ pub(crate) fn parse_strict_uint_u64(
 ///
 /// * [DFDL 1.0 §13.6.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570166) (text number pattern syntax)
 /// * [DFDL 1.0 §13.6.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570167) (`textNumberCheckPolicy="strict"`)
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn parse_strict_uint_u64_with_compiled(
     s: &str,
-    pattern: Option<&str>,
-    compiled_pattern: Option<&dfdl_core::schema::semantic::CompiledNumberPattern>,
-    decimal_sep: &str,
-    grouping_sep: &str,
-    pad_char: Option<&str>,
-    trim_kind: TextTrimKind,
-    exp_rep: Option<&str>,
-    ignore_case: bool,
+    opts: &StrictIntParseOpts<'_>,
 ) -> Option<u64> {
-    let (is_neg, abs_val) = parse_strict_int_abs(
-        s,
-        pattern,
-        compiled_pattern,
-        decimal_sep,
-        grouping_sep,
-        pad_char,
-        trim_kind,
-        exp_rep,
-        ignore_case,
-    )?;
+    let (is_neg, abs_val) = parse_strict_int_abs(s, opts)?;
     // Permit signed negative zero (`-0`) while rejecting strictly negative non-zero values.
     if is_neg && abs_val > 0 {
         None
@@ -1185,28 +1169,11 @@ pub(crate) fn parse_strict_uint_u64_with_compiled(
 ///
 /// `Some(u64)` on strict match for a non-negative integer within `u64` bounds; `None` otherwise.
 #[cfg(test)]
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn parse_strict_uint_u64_with_exp(
     s: &str,
-    pattern: Option<&str>,
-    decimal_sep: &str,
-    grouping_sep: &str,
-    pad_char: Option<&str>,
-    trim_kind: TextTrimKind,
-    exp_rep: Option<&str>,
-    ignore_case: bool,
+    opts: &StrictIntParseOpts<'_>,
 ) -> Option<u64> {
-    parse_strict_uint_u64_with_compiled(
-        s,
-        pattern,
-        None,
-        decimal_sep,
-        grouping_sep,
-        pad_char,
-        trim_kind,
-        exp_rep,
-        ignore_case,
-    )
+    parse_strict_uint_u64_with_compiled(s, opts)
 }
 
 /// Formatting, special-token, and padding options for strict floating-point
@@ -1269,7 +1236,8 @@ pub(crate) fn match_special_inf_nan(
         // Empty `nan_rep` disables NaN matching; otherwise check exact or case-folded equality.
         if !eff_nan.is_empty()
             && (candidate == eff_nan
-                || (ignore_case && dfdl_core::expr::properties::entities::eq_ignore_case(candidate, eff_nan)))
+                || (ignore_case
+                    && dfdl_core::expr::properties::entities::eq_ignore_case(candidate, eff_nan)))
         {
             return Some(ParsedFloat::NaN);
         }
@@ -1279,7 +1247,8 @@ pub(crate) fn match_special_inf_nan(
         let eff_inf = inf_rep.unwrap_or("Infinity");
         if !eff_inf.is_empty() {
             let eq_inf = |a: &str, b: &str| {
-                a == b || (ignore_case && dfdl_core::expr::properties::entities::eq_ignore_case(a, b))
+                a == b
+                    || (ignore_case && dfdl_core::expr::properties::entities::eq_ignore_case(a, b))
             };
             // Match unsigned or `+`-prefixed positive infinity representations.
             let matches_pos_custom = eq_inf(candidate, eff_inf)
@@ -1296,8 +1265,8 @@ pub(crate) fn match_special_inf_nan(
             // Match `-`-prefixed negative infinity only when bare signs are permitted.
             if allow_bare_signs {
                 let matches_neg_custom = eq_inf(candidate, &alloc::format!("-{}", eff_inf));
-                let matches_neg_default = allow_default_inf
-                    && (eq_inf(candidate, "-INF") || eq_inf(candidate, "-Inf"));
+                let matches_neg_default =
+                    allow_default_inf && (eq_inf(candidate, "-INF") || eq_inf(candidate, "-Inf"));
                 if matches_neg_custom || matches_neg_default {
                     return Some(ParsedFloat::NegInf);
                 }
@@ -1341,7 +1310,7 @@ pub(crate) fn match_special_inf_nan(
 pub(crate) fn parse_strict_float_with_compiled(
     s: &str,
     pattern: Option<&str>,
-    compiled_pattern: Option<&dfdl_core::schema::semantic::CompiledNumberPattern>,
+    compiled_pattern: Option<&dfdl_sir::semantic::CompiledNumberPattern>,
     decimal_sep: &str,
     grouping_sep: &str,
     opts: StrictFloatOptions<'_>,
@@ -1378,12 +1347,16 @@ pub(crate) fn parse_strict_float_with_compiled(
             return None;
         }
         // Without a pattern, match both NaN and signed/unsigned Infinity directly.
-        if let Some(special) = match_special_inf_nan(clean, nan_rep, inf_rep, ignore_case, true, true, true) {
+        if let Some(special) =
+            match_special_inf_nan(clean, nan_rep, inf_rep, ignore_case, true, true, true)
+        {
             return Some(special);
         }
     } else if eff_ws_ok {
         // NaN is unsigned and ignores pattern affixes per ICU/DFDL §13.6; do NOT match Infinity here.
-        if let Some(special) = match_special_inf_nan(clean, nan_rep, inf_rep, ignore_case, true, false, false) {
+        if let Some(special) =
+            match_special_inf_nan(clean, nan_rep, inf_rep, ignore_case, true, false, false)
+        {
             return Some(special);
         }
     }
@@ -1517,8 +1490,10 @@ pub(crate) fn parse_strict_float_with_compiled(
         clean_int
     };
     // When pattern is None, default pattern "#,##0.###" allows a decimal separator with >= 1 fraction digit.
-    let pat_has_decimal = compiled_ref.is_none_or(dfdl_core::schema::semantic::CompiledNumberPattern::has_decimal);
-    let pat_ends_dot = compiled_ref.is_some_and(dfdl_core::schema::semantic::CompiledNumberPattern::ends_with_dot);
+    let pat_has_decimal =
+        compiled_ref.is_none_or(dfdl_sir::semantic::CompiledNumberPattern::has_decimal);
+    let pat_ends_dot =
+        compiled_ref.is_some_and(dfdl_sir::semantic::CompiledNumberPattern::ends_with_dot);
     if let Some(frac) = dec_part {
         // Reject fractional parts if the pattern lacks `.` or if digits are missing/non-ASCII.
         if !pat_has_decimal
@@ -1681,10 +1656,12 @@ pub(crate) fn convert_big_radix_to_dec(digits: &str, base: u32) -> DFDLResult<St
     }
     // Reverse from little-endian to most-significant-first order and encode as ASCII `'0'..='9'`.
     dec_digits.reverse();
-    let s: String = dec_digits.into_iter().map(|d| (b'0'.saturating_add(d)) as char).collect();
+    let s: String = dec_digits
+        .into_iter()
+        .map(|d| (b'0'.saturating_add(d)) as char)
+        .collect();
     Ok(s)
 }
-
 
 /// Unit tests covering lax/strict integer, float, boolean, and big-radix parsing.
 #[cfg(test)]

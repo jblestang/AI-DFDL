@@ -77,7 +77,10 @@ impl Layer for StlBombOutLayer {
     }
 
     /// Returns `Some(0)` so the runtime skips raw input buffering and operates in-place.
-    fn max_input_bytes(&self, _variable_map: &dfdl_core::expr::variables::VariableMap) -> Option<usize> {
+    fn max_input_bytes(
+        &self,
+        _variable_map: &dfdl_core::expr::variables::VariableMap,
+    ) -> Option<usize> {
         Some(0)
     }
 
@@ -133,7 +136,12 @@ impl Layer for StlBombOutLayer {
 
         // Trigger parse-side fault if `bombWhere` names a parse/input lifecycle point.
         if let Some(ref bw) = bomb_where {
-            if bw == "setter" || bw == "getter" || bw == "read" || bw == "closeInput" || bw == "wrapInput" {
+            if bw == "setter"
+                || bw == "getter"
+                || bw == "read"
+                || bw == "closeInput"
+                || bw == "wrapInput"
+            {
                 // Map fatal/RSDE modes to SchemaDefinition; otherwise raise a recoverable Parse error.
                 if bomb_how.eq_ignore_ascii_case("RSDE")
                     || bomb_how.eq_ignore_ascii_case("throwRE")
@@ -226,7 +234,12 @@ impl Layer for StlBombOutLayer {
 
         // Trigger unparse-side fault if `bombWhere` names an unparse/output lifecycle point.
         if let Some(ref bw) = bomb_where {
-            if bw == "closeOutput" || bw == "write" || bw == "wrapOutput" || bw == "getter" || bw == "setter" {
+            if bw == "closeOutput"
+                || bw == "write"
+                || bw == "wrapOutput"
+                || bw == "getter"
+                || bw == "setter"
+            {
                 // Distinguish runtime schema definition errors from standard unparse errors.
                 if bomb_how.eq_ignore_ascii_case("RSDE")
                     || bomb_how.eq_ignore_ascii_case("throwRE")
@@ -268,7 +281,10 @@ impl Layer for StlOk1Layer {
     }
 
     /// Returns `Some(0)` so the runtime skips raw input buffering.
-    fn max_input_bytes(&self, _variable_map: &dfdl_core::expr::variables::VariableMap) -> Option<usize> {
+    fn max_input_bytes(
+        &self,
+        _variable_map: &dfdl_core::expr::variables::VariableMap,
+    ) -> Option<usize> {
         Some(0)
     }
 
@@ -301,7 +317,10 @@ impl Layer for StlOk2Layer {
     }
 
     /// Returns `Some(0)` so the runtime skips raw input buffering.
-    fn max_input_bytes(&self, _variable_map: &dfdl_core::expr::variables::VariableMap) -> Option<usize> {
+    fn max_input_bytes(
+        &self,
+        _variable_map: &dfdl_core::expr::variables::VariableMap,
+    ) -> Option<usize> {
         Some(0)
     }
 
@@ -366,7 +385,10 @@ impl Layer for StlOk3Layer {
     }
 
     /// Returns `Some(0)` so the runtime skips raw input buffering.
-    fn max_input_bytes(&self, _variable_map: &dfdl_core::expr::variables::VariableMap) -> Option<usize> {
+    fn max_input_bytes(
+        &self,
+        _variable_map: &dfdl_core::expr::variables::VariableMap,
+    ) -> Option<usize> {
         Some(0)
     }
 
@@ -425,7 +447,10 @@ impl Layer for StlOk4Layer {
     }
 
     /// Returns `Some(0)` so the runtime skips raw input buffering.
-    fn max_input_bytes(&self, _variable_map: &dfdl_core::expr::variables::VariableMap) -> Option<usize> {
+    fn max_input_bytes(
+        &self,
+        _variable_map: &dfdl_core::expr::variables::VariableMap,
+    ) -> Option<usize> {
         Some(0)
     }
 
@@ -489,7 +514,10 @@ impl Layer for AllTypesLayer {
     }
 
     /// Returns `Some(0)` so the runtime skips raw input buffering.
-    fn max_input_bytes(&self, _variable_map: &dfdl_core::expr::variables::VariableMap) -> Option<usize> {
+    fn max_input_bytes(
+        &self,
+        _variable_map: &dfdl_core::expr::variables::VariableMap,
+    ) -> Option<usize> {
         Some(0)
     }
 
@@ -512,34 +540,110 @@ impl Layer for AllTypesLayer {
         let ns = "urn:org.apache.daffodil.layers.xsd.AllTypesLayer";
         let vm = &mut ctx.variable_map;
         // Signed and unsigned 8-bit integer bindings (`xs:byte`, `xs:unsignedByte`).
-        let _ = vm.set_variable_validated(&QName::with_namespace(ns, "b2", None), DfdlValue::Byte(84), true);
-        let _ = vm.set_variable_validated(&QName::with_namespace(ns, "ub2", None), DfdlValue::UnsignedByte(84), true);
+        let _ = vm.set_variable_validated(
+            &QName::with_namespace(ns, "b2", None),
+            DfdlValue::Byte(84),
+            true,
+        );
+        let _ = vm.set_variable_validated(
+            &QName::with_namespace(ns, "ub2", None),
+            DfdlValue::UnsignedByte(84),
+            true,
+        );
         // Signed and unsigned 16-bit integer bindings (`xs:short`, `xs:unsignedShort`).
-        let _ = vm.set_variable_validated(&QName::with_namespace(ns, "s2", None), DfdlValue::Short(-84), true);
-        let _ = vm.set_variable_validated(&QName::with_namespace(ns, "us2", None), DfdlValue::UnsignedShort(84), true);
+        let _ = vm.set_variable_validated(
+            &QName::with_namespace(ns, "s2", None),
+            DfdlValue::Short(-84),
+            true,
+        );
+        let _ = vm.set_variable_validated(
+            &QName::with_namespace(ns, "us2", None),
+            DfdlValue::UnsignedShort(84),
+            true,
+        );
         // Signed and unsigned 32-bit integer bindings (`xs:int`, `xs:unsignedInt`).
-        let _ = vm.set_variable_validated(&QName::with_namespace(ns, "i2", None), DfdlValue::Int(84), true);
-        let _ = vm.set_variable_validated(&QName::with_namespace(ns, "ui2", None), DfdlValue::UnsignedInt(84), true);
+        let _ = vm.set_variable_validated(
+            &QName::with_namespace(ns, "i2", None),
+            DfdlValue::Int(84),
+            true,
+        );
+        let _ = vm.set_variable_validated(
+            &QName::with_namespace(ns, "ui2", None),
+            DfdlValue::UnsignedInt(84),
+            true,
+        );
         // Signed and unsigned 64-bit integer bindings (`xs:long`, `xs:unsignedLong`).
-        let _ = vm.set_variable_validated(&QName::with_namespace(ns, "l2", None), DfdlValue::Long(-84), true);
-        let _ = vm.set_variable_validated(&QName::with_namespace(ns, "ul2", None), DfdlValue::UnsignedLong(84), true);
+        let _ = vm.set_variable_validated(
+            &QName::with_namespace(ns, "l2", None),
+            DfdlValue::Long(-84),
+            true,
+        );
+        let _ = vm.set_variable_validated(
+            &QName::with_namespace(ns, "ul2", None),
+            DfdlValue::UnsignedLong(84),
+            true,
+        );
         // Unbounded `xs:integer` and `xs:nonNegativeInteger` mapped to 64-bit integer variants.
-        let _ = vm.set_variable_validated(&QName::with_namespace(ns, "integer2", None), DfdlValue::Long(-84), true);
-        let _ = vm.set_variable_validated(&QName::with_namespace(ns, "nni2", None), DfdlValue::UnsignedLong(84), true);
+        let _ = vm.set_variable_validated(
+            &QName::with_namespace(ns, "integer2", None),
+            DfdlValue::Long(-84),
+            true,
+        );
+        let _ = vm.set_variable_validated(
+            &QName::with_namespace(ns, "nni2", None),
+            DfdlValue::UnsignedLong(84),
+            true,
+        );
         // Exact decimal representation (`xs:decimal`) stored in canonical lexical string form.
-        let _ = vm.set_variable_validated(&QName::with_namespace(ns, "dec2", None), DfdlValue::Decimal(String::from("-84.84")), true);
+        let _ = vm.set_variable_validated(
+            &QName::with_namespace(ns, "dec2", None),
+            DfdlValue::Decimal(String::from("-84.84")),
+            true,
+        );
         // IEEE 754 single- and double-precision floating-point bindings (`xs:float`, `xs:double`).
-        let _ = vm.set_variable_validated(&QName::with_namespace(ns, "f2", None), DfdlValue::Float(0.0084), true);
-        let _ = vm.set_variable_validated(&QName::with_namespace(ns, "d2", None), DfdlValue::Double(-8.4E143), true);
+        let _ = vm.set_variable_validated(
+            &QName::with_namespace(ns, "f2", None),
+            DfdlValue::Float(0.0084),
+            true,
+        );
+        let _ = vm.set_variable_validated(
+            &QName::with_namespace(ns, "d2", None),
+            DfdlValue::Double(-8.4E143),
+            true,
+        );
         // Text and raw-byte bindings (`xs:string`, `xs:hexBinary` `[0x2a, 0x2a]`).
-        let _ = vm.set_variable_validated(&QName::with_namespace(ns, "string2", None), DfdlValue::String(String::from("fortyTwo fortyTwo")), true);
-        let _ = vm.set_variable_validated(&QName::with_namespace(ns, "hex2", None), DfdlValue::HexBinary(alloc::vec![0x2a, 0x2a]), true);
+        let _ = vm.set_variable_validated(
+            &QName::with_namespace(ns, "string2", None),
+            DfdlValue::String(String::from("fortyTwo fortyTwo")),
+            true,
+        );
+        let _ = vm.set_variable_validated(
+            &QName::with_namespace(ns, "hex2", None),
+            DfdlValue::HexBinary(alloc::vec![0x2a, 0x2a]),
+            true,
+        );
         // ISO 8601 calendar and time-of-day bindings (`xs:date`, `xs:time`, `xs:dateTime`).
-        let _ = vm.set_variable_validated(&QName::with_namespace(ns, "date2", None), DfdlValue::Date("1942-04-03".into()), true);
-        let _ = vm.set_variable_validated(&QName::with_namespace(ns, "time2", None), DfdlValue::Time("05:42:42".into()), true);
-        let _ = vm.set_variable_validated(&QName::with_namespace(ns, "dt2", None), DfdlValue::DateTime("1942-04-03T04:42:42".into()), true);
+        let _ = vm.set_variable_validated(
+            &QName::with_namespace(ns, "date2", None),
+            DfdlValue::Date("1942-04-03".into()),
+            true,
+        );
+        let _ = vm.set_variable_validated(
+            &QName::with_namespace(ns, "time2", None),
+            DfdlValue::Time("05:42:42".into()),
+            true,
+        );
+        let _ = vm.set_variable_validated(
+            &QName::with_namespace(ns, "dt2", None),
+            DfdlValue::DateTime("1942-04-03T04:42:42".into()),
+            true,
+        );
         // Boolean binding (`xs:boolean`).
-        let _ = vm.set_variable_validated(&QName::with_namespace(ns, "bool2", None), DfdlValue::Boolean(false), true);
+        let _ = vm.set_variable_validated(
+            &QName::with_namespace(ns, "bool2", None),
+            DfdlValue::Boolean(false),
+            true,
+        );
 
         Ok(LayerParseInput::InPlace {
             bit_limit: None,

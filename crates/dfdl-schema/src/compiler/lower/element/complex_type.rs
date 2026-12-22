@@ -56,11 +56,11 @@
 use alloc::vec::Vec;
 
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
-use dfdl_hir::properties::PropertyStore;
 use dfdl_core::infoset::value::DfdlValue;
+use dfdl_core::types::QName;
 use dfdl_hir::builder::SchemaBuilder;
 use dfdl_hir::ir::CompiledType;
-use dfdl_core::types::QName;
+use dfdl_hir::properties::PropertyStore;
 
 use crate::compiler::lower::helpers::parse_element_default_value;
 use crate::compiler::SchemaCompiler;
@@ -134,7 +134,8 @@ impl SchemaCompiler<'_> {
         if seq.members.is_empty() {
             // Check both effective `lengthKind="explicit"` and any raw `lengthKind` written directly
             // on the element declaration before full format resolution.
-            let has_explicit_lk = effective_elem_props.get_property("lengthKind") == Some("explicit")
+            let has_explicit_lk = effective_elem_props.get_property("lengthKind")
+                == Some("explicit")
                 || elem.properties.get_property("lengthKind").is_some();
             // Binary representation allows zero-child complex types (for example, fixed binary blobs
             // or alignment-only placeholders).
@@ -147,8 +148,14 @@ impl SchemaCompiler<'_> {
                 || effective_elem_props
                     .get_property("terminator")
                     .is_some_and(|v| !v.is_empty())
-                || seq.properties.get_property("initiator").is_some_and(|v| !v.is_empty())
-                || seq.properties.get_property("terminator").is_some_and(|v| !v.is_empty());
+                || seq
+                    .properties
+                    .get_property("initiator")
+                    .is_some_and(|v| !v.is_empty())
+                || seq
+                    .properties
+                    .get_property("terminator")
+                    .is_some_and(|v| !v.is_empty());
             // Reject empty sequences that lack any length, binary, nil, or delimiter framing.
             if !has_explicit_lk && !is_binary && !is_nillable && !has_delimiter {
                 return Err(DFDLError::new_static(
@@ -233,7 +240,8 @@ impl SchemaCompiler<'_> {
             depth,
         } = args;
         // Effective nillability combines resolved property inheritance with the element's AST flag.
-        let is_nillable = effective_elem_props.get_property("nillable") == Some("true") || elem.is_nillable;
+        let is_nillable =
+            effective_elem_props.get_property("nillable") == Some("true") || elem.is_nillable;
         let result = match ref_type {
             // Built-in simpleType: coerce any XSD `default`/`fixed` lexical string into `DfdlValue`.
             XsdType::Simple(st) => {
@@ -270,7 +278,12 @@ impl SchemaCompiler<'_> {
                     return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
                 }
                 // Check hiddenGroupRef and DFDL-14-007R empty-sequence rules before lowering children.
-                Self::validate_complex_inline_sequence(seq, elem, is_nillable, effective_elem_props)?;
+                Self::validate_complex_inline_sequence(
+                    seq,
+                    elem,
+                    is_nillable,
+                    effective_elem_props,
+                )?;
                 // Lower the sequence using `child_parent_props` (lexical context without leaked
                 // element formatting properties) at the next nesting level.
                 let seq_id = self.lower_sequence_to_ir_with_state(
@@ -327,7 +340,9 @@ impl SchemaCompiler<'_> {
                 });
                 // Materialize a QName carrying the resolved namespace URI for schema lookup.
                 let qname_with_ns = match resolved_ns {
-                    Some(ns) => QName::with_namespace(ns, &qname.local_name, qname.prefix.as_deref()),
+                    Some(ns) => {
+                        QName::with_namespace(ns, &qname.local_name, qname.prefix.as_deref())
+                    }
                     None => qname.clone(),
                 };
                 // Search named `<xs:simpleType>` declarations first; if absent, fall back to
@@ -395,7 +410,9 @@ impl SchemaCompiler<'_> {
                     let mut st = *st;
                     // For union-derived simpleTypes, resolve `union_member_base` (capped at 32
                     // hops) so the compiled IR carries the underlying member's primitive type.
-                    if let Some(union_base) = named_st.local_props.meta().union_member_base.as_deref() {
+                    if let Some(union_base) =
+                        named_st.local_props.meta().union_member_base.as_deref()
+                    {
                         // Parse the recorded member base QName and resolve its prefix against the
                         // named simpleType's own in-scope namespaces.
                         let base_q = dfdl_core::types::QName::parse(union_base);
