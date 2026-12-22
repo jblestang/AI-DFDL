@@ -8,9 +8,17 @@ license = "MIT OR Apache-2.0"
 
 [dependencies]
 dfdl-core = { path = "../dfdl-core", features = ["std"] }
+dfdl-expression = { path = "../dfdl-expression", features = ["std"] }
+dfdl-parser = { path = "../dfdl-parser", features = ["std"] }
+dfdl-unparser = { path = "../dfdl-unparser", features = ["std"] }
 dfdl-schema = { path = "../dfdl-schema" }
 dfdl-xml = { path = "../dfdl-xml" }
 dfdl-layers = { path = "../dfdl-layers", features = ["std", "test-layers"] }
+
+[dev-dependencies]
+dfdl-core = { path = "../dfdl-core", features = ["std", "test-helpers"] }
+dfdl-hir = { path = "../dfdl-hir", features = ["std", "test-helpers"] }
+dfdl-unparser = { path = "../dfdl-unparser", features = ["std", "test-helpers"] }
 
 [lints]
 workspace = true

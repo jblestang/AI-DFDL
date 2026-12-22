@@ -1,0 +1,17 @@
+[package]
+name = "dfdl-io"
+version = "0.1.0"
+edition = "2021"
+authors = ["DFDL Engine Developers"]
+description = "Transactional #![no_std] DFDL bit/byte I/O streams and binary/packed numeric codecs"
+license = "MIT OR Apache-2.0"
+
+[features]
+default = []
+std = ["dfdl-types/std"]
+
+[dependencies]
+dfdl-types = { path = "../dfdl-types", default-features = false }
+
+[lints]
+workspace = true

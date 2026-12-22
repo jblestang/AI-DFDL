@@ -86,7 +86,7 @@ use super::{format_grouped_integer, resolve_compiled_pattern, PatternPadPos};
 ///
 /// - [DFDL 1.0 §13.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570165)
 #[inline]
-pub(crate) fn effective_decimal_sep<'a>(decimal_sep: &'a str, grouping_sep: &str) -> &'a str {
+pub fn effective_decimal_sep<'a>(decimal_sep: &'a str, grouping_sep: &str) -> &'a str {
     // Suppress the default "." decimal separator when "." is already claimed as the grouping separator.
     if decimal_sep.is_empty() || (decimal_sep == "." && grouping_sep == ".") {
         ""
@@ -122,7 +122,7 @@ pub(crate) fn effective_decimal_sep<'a>(decimal_sep: &'a str, grouping_sep: &str
 ///
 /// - [DFDL 1.0 §13.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570165)
 /// - [DFDL 1.0 §6.3.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570072)
-pub(crate) fn first_decimal_sep(decimal_sep: &str) -> alloc::borrow::Cow<'_, str> {
+pub fn first_decimal_sep(decimal_sep: &str) -> alloc::borrow::Cow<'_, str> {
     // Fast path: empty, single-char, or whitespace-free strings have only one literal alternative.
     if decimal_sep.is_empty()
         || decimal_sep.chars().count() == 1
@@ -165,7 +165,7 @@ pub(crate) fn first_decimal_sep(decimal_sep: &str) -> alloc::borrow::Cow<'_, str
 ///
 /// - [DFDL 1.0 §13.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570165)
 /// - [DFDL 1.0 §6.3.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570072)
-pub(crate) fn find_decimal_sep_in(haystack: &str, decimal_sep: &str) -> Option<(usize, usize)> {
+pub fn find_decimal_sep_in(haystack: &str, decimal_sep: &str) -> Option<(usize, usize)> {
     // An empty decimal separator cannot match any position in the haystack.
     if decimal_sep.is_empty() {
         return None;
@@ -216,7 +216,7 @@ pub(crate) fn find_decimal_sep_in(haystack: &str, decimal_sep: &str) -> Option<(
 ///
 /// - [DFDL 1.0 §13.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570165)
 /// - [DFDL 1.0 §6.3.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570072)
-pub(crate) fn decimal_sep_contains(decimal_sep: &str, needle: &str) -> bool {
+pub fn decimal_sep_contains(decimal_sep: &str, needle: &str) -> bool {
     // Empty configuration accepts no separator tokens.
     if decimal_sep.is_empty() {
         return false;
@@ -260,7 +260,7 @@ pub(crate) fn decimal_sep_contains(decimal_sep: &str, needle: &str) -> bool {
 /// # Normative References
 ///
 /// - [DFDL 1.0 §13.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570168)
-pub(crate) fn is_numeric_zero(val: &crate::infoset::DfdlValue) -> bool {
+pub fn is_numeric_zero(val: &crate::infoset::DfdlValue) -> bool {
     use crate::infoset::DfdlValue;
     match val {
         // IEEE-754 equality treats both +0.0 and -0.0 as zero and NaN/Inf as non-zero.
@@ -334,7 +334,7 @@ pub(crate) fn is_numeric_zero(val: &crate::infoset::DfdlValue) -> bool {
 /// - [DFDL 1.0 §13.6.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570166)
 /// - [DFDL 1.0 §13.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570168)
 /// - [DFDL 1.0 §13.7.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570169)
-pub(crate) fn format_text_number(
+pub fn format_text_number(
     val: &crate::infoset::DfdlValue,
     pattern: Option<&str>,
     decimal_sep: &str,
@@ -414,7 +414,7 @@ pub(crate) fn format_text_number(
 /// - [DFDL 1.0 §13.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570168)
 /// - [DFDL 1.0 §13.7.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570169)
 /// - [Unicode LDML Numbers](https://unicode.org/reports/tr35/tr35-numbers.html)
-pub(crate) fn format_text_number_with_compiled(
+pub fn format_text_number_with_compiled(
     val: &crate::infoset::DfdlValue,
     pattern: Option<&str>,
     compiled_pattern: Option<&crate::schema::semantic::CompiledNumberPattern>,
@@ -1203,7 +1203,7 @@ pub(crate) fn format_text_number_with_compiled(
 /// - [DFDL 1.0 §13.6.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570166)
 /// - [DFDL 1.0 §13.7.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570169)
 /// - [Unicode LDML Numbers](https://unicode.org/reports/tr35/tr35-numbers.html)
-pub(crate) fn apply_pattern_affixes_and_pad_compiled(
+pub fn apply_pattern_affixes_and_pad_compiled(
     formatted_body: &str,
     eff_negative: bool,
     c_pat: &crate::schema::semantic::CompiledNumberPattern,

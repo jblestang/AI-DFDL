@@ -27,9 +27,10 @@
 //! - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/) (Built-in simple datatypes)
 
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
-use dfdl_core::expr::{PropertyKey, PropertyStore};
+use dfdl_core::expr::{PropertyKey};
+use dfdl_hir::properties::{PropertyStore};
 use dfdl_core::infoset::value::DfdlSimpleType;
-use dfdl_core::schema::ir::CompiledType;
+use dfdl_hir::ir::CompiledType;
 
 use crate::compiler::SchemaCompiler;
 use crate::xsd_ast::{XsdElement, XsdSchema};

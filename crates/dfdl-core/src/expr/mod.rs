@@ -43,7 +43,7 @@
 //! - [XML 1.0 (Fifth Edition)](https://www.w3.org/TR/xml/) (QNames and Namespace Prefixes)
 
 pub mod ast;
-pub mod eval;
+pub mod fn_signatures;
 pub mod parser;
 pub mod properties;
 pub mod variables;
@@ -51,16 +51,10 @@ pub mod variables;
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 
 pub use ast::{BinaryOp, ExprAst, UnaryOp};
-pub use eval::{
-    eval_compiled_expr, eval_expr, get_global_function_registry, ExprContext, FnNamespace,
-    FunctionNamespaceProvider, FunctionRegistry, UserDefinedFunction, MAX_EVAL_DEPTH,
-};
-#[cfg(any(feature = "std", test))]
-pub use eval::{set_default_function_init, set_global_function_registry};
+pub use fn_signatures::FnNamespace;
 pub use parser::parse_expr;
 pub use properties::{
-    NsEnvId, PropertyBinding, PropertyKey, PropertyKeyName, PropertyMergePolicy, PropertyMeta,
-    PropertyScope, PropertyStore,
+    DefinedProperties, NsEnvId, PropertyBinding, PropertyKey, PropertyKeyName,
 };
 pub use variables::{DfdlVariable, VariableCheckpoint, VariableMap};
 
@@ -270,44 +264,6 @@ pub fn is_expression(text: &str) -> bool {
     PropertySyntax::parse(text).is_expression()
 }
 
-/// Evaluates a DFDL property string that may be either an expression or a literal string (DFDL §6.3.2, §18).
-///
-/// If `text` is enclosed in `{...}` (and not escaped `{{...}}`), it is parsed and evaluated
-/// against the given expression context. If evaluation succeeds, the formatted string value
-/// is returned; if parsing or evaluation fails, the original string is returned unchanged.
-///
-/// If `text` is a literal string, any leading `{{` escape is collapsed to `{` and returned.
-///
-/// # Arguments
-///
-/// - `text`: Raw DFDL property value (expression, escaped literal, or plain literal).
-/// - `ctx`: Mutable `ExprContext` providing the current infoset node, variables, and function registry.
-///
-/// # Returns
-///
-/// The evaluated string representation on expression success, the unescaped literal for
-/// `PropertySyntax::Literal`, or `text` verbatim on parse/eval failure or unterminated input.
-///
-/// # Normative References
-///
-/// - [DFDL 1.0 §6.3.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570072)
-/// - [DFDL 1.0 §6.3.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570073)
-/// - [DFDL 1.0 §18](https://daffodil.apache.org/docs/dfdl/#_Toc62570215)
-pub fn eval_property_or_literal(text: &str, ctx: &mut ExprContext) -> alloc::string::String {
-    match PropertySyntax::parse(text) {
-        // Best-effort evaluation: fall back to the raw string if parsing or runtime evaluation errors.
-        PropertySyntax::Expression(body) => parse_expr(body)
-            .ok()
-            .and_then(|ast| eval_expr(&ast, ctx).ok())
-            .map(|val| alloc::format!("{val}"))
-            .unwrap_or_else(|| text.into()),
-        // Return the unescaped literal (e.g. leading `{{` already collapsed to `{`).
-        PropertySyntax::Literal(lit) => lit.into(),
-        // Preserve malformed `{ ...` input as-is since this helper is non-fallible.
-        PropertySyntax::UnterminatedExpression(_) => text.into(),
-    }
-}
-
 /// Validates that all prefixes used in QNames, function calls, variables, and path steps
 /// within a DFDL expression are bound in the in-scope XML namespaces (DFDL §6.1, §18.4).
 ///
@@ -405,7 +361,7 @@ fn validate_ast_namespaces(
         ExprAst::FnCall { ref name, ref args } => {
             // `fn:trace` is explicitly unsupported even when `fn` is implicitly or explicitly bound.
             let is_fn_trace = name.local_name == "trace"
-                && eval::functions::resolve_fn_uri(name, in_scope_namespaces)
+                && fn_signatures::resolve_fn_uri(name, in_scope_namespaces)
                     .map(FnNamespace::from_uri)
                     == Some(FnNamespace::Fn);
             if is_fn_trace {
@@ -514,5 +470,4 @@ fn check_prefix(
     Ok(())
 }
 
-#[cfg(test)]
-mod tests;
+

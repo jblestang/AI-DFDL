@@ -87,8 +87,8 @@ use alloc::vec::Vec;
 
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::infoset::value::DfdlValue;
-use dfdl_core::schema::builder::SchemaBuilder;
-use dfdl_core::schema::ir::CompiledSchema;
+use dfdl_hir::builder::SchemaBuilder;
+use dfdl_hir::ir::CompiledSchema;
 use dfdl_core::types::QName;
 
 use crate::compiler::SchemaCompiler;
@@ -861,7 +861,7 @@ impl SchemaCompiler<'_> {
         let mut resolved_schema_global_format = schema.global_format.clone();
         self.resolve_ref_formats(&mut resolved_schema_global_format, &schema.defined_formats)?;
         // Root element has no enclosing parent properties; start with an empty store and depth 0.
-        let empty_parent_props = dfdl_core::expr::PropertyStore::new();
+        let empty_parent_props = dfdl_hir::properties::PropertyStore::new();
         let mut rec_state = LowerRecursionState::default();
         let root_id = self.lower_element_to_ir_with_state(
             builder,
@@ -1023,8 +1023,8 @@ impl SchemaCompiler<'_> {
         }
         // Scan all lowered terms for sequences marked `SequenceKind::Unordered`.
         for term in compiled.terms().iter() {
-            if term.properties.sequence_kind == dfdl_core::schema::ir::SequenceKind::Unordered {
-                if let dfdl_core::schema::ir::TermKind::Sequence(ref seq) = term.kind {
+            if term.properties.sequence_kind == dfdl_core::schema::types::SequenceKind::Unordered {
+                if let dfdl_hir::ir::TermKind::Sequence(ref seq) = term.kind {
                     // Check each direct member term in the unordered sequence.
                     for &mid in &seq.members {
                         // Look up the member term by its 0-based `TermId` index.
@@ -1096,8 +1096,8 @@ impl SchemaCompiler<'_> {
     /// - [DFDL 1.0 §7.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570077) (DFDL Annotation Syntax)
     pub(crate) fn collect_appinfo_warnings(
         &self,
-        props: &dfdl_core::expr::PropertyStore,
-        scope: &dfdl_core::expr::PropertyScope<'_>,
+        props: &dfdl_hir::properties::PropertyStore,
+        scope: &dfdl_hir::properties::PropertyScope<'_>,
         warnings: &mut Vec<String>,
     ) -> DFDLResult<()> {
         // Respect both component-scoped suppression and compiler-wide warning suppression.
@@ -1163,7 +1163,7 @@ impl SchemaCompiler<'_> {
         root_elem: &crate::xsd_ast::XsdElement,
     ) -> Vec<String> {
         use crate::xsd_ast::{XsdElement, XsdTerm, XsdType};
-        use dfdl_core::expr::PropertyStore;
+        use dfdl_hir::properties::PropertyStore;
 
         // Accumulator of unique reachable local definition names.
         let mut names: Vec<String> = Vec::new();
@@ -1409,7 +1409,7 @@ impl SchemaCompiler<'_> {
         builder: &mut SchemaBuilder,
     ) {
         use crate::xsd_ast::{XsdElement, XsdSequence, XsdTerm, XsdType};
-        use dfdl_core::expr::PropertyStore;
+        use dfdl_hir::properties::PropertyStore;
 
         /// Inspects expression-valued properties on an unused component and emits a
         /// skipped-expression warning for path-bearing `{ ... }` expressions.

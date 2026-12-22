@@ -169,7 +169,7 @@ use dfdl_xml::{XmlEvent, XmlReader};
         use dfdl_core::io::bitstream::BitReader;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::ParserEngine;        use dfdl_schema::SchemaCompiler;
+        use dfdl_parser::ParserEngine;        use dfdl_schema::SchemaCompiler;
 
         // Arrange: Schema with delimited complex element `Item` wrapping explicit-length `Val`.
         let schema_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -234,7 +234,7 @@ use dfdl_xml::{XmlEvent, XmlReader};
         use dfdl_core::io::bitstream::BitReader;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::ParserEngine;        use dfdl_schema::SchemaCompiler;
+        use dfdl_parser::ParserEngine;        use dfdl_schema::SchemaCompiler;
 
         // Arrange: Schema defining a 1-character explicit-length UTF-8 string element.
         let schema_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -296,7 +296,8 @@ use dfdl_xml::{XmlEvent, XmlReader};
         use dfdl_core::io::bitstream::BitReader;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::{ParserEngine, ValidationMode};        use dfdl_schema::SchemaCompiler;
+        use dfdl_core::kernel::ValidationMode;
+use dfdl_parser::ParserEngine;        use dfdl_schema::SchemaCompiler;
 
         // Arrange: Schema restricting `Color` to "YELLOW" | "PURPLE" via xs:enumeration.
         let schema_xml = r#"<?xml version="1.0" encoding="UTF-8"?>

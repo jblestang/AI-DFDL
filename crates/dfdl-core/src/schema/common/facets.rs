@@ -562,7 +562,7 @@ impl SimpleTypeFacets {
     /// for ISO calendar values (`xs:dateTime`, `xs:date`, `xs:time`).
     ///
     /// Both the value and each configured bound are converted to signed UTC epoch milliseconds via
-    /// `crate::kernel::shared::iso_calendar::cal_to_utc_ms` so differing timezone offsets compare
+    /// `dfdl_infoset::iso_calendar::cal_to_utc_ms` so differing timezone offsets compare
     /// accurately in instant-in-time space. If either conversion yields `None`, the bound fails.
     ///
     /// # Arguments
@@ -582,7 +582,7 @@ impl SimpleTypeFacets {
         let val_kind = val.simple_type();
         // Format failure diagnostics with epoch-ms context when the bound parses cleanly.
         let fmt_cal_bound = |facet_name: &str, bound: &str| -> String {
-            if let Some(ms) = crate::kernel::shared::iso_calendar::cal_to_utc_ms(val_kind, bound) {
+            if let Some(ms) = dfdl_infoset::iso_calendar::cal_to_utc_ms(val_kind, bound) {
                 alloc::format!(
                     "failed facet checks due to: facet {} ({}) ({}) - Value '{}' is not facet-valid with respect to {} '{}'",
                     facet_name, ms, bound, val_str, facet_name, bound
@@ -595,7 +595,7 @@ impl SimpleTypeFacets {
             }
         };
         // Pre-normalize the infoset calendar value once before iterating the 4 bounds.
-        let val_ms = crate::kernel::shared::iso_calendar::cal_to_utc_ms(val_kind, val_str);
+        let val_ms = dfdl_infoset::iso_calendar::cal_to_utc_ms(val_kind, val_str);
         let bounds = [
             ("minInclusive", &self.min_inclusive, true, core::cmp::Ordering::Less),
             ("maxInclusive", &self.max_inclusive, true, core::cmp::Ordering::Greater),
@@ -608,7 +608,7 @@ impl SimpleTypeFacets {
             };
             let b = bound_raw.trim();
             // Compare only when both value and bound normalize to UTC milliseconds.
-            let ord_opt = val_ms.zip(crate::kernel::shared::iso_calendar::cal_to_utc_ms(val_kind, b))
+            let ord_opt = val_ms.zip(dfdl_infoset::iso_calendar::cal_to_utc_ms(val_kind, b))
                 .map(|(v, bm)| v.cmp(&bm));
             let ok = ord_opt.is_some_and(|ord| {
                 ord != rejected_ord && (inclusive || ord != core::cmp::Ordering::Equal)
@@ -955,8 +955,8 @@ pub(crate) fn value_space_matches_str(val: &DfdlValue, str_rep: &str, candidate:
             let kind = val.simple_type();
             // Compare normalized UTC instants first so equivalent timezones match (`Z` vs `+00:00`).
             if let (Some(vm), Some(bm)) = (
-                crate::kernel::shared::iso_calendar::cal_to_utc_ms(kind, str_rep.trim()),
-                crate::kernel::shared::iso_calendar::cal_to_utc_ms(kind, candidate.trim()),
+                dfdl_infoset::iso_calendar::cal_to_utc_ms(kind, str_rep.trim()),
+                dfdl_infoset::iso_calendar::cal_to_utc_ms(kind, candidate.trim()),
             ) {
                 vm == bm
             } else {
@@ -987,4 +987,118 @@ pub(crate) fn value_space_matches_str(val: &DfdlValue, str_rep: &str, candidate:
 /// `true` if `val` equals `enum_str` in value space.
 fn enumeration_value_matches(val: &DfdlValue, str_rep: &str, enum_str: &str) -> bool {
     value_space_matches_str(val, str_rep, enum_str)
+}
+
+/// Canonicalizes a lexical XSD decimal string by trimming sign `+`, leading integer zeros,
+/// trailing fractional zeros, and negative zero sign.
+pub(crate) fn canonicalize_decimal_str(raw: &str) -> Option<alloc::string::String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let (is_neg, rest) = if let Some(r) = trimmed.strip_prefix('-') {
+        (true, r)
+    } else if let Some(r) = trimmed.strip_prefix('+') {
+        (false, r)
+    } else {
+        (false, trimmed)
+    };
+    let (int_raw, frac_raw) = match rest.find('.') {
+        Some(dot) => (rest.get(..dot)?, rest.get(dot.saturating_add(1)..)?),
+        None => (rest, ""),
+    };
+    if int_raw.is_empty() && frac_raw.is_empty() {
+        return None;
+    }
+    if !int_raw.bytes().all(|b| b.is_ascii_digit())
+        || !frac_raw.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let int_trimmed = int_raw.trim_start_matches('0');
+    let frac_trimmed = frac_raw.trim_end_matches('0');
+    let is_zero = int_trimmed.is_empty() && frac_trimmed.is_empty();
+    let mut out = alloc::string::String::new();
+    if is_neg && !is_zero {
+        out.push('-');
+    }
+    if int_trimmed.is_empty() {
+        out.push('0');
+    } else {
+        out.push_str(int_trimmed);
+    }
+    if !frac_trimmed.is_empty() {
+        out.push('.');
+        out.push_str(frac_trimmed);
+    }
+    Some(out)
+}
+
+/// Compares two typed `DfdlValue` instances for logical equality under `st`
+/// (DFDL 1.0 §13.15 nil matching, §16.1 stop values, XSD `@fixed` validation).
+pub fn dfdl_values_logically_equal(
+    lhs: &DfdlValue,
+    rhs: &DfdlValue,
+    st: crate::infoset::DfdlSimpleType,
+    ignore_case: bool,
+) -> bool {
+    use crate::infoset::DfdlSimpleType;
+    match st {
+        DfdlSimpleType::String => {
+            let ls = match lhs {
+                DfdlValue::String(s) => alloc::borrow::Cow::Borrowed(s.as_str()),
+                other => alloc::borrow::Cow::Owned(alloc::format!("{}", other)),
+            };
+            let rs = match rhs {
+                DfdlValue::String(s) => alloc::borrow::Cow::Borrowed(s.as_str()),
+                other => alloc::borrow::Cow::Owned(alloc::format!("{}", other)),
+            };
+            if ignore_case {
+                super::delimiter_match::eq_unicode_ignore_case(ls.as_ref(), rs.as_ref())
+            } else {
+                ls.as_ref() == rs.as_ref()
+            }
+        }
+        DfdlSimpleType::Decimal
+        | DfdlSimpleType::Integer
+        | DfdlSimpleType::NonNegativeInteger => {
+            let ls = alloc::format!("{}", lhs);
+            let rs = alloc::format!("{}", rhs);
+            match (canonicalize_decimal_str(&ls), canonicalize_decimal_str(&rs)) {
+                (Some(a), Some(b)) => a == b,
+                _ => ls == rs,
+            }
+        }
+        DfdlSimpleType::Float | DfdlSimpleType::Double => {
+            let lf = match lhs {
+                DfdlValue::Float(v) => Some(f64::from(*v)),
+                DfdlValue::Double(v) => Some(*v),
+                other => other.as_i128().map(|n| n as f64),
+            };
+            let rf = match rhs {
+                DfdlValue::Float(v) => Some(f64::from(*v)),
+                DfdlValue::Double(v) => Some(*v),
+                other => other.as_i128().map(|n| n as f64),
+            };
+            match (lf, rf) {
+                (Some(a), Some(b)) => a == b || (a.is_nan() && b.is_nan()),
+                _ => false,
+            }
+        }
+        DfdlSimpleType::Boolean => match (lhs, rhs) {
+            (DfdlValue::Boolean(a), DfdlValue::Boolean(b)) => a == b,
+            _ => false,
+        },
+        DfdlSimpleType::HexBinary => match (lhs, rhs) {
+            (DfdlValue::HexBinary(a), DfdlValue::HexBinary(b)) => a == b,
+            _ => false,
+        },
+        DfdlSimpleType::Date | DfdlSimpleType::Time | DfdlSimpleType::DateTime => {
+            alloc::format!("{}", lhs).trim() == alloc::format!("{}", rhs).trim()
+        }
+        _ => match (lhs.as_i128(), rhs.as_i128()) {
+            (Some(a), Some(b)) => a == b,
+            _ => lhs == rhs,
+        },
+    }
 }

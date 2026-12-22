@@ -194,8 +194,95 @@ macro_rules! define_dfdl_properties {
                     $(Self::$variant => $expr,)*
                 }
             }
+
+            /// All defined `PropertyKey` variants in declaration order.
+            pub const ALL: &'static [Self] = &[$(Self::$variant,)*];
+
+            /// Total number of `PropertyKey` variants declared in the macro table.
+            pub const COUNT: usize = Self::ALL.len();
+
+            /// Returns the stable zero-based bit index (`0..Self::COUNT`) for this key.
+            #[inline]
+            #[must_use]
+            pub const fn bit_index(self) -> usize {
+                self as usize
+            }
         }
     };
+}
+
+/// Fixed-size 192-bit presence bitset tracking which normative [`PropertyKey`]s are actually
+/// defined in the effective schema scope (as opposed to synthesized from fallback defaults).
+///
+/// Uses three `u64` words to cover all `PropertyKey::COUNT` variants with zero heap allocation,
+/// `Copy` semantics, and no unchecked indexing or arithmetic.
+///
+/// # Normative References
+/// - [DFDL 1.0 §10](https://daffodil.apache.org/docs/dfdl/#_Toc62570132) — No built-in defaults for representation properties
+/// - [DFDL 1.0 §18.5.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570225) — `dfdl:property($propertyName)`
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct DefinedProperties([u64; 3]);
+
+impl DefinedProperties {
+    /// Empty bitset indicating that no normative DFDL properties were defined in scope.
+    pub const EMPTY: Self = Self([0, 0, 0]);
+
+    /// Full bitset treating all normative DFDL properties as defined (used by `Default` for
+    /// hand-built IR so synthetic test fixtures do not fail missing-property checks).
+    pub const ALL: Self = Self([u64::MAX, u64::MAX, u64::MAX]);
+
+    /// Returns `true` if `key` is recorded as explicitly defined in this bitset.
+    ///
+    /// # Arguments
+    /// * `key` — Normative DFDL property key to query.
+    #[inline]
+    #[must_use]
+    pub const fn contains(self, key: PropertyKey) -> bool {
+        let idx = key.bit_index();
+        // Mask the low 6 bits to obtain the bit position within a 64-bit word.
+        let mask = 1u64.wrapping_shl((idx & 63) as u32);
+        let [w0, w1, w2] = self.0;
+        match idx {
+            0..=63 => (w0 & mask) != 0,
+            64..=127 => (w1 & mask) != 0,
+            128..=191 => (w2 & mask) != 0,
+            _ => false,
+        }
+    }
+
+    /// Marks `key` as explicitly defined in this bitset.
+    ///
+    /// # Arguments
+    /// * `key` — Normative DFDL property key to insert.
+    #[inline]
+    pub fn insert(&mut self, key: PropertyKey) {
+        let idx = key.bit_index();
+        // Mask the low 6 bits to obtain the bit position within a 64-bit word.
+        let mask = 1u64.wrapping_shl((idx & 63) as u32);
+        let [mut w0, mut w1, mut w2] = self.0;
+        match idx {
+            0..=63 => w0 |= mask,
+            64..=127 => w1 |= mask,
+            128..=191 => w2 |= mask,
+            _ => {}
+        }
+        self.0 = [w0, w1, w2];
+    }
+
+    /// Returns `true` when every bit in the bitset is set (`Self::ALL`).
+    #[inline]
+    #[must_use]
+    pub const fn is_all(self) -> bool {
+        matches!(self.0, [u64::MAX, u64::MAX, u64::MAX])
+    }
+}
+
+impl Default for DefinedProperties {
+    /// Defaults to [`Self::ALL`] to match `ResolvedProperties::default()` for hand-built IR.
+    #[inline]
+    fn default() -> Self {
+        Self::ALL
+    }
 }
 
 define_dfdl_properties! {
@@ -377,6 +464,9 @@ define_dfdl_properties! {
     (UnqualifiedPathStepPolicy, "unqualifiedPathStepPolicy", inh: true, ns: Extension, expr: false),
     (Enumeration, "enumeration", inh: false, ns: XsdInternal, expr: false),
 }
+
+// Compile-time guard ensuring `DefinedProperties` (3 x u64 = 192 bits) covers every `PropertyKey`.
+const _: () = assert!(PropertyKey::COUNT <= 192);
 
 /// Strips optional XML namespace prefixes (such as `dfdl:`, `dfdlx:`, `daf:`, `daffodil:`,
 /// or any arbitrary `prefix:`) from a property key string, while preserving synthetic

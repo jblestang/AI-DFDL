@@ -62,12 +62,12 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
-use dfdl_core::expr::{PropertyKey, PropertyScope, PropertyStore};
+use dfdl_core::expr::{PropertyKey};
+use dfdl_hir::properties::{PropertyScope, PropertyStore};
 use dfdl_core::infoset::value::DfdlSimpleType;
-use dfdl_core::schema::builder::SchemaBuilder;
-use dfdl_core::schema::ir::{
-    CompiledChoice, CompiledSequence, NodeId, TermKind,
-};
+use dfdl_hir::builder::SchemaBuilder;
+use dfdl_core::schema::types::{NodeId};
+use dfdl_hir::ir::{CompiledChoice, CompiledSequence, TermKind};
 use dfdl_core::types::QName;
 
 use super::helpers::check_var_distinctness;
@@ -632,6 +632,8 @@ impl SchemaCompiler<'_> {
             Some(&structural_parent),
             &self.resource_limits(),
         )?;
+        // Enforce GFD.240 §10 required sequence properties under `StrictDfdl10`.
+        self.validate_strict_required_sequence_properties(&resolved_props)?;
 
         // Collect non-fatal Schema Definition Warnings for the sequence node.
         let mut seq_warnings: Vec<String> = Vec::new();
@@ -656,12 +658,12 @@ impl SchemaCompiler<'_> {
         // pattern-kind asserts/discriminators evaluate before content and are exempt.
         if !seq.members.is_empty()
             && ((seq.properties.get_property("discriminator").is_some()
-                && resolved_props.discriminator_test_kind == dfdl_core::schema::ir::TestKind::Expression)
+                && resolved_props.discriminator_test_kind == dfdl_core::schema::types::TestKind::Expression)
                 || seq
                     .properties
                     .asserts()
                     .iter()
-                    .any(|a| a.test_kind == dfdl_core::schema::ir::TestKind::Expression))
+                    .any(|a| a.test_kind == dfdl_core::schema::types::TestKind::Expression))
         {
             seq_warnings.push(String::from(
                 "Schema Definition Warning: Wrap the discriminator or assert in an empty sequence to evaluate before content.",
@@ -671,8 +673,8 @@ impl SchemaCompiler<'_> {
         // class semantics can differ unexpectedly.
         if resolved_props.encoding == dfdl_core::encoding::EncodingKind::Utf8
             && (seq.properties.asserts().iter().any(|a| {
-                a.test_kind == dfdl_core::schema::ir::TestKind::Pattern && a.test_expr.contains(r"\w")
-            }) || (resolved_props.discriminator_test_kind == dfdl_core::schema::ir::TestKind::Pattern
+                a.test_kind == dfdl_core::schema::types::TestKind::Pattern && a.test_expr.contains(r"\w")
+            }) || (resolved_props.discriminator_test_kind == dfdl_core::schema::types::TestKind::Pattern
                 && seq
                     .properties
                     .get_property("discriminator")
@@ -728,7 +730,7 @@ impl SchemaCompiler<'_> {
             }
         }
         // Validate sequence-kind-specific member constraints before lowering.
-        if resolved_props.sequence_kind != dfdl_core::schema::ir::SequenceKind::Unordered {
+        if resolved_props.sequence_kind != dfdl_core::schema::types::SequenceKind::Unordered {
             self.validate_ordered_sequence_members(
                 seq,
                 schema,
@@ -876,10 +878,10 @@ impl SchemaCompiler<'_> {
             }
             // Positional suppression policies (`never`, `trailingEmpty`,
             // `trailingEmptyStrict`) disallow mid-sequence unbounded implicit
-            // arrays unless bounded by a discriminator.
+            // arrays unless bounded by a discriminator. Default matches `resolution::groups` (`"never"`).
             let ssp = seq_scope
                 .get_property(PropertyKey::SeparatorSuppressionPolicy)
-                .unwrap_or("trailingEmpty");
+                .unwrap_or("never");
             let is_positional = has_separator
                 && matches!(ssp, "never" | "trailingEmpty" | "trailingEmptyStrict");
             if !is_positional || elem_has_discriminator(elem, schema, &mut BTreeSet::new()) {
@@ -1136,6 +1138,8 @@ impl SchemaCompiler<'_> {
             Some(&structural_parent),
             &self.resource_limits(),
         )?;
+        // Enforce GFD.240 §10 required choice properties under `StrictDfdl10`.
+        self.validate_strict_required_choice_properties(&resolved_props)?;
         // Drain appinfo warnings declared on `<xs:choice>` into the builder.
         let mut choice_warnings: Vec<String> = Vec::new();
         self.collect_appinfo_warnings(
@@ -1147,7 +1151,7 @@ impl SchemaCompiler<'_> {
             builder.add_warning(w);
         }
         // `choiceLengthKind="explicit"` requires an explicit `choiceLength`.
-        if resolved_props.choice_length_kind == dfdl_core::schema::ir::LengthKind::Explicit
+        if resolved_props.choice_length_kind == dfdl_core::schema::types::LengthKind::Explicit
             && resolved_props.choice_length.is_none()
         {
             return Err(DFDLError::new_static(
@@ -2116,7 +2120,7 @@ fn term_has_discriminator(
 fn collect_unterminated_delimited_leaf_elems<'a>(
     builder: &'a SchemaBuilder,
     term_id: NodeId,
-    out: &mut Vec<(&'a dfdl_core::schema::ir::CompiledElement, &'a dfdl_core::schema::ir::ResolvedProperties)>,
+    out: &mut Vec<(&'a dfdl_hir::ir::CompiledElement, &'a dfdl_hir::ir::ResolvedProperties)>,
 ) {
     let Some(term) = builder.get_term(term_id) else {
         return;
@@ -2125,10 +2129,10 @@ fn collect_unterminated_delimited_leaf_elems<'a>(
         TermKind::Element(e) => {
             // Only physical delimited text simple elements rely on enclosing
             // delimiters to find their end of content.
-            if matches!(e.type_ir, dfdl_core::schema::ir::CompiledType::Simple(_)) {
+            if matches!(e.type_ir, dfdl_hir::ir::CompiledType::Simple(_)) {
                 let p = &term.properties;
-                if p.representation == dfdl_core::schema::ir::Representation::Text
-                    && p.length_kind == dfdl_core::schema::ir::LengthKind::Delimited
+                if p.representation == dfdl_core::schema::types::Representation::Text
+                    && p.length_kind == dfdl_core::schema::types::LengthKind::Delimited
                     && p.input_value_calc_prop.is_none()
                     && p.output_value_calc_prop.is_none()
                     && p.terminator_str().is_none_or(|t| t.is_empty())
@@ -2210,7 +2214,7 @@ fn validate_sequence_delimiter_encodings(
     builder: &SchemaBuilder,
     members: &[NodeId],
     has_effective_separator: bool,
-    resolved_props: &dfdl_core::schema::ir::ResolvedProperties,
+    resolved_props: &dfdl_hir::ir::ResolvedProperties,
 ) -> DFDLResult<()> {
     // Reuse `leaf_buf` across sequence members to avoid per-member allocations.
     let seq_encoding = resolved_props.encoding;
@@ -2244,7 +2248,7 @@ fn validate_sequence_delimiter_encodings(
                     });
                 let is_array = child_elem.max_occurs != Some(1);
                 let separator_terminates_child = resolved_props.separator_position
-                    == dfdl_core::schema::ir::SeparatorPosition::Postfix
+                    == dfdl_core::schema::types::SeparatorPosition::Postfix
                     || has_next_physical
                     || is_array;
                 // A terminating separator cannot be scanned reliably if its
@@ -2285,9 +2289,9 @@ fn validate_sequence_delimiter_encodings(
                             // explicit text initiator/terminator) act as a
                             // scanning delimiter for the preceding element.
                             let next_is_delimited_text = next_props.representation
-                                == dfdl_core::schema::ir::Representation::Text
+                                == dfdl_core::schema::types::Representation::Text
                                 && (next_props.length_kind
-                                    == dfdl_core::schema::ir::LengthKind::Delimited
+                                    == dfdl_core::schema::types::LengthKind::Delimited
                                     || next_props.terminator_str().is_some_and(|t| !t.is_empty())
                                     || next_props.initiator_str().is_some_and(|i| !i.is_empty()));
                             let next_enc = next_props.encoding;
@@ -2322,7 +2326,7 @@ fn validate_sequence_delimiter_encodings(
 /// # Returns
 ///
 /// Formatted display string for `term.name` suitable for warning messages.
-fn format_term_qname(term: &dfdl_core::schema::ir::CompiledTerm) -> String {
+fn format_term_qname(term: &dfdl_hir::ir::CompiledTerm) -> String {
     // Use the explicit QName prefix if already preserved on the term.
     if let Some(ref pfx) = term.name.prefix {
         return alloc::format!("{}:{}", pfx, term.name.local_name);
@@ -2366,7 +2370,7 @@ fn format_term_qname(term: &dfdl_core::schema::ir::CompiledTerm) -> String {
 fn collect_seq_member_elems<'a>(
     builder: &'a SchemaBuilder,
     term_id: NodeId,
-    out: &mut Vec<&'a dfdl_core::schema::ir::CompiledTerm>,
+    out: &mut Vec<&'a dfdl_hir::ir::CompiledTerm>,
 ) {
     let Some(term) = builder.get_term(term_id) else {
         return;
@@ -2386,7 +2390,7 @@ fn collect_seq_member_elems<'a>(
         TermKind::Choice(c) => {
             // Collect per-choice elements and deduplicate by `(local, ns)`
             // since mutually exclusive choice branches may reuse a name.
-            let mut choice_elems: Vec<&'a dfdl_core::schema::ir::CompiledTerm> = Vec::new();
+            let mut choice_elems: Vec<&'a dfdl_hir::ir::CompiledTerm> = Vec::new();
             for &b in &c.branches {
                 collect_seq_member_elems(builder, b, &mut choice_elems);
             }
@@ -2441,7 +2445,7 @@ fn collect_seq_member_elems<'a>(
 /// - [DFDL 1.0 §14](https://daffodil.apache.org/docs/dfdl/#_Toc62570181)
 fn collect_sequence_member_warnings(builder: &mut SchemaBuilder, members: &[NodeId]) {
     let mut seq_warnings: Vec<String> = Vec::new();
-    let mut visible_elems: Vec<&dfdl_core::schema::ir::CompiledTerm> = Vec::new();
+    let mut visible_elems: Vec<&dfdl_hir::ir::CompiledTerm> = Vec::new();
     // Flatten visible elements across all sequence members before checking names.
     for &mid in members {
         collect_seq_member_elems(builder, mid, &mut visible_elems);
@@ -2455,7 +2459,7 @@ fn collect_sequence_member_warnings(builder: &mut SchemaBuilder, members: &[Node
             continue;
         }
         // Gather `t` plus every subsequent visible element with the same local name.
-        let matches: Vec<&dfdl_core::schema::ir::CompiledTerm> = visible_elems
+        let matches: Vec<&dfdl_hir::ir::CompiledTerm> = visible_elems
             .iter()
             .skip(idx)
             .copied()
@@ -2512,17 +2516,17 @@ fn collect_sequence_member_warnings(builder: &mut SchemaBuilder, members: &[Node
 
     // Check 2: detect bit-alignment mismatches after optional/variable-length
     // elements, normalizing bytes -> bits (`alignment * 8`).
-    let align_bits = |t: &dfdl_core::schema::ir::CompiledTerm| -> u64 {
+    let align_bits = |t: &dfdl_hir::ir::CompiledTerm| -> u64 {
         match t.properties.alignment_units {
-            dfdl_core::schema::ir::AlignmentUnits::Bits => t.properties.alignment as u64,
-            dfdl_core::schema::ir::AlignmentUnits::Bytes => {
+            dfdl_core::schema::types::AlignmentUnits::Bits => t.properties.alignment as u64,
+            dfdl_core::schema::types::AlignmentUnits::Bytes => {
                 (t.properties.alignment as u64).saturating_mul(8)
             }
         }
     };
     // An element has variable presence/count if it can be omitted (`min == 0`)
     // or repeated a variable number of times (`max != Some(min)`).
-    let is_opt_or_var = |el: &dfdl_core::schema::ir::CompiledElement| -> bool {
+    let is_opt_or_var = |el: &dfdl_hir::ir::CompiledElement| -> bool {
         el.min_occurs == 0 || el.max_occurs != Some(el.min_occurs)
     };
     for pair in members.windows(2) {
@@ -2542,7 +2546,7 @@ fn collect_sequence_member_warnings(builder: &mut SchemaBuilder, members: &[Node
         let prev_opt_term = match &prev_raw.kind {
             TermKind::Element(el) if is_opt_or_var(el) => Some(prev_raw),
             TermKind::Element(el) => {
-                if let dfdl_core::schema::ir::CompiledType::Complex(cid) = el.type_ir {
+                if let dfdl_hir::ir::CompiledType::Complex(cid) = el.type_ir {
                     builder.get_term(cid).and_then(|ct| {
                         if let TermKind::Sequence(ref inner_seq) = ct.kind {
                             inner_seq
@@ -2567,9 +2571,9 @@ fn collect_sequence_member_warnings(builder: &mut SchemaBuilder, members: &[Node
         if let Some(prev_el_term) = prev_opt_term {
             if matches!(next_raw.kind, TermKind::Element(_))
                 && (prev_el_term.properties.alignment_units
-                    == dfdl_core::schema::ir::AlignmentUnits::Bits
+                    == dfdl_core::schema::types::AlignmentUnits::Bits
                     || next_raw.properties.alignment_units
-                        == dfdl_core::schema::ir::AlignmentUnits::Bits)
+                        == dfdl_core::schema::types::AlignmentUnits::Bits)
                 && align_bits(prev_el_term) != align_bits(next_raw)
             {
                 seq_warnings.push(alloc::format!(

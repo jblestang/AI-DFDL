@@ -64,7 +64,8 @@ use dfdl_core::io::bitstream::{BitReader, BitWriter};
 use dfdl_core::io::sink::VecByteSink;
 use dfdl_core::io::source::SliceByteSource;
 use dfdl_core::io::traits::{BitOrder, ByteOrder};
-use dfdl_core::kernel::{ParserEngine, UnparserEngine};
+use dfdl_parser::ParserEngine;
+use dfdl_unparser::UnparserEngine;
 use dfdl_core::schema::SemanticSchema;
 
 use super::upstream_defects::{

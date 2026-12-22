@@ -36,7 +36,7 @@
 //! - [XPath 2.0](https://www.w3.org/TR/xpath20/) (expression syntax used when `testKind="expression"`)
 
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
-use dfdl_core::expr::PropertyStore;
+use dfdl_hir::properties::PropertyStore;
 use dfdl_xml::{Attribute, XmlReader};
 
 use crate::compiler::SchemaCompiler;
@@ -171,7 +171,7 @@ impl SchemaCompiler<'_> {
                         "Schema Definition Error: Cannot specify 'testPattern' attribute when testKind='expression'",
                     );
                 }
-                dfdl_core::schema::ir::TestKind::Expression
+                dfdl_core::schema::types::TestKind::Expression
             }
             Some("pattern") => {
                 // `test` cannot be paired with an explicit `testKind="pattern"`.
@@ -180,7 +180,7 @@ impl SchemaCompiler<'_> {
                         "Schema Definition Error: Cannot specify 'test' attribute when testKind='pattern'",
                     );
                 }
-                dfdl_core::schema::ir::TestKind::Pattern
+                dfdl_core::schema::types::TestKind::Pattern
             }
             Some(other) => {
                 // Record invalid `testKind` as a deferred error and fall back to Expression.
@@ -189,21 +189,21 @@ impl SchemaCompiler<'_> {
                     other, local
                 );
                 store.add_deferred_schema_error(&msg);
-                dfdl_core::schema::ir::TestKind::Expression
+                dfdl_core::schema::types::TestKind::Expression
             }
             None => {
                 // Default `testKind`: Pattern when `testPattern` is supplied, otherwise Expression.
                 if test_pattern_attr.is_some() {
-                    dfdl_core::schema::ir::TestKind::Pattern
+                    dfdl_core::schema::types::TestKind::Pattern
                 } else {
-                    dfdl_core::schema::ir::TestKind::Expression
+                    dfdl_core::schema::types::TestKind::Expression
                 }
             }
         };
 
         // Guard against missing or whitespace-only test expressions and patterns.
         if final_test.trim().is_empty() {
-            let msg = if test_kind == dfdl_core::schema::ir::TestKind::Pattern {
+            let msg = if test_kind == dfdl_core::schema::types::TestKind::Pattern {
                 "Schema Definition Error: The attribute testPattern must not be empty for testKind='pattern'"
             } else {
                 "Schema Definition Error: dfdl:assert/discriminator requires a non-empty test expression or testPattern"
@@ -224,9 +224,9 @@ impl SchemaCompiler<'_> {
                 .find(|a| a.name.local_name == "failureType")
                 .map(|a| a.value.trim())
             {
-                Some("recoverableError") => dfdl_core::schema::ir::FailureType::RecoverableError,
+                Some("recoverableError") => dfdl_core::schema::types::FailureType::RecoverableError,
                 Some("processingError") | None => {
-                    dfdl_core::schema::ir::FailureType::ProcessingError
+                    dfdl_core::schema::types::FailureType::ProcessingError
                 }
                 Some(other) => {
                     // Defer unknown `failureType` error and fall back to ProcessingError.
@@ -235,7 +235,7 @@ impl SchemaCompiler<'_> {
                         other
                     );
                     store.add_deferred_schema_error(&msg);
-                    dfdl_core::schema::ir::FailureType::ProcessingError
+                    dfdl_core::schema::types::FailureType::ProcessingError
                 }
             };
             // Append the compiled assertion entry (pre-parsing XPath or regex when valid).
@@ -243,8 +243,8 @@ impl SchemaCompiler<'_> {
         } else {
             // Store discriminator settings as flat properties on `store` for lowering.
             let tk_str = match test_kind {
-                dfdl_core::schema::ir::TestKind::Pattern => "pattern",
-                dfdl_core::schema::ir::TestKind::Expression => "expression",
+                dfdl_core::schema::types::TestKind::Pattern => "pattern",
+                dfdl_core::schema::types::TestKind::Expression => "expression",
             };
             store.set_property("discriminator", final_test)?;
             store.set_property("discriminatorTestKind", tk_str)?;

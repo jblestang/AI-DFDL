@@ -41,7 +41,7 @@ use alloc::string::String;
 
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::expr::variables::VariableMap;
-use dfdl_core::expr::PropertyStore;
+use dfdl_hir::properties::PropertyStore;
 use dfdl_core::infoset::value::{DfdlSimpleType, DfdlValue};
 use dfdl_core::types::QName;
 
@@ -182,13 +182,13 @@ pub(crate) fn parse_default_value(
         dfdl_core::expr::PropertySyntax::Expression(body) => {
             if let Ok(ast) = dfdl_core::expr::parse_expr(body) {
                 let root_path = dfdl_core::types::InfosetPath::root();
-                let mut ctx = dfdl_core::expr::ExprContext::with_variable_map(
+                let mut ctx = dfdl_expression::ExprContext::with_variable_map(
                     None,
                     &root_path,
                     &[],
                     vmap,
                 );
-                if let Ok(val) = dfdl_core::expr::eval_expr(&ast, &mut ctx) {
+                if let Ok(val) = dfdl_expression::eval_expr(&ast, &mut ctx) {
                     // Coerce the evaluated expression result to the variable's declared type.
                     if let Some(coerced) = simple_type.coerce_value(&val) {
                         return Some(coerced);
@@ -267,10 +267,10 @@ pub fn is_known_layer(layer_name: &str) -> bool {
 /// - [DFDL 1.0 §8.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570100) (Non-inheritance of local format properties)
 /// - [DFDL 1.0 §14.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570192) (Hidden groups)
 pub(super) fn lexical_child_parent_props(
-    parent_props: &dfdl_core::expr::PropertyStore,
-    local_props: &dfdl_core::expr::PropertyStore,
+    parent_props: &dfdl_hir::properties::PropertyStore,
+    local_props: &dfdl_hir::properties::PropertyStore,
     enclosing_separator: Option<&str>,
-) -> dfdl_core::expr::PropertyStore {
+) -> dfdl_hir::properties::PropertyStore {
     let mut out = parent_props.clone();
     // Propagate source document key and target namespace metadata when defined locally.
     if let Some(ref dk) = local_props.meta().doc_key {
@@ -327,9 +327,9 @@ pub(super) fn lexical_child_parent_props(
 /// - [DFDL 1.0 §8.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570095) (Scoping rules)
 /// - [DFDL 1.0 §14.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570192) (Hidden group propagation)
 pub(super) fn structural_parent_context(
-    parent_props: &dfdl_core::expr::PropertyStore,
-) -> dfdl_core::expr::PropertyStore {
-    let mut ctx = dfdl_core::expr::PropertyStore::new();
+    parent_props: &dfdl_hir::properties::PropertyStore,
+) -> dfdl_hir::properties::PropertyStore {
+    let mut ctx = dfdl_hir::properties::PropertyStore::new();
     // Copy structural flags without carrying over any format property or `separator`.
     for key in [
         "hiddenGroupRef",

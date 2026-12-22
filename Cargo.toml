@@ -1,10 +1,19 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/dfdl-types",
+    "crates/dfdl-io",
+    "crates/dfdl-infoset",
     "crates/dfdl-core",
+    "crates/dfdl-expression",
+    "crates/dfdl-hir",
+    "crates/dfdl-parser",
+    "crates/dfdl-unparser",
+    "crates/dfdl-validator",
     "crates/dfdl-xml",
     "crates/dfdl-schema",
     "crates/dfdl-tests",
+    "crates/dfdl-fallback-conformance",
     "crates/dfdl-benchmark",
     "crates/dfdl-example",
     "crates/dfdl-payload-generator",

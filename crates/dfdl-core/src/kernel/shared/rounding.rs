@@ -71,7 +71,7 @@ const MAX_INCREMENT_DIGITS: usize = 36;
 /// # Normative References
 /// - [DFDL 1.0 §13.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570165)
 #[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct NumberRounding<'a> {
+pub struct NumberRounding<'a> {
     /// Whether `dfdl:textNumberRounding` is `"explicit"` (`false` selects `"pattern"`).
     ///
     /// When `false`, `mode` defaults to `RoundHalfEven` and `increment` is ignored
@@ -103,7 +103,7 @@ impl<'a> NumberRounding<'a> {
     ///
     /// # Normative References
     /// - [DFDL 1.0 §13.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570165)
-    pub(crate) fn from_text_format(
+    pub fn from_text_format(
         tf: Option<&'a crate::schema::semantic::TextFormatPlan>,
     ) -> Self {
         // Only honor explicit mode/increment properties when `dfdl:textNumberRounding="explicit"`.
@@ -133,7 +133,7 @@ impl<'a> NumberRounding<'a> {
 /// leading `'+'`) when `raw` has valid ASCII digits and `|exp| <= MAX_EXPANDED_EXPONENT`.
 /// Returns `raw.to_string()` unchanged if there is no `'E'`/`'e'`, the exponent
 /// fails to parse or exceeds `MAX_EXPANDED_EXPONENT`, or the mantissa is malformed.
-pub(crate) fn expand_exponent(raw: &str) -> String {
+pub fn expand_exponent(raw: &str) -> String {
     // Strip surrounding whitespace and separate an optional leading sign.
     let trimmed = raw.trim();
     let (neg, unsigned) = if let Some(rest) = trimmed.strip_prefix('-') {
@@ -202,7 +202,7 @@ pub(crate) fn expand_exponent(raw: &str) -> String {
 ///
 /// # Normative References
 /// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/)
-pub(crate) fn expand_exponent_checked(raw: &str, max_digits: usize) -> Option<String> {
+pub fn expand_exponent_checked(raw: &str, max_digits: usize) -> Option<String> {
     // Strip outer whitespace and normalize leading sign.
     let trimmed = raw.trim();
     let (neg, unsigned) = if let Some(rest) = trimmed.strip_prefix('-') {
@@ -360,7 +360,7 @@ fn add_ulp(int: &mut String, frac: &mut String) {
 ///
 /// # Normative References
 /// - [DFDL 1.0 §13.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570165)
-pub(crate) fn round_fraction(
+pub fn round_fraction(
     int: &mut String,
     frac: &mut String,
     keep: usize,
@@ -607,7 +607,7 @@ fn round_to_increment_big(
 ///
 /// # Normative References
 /// - [DFDL 1.0 §13.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570165)
-pub(crate) fn round_to_increment(
+pub fn round_to_increment(
     int: &str,
     frac: &str,
     inc: &str,
@@ -700,17 +700,7 @@ pub(crate) fn round_to_increment(
 /// # Normative References
 /// - [DFDL 1.0 §13.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570165)
 /// - [DFDL 1.0 §13.7.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570169)
-pub(crate) fn pattern_increment(int_pat: &str, frac_pat: &str) -> Option<String> {
-    // Strip non-digit pattern symbols (such as `,` and `#`) while keeping `0`-`9`.
-    let ip: String = int_pat.chars().filter(char::is_ascii_digit).collect();
-    let fp: String = frac_pat.chars().filter(char::is_ascii_digit).collect();
-    // Only patterns containing at least one digit `1`..=`9` imply a rounding increment.
-    if !ip.bytes().chain(fp.bytes()).any(|b| (b'1'..=b'9').contains(&b)) {
-        return None;
-    }
-    // Default an empty integer pattern (e.g. `".05"`) to `"0"` so `round_to_increment` parses it.
-    Some(format!("{}.{}", if ip.is_empty() { "0" } else { &ip }, fp))
-}
+pub use crate::schema::common::pattern_increment;
 
 /// Unit tests covering rounding modes, carry propagation, increment rounding, and exponent expansion.
 #[cfg(test)]

@@ -215,8 +215,9 @@ fn week1_start_for_year(yr: i64, fdow_iso: i64, days_first_wk: i64) -> i64 {
 ///
 /// - [DFDL 1.0 §13.11](https://daffodil.apache.org/docs/dfdl/#_Toc62570173)
 /// - [DFDL 1.0 §13.12](https://daffodil.apache.org/docs/dfdl/#_Toc62570176)
-#[cfg(test)]
-pub(crate) fn format_calendar_with_pattern(
+#[cfg(any(test, feature = "test-helpers"))]
+#[doc(hidden)]
+pub fn format_calendar_with_pattern(
     infoset_str: &str,
     pattern: &str,
     lang_opt: Option<&str>,
@@ -276,8 +277,9 @@ pub(crate) fn format_calendar_with_pattern(
 ///
 /// - [DFDL 1.0 §13.11.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570174)
 /// - [DFDL 1.0 §13.12](https://daffodil.apache.org/docs/dfdl/#_Toc62570176)
-#[cfg(test)]
-pub(crate) fn format_calendar_with_pattern_opts(
+#[cfg(any(test, feature = "test-helpers"))]
+#[doc(hidden)]
+pub fn format_calendar_with_pattern_opts(
     infoset_str: &str,
     pattern: &str,
     lang_opt: Option<&str>,
@@ -349,7 +351,7 @@ pub(crate) fn format_calendar_with_pattern_opts(
 /// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/)
 /// - [Unicode LDML Dates](https://unicode.org/reports/tr35/tr35-dates.html)
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn format_calendar_with_compiled_opts(
+pub fn format_calendar_with_compiled_opts(
     infoset_str: &str,
     pattern: &str,
     compiled_pattern_opt: Option<&CompiledCalendarPattern>,

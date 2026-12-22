@@ -1,0 +1,10 @@
+[package]
+name = "dfdl-fallback-conformance"
+version = "0.1.0"
+edition = "2021"
+description = "TDML tests checking that dfdl-core raises SDE/processing errors instead of silently falling back"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dev-dependencies]
+dfdl-tests = { path = "../dfdl-tests" }

@@ -770,11 +770,21 @@ use dfdl_xml::{XmlEvent, XmlReader};
             }
             if !suite.test_cases.is_empty() {
                 // Execute the suite using `parent_dir` so relative schema imports and data files resolve.
-                let report = TdmlRunner::run_suite_with_base_dir(
-                    &suite,
-                    default_schema,
-                    Some(parent_dir),
-                );
+                // Opt-in `TDML_STRICT_PROPS=1` measures DFDL 1.0 §10 strict missing-property conformance.
+                let strict_props = std::env::var("TDML_STRICT_PROPS").as_deref() == Ok("1");
+                let report = if strict_props {
+                    TdmlRunner::run_suite_with_base_dir_strict(
+                        &suite,
+                        default_schema,
+                        Some(parent_dir),
+                    )
+                } else {
+                    TdmlRunner::run_suite_with_base_dir(
+                        &suite,
+                        default_schema,
+                        Some(parent_dir),
+                    )
+                };
                 // Accumulate saturating suite totals to prevent overflow on large aggregates.
                 total_passed = total_passed.saturating_add(report.passed);
                 total_xfailed = total_xfailed.saturating_add(report.xfailed);

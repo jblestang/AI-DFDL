@@ -94,15 +94,18 @@ where
 }
 
 use dfdl_core::error::DFDLResult;
-use dfdl_core::expr::properties::{PropertyBinding, PropertyStore};
+use dfdl_core::expr::properties::PropertyBinding;
+use dfdl_hir::properties::PropertyStore;
 use dfdl_core::infoset::tree::InfosetDocument;
 use dfdl_core::infoset::{ArenaNode, ArenaValue, InfosetArena};
 use dfdl_core::io::bitstream::{BitReader, BitWriter};
 use dfdl_core::io::sink::VecByteSink;
 use dfdl_core::io::source::SliceByteSource;
 use dfdl_core::io::traits::{BitOrder, ByteOrder};
-use dfdl_core::kernel::{IndexedValueStore, ParserEngine, UnparserEngine};
-use dfdl_core::schema::ir::ResolvedProperties;
+use dfdl_core::kernel::IndexedValueStore;
+use dfdl_parser::ParserEngine;
+use dfdl_unparser::UnparserEngine;
+use dfdl_hir::ir::ResolvedProperties;
 use dfdl_core::schema::semantic::{CompiledExprEntry, SemanticSchema, SemanticTerm, TermExprPlan};
 use dfdl_schema::SchemaCompiler;
 
@@ -451,7 +454,7 @@ fn unparse_doc_mode(
 /// Parses `bytes` directly into a reusable `InfosetArena` without building a heap `InfosetDocument`.
 ///
 /// Wraps `bytes` in a `SliceByteSource` and an MSB-first big-endian `BitReader`, then
-/// invokes `dfdl_core::parse_into_arena` so repeated parses reuse `arena`'s existing
+/// invokes `dfdl_parser::parse_into_arena` so repeated parses reuse `arena`'s existing
 /// node and value slabs without per-parse tree allocations.
 ///
 /// # Arguments
@@ -482,13 +485,13 @@ fn parse_bytes_arena(
         ByteOrder::BigEndian,
     );
     // Reset and populate the caller-owned arena directly to avoid heap tree allocations.
-    dfdl_core::parse_into_arena(schema, &mut reader, arena)
+    dfdl_parser::parse_into_arena(schema, &mut reader, arena)
 }
 
 /// Unparses directly from a populated `InfosetArena` into a cleared reusable `VecByteSink`.
 ///
 /// Clears `sink` (retaining its existing heap capacity), wraps it in an MSB-first
-/// big-endian `BitWriter`, and invokes `dfdl_core::unparse_arena` to serialize `arena`
+/// big-endian `BitWriter`, and invokes `dfdl_unparser::unparse_arena` to serialize `arena`
 /// without allocating a new output vector in steady state.
 ///
 /// # Arguments
@@ -519,7 +522,7 @@ fn unparse_arena_reused(
         ByteOrder::BigEndian,
     );
     // Serialize directly from the flat arena into the reused sink buffer.
-    dfdl_core::unparse_arena(schema, &mut writer, arena)
+    dfdl_unparser::unparse_arena(schema, &mut writer, arena)
 }
 
 /// Parses `bytes` using the default fused-enabled `ParserEngine` configuration.

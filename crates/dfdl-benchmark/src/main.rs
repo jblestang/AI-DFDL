@@ -152,7 +152,7 @@ use dfdl_benchmark::{
     format_comparison_table, parse_faketdl, roundtrip_faketdl, unparse_faketdl, validate_infoset,
     workloads, FakeTdlFile, FakeTdlMessage,
 };
-use dfdl_core::kernel::{PortableValidator, ValidatorConfig, ValidatorPlan};
+use dfdl_validator::{PortableValidator, ValidatorConfig, ValidatorPlan};
 use dfdl_schema::SchemaCompiler;
 
 /// Self-contained 64-byte (`512`-bit) FakeTDL Track DFDL schema for `PortableValidator` (Gate 7A).

@@ -58,7 +58,7 @@ use dfdl_core::infoset::value::DfdlValue;
 use dfdl_core::io::bitstream::BitReader;
 use dfdl_core::io::source::SliceByteSource;
 use dfdl_core::io::traits::{BitOrder, ByteOrder};
-use dfdl_core::kernel::ParserEngine;
+use dfdl_parser::ParserEngine;
 use dfdl_core::types::QName;
 use dfdl_schema::SchemaCompiler;
 

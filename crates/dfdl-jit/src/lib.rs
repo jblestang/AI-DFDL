@@ -2428,7 +2428,7 @@ mod tests {
             dfdl_core::io::traits::BitOrder::MostSignificantBitFirst,
             dfdl_core::io::traits::ByteOrder::BigEndian,
         );
-        let doc = dfdl_core::kernel::parser::ParserEngine::new(&compiled, &mut reader)
+        let doc = dfdl_parser::ParserEngine::new(&compiled, &mut reader)
             .parse_document()
             .expect("interpreter parse");
 
@@ -2438,7 +2438,7 @@ mod tests {
             dfdl_core::io::traits::BitOrder::MostSignificantBitFirst,
             dfdl_core::io::traits::ByteOrder::BigEndian,
         );
-        dfdl_core::kernel::unparser::UnparserEngine::new(&compiled, &mut unparser_writer)
+        dfdl_unparser::UnparserEngine::new(&compiled, &mut unparser_writer)
             .unparse_document(&doc)
             .expect("interpreter unparse");
         unparser_writer.flush().expect("flush");
@@ -2690,7 +2690,7 @@ mod tests {
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        let interp_doc = dfdl_core::kernel::parser::ParserEngine::new(&sch, &mut reader)
+        let interp_doc = dfdl_parser::ParserEngine::new(&sch, &mut reader)
             .parse_document()
             .expect("interpreter parse");
         assert_eq!(interp_doc.root.as_ref().unwrap().children.len(), 16 + 8 + 3 + 4);
@@ -2862,7 +2862,7 @@ mod tests {
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        let doc_interp = dfdl_core::kernel::parser::ParserEngine::new(&flat_sch, &mut reader)
+        let doc_interp = dfdl_parser::ParserEngine::new(&flat_sch, &mut reader)
             .parse_document()
             .expect("interp parse");
         // Verify materialized infoset child count (`id` + `active` + 4 `temps` = 6) matches 1:1.

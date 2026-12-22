@@ -130,6 +130,8 @@ pub(super) struct CaseConfig {
     /// Policy governing invalid XSD simpleType facet restrictions
     /// (`invalidRestrictionPolicy`: `"error"`, `"ignore"`, or `"validate"` default).
     pub(super) invalid_restriction_policy: dfdl_schema::InvalidRestrictionPolicy,
+    /// Policy controlling enforcement of missing DFDL representation properties (§10).
+    pub(super) missing_property_policy: dfdl_schema::MissingPropertyPolicy,
     /// Whether compile-time delimiter encoding compatibility checks are enabled
     /// (`false` only when `delim_enc_defect` suppresses the check for a known
     /// upstream TDML suite defect).
@@ -180,6 +182,7 @@ impl CaseConfig {
             unqualified_path_step_policy: self.unqualified_path_step_policy,
             max_hex_binary_length_in_bytes: self.max_hex_binary_length_in_bytes,
             invalid_restriction_policy: self.invalid_restriction_policy,
+            missing_property_policy: self.missing_property_policy,
             schema_source_name: schema_source_name.map(String::from),
         }
     }
@@ -1139,6 +1142,7 @@ pub(super) fn load_case_config_tunables_and_bindings(
         unqualified_path_step_policy,
         max_hex_binary_length_in_bytes,
         invalid_restriction_policy,
+        missing_property_policy: dfdl_schema::MissingPropertyPolicy::Compat,
         check_delimiter_encoding,
         delim_enc_defect,
     }

@@ -6,7 +6,7 @@
 //! exposes a shared prelude of compiler internals (`elements`, `lower`,
 //! `schema_doc`), `alloc` string utilities, expression types (`VariableMap`,
 //! `PropertyStore`), infoset value types (`DfdlSimpleType`, `DfdlValue`), and
-//! schema IR types (`dfdl_core::schema::ir::*`) to every test submodule via
+//! schema IR types (`dfdl_hir::ir::*`) to every test submodule via
 //! `super::*`.
 //!
 //! # Suite Organization
@@ -48,11 +48,11 @@ pub(super) use alloc::string::String;
 // Re-export expression variable storage for evaluating default values and variable bindings.
 pub(super) use dfdl_core::expr::variables::VariableMap;
 // Re-export `PropertyStore` for testing resolved DFDL property lookups across scopes.
-pub(super) use dfdl_core::expr::PropertyStore;
+pub(super) use dfdl_hir::properties::PropertyStore;
 // Re-export infoset primitive types (`DfdlSimpleType`, `DfdlValue`) for default/expression assertions.
 pub(super) use dfdl_core::infoset::value::{DfdlSimpleType, DfdlValue};
 // Re-export compiled HIR/IR term, element, sequence, and choice types inspected by lowering tests.
-pub(super) use dfdl_core::schema::ir::*;
+pub(super) use dfdl_hir::ir::*;
 
 
 /// Foundational schema parsing, XSD subset validation, expression defaults, and representation property tests.

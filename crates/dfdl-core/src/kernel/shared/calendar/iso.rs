@@ -42,7 +42,7 @@ use pest::Parser;
 use crate::kernel::shared::iso_calendar::days_in_month;
 use super::tz::lookup_tz_standard_offset_minutes;
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
-pub(crate) use crate::kernel::shared::iso_calendar::{
+pub use crate::kernel::shared::iso_calendar::{
     is_valid_tz_hm_range, parse_xsd_date_str, parse_xsd_datetime_str, parse_xsd_time_str,
 };
 #[cfg(test)]
@@ -89,7 +89,7 @@ use pest_grammar::{CalendarPropsPestParser, Rule};
 /// # Normative References
 ///
 /// - [DFDL 1.0 §13.11](https://daffodil.apache.org/docs/dfdl/#_Toc62570173)
-pub(crate) fn validate_calendar_language_syntax(lang: &str) -> DFDLResult<()> {
+pub fn validate_calendar_language_syntax(lang: &str) -> DFDLResult<()> {
     // Strip leading/trailing whitespace before splitting into subtags.
     let trimmed = lang.trim();
     // DFDL allows both standard BCP-47 `-` and locale-style `_` separators.
@@ -266,7 +266,7 @@ fn parse_pest_signed_hm<'a>(
 ///
 /// - [DFDL 1.0 §13.11](https://daffodil.apache.org/docs/dfdl/#_Toc62570173)
 /// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/)
-pub(crate) fn validate_calendar_time_zone(tz: &str) -> DFDLResult<()> {
+pub fn validate_calendar_time_zone(tz: &str) -> DFDLResult<()> {
     let trimmed = tz.trim();
     // An empty `calendarTimeZone` is valid in DFDL (indicates floating/unspecified zone).
     if trimmed.is_empty() {
@@ -370,7 +370,7 @@ pub(crate) fn validate_calendar_time_zone(tz: &str) -> DFDLResult<()> {
 ///
 /// - [DFDL 1.0 §13.13](https://daffodil.apache.org/docs/dfdl/#_Toc62570177)
 /// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/)
-pub(crate) fn is_valid_xs_date_time_epoch(s: &str) -> bool {
+pub fn is_valid_xs_date_time_epoch(s: &str) -> bool {
     // Parse against the strict Pest `xs_date_time` PEG rule (`SOI` to `EOI`).
     let Ok(mut pairs) = CalendarPropsPestParser::parse(Rule::xs_date_time, s) else {
         return false;
@@ -477,7 +477,7 @@ pub(crate) fn is_valid_xs_date_time_epoch(s: &str) -> bool {
 ///
 /// - [DFDL 1.0 §13.11](https://daffodil.apache.org/docs/dfdl/#_Toc62570173)
 /// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/)
-pub(crate) fn parse_tz_offset_minutes(s: &str) -> Option<i32> {
+pub fn parse_tz_offset_minutes(s: &str) -> Option<i32> {
     let trimmed = s.trim();
     if trimmed.is_empty() {
         return None;

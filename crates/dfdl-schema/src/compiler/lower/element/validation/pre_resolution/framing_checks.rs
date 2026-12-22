@@ -50,9 +50,10 @@
 //! [DFDL 1.0 §13](https://daffodil.apache.org/docs/dfdl/#_Toc62570158).
 
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
-use dfdl_core::expr::{PropertyKey, PropertyScope, PropertyStore};
+use dfdl_core::expr::{PropertyKey};
+use dfdl_hir::properties::{PropertyScope, PropertyStore};
 use dfdl_core::infoset::value::DfdlSimpleType;
-use dfdl_core::schema::ir::CompiledType;
+use dfdl_hir::ir::CompiledType;
 
 use crate::compiler::SchemaCompiler;
 use crate::xsd_ast::{XsdElement, XsdSchema};
@@ -242,16 +243,16 @@ impl SchemaCompiler<'_> {
                             // Only self-terminating packed/BCD encodings support `lengthKind="delimited"`.
                             !matches!(bin_num_rep, "packed" | "bcd" | "ibm4690Packed")
                         }
-                        // Binary calendars require a packed/BCD `binaryCalendarRep` (default `"binarySeconds"` fails).
+                        // Binary calendars require a packed/BCD `binaryCalendarRep` (matches `resolution::calendar` default `"bcd"`).
                         CompiledType::Simple(
                             DfdlSimpleType::Date
                                 | DfdlSimpleType::Time
                                 | DfdlSimpleType::DateTime,
                         ) => {
-                            // Resolve `binaryCalendarRep` from scope, defaulting to `"binarySeconds"`.
+                            // Resolve `binaryCalendarRep` from scope, defaulting to `"bcd"` consistently with `dfdl-core`.
                             let bin_cal_rep = elem_scope
                                 .get_property(PropertyKey::BinaryCalendarRep)
-                                .unwrap_or("binarySeconds");
+                                .unwrap_or("bcd");
                             // Only packed/BCD calendar formats can be delimited without explicit length.
                             !matches!(bin_cal_rep, "packed" | "bcd" | "ibm4690Packed")
                         }

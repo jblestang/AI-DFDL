@@ -91,7 +91,8 @@ use dfdl_xml::{XmlEvent, XmlReader};
     /// - [XPath 2.0](https://www.w3.org/TR/xpath20/) (Operator promotion and `fn:concat`)
     #[test]
     fn test_section_g_pest_expression_parsing_and_eval() {
-        use dfdl_core::expr::{eval_expr, parse_expr, ExprContext};
+        use dfdl_core::expr::parse_expr;
+use dfdl_expression::{eval_expr, ExprContext};
 
         // Arrange: parse the braced DFDL expression into an AST and bind `$len = 32`.
         // `parse_expr` strips `{ ... }` and compiles the XPath 2.0 arithmetic/call tree.
@@ -130,7 +131,7 @@ use dfdl_xml::{XmlEvent, XmlReader};
     /// - [DFDL 1.0 §12.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570150) (`dfdl:lengthKind` and `dfdl:length`)
     #[test]
     fn test_section_g_property_resolution_inheritance() {
-        use dfdl_core::expr::PropertyStore;
+        use dfdl_hir::properties::PropertyStore;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
         use dfdl_core::schema::types::{LengthKind, Representation};
 
@@ -271,7 +272,8 @@ use dfdl_xml::{XmlEvent, XmlReader};
         use dfdl_core::io::sink::VecByteSink;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::{ParserEngine, UnparserEngine};        use dfdl_schema::SchemaCompiler;
+        use dfdl_parser::ParserEngine;
+use dfdl_unparser::UnparserEngine;        use dfdl_schema::SchemaCompiler;
 
         // Arrange: compile a 4-byte explicit binary `xs:int` root element.
         // `Header` uses two's-complement big-endian 32-bit encoding (`0x0000002A == 42`).
@@ -346,7 +348,8 @@ use dfdl_xml::{XmlEvent, XmlReader};
         use dfdl_core::io::sink::VecByteSink;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::{ParserEngine, UnparserEngine};        use dfdl_schema::SchemaCompiler;
+        use dfdl_parser::ParserEngine;
+use dfdl_unparser::UnparserEngine;        use dfdl_schema::SchemaCompiler;
 
         // Arrange: compile a text record schema with two explicit-length integers and infix `,`.
         // Complex element `Record` wraps an `<xs:sequence>` whose children have fixed character widths (3, 4).
@@ -435,7 +438,8 @@ use dfdl_xml::{XmlEvent, XmlReader};
         use dfdl_core::io::sink::VecByteSink;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::{ParserEngine, UnparserEngine};        use dfdl_schema::SchemaCompiler;
+        use dfdl_parser::ParserEngine;
+use dfdl_unparser::UnparserEngine;        use dfdl_schema::SchemaCompiler;
 
         // Arrange: compile a text record schema with prefix separator `;`.
         // Both `Val1` and `Val2` are 3-digit explicit-length text integers preceded by `;`.
@@ -521,7 +525,8 @@ use dfdl_xml::{XmlEvent, XmlReader};
         use dfdl_core::io::sink::VecByteSink;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::{ParserEngine, UnparserEngine};        use dfdl_schema::SchemaCompiler;
+        use dfdl_parser::ParserEngine;
+use dfdl_unparser::UnparserEngine;        use dfdl_schema::SchemaCompiler;
 
         // Arrange: compile a text record schema with postfix separator `|` and string fields.
         // Both `Alpha` and `Beta` are 3-character `xs:string` elements followed by `|`.
@@ -604,7 +609,8 @@ use dfdl_xml::{XmlEvent, XmlReader};
         use dfdl_core::io::sink::VecByteSink;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::{ParserEngine, UnparserEngine};        use dfdl_schema::SchemaCompiler;
+        use dfdl_parser::ParserEngine;
+use dfdl_unparser::UnparserEngine;        use dfdl_schema::SchemaCompiler;
 
         // Arrange: compile a bracket-framed sequence `[Item1,Item2]`.
         // Sequence defines `initiator="["`, `terminator="]"`, and `separator=","` (`infix`).
@@ -682,7 +688,7 @@ use dfdl_xml::{XmlEvent, XmlReader};
         use dfdl_core::io::bitstream::BitReader;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::ParserEngine;        use dfdl_schema::SchemaCompiler;
+        use dfdl_parser::ParserEngine;        use dfdl_schema::SchemaCompiler;
 
         // Arrange: compile the infix `,` sequence schema.
         // Expects `<Field1:3><','><Field2:4>`; any other byte at offset 3 must fail.
@@ -745,7 +751,8 @@ use dfdl_xml::{XmlEvent, XmlReader};
         use dfdl_core::io::sink::VecByteSink;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::{ParserEngine, UnparserEngine};        use dfdl_schema::SchemaCompiler;
+        use dfdl_parser::ParserEngine;
+use dfdl_unparser::UnparserEngine;        use dfdl_schema::SchemaCompiler;
 
         // Arrange: compile a fixed-size 3-element array separated by infix commas.
         // `minOccurs="3" maxOccurs="3"` pins the occurrence loop to exactly 3 `Item` elements.
@@ -837,7 +844,8 @@ use dfdl_xml::{XmlEvent, XmlReader};
         use dfdl_core::io::sink::VecByteSink;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::{ParserEngine, UnparserEngine};        use dfdl_schema::SchemaCompiler;
+        use dfdl_parser::ParserEngine;
+use dfdl_unparser::UnparserEngine;        use dfdl_schema::SchemaCompiler;
 
         // Arrange: compile an expression-counted array schema where `{ 3 }` drives loop count.
         // `occursCountKind="expression"` bypasses speculative parsing and reads `occursCount` items.
@@ -907,7 +915,7 @@ use dfdl_xml::{XmlEvent, XmlReader};
         use dfdl_core::io::bitstream::BitReader;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::ParserEngine;        use dfdl_schema::SchemaCompiler;
+        use dfdl_parser::ParserEngine;        use dfdl_schema::SchemaCompiler;
 
         // Arrange: compile a fixed 3-occurrence array schema.
         // Requires 3 `Item` occurrences (`10,20,30`); supplying only 2 must fail parsing.
@@ -972,7 +980,8 @@ use dfdl_xml::{XmlEvent, XmlReader};
         use dfdl_core::io::sink::VecByteSink;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::{ParserEngine, UnparserEngine};        use dfdl_schema::SchemaCompiler;
+        use dfdl_parser::ParserEngine;
+use dfdl_unparser::UnparserEngine;        use dfdl_schema::SchemaCompiler;
 
         // Arrange: compile a tagged choice between `OptionA` (`A:`) and `OptionB` (`B:`).
         // Both branches are 2- or 3-digit text integers gated by their distinct `dfdl:initiator`.
@@ -1056,7 +1065,8 @@ use dfdl_xml::{XmlEvent, XmlReader};
         use dfdl_core::io::sink::VecByteSink;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::{ParserEngine, UnparserEngine};        use dfdl_schema::SchemaCompiler;
+        use dfdl_parser::ParserEngine;
+use dfdl_unparser::UnparserEngine;        use dfdl_schema::SchemaCompiler;
 
         // Arrange: compile a choice whose two branches differ only in their discriminator predicates.
         // Without discriminators, `BranchA` would greedily consume `"55"` and mask `BranchB`.
@@ -1127,7 +1137,7 @@ use dfdl_xml::{XmlEvent, XmlReader};
         use dfdl_core::io::bitstream::BitReader;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::ParserEngine;        use dfdl_schema::SchemaCompiler;
+        use dfdl_parser::ParserEngine;        use dfdl_schema::SchemaCompiler;
 
         // Arrange: compile the tagged `OptionA` / `OptionB` choice schema.
         // Any input lacking both `"A:"` and `"B:"` prefixes exhausts all choice branches.

@@ -60,9 +60,8 @@ use super::expr_plan::{ExprId, VarSlot};
 use crate::error::{DFDLError, DFDLErrorKind};
 use crate::infoset::{DfdlSimpleType, DfdlValue};
 use crate::pattern::DfdlRegex;
-use crate::schema::ir::{
-    CompiledTerm, CompiledType, FailureType, NodeId, SimpleTypeFacets, TermKind, TestKind,
-};
+use crate::schema::common::SimpleTypeFacets;
+use crate::schema::types::{FailureType, NodeId, TestKind};
 use crate::types::QName;
 
 /// Diagnostic severity policy for validation constraint failures.
@@ -310,87 +309,6 @@ pub struct CompiledValidationPlan {
 }
 
 impl CompiledValidationPlan {
-    /// Lowers a `CompiledValidationPlan` from a `CompiledTerm`.
-    ///
-    /// Inspects `term.kind` and `term.properties` to classify element-only logical
-    /// constraints (`fixed`, XSD facets, `stringAsXml`) and simple-element `dfdlx:repType`
-    /// mappings, boxing `LoweredValidationConstraints` only when at least one payload exists.
-    ///
-    /// # Arguments
-    ///
-    /// - `term`: Compiled schema IR term (`Element`, `Sequence`, `Choice`, or `GroupRef`).
-    ///
-    /// # Returns
-    ///
-    /// A populated `CompiledValidationPlan` with `constraints: None` for unconstrained terms
-    /// and non-element model groups.
-    ///
-    /// # Normative References
-    ///
-    /// - [DFDL 1.0 §5.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570058) (Simple type facets)
-    /// - [XML Schema 1.0 Part 1](https://www.w3.org/TR/xmlschema-1/) (`xs:element/@fixed`)
-    #[must_use]
-    pub fn from_term(term: &CompiledTerm) -> Self {
-        let props = &term.properties;
-        // Logical XSD validation (`fixed`, facets, `stringAsXml`) applies only to element terms,
-        // not model groups (`Sequence`, `Choice`, `GroupRef`).
-        let is_element = matches!(term.kind, TermKind::Element(_));
-        // Representation-type (`dfdlx:repType`) wire-to-logical mapping is valid only on simple elements.
-        let is_simple_elem = matches!(
-            term.kind,
-            TermKind::Element(ref el) if matches!(el.type_ir, CompiledType::Simple(_))
-        );
-        let has_fixed_constraint = is_element && props.fixed_value().is_some();
-        let has_facet_constraints = is_element && props.facets.has_facets();
-        // Normative `repType` lookup requires a simple element, a resolved repType/repSimpleType,
-        // and at least one declared `dfdlx:repValues` entry.
-        let has_rep_type_mapping = is_simple_elem
-            && (props.rep_type().is_some() || props.rep_simple_type().is_some())
-            && !props.facets.rep_values.is_empty();
-        // Allocate boxed constraint payload only if fixed, facets, or repValues are present;
-        // elements with only `string_as_xml` or no constraints stay heap-free (`None`).
-        let constraints = if has_fixed_constraint
-            || has_facet_constraints
-            || !props.facets.rep_values.is_empty()
-            || !props.facets.rep_values_numeric.is_empty()
-        {
-            let f = &props.facets;
-            Some(Box::new(LoweredValidationConstraints {
-                has_pattern: f.pattern.is_some() || !f.extra_patterns.is_empty(),
-                has_string_length_facets: f.min_length.is_some()
-                    || f.max_length.is_some()
-                    || f.length.is_some(),
-                has_digit_facets: f.total_digits.is_some() || f.fraction_digits.is_some(),
-                has_union_members: !f.union_members.is_empty(),
-                // Preserve `fixed` only on element terms.
-                fixed_value: if is_element {
-                    props.fixed_value().cloned()
-                } else {
-                    None
-                },
-                // Clone `SimpleTypeFacets` if any facet constraint or `repValues` mapping is stored;
-                // an element with only `@fixed` keeps `facets: None`.
-                facets: if has_facet_constraints
-                    || !f.rep_values.is_empty()
-                    || !f.rep_values_numeric.is_empty()
-                {
-                    Some(Box::new(f.clone()))
-                } else {
-                    None
-                },
-            }))
-        } else {
-            None
-        };
-        Self {
-            has_fixed_constraint,
-            has_facet_constraints,
-            has_enumeration: is_element && !props.facets.enumeration.is_empty(),
-            string_as_xml: is_element && props.string_as_xml,
-            has_rep_type_mapping,
-            constraints,
-        }
-    }
 
     /// Returns `true` when the element carries any logical XSD validation check (`fixed`, facets, or `stringAsXml`).
     ///
@@ -749,7 +667,8 @@ pub struct LoweredDiscriminator {
 ///
 /// - [DFDL 1.0 §5.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570058) (XSD facets in DFDL)
 /// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/) (Simple type constraining facets)
-pub(crate) fn push_facet_validation_errors_with(
+#[doc(hidden)]
+pub fn push_facet_validation_errors_with(
     qname: &str,
     string_as_xml: bool,
     facets: Option<&SimpleTypeFacets>,
@@ -820,7 +739,8 @@ pub(crate) fn push_facet_validation_errors_with(
 /// # Normative References
 ///
 /// - [XML Schema 1.0 Part 1](https://www.w3.org/TR/xmlschema-1/) (`xs:element/@fixed` value constraint)
-pub(crate) fn push_fixed_value_validation_error_with(
+#[doc(hidden)]
+pub fn push_fixed_value_validation_error_with(
     qname: &str,
     fixed_opt: Option<&DfdlValue>,
     val: &DfdlValue,
@@ -834,7 +754,7 @@ pub(crate) fn push_fixed_value_validation_error_with(
     };
     // XSD `@fixed` comparison is case-sensitive (`ignore_case = false`) and uses type-aware
     // logical equality (e.g., canonical decimal/float comparison).
-    if crate::kernel::shared::coercion::dfdl_values_logically_equal(val, fixed, st, false) {
+    if crate::schema::common::dfdl_values_logically_equal(val, fixed, st, false) {
         return true;
     }
     // Include 0-based byte position when provided by a streaming parser/unparser.
@@ -912,141 +832,6 @@ impl StatementPlan {
         discriminator: None,
     };
 
-    /// Lowers a `StatementPlan` from a `CompiledTerm`.
-    ///
-    /// Copies pre-compiled regexes, statement descriptors, and optional 1-based XML source
-    /// line numbers from `term.properties`. Variable slots (`LoweredVarStmt::slot`) and
-    /// expression handles (`LoweredVarStmt::expr_id`, `discriminator_expr`, `assert_exprs`)
-    /// are initialized to `None`/empty and populated in a subsequent `SemanticSchema` pass.
-    ///
-    /// # Arguments
-    ///
-    /// - `term`: Compiled schema IR term whose `properties` carry raw statement definitions.
-    ///
-    /// # Returns
-    ///
-    /// A `StatementPlan` ready for expression/slot binding and pool deduplication.
-    ///
-    /// # Normative References
-    ///
-    /// - [DFDL 1.0 §9.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570125) (Statement evaluation)
-    #[must_use]
-    pub fn from_term(term: &CompiledTerm) -> Self {
-        let props = &term.properties;
-        let has_disc = props.discriminator.is_some();
-        // Optional 1-based XML source line numbers are stored in cold `ext` properties and
-        // aligned positionally with `set_variables_compiled`.
-        let set_var_lines = props
-            .ext
-            .as_deref()
-            .map(|e| e.set_variable_lines.as_slice())
-            .unwrap_or(&[]);
-        // Lower `dfdl:setVariable` entries into boxed slice only when non-empty; `slot` and
-        // `expr_id` are deferred until `SemanticSchema` resolves the variable/expression tables.
-        let set_vars = if props.set_variables_compiled.is_empty() {
-            None
-        } else {
-            Some(
-                props
-                    .set_variables_compiled
-                    .iter()
-                    .enumerate()
-                    .map(|(idx, (qn, ast_opt, raw))| LoweredVarStmt {
-                        var_name: qn.clone(),
-                        slot: None,
-                        expr_id: None,
-                        // Retain raw literal only when no expression AST was parsed.
-                        literal_value: ast_opt.is_none().then(|| raw.clone()),
-                        source_line: set_var_lines.get(idx).copied().flatten(),
-                    })
-                    .collect::<Vec<_>>()
-                    .into_boxed_slice(),
-            )
-        };
-        // Similarly extract positional source lines for `dfdl:newVariableInstance` entries.
-        let nvi_lines = props
-            .ext
-            .as_deref()
-            .map(|e| e.new_variable_instance_lines.as_slice())
-            .unwrap_or(&[]);
-        // Lower `dfdl:newVariableInstance` entries; unlike `setVariable`, `defaultValue` is
-        // optional (`raw_opt`), so both `expr_id` and `literal_value` may be `None`.
-        let nvi_vars = if props.new_variable_instances_compiled.is_empty() {
-            None
-        } else {
-            Some(
-                props
-                    .new_variable_instances_compiled
-                    .iter()
-                    .enumerate()
-                    .map(|(idx, (qn, ast_opt, raw_opt))| LoweredVarStmt {
-                        var_name: qn.clone(),
-                        slot: None,
-                        expr_id: None,
-                        literal_value: if ast_opt.is_none() {
-                            raw_opt.clone()
-                        } else {
-                            None
-                        },
-                        source_line: nvi_lines.get(idx).copied().flatten(),
-                    })
-                    .collect::<Vec<_>>()
-                    .into_boxed_slice(),
-            )
-        };
-        // Lower `dfdl:assert` statements, preserving evaluation kind, pre-compiled pattern
-        // regex, failure severity, and optional message.
-        let asserts = if props.asserts.is_empty() {
-            None
-        } else {
-            Some(
-                props
-                    .asserts
-                    .iter()
-                    .map(|a| LoweredAssert {
-                        test_kind: a.test_kind,
-                        test_expr: a.test_expr.clone(),
-                        compiled_regex: a.compiled_regex.clone(),
-                        failure_type: a.failure_type,
-                        message: a.message.clone(),
-                    })
-                    .collect::<Vec<_>>()
-                    .into_boxed_slice(),
-            )
-        };
-        // Lower optional `dfdl:discriminator` with its pre-compiled pattern regex if present.
-        let discriminator = props.discriminator.as_ref().map(|raw| {
-            Box::new(LoweredDiscriminator {
-                test_kind: props.discriminator_test_kind,
-                raw: raw.clone(),
-                regex: props.discriminator_regex.as_deref().cloned(),
-                message: props.discriminator_message.clone(),
-            })
-        });
-        Self {
-            has_pattern_discriminator: has_disc
-                && props.discriminator_test_kind == TestKind::Pattern,
-            has_expr_discriminator: has_disc
-                && props.discriminator_test_kind == TestKind::Expression,
-            has_pattern_asserts: props
-                .asserts
-                .iter()
-                .any(|a| a.test_kind == TestKind::Pattern),
-            has_expr_asserts: props
-                .asserts
-                .iter()
-                .any(|a| a.test_kind == TestKind::Expression),
-            has_set_variables: !props.set_variables_compiled.is_empty(),
-            has_new_variable_instances: !props.new_variable_instances_compiled.is_empty(),
-            // Expression IDs are bound after term lowering when the expression inventory is built.
-            discriminator_expr: None,
-            assert_exprs: Vec::new(),
-            set_vars,
-            nvi_vars,
-            asserts,
-            discriminator,
-        }
-    }
 
     /// Returns `true` when the term carries any `testKind="pattern"` discriminator or assert.
     ///
@@ -1098,4 +883,51 @@ impl StatementPlan {
             || self.has_set_variables
             || self.has_new_variable_instances
     }
+}
+
+/// Validates runtime distinctness for standard text numbers on a compiled SIR term (DFDL 1.0 §13.6.2).
+pub fn validate_runtime_text_standard_distinctness_for_term(
+    schema: &super::SemanticSchema,
+    term: &super::SemanticTerm,
+    dec_sep: Option<(&str, bool)>,
+    grp_sep: Option<(&str, bool)>,
+    exp_rep: Option<&str>,
+) -> crate::error::DFDLResult<()> {
+    use super::ExprOrigin;
+    use crate::schema::types::TextNumberRep;
+    let Some(tf) = term.text_format(schema) else {
+        return Ok(());
+    };
+    let has_dyn = schema
+        .term_expr_ast(term.id, ExprOrigin::DynamicProperty("textStandardDecimalSeparator"))
+        .is_some()
+        || schema
+            .term_expr_ast(term.id, ExprOrigin::DynamicProperty("textStandardGroupingSeparator"))
+            .is_some()
+        || schema
+            .term_expr_ast(term.id, ExprOrigin::DynamicProperty("textStandardExponentRep"))
+            .is_some();
+    if !has_dyn || tf.text_number_rep != TextNumberRep::Standard {
+        return Ok(());
+    }
+    let zero_reps: alloc::vec::Vec<alloc::string::String> = tf
+        .text_standard_zero_rep
+        .as_deref()
+        .map(|r| {
+            r.split_whitespace()
+                .map(crate::expr::properties::decode_dfdl_character_entities)
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    let eff_exp = exp_rep.unwrap_or("E");
+    crate::expr::properties::validate_text_standard_distinctness(
+        dec_sep,
+        grp_sep,
+        Some((eff_exp, tf.text_standard_exponent_rep.is_some())),
+        tf.text_standard_nan_rep.as_deref(),
+        tf.text_standard_infinity_rep.as_deref(),
+        &zero_reps,
+        term.framing.ignore_case,
+    )
 }

@@ -399,7 +399,7 @@ use dfdl_xml::{XmlEvent, XmlReader};
             dfdl_core::io::traits::BitOrder::MostSignificantBitFirst,
             dfdl_core::io::traits::ByteOrder::BigEndian,
         );
-        let mut parser = dfdl_core::kernel::ParserEngine::new(&schema, &mut reader);
+        let mut parser = dfdl_parser::ParserEngine::new(&schema, &mut reader);
         let doc = parser.parse_document().expect("parse BigInts");
         let root = doc.root.expect("root");
         // Helper to extract and format each child element's parsed simple value by local name.

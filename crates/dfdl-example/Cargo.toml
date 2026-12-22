@@ -8,6 +8,7 @@ license = "MIT OR Apache-2.0"
 
 [dependencies]
 dfdl-core = { path = "../dfdl-core", features = ["std"] }
+dfdl-parser = { path = "../dfdl-parser", features = ["std"] }
 dfdl-schema = { path = "../dfdl-schema" }
 
 [dev-dependencies]

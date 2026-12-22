@@ -421,20 +421,8 @@ define_dfdl_enum! {
     }
 }
 
-define_dfdl_enum! {
-    /// DFDL `binaryNumberCheckPolicy` property controlling strictness of packed/BCD sign nibble validation.
-    ///
-    /// # Normative References
-    ///
-    /// - [DFDL 1.0 §13.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570168) (Numbers with Binary Representation)
-    pub enum BinaryNumberCheckPolicy {
-        /// Lax sign nibble acceptance (e.g., accepts non-preferred sign nibbles when unambiguous).
-        #[default]
-        Lax => "lax",
-        /// Strict enforcement of configured packed sign codes and unsigned/zero rules.
-        Strict => "strict",
-    }
-}
+/// Re-exported from `dfdl_types` so `dfdl-io` codecs avoid depending on schema IR.
+pub use dfdl_types::BinaryNumberCheckPolicy;
 
 define_dfdl_enum! {
     /// DFDL `emptyElementParsePolicy` property determining whether an empty representation yields an empty value or absent element.

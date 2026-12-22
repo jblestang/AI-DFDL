@@ -15,7 +15,7 @@
 //! Provides a thin integration facade over the workspace crates:
 //! - [`dfdl_schema::SchemaCompiler`]: Compiles embedded DFDL XML Schemas into an immutable `SemanticSchema`,
 //!   resolving `<xs:include>` schema dependencies in memory where required (e.g., STANAG 5602 SIMPLE).
-//! - [`dfdl_core::ParserEngine`]: Executes compiled schema state machines over a `BitReader` backed by
+//! - [`dfdl_parser::ParserEngine`]: Executes compiled schema state machines over a `BitReader` backed by
 //!   a `SliceByteSource`, enforcing MSB-first big-endian framing and producing an `InfosetDocument`.
 //! - `infoset_to_xml`: Traverses the parsed `InfosetDocument` tree to emit escaped XML 1.0 text.
 //!
@@ -46,7 +46,7 @@ use dfdl_core::infoset::tree::{InfosetDocument, InfosetElement, InfosetNode};
 use dfdl_core::io::bitstream::BitReader;
 use dfdl_core::io::source::SliceByteSource;
 use dfdl_core::io::traits::{BitOrder, ByteOrder};
-use dfdl_core::kernel::ParserEngine;
+use dfdl_parser::ParserEngine;
 use dfdl_core::schema::SemanticSchema;
 use dfdl_schema::SchemaCompiler;
 

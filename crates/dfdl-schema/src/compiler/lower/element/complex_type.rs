@@ -56,10 +56,10 @@
 use alloc::vec::Vec;
 
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
-use dfdl_core::expr::PropertyStore;
+use dfdl_hir::properties::PropertyStore;
 use dfdl_core::infoset::value::DfdlValue;
-use dfdl_core::schema::builder::SchemaBuilder;
-use dfdl_core::schema::ir::CompiledType;
+use dfdl_hir::builder::SchemaBuilder;
+use dfdl_hir::ir::CompiledType;
 use dfdl_core::types::QName;
 
 use crate::compiler::lower::helpers::parse_element_default_value;

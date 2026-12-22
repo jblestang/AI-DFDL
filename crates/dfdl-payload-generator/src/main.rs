@@ -52,12 +52,44 @@ use std::net::Ipv4Addr;
 use std::path::Path;
 use std::process::ExitCode;
 
-use dfdl_example::compile_simple_schema;
 use dfdl_payload_generator::{
     stanag5602_wire_fixup, GenerationLimits, NetworkConfig, PayloadGenerator, SyntaxAnomaly,
     TransportProtocol,
 };
 use dfdl_schema::compiler::SchemaCompiler;
+
+/// Embedded NATO STANAG 5602 (SIMPLE) DFDL schema used when `--schema` is omitted.
+const STANAG5602_SIMPLE_DFDL_XSD: &str =
+    include_str!("../../dfdl-example/schemas/stanag5602_simple.dfdl.xsd");
+/// Embedded Link 16 / STANAG 5516 (TADIL J) schema referenced by `<xs:include>`.
+const LINK16_DFDL_XSD: &str = include_str!("../../dfdl-example/schemas/link16.dfdl.xsd");
+/// Embedded STANAG 5602 Control & Management schema referenced by `<xs:include>`.
+const STANAG5602_CONTROL_DFDL_XSD: &str =
+    include_str!("../../dfdl-example/schemas/stanag5602_control.dfdl.xsd");
+
+/// Compiles the built-in STANAG 5602 (SIMPLE) schema using in-memory `<xs:include>` resolution
+/// so the CLI tool does not take a production dependency on the `dfdl-example` crate.
+fn compile_simple_schema(
+    root_element: Option<&str>,
+) -> dfdl_core::DFDLResult<dfdl_core::schema::SemanticSchema> {
+    let compiler = SchemaCompiler::new();
+    let root = root_element.unwrap_or("SimplePacket");
+    compiler.compile_str_with_resolver_and_root(
+        STANAG5602_SIMPLE_DFDL_XSD,
+        |loc: &str| {
+            if loc == "link16.dfdl.xsd" || loc.ends_with("/link16.dfdl.xsd") {
+                Some(String::from(LINK16_DFDL_XSD))
+            } else if loc == "stanag5602_control.dfdl.xsd"
+                || loc.ends_with("/stanag5602_control.dfdl.xsd")
+            {
+                Some(String::from(STANAG5602_CONTROL_DFDL_XSD))
+            } else {
+                None
+            }
+        },
+        Some(root),
+    )
+}
 
 /// Prints the CLI usage banner, supported options, defaults, and examples to `stdout`.
 ///

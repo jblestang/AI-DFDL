@@ -424,8 +424,6 @@ impl CompiledZonedPattern {
     /// Populated `CompiledZonedPattern` with `req_digits >= 1`, `digit_slots >= req_digits`,
     /// sign placement flags, `V`/`P` scaling counts, and any pattern-derived rounding increment.
     fn from_pest_pair(root: pest::iterators::Pair<'_, Rule>) -> Self {
-        use crate::kernel::shared::rounding::pattern_increment;
-
         let mut is_leading = false;
         let mut is_trailing = false;
         // Tracks whether the numeric body has been visited so `+` before vs. after is distinguished.
@@ -2265,6 +2263,17 @@ impl CompiledNumberPattern {
 
 /// Unit tests covering strict grammar compilation, all 4 pad positions, body kinds,
 /// zoned validation, escaped/unclosed quotes, lenient parsing, and exact SDE messages.
+/// Extracts a pattern-implied decimal rounding increment from integer and fractional
+/// ICU subpattern slices when any digit `'1'..='9'` is present (DFDL 1.0 §13.6).
+pub fn pattern_increment(int_pat: &str, frac_pat: &str) -> Option<String> {
+    let ip: String = int_pat.chars().filter(char::is_ascii_digit).collect();
+    let fp: String = frac_pat.chars().filter(char::is_ascii_digit).collect();
+    if !ip.bytes().chain(fp.bytes()).any(|b| (b'1'..=b'9').contains(&b)) {
+        return None;
+    }
+    Some(alloc::format!("{}.{}", if ip.is_empty() { "0" } else { &ip }, fp))
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {

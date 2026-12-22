@@ -7,7 +7,8 @@ use dfdl_core::io::bitstream::{BitReader, BitWriter};
 use dfdl_core::io::sink::VecByteSink;
 use dfdl_core::io::source::SliceByteSource;
 use dfdl_core::io::traits::{BitOrder, ByteOrder};
-use dfdl_core::kernel::{ParserEngine, UnparserEngine};
+use dfdl_parser::ParserEngine;
+use dfdl_unparser::UnparserEngine;
 use dfdl_core::schema::semantic::{BoundExprOp, FixedBinaryIneligibilityReason, SemanticTermKind};
 use dfdl_core::schema::SemanticSchema;
 use dfdl_schema::SchemaCompiler;
@@ -627,7 +628,7 @@ fn w08_aligned_slice_be_le_bcd_lookahead_and_mid_error_position() -> Result<(), 
 
 #[test]
 fn w09_lookahead_variants_padchar_ascii_and_pattern_peek_parity() -> Result<(), String> {
-    use dfdl_core::kernel::validator::{PortableValidator, ValidatorConfig, ValidatorPlan};
+    use dfdl_validator::{PortableValidator, ValidatorConfig, ValidatorPlan};
 
     // 1. CompiledLookAheadDispatch across fn:string + custom prefix, non-zero offset, 16-bit, 4-bit, key_ranges, EOF.
     let xsd_la = r#"<?xml version="1.0" encoding="UTF-8"?>

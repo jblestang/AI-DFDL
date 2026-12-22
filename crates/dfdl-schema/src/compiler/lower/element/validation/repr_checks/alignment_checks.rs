@@ -57,7 +57,7 @@ use alloc::vec::Vec;
 
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::expr::PropertyKey;
-use dfdl_core::schema::ir::{CompiledType, ResolvedProperties};
+use dfdl_hir::ir::{CompiledType, ResolvedProperties};
 
 use crate::compiler::SchemaCompiler;
 use crate::xsd_ast::XsdElement;
@@ -205,7 +205,7 @@ impl SchemaCompiler<'_> {
                                     if let Some(len) = resolved_props.length {
                                         // Convert `length` to bits according to `lengthUnits` (bytes scale by 8).
                                         let bits = match resolved_props.length_units {
-                                            dfdl_core::schema::ir::LengthUnits::Bits => len,
+                                            dfdl_core::schema::types::LengthUnits::Bits => len,
                                             _ => len.saturating_mul(8),
                                         };
                                         // Guard `1u128 << bits` against shift overflow when `bits >= 127`.
@@ -251,7 +251,7 @@ impl SchemaCompiler<'_> {
                                 if let Some(len) = resolved_props.length {
                                     // Normalize length to bits (`LengthUnits::Bytes` multiplies by 8).
                                     let bits = match resolved_props.length_units {
-                                        dfdl_core::schema::ir::LengthUnits::Bits => len,
+                                        dfdl_core::schema::types::LengthUnits::Bits => len,
                                         _ => len.saturating_mul(8),
                                     };
                                     // Avoid shifting `u128` by 127+ bits; check `val < 2^bits`.
@@ -268,8 +268,8 @@ impl SchemaCompiler<'_> {
                     }
                     // When both resolved reps are concrete integer values, they must be distinct so parsing is unambiguous.
                     if let (
-                        dfdl_core::schema::ir::BinaryBooleanRep::Value(t),
-                        dfdl_core::schema::ir::BinaryBooleanRep::Value(f),
+                        dfdl_core::schema::types::BinaryBooleanRep::Value(t),
+                        dfdl_core::schema::types::BinaryBooleanRep::Value(f),
                     ) = (
                         resolved_props.binary_boolean_true_rep(),
                         resolved_props.binary_boolean_false_rep(),
@@ -303,16 +303,8 @@ impl SchemaCompiler<'_> {
                             "Schema Definition Error: Property textBooleanFalseRep is not defined.",
                         ));
                     }
-                    // Inspect `lengthKind` and `textPadKind` to determine if uniform-length enforcement applies.
-                    // Unspecified `lengthKind` defaults to `"delimited"`, and `textPadKind` defaults to `"none"`.
                     // Note: only unpadded `explicit`-length text booleans require identical token widths;
                     // padded or delimited booleans allow distinct lengths across `trueRep`/`falseRep` tokens.
-                    let len_kind = elem_scope
-                        .get_property(PropertyKey::LengthKind)
-                        .unwrap_or("delimited");
-                    let pad_kind = elem_scope
-                        .get_property(PropertyKey::TextPadKind)
-                        .unwrap_or("none");
                     if let (Some(tr), Some(fr)) = (true_rep, false_rep) {
                         // Parse both properties to catch unterminated DFDL `{...` expressions before literal checks.
                         let tr_syn = dfdl_core::expr::PropertySyntax::parse(tr);
@@ -372,7 +364,10 @@ impl SchemaCompiler<'_> {
                             }
                             // Per DFDL 1.0 §13.10, with `lengthKind="explicit"` and `textPadKind="none"`,
                             // all true/false tokens must have identical length in the declared `lengthUnits`.
-                            if len_kind == "explicit" && pad_kind == "none" {
+                            // Read canonical `resolved_props` so defaults match `dfdl-hir`.
+                            if resolved_props.length_kind == dfdl_core::schema::types::LengthKind::Explicit
+                                && resolved_props.text_pad_kind == dfdl_core::schema::types::TextPadKind::None
+                            {
                                 // Default `lengthUnits` for text elements is `"bytes"`.
                                 let len_units = elem_scope
                                     .get_property(PropertyKey::LengthUnits)
@@ -441,7 +436,7 @@ impl SchemaCompiler<'_> {
                             n > 0
                                 && n <= (1usize << 30)
                                 && (resolved_props.alignment_units
-                                    != dfdl_core::schema::ir::AlignmentUnits::Bytes
+                                    != dfdl_core::schema::types::AlignmentUnits::Bytes
                                     || n.is_power_of_two())
                         });
                         if !valid_align {
@@ -493,7 +488,7 @@ impl SchemaCompiler<'_> {
         if matches!(compiled_type, CompiledType::Simple(_))
             && resolved_props.input_value_calc_prop.is_none()
             && !enc_is_expr
-            && resolved_props.representation == dfdl_core::schema::ir::Representation::Text
+            && resolved_props.representation == dfdl_core::schema::types::Representation::Text
             && enc_forbids_lsbf
             && resolved_props.bit_order == dfdl_core::io::traits::BitOrder::LeastSignificantBitFirst
         {
@@ -595,12 +590,12 @@ impl SchemaCompiler<'_> {
         // Byte-unit alignments (`AlignmentUnits::Bytes`) are omitted here because byte multiples (>= 8 bits)
         // are handled separately or already exceed 8-bit encodings; UTF-16/32 byte-unit checks live elsewhere.
         if matches!(compiled_type, CompiledType::Simple(_))
-            && resolved_props.representation == dfdl_core::schema::ir::Representation::Text
+            && resolved_props.representation == dfdl_core::schema::types::Representation::Text
             && resolved_props.input_value_calc_prop.is_none()
             && resolved_props.rep_type().is_none()
             && resolved_props.rep_simple_type().is_none()
-            && resolved_props.alignment_units == dfdl_core::schema::ir::AlignmentUnits::Bits
-            && resolved_props.alignment_kind != dfdl_core::schema::ir::AlignmentKind::Manual
+            && resolved_props.alignment_units == dfdl_core::schema::types::AlignmentUnits::Bits
+            && resolved_props.alignment_kind != dfdl_core::schema::types::AlignmentKind::Manual
             && resolved_props.encoding.char_bits().is_none()
         {
             // Query the encoding's required alignment granularity in bits (8, 16, or 32).
@@ -621,7 +616,7 @@ impl SchemaCompiler<'_> {
         }
 
         // Validate `textNumberPattern` pad specifiers on text-encoded numeric simple elements.
-        if resolved_props.representation == dfdl_core::schema::ir::Representation::Text
+        if resolved_props.representation == dfdl_core::schema::types::Representation::Text
             && matches!(compiled_type, CompiledType::Simple(ref st) if st.is_numeric())
         {
             if let Some(pat) = resolved_props.text_number_pattern() {

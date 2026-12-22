@@ -1,0 +1,17 @@
+[package]
+name = "dfdl-types"
+version = "0.1.0"
+edition = "2021"
+authors = ["DFDL Engine Developers"]
+description = "Shared #![no_std] DFDL error, limits, identifier, offset, and panic-free utility foundation"
+license = "MIT OR Apache-2.0"
+
+[features]
+default = []
+std = ["dfdl-xml/std"]
+
+[dependencies]
+dfdl-xml = { path = "../dfdl-xml", default-features = false }
+
+[lints]
+workspace = true

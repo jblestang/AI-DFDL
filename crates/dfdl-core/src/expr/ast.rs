@@ -391,7 +391,8 @@ impl ExprAst {
     /// - [DFDL 1.0 §18.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570220)
     /// - [DFDL 1.0 §18.5.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570224)
     #[must_use]
-    pub(crate) fn has_variable_or_property_ref(&self) -> bool {
+    #[doc(hidden)]
+    pub fn has_variable_or_property_ref(&self) -> bool {
         match self {
             // Direct variable reference (`$var` or `$ns:var`).
             Self::Variable(_) => true,

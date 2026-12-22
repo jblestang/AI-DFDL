@@ -49,7 +49,8 @@ use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 /// # Normative References
 /// - [DFDL 1.0 §6.3.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570074)
 /// - [DFDL 1.0 §19](https://daffodil.apache.org/docs/dfdl/#_Toc62570229)
-pub(crate) fn is_valid_dfdl_regex(pat: &str) -> bool {
+#[doc(hidden)]
+pub fn is_valid_dfdl_regex(pat: &str) -> bool {
     crate::pattern::is_valid_dfdl_regex(pat)
 }
 
@@ -122,7 +123,8 @@ pub(crate) fn is_string_literal_property(key: &str) -> bool {
 ///
 /// # Normative References
 /// - [DFDL 1.0 §6.3.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570073)
-pub(crate) fn property_allows_expressions(key: &str) -> bool {
+#[doc(hidden)]
+pub fn property_allows_expressions(key: &str) -> bool {
     // Strip property namespace prefix consistently with the property key registry.
     let norm_key = crate::expr::properties::keys::strip_property_prefix(key);
     norm_key == "delimiter"
@@ -341,7 +343,8 @@ pub(crate) fn property_disallows_character_classes(key: &str) -> bool {
 /// # Normative References
 /// - [DFDL 1.0 §6.3.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570072)
 /// - [DFDL 1.0 §6.3.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570073)
-pub(crate) fn validate_dfdl_property_entities(key: &str, value: &str) -> DFDLResult<()> {
+#[doc(hidden)]
+pub fn validate_dfdl_property_entities(key: &str, value: &str) -> DFDLResult<()> {
     // Non-string-literal properties (enums, integers, QNames, etc.) do not use DFDL entities.
     if !is_string_literal_property(key) {
         return Ok(());
@@ -384,7 +387,7 @@ pub(crate) fn validate_dfdl_property_entities(key: &str, value: &str) -> DFDLRes
 ///
 /// # Normative References
 /// - [DFDL 1.0 §6.3.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570072)
-pub(crate) fn validate_dfdl_property_entities_evaluated(key: &str, literal: &str) -> DFDLResult<()> {
+pub fn validate_dfdl_property_entities_evaluated(key: &str, literal: &str) -> DFDLResult<()> {
     validate_dfdl_property_entities_evaluated_inner(key, literal, true)
 }
 
@@ -597,7 +600,7 @@ fn validate_dfdl_property_entities_evaluated_inner(
     if key.trim_start_matches("dfdl:") == "separator"
         && literal
             .split_whitespace()
-            .any(crate::kernel::shared::delimiters::delim_token_matches_empty)
+            .any(super::entity_parser::is_empty_matching_delim_token)
     {
         return Err(DFDLError::new_static(
             DFDLErrorKind::SchemaDefinition,
@@ -1132,7 +1135,7 @@ pub fn eq_ignore_case(a: &str, b: &str) -> bool {
 ///
 /// # Normative References
 /// - [DFDL 1.0 §13.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570165)
-pub(crate) fn decode_and_validate_runtime_number_prop(
+pub fn decode_and_validate_runtime_number_prop(
     prop_name: &str,
     raw: &str,
     require_single_char: bool,
@@ -1154,53 +1157,6 @@ pub(crate) fn decode_and_validate_runtime_number_prop(
         return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
     }
     Ok(decoded)
-}
-
-/// Returns `true` when fixed-length `textBooleanTrueRep` and `textBooleanFalseRep` tokens must
-/// have equal lengths under DFDL 1.0 §13.9.
-///
-/// Equal length is required whenever `lengthKind` is `explicit` or `implicit` and padding and
-/// trimming are not both active (i.e., either `textPadKind == None` or `textTrimKind == None`).
-///
-/// # Arguments
-/// - `framing`: Semantic `FramingPlan` holding the resolved `length_kind`, `text_pad_kind`,
-///   and `text_trim_kind` for the boolean element.
-///
-/// # Returns
-/// `true` if all `textBooleanTrueRep` and `textBooleanFalseRep` tokens must share the same length.
-///
-/// # Normative References
-/// - [DFDL 1.0 §13.9](https://daffodil.apache.org/docs/dfdl/#_Toc62570171)
-pub(crate) fn text_boolean_requires_equal_length_from_framing(
-    framing: &crate::schema::semantic::FramingPlan,
-) -> bool {
-    matches!(
-        framing.length_kind,
-        crate::schema::common::LengthKind::Explicit | crate::schema::common::LengthKind::Implicit
-    ) && (framing.text_pad_kind == crate::schema::common::TextPadKind::None
-        || framing.text_trim_kind == crate::schema::common::TextTrimKind::None)
-}
-
-/// Test-only helper equivalent to `text_boolean_requires_equal_length_from_framing` operating
-/// directly on schema IR `ResolvedProperties`.
-///
-/// # Arguments
-/// - `props`: Resolved schema IR properties for a boolean element.
-///
-/// # Returns
-/// `true` when `length_kind` is `Explicit` or `Implicit` and padding/trimming are not both active.
-///
-/// # Normative References
-/// - [DFDL 1.0 §13.9](https://daffodil.apache.org/docs/dfdl/#_Toc62570171)
-#[cfg(test)]
-pub(crate) fn text_boolean_requires_equal_length(
-    props: &crate::schema::ir::ResolvedProperties,
-) -> bool {
-    matches!(
-        props.length_kind,
-        crate::schema::ir::LengthKind::Explicit | crate::schema::ir::LengthKind::Implicit
-    ) && (props.text_pad_kind == crate::schema::ir::TextPadKind::None
-        || props.text_trim_kind == crate::schema::ir::TextTrimKind::None)
 }
 
 /// Validates and decodes `textBooleanTrueRep` and `textBooleanFalseRep` token lists (DFDL §13.9).
@@ -1232,7 +1188,7 @@ pub(crate) fn text_boolean_requires_equal_length(
 ///
 /// # Normative References
 /// - [DFDL 1.0 §13.9](https://daffodil.apache.org/docs/dfdl/#_Toc62570171)
-pub(crate) fn validate_and_decode_text_boolean_reps(
+pub fn validate_and_decode_text_boolean_reps(
     true_raw: Option<&str>,
     false_raw: Option<&str>,
     ignore_case: bool,

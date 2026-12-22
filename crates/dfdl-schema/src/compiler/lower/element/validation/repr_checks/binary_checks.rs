@@ -49,7 +49,7 @@ use alloc::vec::Vec;
 
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::expr::PropertyKey;
-use dfdl_core::schema::ir::{CompiledType, ResolvedProperties};
+use dfdl_hir::ir::{CompiledType, ResolvedProperties};
 
 use crate::compiler::SchemaCompiler;
 use crate::xsd_ast::XsdElement;
@@ -81,7 +81,7 @@ use crate::xsd_ast::XsdElement;
 ///
 /// - [DFDL 1.0 §13.7.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570169) (`dfdl:binaryPackedSignCodes` syntax and valid nibble sets)
 /// - [DFDL 1.0 §13.10](https://daffodil.apache.org/docs/dfdl/#_Toc62570172) (Packed decimal sign nibble semantics)
-pub(super) fn validate_binary_packed_sign_codes(elem_scope: &dfdl_core::expr::PropertyScope<'_>) -> DFDLResult<()> {
+pub(super) fn validate_binary_packed_sign_codes(elem_scope: &dfdl_hir::properties::PropertyScope<'_>) -> DFDLResult<()> {
     // Require `dfdl:binaryPackedSignCodes` to be defined somewhere in the element's property scope.
     let Some(sign_codes) = elem_scope.get_property(PropertyKey::BinaryPackedSignCodes) else {
         return Err(DFDLError::new_static(
@@ -158,7 +158,7 @@ impl SchemaCompiler<'_> {
             ..
         } = *args;
         // Pass 1: Binary IEEE-754 floating-point invariants (`xs:float` = 32 bits, `xs:double` = 64 bits).
-        if resolved_props.representation == dfdl_core::schema::ir::Representation::Binary {
+        if resolved_props.representation == dfdl_core::schema::types::Representation::Binary {
             if let CompiledType::Simple(ref st) = compiled_type {
                 // Binary floating-point types have fixed IEEE-754 widths and cannot use runtime length expressions.
                 if (*st == dfdl_core::infoset::DfdlSimpleType::Float
@@ -173,13 +173,13 @@ impl SchemaCompiler<'_> {
                     return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
                 }
                 // Under `lengthKind="explicit"`, convert static length to bits and verify IEEE-754 precision widths.
-                if resolved_props.length_kind == dfdl_core::schema::ir::LengthKind::Explicit {
+                if resolved_props.length_kind == dfdl_core::schema::types::LengthKind::Explicit {
                     if let Some(explicit_len) = resolved_props.length {
                         // Scale `Bytes` and `Characters` by 8 bits using saturation to prevent `usize` overflow.
                         let bits = match resolved_props.length_units {
-                            dfdl_core::schema::ir::LengthUnits::Bits => explicit_len,
-                            dfdl_core::schema::ir::LengthUnits::Bytes
-                            | dfdl_core::schema::ir::LengthUnits::Characters => {
+                            dfdl_core::schema::types::LengthUnits::Bits => explicit_len,
+                            dfdl_core::schema::types::LengthUnits::Bytes
+                            | dfdl_core::schema::types::LengthUnits::Characters => {
                                 explicit_len.saturating_mul(8)
                             }
                         };
@@ -207,8 +207,8 @@ impl SchemaCompiler<'_> {
         }
 
         // Pass 2: Packed / BCD / IBM-4690 binary decimal invariants (`binary_number_rep != Binary`).
-        if resolved_props.representation == dfdl_core::schema::ir::Representation::Binary
-            && resolved_props.binary_number_rep != dfdl_core::schema::ir::BinaryNumberRep::Binary
+        if resolved_props.representation == dfdl_core::schema::types::Representation::Binary
+            && resolved_props.binary_number_rep != dfdl_core::schema::types::BinaryNumberRep::Binary
         {
             if let CompiledType::Simple(ref st) = compiled_type {
                 // Only non-floating numeric simple types are governed by packed/BCD digit rules.
@@ -220,7 +220,7 @@ impl SchemaCompiler<'_> {
                     )
                 {
                     // BCD has no sign nibble, so only unsigned integer types and `xs:decimal` are permitted.
-                    if resolved_props.binary_number_rep == dfdl_core::schema::ir::BinaryNumberRep::Bcd {
+                    if resolved_props.binary_number_rep == dfdl_core::schema::types::BinaryNumberRep::Bcd {
                         // Signed types (`xs:byte`, `xs:short`, `xs:int`, `xs:long`, `xs:integer`) cannot use BCD.
                         match st {
                             dfdl_core::infoset::DfdlSimpleType::Decimal
@@ -239,7 +239,7 @@ impl SchemaCompiler<'_> {
                                 return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
                             }
                         }
-                    } else if resolved_props.binary_number_rep == dfdl_core::schema::ir::BinaryNumberRep::Packed {
+                    } else if resolved_props.binary_number_rep == dfdl_core::schema::types::BinaryNumberRep::Packed {
                         // Standard packed decimal requires valid `dfdl:binaryPackedSignCodes` in scope;
                         // `Ibm4690Packed` uses fixed sign conventions and does not read that property.
                         validate_binary_packed_sign_codes(elem_scope)?;
@@ -248,7 +248,7 @@ impl SchemaCompiler<'_> {
                     // Framing, length, and alignment checks apply only to physical elements (not `inputValueCalc`).
                     if resolved_props.input_value_calc_prop.is_none() {
                         // Packed/BCD formats lack a fixed default width, so `lengthKind="implicit"` is illegal.
-                        if resolved_props.length_kind == dfdl_core::schema::ir::LengthKind::Implicit {
+                        if resolved_props.length_kind == dfdl_core::schema::types::LengthKind::Implicit {
                             let msg = alloc::format!(
                                 "Schema Definition Error: lengthKind='implicit' is not allowed with packed binary formats on element '{}'",
                                 elem.name.local_name
@@ -257,7 +257,7 @@ impl SchemaCompiler<'_> {
                         }
 
                         // Dynamic/runtime length expressions cannot be statically checked; skip when `None`.
-                        if resolved_props.length_units == dfdl_core::schema::ir::LengthUnits::Bits {
+                        if resolved_props.length_units == dfdl_core::schema::types::LengthUnits::Bits {
                             if let Some(len) = resolved_props.length {
                                 // A 0-bit packed/BCD field cannot contain any digits or trailing sign nibble.
                                 if len == 0 {
@@ -277,7 +277,7 @@ impl SchemaCompiler<'_> {
                                     return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
                                 }
                             }
-                        } else if resolved_props.length_kind == dfdl_core::schema::ir::LengthKind::Explicit
+                        } else if resolved_props.length_kind == dfdl_core::schema::types::LengthKind::Explicit
                             && resolved_props.length == Some(0)
                         {
                             // Non-bit units (`Bytes`/`Characters`) are automatically multiples of 4 bits, but `0` is still invalid.
@@ -290,7 +290,7 @@ impl SchemaCompiler<'_> {
 
                         // Byte/character-aligned elements already satisfy 4-bit alignment since 1 byte = 8 bits.
                         // Bit-unit alignment for packed/BCD elements must fall on a 4-bit nibble boundary.
-                        if resolved_props.alignment_units == dfdl_core::schema::ir::AlignmentUnits::Bits
+                        if resolved_props.alignment_units == dfdl_core::schema::types::AlignmentUnits::Bits
                             && !resolved_props.alignment.is_multiple_of(4)
                         {
                             let msg = alloc::format!(
@@ -306,8 +306,8 @@ impl SchemaCompiler<'_> {
         }
 
         // Pass 3: Twos-complement fixed-width binary integer bit-length checks (`binary_number_rep == Binary`).
-        if resolved_props.representation == dfdl_core::schema::ir::Representation::Binary
-            && resolved_props.binary_number_rep == dfdl_core::schema::ir::BinaryNumberRep::Binary
+        if resolved_props.representation == dfdl_core::schema::types::Representation::Binary
+            && resolved_props.binary_number_rep == dfdl_core::schema::types::BinaryNumberRep::Binary
         {
             if let CompiledType::Simple(ref st) = compiled_type {
                 // Classify fixed-width signed vs. unsigned XSD integer types (arbitrary-precision `Integer` is excluded).
@@ -325,7 +325,7 @@ impl SchemaCompiler<'_> {
 
                 // Only statically explicit lengths can be validated against per-type bit-width bounds at compile time.
                 if (is_signed_int || is_unsigned_int)
-                    && resolved_props.length_kind == dfdl_core::schema::ir::LengthKind::Explicit
+                    && resolved_props.length_kind == dfdl_core::schema::types::LengthKind::Explicit
                 {
                     // Prefer the pre-resolved integer `length`; otherwise extract a constant integer literal
                     // or trivial `{N}` expression from `length_expr_str()`.
@@ -349,9 +349,9 @@ impl SchemaCompiler<'_> {
                     if let Some(len) = const_len {
                         // Convert the resolved length to bits (`Bytes` and `Characters` both denote 8-bit units).
                         let bit_len = match resolved_props.length_units {
-                            dfdl_core::schema::ir::LengthUnits::Bits => len,
-                            dfdl_core::schema::ir::LengthUnits::Bytes
-                            | dfdl_core::schema::ir::LengthUnits::Characters => {
+                            dfdl_core::schema::types::LengthUnits::Bits => len,
+                            dfdl_core::schema::types::LengthUnits::Bytes
+                            | dfdl_core::schema::types::LengthUnits::Characters => {
                                 len.saturating_mul(8)
                             }
                         };

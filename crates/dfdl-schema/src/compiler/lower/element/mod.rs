@@ -62,12 +62,11 @@ mod type_resolution;
 pub(in crate::compiler::lower) mod validation;
 
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
-use dfdl_core::expr::{PropertyScope, PropertyStore};
+use dfdl_hir::properties::{PropertyScope, PropertyStore};
 use dfdl_core::infoset::value::DfdlSimpleType;
-use dfdl_core::schema::builder::SchemaBuilder;
-use dfdl_core::schema::ir::{
-    CompiledElement, CompiledType, NodeId, TermKind,
-};
+use dfdl_hir::builder::SchemaBuilder;
+use dfdl_core::schema::types::{NodeId};
+use dfdl_hir::ir::{CompiledElement, CompiledType, TermKind};
 
 use super::LowerRecursionState;
 use crate::compiler::SchemaCompiler;
@@ -113,7 +112,7 @@ pub(super) struct ResolvedValidationArgs<'a> {
     pub(super) compiled_type: &'a CompiledType,
     /// Compiled `dfdl:prefixLengthType` descriptor when `lengthKind="prefixed"` (and not computed
     /// via `inputValueCalc`), or `None` otherwise.
-    pub(super) direct_prefix_desc: Option<dfdl_core::schema::ir::PrefixLengthDescriptor>,
+    pub(super) direct_prefix_desc: Option<dfdl_core::schema::common::PrefixLengthDescriptor>,
     /// Whether `dfdl:calendarPattern` was specified directly on the element/type rather than only
     /// inherited from a surrounding format scope.
     pub(super) elem_has_direct_pat: bool,
@@ -319,6 +318,13 @@ impl SchemaCompiler<'_> {
             for warn in elem_warnings {
                 builder.add_warning(warn);
             }
+            // Enforce GFD.240 §10 required-property presence when `StrictDfdl10` policy is active.
+            self.validate_strict_required_element_properties(
+                elem,
+                &compiled_type,
+                &meta.effective_elem_props,
+                &resolved_props,
+            )?;
 
             // Materialize any `fixed` attribute on simple-typed elements (preferring the global
             // target's `fixed_value` over a local ref's if both exist).

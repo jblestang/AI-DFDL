@@ -2167,7 +2167,7 @@ fn test_missing_explicit_root_returns_schema_definition_error() {
         let beta_root = compiled_beta.get_term(compiled_beta.root_element_id());
         assert!(matches!(
             beta_root.map(|t| &t.kind),
-            Some(dfdl_core::schema::ir::TermKind::Element(el)) if el.name.local_name == "beta"
+            Some(dfdl_hir::ir::TermKind::Element(el)) if el.name.local_name == "beta"
         ));
     }
 
@@ -2183,7 +2183,7 @@ fn test_missing_explicit_root_returns_schema_definition_error() {
         let default_root = compiled_default.get_term(compiled_default.root_element_id());
         assert!(matches!(
             default_root.map(|t| &t.kind),
-            Some(dfdl_core::schema::ir::TermKind::Element(el)) if el.name.local_name == "alpha"
+            Some(dfdl_hir::ir::TermKind::Element(el)) if el.name.local_name == "alpha"
         ));
     }
 }

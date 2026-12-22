@@ -66,7 +66,7 @@ use crate::schema::types::{BinaryBooleanRep, TextJustification};
 /// - [DFDL 1.0 §11.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570140) (`dfdl:bitOrder`)
 #[inline]
 #[must_use]
-pub(crate) const fn effective_int_byte_order_parse(
+pub const fn effective_int_byte_order_parse(
     byte_order: ByteOrder,
     bit_order: BitOrder,
 ) -> ByteOrder {
@@ -104,7 +104,7 @@ pub(crate) const fn effective_int_byte_order_parse(
 /// - [DFDL 1.0 §11.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570140) (`dfdl:bitOrder`)
 #[inline]
 #[must_use]
-pub(crate) const fn needs_byte_swap_unparse(
+pub const fn needs_byte_swap_unparse(
     byte_order: ByteOrder,
     bit_order: BitOrder,
 ) -> bool {
@@ -132,7 +132,7 @@ pub(crate) const fn needs_byte_swap_unparse(
 /// - [DFDL 1.0 §13.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570168) (`binaryNumberRep="binary"`)
 #[inline]
 #[must_use]
-pub(crate) fn sign_extend(val: u64, bits: usize) -> i64 {
+pub fn sign_extend(val: u64, bits: usize) -> i64 {
     // 0-bit, 1-bit, and >= 64-bit values require no upper sign-bit replication.
     if bits <= 1 || bits >= 64 {
         val as i64
@@ -172,7 +172,7 @@ pub(crate) fn sign_extend(val: u64, bits: usize) -> i64 {
 /// - [DFDL 1.0 §13.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570168) (`binaryNumberRep="binary"`)
 #[inline]
 #[must_use]
-pub(crate) fn decode_binary_standard_int_bits(
+pub fn decode_binary_standard_int_bits(
     raw_u64: u64,
     simple_type: DfdlSimpleType,
     bits: usize,
@@ -223,7 +223,7 @@ pub(crate) fn decode_binary_standard_int_bits(
 /// - [DFDL 1.0 §13.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570168) (`binaryNumberRep="binary"`)
 #[inline]
 #[must_use]
-pub(crate) fn extract_binary_int_raw_u64(val: &DfdlValue) -> Option<u64> {
+pub fn extract_binary_int_raw_u64(val: &DfdlValue) -> Option<u64> {
     match val {
         // Cast narrow signed integers to equal-width unsigned first to avoid upper sign-bit bleed.
         DfdlValue::Byte(v) => Some(u64::from(*v as u8)),
@@ -256,7 +256,7 @@ pub(crate) fn extract_binary_int_raw_u64(val: &DfdlValue) -> Option<u64> {
 /// - [DFDL 1.0 §13.8](https://daffodil.apache.org/docs/dfdl/#_Toc62570170) (`binaryFloatRep="ieee"`)
 #[inline]
 #[must_use]
-pub(crate) const fn reorder_float32_bits_parse(raw_u32: u32, int_byte_order: ByteOrder) -> u32 {
+pub const fn reorder_float32_bits_parse(raw_u32: u32, int_byte_order: ByteOrder) -> u32 {
     match int_byte_order {
         // Big-endian bits already match IEEE-754 MSB-to-LSB layout.
         ByteOrder::BigEndian => raw_u32,
@@ -281,7 +281,7 @@ pub(crate) const fn reorder_float32_bits_parse(raw_u32: u32, int_byte_order: Byt
 /// - [DFDL 1.0 §13.8](https://daffodil.apache.org/docs/dfdl/#_Toc62570170) (`binaryFloatRep="ieee"`)
 #[inline]
 #[must_use]
-pub(crate) const fn reorder_float64_bits_parse(raw_u64: u64, int_byte_order: ByteOrder) -> u64 {
+pub const fn reorder_float64_bits_parse(raw_u64: u64, int_byte_order: ByteOrder) -> u64 {
     match int_byte_order {
         // Big-endian bits already match IEEE-754 MSB-to-LSB layout.
         ByteOrder::BigEndian => raw_u64,
@@ -306,7 +306,7 @@ pub(crate) const fn reorder_float64_bits_parse(raw_u64: u64, int_byte_order: Byt
 /// - [DFDL 1.0 §13.8](https://daffodil.apache.org/docs/dfdl/#_Toc62570170) (`binaryFloatRep="ieee"`)
 #[inline]
 #[must_use]
-pub(crate) const fn encode_ieee_float32_bits(f: f32, needs_byte_swap: bool) -> u32 {
+pub const fn encode_ieee_float32_bits(f: f32, needs_byte_swap: bool) -> u32 {
     let raw = f.to_bits();
     // Reverse octets only for MSBF + LittleEndian; LSBF swaps during bit emission.
     if needs_byte_swap {
@@ -332,7 +332,7 @@ pub(crate) const fn encode_ieee_float32_bits(f: f32, needs_byte_swap: bool) -> u
 /// - [DFDL 1.0 §13.8](https://daffodil.apache.org/docs/dfdl/#_Toc62570170) (`binaryFloatRep="ieee"`)
 #[inline]
 #[must_use]
-pub(crate) const fn encode_ieee_float64_bits(d: f64, needs_byte_swap: bool) -> u64 {
+pub const fn encode_ieee_float64_bits(d: f64, needs_byte_swap: bool) -> u64 {
     let raw = d.to_bits();
     // Reverse octets only for MSBF + LittleEndian; LSBF swaps during bit emission.
     if needs_byte_swap {
@@ -367,7 +367,7 @@ pub(crate) const fn encode_ieee_float64_bits(d: f64, needs_byte_swap: bool) -> u
 ///
 /// - [DFDL 1.0 §13.10](https://daffodil.apache.org/docs/dfdl/#_Toc62570172) (`binaryBooleanTrueRep` and `binaryBooleanFalseRep`)
 #[inline]
-pub(crate) fn validate_binary_boolean_rep(
+pub fn validate_binary_boolean_rep(
     rep: BinaryBooleanRep,
     bits: usize,
 ) -> DFDLResult<Option<u64>> {
@@ -421,7 +421,7 @@ pub(crate) fn validate_binary_boolean_rep(
 ///
 /// - [DFDL 1.0 §13.10](https://daffodil.apache.org/docs/dfdl/#_Toc62570172) (Binary Boolean Properties)
 #[inline]
-pub(crate) fn decode_binary_boolean_bits(
+pub fn decode_binary_boolean_bits(
     raw_u64: u64,
     bits: usize,
     int_byte_order: ByteOrder,
@@ -479,7 +479,7 @@ pub(crate) fn decode_binary_boolean_bits(
 /// - [DFDL 1.0 §13.10](https://daffodil.apache.org/docs/dfdl/#_Toc62570172) (Binary Boolean Properties)
 #[inline]
 #[must_use]
-pub(crate) const fn encode_binary_boolean_bits(
+pub const fn encode_binary_boolean_bits(
     b: bool,
     bits: usize,
     true_rep: Option<u64>,
@@ -537,7 +537,7 @@ pub(crate) const fn encode_binary_boolean_bits(
 ///
 /// - [DFDL 1.0 §11.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570134) (`dfdl:encoding` and `dfdl:encodingErrorPolicy`)
 #[inline]
-pub(crate) fn decode_fixed_ascii_bytes(bytes: &[u8], replace_invalid: bool) -> DFDLResult<String> {
+pub fn decode_fixed_ascii_bytes(bytes: &[u8], replace_invalid: bool) -> DFDLResult<String> {
     if bytes.is_ascii() {
         // Pure 7-bit ASCII is valid UTF-8 by construction; copy into an owned String.
         core::str::from_utf8(bytes).map(String::from).map_err(|_| {
@@ -571,7 +571,7 @@ pub(crate) fn decode_fixed_ascii_bytes(bytes: &[u8], replace_invalid: bool) -> D
 ///
 /// - [DFDL 1.0 §13.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570160) (`textTrimKind`, `textStringJustification`, `textStringPadCharacter`)
 #[inline]
-pub(crate) fn trim_fixed_ascii_slice(
+pub fn trim_fixed_ascii_slice(
     bytes: &[u8],
     trim_pad_byte: Option<u8>,
     justification: TextJustification,
@@ -654,7 +654,7 @@ pub(crate) fn trim_fixed_ascii_slice(
 /// - [DFDL 1.0 §11.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570134) (`dfdl:encodingErrorPolicy`)
 /// - [DFDL 1.0 §13.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570160) (`textTrimKind`, `textStringJustification`, `textStringPadCharacter`)
 #[inline]
-pub(crate) fn decode_fixed_ascii_bytes_trimmed(
+pub fn decode_fixed_ascii_bytes_trimmed(
     bytes: &[u8],
     replace_invalid: bool,
     trim_pad_byte: Option<u8>,
@@ -686,7 +686,7 @@ pub(crate) fn decode_fixed_ascii_bytes_trimmed(
 ///
 /// - [DFDL 1.0 §13.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570160) (`textPadKind`, `textStringJustification`, `textStringPadCharacter`)
 #[inline]
-pub(crate) fn encode_fixed_ascii_padded(
+pub fn encode_fixed_ascii_padded(
     dst: &mut [u8],
     s: &str,
     pad_byte: Option<u8>,
@@ -750,7 +750,7 @@ pub(crate) fn encode_fixed_ascii_padded(
 /// - [DFDL 1.0 §13.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570168) (`binaryNumberRep="binary"`)
 #[inline]
 #[must_use]
-pub(crate) fn decode_aligned_int_slice(
+pub fn decode_aligned_int_slice(
     bytes: &[u8],
     simple_type: DfdlSimpleType,
     byte_order: ByteOrder,
@@ -823,7 +823,7 @@ pub(crate) fn decode_aligned_int_slice(
 /// - [DFDL 1.0 §13.10](https://daffodil.apache.org/docs/dfdl/#_Toc62570172) (Binary Boolean Properties)
 #[inline]
 #[must_use]
-pub(crate) fn decode_aligned_raw_u64(bytes: &[u8], byte_order: ByteOrder) -> Option<u64> {
+pub fn decode_aligned_raw_u64(bytes: &[u8], byte_order: ByteOrder) -> Option<u64> {
     match (bytes, byte_order) {
         // 1-byte value zero-extends regardless of byte order.
         (&[b0], _) => Some(u64::from(b0)),
@@ -866,7 +866,7 @@ pub(crate) fn decode_aligned_raw_u64(bytes: &[u8], byte_order: ByteOrder) -> Opt
 /// - [DFDL 1.0 §11.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570139) (`dfdl:byteOrder`)
 /// - [DFDL 1.0 §13.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570168) (`binaryNumberRep="binary"`)
 #[inline]
-pub(crate) fn encode_aligned_int_slice(
+pub fn encode_aligned_int_slice(
     dst: &mut [u8],
     raw_u64: u64,
     byte_order: ByteOrder,
@@ -1002,7 +1002,7 @@ fn read_bcd_byte(byte: u8) -> Option<(u8, u8)> {
 ///
 /// - [DFDL 1.0 §13.11.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570174) (Calendar Pattern Syntax)
 /// - [DFDL 1.0 §13.13](https://daffodil.apache.org/docs/dfdl/#_Toc62570177) (`binaryCalendarRep="bcd"`, `calendarCenturyStart`)
-pub(crate) fn decode_bcd_layout_strict(
+pub fn decode_bcd_layout_strict(
     layout: &crate::schema::semantic::BcdNumericLayout,
     bytes: &[u8],
 ) -> DFDLResult<DfdlValue> {
@@ -1346,7 +1346,7 @@ fn validate_binary_datetime_parts(
 /// # Returns
 ///
 /// `true` if `dst` matches `layout.byte_len` and all BCD slots were encoded; `false` otherwise.
-pub(crate) fn encode_bcd_layout_parts(
+pub fn encode_bcd_layout_parts(
     layout: &crate::schema::semantic::BcdNumericLayout,
     parts: (u16, u8, u8, u8, u8, u8),
     dst: &mut [u8],
@@ -1427,7 +1427,7 @@ pub(crate) fn encode_bcd_layout_parts(
     true
 }
 
-pub(crate) fn encode_bcd_layout(
+pub fn encode_bcd_layout(
     layout: &crate::schema::semantic::BcdNumericLayout,
     val: &DfdlValue,
     dst: &mut [u8],
@@ -1467,7 +1467,7 @@ pub(crate) fn encode_bcd_layout(
 ///
 /// Mirrors [`encode_bcd_layout`] with zero heap allocation, resolving `DateRaw`/`TimeRaw`/
 /// `DateTimeRaw` spans against `bytes_slab`.
-pub(crate) fn encode_bcd_layout_arena(
+pub fn encode_bcd_layout_arena(
     layout: &crate::schema::semantic::BcdNumericLayout,
     val: &crate::infoset::ArenaValue,
     bytes_slab: &[u8],
@@ -1512,4 +1512,37 @@ pub(crate) fn encode_bcd_layout_arena(
     };
 
     encode_bcd_layout_parts(layout, parts, dst)
+}
+
+
+/// Converts an integer `ArenaValue` into a non-negative `usize` for array `occursCount` checks.
+pub fn arena_value_to_usize(val: crate::infoset::ArenaValue) -> Option<usize> {
+    let signed: i64 = match val {
+        crate::infoset::ArenaValue::Int(v) => i64::from(v),
+        crate::infoset::ArenaValue::Long(v) => v,
+        crate::infoset::ArenaValue::Short(v) => i64::from(v),
+        crate::infoset::ArenaValue::Byte(v) => i64::from(v),
+        crate::infoset::ArenaValue::UnsignedInt(v) => i64::from(v),
+        crate::infoset::ArenaValue::UnsignedShort(v) => i64::from(v),
+        crate::infoset::ArenaValue::UnsignedByte(v) => i64::from(v),
+        crate::infoset::ArenaValue::UnsignedLong(v) => i64::try_from(v).ok()?,
+        _ => return None,
+    };
+    usize::try_from(signed).ok()
+}
+
+/// Extracts optional integer `true`/`false` representations from `BinaryBooleanRep` pairs.
+pub fn extract_bool_reps(
+    true_rep: crate::schema::types::BinaryBooleanRep,
+    false_rep: crate::schema::types::BinaryBooleanRep,
+) -> (Option<u64>, Option<u64>) {
+    let t = match true_rep {
+        crate::schema::types::BinaryBooleanRep::Value(v) => u64::try_from(v).ok(),
+        _ => None,
+    };
+    let f = match false_rep {
+        crate::schema::types::BinaryBooleanRep::Value(v) => u64::try_from(v).ok(),
+        _ => None,
+    };
+    (t, f)
 }

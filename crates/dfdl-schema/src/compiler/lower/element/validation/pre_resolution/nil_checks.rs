@@ -37,9 +37,10 @@
 //! - [DFDL 1.0 §17](https://daffodil.apache.org/docs/dfdl/#_Toc62570212) (Calculated value properties: `inputValueCalc`)
 
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
-use dfdl_core::expr::{PropertyKey, PropertyScope, PropertyStore};
+use dfdl_core::expr::{PropertyKey};
+use dfdl_hir::properties::{PropertyScope, PropertyStore};
 use dfdl_core::infoset::value::DfdlSimpleType;
-use dfdl_core::schema::ir::CompiledType;
+use dfdl_hir::ir::CompiledType;
 
 use crate::compiler::SchemaCompiler;
 use crate::xsd_ast::XsdElement;
@@ -183,8 +184,13 @@ impl SchemaCompiler<'_> {
                 }
             }
             // `nilKind="literalCharacter"` requires a bounded/non-delimited length (incompatible with `delimited` or `pattern`).
-            // Default `lengthKind` when unspecified in pre-resolution properties is `"delimited"`.
-            let lk = effective_elem_props.get_property("lengthKind").unwrap_or("delimited");
+            // Infer fallback `lengthKind` consistently with `dfdl-core::expr::properties::resolution::length`.
+            let default_lk = if effective_elem_props.get_property("length").is_some() {
+                "explicit"
+            } else {
+                "implicit"
+            };
+            let lk = effective_elem_props.get_property("lengthKind").unwrap_or(default_lk);
             if nil_kind == "literalCharacter" {
                 // Repeating a single nil fill character across the content length is undefined when length is delimited or regex-matched.
                 if lk == "delimited" || lk == "pattern" {

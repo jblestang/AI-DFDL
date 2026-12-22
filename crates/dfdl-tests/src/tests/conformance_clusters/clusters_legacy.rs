@@ -6,7 +6,7 @@
 //!
 //! 1. **Inline synthetic schema and bitstream tests** (`test_unsupported_types_and_formatters_cluster`
 //!    and `test_other_parse_errors_cluster`) that compile compact DFDL schemas
-//!    via `dfdl_schema::SchemaCompiler` and drive `dfdl_core::kernel::ParserEngine`
+//!    via `dfdl_schema::SchemaCompiler` and drive `dfdl_parser::ParserEngine`
 //!    over `BitReader<SliceByteSource>` to check infoset values directly.
 //! 2. **Targeted TDML regressions** (`test_debug_text_boolean_ignore_case` through
 //!    `test_pua_infoset_chars`) that parse official Daffodil `.tdml` suites via
@@ -88,7 +88,7 @@ use super::*;
         use dfdl_core::io::bitstream::BitReader;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::ParserEngine;        use dfdl_schema::SchemaCompiler;
+        use dfdl_parser::ParserEngine;        use dfdl_schema::SchemaCompiler;
 
         // 1. IBM 4690 Packed Decimal roundtrip codec across multiple values
         // Covers zero, single-digit, multi-digit, negative, and 7-digit signed values.
@@ -333,7 +333,7 @@ use super::*;
         use dfdl_core::io::bitstream::BitReader;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::ParserEngine;        use dfdl_schema::SchemaCompiler;
+        use dfdl_parser::ParserEngine;        use dfdl_schema::SchemaCompiler;
 
         // Shared compiler instance reused across the five synthetic sub-schemas.
         let compiler = SchemaCompiler::new();

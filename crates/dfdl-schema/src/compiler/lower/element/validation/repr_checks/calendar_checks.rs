@@ -85,7 +85,7 @@ use alloc::vec::Vec;
 
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::expr::PropertyKey;
-use dfdl_core::schema::ir::{CompiledType, ResolvedProperties};
+use dfdl_hir::ir::{CompiledType, ResolvedProperties};
 
 use crate::compiler::SchemaCompiler;
 use crate::xsd_ast::XsdElement;
@@ -173,7 +173,6 @@ impl SchemaCompiler<'_> {
     ) -> DFDLResult<()> {
         // Unpack the borrowed validation context needed across calendar and numeric checks.
         let crate::compiler::lower::element::ResolvedValidationArgs {
-            parent_props,
             effective_elem_props,
             elem_scope,
             compiled_type,
@@ -362,7 +361,7 @@ impl SchemaCompiler<'_> {
                                 // Non-`'S'` pattern letter resets the fractional-second run counter.
                                 s_count = 0;
                             }
-                            if resolved_props.representation == dfdl_core::schema::ir::Representation::Binary {
+                            if resolved_props.representation == dfdl_core::schema::types::Representation::Binary {
                                 // Validate binary calendar pattern once cleanly outside the per-character loop below.
                             }
                             // Enforce type-specific pattern restrictions per DFDL §13.11:
@@ -407,7 +406,7 @@ impl SchemaCompiler<'_> {
         // 4. Reject non-decimal `dfdl:textStandardBase` (`!= 10`) on text floating-point and decimal types.
         // Per DFDL §13.6, alternative radices (e.g., base 2, 8, 16) apply only to integer text numbers.
         if resolved_props.text_standard_base != 10
-            && resolved_props.representation == dfdl_core::schema::ir::Representation::Text
+            && resolved_props.representation == dfdl_core::schema::types::Representation::Text
         {
             if let CompiledType::Simple(ref st) = compiled_type {
                 match st {
@@ -448,7 +447,7 @@ impl SchemaCompiler<'_> {
         }
 
         // 5 & 6. Validate binary calendar representation constraints (epoch-based and packed/BCD).
-        if resolved_props.representation == dfdl_core::schema::ir::Representation::Binary {
+        if resolved_props.representation == dfdl_core::schema::types::Representation::Binary {
             if let CompiledType::Simple(ref st) = compiled_type {
                 // Epoch-based `binaryMilliseconds` counts milliseconds from `binaryCalendarEpoch` and
                 // represents a full timestamp, so it is disallowed on date-only and time-only types.
@@ -457,7 +456,7 @@ impl SchemaCompiler<'_> {
                     dfdl_core::infoset::DfdlSimpleType::Date
                         | dfdl_core::infoset::DfdlSimpleType::Time
                 ) && resolved_props.binary_calendar_rep()
-                    == dfdl_core::schema::ir::BinaryCalendarRep::BinaryMilliseconds
+                    == dfdl_core::schema::types::BinaryCalendarRep::BinaryMilliseconds
                 {
                     let msg = alloc::format!(
                         "Schema Definition Error: binaryCalendarRep='binaryMilliseconds' is not allowed on element '{}' of type date/time",
@@ -473,7 +472,7 @@ impl SchemaCompiler<'_> {
                     dfdl_core::infoset::DfdlSimpleType::Date
                         | dfdl_core::infoset::DfdlSimpleType::Time
                 ) && resolved_props.binary_calendar_rep()
-                    == dfdl_core::schema::ir::BinaryCalendarRep::BinarySeconds
+                    == dfdl_core::schema::types::BinaryCalendarRep::BinarySeconds
                 {
                     let msg = alloc::format!(
                         "Schema Definition Error: binaryCalendarRep='binarySeconds' is not allowed with type {}",
@@ -487,21 +486,21 @@ impl SchemaCompiler<'_> {
                 if *st == dfdl_core::infoset::DfdlSimpleType::DateTime
                     && matches!(
                         resolved_props.binary_calendar_rep(),
-                        dfdl_core::schema::ir::BinaryCalendarRep::BinarySeconds
-                            | dfdl_core::schema::ir::BinaryCalendarRep::BinaryMilliseconds
+                        dfdl_core::schema::types::BinaryCalendarRep::BinarySeconds
+                            | dfdl_core::schema::types::BinaryCalendarRep::BinaryMilliseconds
                     )
                 {
                     // Distinguish 32-bit seconds from 64-bit milliseconds epoch encoding.
                     let is_sec = resolved_props.binary_calendar_rep()
-                        == dfdl_core::schema::ir::BinaryCalendarRep::BinarySeconds;
+                        == dfdl_core::schema::types::BinaryCalendarRep::BinarySeconds;
                     // DFDL §13.13: `binarySeconds` is a 32-bit signed integer; `binaryMilliseconds` is 64-bit.
                     let expected_bits = if is_sec { 32 } else { 64 };
                     let rep_str = if is_sec { "binarySeconds" } else { "binaryMilliseconds" };
                     // Epoch integers have fixed wire widths and cannot use prefixed or regex-pattern length kinds.
                     if matches!(
                         resolved_props.length_kind,
-                        dfdl_core::schema::ir::LengthKind::Prefixed
-                            | dfdl_core::schema::ir::LengthKind::Pattern
+                        dfdl_core::schema::types::LengthKind::Prefixed
+                            | dfdl_core::schema::types::LengthKind::Pattern
                     ) {
                         let msg = alloc::format!(
                             "Schema Definition Error: binaryCalendarRep='{}' cannot use lengthKind='{:?}' on element '{}'",
@@ -523,7 +522,7 @@ impl SchemaCompiler<'_> {
                         // Scale non-bit units (Bytes / Characters) to bits using saturating multiplication.
                         let bits = match resolved_props.length_units {
                             // Bit lengths map 1:1.
-                            dfdl_core::schema::ir::LengthUnits::Bits => explicit_len,
+                            dfdl_core::schema::types::LengthUnits::Bits => explicit_len,
                             // Byte and character units map to 8-bit octets via saturating multiplication.
                             _ => explicit_len.saturating_mul(8),
                         };
@@ -549,21 +548,21 @@ impl SchemaCompiler<'_> {
                     )
                     && matches!(
                         resolved_props.binary_calendar_rep(),
-                        dfdl_core::schema::ir::BinaryCalendarRep::Packed
-                            | dfdl_core::schema::ir::BinaryCalendarRep::Bcd
-                            | dfdl_core::schema::ir::BinaryCalendarRep::Ibm4690Packed
+                        dfdl_core::schema::types::BinaryCalendarRep::Packed
+                            | dfdl_core::schema::types::BinaryCalendarRep::Bcd
+                            | dfdl_core::schema::types::BinaryCalendarRep::Ibm4690Packed
                     )
                 {
                     // Map the resolved enum variant back to the canonical DFDL property value for diagnostics
                     // and downstream `validate_binary_calendar_pattern` error messages.
                     let rep_name = match resolved_props.binary_calendar_rep() {
-                        dfdl_core::schema::ir::BinaryCalendarRep::Packed => "packed",
-                        dfdl_core::schema::ir::BinaryCalendarRep::Ibm4690Packed => "ibm4690Packed",
+                        dfdl_core::schema::types::BinaryCalendarRep::Packed => "packed",
+                        dfdl_core::schema::types::BinaryCalendarRep::Ibm4690Packed => "ibm4690Packed",
                         _ => "bcd",
                     };
                     // BCD/packed calendar lengths depend on the data layout and cannot default to `lengthKind="implicit"`;
                     // require either a non-implicit `lengthKind` or an explicit `length` / `length` expression.
-                    if resolved_props.length_kind == dfdl_core::schema::ir::LengthKind::Implicit
+                    if resolved_props.length_kind == dfdl_core::schema::types::LengthKind::Implicit
                         && resolved_props.length.is_none()
                         && resolved_props.length_expr_str().is_none()
                     {
@@ -592,9 +591,9 @@ impl SchemaCompiler<'_> {
                         // Convert explicit length into bits according to `resolved_props.length_units`.
                         let bits = match resolved_props.length_units {
                             // Bit lengths map 1:1 without scaling.
-                            dfdl_core::schema::ir::LengthUnits::Bits => explicit_len,
+                            dfdl_core::schema::types::LengthUnits::Bits => explicit_len,
                             // Byte lengths scale by 8 bits per byte using saturating arithmetic.
-                            dfdl_core::schema::ir::LengthUnits::Bytes => {
+                            dfdl_core::schema::types::LengthUnits::Bytes => {
                                 explicit_len.saturating_mul(8)
                             }
                             // Fallback for any remaining length unit (e.g., Characters): scale by 8 bits.
@@ -612,19 +611,17 @@ impl SchemaCompiler<'_> {
                         }
                     }
 
-                    // Resolve `calendarPatternKind` across element and parent property stores to validate
-                    // that explicit binary calendar patterns contain only digit-producing pattern tokens.
-                    let cal_pat_kind = effective_elem_props.resolve_property(Some(parent_props), "calendarPatternKind", "implicit");
+                    // Validate that explicit binary calendar patterns contain only digit-producing pattern tokens.
                     // Only explicit binary packed/BCD patterns require binary digit-token validation;
                     // implicit patterns or missing pattern strings are not validated here.
                     if resolved_props.representation
-                        == dfdl_core::schema::ir::Representation::Binary
-                        && cal_pat_kind == "explicit"
+                        == dfdl_core::schema::types::Representation::Binary
+                        && resolved_props.calendar_pattern_kind_explicit()
                         && matches!(
                             resolved_props.binary_calendar_rep(),
-                            dfdl_core::schema::ir::BinaryCalendarRep::Packed
-                                | dfdl_core::schema::ir::BinaryCalendarRep::Bcd
-                                | dfdl_core::schema::ir::BinaryCalendarRep::Ibm4690Packed
+                            dfdl_core::schema::types::BinaryCalendarRep::Packed
+                                | dfdl_core::schema::types::BinaryCalendarRep::Bcd
+                                | dfdl_core::schema::types::BinaryCalendarRep::Ibm4690Packed
                         )
                     {
                         if let Some(pat) = resolved_props.calendar_pattern_str() {

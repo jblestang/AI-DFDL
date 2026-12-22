@@ -63,7 +63,7 @@ use crate::infoset::{DfdlSimpleType, DfdlValue};
 /// # Normative References
 ///
 /// - [DFDL 1.0 §5.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570057) — Simple Types
-pub(crate) fn dfdl_value_type_name(val: &DfdlValue) -> &'static str {
+pub fn dfdl_value_type_name(val: &DfdlValue) -> &'static str {
     match val {
         // Textual scalar value.
         DfdlValue::String(_) => "String",
@@ -108,7 +108,7 @@ pub(crate) fn dfdl_value_type_name(val: &DfdlValue) -> &'static str {
 /// # Normative References
 ///
 /// - [DFDL 1.0 §5.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570057) — Simple Types
-pub(crate) fn dfdl_simple_type_name(st: &DfdlSimpleType) -> &'static str {
+pub fn dfdl_simple_type_name(st: &DfdlSimpleType) -> &'static str {
     match st {
         // String and signed fixed-width integer types.
         DfdlSimpleType::String => "String",
@@ -163,7 +163,7 @@ pub(crate) fn dfdl_simple_type_name(st: &DfdlSimpleType) -> &'static str {
 ///
 /// - [DFDL 1.0 §5.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570059) — Type Compatibility
 /// - [DFDL 1.0 §18.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570222) — Expression Evaluation
-pub(crate) fn validate_expression_result_coercion(raw: &DfdlValue, st: &DfdlSimpleType) -> DFDLResult<()> {
+pub fn validate_expression_result_coercion(raw: &DfdlValue, st: &DfdlSimpleType) -> DFDLResult<()> {
     let raw_name = dfdl_value_type_name(raw);
     let target_name = dfdl_simple_type_name(st);
     // Exact type match is always valid without promotion.
@@ -912,7 +912,7 @@ fn coerce_ivc_from_string(
 /// - [DFDL 1.0 §9.4.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570124) — Output Values (`outputValueCalc`)
 /// - [DFDL 1.0 §18.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570222) — Expression Evaluation
 /// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/)
-pub(crate) fn coerce_and_validate_ivc_value_with_positive(
+pub fn coerce_and_validate_ivc_value_with_positive(
     raw_val: &DfdlValue,
     st: &DfdlSimpleType,
     is_positive_int: bool,
@@ -1065,67 +1065,7 @@ pub(crate) fn coerce_and_validate_ivc_value_with_positive(
     }
 }
 
-/// Returns `true` when `s` is a valid XSD decimal lexical string (`[+-]?(\d+(\.\d*)?|\.\d+)`),
-/// optionally allowing scientific notation exponents (`[eE][+-]?\d+`).
-///
-/// Requires at least one ASCII digit in the mantissa (rejecting bare `"."`,
-/// `"+"`, or `"-"`), at most one `'.'` separator, and when `allow_exponent` is
-/// `true`, at least one ASCII digit after `'e'`/`'E'` and optional sign.
-///
-/// # Arguments
-///
-/// - `s`: Candidate lexical string (caller is responsible for trimming whitespace).
-/// - `allow_exponent`: Whether to permit an `[eE][+-]?\d+` scientific suffix.
-///
-/// # Returns
-///
-/// `true` if `s` conforms to the decimal (or scientific decimal) lexical grammar.
-///
-/// # Normative References
-///
-/// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/) — `decimal`
-pub(crate) fn is_valid_decimal_lexical(s: &str, allow_exponent: bool) -> bool {
-    // Strip optional leading sign; empty body (bare "+" or "-") is invalid.
-    let body = s.strip_prefix(['+', '-']).unwrap_or(s);
-    if body.is_empty() {
-        return false;
-    }
-    // Split optional scientific exponent suffix only when `allow_exponent` is enabled.
-    let (mantissa, exp_opt) = if allow_exponent {
-        match body.split_once(['e', 'E']) {
-            Some((m, e)) => (m, Some(e)),
-            None => (body, None),
-        }
-    } else {
-        (body, None)
-    };
-    let mut seen_dot = false;
-    let mut seen_digit = false;
-    // Scan mantissa ensuring only ASCII digits and at most one decimal point.
-    for &b in mantissa.as_bytes() {
-        if b == b'.' && !seen_dot {
-            seen_dot = true;
-        } else if b.is_ascii_digit() {
-            seen_digit = true;
-        } else {
-            // Reject second dot, whitespace, or any non-digit character.
-            return false;
-        }
-    }
-    // Reject sign/dot-only inputs such as "." or "+.".
-    if !seen_digit {
-        return false;
-    }
-    // Validate exponent part if an 'e'/'E' marker was present.
-    if let Some(exp) = exp_opt {
-        // Strip optional exponent sign; remaining digits must be non-empty ASCII digits.
-        let exp_digits = exp.strip_prefix(['+', '-']).unwrap_or(exp);
-        if exp_digits.is_empty() || !exp_digits.bytes().all(|b| b.is_ascii_digit()) {
-            return false;
-        }
-    }
-    true
-}
+pub use dfdl_infoset::value::is_valid_decimal_lexical;
 
 /// Returns `true` when `s` is a valid XSD integer lexical string (`[+-]?\d+`).
 ///
@@ -1314,52 +1254,7 @@ fn coerce_float_to_integer_decimal(
 /// # Normative References
 ///
 /// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/) — `decimal`
-fn canonicalize_decimal_str(raw: &str) -> Option<alloc::string::String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    // Extract optional sign prefix.
-    let (is_neg, rest) = if let Some(r) = trimmed.strip_prefix('-') {
-        (true, r)
-    } else if let Some(r) = trimmed.strip_prefix('+') {
-        (false, r)
-    } else {
-        (false, trimmed)
-    };
-    // Split around the first '.', ensuring all remaining bytes are ASCII digits.
-    let (int_raw, frac_raw) = match rest.find('.') {
-        Some(dot) => (rest.get(..dot)?, rest.get(dot.saturating_add(1)..)?),
-        None => (rest, ""),
-    };
-    if int_raw.is_empty() && frac_raw.is_empty() {
-        return None;
-    }
-    if !int_raw.bytes().all(|b| b.is_ascii_digit()) || !frac_raw.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    // Trim leading integer zeros and trailing fractional zeros to normalize scale.
-    let int_trimmed = int_raw.trim_start_matches('0');
-    let frac_trimmed = frac_raw.trim_end_matches('0');
-    let is_zero = int_trimmed.is_empty() && frac_trimmed.is_empty();
-    let mut out = alloc::string::String::new();
-    // Preserve minus sign only for strictly non-zero magnitudes ("-0.0" -> "0").
-    if is_neg && !is_zero {
-        out.push('-');
-    }
-    // Ensure a leading "0" when all integer digits were stripped (e.g. ".5" -> "0.5").
-    if int_trimmed.is_empty() {
-        out.push('0');
-    } else {
-        out.push_str(int_trimmed);
-    }
-    // Omit '.' completely when no non-zero fractional digits remain.
-    if !frac_trimmed.is_empty() {
-        out.push('.');
-        out.push_str(frac_trimmed);
-    }
-    Some(out)
-}
+use crate::schema::common::canonicalize_decimal_str;
 
 /// Parses a single literal `occursStopValue` or `nilValue` token into a typed `DfdlValue`
 /// matching `st`, rejecting tokens that fail to parse cleanly for non-string types.
@@ -1385,7 +1280,7 @@ fn canonicalize_decimal_str(raw: &str) -> Option<alloc::string::String> {
 /// - [DFDL 1.0 §13.15](https://daffodil.apache.org/docs/dfdl/#_Toc62570179) — Nil Literal Values
 /// - [DFDL 1.0 §16.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570199) — Occurs Stop Value
 /// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/)
-pub(crate) fn parse_typed_literal_token_with_positive(
+pub fn parse_typed_literal_token_with_positive(
     decoded_token: &str,
     st: DfdlSimpleType,
     is_positive_int: bool,
@@ -1508,7 +1403,7 @@ pub(crate) fn parse_typed_literal_token_with_positive(
 /// - [DFDL 1.0 §13.14](https://daffodil.apache.org/docs/dfdl/#_Toc62570178) — Nil Value Processing
 /// - [DFDL 1.0 §13.15](https://daffodil.apache.org/docs/dfdl/#_Toc62570179) — Nil Literal Values
 #[inline]
-pub(crate) fn effective_nil_representation_term(
+pub fn effective_nil_representation_term(
     simple_type: Option<DfdlSimpleType>,
     rep: crate::schema::types::Representation,
 ) -> crate::schema::types::Representation {
@@ -1599,7 +1494,7 @@ fn literal_nil_char_byte_width(
 /// - [DFDL 1.0 §12.3.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570152) — `dfdl:lengthUnits`
 /// - [DFDL 1.0 §13.15](https://daffodil.apache.org/docs/dfdl/#_Toc62570179) — Nil Literal Values
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn literal_character_repeat_count_term(
+pub fn literal_character_repeat_count_term(
     explicit_len: Option<usize>,
     simple_type: Option<DfdlSimpleType>,
     term: &crate::schema::semantic::SemanticTerm,
@@ -1656,7 +1551,7 @@ pub(crate) fn literal_character_repeat_count_term(
 /// - [DFDL 1.0 §12.3.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570152) — `dfdl:lengthUnits`
 /// - [DFDL 1.0 §13.15](https://daffodil.apache.org/docs/dfdl/#_Toc62570179) — Nil Literal Values
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn literal_character_repeat_count_core(
+pub fn literal_character_repeat_count_core(
     explicit_len: Option<usize>,
     eff_rep: crate::schema::types::Representation,
     length_kind: crate::schema::types::LengthKind,
@@ -1742,81 +1637,7 @@ pub(crate) fn literal_character_repeat_count_core(
 ///
 /// - [DFDL 1.0 §13.15](https://daffodil.apache.org/docs/dfdl/#_Toc62570179) — Nil Literal Values
 /// - [DFDL 1.0 §16.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570199) — Occurs Stop Value
-pub(crate) fn dfdl_values_logically_equal(
-    lhs: &DfdlValue,
-    rhs: &DfdlValue,
-    st: DfdlSimpleType,
-    ignore_case: bool,
-) -> bool {
-    match st {
-        // String comparison borrows existing String variants or formats non-string values.
-        DfdlSimpleType::String => {
-            let ls = match lhs {
-                DfdlValue::String(s) => alloc::borrow::Cow::Borrowed(s.as_str()),
-                other => alloc::borrow::Cow::Owned(alloc::format!("{}", other)),
-            };
-            let rs = match rhs {
-                DfdlValue::String(s) => alloc::borrow::Cow::Borrowed(s.as_str()),
-                other => alloc::borrow::Cow::Owned(alloc::format!("{}", other)),
-            };
-            if ignore_case {
-                crate::kernel::shared::delimiters::eq_unicode_ignore_case(ls.as_ref(), rs.as_ref())
-            } else {
-                ls.as_ref() == rs.as_ref()
-            }
-        }
-        // Arbitrary-precision decimal/integer comparison via minimal canonical forms.
-        DfdlSimpleType::Decimal
-        | DfdlSimpleType::Integer
-        | DfdlSimpleType::NonNegativeInteger => {
-            let ls = alloc::format!("{}", lhs);
-            let rs = alloc::format!("{}", rhs);
-            // Fall back to raw lexical equality only if either operand is non-decimal.
-            match (canonicalize_decimal_str(&ls), canonicalize_decimal_str(&rs)) {
-                (Some(a), Some(b)) => a == b,
-                _ => ls == rs,
-            }
-        }
-        // IEEE-754 comparison treats NaN == NaN as logically equal for nil/stop matching.
-        DfdlSimpleType::Float | DfdlSimpleType::Double => {
-            // Widen floats and integers into `f64` so cross-type numeric literals compare uniformly.
-            let lf = match lhs {
-                DfdlValue::Float(v) => Some(f64::from(*v)),
-                DfdlValue::Double(v) => Some(*v),
-                other => other.as_i128().map(|n| n as f64),
-            };
-            let rf = match rhs {
-                DfdlValue::Float(v) => Some(f64::from(*v)),
-                DfdlValue::Double(v) => Some(*v),
-                other => other.as_i128().map(|n| n as f64),
-            };
-            match (lf, rf) {
-                // Note: `+0.0 == -0.0` in IEEE-754 and `NaN == NaN` holds for literal matching.
-                (Some(a), Some(b)) => a == b || (a.is_nan() && b.is_nan()),
-                _ => false,
-            }
-        }
-        // Exact boolean equality (different variants never match).
-        DfdlSimpleType::Boolean => match (lhs, rhs) {
-            (DfdlValue::Boolean(a), DfdlValue::Boolean(b)) => a == b,
-            _ => false,
-        },
-        // Byte-for-byte equality for hexBinary payloads.
-        DfdlSimpleType::HexBinary => match (lhs, rhs) {
-            (DfdlValue::HexBinary(a), DfdlValue::HexBinary(b)) => a == b,
-            _ => false,
-        },
-        // Calendar values compare via trimmed formatted lexical representations.
-        DfdlSimpleType::Date | DfdlSimpleType::Time | DfdlSimpleType::DateTime => {
-            alloc::format!("{}", lhs).trim() == alloc::format!("{}", rhs).trim()
-        }
-        // Fixed-width integers compare across widths using exact i128 values.
-        _ => match (lhs.as_i128(), rhs.as_i128()) {
-            (Some(a), Some(b)) => a == b,
-            _ => lhs == rhs,
-        },
-    }
-}
+pub use crate::schema::common::dfdl_values_logically_equal;
 
 /// Returns the implicit binary byte length used when `dfdl:nilKind="literalCharacter"` or
 /// `"literalValue"` is evaluated or serialized on a binary simple element without an explicit length (DFDL §13.15).
@@ -1840,7 +1661,7 @@ pub(crate) fn dfdl_values_logically_equal(
 ///
 /// - [DFDL 1.0 §12.3.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570151) — `dfdl:lengthKind` (`implicit`)
 /// - [DFDL 1.0 §13.15](https://daffodil.apache.org/docs/dfdl/#_Toc62570179) — Nil Literal Values
-pub(crate) fn implicit_binary_nil_bytes_term(
+pub fn implicit_binary_nil_bytes_term(
     st: DfdlSimpleType,
     term: &crate::schema::semantic::SemanticTerm,
     schema: &crate::schema::semantic::SemanticSchema,
@@ -1873,7 +1694,7 @@ pub(crate) fn implicit_binary_nil_bytes_term(
 ///
 /// - [DFDL 1.0 §12.3.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570151) — `dfdl:lengthKind` (`implicit`)
 /// - [DFDL 1.0 §13.15](https://daffodil.apache.org/docs/dfdl/#_Toc62570179) — Nil Literal Values
-pub(crate) fn implicit_binary_nil_bytes_core(
+pub fn implicit_binary_nil_bytes_core(
     st: DfdlSimpleType,
     bin_num_rep: crate::schema::types::BinaryNumberRep,
     hex_max_or_len: Option<usize>,
@@ -1937,7 +1758,7 @@ pub(crate) fn implicit_binary_nil_bytes_core(
 ///
 /// - [DFDL 1.0 §12.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570150) — Length of Elements
 /// - [DFDL 1.0 §18.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570222) — Expression Evaluation
-pub(crate) fn coerce_length_expr_value(val: &DfdlValue) -> DFDLResult<usize> {
+pub fn coerce_length_expr_value(val: &DfdlValue) -> DFDLResult<usize> {
     let make_err = |detail: &str| {
         DFDLError::new(
             DFDLErrorKind::SchemaDefinition,

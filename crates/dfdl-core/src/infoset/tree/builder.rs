@@ -35,7 +35,7 @@ use crate::infoset::state::ElementState;
 use crate::infoset::DfdlValue;
 use crate::limits::ResourceLimits;
 use crate::types::{InfosetPath, QName};
-use crate::util::try_push;
+use dfdl_types::util::try_push;
 
 use super::query::{bare_local_name, find_element_in_tree, find_elements_in_tree_impl, TreeLookupMode};
 use super::{InfosetDocument, InfosetElement, InfosetNode};

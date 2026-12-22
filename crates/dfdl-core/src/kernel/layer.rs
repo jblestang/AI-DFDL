@@ -535,7 +535,7 @@ pub fn get_global_registry() -> Option<Arc<LayerRegistry>> {
 /// Registers the test doubles from `layer_test_mocks.rs` (`twoByteSwap`,
 /// `bombOut`, `boundaryMark`, `checkDigit`, `IPv4Checksum`, `gzip`, `base64`,
 /// `stlOk1`, and `identityTransformed`) for unit and integration tests.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-helpers"))]
 fn build_test_layers() -> LayerRegistry {
     let mut reg = LayerRegistry::new();
     reg.register(Arc::new(test_mocks::MockTwoByteSwap));
@@ -551,21 +551,22 @@ fn build_test_layers() -> LayerRegistry {
 }
 
 /// Serialization mutex guarding tests that mutate `GLOBAL_REGISTRY_STATE`.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-helpers"))]
 static LAYER_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Acquires `LAYER_TEST_LOCK` to prevent concurrent unit tests from racing on
 /// the process-wide global registry.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-helpers"))]
 fn lock_registry_test() -> std::sync::MutexGuard<'static, ()> {
     LAYER_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-helpers"))]
 /// Initializes test mock layers when running internal `dfdl-core` tests.
 ///
 /// No-ops if either a global `registry` or a `default_init` callback has
 /// already been configured, preserving custom test setups.
+#[doc(hidden)]
 pub fn init_test_layers() {
     let _test_guard = lock_registry_test();
     let mut state = lock_registry_state();
@@ -577,7 +578,7 @@ pub fn init_test_layers() {
 }
 
 /// Internal mock layer implementations used by `dfdl-core` tests when `dfdl-layers` is absent.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-helpers"))]
 #[path = "layer_test_mocks.rs"]
 mod test_mocks;
 
@@ -709,180 +710,4 @@ mod tests {
         }
     }
 
-    /// Verifies end-to-end parser and unparser execution with a custom local
-    /// `LayerRegistry`, and confirms an explicit empty registry strictly
-    /// isolates an engine from globally registered layers.
-    #[test]
-    #[allow(clippy::unwrap_used)]
-    fn engines_with_layer_registry_support_custom_layers_and_isolate_from_globals() {
-        use crate::encoding::EncodingKind;
-        use crate::infoset::state::ElementState;
-        use crate::infoset::tree::{InfosetDocument, InfosetElement};
-        use crate::infoset::{DfdlSimpleType, DfdlValue};
-        use crate::io::bitstream::{BitReader, BitWriter};
-        use crate::io::sink::VecByteSink;
-        use crate::io::source::SliceByteSource;
-        use crate::io::traits::{BitOrder, ByteOrder};
-        use crate::kernel::{ParserEngine, UnparserEngine};
-        use crate::schema::builder::SchemaBuilder;
-        use crate::schema::ir::{
-            CompiledElement, CompiledSequence, CompiledType, DfdlProp, LengthKind, LengthUnits,
-            Representation, ResolvedProperties, TermKind,
-        };
-        use crate::types::QName;
-
-        /// Test layer performing bitwise `0xFF` inversion on transformed streams.
-        struct XorInvertLayer;
-        impl Layer for XorInvertLayer {
-            /// Returns `"xorInvert"` as the canonical layer identifier.
-            fn name(&self) -> &'static str {
-                "xorInvert"
-            }
-
-            /// Decodes every raw byte via XOR `0xFF` and consumes the full slice.
-            fn parse_wrap(
-                &self,
-                raw_bytes: &[u8],
-                _ctx: &mut LayerParseContext<'_>,
-            ) -> DFDLResult<LayerParseInput> {
-                let data: Vec<u8> = raw_bytes.iter().map(|b| b ^ 0xFF).collect();
-                let len = data.len();
-                Ok(LayerParseInput::Transformed {
-                    data,
-                    orig_byte_offsets: None,
-                    orig_consumed_bytes: Some(len),
-                    data_bit_limit: None,
-                })
-            }
-
-            /// Re-encodes buffered output bytes in place via XOR `0xFF`.
-            fn unparse_transform(
-                &self,
-                buffer: &mut Vec<u8>,
-                _ctx: &mut LayerUnparseContext<'_>,
-            ) -> DFDLResult<()> {
-                for b in buffer.iter_mut() {
-                    *b ^= 0xFF;
-                }
-                Ok(())
-            }
-        }
-
-        // Helper building a single-leaf `<root><lseq dfdlx:layer=...><val/></lseq></root>` schema
-        // where `val` is a 2-byte explicit-length ASCII string.
-        let build_layered_schema = |layer_name: &str| {
-            let mut b = SchemaBuilder::new();
-            let leaf = b
-                .add_term_with_props(
-                    QName::local("val"),
-                    TermKind::Element(CompiledElement {
-                        name: QName::local("val"),
-                        type_ir: CompiledType::Simple(DfdlSimpleType::String),
-                        min_occurs: 1,
-                        max_occurs: Some(1),
-                        is_nillable: false,
-                        default_value: None,
-                    }),
-                    ResolvedProperties {
-                        representation: Representation::Text,
-                        encoding: EncodingKind::Ascii,
-                        length_kind: LengthKind::Explicit,
-                        length_prop: Some(DfdlProp::Constant(2)),
-                        length_units: LengthUnits::Bytes,
-                        ..Default::default()
-                    },
-                )
-                .unwrap();
-            let mut lprops = ResolvedProperties::default();
-            lprops.ext_mut().layer = Some(layer_name.into());
-            let lseq = b
-                .add_term_with_props(
-                    QName::local("lseq"),
-                    TermKind::Sequence(CompiledSequence {
-                        members: alloc::vec![leaf],
-                    }),
-                    lprops,
-                )
-                .unwrap();
-            let root = b
-                .add_term_with_props(
-                    QName::local("root"),
-                    TermKind::Element(CompiledElement {
-                        name: QName::local("root"),
-                        type_ir: CompiledType::Complex(lseq),
-                        min_occurs: 1,
-                        max_occurs: Some(1),
-                        is_nillable: false,
-                        default_value: None,
-                    }),
-                    ResolvedProperties::default(),
-                )
-                .unwrap();
-            b.set_root(root);
-            b.build_semantic().unwrap()
-        };
-
-        // Helper building an infoset document `<root><val>{text}</val></root>` for unparsing.
-        let make_doc = |text: &str| {
-            let mut root = InfosetElement::complex(QName::local("root"));
-            root.try_add_child(crate::infoset::tree::InfosetNode::Element(
-                InfosetElement::simple(
-                    QName::local("val"),
-                    ElementState::Value(DfdlValue::String(text.into())),
-                ),
-            ))
-            .unwrap();
-            InfosetDocument::with_root(root)
-        };
-
-        // 1. Custom layer registered ONLY locally (never in global registry).
-        let custom_schema = build_layered_schema("xorInvert");
-        let mut custom_reg = LayerRegistry::new();
-        custom_reg.register(Arc::new(XorInvertLayer));
-
-        // Act & Assert (parse): wire bytes `['A'^0xFF, 'B'^0xFF]` decode to `"AB"`.
-        let wire = [b'A' ^ 0xFF, b'B' ^ 0xFF];
-        let mut reader = BitReader::new(
-            SliceByteSource::new(&wire),
-            BitOrder::MostSignificantBitFirst,
-            ByteOrder::BigEndian,
-        );
-        let parsed = ParserEngine::new(&custom_schema, &mut reader)
-            .with_layer_registry(&custom_reg)
-            .parse_document()
-            .unwrap();
-        let root = parsed.root.as_ref().unwrap();
-        let crate::infoset::tree::InfosetNode::Element(leaf_el) = root.children.first().unwrap();
-        assert_eq!(leaf_el.state, ElementState::Value(DfdlValue::String("AB".into())));
-
-        // Act & Assert (unparse): `"AB"` re-encodes back to the exact `0xFF`-XORed wire bytes.
-        let doc = make_doc("AB");
-        let mut writer = BitWriter::new(
-            VecByteSink::new(),
-            BitOrder::MostSignificantBitFirst,
-            ByteOrder::BigEndian,
-        );
-        UnparserEngine::new(&custom_schema, &mut writer)
-            .with_layer_registry(&custom_reg)
-            .unparse_document(&doc)
-            .unwrap();
-        assert_eq!(writer.sink().as_slice(), &wire);
-
-        // 2. Empty explicit registry strictly isolates engines from global layers (`twoByteSwap`).
-        let swap_schema = build_layered_schema("twoByteSwap");
-        let empty_reg = LayerRegistry::new();
-        let mut iso_writer = BitWriter::new(
-            VecByteSink::new(),
-            BitOrder::MostSignificantBitFirst,
-            ByteOrder::BigEndian,
-        );
-        let err = UnparserEngine::new(&swap_schema, &mut iso_writer)
-            .with_layer_registry(&empty_reg)
-            .unparse_document(&doc)
-            .unwrap_err();
-        // Global `twoByteSwap` is NOT visible to an engine given an explicit empty registry.
-        assert_eq!(err.kind, crate::error::DFDLErrorKind::SchemaDefinition);
-        assert!(err.message.as_str().contains("twoByteSwap"));
-        assert!(err.message.as_str().contains("not registered"));
-    }
 }

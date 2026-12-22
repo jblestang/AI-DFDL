@@ -53,7 +53,7 @@ use alloc::borrow::Cow;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-pub(crate) use crate::schema::semantic::PatternPadPos;
+pub use crate::schema::semantic::PatternPadPos;
 use crate::schema::semantic::{
     compute_dual_grouping_sizes, CompiledNumberPattern, NumberBodyKind,
 };
@@ -66,8 +66,9 @@ use crate::schema::types::TextTrimKind;
 /// 1. Raw suffix substring after the numeric body (excluding any `AfterSuffix` `*<pad_char>`).
 /// 2. Optional `(primary, secondary)` integer grouping intervals if `,` appears in the body.
 /// 3. Optional `(pad_char, PatternPadPos)` describing `*<pad_char>` placement and character.
-#[cfg(test)]
-pub(crate) type PatternAffixes<'a> =
+#[cfg(any(test, feature = "test-helpers"))]
+#[doc(hidden)]
+pub type PatternAffixes<'a> =
     (&'a str, &'a str, Option<(usize, usize)>, Option<(char, PatternPadPos)>);
 
 /// Resolves a `CompiledNumberPattern` for runtime text-number parsing or unparsing.
@@ -96,7 +97,7 @@ pub(crate) type PatternAffixes<'a> =
 ///
 /// - [DFDL 1.0 §13.6.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570166)
 #[inline]
-pub(crate) fn resolve_compiled_pattern<'a>(
+pub fn resolve_compiled_pattern<'a>(
     pat_opt: Option<&'a str>,
     compiled_opt: Option<&'a CompiledNumberPattern>,
 ) -> Option<Cow<'a, CompiledNumberPattern>> {
@@ -148,7 +149,7 @@ pub(crate) fn resolve_compiled_pattern<'a>(
 /// # Normative References
 ///
 /// - [DFDL 1.0 §13.6.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570166) (Percentage `%` and per-mille `‰` pattern scaling)
-pub(crate) fn scale_decimal_str_pow10(s: &str, shift: i32) -> String {
+pub fn scale_decimal_str_pow10(s: &str, shift: i32) -> String {
     // Identity shift requires no parsing or reformatting.
     if shift == 0 {
         return String::from(s);
@@ -289,17 +290,17 @@ fn strip_lax_outer_sign(s: &str) -> (bool, &str) {
 ///
 /// Carries the resolved sign polarity, the un-affixed numeric body slice, and pattern-level grouping
 /// and scaling constraints needed by downstream normalization steps.
-pub(crate) struct ResolvedPatternMatch<'a> {
+pub struct ResolvedPatternMatch<'a> {
     /// `true` when the negative subpattern or a negative sign matched; `false` otherwise.
-    pub(crate) is_neg: bool,
+    pub is_neg: bool,
     /// Inner numeric body slice after stripping matched prefix/suffix affixes, `*<pad_char>` padding,
     /// and any resolved outer sign character.
-    pub(crate) body_str: &'a str,
+    pub body_str: &'a str,
     /// Optional `(primary, secondary)` grouping interval sizes from the compiled positive subpattern,
     /// used in strict mode to validate grouping separator placement before stripping.
-    pub(crate) strict_grp_size: Option<(usize, usize)>,
+    pub strict_grp_size: Option<(usize, usize)>,
     /// Base-10 scaling exponent implied by `%` (`2`) or `‰` (`3`) in the pattern, or `0` when absent.
-    pub(crate) scale_pow10: i32,
+    pub scale_pow10: i32,
 }
 
 /// Resolves positive/negative subpattern affixes, `*<pad_char>` padding, and leading/trailing `+`/`-` signs
@@ -344,7 +345,7 @@ pub(crate) struct ResolvedPatternMatch<'a> {
 ///
 /// - [DFDL 1.0 §13.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570165) (`textNumberCheckPolicy`)
 /// - [DFDL 1.0 §13.6.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570166) (`textNumberPattern` subpatterns, affixes, and `*<pad_char>`)
-pub(crate) fn resolve_pattern_affixes_and_sign_compiled<'a>(
+pub fn resolve_pattern_affixes_and_sign_compiled<'a>(
     clean: &'a str,
     compiled: &CompiledNumberPattern,
     had_outer_ws: bool,
@@ -755,7 +756,7 @@ fn trim_leading_pad_preserve_digit(mut s: &str, ch: char) -> &str {
 /// # Normative References
 ///
 /// - [DFDL 1.0 §13.6.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570166) (`*<pad_char>` padding in `textNumberPattern`)
-pub(crate) fn strip_clean_affixes_and_pad<'a>(
+pub fn strip_clean_affixes_and_pad<'a>(
     input: &'a str,
     pre_clean: &str,
     suf_clean: &str,
@@ -857,8 +858,9 @@ pub(crate) fn strip_clean_affixes_and_pad<'a>(
 /// # Returns
 ///
 /// `Some(inner)` when all required affixes match and are stripped; `None` otherwise.
-#[cfg(test)]
-pub(crate) fn strip_pattern_affixes_and_pad<'a>(
+#[cfg(any(test, feature = "test-helpers"))]
+#[doc(hidden)]
+pub fn strip_pattern_affixes_and_pad<'a>(
     input: &'a str,
     prefix: &str,
     suffix: &str,
@@ -884,8 +886,9 @@ pub(crate) fn strip_pattern_affixes_and_pad<'a>(
 /// # Normative References
 ///
 /// - [DFDL 1.0 §13.6.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570166)
-#[cfg(test)]
-pub(crate) fn extract_pattern_affixes(subpattern: &str) -> PatternAffixes<'_> {
+#[cfg(any(test, feature = "test-helpers"))]
+#[doc(hidden)]
+pub fn extract_pattern_affixes(subpattern: &str) -> PatternAffixes<'_> {
     let compiled = CompiledNumberPattern::parse_lenient(subpattern);
     let pos = compiled.positive;
     let pre_len = pos.prefix.raw.len();
@@ -925,8 +928,9 @@ pub(crate) fn extract_pattern_affixes(subpattern: &str) -> PatternAffixes<'_> {
 /// # Returns
 ///
 /// `(Some(primary), Some(secondary))` or `(None, None)` when no `,` grouping separator is present.
-#[cfg(test)]
-pub(crate) fn extract_dual_grouping_sizes(body: &str) -> (Option<usize>, Option<usize>) {
+#[cfg(any(test, feature = "test-helpers"))]
+#[doc(hidden)]
+pub fn extract_dual_grouping_sizes(body: &str) -> (Option<usize>, Option<usize>) {
     compute_dual_grouping_sizes(body)
 }
 
@@ -943,8 +947,9 @@ pub(crate) fn extract_dual_grouping_sizes(body: &str) -> (Option<usize>, Option<
 /// # Normative References
 ///
 /// - [DFDL 1.0 §13.7.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570169)
-#[cfg(test)]
-pub(crate) fn pattern_has_unquoted_vp(pat: &str) -> bool {
+#[cfg(any(test, feature = "test-helpers"))]
+#[doc(hidden)]
+pub fn pattern_has_unquoted_vp(pat: &str) -> bool {
     CompiledNumberPattern::parse_lenient(pat).has_vp
 }
 
@@ -963,8 +968,9 @@ pub(crate) fn pattern_has_unquoted_vp(pat: &str) -> bool {
 /// # Returns
 ///
 /// `Some((is_neg, normalized_ascii))` on success, or `None` if parsing fails.
-#[cfg(test)]
-pub(crate) fn normalize_text_number(
+#[cfg(any(test, feature = "test-helpers"))]
+#[doc(hidden)]
+pub fn normalize_text_number(
     s: &str,
     pattern: Option<&str>,
     decimal_sep: &str,
@@ -999,7 +1005,7 @@ pub(crate) fn normalize_text_number(
 /// # Normative References
 ///
 /// - [DFDL 1.0 §13.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570160) (`dfdl:textTrimKind`, `dfdl:textPadChar`)
-pub(crate) fn trim_pad_directional<'a>(val: &'a str, pad: &str, trim_kind: TextTrimKind) -> &'a str {
+pub fn trim_pad_directional<'a>(val: &'a str, pad: &str, trim_kind: TextTrimKind) -> &'a str {
     // Strip pad characters only from the configured end(s).
     let trimmed = match trim_kind {
         TextTrimKind::Head => val.trim_start_matches(|c: char| pad.contains(c)),
@@ -1050,7 +1056,7 @@ pub(crate) fn trim_pad_directional<'a>(val: &'a str, pad: &str, trim_kind: TextT
 /// # Normative References
 ///
 /// - [DFDL 1.0 §13.6.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570166)
-pub(crate) fn format_grouped_integer(
+pub fn format_grouped_integer(
     int_part: String,
     pat_slice: &str,
     grouping_sep: &str,
@@ -1200,7 +1206,7 @@ fn find_substr_case(haystack: &str, needle: &str, ignore_case: bool) -> Option<(
 ///
 /// - [DFDL 1.0 §13.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570165) (`dfdl:textStandardExponentRep`)
 /// - [DFDL 1.0 §13.6.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570166)
-pub(crate) fn split_exponent_parts<'a>(
+pub fn split_exponent_parts<'a>(
     raw: &'a str,
     exp_rep: Option<&str>,
     decimal_sep: &str,
@@ -1310,8 +1316,9 @@ pub(crate) fn split_exponent_parts<'a>(
 ///
 /// - [DFDL 1.0 §13.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570165)
 /// - [DFDL 1.0 §13.6.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570166)
-#[cfg(test)]
-pub(crate) fn normalize_text_number_with_policy(
+#[cfg(any(test, feature = "test-helpers"))]
+#[doc(hidden)]
+pub fn normalize_text_number_with_policy(
     s: &str,
     pattern: Option<&str>,
     decimal_sep: &str,
@@ -1384,7 +1391,7 @@ pub(crate) fn normalize_text_number_with_policy(
 /// - [DFDL 1.0 §13.6.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570166) (`dfdl:textNumberPattern`)
 /// - [DFDL 1.0 §13.7.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570169) (Virtual decimal `V` and scaling `P`)
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn normalize_text_number_with_compiled(
+pub fn normalize_text_number_with_compiled(
     s: &str,
     pattern: Option<&str>,
     compiled_pattern: Option<&CompiledNumberPattern>,
@@ -1752,7 +1759,7 @@ pub(crate) fn normalize_text_number_with_compiled(
 /// - [DFDL 1.0 §13.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570165)
 /// - [DFDL 1.0 §13.6.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570166)
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn normalize_text_number_with_opts(
+pub fn normalize_text_number_with_opts(
     s: &str,
     pattern: Option<&str>,
     decimal_sep: &str,
@@ -1817,7 +1824,7 @@ pub(crate) fn normalize_text_number_with_opts(
 /// # Normative References
 ///
 /// - [DFDL 1.0 §13.7.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570169)
-pub(crate) fn apply_virtual_decimal_and_scaling_kind(
+pub fn apply_virtual_decimal_and_scaling_kind(
     digits: &str,
     body_kind: NumberBodyKind,
 ) -> String {
@@ -1896,8 +1903,9 @@ pub(crate) fn apply_virtual_decimal_and_scaling_kind(
 /// # Normative References
 ///
 /// - [DFDL 1.0 §13.7.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570169)
-#[cfg(test)]
-pub(crate) fn apply_virtual_decimal_and_scaling(digits: &str, pattern: &str) -> String {
+#[cfg(any(test, feature = "test-helpers"))]
+#[doc(hidden)]
+pub fn apply_virtual_decimal_and_scaling(digits: &str, pattern: &str) -> String {
     let compiled = CompiledNumberPattern::parse_lenient(pattern);
     apply_virtual_decimal_and_scaling_kind(digits, compiled.body_kind)
 }
@@ -1927,7 +1935,7 @@ pub(crate) fn apply_virtual_decimal_and_scaling(digits: &str, pattern: &str) -> 
 ///
 /// - [DFDL 1.0 §13.6.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570166)
 /// - [DFDL 1.0 §13.7.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570169)
-pub(crate) fn validate_and_clean_v_grouping(
+pub fn validate_and_clean_v_grouping(
     digits: &str,
     grouping_sep: &str,
     grouping_size: Option<(usize, usize)>,
@@ -1987,7 +1995,7 @@ pub(crate) fn validate_and_clean_v_grouping(
 /// # Normative References
 ///
 /// - [DFDL 1.0 §13.6.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570166)
-pub(crate) fn validate_and_clean_integer_grouping(
+pub fn validate_and_clean_integer_grouping(
     int_part: &str,
     grouping_sep: &str,
     grouping_size: Option<(usize, usize)>,
@@ -2029,7 +2037,7 @@ pub(crate) fn validate_and_clean_integer_grouping(
 /// # Normative References
 ///
 /// - [DFDL 1.0 §13.6.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570166)
-pub(crate) fn validate_and_clean_integer_grouping_dual(
+pub fn validate_and_clean_integer_grouping_dual(
     int_part: &str,
     grouping_sep: &str,
     primary_size: Option<usize>,
@@ -2086,7 +2094,7 @@ pub(crate) fn validate_and_clean_integer_grouping_dual(
 /// `true` if the first or last `char` of `s` satisfies `char::is_whitespace`; `false` for empty
 /// strings or strings whose outer characters are non-whitespace.
 #[inline]
-pub(crate) fn has_outer_whitespace(s: &str) -> bool {
+pub fn has_outer_whitespace(s: &str) -> bool {
     let bytes = s.as_bytes();
     // Fast path: when both boundary bytes are ASCII, test `is_ascii_whitespace` without UTF-8 decoding.
     if let (Some(&first), Some(&last)) = (bytes.first(), bytes.last()) {

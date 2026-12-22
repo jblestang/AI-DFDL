@@ -53,7 +53,7 @@ use dfdl_core::infoset::tree::{InfosetBuilder, InfosetDocument, InfosetElement, 
 use dfdl_core::io::bitstream::BitReader;
 use dfdl_core::io::source::SliceByteSource;
 use dfdl_core::io::traits::{BitOrder, ByteOrder};
-use dfdl_core::kernel::ParserEngine;
+use dfdl_parser::ParserEngine;
 use dfdl_core::schema::SemanticSchema;
 use dfdl_schema::resolver::SchemaResolver;
 use dfdl_schema::SchemaCompiler;

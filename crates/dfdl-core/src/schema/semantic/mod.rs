@@ -55,7 +55,8 @@
 /// Static per-term representation, bit-length bounds, side-effect, and requirement analyses (`TermAnalysis`, `Presence`, `Requirement`).
 pub mod analysis;
 // Static direct-arena parse/unparse eligibility check computed once during lowering.
-pub(crate) mod arena_eligibility;
+#[doc(hidden)]
+pub mod arena_eligibility;
 /// Compiled calendar patterns and packed BCD numeric slot layouts (`CalendarPlan`, `BcdNumericLayout`) for DFDL §13.11–§13.13.
 pub mod calendar;
 /// Backend eligibility and guard classification (`BackendProfile`, `CapabilityReport`, `analyze_capability`) across interpreter, validator, and JIT.
@@ -72,8 +73,11 @@ pub mod format;
 pub mod framing;
 /// Cycle-safe normalization of single- and multi-hop `TermKind::GroupRef` chains (`ResolvedGroupRef`).
 pub mod group_ref;
-/// HIR-to-SIR schema lowering pass producing immutable `SemanticSchema` and `SemanticTerm` graphs (`SemanticLowerer`).
+/// HIR-to-SIR schema lowering pass types (`SemanticSchema`, `SemanticTerm`).
 pub mod lowering;
+/// Pure SIR path-step matching and direct-child traversal shared with HIR validation.
+#[doc(hidden)]
+pub mod path_match;
 // SIR-native `dfdl:property()` lookup and dynamic property AST resolution on `SemanticSchema`.
 mod property_lookup;
 /// DFDL §14.2 separator obligations, DFDL §16 occurrence/default plans, and fixed-binary sequence fast paths (`SequencePlan`, `OccurrencePlan`).
@@ -92,16 +96,8 @@ pub use crate::schema::common::{
 // Crate-internal grouping helper shared with text-number formatting and SIR lowering.
 pub(crate) use crate::schema::common::compute_dual_grouping_sizes;
 
-// Unit tests covering SIR lowering, analyses, framing, codecs, sequences, choices, and expressions.
-#[cfg(test)]
-#[allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::indexing_slicing,
-    clippy::arithmetic_side_effects
-)]
-mod tests;
+// Unit tests covering SIR lowering, analyses, framing, codecs, sequences, choices, and expressions
+// live in `dfdl-hir::lowering::tests`.
 
 // Flat public facade re-exporting core SIR plan types, handles, and capability entry points.
 pub use analysis::{BitLengthBounds, EffectFlags, Presence, Requirement, TermAnalysis};
@@ -121,6 +117,7 @@ pub use expr_plan::{
     SuspensionPlanId, TermExprPlan, TermExprPlanId, VarSlot,
 };
 pub use framing::{
+    collect_enclosing_group_chain, text_boolean_requires_equal_length_from_framing,
     CompiledStaticDelimiter, ContentBoundary, DelimiterKind, EncodingId, EscapeSchemeId,
     FramingPlan, NilPlan, NilPlanId, StaticDelimId,
 };
@@ -130,8 +127,8 @@ pub use format::{
 };
 pub use group_ref::ResolvedGroupRef;
 pub use lowering::{
-    NamespaceEnvId, RuntimeTunables, SchemaCapabilities, SemanticLowerer, SemanticSchema,
-    SemanticTerm, SemanticTermKind,
+    NamespaceEnvId, RuntimeTunables, SchemaCapabilities, SemanticSchema, SemanticTerm,
+    SemanticTermKind,
 };
 pub use sequence::{
     separator_obligation, DefaultSynthesisKind, FixedBinaryFieldStep,
@@ -140,7 +137,7 @@ pub use sequence::{
     SequencePlan,
 };
 pub use validation::{
-    CompiledValidationPlan, LoweredAssert, LoweredDiscriminator, LoweredValidationConstraints,
-    LoweredVarStmt, StatementFlags, StatementPlan, StatementPlanId, ValidationCheckKind,
-    ValidationIssue, ValidationSeverity,
+    validate_runtime_text_standard_distinctness_for_term, CompiledValidationPlan, LoweredAssert,
+    LoweredDiscriminator, LoweredValidationConstraints, LoweredVarStmt, StatementFlags,
+    StatementPlan, StatementPlanId, ValidationCheckKind, ValidationIssue, ValidationSeverity,
 };

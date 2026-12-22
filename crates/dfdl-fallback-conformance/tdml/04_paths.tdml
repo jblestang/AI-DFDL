@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- DFDL 1.0 sec 23.2/23.5: unresolvable paths in expressions => SDE (candidate #10) -->
+<tdml:testSuite xmlns:tdml="http://www.ibm.com/xmlns/dfdl/testData"
+                xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/"
+                xmlns:xs="http://www.w3.org/2001/XMLSchema"
+                suiteName="04_paths">
+
+  <tdml:defineSchema name="p_length_to_nonexistent">
+    <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+      <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/"><dfdl:format alignment="1" alignmentUnits="bytes" binaryFloatRep="ieee" binaryNumberCheckPolicy="lax" binaryNumberRep="binary" binaryCalendarEpoch="1970-01-01T00:00:00" bitOrder="mostSignificantBitFirst" byteOrder="bigEndian" calendarCenturyStart="53" calendarCheckPolicy="strict" calendarDaysInFirstWeek="4" calendarFirstDayOfWeek="Sunday" calendarLanguage="en" calendarObserveDST="yes" calendarPatternKind="implicit" calendarTimeZone="" choiceLengthKind="implicit" decimalSigned="yes" documentFinalTerminatorCanBeMissing="no" emptyValueDelimiterPolicy="both" encodingErrorPolicy="replace" encoding="US-ASCII" escapeSchemeRef="" fillByte="%#r20;" floating="no" ignoreCase="no" initiatedContent="no" initiator="" leadingSkip="0" lengthKind="explicit" lengthUnits="bytes" occursCountKind="implicit" outputNewLine="%LF;" representation="text" separator="" separatorPosition="infix" separatorSuppressionPolicy="anyEmpty" sequenceKind="ordered" terminator="" textBidi="no" textBooleanPadCharacter="%SP;" textCalendarJustification="left" textCalendarPadCharacter="%SP;" textNumberCheckPolicy="lax" textNumberJustification="right" textNumberPadCharacter="%SP;" textNumberPattern="#,##0.###;-#,##0.###" textNumberRep="standard" textNumberRounding="explicit" textNumberRoundingIncrement="0" textNumberRoundingMode="roundHalfEven" textOutputMinLength="0" textPadKind="none" textStandardBase="10" textStandardDecimalSeparator="." textStandardExponentRep="E" textStandardGroupingSeparator="," textStandardInfinityRep="Inf" textStandardNaNRep="NaN" textStandardZeroRep="" textStringJustification="left" textStringPadCharacter="%SP;" textTrimKind="none" trailingSkip="0" truncateSpecifiedLengthString="no" utf16Width="fixed"/></xs:appinfo></xs:annotation>
+<xs:element name="r"><xs:complexType><xs:sequence><xs:element name="a" type="xs:string" dfdl:length="1"/><xs:element name="b" type="xs:string" dfdl:length="{ ../nosuch }"/></xs:sequence></xs:complexType></xs:element>
+    </xs:schema>
+  </tdml:defineSchema>
+
+  <tdml:parserTestCase name="length_to_nonexistent_is_sde" root="r" model="p_length_to_nonexistent" description="Path in expression property resolves to no element/past root => SDE (length_to_nonexistent)">
+    <tdml:document><tdml:documentPart type="text">xyz</tdml:documentPart></tdml:document>
+    <tdml:errors><tdml:error>Schema Definition Error</tdml:error></tdml:errors>
+  </tdml:parserTestCase>
+
+  <tdml:defineSchema name="p_length_past_root">
+    <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+      <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/"><dfdl:format alignment="1" alignmentUnits="bytes" binaryFloatRep="ieee" binaryNumberCheckPolicy="lax" binaryNumberRep="binary" binaryCalendarEpoch="1970-01-01T00:00:00" bitOrder="mostSignificantBitFirst" byteOrder="bigEndian" calendarCenturyStart="53" calendarCheckPolicy="strict" calendarDaysInFirstWeek="4" calendarFirstDayOfWeek="Sunday" calendarLanguage="en" calendarObserveDST="yes" calendarPatternKind="implicit" calendarTimeZone="" choiceLengthKind="implicit" decimalSigned="yes" documentFinalTerminatorCanBeMissing="no" emptyValueDelimiterPolicy="both" encodingErrorPolicy="replace" encoding="US-ASCII" escapeSchemeRef="" fillByte="%#r20;" floating="no" ignoreCase="no" initiatedContent="no" initiator="" leadingSkip="0" lengthKind="explicit" lengthUnits="bytes" occursCountKind="implicit" outputNewLine="%LF;" representation="text" separator="" separatorPosition="infix" separatorSuppressionPolicy="anyEmpty" sequenceKind="ordered" terminator="" textBidi="no" textBooleanPadCharacter="%SP;" textCalendarJustification="left" textCalendarPadCharacter="%SP;" textNumberCheckPolicy="lax" textNumberJustification="right" textNumberPadCharacter="%SP;" textNumberPattern="#,##0.###;-#,##0.###" textNumberRep="standard" textNumberRounding="explicit" textNumberRoundingIncrement="0" textNumberRoundingMode="roundHalfEven" textOutputMinLength="0" textPadKind="none" textStandardBase="10" textStandardDecimalSeparator="." textStandardExponentRep="E" textStandardGroupingSeparator="," textStandardInfinityRep="Inf" textStandardNaNRep="NaN" textStandardZeroRep="" textStringJustification="left" textStringPadCharacter="%SP;" textTrimKind="none" trailingSkip="0" truncateSpecifiedLengthString="no" utf16Width="fixed"/></xs:appinfo></xs:annotation>
+<xs:element name="r"><xs:complexType><xs:sequence><xs:element name="a" type="xs:string" dfdl:length="1"/><xs:element name="b" type="xs:string" dfdl:length="{ ../../../a }"/></xs:sequence></xs:complexType></xs:element>
+    </xs:schema>
+  </tdml:defineSchema>
+
+  <tdml:parserTestCase name="length_past_root_is_sde" root="r" model="p_length_past_root" description="Path in expression property resolves to no element/past root => SDE (length_past_root)">
+    <tdml:document><tdml:documentPart type="text">xyz</tdml:documentPart></tdml:document>
+    <tdml:errors><tdml:error>Schema Definition Error</tdml:error></tdml:errors>
+  </tdml:parserTestCase>
+
+  <tdml:defineSchema name="p_occursCount_nonexistent">
+    <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+      <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/"><dfdl:format alignment="1" alignmentUnits="bytes" binaryFloatRep="ieee" binaryNumberCheckPolicy="lax" binaryNumberRep="binary" binaryCalendarEpoch="1970-01-01T00:00:00" bitOrder="mostSignificantBitFirst" byteOrder="bigEndian" calendarCenturyStart="53" calendarCheckPolicy="strict" calendarDaysInFirstWeek="4" calendarFirstDayOfWeek="Sunday" calendarLanguage="en" calendarObserveDST="yes" calendarPatternKind="implicit" calendarTimeZone="" choiceLengthKind="implicit" decimalSigned="yes" documentFinalTerminatorCanBeMissing="no" emptyValueDelimiterPolicy="both" encodingErrorPolicy="replace" encoding="US-ASCII" escapeSchemeRef="" fillByte="%#r20;" floating="no" ignoreCase="no" initiatedContent="no" initiator="" leadingSkip="0" lengthKind="explicit" lengthUnits="bytes" occursCountKind="implicit" outputNewLine="%LF;" representation="text" separator="" separatorPosition="infix" separatorSuppressionPolicy="anyEmpty" sequenceKind="ordered" terminator="" textBidi="no" textBooleanPadCharacter="%SP;" textCalendarJustification="left" textCalendarPadCharacter="%SP;" textNumberCheckPolicy="lax" textNumberJustification="right" textNumberPadCharacter="%SP;" textNumberPattern="#,##0.###;-#,##0.###" textNumberRep="standard" textNumberRounding="explicit" textNumberRoundingIncrement="0" textNumberRoundingMode="roundHalfEven" textOutputMinLength="0" textPadKind="none" textStandardBase="10" textStandardDecimalSeparator="." textStandardExponentRep="E" textStandardGroupingSeparator="," textStandardInfinityRep="Inf" textStandardNaNRep="NaN" textStandardZeroRep="" textStringJustification="left" textStringPadCharacter="%SP;" textTrimKind="none" trailingSkip="0" truncateSpecifiedLengthString="no" utf16Width="fixed"/></xs:appinfo></xs:annotation>
+<xs:element name="r"><xs:complexType><xs:sequence><xs:element name="a" type="xs:string" dfdl:length="1"/><xs:element name="b" type="xs:string" maxOccurs="3" dfdl:occursCountKind="expression" dfdl:occursCount="{ ../nosuch }"/></xs:sequence></xs:complexType></xs:element>
+    </xs:schema>
+  </tdml:defineSchema>
+
+  <tdml:parserTestCase name="occursCount_nonexistent_is_sde" root="r" model="p_occursCount_nonexistent" description="Path in expression property resolves to no element/past root => SDE (occursCount_nonexistent)">
+    <tdml:document><tdml:documentPart type="text">xyz</tdml:documentPart></tdml:document>
+    <tdml:errors><tdml:error>Schema Definition Error</tdml:error></tdml:errors>
+  </tdml:parserTestCase>
+
+</tdml:testSuite>

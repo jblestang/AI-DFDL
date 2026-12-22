@@ -61,6 +61,7 @@
 use super::*;
 use crate::error::DFDLErrorKind;
 use crate::infoset::events::{InfosetEvent, InfosetEventSink, InfosetSource};
+use crate::infoset::state::ElementState;
 use crate::infoset::value::DfdlValue;
 use crate::limits::ResourceLimits;
 use crate::types::{InfosetPath, QName};
@@ -977,120 +978,6 @@ fn test_strip_hidden_in_place_and_into_stripped_hidden() {
     match &stripped_doc.root.as_ref().unwrap().children[0] {
         InfosetNode::Element(ref e) => assert_eq!(e.name.local_name, "PublicField"),
     }
-}
-
-/// Verifies Wave C3 strict infoset path resolution and event omission rules:
-/// Clark-notation `current_path`, strict `parent::` axis matching without sibling
-/// fallback, predicate evaluation error propagation, strict root matching, and
-/// omitting `ElementState::Absent` nodes in `InfosetTreeSource`.
-///
-/// # Verified Properties
-/// - `InfosetBuilder::try_current_path` preserves Clark-notation namespace URIs
-///   (`{urn:test:ns}root`).
-/// - Absolute lookups whose first step mismatches the document root (`/wrongroot/child`,
-///   `/root/root/child`) return `None` without silently skipping/re-rooting.
-/// - Evaluating `parent::wrong` via `eval_expr` fails instead of falling back to
-///   a sibling named `wrong`.
-/// - Dynamic predicate evaluation errors (`child[1 div 0]`) propagate as `Err`.
-/// - `InfosetTreeSource` skips `ElementState::Absent` elements during event output.
-///
-/// # Normative References
-/// - [DFDL 1.0 §4.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570051)
-/// - [DFDL 1.0 §18.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570222)
-/// - [XPath 2.0](https://www.w3.org/TR/xpath20/)
-#[test]
-fn test_wave_c3_clark_paths_strict_axes_and_absent_events() {
-    use crate::expr::eval::{eval_expr, ExprContext};
-    use crate::expr::parse_expr;
-    use crate::infoset::events::{InfosetEvent, InfosetEventSink};
-
-    // 1. InfosetBuilder::current_path preserves Clark-notation namespaces ({ns}local).
-    // Open `{urn:test:ns}root`, verify its active path, push `{urn:test:ns}child`, and close.
-    let mut builder = InfosetBuilder::new();
-    let ns_root = QName::with_namespace("urn:test:ns", "root", Some("t"));
-    let ns_child = QName::with_namespace("urn:test:ns", "child", Some("t"));
-    builder.push_event(InfosetEvent::StartDocument).unwrap();
-    builder
-        .push_event(InfosetEvent::StartElement {
-            name: ns_root.clone(),
-            is_nil: false,
-        })
-        .unwrap();
-    // Active path segment uses `{uri}local` regardless of source prefix `t`.
-    assert_eq!(builder.try_current_path().unwrap().segments(), ["{urn:test:ns}root"]);
-    builder
-        .push_event(InfosetEvent::SimpleValue {
-            name: ns_child,
-            value: DfdlValue::Int(7),
-        })
-        .unwrap();
-    builder
-        .push_event(InfosetEvent::EndElement { name: ns_root })
-        .unwrap();
-    builder.push_event(InfosetEvent::EndDocument).unwrap();
-
-    // 2. Strict parent:: matching and strict root path lookup (/wrongroot & /root/root).
-    // Build `/root` with nested `/root/child/leaf`, sibling `/root/wrong`, and `/root/absentLeaf`.
-    let mut root = InfosetElement::complex(QName::local("root"));
-    let mut child = InfosetElement::complex(QName::local("child"));
-    // Attach scalar `leaf` under `child`.
-    child
-        .try_add_child(InfosetNode::Element(InfosetElement::simple(
-            QName::local("leaf"),
-            ElementState::Value(DfdlValue::Int(42)),
-        )))
-        .unwrap();
-    root.try_add_child(InfosetNode::Element(child)).unwrap();
-    // Attach sibling `wrong` directly under `root` to test `parent::wrong` non-fallback.
-    root.try_add_child(InfosetNode::Element(InfosetElement::simple(
-        QName::local("wrong"),
-        ElementState::Value(DfdlValue::Int(99)),
-    )))
-    .unwrap();
-    // Attach an `Absent` leaf element that must not appear in serialized event output.
-    let absent_leaf = InfosetElement::simple(QName::local("absentLeaf"), ElementState::Absent);
-    root.try_add_child(InfosetNode::Element(absent_leaf)).unwrap();
-    let doc = InfosetDocument::with_root(root);
-
-    // /wrongroot/child and /root/root/child must never resolve via root fallback.
-    assert!(doc
-        .find_element(&InfosetPath::parse("/wrongroot/child"))
-        .is_none());
-    assert!(doc
-        .find_element(&InfosetPath::parse("/root/root/child"))
-        .is_none());
-
-    // parent::wrong evaluated from /root/child/leaf must fail rather than falling back to sibling /root/wrong.
-    let leaf_path = InfosetPath::parse("/root/child/leaf");
-    let mut leaf_ctx = ExprContext::new(Some(&doc), &leaf_path, &[]);
-    let parent_wrong = parse_expr("parent::wrong").unwrap();
-    assert!(eval_expr(&parent_wrong, &mut leaf_ctx).is_err());
-
-    // Dynamic predicate errors must propagate instead of silently dropping/skipping steps.
-    // Division by zero inside `child[1 div 0]` must surface an evaluation error.
-    let root_path = InfosetPath::parse("/root");
-    let mut root_ctx = ExprContext::new(Some(&doc), &root_path, &[]);
-    let bad_pred = parse_expr("child[1 div 0]").unwrap();
-    assert!(eval_expr(&bad_pred, &mut root_ctx).is_err());
-
-    // 3. InfosetTreeSource omits ElementState::Absent elements when emitting events.
-    // Drain all events from `doc` and confirm `absentLeaf` never appears in any event.
-    let mut source = InfosetTreeSource::from_document(&doc).unwrap();
-    let mut saw_absent = false;
-    while let Some(ev) = source.next_event().unwrap() {
-        let ev_name = match ev {
-            InfosetEvent::StartElement { name, .. }
-            | InfosetEvent::EndElement { name }
-            | InfosetEvent::SimpleValue { name, .. }
-            | InfosetEvent::EmptyValue { name }
-            | InfosetEvent::NilValue { name } => Some(name),
-            InfosetEvent::StartDocument | InfosetEvent::EndDocument => None,
-        };
-        if ev_name.is_some_and(|q| q.local_name == "absentLeaf") {
-            saw_absent = true;
-        }
-    }
-    assert!(!saw_absent);
 }
 
 /// Verifies `ResourceLimits::max_infoset_nodes` enforcement and `try_current_path_for_element` states.

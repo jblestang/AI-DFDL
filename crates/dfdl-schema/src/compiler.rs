@@ -49,7 +49,7 @@ extern crate alloc;
 use alloc::vec::Vec;
 
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
-use dfdl_core::schema::ir::CompiledSchema;
+use dfdl_hir::ir::CompiledSchema;
 use dfdl_core::schema::SemanticSchema;
 use dfdl_core::types::UnqualifiedPathStepPolicy;
 use dfdl_xml::limits::XmlReaderLimits;
@@ -128,13 +128,13 @@ pub(crate) struct ParseNodeContext<'a> {
 /// formats, escape schemes, and static validation diagnostics accumulate in one pass.
 pub(crate) struct AnnotationParseTargets<'a> {
     /// Property store for the host schema component (element, sequence, choice, or simple type).
-    pub(crate) store: &'a mut dfdl_core::expr::PropertyStore,
+    pub(crate) store: &'a mut dfdl_hir::properties::PropertyStore,
     /// Accumulated `dfdl:defineVariable` declarations encountered in `<xs:appinfo>`.
     pub(crate) defined_vars: &'a mut Vec<crate::xsd_ast::DfdlVariableDef>,
     /// Accumulated `dfdl:defineFormat` entries keyed by resolved `QName`.
-    pub(crate) defined_formats: &'a mut Vec<(dfdl_core::types::QName, dfdl_core::expr::PropertyStore)>,
+    pub(crate) defined_formats: &'a mut Vec<(dfdl_core::types::QName, dfdl_hir::properties::PropertyStore)>,
     /// Accumulated `dfdl:defineEscapeScheme` entries keyed by resolved `QName`.
-    pub(crate) defined_escape_schemes: &'a mut Vec<(dfdl_core::types::QName, dfdl_core::expr::PropertyStore)>,
+    pub(crate) defined_escape_schemes: &'a mut Vec<(dfdl_core::types::QName, dfdl_hir::properties::PropertyStore)>,
     /// Non-fatal or deferred schema annotation validation messages collected during parsing.
     pub(crate) validation_errors: &'a mut Vec<alloc::string::String>,
     /// Output flag set to `true` when at least one `dfdl:format` annotation is parsed.
@@ -161,6 +161,23 @@ pub enum InvalidRestrictionPolicy {
     Error,
     /// Ignore invalid facet restrictions without recording errors or enforcing them at runtime.
     Ignore,
+}
+
+/// Controls enforcement of missing DFDL representation properties (DFDL 1.0 §10).
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §8.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570100) — Schema Definition Errors
+/// - [DFDL 1.0 §10](https://daffodil.apache.org/docs/dfdl/#_Toc62570132) — No built-in defaults for representation properties
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub enum MissingPropertyPolicy {
+    /// Daffodil/legacy compatibility mode (default): relies on fallback defaults except for
+    /// properties enforced by existing checks or individual `require_*` tunables.
+    #[default]
+    Compat,
+    /// Strict DFDL 1.0 §10 conformance mode: raises a Schema Definition Error whenever any
+    /// applicable representation property is not defined in scope.
+    StrictDfdl10,
 }
 
 /// Configurable DFDL 1.0 schema compiler transforming XSD XML into `SemanticSchema` or HIR.
@@ -212,6 +229,8 @@ pub struct SchemaCompiler<'a> {
     pub max_hex_binary_length_in_bytes: Option<usize>,
     /// Policy for handling invalid facet restrictions (`daf:invalidRestrictionPolicy`).
     pub invalid_restriction_policy: InvalidRestrictionPolicy,
+    /// Policy controlling enforcement of missing DFDL representation properties (§10).
+    pub missing_property_policy: MissingPropertyPolicy,
     /// Inverse of the `allowExpressionResultCoercion` tunable (default `false` = coercion allowed).
     pub disallow_expression_result_coercion: bool,
     /// Inverse of the `check_delimiter_encoding` flag (default `false` = encoding compatibility checked).
@@ -253,6 +272,7 @@ impl<'a> SchemaCompiler<'a> {
             unqualified_path_step_policy_explicit: false,
             max_hex_binary_length_in_bytes: None,
             invalid_restriction_policy: InvalidRestrictionPolicy::Validate,
+            missing_property_policy: MissingPropertyPolicy::Compat,
             disallow_expression_result_coercion: false,
             disallow_delimiter_encoding_check: false,
             max_skip_length_in_bytes: dfdl_core::limits::DEFAULT_MAX_SKIP_LENGTH_IN_BYTES,
@@ -291,6 +311,7 @@ impl<'a> SchemaCompiler<'a> {
             unqualified_path_step_policy_explicit: false,
             max_hex_binary_length_in_bytes: None,
             invalid_restriction_policy: InvalidRestrictionPolicy::Validate,
+            missing_property_policy: MissingPropertyPolicy::Compat,
             disallow_expression_result_coercion: false,
             disallow_delimiter_encoding_check: false,
             max_skip_length_in_bytes: dfdl_core::limits::DEFAULT_MAX_SKIP_LENGTH_IN_BYTES,
@@ -479,6 +500,23 @@ impl<'a> SchemaCompiler<'a> {
     #[must_use]
     pub const fn with_invalid_restriction_policy(mut self, policy: InvalidRestrictionPolicy) -> Self {
         self.invalid_restriction_policy = policy;
+        self
+    }
+
+    /// Configures how missing DFDL representation properties are handled (DFDL 1.0 §10).
+    ///
+    /// # Arguments
+    ///
+    /// - `policy`: [`MissingPropertyPolicy::Compat`] (default) or
+    ///   [`MissingPropertyPolicy::StrictDfdl10`].
+    ///
+    /// # Normative References
+    ///
+    /// - [DFDL 1.0 §10](https://daffodil.apache.org/docs/dfdl/#_Toc62570132)
+    #[inline]
+    #[must_use]
+    pub const fn with_missing_property_policy(mut self, policy: MissingPropertyPolicy) -> Self {
+        self.missing_property_policy = policy;
         self
     }
 
@@ -915,7 +953,7 @@ impl<'a> SchemaCompiler<'a> {
             Err(e) => return (Err(e), pre_warnings),
         };
         // Stage 2: Lower HIR into SemanticSchema while validating static XPath step paths.
-        let mut semantic = match dfdl_core::schema::semantic::SemanticLowerer::lower_ref_with_path_validation(&hir) {
+        let mut semantic = match dfdl_hir::SemanticLowerer::lower_ref_with_path_validation(&hir) {
             Ok(s) => s,
             Err((e, warns)) => {
                 // On semantic lowering failure, suppress configured IDs and drop warnings already included in `e`.

@@ -247,7 +247,11 @@ name = "dfdl-benchmark"
 version = "0.1.0"
 dependencies = [
  "dfdl-core",
+ "dfdl-hir",
+ "dfdl-parser",
  "dfdl-schema",
+ "dfdl-unparser",
+ "dfdl-validator",
  "dfdl-xml",
 ]
 
@@ -255,11 +259,12 @@ dependencies = [
 name = "dfdl-core"
 version = "0.1.0"
 dependencies = [
- "dfdl-core",
  "dfdl-encodings",
+ "dfdl-infoset",
+ "dfdl-io",
  "dfdl-layers",
  "dfdl-regex",
- "dfdl-xml",
+ "dfdl-types",
  "icu_datetime",
  "icu_locale_core",
  "icu_locale_fallback",
@@ -267,7 +272,6 @@ dependencies = [
  "jiff",
  "pest",
  "pest_derive",
- "xmlparser",
 ]
 
 [[package]]
@@ -275,8 +279,11 @@ name = "dfdl-dump"
 version = "0.1.0"
 dependencies = [
  "dfdl-core",
+ "dfdl-expression",
  "dfdl-layers",
+ "dfdl-parser",
  "dfdl-schema",
+ "dfdl-unparser",
 ]
 
 [[package]]
@@ -289,7 +296,51 @@ version = "0.1.0"
 dependencies = [
  "dfdl-benchmark",
  "dfdl-core",
+ "dfdl-parser",
  "dfdl-schema",
+]
+
+[[package]]
+name = "dfdl-expression"
+version = "0.1.0"
+dependencies = [
+ "dfdl-core",
+ "dfdl-infoset",
+ "dfdl-io",
+ "dfdl-types",
+]
+
+[[package]]
+name = "dfdl-fallback-conformance"
+version = "0.1.0"
+dependencies = [
+ "dfdl-tests",
+]
+
+[[package]]
+name = "dfdl-hir"
+version = "0.1.0"
+dependencies = [
+ "dfdl-core",
+ "dfdl-expression",
+ "dfdl-hir",
+ "dfdl-infoset",
+ "dfdl-io",
+ "dfdl-types",
+]
+
+[[package]]
+name = "dfdl-infoset"
+version = "0.1.0"
+dependencies = [
+ "dfdl-types",
+]
+
+[[package]]
+name = "dfdl-io"
+version = "0.1.0"
+dependencies = [
+ "dfdl-types",
 ]
 
 [[package]]
@@ -303,7 +354,9 @@ dependencies = [
  "cranelift-native",
  "dfdl-benchmark",
  "dfdl-core",
+ "dfdl-parser",
  "dfdl-schema",
+ "dfdl-unparser",
 ]
 
 [[package]]
@@ -315,12 +368,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "dfdl-parser"
+version = "0.1.0"
+dependencies = [
+ "dfdl-core",
+ "dfdl-expression",
+ "dfdl-hir",
+ "dfdl-layers",
+ "dfdl-unparser",
+ "xmlparser",
+]
+
+[[package]]
 name = "dfdl-payload-generator"
 version = "0.1.0"
 dependencies = [
  "dfdl-core",
  "dfdl-example",
+ "dfdl-hir",
+ "dfdl-parser",
  "dfdl-schema",
+ "dfdl-unparser",
 ]
 
 [[package]]
@@ -335,7 +403,12 @@ name = "dfdl-schema"
 version = "0.1.0"
 dependencies = [
  "dfdl-core",
+ "dfdl-expression",
+ "dfdl-hir",
  "dfdl-layers",
+ "dfdl-parser",
+ "dfdl-unparser",
+ "dfdl-validator",
  "dfdl-xml",
 ]
 
@@ -344,9 +417,40 @@ name = "dfdl-tests"
 version = "0.1.0"
 dependencies = [
  "dfdl-core",
+ "dfdl-expression",
+ "dfdl-hir",
  "dfdl-layers",
+ "dfdl-parser",
  "dfdl-schema",
+ "dfdl-unparser",
  "dfdl-xml",
+]
+
+[[package]]
+name = "dfdl-types"
+version = "0.1.0"
+dependencies = [
+ "dfdl-xml",
+]
+
+[[package]]
+name = "dfdl-unparser"
+version = "0.1.0"
+dependencies = [
+ "dfdl-core",
+ "dfdl-expression",
+ "dfdl-hir",
+ "dfdl-layers",
+ "dfdl-parser",
+]
+
+[[package]]
+name = "dfdl-validator"
+version = "0.1.0"
+dependencies = [
+ "dfdl-core",
+ "dfdl-hir",
+ "dfdl-parser",
 ]
 
 [[package]]

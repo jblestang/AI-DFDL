@@ -1310,9 +1310,9 @@ fn test_aud_17_01_reptype_inherited_length_single_authority() {
     use dfdl_core::infoset::{DfdlValue, ElementState, InfosetNode};
     use dfdl_core::io::{BitReader, BitWriter, SliceByteSource, VecByteSink};
     use dfdl_core::io::traits::{BitOrder, ByteOrder};
-    use dfdl_core::kernel::parser::ParserEngine;
-    use dfdl_core::kernel::unparser::UnparserEngine;
-    use dfdl_core::schema::semantic::SemanticLowerer;
+    use dfdl_parser::ParserEngine;
+    use dfdl_unparser::UnparserEngine;
+    use dfdl_hir::SemanticLowerer;
 
     // Arrange: outer default format declares length="8" bytes, while repType uint4 uses explicit 4 bits.
     let xsd = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
@@ -1389,4 +1389,172 @@ fn test_aud_17_01_reptype_inherited_length_single_authority() {
     // Verify exact byte-level round-trip fidelity (single byte `0x5A`).
     assert_eq!(sink.into_vec(), alloc::vec![0x5A]);
 }
+
+/// Verifies `MissingPropertyPolicy::StrictDfdl10` vs `Compat` enforcement across DFDL 1.0 §10,
+/// §13.6 (`textStandardExponentRep`), §18.5.3 (`dfdl:property`), and conditional properties.
+#[test]
+fn test_missing_property_policy_strict_vs_compat() {
+    use crate::MissingPropertyPolicy;
+
+    let compat = SchemaCompiler::new();
+    let strict = SchemaCompiler::new().with_missing_property_policy(MissingPropertyPolicy::StrictDfdl10);
+
+    // Helper building a schema with a baseline format minus specified attributes.
+    let make_schema = |extra_fmt: &str, body: &str| {
+        alloc::format!(
+            r##"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+  <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+    <dfdl:format alignment="implicit" bitOrder="mostSignificantBitFirst" byteOrder="bigEndian"
+      calendarCenturyStart="53" calendarCheckPolicy="strict" calendarDaysInFirstWeek="4"
+      calendarFirstDayOfWeek="Sunday" calendarLanguage="en"
+      documentFinalTerminatorCanBeMissing="no" encodingErrorPolicy="replace" fillByte="%#r20;"
+      floating="no" ignoreCase="no" initiator="" lengthKind="explicit" lengthUnits="bytes"
+      occursCountKind="implicit" outputNewLine="%LF;" representation="text" terminator=""
+      textBidi="no" textNumberCheckPolicy="lax" textNumberPattern="#,##0.###;-#,##0.###"
+      textNumberRep="standard" textNumberRounding="pattern" textPadKind="none"
+      textStandardBase="10" textStandardDecimalSeparator="." textStandardGroupingSeparator=","
+      textStandardZeroRep="" textTrimKind="none" truncateSpecifiedLengthString="no" {extra_fmt}/>
+  </xs:appinfo></xs:annotation>
+  {body}
+</xs:schema>"##
+        )
+    };
+
+    let str_el = r#"<xs:element name="r" type="xs:string" dfdl:length="2"/>"#;
+    let int_el = r#"<xs:element name="r" type="xs:int" dfdl:length="2"/>"#;
+
+    // 1. Missing `encoding` passes in Compat, fails with SDE in StrictDfdl10.
+    let no_enc = make_schema(r#"calendarPatternKind="implicit" calendarTimeZone="" leadingSkip="0" trailingSkip="0""#, str_el);
+    assert!(compat.compile_str(&no_enc).is_ok());
+    let err = strict.compile_str(&no_enc).unwrap_err();
+    assert_eq!(err.kind, DFDLErrorKind::SchemaDefinition);
+    assert!(err.message.as_str().contains("encoding"));
+
+    // 2. Both `leadingSkip` and `trailingSkip` omitted passes in Compat, fails in StrictDfdl10.
+    let no_skips = make_schema(r#"calendarPatternKind="implicit" calendarTimeZone="" encoding="US-ASCII""#, str_el);
+    assert!(compat.compile_str(&no_skips).is_ok());
+    let err = strict.compile_str(&no_skips).unwrap_err();
+    assert_eq!(err.kind, DFDLErrorKind::SchemaDefinition);
+    assert!(err.message.as_str().contains("leadingSkip"));
+
+    // 3. Base-10 standard `xs:int` without `textStandardExponentRep` fails in StrictDfdl10 (§13.6).
+    let no_exp = make_schema(r#"calendarPatternKind="implicit" calendarTimeZone="" encoding="US-ASCII" leadingSkip="0" trailingSkip="0""#, int_el);
+    let err = strict.compile_str(&no_exp).unwrap_err();
+    assert_eq!(err.kind, DFDLErrorKind::SchemaDefinition);
+    assert!(err.message.as_str().contains("textStandardExponentRep"));
+
+    // 4. Conditional `utf16Width`: allowed omitted on US-ASCII, required on UTF-16BE.
+    let ascii_ok = make_schema(r#"calendarPatternKind="implicit" calendarTimeZone="" encoding="US-ASCII" leadingSkip="0" trailingSkip="0""#, str_el);
+    assert!(strict.compile_str(&ascii_ok).is_ok());
+    let utf16_bad = make_schema(r#"calendarPatternKind="implicit" calendarTimeZone="" encoding="UTF-16BE" leadingSkip="0" trailingSkip="0""#, str_el);
+    let err = strict.compile_str(&utf16_bad).unwrap_err();
+    assert!(err.message.as_str().contains("utf16Width"));
+
+    // 5. Conditional `calendarObserveDST`: omitted ok with empty tz, required with IANA tz.
+    let date_el = r#"<xs:element name="r" type="xs:date" dfdl:length="10"/>"#;
+    let tz_empty = make_schema(
+        r#"encoding="US-ASCII" leadingSkip="0" trailingSkip="0" calendarTimeZone="" calendarPattern="yyyy-MM-dd" calendarPatternKind="explicit""#,
+        date_el,
+    );
+    assert!(strict.compile_str(&tz_empty).is_ok());
+    let tz_iana = make_schema(
+        r#"encoding="US-ASCII" leadingSkip="0" trailingSkip="0" calendarPattern="yyyy-MM-dd" calendarPatternKind="explicit" calendarTimeZone="America/New_York""#,
+        date_el,
+    );
+    let err = strict.compile_str(&tz_iana).unwrap_err();
+    assert!(err.message.as_str().contains("calendarObserveDST"));
+
+    // 6. `dfdl:property('bitOrder')` must reject undefined `bitOrder` on an IVC element (§18.5.3).
+    let ivc_schema = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+  <xs:element name="r" type="xs:string" dfdl:inputValueCalc="{ dfdl:property('bitOrder') }"/>
+</xs:schema>"#;
+    let sem = strict.compile_str(ivc_schema).unwrap();
+    let root_id = sem.root_term().unwrap().id;
+    let err = sem.lookup_dfdl_property(root_id, "bitOrder").unwrap_err();
+    assert_eq!(err.kind, DFDLErrorKind::SchemaDefinition);
+
+    // 7. P1(a): `prefixLengthType` missing `binaryNumberRep` fails in StrictDfdl10.
+    let plt_schema = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+  <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+    <dfdl:format alignment="1" alignmentUnits="bytes" bitOrder="mostSignificantBitFirst" byteOrder="bigEndian"
+      binaryNumberCheckPolicy="lax" encoding="US-ASCII" encodingErrorPolicy="replace" fillByte="%#r20;"
+      floating="no" ignoreCase="no" initiator="" leadingSkip="0" lengthKind="explicit" lengthUnits="bytes"
+      outputNewLine="%LF;" prefixIncludesPrefixLength="no" representation="binary" terminator=""
+      textBidi="no" textPadKind="none" textTrimKind="none" trailingSkip="0" truncateSpecifiedLengthString="no"/>
+  </xs:appinfo></xs:annotation>
+  <xs:simpleType name="pLen" dfdl:length="1"><xs:restriction base="xs:unsignedByte"/></xs:simpleType>
+  <xs:element name="r" type="xs:string" dfdl:lengthKind="prefixed" dfdl:prefixLengthType="pLen"/>
+</xs:schema>"#;
+    let err = strict.compile_str(plt_schema).unwrap_err();
+    assert!(err.message.as_str().contains("binaryNumberRep"));
+
+    // 8. P1(b): Complex element with direct `lengthKind="explicit"` missing `lengthUnits` fails.
+    let cx_schema = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+  <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+    <dfdl:format alignment="1" alignmentUnits="bytes" fillByte="%#r20;" floating="no" initiator=""
+      leadingSkip="0" terminator="" trailingSkip="0" encoding="US-ASCII" encodingErrorPolicy="replace"
+      ignoreCase="no" outputNewLine="%LF;" bitOrder="mostSignificantBitFirst" textBidi="no"
+      textPadKind="none" textTrimKind="none" truncateSpecifiedLengthString="no"/>
+  </xs:appinfo></xs:annotation>
+  <xs:element name="r" dfdl:lengthKind="explicit" dfdl:length="2">
+    <xs:complexType><xs:sequence dfdl:sequenceKind="ordered" dfdl:separator="" dfdl:initiatedContent="no">
+      <xs:element name="a" type="xs:string" dfdl:lengthKind="explicit" dfdl:length="2" dfdl:lengthUnits="bytes"/>
+    </xs:sequence></xs:complexType>
+  </xs:element>
+</xs:schema>"#;
+    let err = strict.compile_str(cx_schema).unwrap_err();
+    assert!(err.message.as_str().contains("lengthUnits"));
+
+    // 9. P1(c): `defineEscapeScheme` missing `escapeCharacterPolicy` fails in StrictDfdl10.
+    let esc_schema = make_schema(
+        r#"calendarPatternKind="implicit" calendarTimeZone="" encoding="US-ASCII" leadingSkip="0" trailingSkip="0""#,
+        r#"<xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+    <dfdl:defineEscapeScheme name="es"><dfdl:escapeScheme escapeKind="escapeCharacter" escapeCharacter="/"/></dfdl:defineEscapeScheme>
+  </xs:appinfo></xs:annotation>
+  <xs:element name="r" type="xs:string" dfdl:length="2" dfdl:escapeSchemeRef="es"/>"#,
+    );
+    let err = strict.compile_str(&esc_schema).unwrap_err();
+    assert!(err.message.as_str().contains("escapeCharacterPolicy"));
+
+    // 10. P2(a): `fillByte`, `outputNewLine`, `truncateSpecifiedLengthString`, and `documentFinalTerminatorCanBeMissing`
+    // are enforced when missing under StrictDfdl10.
+    let no_fill = esc_schema.replace(r#"fillByte="%#r20;""#, "");
+    let err = strict.compile_str(&no_fill).unwrap_err();
+    assert!(err.message.as_str().contains("fillByte"));
+}
+
+/// Verifies P0 conflicting-default fixes in `dfdl-schema`:
+/// - `alignment_checks.rs` reads `resolved_props.length_kind` / `text_pad_kind` instead of
+///   defaulting `lengthKind` to `"delimited"`, so unpadded explicit-length text booleans with
+///   inferred `lengthKind="explicit"` (from `dfdl:length`) enforce equal-length reps (§13.10).
+/// - `rep_type_and_facets.rs` uses `resolved_props.is_alignment_implicit()` for implicit alignment.
+#[test]
+fn test_p0_conflicting_defaults_fixed() {
+    let compiler = SchemaCompiler::new();
+
+    // Text boolean with `dfdl:length="3"` and omitted `lengthKind`: `dfdl-hir` infers `"explicit"`.
+    // Unequal `trueRep="yes"` (3) vs `falseRep="no"` (2) must fail with SDE.
+    let bool_unequal = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+  <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+    <dfdl:format representation="text" encoding="US-ASCII" lengthUnits="bytes"
+      textBooleanTrueRep="yes" textBooleanFalseRep="no"/>
+  </xs:appinfo></xs:annotation>
+  <xs:element name="flag" type="xs:boolean" dfdl:length="3"/>
+</xs:schema>"#;
+    let err = compiler.compile_str(bool_unequal).unwrap_err();
+    assert_eq!(err.kind, DFDLErrorKind::SchemaDefinition);
+
+    // Binary `xs:int` with `alignment="implicit"` computes natural 4-byte alignment via `is_alignment_implicit()`.
+    let bin_align = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+  <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+    <dfdl:format representation="binary" byteOrder="bigEndian" alignment="implicit"
+      alignmentUnits="bytes" lengthKind="implicit"/>
+  </xs:appinfo></xs:annotation>
+  <xs:element name="n" type="xs:int"/>
+</xs:schema>"#;
+    let hir = compiler.compile_hir_str(bin_align).unwrap();
+    let root = hir.root_term().unwrap();
+    assert_eq!(root.properties.alignment, 4);
+}
+
 

@@ -174,7 +174,7 @@ fn normalize_cldr_spaces(s: &str) -> String {
 /// `Some(consumed_bytes)` giving the exact UTF-8 byte length matched at the prefix of `s`
 /// (in bytes, suitable for slicing `&s[consumed_bytes..]`), or `None` if `s` does not begin
 /// with `pattern` (including when `s` is shorter than `pattern`).
-pub(crate) fn match_prefix_unicode_ci(s: &str, pattern: &str) -> Option<usize> {
+pub fn match_prefix_unicode_ci(s: &str, pattern: &str) -> Option<usize> {
     let mut s_chars = s.char_indices();
     let mut pat_chars = pattern.chars();
     while let Some(pc) = pat_chars.next() {
@@ -276,7 +276,7 @@ fn load_months(loc: &Locale, attr: &'static DataMarkerAttributes) -> Option<Data
 ///
 /// - [DFDL 1.0 §13.11](https://daffodil.apache.org/docs/dfdl/#_Toc62570173)
 /// - [Unicode LDML Dates](https://unicode.org/reports/tr35/tr35-dates.html) (Month `M`/`L`)
-pub(crate) fn format_month_name(
+pub fn format_month_name(
     lang_opt: Option<&str>,
     month_1based: usize,
     count: usize,
@@ -330,7 +330,7 @@ pub(crate) fn format_month_name(
 ///
 /// - [DFDL 1.0 §13.11](https://daffodil.apache.org/docs/dfdl/#_Toc62570173)
 /// - [Unicode LDML Dates](https://unicode.org/reports/tr35/tr35-dates.html)
-pub(crate) fn match_month_name(
+pub fn match_month_name(
     s: &str,
     lang_opt: Option<&str>,
     count: usize,
@@ -429,7 +429,7 @@ fn load_weekdays(loc: &Locale, attr: &'static DataMarkerAttributes) -> Option<Da
 ///
 /// - [DFDL 1.0 §13.11](https://daffodil.apache.org/docs/dfdl/#_Toc62570173)
 /// - [Unicode LDML Dates](https://unicode.org/reports/tr35/tr35-dates.html) (Weekday `E`/`e`/`c`)
-pub(crate) fn format_weekday_name(
+pub fn format_weekday_name(
     lang_opt: Option<&str>,
     sun0_dow: usize,
     count: usize,
@@ -494,7 +494,7 @@ pub(crate) fn format_weekday_name(
 ///
 /// - [DFDL 1.0 §13.11](https://daffodil.apache.org/docs/dfdl/#_Toc62570173)
 /// - [Unicode LDML Dates](https://unicode.org/reports/tr35/tr35-dates.html)
-pub(crate) fn match_weekday_name(
+pub fn match_weekday_name(
     s: &str,
     lang_opt: Option<&str>,
     count: usize,
@@ -581,7 +581,7 @@ pub(crate) fn match_weekday_name(
 ///
 /// - [DFDL 1.0 §13.11](https://daffodil.apache.org/docs/dfdl/#_Toc62570173)
 /// - [Unicode LDML Dates](https://unicode.org/reports/tr35/tr35-dates.html) (Era `G`)
-pub(crate) fn format_era_name(lang_opt: Option<&str>, is_ad: bool, count: usize) -> String {
+pub fn format_era_name(lang_opt: Option<&str>, is_ad: bool, count: usize) -> String {
     let loc = parse_bcp47_locale(lang_opt);
     let attr = match count {
         5 => marker_attrs::NARROW,
@@ -625,7 +625,7 @@ pub(crate) fn format_era_name(lang_opt: Option<&str>, is_ad: bool, count: usize)
 ///
 /// - [DFDL 1.0 §13.11](https://daffodil.apache.org/docs/dfdl/#_Toc62570173)
 /// - [Unicode LDML Dates](https://unicode.org/reports/tr35/tr35-dates.html)
-pub(crate) fn match_era_name(
+pub fn match_era_name(
     s: &str,
     lang_opt: Option<&str>,
     count: usize,
@@ -693,7 +693,7 @@ pub(crate) fn match_era_name(
 ///
 /// - [DFDL 1.0 §13.11](https://daffodil.apache.org/docs/dfdl/#_Toc62570173)
 /// - [Unicode LDML Dates](https://unicode.org/reports/tr35/tr35-dates.html) (Day Period `a`)
-pub(crate) fn format_day_period(lang_opt: Option<&str>, is_pm: bool, count: usize) -> String {
+pub fn format_day_period(lang_opt: Option<&str>, is_pm: bool, count: usize) -> String {
     let loc = parse_bcp47_locale(lang_opt);
     let attr = match count {
         5 => marker_attrs::NARROW,
@@ -735,7 +735,7 @@ pub(crate) fn format_day_period(lang_opt: Option<&str>, is_pm: bool, count: usiz
 ///
 /// - [DFDL 1.0 §13.11](https://daffodil.apache.org/docs/dfdl/#_Toc62570173)
 /// - [Unicode LDML Dates](https://unicode.org/reports/tr35/tr35-dates.html)
-pub(crate) fn match_day_period(s: &str, lang_opt: Option<&str>) -> Option<(usize, bool)> {
+pub fn match_day_period(s: &str, lang_opt: Option<&str>) -> Option<(usize, bool)> {
     let default_locs = [
         locale!("en"),
         locale!("de"),
@@ -820,7 +820,7 @@ const QUARTER_WIDE_EN: [&str; 4] = ["1st quarter", "2nd quarter", "3rd quarter",
 /// - [DFDL 1.0 §13.11](https://daffodil.apache.org/docs/dfdl/#_Toc62570173)
 /// - [Unicode LDML Dates](https://unicode.org/reports/tr35/tr35-dates.html) (Quarter `Q`/`q`)
 #[inline]
-pub(crate) fn format_quarter_wide(q: usize) -> &'static str {
+pub fn format_quarter_wide(q: usize) -> &'static str {
     // Clamp 1-based quarter (1..=4) into the 0..=3 array bounds.
     let idx = q.saturating_sub(1).min(3);
     QUARTER_WIDE_EN.get(idx).copied().unwrap_or("4th quarter")
@@ -842,7 +842,7 @@ pub(crate) fn format_quarter_wide(q: usize) -> &'static str {
 ///
 /// - [DFDL 1.0 §13.11](https://daffodil.apache.org/docs/dfdl/#_Toc62570173)
 /// - [Unicode LDML Dates](https://unicode.org/reports/tr35/tr35-dates.html)
-pub(crate) fn match_quarter_wide(s: &str) -> Option<(u32, usize)> {
+pub fn match_quarter_wide(s: &str) -> Option<(u32, usize)> {
     for (idx, &qname) in QUARTER_WIDE_EN.iter().enumerate() {
         if let Some(len) = match_prefix_unicode_ci(s, qname) {
             // Convert 0-based table index back to 1-based quarter (1..=4).

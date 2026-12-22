@@ -97,7 +97,8 @@ use dfdl_xml::{XmlEvent, XmlReader};
         use dfdl_core::io::sink::VecByteSink;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::{ParserEngine, UnparserEngine};
+        use dfdl_parser::ParserEngine;
+use dfdl_unparser::UnparserEngine;
         use dfdl_schema::SchemaCompiler;
 
         // Arrange: compile an explicit-length nillable text integer schema.
@@ -169,7 +170,8 @@ use dfdl_xml::{XmlEvent, XmlReader};
         use dfdl_core::io::sink::VecByteSink;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::{ParserEngine, UnparserEngine};        use dfdl_schema::SchemaCompiler;
+        use dfdl_parser::ParserEngine;
+use dfdl_unparser::UnparserEngine;        use dfdl_schema::SchemaCompiler;
 
         // Arrange: schema enables textPadKind="padChar" globally and left justification on Code.
         let compiler = SchemaCompiler::new();
@@ -240,7 +242,8 @@ use dfdl_xml::{XmlEvent, XmlReader};
         use dfdl_core::io::sink::VecByteSink;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::{ParserEngine, UnparserEngine};        use dfdl_schema::SchemaCompiler;
+        use dfdl_parser::ParserEngine;
+use dfdl_unparser::UnparserEngine;        use dfdl_schema::SchemaCompiler;
 
         // Arrange: compile element with 2-byte alignment and space ("%SP;") trim/pad rules.
         let compiler = SchemaCompiler::new();
@@ -311,7 +314,7 @@ use dfdl_xml::{XmlEvent, XmlReader};
         use dfdl_core::io::bitstream::BitReader;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::ParserEngine;        use dfdl_schema::SchemaCompiler;
+        use dfdl_parser::ParserEngine;        use dfdl_schema::SchemaCompiler;
 
         // Arrange: compile Container -> sequence -> CalculatedCode with arithmetic expression.
         let compiler = SchemaCompiler::new();
@@ -377,7 +380,7 @@ use dfdl_xml::{XmlEvent, XmlReader};
         use dfdl_core::io::bitstream::BitReader;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::ParserEngine;        use dfdl_schema::SchemaCompiler;
+        use dfdl_parser::ParserEngine;        use dfdl_schema::SchemaCompiler;
 
         // Arrange: OptA parses 2 digits but always fails its dfdl:assert; OptB is the fallback.
         let compiler = SchemaCompiler::new();
@@ -446,7 +449,8 @@ use dfdl_xml::{XmlEvent, XmlReader};
         use dfdl_core::io::sink::VecByteSink;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::{ParserEngine, UnparserEngine};        use dfdl_schema::SchemaCompiler;
+        use dfdl_parser::ParserEngine;
+use dfdl_unparser::UnparserEngine;        use dfdl_schema::SchemaCompiler;
 
         // Arrange: group Secret defines Magic (outputValueCalc=77); Record references it hidden.
         let compiler = SchemaCompiler::new();
@@ -530,7 +534,8 @@ use dfdl_xml::{XmlEvent, XmlReader};
     /// - [XML 1.0 (Fifth Edition)](https://www.w3.org/TR/xml/)
     #[test]
     fn test_section_r_hardening_and_conformance() {
-        use dfdl_core::kernel::{ParserEngine, UnparserEngine};
+        use dfdl_parser::ParserEngine;
+use dfdl_unparser::UnparserEngine;
         use dfdl_schema::SchemaCompiler;
 
         // 1. Stress test raw XML parser against invalid/truncated inputs

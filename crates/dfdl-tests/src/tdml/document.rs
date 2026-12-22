@@ -127,7 +127,8 @@ impl TdmlRunner {
             let mapped = dfdl_core::util::remap_pua_to_raw_chars(&expanded);
             Ok(match encoding {
                 Some(enc) => {
-                    let kind = dfdl_core::encoding::EncodingKind::parse_name(enc)?;
+                    let kind = dfdl_core::encoding::EncodingKind::parse_name(enc)
+                        .map_err(dfdl_core::encoding::encoding_error_to_dfdl)?;
                     dfdl_core::encoding::encode_text_string(&mapped, kind)
                 }
                 None => mapped.into_bytes(),

@@ -1949,9 +1949,9 @@ fn test_long_form_hidden_group_ref_and_custom_dfdl_prefix() {
     let root_id = compiled.root_element_id();
     let root_term = compiled.get_term(root_id).unwrap();
     // Unwrap root element's complex type sequence and inspect its first member.
-    if let dfdl_core::schema::ir::TermKind::Element(e) = &root_term.kind {
-        if let dfdl_core::schema::ir::CompiledType::Complex(seq_id) = e.type_ir {
-            if let dfdl_core::schema::ir::TermKind::Sequence(seq) = &compiled.get_term(seq_id).unwrap().kind {
+    if let dfdl_hir::ir::TermKind::Element(e) = &root_term.kind {
+        if let dfdl_hir::ir::CompiledType::Complex(seq_id) = e.type_ir {
+            if let dfdl_hir::ir::TermKind::Sequence(seq) = &compiled.get_term(seq_id).unwrap().kind {
                 let first_id = seq.members.first().copied().unwrap();
                 let first = compiled.get_term(first_id).unwrap();
                 // Assert the lowered hidden group sequence member is marked hidden.
@@ -2042,7 +2042,7 @@ fn test_long_form_hidden_group_ref_and_custom_dfdl_prefix() {
     assert_eq!(custom_root.properties.length, Some(4));
     assert_eq!(
         custom_root.properties.representation,
-        dfdl_core::schema::ir::Representation::Text
+        dfdl_core::schema::types::Representation::Text
     );
 }
 
@@ -2093,8 +2093,8 @@ fn test_p1_group_annotation_and_ref_overlap_and_choice_branch_key() {
     let compiled = compiler.compile_hir_str(group_ann_ok).unwrap();
     assert!(matches!(
         &compiled.get_term(compiled.root_element_id()).unwrap().kind,
-        dfdl_core::schema::ir::TermKind::Element(e)
-            if matches!(e.type_ir, dfdl_core::schema::ir::CompiledType::Complex(_))
+        dfdl_hir::ir::TermKind::Element(e)
+            if matches!(e.type_ir, dfdl_hir::ir::CompiledType::Complex(_))
     ));
 
     // P1-10: `<dfdl:group>` rejected when placed on `<xs:element>`.
@@ -2590,7 +2590,7 @@ fn test_sir03_imported_define_format_prefix_collision_runtime_parse() {
             dfdl_core::io::BitOrder::MostSignificantBitFirst,
             dfdl_core::io::ByteOrder::BigEndian,
         );
-        let mut parser = dfdl_core::kernel::ParserEngine::new(&schema, &mut reader);
+        let mut parser = dfdl_parser::ParserEngine::new(&schema, &mut reader);
         let doc = parser.parse_document();
         assert!(doc.is_ok(), "parse failed: {:?}", doc.err());
         if let Ok(doc) = doc {

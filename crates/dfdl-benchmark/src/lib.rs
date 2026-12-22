@@ -52,7 +52,8 @@ use dfdl_core::io::bitstream::{BitReader, BitWriter};
 use dfdl_core::io::sink::VecByteSink;
 use dfdl_core::io::source::SliceByteSource;
 use dfdl_core::io::traits::{BitOrder, ByteOrder};
-use dfdl_core::kernel::{ParserEngine, UnparserEngine};
+use dfdl_parser::ParserEngine;
+use dfdl_unparser::UnparserEngine;
 use dfdl_core::schema::SemanticSchema;
 use dfdl_core::types::QName;
 use dfdl_schema::SchemaCompiler;
@@ -304,7 +305,7 @@ pub fn roundtrip_faketdl(
 /// - `arena`: Reusable destination [`InfosetArena`] cleared in-place while preserving capacity.
 ///
 /// # Errors
-/// Propagates any [`DFDLError`] from [`dfdl_core::parse_into_arena`].
+/// Propagates any [`DFDLError`] from [`dfdl_parser::parse_into_arena`].
 pub fn parse_faketdl_arena(
     schema: &SemanticSchema,
     data: &[u8],
@@ -316,7 +317,7 @@ pub fn parse_faketdl_arena(
         BitOrder::MostSignificantBitFirst,
         ByteOrder::BigEndian,
     );
-    dfdl_core::parse_into_arena(schema, &mut reader, arena)
+    dfdl_parser::parse_into_arena(schema, &mut reader, arena)
 }
 
 /// Unparses directly from a populated [`InfosetArena`] into a reused [`VecByteSink`].
@@ -329,7 +330,7 @@ pub fn parse_faketdl_arena(
 /// - `sink`: Reusable output byte sink cleared before serialization.
 ///
 /// # Errors
-/// Propagates any [`DFDLError`] from [`dfdl_core::unparse_arena`].
+/// Propagates any [`DFDLError`] from [`dfdl_unparser::unparse_arena`].
 pub fn unparse_faketdl_arena(
     schema: &SemanticSchema,
     arena: &InfosetArena,
@@ -341,7 +342,7 @@ pub fn unparse_faketdl_arena(
         BitOrder::MostSignificantBitFirst,
         ByteOrder::BigEndian,
     );
-    dfdl_core::unparse_arena(schema, &mut writer, arena)
+    dfdl_unparser::unparse_arena(schema, &mut writer, arena)
 }
 
 /// Performs a zero-allocation parse-then-unparse roundtrip using a reusable [`InfosetArena`] and [`VecByteSink`].
@@ -1450,7 +1451,9 @@ mod tests {
         use dfdl_core::io::sink::VecByteSink;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::{ParserEngine, UnparserEngine, ValidationMode};
+        use dfdl_core::kernel::ValidationMode;
+use dfdl_parser::ParserEngine;
+use dfdl_unparser::UnparserEngine;
         use dfdl_core::schema::semantic::SemanticTermKind;
 
         // Arrange: build all Gate E workloads and locate W1 (Track), W2a (fakeTDLFile), W2b (Array64).

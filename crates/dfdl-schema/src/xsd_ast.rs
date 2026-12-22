@@ -39,7 +39,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
-use dfdl_core::expr::PropertyStore;
+use dfdl_hir::properties::PropertyStore;
 use dfdl_core::infoset::value::DfdlSimpleType;
 use dfdl_core::types::QName;
 

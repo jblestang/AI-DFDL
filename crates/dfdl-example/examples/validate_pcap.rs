@@ -1,7 +1,7 @@
 //! Example: Validating ASTERIX network captures against DFDL schema.
 //!
 //! Demonstrates end-to-end PCAP extraction, UDP payload decapsulation, and
-//! content validation of Eurocontrol ASTERIX data blocks using [`dfdl_core::kernel::parser::ParserEngine`].
+//! content validation of Eurocontrol ASTERIX data blocks using [`dfdl_parser::ParserEngine`].
 
 use dfdl_example::pcap;
 use dfdl_example::{

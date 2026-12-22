@@ -338,3 +338,23 @@ impl PrefixLengthDescriptor {
         }
     }
 }
+
+/// Cold bidirectional text properties preserved for `dfdl:property(...)` introspection and
+/// schema-validation metadata without inflating `ResolvedProperties`.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §13.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570162) (Properties specific to bidirectional text)
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TextBidiProperties {
+    /// Bidirectional ordering mode (`dfdl:textBidiTextOrdering`: `"logical"` or `"visual"`).
+    pub text_ordering: Option<String>,
+    /// Bidirectional base orientation (`dfdl:textBidiOrientation`: `"LTR"` or `"RTL"`).
+    pub orientation: Option<String>,
+    /// Bidirectional symmetric character swapping flag (`dfdl:textBidiSymmetric`: `"yes"` or `"no"`).
+    pub symmetric: Option<String>,
+    /// Bidirectional Arabic text shaping flag (`dfdl:textBidiTextShaped`: `"yes"` or `"no"`).
+    pub text_shaped: Option<String>,
+    /// Bidirectional numeral shaping mode (`dfdl:textBidiNumeralShapes`).
+    pub numeral_shapes: Option<String>,
+}

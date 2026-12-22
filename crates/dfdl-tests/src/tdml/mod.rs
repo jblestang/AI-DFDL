@@ -132,6 +132,8 @@ pub(super) struct SchemaCacheKey {
     pub(super) max_hex_binary_length_in_bytes: Option<usize>,
     /// Policy governing how invalid XSD simpleType restriction facets are handled (`Error` vs. relaxed).
     pub(super) invalid_restriction_policy: dfdl_schema::InvalidRestrictionPolicy,
+    /// Policy governing enforcement of missing DFDL representation properties (§10).
+    pub(super) missing_property_policy: dfdl_schema::MissingPropertyPolicy,
     /// Optional schema filename or embedded schema identifier used in diagnostic messages.
     pub(super) schema_source_name: Option<String>,
 }

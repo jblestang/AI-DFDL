@@ -1,7 +1,7 @@
 //! `dfdl-schema`: XSD and DFDL 1.0 Schema Compiler crate.
 //!
 //! Transforms XML Schema 1.0 documents enriched with DFDL 1.0 annotations into executable
-//! `dfdl_core::schema::ir::CompiledSchema` HIR and `dfdl_core::schema::SemanticSchema` IR.
+//! `dfdl_hir::ir::CompiledSchema` HIR and `dfdl_core::schema::SemanticSchema` IR.
 //! Operates strictly under `#![no_std]` + `alloc` and is panic-free by design, returning
 //! structured `DFDLError` diagnostics for malformed XML, schema definition errors, and
 //! resource-limit violations.
@@ -68,8 +68,8 @@ pub mod resolver;
 /// Intermediate XSD Abstract Syntax Tree types and contiguous `XsdArena` term storage.
 pub mod xsd_ast;
 
-/// Re-exports of the primary compiler entry point and restriction-validation policy.
-pub use compiler::{InvalidRestrictionPolicy, SchemaCompiler};
+/// Re-exports of the primary compiler entry point and validation policies.
+pub use compiler::{InvalidRestrictionPolicy, MissingPropertyPolicy, SchemaCompiler};
 /// Re-exports of the schema-resolution trait and built-in resolver implementations.
 pub use resolver::{CachingResolver, MapResolver, NullResolver, SchemaResolver};
 /// Re-exports of core XSD AST nodes and arena handle types used by downstream callers.
@@ -145,18 +145,18 @@ mod tests {
         let root = schema.root_term().unwrap();
         // Assert: walk `Packet` -> `Complex(seq_id)` -> `Sequence` -> `Magic` and verify default coercion.
         assert_eq!(root.name.local_name, "Packet");
-        if let dfdl_core::schema::ir::TermKind::Element(elem) = &root.kind {
+        if let dfdl_hir::ir::TermKind::Element(elem) = &root.kind {
             // Inspect the sequence term referenced by the inline complex type.
-            if let dfdl_core::schema::ir::CompiledType::Complex(seq_id) = elem.type_ir {
+            if let dfdl_hir::ir::CompiledType::Complex(seq_id) = elem.type_ir {
                 let seq_term = schema.get_term(seq_id).unwrap();
                 assert_eq!(seq_term.name.local_name, "sequence");
                 // Inspect the first child element of the sequence (`Magic`).
-                if let dfdl_core::schema::ir::TermKind::Sequence(seq) = &seq_term.kind {
+                if let dfdl_hir::ir::TermKind::Sequence(seq) = &seq_term.kind {
                     let m0_id = *seq.members.first().unwrap();
                     let m0 = schema.get_term(m0_id).unwrap();
                     assert_eq!(m0.name.local_name, "Magic");
                     // Confirm XSD `default="1234"` was coerced to `DfdlValue::Int(1234)`.
-                    if let dfdl_core::schema::ir::TermKind::Element(el) = &m0.kind {
+                    if let dfdl_hir::ir::TermKind::Element(el) = &m0.kind {
                         assert_eq!(
                             el.default_value,
                             Some(dfdl_core::infoset::value::DfdlValue::Int(1234))

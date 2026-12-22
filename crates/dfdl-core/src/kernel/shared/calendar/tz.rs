@@ -48,7 +48,7 @@ use jiff::tz::{AmbiguousOffset, Offset, TimeZone, TimeZoneDatabase};
 /// rules) from non-IANA fixed-offset abbreviations or display names whose UTC offset
 /// is constant regardless of date or `dfdl:calendarObserveDST`.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum ResolvedTz {
+pub enum ResolvedTz {
     /// Official IANA time zone loaded from `jiff`'s bundled rearguard TZDB.
     Iana(TimeZone),
     /// Fixed UTC offset in whole minutes (east positive, west negative) for non-IANA aliases.
@@ -64,7 +64,7 @@ pub(crate) enum ResolvedTz {
 /// # Normative References
 ///
 /// - [DFDL 1.0 §13.11.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570174) (Pattern symbols `z` and `v`)
-pub(crate) const MULTI_WORD_TZ_ALIASES: &[&str] = &[
+pub const MULTI_WORD_TZ_ALIASES: &[&str] = &[
     "Eastern Standard Time",
     "Central Standard Time",
     "Mountain Standard Time",
@@ -124,7 +124,7 @@ fn lookup_bundled_iana(name: &str) -> Option<TimeZone> {
 ///
 /// - [DFDL 1.0 §13.11](https://daffodil.apache.org/docs/dfdl/#_Toc62570173) (`dfdl:calendarTimeZone`)
 /// - [DFDL 1.0 §13.11.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570174) (Timezone pattern symbols)
-pub(crate) fn resolve_tz_name(name: &str) -> Option<ResolvedTz> {
+pub fn resolve_tz_name(name: &str) -> Option<ResolvedTz> {
     // Normalize surrounding whitespace; empty strings carry no timezone.
     let trimmed = name.trim();
     if trimmed.is_empty() {
@@ -315,7 +315,7 @@ fn iana_standard_offset_minutes_at(tz: &TimeZone, year: i16, month: i8, day: i8)
 /// # Returns
 ///
 /// `Some(minutes)` from UTC if `name` resolves via `resolve_tz_name`, or `None` otherwise.
-pub(crate) fn lookup_tz_standard_offset_minutes(name: &str) -> Option<i32> {
+pub fn lookup_tz_standard_offset_minutes(name: &str) -> Option<i32> {
     match resolve_tz_name(name)? {
         // Fixed-offset abbreviations have no seasonal DST component.
         ResolvedTz::FixedMinutes(mins) => Some(mins),
@@ -357,7 +357,7 @@ pub(crate) fn lookup_tz_standard_offset_minutes(name: &str) -> Option<i32> {
 /// - [DFDL 1.0 §13.11](https://daffodil.apache.org/docs/dfdl/#_Toc62570173) (`dfdl:calendarTimeZone`, `dfdl:calendarObserveDST`)
 /// - [DFDL 1.0 §13.11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570175) (DST observation and local-time disambiguation)
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn effective_tz_offset_minutes_at_hms(
+pub fn effective_tz_offset_minutes_at_hms(
     tz_str: &str,
     year: i64,
     month: usize,
@@ -427,7 +427,7 @@ pub(crate) fn effective_tz_offset_minutes_at_hms(
 ///
 /// `Some(minutes)` from UTC, or `None` if `tz_str` is empty or unrecognized.
 #[cfg(test)]
-pub(crate) fn effective_tz_offset_minutes_at(
+pub fn effective_tz_offset_minutes_at(
     tz_str: &str,
     year: i64,
     month: usize,

@@ -591,7 +591,7 @@ impl VariableMap {
     /// # Returns
     ///
     /// `Some(index)` in `self.variables` if found, or `None` if no matching variable exists.
-    pub(crate) fn find_var_index_by_qname(&self, name: &QName) -> Option<usize> {
+    pub fn find_var_index_by_qname(&self, name: &QName) -> Option<usize> {
         const DFDL_NS: &str = "http://www.ogf.org/dfdl/dfdl-1.0/";
         // Strip optional XPath `$` sigil and split any embedded `prefix:local` form.
         let clean = name.local_name.trim_start_matches('$');
@@ -709,7 +709,7 @@ impl VariableMap {
     ///
     /// `true` if a matching variable exists in this map (whether or not its state changed), or
     /// `false` if no matching variable was found.
-    pub(crate) fn mark_default_read_if_defined_qname(&mut self, name: &QName) -> bool {
+    pub fn mark_default_read_if_defined_qname(&mut self, name: &QName) -> bool {
         if let Some(var_idx) = self.find_var_index_by_qname(name) {
             if let Some(var) = self.variables.get(var_idx) {
                 if var.state.get() == VariableState::Defined {
@@ -1476,7 +1476,8 @@ impl VariableMap {
     ///
     /// Returns `DFDLError` (`UndefinedVariable` or `SchemaDefinition`) if not found or invalid
     /// to read in the current state/direction.
-    pub(crate) fn get_variable_validated_non_dfdl_local(
+    #[doc(hidden)]
+    pub fn get_variable_validated_non_dfdl_local(
         &self,
         local: &str,
         is_parsing: bool,

@@ -214,7 +214,7 @@ fn decode_ebcdic_zoned_digit(ch: char) -> DFDLResult<(char, Option<bool>)> {
 /// # Normative References
 ///
 /// - [DFDL 1.0 §13.6.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570167)
-pub(crate) fn decode_zoned_overpunch_digit(
+pub fn decode_zoned_overpunch_digit(
     ch: char,
     style: crate::schema::types::TextZonedSignStyle,
     is_ebcdic: bool,
@@ -343,7 +343,7 @@ fn validate_zoned_pattern_tokens(pat: &str) -> DFDLResult<()> {
 /// # Normative References
 ///
 /// - [DFDL 1.0 §13.6.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570167)
-pub(crate) fn validate_zoned_encoding(
+pub fn validate_zoned_encoding(
     enc: &crate::encoding::EncodingKind,
     style: crate::schema::types::TextZonedSignStyle,
 ) -> DFDLResult<()> {
@@ -469,8 +469,9 @@ fn diagnose_invalid_zoned_pattern(pat: &str) -> DFDLError {
 ///
 /// - [DFDL 1.0 §13.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570165)
 /// - [DFDL 1.0 §13.6.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570167)
-#[cfg(test)]
-pub(crate) fn parse_zoned_number(
+#[cfg(any(test, feature = "test-helpers"))]
+#[doc(hidden)]
+pub fn parse_zoned_number(
     input: &str,
     pattern_opt: Option<&str>,
     style: crate::schema::types::TextZonedSignStyle,
@@ -528,7 +529,7 @@ pub(crate) fn parse_zoned_number(
 /// - [DFDL 1.0 §13.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570165)
 /// - [DFDL 1.0 §13.6.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570167)
 /// - [DFDL 1.0 §13.7.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570169)
-pub(crate) fn parse_zoned_number_with_compiled(
+pub fn parse_zoned_number_with_compiled(
     input: &str,
     compiled_opt: Option<&crate::schema::semantic::CompiledNumberPattern>,
     pattern_opt: Option<&str>,
@@ -693,7 +694,7 @@ pub(crate) fn parse_zoned_number_with_compiled(
 /// # Normative References
 ///
 /// - [DFDL 1.0 §13.6.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570167)
-pub(crate) fn encode_zoned_overpunch_digit(
+pub fn encode_zoned_overpunch_digit(
     digit: char,
     is_negative: bool,
     style: crate::schema::types::TextZonedSignStyle,
@@ -782,8 +783,9 @@ pub(crate) fn encode_zoned_overpunch_digit(
 ///
 /// - [DFDL 1.0 §13.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570165)
 /// - [DFDL 1.0 §13.6.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570167)
-#[cfg(test)]
-pub(crate) fn encode_zoned_number(
+#[cfg(any(test, feature = "test-helpers"))]
+#[doc(hidden)]
+pub fn encode_zoned_number(
     val: &crate::infoset::DfdlValue,
     pattern_opt: Option<&str>,
     style: crate::schema::types::TextZonedSignStyle,
@@ -829,7 +831,7 @@ pub(crate) fn encode_zoned_number(
 /// - [DFDL 1.0 §13.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570165)
 /// - [DFDL 1.0 §13.6.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570167)
 /// - [DFDL 1.0 §13.7.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570169)
-pub(crate) fn encode_zoned_number_with_compiled(
+pub fn encode_zoned_number_with_compiled(
     val: &crate::infoset::DfdlValue,
     compiled_opt: Option<&crate::schema::semantic::CompiledNumberPattern>,
     pattern_opt: Option<&str>,

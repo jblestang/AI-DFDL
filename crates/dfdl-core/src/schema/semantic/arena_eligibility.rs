@@ -159,7 +159,8 @@ impl StackVisited {
 ///   (`%ES;`, `%WSP*;`, `%NL;`, `%#rXX;`)
 /// - [DFDL 1.0 §12.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570149) — Initiator delimiter
 ///   specifications and unparse first-alternative semantics
-pub(crate) fn static_ascii_initiator<'s>(
+#[doc(hidden)]
+pub fn static_ascii_initiator<'s>(
     schema: &'s SemanticSchema,
     term: &SemanticTerm,
 ) -> Option<&'s [u8]> {
@@ -218,7 +219,8 @@ pub(crate) fn static_ascii_initiator<'s>(
 /// - [DFDL 1.0 §6.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570071) — DFDL character and
 ///   raw-byte entities
 /// - [DFDL 1.0 §13.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570160) — `dfdl:textStringPadCharacter`
-pub(crate) fn decode_single_ascii_pad_byte(raw: &str) -> Option<u8> {
+#[doc(hidden)]
+pub fn decode_single_ascii_pad_byte(raw: &str) -> Option<u8> {
     // Fast-path raw byte entities (`%#rXX;`), keeping only 7-bit ASCII values (`<= 0x7F`).
     if let Some(rb) = crate::expr::properties::parse_raw_byte_entity(raw) {
         return (rb <= 0x7F).then_some(rb);
@@ -291,7 +293,8 @@ pub(crate) fn extended_framing_ok(schema: &SemanticSchema, term: &SemanticTerm) 
 ///
 /// - [DFDL 1.0 §18](https://daffodil.apache.org/docs/dfdl/#_Toc62570215) — DFDL Expression Language
 /// - [XPath 2.0](https://www.w3.org/TR/xpath20/) — Abbreviated parent (`..`) and child axis steps
-pub(crate) fn extract_parent_sibling_local(ast: &ExprAst) -> Option<&str> {
+#[doc(hidden)]
+pub fn extract_parent_sibling_local(ast: &ExprAst) -> Option<&str> {
     let ExprAst::Path(path) = ast else {
         return None;
     };
@@ -340,7 +343,8 @@ pub(crate) fn extract_parent_sibling_local(ast: &ExprAst) -> Option<&str> {
 /// - [DFDL 1.0 §17](https://daffodil.apache.org/docs/dfdl/#_Toc62570212) (`dfdl:outputValueCalc`)
 /// - [DFDL 1.0 §18](https://daffodil.apache.org/docs/dfdl/#_Toc62570215) (DFDL Expression Language)
 /// - [XPath 2.0](https://www.w3.org/TR/xpath20/) (`fn:count`)
-pub(crate) fn extract_ovc_count_sibling_local(ast: &ExprAst) -> Option<&str> {
+#[doc(hidden)]
+pub fn extract_ovc_count_sibling_local(ast: &ExprAst) -> Option<&str> {
     let ExprAst::FnCall { name, args } = ast else {
         return None;
     };
@@ -464,7 +468,8 @@ fn framing_and_exprs_ok(
 ///   Annotations (`dfdl:discriminator`)
 /// - [DFDL 1.0 §16.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570199) — Implicit array
 ///   termination with discriminators
-pub(crate) fn has_dot_pattern_discriminator_only(
+#[doc(hidden)]
+pub fn has_dot_pattern_discriminator_only(
     schema: &SemanticSchema,
     term: &SemanticTerm,
     require_single_byte_encoding: bool,
@@ -922,7 +927,8 @@ fn check_term_direct_arena(
 ///
 /// - [DFDL 1.0 §14.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570192) — Hidden groups
 #[must_use]
-pub(crate) fn compute_direct_arena_parse(schema: &SemanticSchema) -> bool {
+#[doc(hidden)]
+pub fn compute_direct_arena_parse(schema: &SemanticSchema) -> bool {
     // Fast reject if any hidden group exists anywhere in the schema.
     if schema.capabilities().has_hidden_groups() {
         return false;
@@ -954,7 +960,8 @@ pub(crate) fn compute_direct_arena_parse(schema: &SemanticSchema) -> bool {
 /// - [DFDL 1.0 §14.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570192) — Hidden groups
 /// - [DFDL 1.0 §17](https://daffodil.apache.org/docs/dfdl/#_Toc62570212) (`dfdl:outputValueCalc`)
 #[must_use]
-pub(crate) fn compute_direct_arena_unparse(schema: &SemanticSchema) -> bool {
+#[doc(hidden)]
+pub fn compute_direct_arena_unparse(schema: &SemanticSchema) -> bool {
     // Fast reject if any hidden group exists anywhere in the schema.
     if schema.capabilities().has_hidden_groups() {
         return false;
@@ -965,186 +972,3 @@ pub(crate) fn compute_direct_arena_unparse(schema: &SemanticSchema) -> bool {
     check_term_direct_arena(schema, root_id, &mut visited, true)
 }
 
-/// Unit tests verifying `SchemaCapabilities` direct-arena bitflags and static eligibility lowering.
-#[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
-mod tests {
-    extern crate alloc;
-    use core::mem::size_of;
-
-    use crate::encoding::EncodingKind;
-    use crate::infoset::DfdlSimpleType;
-    use crate::io::{BitOrder, ByteOrder};
-    use crate::schema::ir::{
-        CompiledElement, CompiledSequence, CompiledType, DfdlProp, ResolvedProperties, TermKind,
-    };
-    use crate::schema::semantic::arena_eligibility::{
-        compute_direct_arena_parse, compute_direct_arena_unparse,
-    };
-    use crate::schema::semantic::lowering::{SchemaCapabilities, SemanticSchema};
-    use crate::schema::types::{LengthKind, OccursCountKind, Representation};
-    use crate::schema::SchemaBuilder;
-    use crate::types::QName;
-
-    /// Verifies compact struct sizes and non-destructive toggling of direct-arena capability bits.
-    #[test]
-    fn test_direct_arena_capability_bits_layout_and_toggle() {
-        // Guard against accidental size regressions on `SchemaCapabilities` (2 bytes) and `SemanticSchema`.
-        assert_eq!(size_of::<SchemaCapabilities>(), 2);
-        assert!(size_of::<SemanticSchema>() <= 600);
-
-        // Arrange: start with `has_length_fn_exprs = true` and direct-arena flags unset.
-        let base = SchemaCapabilities::from_flags(false, true, false);
-        assert!(!base.supports_direct_arena_parse());
-        assert!(!base.supports_direct_arena_unparse());
-        assert!(!base.has_hidden_groups());
-        assert!(base.has_length_fn_exprs());
-
-        // Act/Assert: enable both direct-arena bits and confirm pre-existing bits remain intact.
-        let both = base.with_direct_arena(true, true);
-        assert!(both.supports_direct_arena_parse());
-        assert!(both.supports_direct_arena_unparse());
-        assert!(both.has_length_fn_exprs());
-        assert!(!both.has_hidden_groups());
-        assert!(!both.has_dynamic_bo_enc_or_unsignaled_utf());
-
-        // Act/Assert: clear only unparse bit and verify parse + length-expr bits stay preserved.
-        let parse_only = both.with_direct_arena(true, false);
-        assert!(parse_only.supports_direct_arena_parse());
-        assert!(!parse_only.supports_direct_arena_unparse());
-        assert!(parse_only.has_length_fn_exprs());
-    }
-
-    /// Verifies that `SemanticSchema` lowering precomputes the exact same direct-arena flags as
-    /// `compute_direct_arena_parse` / `compute_direct_arena_unparse` for eligible and ineligible schemas.
-    #[test]
-    fn test_direct_arena_precomputation_matches_lowering_eligible_and_ineligible() {
-        // 1. Fixed binary schema -> eligible for both parse and unparse.
-        // Arrange: build a 1-field (`xs:unsignedInt`, big-endian, implicit fixed length) complex root.
-        let mut sb = SchemaBuilder::new();
-        let bin_p = ResolvedProperties {
-            representation: Representation::Binary,
-            byte_order: ByteOrder::BigEndian,
-            bit_order: BitOrder::MostSignificantBitFirst,
-            encoding: EncodingKind::Ascii,
-            length_kind: LengthKind::Implicit,
-            occurs_count_kind: OccursCountKind::Fixed,
-            ..Default::default()
-        };
-        let f1 = sb
-            .add_term_with_props(
-                QName::local("id"),
-                TermKind::Element(CompiledElement {
-                    name: QName::local("id"),
-                    type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedInt),
-                    min_occurs: 1,
-                    max_occurs: Some(1),
-                    is_nillable: false,
-                    default_value: None,
-                }),
-                bin_p.clone(),
-            )
-            .unwrap();
-        let seq = sb
-            .add_term_with_props(
-                QName::local("seq"),
-                TermKind::Sequence(CompiledSequence {
-                    members: alloc::vec![f1],
-                }),
-                bin_p.clone(),
-            )
-            .unwrap();
-        let root = sb
-            .add_term_with_props(
-                QName::local("root"),
-                TermKind::Element(CompiledElement {
-                    name: QName::local("root"),
-                    type_ir: CompiledType::Complex(seq),
-                    min_occurs: 1,
-                    max_occurs: Some(1),
-                    is_nillable: false,
-                    default_value: None,
-                }),
-                bin_p,
-            )
-            .unwrap();
-        sb.set_root(root);
-        // Act: lower to `SemanticSchema`.
-        let eligible = sb.build_semantic().unwrap();
-        // Assert: cached capabilities match standalone eligibility computations and are both `true`.
-        assert_eq!(
-            eligible.capabilities().supports_direct_arena_parse(),
-            compute_direct_arena_parse(&eligible)
-        );
-        assert_eq!(
-            eligible.capabilities().supports_direct_arena_unparse(),
-            compute_direct_arena_unparse(&eligible)
-        );
-        assert!(eligible.capabilities().supports_direct_arena_parse());
-        assert!(eligible.capabilities().supports_direct_arena_unparse());
-
-        // 2. Delimited text schema -> ineligible for both parse and unparse.
-        // Arrange: build a UTF-8 delimited `xs:string` inside a comma-separated sequence.
-        let mut sb2 = SchemaBuilder::new();
-        let txt_p = ResolvedProperties {
-            representation: Representation::Text,
-            encoding: EncodingKind::Utf8,
-            length_kind: LengthKind::Delimited,
-            occurs_count_kind: OccursCountKind::Fixed,
-            ..Default::default()
-        };
-        let t1 = sb2
-            .add_term_with_props(
-                QName::local("a"),
-                TermKind::Element(CompiledElement {
-                    name: QName::local("a"),
-                    type_ir: CompiledType::Simple(DfdlSimpleType::String),
-                    min_occurs: 1,
-                    max_occurs: Some(1),
-                    is_nillable: false,
-                    default_value: None,
-                }),
-                txt_p.clone(),
-            )
-            .unwrap();
-        let mut seq_p = txt_p.clone();
-        seq_p.separator_prop = Some(DfdlProp::Constant(alloc::string::String::from(",")));
-        let tseq = sb2
-            .add_term_with_props(
-                QName::local("seq"),
-                TermKind::Sequence(CompiledSequence {
-                    members: alloc::vec![t1],
-                }),
-                seq_p,
-            )
-            .unwrap();
-        let troot = sb2
-            .add_term_with_props(
-                QName::local("root"),
-                TermKind::Element(CompiledElement {
-                    name: QName::local("root"),
-                    type_ir: CompiledType::Complex(tseq),
-                    min_occurs: 1,
-                    max_occurs: Some(1),
-                    is_nillable: false,
-                    default_value: None,
-                }),
-                txt_p,
-            )
-            .unwrap();
-        sb2.set_root(troot);
-        // Act: lower to `SemanticSchema`.
-        let delimited = sb2.build_semantic().unwrap();
-        // Assert: cached capabilities are both `false` and match standalone eligibility calls.
-        assert!(!delimited.capabilities().supports_direct_arena_parse());
-        assert!(!delimited.capabilities().supports_direct_arena_unparse());
-        assert_eq!(
-            delimited.capabilities().supports_direct_arena_parse(),
-            compute_direct_arena_parse(&delimited)
-        );
-        assert_eq!(
-            delimited.capabilities().supports_direct_arena_unparse(),
-            compute_direct_arena_unparse(&delimited)
-        );
-    }
-}

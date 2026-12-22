@@ -1044,7 +1044,7 @@ fn test_benchmark_pure_parse_unparse() {
     use std::time::Instant;
     use dfdl_core::io::bitstream::BitWriter;
     use dfdl_core::io::sink::VecByteSink;
-    use dfdl_core::kernel::UnparserEngine;
+    use dfdl_unparser::UnparserEngine;
 
     println!("\n================================================================================");
     println!("             dfdl-dump Pure Parse & Unparse Benchmark (No XML Dumping)           ");
@@ -1269,30 +1269,30 @@ fn test_benchmark_pure_parse_unparse() {
                 // Evaluate Disc 1 (compound J12.7I label/sublabel predicate).
                 // Context path sits on `Word_J12.7I` so child steps resolve sibling scalar elements.
                 let cur_p1 = b.try_current_path().unwrap();
-                let mut ctx1 = dfdl_core::expr::ExprContext::with_variable_map(None, &cur_p1, &[], None)
+                let mut ctx1 = dfdl_expression::ExprContext::with_variable_map(None, &cur_p1, &[], None)
                     .with_builder(&b)
                     .with_schema(&schema)
                     .with_namespaces(&ns_map);
-                let _ = dfdl_core::expr::eval_expr(&disc_ast1, &mut ctx1);
+                let _ = dfdl_expression::eval_expr(&disc_ast1, &mut ctx1);
 
                 // Evaluate Disc 2 (continuation word format check).
                 // Reuses `cur_p1` context on `Word_J12.7I`; evaluates to `false` since `WordFormat` is 0.
-                let mut ctx2 = dfdl_core::expr::ExprContext::with_variable_map(None, &cur_p1, &[], None)
+                let mut ctx2 = dfdl_expression::ExprContext::with_variable_map(None, &cur_p1, &[], None)
                     .with_builder(&b)
                     .with_schema(&schema)
                     .with_namespaces(&ns_map);
-                let _ = dfdl_core::expr::eval_expr(&disc_ast2, &mut ctx2);
+                let _ = dfdl_expression::eval_expr(&disc_ast2, &mut ctx2);
 
                 // Evaluate Disc 3 (`. eq 0` relative context step on leaf element).
                 // Explicitly push leaf element name onto path to mirror post-parse element assertion context.
                 b.push_event_with_hidden(InfosetEvent::SimpleValue { name: QName::local("ExerciseIndicator_385-003"), value: DfdlValue::UnsignedInt(0) }, false).unwrap();
                 let mut cur_p3 = b.try_current_path().unwrap();
                 let _ = cur_p3.try_push("ExerciseIndicator_385-003");
-                let mut ctx3 = dfdl_core::expr::ExprContext::with_variable_map(None, &cur_p3, &[], None)
+                let mut ctx3 = dfdl_expression::ExprContext::with_variable_map(None, &cur_p3, &[], None)
                     .with_builder(&b)
                     .with_schema(&schema)
                     .with_namespaces(&ns_map);
-                let _ = dfdl_core::expr::eval_expr(&disc_ast3, &mut ctx3);
+                let _ = dfdl_expression::eval_expr(&disc_ast3, &mut ctx3);
 
                 disc_times.push(t_start.elapsed().as_nanos() as f64 / 1_000.0);
             }

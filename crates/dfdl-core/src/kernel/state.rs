@@ -1205,7 +1205,7 @@ impl SemanticValueView for InfosetBuilderView<'_> {
         }
 
         // Resolve relative steps against `current_path`, validating axis bounds (e.g. past root).
-        let norm = crate::expr::eval::navigation::normalize_plain_infoset_path(
+        let norm = crate::types::normalize_plain_infoset_path(
             binding.path,
             binding.current_path,
             binding.namespaces,
@@ -1216,7 +1216,7 @@ impl SemanticValueView for InfosetBuilderView<'_> {
         // can be matched even before its closing event is emitted.
         let is_self_ref = binding.path.is_self_only()
             || norm == *binding.current_path
-            || crate::expr::eval::navigation::paths_refer_to_same_node_with_ns(
+            || crate::types::paths_refer_to_same_node_with_ns(
                 &norm,
                 binding.current_path,
                 binding.namespaces,

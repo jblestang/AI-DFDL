@@ -1,0 +1,25 @@
+[package]
+name = "dfdl-parser"
+version = "0.1.0"
+edition = "2021"
+authors = ["DFDL Engine Developers"]
+description = "Streaming backtracking DFDL 1.0 parser engine"
+license = "MIT OR Apache-2.0"
+
+[features]
+default = []
+std = ["dfdl-core/std", "dfdl-expression/std"]
+
+[dependencies]
+dfdl-core = { path = "../dfdl-core", default-features = false }
+dfdl-expression = { path = "../dfdl-expression", default-features = false }
+xmlparser = { version = "0.13", default-features = false }
+
+[dev-dependencies]
+dfdl-core = { path = "../dfdl-core", features = ["test-helpers"] }
+dfdl-hir = { path = "../dfdl-hir", features = ["std"] }
+dfdl-layers = { path = "../dfdl-layers", features = ["std", "test-layers"] }
+dfdl-unparser = { path = "../dfdl-unparser", features = ["test-helpers"] }
+
+[lints]
+workspace = true

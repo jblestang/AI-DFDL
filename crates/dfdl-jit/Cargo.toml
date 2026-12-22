@@ -8,6 +8,8 @@ license = "MIT OR Apache-2.0"
 
 [dependencies]
 dfdl-core = { path = "../dfdl-core", features = ["std"] }
+dfdl-parser = { path = "../dfdl-parser", features = ["std"] }
+dfdl-unparser = { path = "../dfdl-unparser", features = ["std"] }
 cranelift = "0.137.0"
 cranelift-jit = "0.137.0"
 cranelift-module = "0.137.0"

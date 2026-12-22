@@ -58,7 +58,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
-use dfdl_core::expr::PropertyStore;
+use dfdl_hir::properties::PropertyStore;
 use dfdl_xml::{Attribute, XmlEvent, XmlReader};
 
 use crate::annotation::{
@@ -158,7 +158,7 @@ impl SchemaCompiler<'_> {
         }
         // Every pattern-based assert must supply a non-empty regular expression.
         for assert in props.asserts() {
-            if assert.test_kind == dfdl_core::schema::ir::TestKind::Pattern
+            if assert.test_kind == dfdl_core::schema::types::TestKind::Pattern
                 && assert.test_expr.trim().is_empty()
             {
                 return Err(DFDLError::new_static(

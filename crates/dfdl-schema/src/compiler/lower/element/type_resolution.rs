@@ -189,12 +189,11 @@ use alloc::vec::Vec;
 
 // Core DFDL error, property store, IR descriptor, and QName types.
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
-use dfdl_core::expr::{PropertyKey, PropertyScope, PropertyStore};
+use dfdl_core::expr::{PropertyKey};
+use dfdl_hir::properties::{PropertyScope, PropertyStore};
 use dfdl_core::infoset::value::DfdlSimpleType;
-use dfdl_core::schema::ir::{
-    BinaryNumberRep, LengthUnits, PrefixLengthDescriptor, Representation, TextJustification,
-    TextPadKind,
-};
+use dfdl_core::schema::common::{PrefixLengthDescriptor};
+use dfdl_core::schema::types::{BinaryNumberRep, LengthUnits, Representation, TextJustification, TextPadKind};
 use dfdl_core::types::QName;
 
 // Schema-compiler AST types and sibling lowering helpers.
@@ -1594,6 +1593,24 @@ impl SchemaCompiler<'_> {
                     // SimpleTypes in the root document (or without a doc_key) inherit `global_format`.
                     resolved_st.try_extend(resolved_global_format)?;
                 }
+                // GFD.240 §8.2 / §10: validate `prefixLengthType` as a complete global simpleType
+                // when `StrictDfdl10` is active.
+                if self.missing_property_policy
+                    == crate::compiler::MissingPropertyPolicy::StrictDfdl10
+                {
+                    if let XsdType::Simple(prim_st) = *st_type {
+                        let plt_resolved = resolved_st.to_resolved_properties_with_limits(
+                            None,
+                            &self.resource_limits(),
+                        )?;
+                        self.validate_strict_required_simple_type_properties(
+                            "prefixLengthType",
+                            &plt,
+                            prim_st,
+                            &plt_resolved,
+                        )?;
+                    }
+                }
                 // Validate `lengthKind` restrictions on `prefixLengthType`: delimited,
                 // endOfParent, and pattern are disallowed, and nested `prefixed` is capped at 1 hop.
                 let len_kind = resolved_st.get_property("lengthKind").unwrap_or("implicit");
@@ -1728,9 +1745,10 @@ impl SchemaCompiler<'_> {
                 }
                 // Determine representation and length units; when `prefixIncludesPrefixLength`
                 // is `"yes"`, both host element and prefix type must share identical `lengthUnits`.
+                // Default representation matches `dfdl-hir::properties::resolution::framing` (`"text"`).
                 let rep = resolved_st
                     .get_property("representation")
-                    .unwrap_or("binary");
+                    .unwrap_or("text");
                 let units = resolved_st
                     .get_property("lengthUnits")
                     .unwrap_or("bytes");
@@ -1868,7 +1886,8 @@ impl SchemaCompiler<'_> {
                     let unit_bits = if enc.trim_start().starts_with('{') {
                         0
                     } else {
-                        let enc_kind = dfdl_core::encoding::EncodingKind::parse_name(enc)?;
+                        let enc_kind = dfdl_core::encoding::EncodingKind::parse_name(enc)
+                            .map_err(dfdl_core::encoding::encoding_error_to_dfdl)?;
                         dfdl_core::encoding::encoding_unit_bits(enc_kind)
                     };
                     let align_str = resolved_st
@@ -2386,9 +2405,10 @@ fn build_builtin_prefix_length_descriptor(
         _ => 2,
     };
     // Inherit representation and length units from schema-wide `resolved_global_format`.
+    // Default representation matches `dfdl-hir::properties::resolution::framing` (`"text"`).
     let rep = resolved_global_format
         .get_property("representation")
-        .unwrap_or("binary");
+        .unwrap_or("text");
     let units = resolved_global_format
         .get_property("lengthUnits")
         .unwrap_or("bytes");
@@ -2422,11 +2442,11 @@ fn build_builtin_prefix_length_descriptor(
         // Default byte-count length (`lengthUnits="bytes"` or fallback).
         _ => LengthUnits::Bytes,
     };
-    // Built-in prefix lengths default to `Binary` unless global format specifies `"text"`.
-    let representation = if rep == "text" {
-        Representation::Text
-    } else {
+    // Built-in prefix lengths match `dfdl-hir`'s default (`Text`) unless global format specifies `"binary"`.
+    let representation = if rep == "binary" {
         Representation::Binary
+    } else {
+        Representation::Text
     };
     // Derive signedness and return a default descriptor; optional formatting overrides stay `None`
     // because built-in XSD types carry no custom DFDL annotations of their own.
@@ -2439,7 +2459,7 @@ fn build_builtin_prefix_length_descriptor(
     Ok(PrefixLengthDescriptor {
         // Unprefixed XSD built-in type name (e.g. `"unsignedShort"`).
         name: String::from(clean_plt),
-        // Inherited from `resolved_global_format` (defaults to `Binary`).
+        // Inherited from `resolved_global_format` (defaults to `Text`).
         representation,
         // Implicit fixed width scaled to `length_units`.
         length: Some(len),

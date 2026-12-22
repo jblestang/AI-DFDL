@@ -31,9 +31,11 @@ mod pre_resolution;
 pub(in crate::compiler::lower) mod rep_type_and_facets;
 // Post-resolution binary, text, boolean, calendar, and alignment/pattern representation checks.
 mod repr_checks;
+// Strict DFDL 1.0 §10 missing-property validation for elements, sequences, and choices.
+mod required_props;
 
 use dfdl_core::error::DFDLResult;
-use dfdl_core::schema::ir::ResolvedProperties;
+use dfdl_hir::ir::ResolvedProperties;
 
 use crate::compiler::SchemaCompiler;
 use crate::xsd_ast::{XsdElement, XsdSchema};

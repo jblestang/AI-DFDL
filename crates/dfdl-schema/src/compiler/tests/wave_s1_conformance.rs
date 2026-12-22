@@ -261,7 +261,7 @@ fn test_wave_s1_p0_2_fixed_attribute_and_complex_default_rejection() {
     assert_eq!(root_term.properties.fixed_value(), Some(&DfdlValue::Int(42)));
 
     // Lower compiled HIR into the runtime semantic representation for parse/unparse checks.
-    let semantic = dfdl_core::schema::semantic::SemanticLowerer::lower(compiled).unwrap();
+    let semantic = dfdl_hir::SemanticLowerer::lower(compiled).unwrap();
 
     // Runtime parse enforcement under ValidationMode::Limited:
     // Feed ASCII text "99" (mismatching fixed="42") with MSB-first / big-endian bit reader defaults.
@@ -271,7 +271,7 @@ fn test_wave_s1_p0_2_fixed_attribute_and_complex_default_rejection() {
         dfdl_core::io::traits::ByteOrder::BigEndian,
     );
     let mut parser_limited =
-        dfdl_core::kernel::parser::ParserEngine::new(&semantic, &mut reader_bad);
+        dfdl_parser::ParserEngine::new(&semantic, &mut reader_bad);
     // Limited mode checks facet/fixed constraints and aborts parsing on fixed-value mismatch.
     parser_limited.set_validation_mode(dfdl_core::kernel::ValidationMode::Limited);
     let parse_err = parser_limited.parse_document().unwrap_err();
@@ -285,7 +285,7 @@ fn test_wave_s1_p0_2_fixed_attribute_and_complex_default_rejection() {
         dfdl_core::io::traits::ByteOrder::BigEndian,
     );
     let mut parser_off =
-        dfdl_core::kernel::parser::ParserEngine::new(&semantic, &mut reader_off);
+        dfdl_parser::ParserEngine::new(&semantic, &mut reader_off);
     parser_off.set_validation_mode(dfdl_core::kernel::ValidationMode::Off);
     let doc_bad = parser_off.parse_document().unwrap();
     // Confirm Off mode suppresses both fatal errors and recorded validation diagnostics.
@@ -299,7 +299,7 @@ fn test_wave_s1_p0_2_fixed_attribute_and_complex_default_rejection() {
         dfdl_core::io::traits::ByteOrder::BigEndian,
     );
     let mut unparser =
-        dfdl_core::kernel::unparser::UnparserEngine::new(&semantic, &mut writer);
+        dfdl_unparser::UnparserEngine::new(&semantic, &mut writer);
     // Full validation checks fixed constraints during unparsing as well as parsing.
     unparser.set_validation_mode(dfdl_core::kernel::ValidationMode::Full);
     let unparse_res = unparser.unparse_document(&doc_bad);

@@ -102,7 +102,7 @@ use alloc::string::String;
 
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::expr::properties::keys::PropertyKey;
-use crate::schema::ir::{
+use crate::schema::types::{
     BinaryBooleanRep, BinaryCalendarRep, BinaryFloatRep, BinaryNumberCheckPolicy, BinaryNumberRep,
     CalendarCheckPolicy, CalendarFirstDayOfWeek, LengthKind, NilKind, NilValueDelimiterPolicy,
     NodeId, OccursCountKind, SeparatorPosition, SeparatorSuppressionPolicy, SequenceKind,
@@ -362,6 +362,10 @@ impl SemanticSchema {
         let ext = self.term_extended_framing(term_id);
         // Cold reflection metadata (`alignment`, skip counts, raw `{ expr }` strings, non-owner fallbacks).
         let pi = self.term_property_introspection(term_id);
+        // Reject properties that were never defined in scope rather than returning fallback defaults.
+        if !pi.is_none_or(|p| p.defined_properties.contains(key)) {
+            return Err(sde());
+        }
         // String, text-number, text-boolean, and bidi formatting plan (`None` = defaults).
         let text_fmt = self.term_text_format(term_id);
         // Binary/packed/BCD number, float, and binary-boolean formatting plan (`None` = defaults).

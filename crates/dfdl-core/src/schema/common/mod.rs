@@ -34,6 +34,8 @@ extern crate alloc;
 mod calendar_pattern;
 // Delimiter tokenization, entity resolution, and pre-encoded match tables.
 mod delimiter;
+// Pure delimiter matching, case folding, whitespace, and unparse piece decoding.
+mod delimiter_match;
 // Shared DFDL property enums, in-scope delimiter entries, assertions, and descriptors.
 mod enums;
 // Compiled `dfdl:escapeScheme` definitions and unparse text-escaping helpers.
@@ -46,6 +48,7 @@ mod number_pattern;
 // Re-export all submodule APIs at `schema::common` to keep internal partitioning transparent.
 pub use calendar_pattern::*;
 pub use delimiter::*;
+pub use delimiter_match::*;
 pub use enums::*;
 pub use escape::*;
 pub use facets::*;

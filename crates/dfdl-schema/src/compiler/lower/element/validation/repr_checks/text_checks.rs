@@ -55,7 +55,7 @@
 
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::expr::PropertyKey;
-use dfdl_core::schema::ir::{CompiledType, ResolvedProperties};
+use dfdl_hir::ir::{CompiledType, ResolvedProperties};
 
 use crate::compiler::SchemaCompiler;
 use crate::xsd_ast::XsdElement;
@@ -120,7 +120,7 @@ impl SchemaCompiler<'_> {
             .unwrap_or("standard");
         // --- Phase 1: Zoned text number validation (DFDL 1.0 §13.9) ---
         if text_number_rep == "zoned"
-            && resolved_props.representation == dfdl_core::schema::ir::Representation::Text
+            && resolved_props.representation == dfdl_core::schema::types::Representation::Text
         {
             // Zoned constraints apply only to simple-typed elements.
             if let CompiledType::Simple(ref st) = compiled_type {
@@ -184,14 +184,14 @@ impl SchemaCompiler<'_> {
                         | dfdl_core::infoset::DfdlSimpleType::UnsignedInt
                         | dfdl_core::infoset::DfdlSimpleType::UnsignedShort
                         | dfdl_core::infoset::DfdlSimpleType::UnsignedByte => {
-                            let check_policy = elem_scope
-                                .get_property(PropertyKey::TextNumberCheckPolicy)
-                                .unwrap_or("strict");
                             let pat = elem_scope
                                 .get_property(PropertyKey::TextNumberPattern)
                                 .unwrap_or("");
+                            // Read resolved `textNumberCheckPolicy` directly so default matches `dfdl-core` (`"lax"`).
+                            let is_lax = resolved_props.text_number_check_policy
+                                == dfdl_core::schema::types::TextNumberCheckPolicy::Lax;
                             // Under strict policy unsigned numbers cannot carry a sign; under lax, '+' is required if patterned.
-                            if check_policy == "lax" && !pat.is_empty() && !pat.starts_with('+') && !pat.ends_with('+') {
+                            if is_lax && !pat.is_empty() && !pat.starts_with('+') && !pat.ends_with('+') {
                                 return Err(DFDLError::new_static(
                                     DFDLErrorKind::SchemaDefinition,
                                     "Schema Definition Error: textNumberPattern must have '+' at the beginning or end for unsigned numbers with textNumberRep='zoned'",
@@ -207,7 +207,7 @@ impl SchemaCompiler<'_> {
 
         // --- Phase 2: Standard text number validation (DFDL 1.0 §13.6) ---
         // Skip computed elements (`inputValueCalc`) since they have no physical text representation.
-        if resolved_props.representation == dfdl_core::schema::ir::Representation::Text
+        if resolved_props.representation == dfdl_core::schema::types::Representation::Text
             && resolved_props.input_value_calc_prop.is_none()
             && text_number_rep == "standard"
         {
@@ -326,7 +326,7 @@ impl SchemaCompiler<'_> {
                 if st.is_numeric()
                     && resolved_props.text_number_rounding_explicit()
                     && resolved_props.text_number_rounding_mode()
-                        != dfdl_core::schema::ir::TextNumberRoundingMode::RoundUnnecessary
+                        != dfdl_core::schema::types::TextNumberRoundingMode::RoundUnnecessary
                 {
                     if let Some(inc_str) = resolved_props.text_number_rounding_increment() {
                         // Trim surrounding XML whitespace before numeric parsing.

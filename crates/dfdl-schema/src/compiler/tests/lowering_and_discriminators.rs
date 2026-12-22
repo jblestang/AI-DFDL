@@ -879,7 +879,7 @@ fn test_link16_j12_7_sequence_reproduction() {
     // Set bit limit to exactly 140 bits
     reader.set_bit_limit(Some(140));
     // Act: parse the document; `Word_J12.7I` consumes bits 0..70 and `Word_J12.7C1` consumes bits 70..140.
-    let mut parser = dfdl_core::ParserEngine::new(&compiled, &mut reader);
+    let mut parser = dfdl_parser::ParserEngine::new(&compiled, &mut reader);
     let parse_res = parser.parse_document();
     // Assert: parsing succeeds and produces exactly 2 children (`Word_J12.7I` and `Word_J12.7C1`) under `Message_J12_7`.
     assert!(parse_res.is_ok(), "Expected parse to succeed but got {:?}", parse_res);
@@ -983,7 +983,7 @@ fn test_discriminator_in_complex_root_with_target_namespace() {
     // Limit stream to exact 70-bit word length (9 bytes = 72 bits minus 2 trailing pad bits).
     reader.set_bit_limit(Some(70));
     // Act & Assert: inner-sequence discriminator evaluates to true and parsing completes cleanly.
-    let mut parser = dfdl_core::ParserEngine::new(&compiled, &mut reader);
+    let mut parser = dfdl_parser::ParserEngine::new(&compiled, &mut reader);
     let parse_res = parser.parse_document();
     assert!(parse_res.is_ok(), "Expected parse to succeed: {:?}", parse_res);
 }
@@ -1072,7 +1072,7 @@ fn test_reproduce_discriminator_parse_error() {
     );
     // Cap input at 70 bits (exact 1-word frame).
     reader.set_bit_limit(Some(70));
-    let mut parser = dfdl_core::ParserEngine::new(&compiled, &mut reader);
+    let mut parser = dfdl_parser::ParserEngine::new(&compiled, &mut reader);
     let parse_res = parser.parse_document();
     // Assert: discriminator failure produces a parse error quoting the exact failed expression.
     assert!(parse_res.is_err(), "Expected parse to fail with discriminator error");

@@ -29,7 +29,7 @@ mod text_checks;
 use alloc::vec::Vec;
 
 use dfdl_core::error::DFDLResult;
-use dfdl_core::schema::ir::ResolvedProperties;
+use dfdl_hir::ir::ResolvedProperties;
 
 use crate::compiler::SchemaCompiler;
 use crate::xsd_ast::{XsdElement, XsdSchema};

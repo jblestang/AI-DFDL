@@ -96,7 +96,8 @@ use super::*;
         use dfdl_core::io::sink::VecByteSink;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::{ParserEngine, UnparserEngine};        use dfdl_schema::SchemaCompiler;
+        use dfdl_parser::ParserEngine;
+use dfdl_unparser::UnparserEngine;        use dfdl_schema::SchemaCompiler;
 
         // Compile a schema with bit-addressed elements inside a 2-byte explicit choice.
         let compiler = SchemaCompiler::new();
@@ -194,7 +195,8 @@ use super::*;
         use dfdl_core::io::bitstream::BitReader;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::{ParserEngine, ValidationMode};        use dfdl_schema::SchemaCompiler;
+        use dfdl_core::kernel::ValidationMode;
+use dfdl_parser::ParserEngine;        use dfdl_schema::SchemaCompiler;
 
         // Compile schema with parsed array minOccurs=2, maxOccurs=3, 1 byte per element.
         let compiler = SchemaCompiler::new();
@@ -277,7 +279,8 @@ use super::*;
         use dfdl_core::io::bitstream::BitReader;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::{ParserEngine, ValidationMode};        use dfdl_schema::SchemaCompiler;
+        use dfdl_core::kernel::ValidationMode;
+use dfdl_parser::ParserEngine;        use dfdl_schema::SchemaCompiler;
 
         // Compile schema with parsed array minOccurs=2, maxOccurs=3, 1 byte per element.
         let compiler = SchemaCompiler::new();
@@ -362,7 +365,7 @@ use super::*;
         use dfdl_core::io::bitstream::BitWriter;
         use dfdl_core::io::sink::VecByteSink;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::UnparserEngine;        use dfdl_schema::SchemaCompiler;
+        use dfdl_unparser::UnparserEngine;        use dfdl_schema::SchemaCompiler;
 
         // Compile schema defining variable ex:v=0, prefixed complex PrefixComp, and OVC Follow.
         let compiler = SchemaCompiler::new();
@@ -521,7 +524,7 @@ use super::*;
         use dfdl_core::io::bitstream::BitReader;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::ParserEngine;        use dfdl_schema::SchemaCompiler;
+        use dfdl_parser::ParserEngine;        use dfdl_schema::SchemaCompiler;
 
         // Compile schema with a single pattern-lengthed root string element ("A+").
         let compiler = SchemaCompiler::new();
@@ -595,7 +598,7 @@ use super::*;
         use dfdl_core::io::bitstream::BitReader;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::ParserEngine;        use dfdl_schema::SchemaCompiler;
+        use dfdl_parser::ParserEngine;        use dfdl_schema::SchemaCompiler;
 
         // Compile a sequence with pattern-lengthed Field1 followed by delimited Field2.
         let compiler = SchemaCompiler::new();
@@ -700,7 +703,7 @@ use super::*;
         use dfdl_core::io::bitstream::BitReader;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::ParserEngine;        use dfdl_schema::SchemaCompiler;
+        use dfdl_parser::ParserEngine;        use dfdl_schema::SchemaCompiler;
 
         // Compile schema where complex parent p and child s both specify explicit length=2 characters.
         let compiler = SchemaCompiler::new();
@@ -796,7 +799,7 @@ use super::*;
         use dfdl_core::io::bitstream::BitReader;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::ParserEngine;        use dfdl_schema::SchemaCompiler;
+        use dfdl_parser::ParserEngine;        use dfdl_schema::SchemaCompiler;
 
         // Compile sequence with 2-character complex parent p (containing delimited s) and delimited tail.
         let compiler = SchemaCompiler::new();
@@ -905,7 +908,7 @@ use super::*;
         use dfdl_core::io::bitstream::BitReader;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::ParserEngine;        use dfdl_schema::SchemaCompiler;
+        use dfdl_parser::ParserEngine;        use dfdl_schema::SchemaCompiler;
 
         // Compile schema with a 4-byte explicit choice containing a 1-byte branch.
         let compiler = SchemaCompiler::new();
@@ -1007,7 +1010,7 @@ use super::*;
         use dfdl_core::io::bitstream::BitWriter;
         use dfdl_core::io::sink::VecByteSink;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::UnparserEngine;        use dfdl_core::types::QName;
+        use dfdl_unparser::UnparserEngine;        use dfdl_core::types::QName;
         use dfdl_schema::SchemaCompiler;
 
         // Compile schema with fillByte=0x20 (%#r20;) and 4-byte explicit complex Comp wrapping 1-byte Item.
@@ -1131,7 +1134,7 @@ use super::*;
         use dfdl_core::io::bitstream::BitWriter;
         use dfdl_core::io::sink::VecByteSink;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::UnparserEngine;        use dfdl_core::types::QName;
+        use dfdl_unparser::UnparserEngine;        use dfdl_core::types::QName;
         use dfdl_schema::SchemaCompiler;
 
         // Compile schema where 1-byte explicit complex Comp contains a 2-byte explicit child Item.
@@ -1254,9 +1257,9 @@ use super::*;
     /// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/)
     #[test]
     fn test_compliance_review_part1_part2_fixes() {
-        use dfdl_core::kernel::parser::ValidationMode;
-        use dfdl_core::kernel::unparser::UnparserEngine;
-        use dfdl_core::kernel::ParserEngine;
+        use dfdl_core::kernel::ValidationMode;
+        use dfdl_unparser::UnparserEngine;
+        use dfdl_parser::ParserEngine;
         use dfdl_schema::SchemaCompiler;
 
         // Reuse a single SchemaCompiler instance across the five independent sub-checks.

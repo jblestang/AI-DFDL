@@ -28,23 +28,23 @@
 //! - [Unicode LDML Dates](https://unicode.org/reports/tr35/tr35-dates.html)
 
 /// LDML pattern compilation and calendar text formatting for unparsing.
-pub(crate) mod format;
+pub mod format;
 /// ISO-8601, XSD lexical calendar, timezone syntax, and BCP-47 language validation.
-pub(crate) mod iso;
+pub mod iso;
 /// CLDR/ICU4X locale-aware calendar name resolution.
-pub(crate) mod locale;
+pub mod locale;
 /// IANA TZDB and CLDR/DFDL timezone offset and DST resolution.
-pub(crate) mod tz;
+pub mod tz;
 
 // Re-export proleptic Gregorian day-number and wall-clock millisecond helpers from `iso_calendar`.
-pub(crate) use super::iso_calendar::{days_to_ymd, parse_xs_date_time_wall_ms, ymd_to_days};
+pub use super::iso_calendar::{days_to_ymd, parse_xs_date_time_wall_ms, ymd_to_days};
 // Re-export the precompiled pattern formatter for text unparsing.
-pub(crate) use format::format_calendar_with_compiled_opts;
+pub use format::format_calendar_with_compiled_opts;
 // Re-export schema validation and XSD lexical parsing helpers from `iso`.
-pub(crate) use iso::{
+pub use iso::{
     is_valid_xs_date_time_epoch, parse_tz_offset_minutes, parse_xsd_date_str,
     parse_xsd_datetime_str, parse_xsd_time_str, validate_calendar_language_syntax,
     validate_calendar_time_zone,
 };
 // Re-export civil-timestamp timezone offset resolution for parsing and unparsing.
-pub(crate) use tz::effective_tz_offset_minutes_at_hms;
+pub use tz::effective_tz_offset_minutes_at_hms;

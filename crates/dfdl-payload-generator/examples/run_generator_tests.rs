@@ -2,7 +2,7 @@
 
 use dfdl_core::infoset::value::DfdlValue;
 use dfdl_core::io::{BitOrder, BitReader, ByteOrder, SliceByteSource};
-use dfdl_core::kernel::ParserEngine;
+use dfdl_parser::ParserEngine;
 use dfdl_example::{compile_control_schema, compile_simple_schema};
 use dfdl_payload_generator::{
     NetworkConfig, PayloadGenerator, PayloadMode, PcapFile, SemanticAnomaly,

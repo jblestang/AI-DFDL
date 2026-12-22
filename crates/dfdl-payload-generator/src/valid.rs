@@ -36,7 +36,7 @@ use dfdl_core::infoset::value::{DfdlSimpleType, DfdlValue};
 use dfdl_core::io::bitstream::BitWriter;
 use dfdl_core::io::traits::{BitOrder, ByteOrder};
 use dfdl_core::io::VecByteSink;
-use dfdl_core::kernel::UnparserEngine;
+use dfdl_unparser::UnparserEngine;
 use dfdl_core::schema::semantic::{
     CompiledValidationPlan, ContentBoundary, SemanticSchema, SemanticTerm, SemanticTermKind,
 };

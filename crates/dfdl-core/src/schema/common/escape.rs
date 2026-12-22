@@ -170,7 +170,7 @@ fn match_unparse_delim_at(
     // Delegate patterns containing DFDL `%` entities or whitespace-separated alternatives to the
     // full token-based delimiter matcher, rejecting zero-byte matches (`%ES;`, `%WSP*;`).
     if delim.contains('%') || delim.bytes().any(|b| b.is_ascii_whitespace()) {
-        return crate::kernel::shared::delimiters::match_delim_prefix_str_with_encoding(
+        return crate::schema::common::match_delim_prefix_str_with_encoding(
             delim,
             text,
             ignore_case,
@@ -181,7 +181,7 @@ fn match_unparse_delim_at(
     // Fast path for single literal delimiters without entities or alternatives.
     if ignore_case {
         // Derive consumed UTF-8 byte count from the remaining tail slice returned by case folding.
-        crate::kernel::shared::delimiters::strip_prefix_ignore_case(text, delim)
+        crate::schema::common::strip_prefix_ignore_case(text, delim)
             .map(|tail| text.len().saturating_sub(tail.len()))
             .filter(|&n| n > 0)
     } else if text.starts_with(delim) {

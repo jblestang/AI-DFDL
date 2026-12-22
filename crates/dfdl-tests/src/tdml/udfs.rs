@@ -27,7 +27,7 @@ use alloc::sync::Arc;
 use std::sync::Once;
 
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
-use dfdl_core::expr::{
+use dfdl_expression::{
     set_default_function_init, ExprContext, FunctionNamespaceProvider, FunctionRegistry,
     UserDefinedFunction,
 };

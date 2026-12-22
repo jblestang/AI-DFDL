@@ -33,8 +33,8 @@ mod nil_checks;
 mod occurrence_checks;
 
 use dfdl_core::error::DFDLResult;
-use dfdl_core::expr::{PropertyScope, PropertyStore};
-use dfdl_core::schema::ir::CompiledType;
+use dfdl_hir::properties::{PropertyScope, PropertyStore};
+use dfdl_hir::ir::CompiledType;
 
 use crate::compiler::SchemaCompiler;
 use crate::xsd_ast::{XsdElement, XsdSchema};

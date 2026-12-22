@@ -1,0 +1,32 @@
+[package]
+name = "dfdl-hir"
+version = "0.1.0"
+edition = "2021"
+authors = ["DFDL Engine Developers"]
+description = "DFDL compile-time High-Level Schema IR (HIR), property resolution, SchemaBuilder, and HIR-to-SIR lowering"
+license = "MIT OR Apache-2.0"
+
+[features]
+default = []
+std = [
+    "dfdl-core/std",
+    "dfdl-expression/std",
+    "dfdl-types/std",
+    "dfdl-io/std",
+    "dfdl-infoset/std",
+]
+test-helpers = ["std", "dfdl-core/test-helpers"]
+
+[dependencies]
+dfdl-core = { path = "../dfdl-core", default-features = false }
+dfdl-expression = { path = "../dfdl-expression", default-features = false }
+dfdl-infoset = { path = "../dfdl-infoset", default-features = false }
+dfdl-io = { path = "../dfdl-io", default-features = false }
+dfdl-types = { path = "../dfdl-types", default-features = false }
+
+[dev-dependencies]
+dfdl-core = { path = "../dfdl-core", features = ["test-helpers"] }
+dfdl-hir = { path = ".", features = ["test-helpers"] }
+
+[lints]
+workspace = true

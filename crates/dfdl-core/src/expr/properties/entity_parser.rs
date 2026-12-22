@@ -71,7 +71,7 @@ use pest_grammar::{EntityPestParser, Rule};
 /// - [DFDL 1.0 §12.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570150) — Delimiters (`%,` escape)
 /// - [DFDL 1.0 Appendix C](https://daffodil.apache.org/docs/dfdl/#_Toc62570248) — DFDL Character Entities
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum RawEntityToken<'a> {
+pub enum RawEntityToken<'a> {
     /// Literal unescaped text segment containing no `%` characters.
     Plain(&'a str),
     /// Escaped literal percent sign (`%%`), representing a single `%` character.
@@ -140,7 +140,7 @@ impl<'a> RawEntityToken<'a> {
     /// - [DFDL 1.0 §6.3.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570072) — Numeric and Named Character Entities
     /// - [DFDL 1.0 Appendix C](https://daffodil.apache.org/docs/dfdl/#_Toc62570248) — DFDL Character Entities Table
     #[inline]
-    pub(crate) fn decode_char(&self, allow_d_prefix: bool) -> Option<char> {
+    pub fn decode_char(&self, allow_d_prefix: bool) -> Option<char> {
         match *self {
             // Only lowercase `%#x...;` is decoded here; `#X` is intentionally rejected by callers
             // that require canonical lowercase hex character references.
@@ -189,7 +189,7 @@ impl<'a> RawEntityToken<'a> {
 /// - [DFDL 1.0 §6.3.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570072) — DFDL Character Entities
 /// - [DFDL 1.0 Appendix C](https://daffodil.apache.org/docs/dfdl/#_Toc62570248) — DFDL Character Entities Table
 #[inline]
-pub(crate) fn lookup_named_single_char_entity(name: &str) -> Option<char> {
+pub fn lookup_named_single_char_entity(name: &str) -> Option<char> {
     Some(match name {
         // Common ASCII whitespace, line terminators, and NUL/DEL controls.
         "SP" => ' ',
@@ -349,7 +349,7 @@ fn push_entity_pair<'a>(pair: pest::iterators::Pair<'a, Rule>, out: &mut Vec<Raw
 ///
 /// - [DFDL 1.0 §6.3.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570072) — DFDL Character Entities
 /// - [DFDL 1.0 §23](https://daffodil.apache.org/docs/dfdl/#_Toc62570233) — `fn:decodeDFDLEntities` String Handling
-pub(crate) fn parse_entity_tokens(input: &str) -> Vec<RawEntityToken<'_>> {
+pub fn parse_entity_tokens(input: &str) -> Vec<RawEntityToken<'_>> {
     // Fast path: strings without `%` contain no escapes or entities at all.
     if !input.contains('%') {
         return if input.is_empty() {
@@ -392,7 +392,7 @@ pub(crate) fn parse_entity_tokens(input: &str) -> Vec<RawEntityToken<'_>> {
 ///
 /// - [DFDL 1.0 §12.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570149) — Framing Delimiter Properties
 /// - [DFDL 1.0 §12.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570150) — Whitespace-Separated Delimiter Alternatives
-pub(crate) fn parse_delim_alternatives(input: &str) -> Vec<&str> {
+pub fn parse_delim_alternatives(input: &str) -> Vec<&str> {
     // Empty input has zero delimiter alternatives.
     if input.is_empty() {
         return Vec::new();
@@ -438,7 +438,7 @@ pub(crate) fn parse_delim_alternatives(input: &str) -> Vec<&str> {
 /// # Normative References
 ///
 /// - [DFDL 1.0 §12.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570150) — Delimiter Alternative Lists
-pub(crate) fn first_delim_alternative(input: &str) -> &str {
+pub fn first_delim_alternative(input: &str) -> &str {
     // Strip leading whitespace so the first alternative begins at byte 0 of `trimmed`.
     let trimmed = input.trim_start();
     if trimmed.is_empty() {
@@ -491,7 +491,7 @@ pub(crate) fn first_delim_alternative(input: &str) -> &str {
 /// - [DFDL 1.0 §6.3.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570072) — DFDL Character Entities
 /// - [DFDL 1.0 §6.3.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570073) — DFDL Character Classes (`WSP`, `WSP*`, `WSP+`)
 /// - [DFDL 1.0 §12.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570150) — Delimiters (`%,` escape)
-pub(crate) fn parse_delim_alt_tokens(input: &str) -> Vec<RawEntityToken<'_>> {
+pub fn parse_delim_alt_tokens(input: &str) -> Vec<RawEntityToken<'_>> {
     // Fast path 1: inputs without `%` have no entities or escapes.
     if !input.contains('%') {
         return if input.is_empty() {
@@ -538,6 +538,19 @@ pub(crate) fn parse_delim_alt_tokens(input: &str) -> Vec<RawEntityToken<'_>> {
 
 /// Unit tests verifying Pest entity tokenization, delimiter alternative splitting,
 /// malformed-entity fallback, scalar decoding, and fast-path parity.
+/// Returns `true` when a single delimiter alternative can match zero characters (`%ES;` or `%WSP*;`).
+#[inline]
+pub(crate) fn is_empty_matching_delim_token(tok: &str) -> bool {
+    if tok.is_empty() || tok == "%ES;" || tok == "%WSP*;" {
+        return true;
+    }
+    let tokens = parse_delim_alt_tokens(tok);
+    !tokens.is_empty()
+        && tokens
+            .iter()
+            .all(|t| matches!(t, RawEntityToken::Named("ES" | "WSP*")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

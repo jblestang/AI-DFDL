@@ -1,0 +1,25 @@
+[package]
+name = "dfdl-unparser"
+version = "0.1.0"
+edition = "2021"
+authors = ["DFDL Engine Developers"]
+description = "Streaming suspension-replay DFDL 1.0 unparser engine"
+license = "MIT OR Apache-2.0"
+
+[features]
+default = []
+std = ["dfdl-core/std", "dfdl-expression/std"]
+test-helpers = ["dfdl-core/test-helpers"]
+
+[dependencies]
+dfdl-core = { path = "../dfdl-core", default-features = false }
+dfdl-expression = { path = "../dfdl-expression", default-features = false }
+
+[dev-dependencies]
+dfdl-core = { path = "../dfdl-core", features = ["test-helpers"] }
+dfdl-hir = { path = "../dfdl-hir", features = ["std"] }
+dfdl-layers = { path = "../dfdl-layers", features = ["std", "test-layers"] }
+dfdl-parser = { path = "../dfdl-parser" }
+
+[lints]
+workspace = true

@@ -26,8 +26,9 @@
 //! - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/) (Constraining facets and `xs:anyURI`)
 
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
-use dfdl_core::expr::{PropertyKey, PropertyScope, PropertyStore};
-use dfdl_core::schema::ir::CompiledType;
+use dfdl_core::expr::{PropertyKey};
+use dfdl_hir::properties::{PropertyScope, PropertyStore};
+use dfdl_hir::ir::CompiledType;
 
 use crate::compiler::{validate_simple_type_facets, SchemaCompiler};
 use crate::xsd_ast::XsdElement;

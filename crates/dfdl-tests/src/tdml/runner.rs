@@ -86,7 +86,9 @@ use dfdl_core::io::bitstream::{BitReader, BitWriter};
 use dfdl_core::io::sink::VecByteSink;
 use dfdl_core::io::source::SliceByteSource;
 use dfdl_core::io::traits::{BitOrder, ByteOrder};
-use dfdl_core::kernel::{ParserEngine, UnparserEngine, ValidationMode};
+use dfdl_core::kernel::ValidationMode;
+use dfdl_parser::ParserEngine;
+use dfdl_unparser::UnparserEngine;
 use dfdl_core::schema::SemanticSchema;
 use dfdl_schema::SchemaCompiler;
 
@@ -538,6 +540,58 @@ impl TdmlRunner {
         default_schema_xml: &str,
         base_dir: Option<&std::path::Path>,
     ) -> TdmlReport {
+        Self::run_suite_inner(
+            suite,
+            default_schema_xml,
+            base_dir,
+            dfdl_schema::MissingPropertyPolicy::Compat,
+        )
+    }
+
+    /// Executes a [`TdmlTestSuite`] with [`dfdl_schema::MissingPropertyPolicy::StrictDfdl10`]
+    /// enabled so any missing applicable representation property raises an SDE (DFDL 1.0 §10).
+    ///
+    /// # Arguments
+    ///
+    /// - `suite`: Parsed TDML test suite to execute.
+    /// - `default_schema_xml`: Fallback schema XML when a test case has `model == None`.
+    pub fn run_suite_strict(suite: &TdmlTestSuite, default_schema_xml: &str) -> TdmlReport {
+        Self::run_suite_inner(
+            suite,
+            default_schema_xml,
+            None,
+            dfdl_schema::MissingPropertyPolicy::StrictDfdl10,
+        )
+    }
+
+    /// Executes a [`TdmlTestSuite`] resolving external schemas/documents relative to `base_dir`
+    /// with [`dfdl_schema::MissingPropertyPolicy::StrictDfdl10`] enabled (DFDL 1.0 §10).
+    ///
+    /// # Arguments
+    ///
+    /// - `suite`: Parsed TDML test suite to execute.
+    /// - `default_schema_xml`: Fallback schema XML when a test case has `model == None`.
+    /// - `base_dir`: Optional root directory used to resolve external `.dfdl.xsd` schemas.
+    pub fn run_suite_with_base_dir_strict(
+        suite: &TdmlTestSuite,
+        default_schema_xml: &str,
+        base_dir: Option<&std::path::Path>,
+    ) -> TdmlReport {
+        Self::run_suite_inner(
+            suite,
+            default_schema_xml,
+            base_dir,
+            dfdl_schema::MissingPropertyPolicy::StrictDfdl10,
+        )
+    }
+
+    /// Shared suite execution driver parameterized by `missing_property_policy`.
+    fn run_suite_inner(
+        suite: &TdmlTestSuite,
+        default_schema_xml: &str,
+        base_dir: Option<&std::path::Path>,
+        missing_property_policy: dfdl_schema::MissingPropertyPolicy,
+    ) -> TdmlReport {
         // Register built-in DFDL layer extensions and TDML user-defined functions before execution.
         // Both init functions are idempotent across repeated suite invocations in the same process.
         dfdl_layers::init();
@@ -565,6 +619,7 @@ impl TdmlRunner {
                 tc,
                 default_schema_xml,
                 base_dir,
+                missing_property_policy,
                 &mut file_cache,
                 &mut schema_cache,
                 &mut report,
@@ -652,7 +707,8 @@ impl TdmlRunner {
             .with_unqualified_path_step_policy(cfg.unqualified_path_step_policy)
             // Binary length limits and XSD restriction facet enforcement policy.
             .with_max_hex_binary_length_in_bytes(cfg.max_hex_binary_length_in_bytes)
-            .with_invalid_restriction_policy(cfg.invalid_restriction_policy);
+            .with_invalid_restriction_policy(cfg.invalid_restriction_policy)
+            .with_missing_property_policy(cfg.missing_property_policy);
         if let Some(src_name) = schema_source_name {
             compiler = compiler.with_source_name(src_name.to_string());
         }
@@ -807,11 +863,13 @@ impl TdmlRunner {
     /// - [DFDL 1.0 §12.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570144)
     /// - [DFDL 1.0 §22](https://daffodil.apache.org/docs/dfdl/#_Toc62570232)
     /// - [Apache Daffodil TDML](https://daffodil.apache.org/tdml/)
+    #[allow(clippy::too_many_arguments)]
     fn run_single_test_case(
         suite: &TdmlTestSuite,
         tc: &TdmlTestCase,
         default_schema_xml: &str,
         base_dir: Option<&std::path::Path>,
+        missing_property_policy: dfdl_schema::MissingPropertyPolicy,
         file_cache: &mut std::collections::BTreeMap<std::path::PathBuf, String>,
         schema_cache: &mut SchemaCompileCache,
         report: &mut TdmlReport,
@@ -844,7 +902,8 @@ impl TdmlRunner {
         };
 
         // Merge suite defaultConfig, case-level defineConfig, tunables, and external variable bindings.
-        let cfg = load_case_config_tunables_and_bindings(suite, tc, base_dir);
+        let mut cfg = load_case_config_tunables_and_bindings(suite, tc, base_dir);
+        cfg.missing_property_policy = missing_property_policy;
         let schema = match Self::compile_case_schema(
             suite,
             schema_xml,

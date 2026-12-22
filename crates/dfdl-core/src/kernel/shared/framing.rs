@@ -42,7 +42,7 @@ use crate::error::{DFDLError, DFDLErrorCode, DFDLErrorKind, DFDLResult};
 /// - [DFDL 1.0 §11.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570140)
 /// - [DFDL 1.0 §12.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570144)
 #[inline]
-pub(crate) fn check_bit_order_byte_boundary(bit_pos: usize) -> DFDLResult<()> {
+pub fn check_bit_order_byte_boundary(bit_pos: usize) -> DFDLResult<()> {
     // Compute the 0-based intra-byte bit offset (0..=7).
     let rem = bit_pos % 8;
     if rem != 0 {
@@ -79,7 +79,7 @@ pub(crate) fn check_bit_order_byte_boundary(bit_pos: usize) -> DFDLResult<()> {
 /// # Normative References
 /// - [DFDL 1.0 §6.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570071)
 /// - [DFDL 1.0 §13.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570160)
-pub(crate) fn check_raw_byte_pad_encoding(
+pub fn check_raw_byte_pad_encoding(
     rb: u8,
     eff_enc: &crate::encoding::EncodingKind,
 ) -> DFDLResult<()> {

@@ -31,22 +31,23 @@
 // Heap-backed collections and smart pointers (`Vec`, `String`, `Arc`, `BTreeMap`) for `no_std`.
 extern crate alloc;
 
-// Internal binary/packed numeric and calendar codecs shared by parser and unparser kernels.
-pub(crate) mod codec;
+// Internal binary/packed numeric and calendar codecs re-exported from `dfdl-io`.
+#[doc(hidden)]
+pub use dfdl_io::codec;
 // Character-set encoding/decoding tables, BOM handling, and DFDL encoding properties.
 pub mod encoding;
-// Structured DFDL diagnostics (`SchemaDefinitionError`, `ParseError`, `UnparseError`, limits).
-pub mod error;
+// Structured DFDL diagnostics re-exported from `dfdl-types`.
+pub use dfdl_types::error;
 // DFDL expression language (XPath 2.0 subset) parser, property resolution, and evaluator.
 pub mod expr;
 // Logical XML Infoset tree, cursor builders, and value representations.
 pub mod infoset;
-// Transactional bit- and byte-addressed I/O traits, stream adapters, and checkpoints.
-pub mod io;
+// Transactional bit- and byte-addressed I/O traits and stream adapters re-exported from `dfdl-io`.
+pub use dfdl_io::io;
 // Runtime `ParserEngine` and `UnparserEngine` execution state machines.
 pub mod kernel;
-// Execution, memory, and schema-compilation safety bounds (`ResourceLimits` and caps).
-pub mod limits;
+// Execution, memory, and schema-compilation safety bounds re-exported from `dfdl-types`.
+pub use dfdl_types::limits;
 // DFDL 1.0 Section 19 regular-expression engine re-exports and regression tests.
 pub mod pattern;
 // Schema AST, HIR, semantic lowering, and compiled execution plans.
@@ -60,8 +61,6 @@ pub mod util;
 
 // Re-export diagnostic error types and result alias at the crate root.
 pub use error::{DFDLError, DFDLErrorCode, DFDLErrorKind, DFDLResult, ErrorMessage};
-// Re-export top-level parsing, unparsing, and stateless direct-arena entry points.
-pub use kernel::{parse_into_arena, unparse_arena, ParserEngine, UnparserEngine};
 // Re-export execution resource limits configuration.
 pub use limits::ResourceLimits;
 // Re-export normative DFDL specification baseline and conformance profile types.

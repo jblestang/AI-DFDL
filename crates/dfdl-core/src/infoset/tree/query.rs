@@ -27,10 +27,45 @@ use alloc::vec::Vec;
 
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::types::{InfosetPath, StepTarget};
-use crate::util::try_push;
+use dfdl_types::util::try_push;
 use super::{InfosetDocument, InfosetElement, InfosetNode};
 
-impl InfosetDocument {
+/// Extension trait attaching `InfosetPath` navigation helpers onto `dfdl_infoset::InfosetDocument`.
+pub trait InfosetDocumentQueryExt {
+    /// Finds an `InfosetElement` by path navigation from the document root.
+    fn find_element<'a>(&'a self, path: &InfosetPath) -> Option<&'a InfosetElement>;
+    /// Finds an `InfosetElement` by path navigation using `occurs_index` for array elements.
+    fn find_element_with_context<'a>(
+        &'a self,
+        path: &InfosetPath,
+        occurs_index: usize,
+    ) -> Option<&'a InfosetElement>;
+    /// Finds an `InfosetElement` by path navigation returning a `DFDLError` on ambiguity.
+    fn find_element_with_context_checked<'a>(
+        &'a self,
+        path: &InfosetPath,
+        occurs_index: usize,
+        is_self_ref: bool,
+    ) -> DFDLResult<Option<&'a InfosetElement>>;
+    /// Resolves all matching elements along `path` in XPath node-sequence mode.
+    fn find_elements_sequence<'a>(
+        &'a self,
+        path: &InfosetPath,
+        policy: crate::types::UnqualifiedPathStepPolicy,
+        in_scope_namespaces: &[(alloc::string::String, alloc::string::String)],
+    ) -> DFDLResult<Vec<&'a InfosetElement>>;
+    /// Finds an `InfosetElement` by path navigation matching namespaces and unqualified policy.
+    fn find_element_with_policy_checked<'a>(
+        &'a self,
+        path: &InfosetPath,
+        occurs_index: usize,
+        is_self_ref: bool,
+        policy: crate::types::UnqualifiedPathStepPolicy,
+        in_scope_namespaces: &[(alloc::string::String, alloc::string::String)],
+    ) -> DFDLResult<Option<&'a InfosetElement>>;
+}
+
+impl InfosetDocumentQueryExt for InfosetDocument {
     /// Finds an `InfosetElement` by path navigation from the document root.
     ///
     /// Convenience wrapper over `find_element_with_context` with `occurs_index = 0`
@@ -46,7 +81,7 @@ impl InfosetDocument {
     ///
     /// # Normative References
     /// - [DFDL 1.0 §18.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570221)
-    pub fn find_element<'a>(&'a self, path: &InfosetPath) -> Option<&'a InfosetElement> {
+    fn find_element<'a>(&'a self, path: &InfosetPath) -> Option<&'a InfosetElement> {
         // Delegate with default `occurs_index = 0` (no array element index override).
         self.find_element_with_context(path, 0)
     }
@@ -65,7 +100,7 @@ impl InfosetDocument {
     ///
     /// # Normative References
     /// - [DFDL 1.0 §18.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570221)
-    pub fn find_element_with_context<'a>(
+    fn find_element_with_context<'a>(
         &'a self,
         path: &InfosetPath,
         occurs_index: usize,
@@ -98,7 +133,7 @@ impl InfosetDocument {
     /// # Normative References
     /// - [DFDL 1.0 §18.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570221)
     /// - [DFDL 1.0 §18.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570222)
-    pub fn find_element_with_context_checked<'a>(
+    fn find_element_with_context_checked<'a>(
         &'a self,
         path: &InfosetPath,
         occurs_index: usize,
@@ -136,7 +171,7 @@ impl InfosetDocument {
     /// # Normative References
     /// - [DFDL 1.0 §18.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570222)
     /// - [XPath 2.0](https://www.w3.org/TR/xpath20/)
-    pub fn find_elements_sequence<'a>(
+    fn find_elements_sequence<'a>(
         &'a self,
         path: &InfosetPath,
         policy: crate::types::UnqualifiedPathStepPolicy,
@@ -172,7 +207,7 @@ impl InfosetDocument {
     ///
     /// # Normative References
     /// - [DFDL 1.0 §18.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570221)
-    pub fn find_element_with_policy_checked<'a>(
+    fn find_element_with_policy_checked<'a>(
         &'a self,
         path: &InfosetPath,
         occurs_index: usize,
@@ -195,7 +230,7 @@ impl InfosetDocument {
 
 /// Controls cardinality, ambiguity enforcement, and index-bounds strictness during tree lookup.
 #[derive(Clone, Copy)]
-pub(crate) enum TreeLookupMode {
+pub enum TreeLookupMode {
     /// Resolves to at most one `InfosetElement`, failing on ambiguous unpredicated multi-matches
     /// and out-of-bounds `[N]` predicates.
     Single {
@@ -233,7 +268,7 @@ pub(crate) enum TreeLookupMode {
 /// # Normative References
 /// - [DFDL 1.0 §18.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570221)
 /// - [DFDL 1.0 §18.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570222)
-pub(crate) fn find_element_in_tree<'a>(
+pub fn find_element_in_tree<'a>(
     root: Option<&'a InfosetElement>,
     open_stack: Option<&'a [InfosetElement]>,
     path: &InfosetPath,
@@ -552,7 +587,7 @@ fn resolve_step_index(
 /// - [DFDL 1.0 §4.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570051)
 /// - [DFDL 1.0 §18.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570221)
 /// - [DFDL 1.0 §18.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570222)
-pub(crate) fn find_elements_in_tree_impl<'a>(
+pub fn find_elements_in_tree_impl<'a>(
     root: Option<&'a InfosetElement>,
     open_stack: Option<&'a [InfosetElement]>,
     path: &InfosetPath,
@@ -789,7 +824,7 @@ pub(crate) fn find_elements_in_tree_impl<'a>(
 /// - [DFDL 1.0 §18.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570221)
 /// - [DFDL 1.0 §18.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570222)
 /// - [XPath 2.0](https://www.w3.org/TR/xpath20/)
-pub(crate) fn count_simple_relative_siblings(
+pub fn count_simple_relative_siblings(
     doc: &InfosetDocument,
     current_path: &InfosetPath,
     rel_path: &InfosetPath,

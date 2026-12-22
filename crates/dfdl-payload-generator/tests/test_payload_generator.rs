@@ -13,7 +13,7 @@
 
 use dfdl_core::infoset::value::DfdlValue;
 use dfdl_core::io::{BitOrder, BitReader, ByteOrder, SliceByteSource};
-use dfdl_core::kernel::ParserEngine;
+use dfdl_parser::ParserEngine;
 use dfdl_example::{compile_control_schema, compile_simple_schema};
 use dfdl_payload_generator::{
     stanag5602_wire_fixup, NetworkConfig, PayloadGenerator, PayloadMode, PcapFile, SemanticAnomaly,
@@ -568,10 +568,9 @@ fn test_write_exhaustive_pcap_cycling() {
 fn test_generic_i6_payload_not_corrupted_and_cyclic_schema_safe() {
     use dfdl_core::error::DFDLResult;
     use dfdl_core::infoset::value::DfdlSimpleType;
-    use dfdl_core::schema::builder::SchemaBuilder;
-    use dfdl_core::schema::ir::{
-        CompiledElement, CompiledSequence, LengthKind, Representation, ResolvedProperties, TermKind,
-    };
+    use dfdl_hir::builder::SchemaBuilder;
+    use dfdl_core::schema::types::{LengthKind, Representation};
+    use dfdl_hir::ir::{CompiledElement, CompiledSequence, ResolvedProperties, TermKind};
     use dfdl_core::types::QName;
 
     // 1. Generic fixed-string payload beginning with "I6" must not have STANAG fixup applied.
@@ -613,7 +612,7 @@ fn test_generic_i6_payload_not_corrupted_and_cyclic_schema_safe() {
             QName::local("tag"),
             TermKind::Element(CompiledElement {
                 name: QName::local("tag"),
-                type_ir: dfdl_core::schema::ir::CompiledType::Simple(DfdlSimpleType::String),
+                type_ir: dfdl_hir::ir::CompiledType::Simple(DfdlSimpleType::String),
                 min_occurs: 1,
                 max_occurs: Some(1),
                 is_nillable: false,
@@ -627,7 +626,7 @@ fn test_generic_i6_payload_not_corrupted_and_cyclic_schema_safe() {
             QName::local("body"),
             TermKind::Element(CompiledElement {
                 name: QName::local("body"),
-                type_ir: dfdl_core::schema::ir::CompiledType::Simple(DfdlSimpleType::String),
+                type_ir: dfdl_hir::ir::CompiledType::Simple(DfdlSimpleType::String),
                 min_occurs: 1,
                 max_occurs: Some(1),
                 is_nillable: false,
@@ -641,7 +640,7 @@ fn test_generic_i6_payload_not_corrupted_and_cyclic_schema_safe() {
             QName::local("amt"),
             TermKind::Element(CompiledElement {
                 name: QName::local("amt"),
-                type_ir: dfdl_core::schema::ir::CompiledType::Simple(DfdlSimpleType::Decimal),
+                type_ir: dfdl_hir::ir::CompiledType::Simple(DfdlSimpleType::Decimal),
                 min_occurs: 1,
                 max_occurs: Some(1),
                 is_nillable: false,
@@ -663,7 +662,7 @@ fn test_generic_i6_payload_not_corrupted_and_cyclic_schema_safe() {
             QName::local("Msg"),
             TermKind::Element(CompiledElement {
                 name: QName::local("Msg"),
-                type_ir: dfdl_core::schema::ir::CompiledType::Complex(seq_id),
+                type_ir: dfdl_hir::ir::CompiledType::Complex(seq_id),
                 min_occurs: 1,
                 max_occurs: Some(1),
                 is_nillable: false,
@@ -687,7 +686,7 @@ fn test_generic_i6_payload_not_corrupted_and_cyclic_schema_safe() {
             QName::local("leaf"),
             TermKind::Element(CompiledElement {
                 name: QName::local("leaf"),
-                type_ir: dfdl_core::schema::ir::CompiledType::Simple(
+                type_ir: dfdl_hir::ir::CompiledType::Simple(
                     dfdl_core::infoset::DfdlSimpleType::Int,
                 ),
                 min_occurs: 1,
@@ -712,7 +711,7 @@ fn test_generic_i6_payload_not_corrupted_and_cyclic_schema_safe() {
                 QName::local(&format!("n{i}")),
                 TermKind::Element(CompiledElement {
                     name: QName::local(&format!("n{i}")),
-                    type_ir: dfdl_core::schema::ir::CompiledType::Complex(s),
+                    type_ir: dfdl_hir::ir::CompiledType::Complex(s),
                     min_occurs: 1,
                     max_occurs: Some(1),
                     is_nillable: false,

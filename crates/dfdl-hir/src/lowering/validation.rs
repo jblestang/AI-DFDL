@@ -1,0 +1,228 @@
+//! HIR-to-SIR lowering for `CompiledValidationPlan` and `StatementPlan`.
+
+use alloc::boxed::Box;
+use alloc::vec::Vec;
+use dfdl_core::schema::semantic::{
+    CompiledValidationPlan, LoweredAssert, LoweredDiscriminator,
+    LoweredValidationConstraints, LoweredVarStmt, StatementPlan,
+};
+use dfdl_core::schema::types::TestKind;
+use crate::ir::{CompiledTerm, CompiledType, TermKind};
+
+    /// Lowers a `CompiledValidationPlan` from a `CompiledTerm`.
+    ///
+    /// Inspects `term.kind` and `term.properties` to classify element-only logical
+    /// constraints (`fixed`, XSD facets, `stringAsXml`) and simple-element `dfdlx:repType`
+    /// mappings, boxing `LoweredValidationConstraints` only when at least one payload exists.
+    ///
+    /// # Arguments
+    ///
+    /// - `term`: Compiled schema IR term (`Element`, `Sequence`, `Choice`, or `GroupRef`).
+    ///
+    /// # Returns
+    ///
+    /// A populated `CompiledValidationPlan` with `constraints: None` for unconstrained terms
+    /// and non-element model groups.
+    ///
+    /// # Normative References
+    ///
+    /// - [DFDL 1.0 §5.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570058) (Simple type facets)
+    /// - [XML Schema 1.0 Part 1](https://www.w3.org/TR/xmlschema-1/) (`xs:element/@fixed`)
+    #[must_use]
+    pub fn validation_plan_from_term(term: &CompiledTerm) -> CompiledValidationPlan {
+        let props = &term.properties;
+        // Logical XSD validation (`fixed`, facets, `stringAsXml`) applies only to element terms,
+        // not model groups (`Sequence`, `Choice`, `GroupRef`).
+        let is_element = matches!(term.kind, TermKind::Element(_));
+        // Representation-type (`dfdlx:repType`) wire-to-logical mapping is valid only on simple elements.
+        let is_simple_elem = matches!(
+            term.kind,
+            TermKind::Element(ref el) if matches!(el.type_ir, CompiledType::Simple(_))
+        );
+        let has_fixed_constraint = is_element && props.fixed_value().is_some();
+        let has_facet_constraints = is_element && props.facets.has_facets();
+        // Normative `repType` lookup requires a simple element, a resolved repType/repSimpleType,
+        // and at least one declared `dfdlx:repValues` entry.
+        let has_rep_type_mapping = is_simple_elem
+            && (props.rep_type().is_some() || props.rep_simple_type().is_some())
+            && !props.facets.rep_values.is_empty();
+        // Allocate boxed constraint payload only if fixed, facets, or repValues are present;
+        // elements with only `string_as_xml` or no constraints stay heap-free (`None`).
+        let constraints = if has_fixed_constraint
+            || has_facet_constraints
+            || !props.facets.rep_values.is_empty()
+            || !props.facets.rep_values_numeric.is_empty()
+        {
+            let f = &props.facets;
+            Some(Box::new(LoweredValidationConstraints {
+                has_pattern: f.pattern.is_some() || !f.extra_patterns.is_empty(),
+                has_string_length_facets: f.min_length.is_some()
+                    || f.max_length.is_some()
+                    || f.length.is_some(),
+                has_digit_facets: f.total_digits.is_some() || f.fraction_digits.is_some(),
+                has_union_members: !f.union_members.is_empty(),
+                // Preserve `fixed` only on element terms.
+                fixed_value: if is_element {
+                    props.fixed_value().cloned()
+                } else {
+                    None
+                },
+                // Clone `SimpleTypeFacets` if any facet constraint or `repValues` mapping is stored;
+                // an element with only `@fixed` keeps `facets: None`.
+                facets: if has_facet_constraints
+                    || !f.rep_values.is_empty()
+                    || !f.rep_values_numeric.is_empty()
+                {
+                    Some(Box::new(f.clone()))
+                } else {
+                    None
+                },
+            }))
+        } else {
+            None
+        };
+        CompiledValidationPlan {
+            has_fixed_constraint,
+            has_facet_constraints,
+            has_enumeration: is_element && !props.facets.enumeration.is_empty(),
+            string_as_xml: is_element && props.string_as_xml,
+            has_rep_type_mapping,
+            constraints,
+        }
+    }
+
+    /// Lowers a `StatementPlan` from a `CompiledTerm`.
+    ///
+    /// Copies pre-compiled regexes, statement descriptors, and optional 1-based XML source
+    /// line numbers from `term.properties`. Variable slots (`LoweredVarStmt::slot`) and
+    /// expression handles (`LoweredVarStmt::expr_id`, `discriminator_expr`, `assert_exprs`)
+    /// are initialized to `None`/empty and populated in a subsequent `SemanticSchema` pass.
+    ///
+    /// # Arguments
+    ///
+    /// - `term`: Compiled schema IR term whose `properties` carry raw statement definitions.
+    ///
+    /// # Returns
+    ///
+    /// A `StatementPlan` ready for expression/slot binding and pool deduplication.
+    ///
+    /// # Normative References
+    ///
+    /// - [DFDL 1.0 §9.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570125) (Statement evaluation)
+    #[must_use]
+    pub fn statement_plan_from_term(term: &CompiledTerm) -> StatementPlan {
+        let props = &term.properties;
+        let has_disc = props.discriminator.is_some();
+        // Optional 1-based XML source line numbers are stored in cold `ext` properties and
+        // aligned positionally with `set_variables_compiled`.
+        let set_var_lines = props
+            .ext
+            .as_deref()
+            .map(|e| e.set_variable_lines.as_slice())
+            .unwrap_or(&[]);
+        // Lower `dfdl:setVariable` entries into boxed slice only when non-empty; `slot` and
+        // `expr_id` are deferred until `SemanticSchema` resolves the variable/expression tables.
+        let set_vars = if props.set_variables_compiled.is_empty() {
+            None
+        } else {
+            Some(
+                props
+                    .set_variables_compiled
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, (qn, ast_opt, raw))| LoweredVarStmt {
+                        var_name: qn.clone(),
+                        slot: None,
+                        expr_id: None,
+                        // Retain raw literal only when no expression AST was parsed.
+                        literal_value: ast_opt.is_none().then(|| raw.clone()),
+                        source_line: set_var_lines.get(idx).copied().flatten(),
+                    })
+                    .collect::<Vec<_>>()
+                    .into_boxed_slice(),
+            )
+        };
+        // Similarly extract positional source lines for `dfdl:newVariableInstance` entries.
+        let nvi_lines = props
+            .ext
+            .as_deref()
+            .map(|e| e.new_variable_instance_lines.as_slice())
+            .unwrap_or(&[]);
+        // Lower `dfdl:newVariableInstance` entries; unlike `setVariable`, `defaultValue` is
+        // optional (`raw_opt`), so both `expr_id` and `literal_value` may be `None`.
+        let nvi_vars = if props.new_variable_instances_compiled.is_empty() {
+            None
+        } else {
+            Some(
+                props
+                    .new_variable_instances_compiled
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, (qn, ast_opt, raw_opt))| LoweredVarStmt {
+                        var_name: qn.clone(),
+                        slot: None,
+                        expr_id: None,
+                        literal_value: if ast_opt.is_none() {
+                            raw_opt.clone()
+                        } else {
+                            None
+                        },
+                        source_line: nvi_lines.get(idx).copied().flatten(),
+                    })
+                    .collect::<Vec<_>>()
+                    .into_boxed_slice(),
+            )
+        };
+        // Lower `dfdl:assert` statements, preserving evaluation kind, pre-compiled pattern
+        // regex, failure severity, and optional message.
+        let asserts = if props.asserts.is_empty() {
+            None
+        } else {
+            Some(
+                props
+                    .asserts
+                    .iter()
+                    .map(|a| LoweredAssert {
+                        test_kind: a.test_kind,
+                        test_expr: a.test_expr.clone(),
+                        compiled_regex: a.compiled_regex.clone(),
+                        failure_type: a.failure_type,
+                        message: a.message.clone(),
+                    })
+                    .collect::<Vec<_>>()
+                    .into_boxed_slice(),
+            )
+        };
+        // Lower optional `dfdl:discriminator` with its pre-compiled pattern regex if present.
+        let discriminator = props.discriminator.as_ref().map(|raw| {
+            Box::new(LoweredDiscriminator {
+                test_kind: props.discriminator_test_kind,
+                raw: raw.clone(),
+                regex: props.discriminator_regex.as_deref().cloned(),
+                message: props.discriminator_message.clone(),
+            })
+        });
+        StatementPlan {
+            has_pattern_discriminator: has_disc
+                && props.discriminator_test_kind == TestKind::Pattern,
+            has_expr_discriminator: has_disc
+                && props.discriminator_test_kind == TestKind::Expression,
+            has_pattern_asserts: props
+                .asserts
+                .iter()
+                .any(|a| a.test_kind == TestKind::Pattern),
+            has_expr_asserts: props
+                .asserts
+                .iter()
+                .any(|a| a.test_kind == TestKind::Expression),
+            has_set_variables: !props.set_variables_compiled.is_empty(),
+            has_new_variable_instances: !props.new_variable_instances_compiled.is_empty(),
+            // Expression IDs are bound after term lowering when the expression inventory is built.
+            discriminator_expr: None,
+            assert_exprs: Vec::new(),
+            set_vars,
+            nvi_vars,
+            asserts,
+            discriminator,
+        }
+    }

@@ -112,7 +112,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Check host no_std + alloc
-        run: cargo check --no-default-features -p dfdl-encodings -p dfdl-core -p dfdl-schema -p dfdl-xml -p dfdl-regex -p dfdl-layers
+        run: cargo check --no-default-features -p dfdl-encodings -p dfdl-xml -p dfdl-regex -p dfdl-types -p dfdl-io -p dfdl-infoset -p dfdl-core -p dfdl-expression -p dfdl-hir -p dfdl-parser -p dfdl-unparser -p dfdl-validator -p dfdl-schema -p dfdl-layers
 
       - name: Check bare-metal thumbv7m-none-eabi no_std + alloc
-        run: cargo check --target thumbv7m-none-eabi --no-default-features -p dfdl-encodings -p dfdl-core -p dfdl-schema -p dfdl-xml -p dfdl-regex -p dfdl-layers
+        run: cargo check --target thumbv7m-none-eabi --no-default-features -p dfdl-encodings -p dfdl-xml -p dfdl-regex -p dfdl-types -p dfdl-io -p dfdl-infoset -p dfdl-core -p dfdl-expression -p dfdl-hir -p dfdl-parser -p dfdl-unparser -p dfdl-validator -p dfdl-schema -p dfdl-layers

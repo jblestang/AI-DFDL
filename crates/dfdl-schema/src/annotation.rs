@@ -45,7 +45,7 @@ extern crate alloc;
 
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::expr::properties::{PropertyKey, PropertyNamespace};
-use dfdl_core::expr::PropertyStore;
+use dfdl_hir::properties::PropertyStore;
 use dfdl_xml::Attribute;
 
 /// Returns `true` if `s` is a valid XML `NCName` (non-empty, no colons/whitespace, valid start char).
