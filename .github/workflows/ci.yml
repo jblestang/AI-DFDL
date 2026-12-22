@@ -5,6 +5,7 @@ on:
     branches: [ "**" ]
   pull_request:
     branches: [ "main" ]
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
@@ -72,11 +73,33 @@ jobs:
         run: cargo vet --locked
 
   test:
-    name: Test & Conformance (${{ matrix.os }})
-    strategy:
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    name: Test & Conformance (ubuntu-latest)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@1.98.1
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run workspace unit and integration tests (excluding full TDML corpus and release JPEG)
+        run: cargo test --workspace --verbose -- --skip test_apache_daffodil_official_tdml_suite --skip test_dfdlschema_jpeg
+
+      - name: Run TDML helper tests (previously masked by substring skip)
+        run: cargo test -p dfdl-tests --lib test_apache_daffodil_official_tdml_suite_ -- --nocapture
+
+      - name: Run DFDLSchemas JPEG test in release mode
+        run: cargo test --release -p dfdl-tests --lib tests::dfdl_schemas::test_dfdlschema_jpeg -- --exact --nocapture
+
+  # Opt-in via workflow_dispatch: GitHub-hosted macOS arm64 runners timed out on queue
+  # acquisition with 0 steps executed across runs #41-#43 due to capacity constraints.
+  test-macos:
+    name: Test & Conformance (macos-latest)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -164,7 +187,8 @@ jobs:
     name: Strict-Property TDML Telemetry
     runs-on: ubuntu-latest
     # Advisory telemetry: upstream Daffodil TDML includes legacy Compat-only schemas.
-    continue-on-error: true
+    # Keep `continue-on-error` at the step level so GitHub Actions does not mark the
+    # job and overall workflow run as failed when strict mode rejects legacy schemas.
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -176,6 +200,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Run TDML suite under strict property checking
+        continue-on-error: true
         env:
           TDML_STRICT_PROPS: "1"
         run: cargo test --release -p dfdl-tests tests::tdml_core::test_apache_daffodil_official_tdml_suite -- --exact --nocapture
