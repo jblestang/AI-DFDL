@@ -33,16 +33,17 @@ pub use dfdl_encodings::{
     encode_text_string_with_utf16_width, encode_utf16_code_units, encoding_char_bits,
     encoding_char_width_bits, encoding_mandatory_alignment_bits, encoding_unit_bits,
     find_unmappable_char, has_malformed_input, has_malformed_input_with_utf16_width,
-    is_variable_width_encoding, iso8859_1, iso8859_13,
-    strict_sub_byte_code, sub_byte, sub_byte_replacement_code, traits, utf16,
-    utf16_has_malformed_with_width, utf32, utf8, utf8_lossy_with_offsets, AsciiEncoding,
-    Base4Encoding, BitsEncoding, Cp1252Encoding, Dfi1661Dui001Encoding, Dfi264Dui001Encoding,
-    DfiAlphaEncoding, DfiTable, EbcdicEncoding, Encoding, EncodingBitOrder, EncodingByteOrder,
-    EncodingError, EncodingKind, EncodingResult, HexEncoding, IcaoEncoding, Iso8859_13Encoding,
-    Iso8859_1Encoding, OctalEncoding, Packed5BitEncoding, Packed6BitEncoding, Packed7BitEncoding,
-    Packed8BitEncoding, Packed8BitReverseEncoding, SubByteEncoding, SubByteVariant, Utf16Encoding,
-    Utf32Encoding, Utf8Encoding, ASCII, EBCDIC, ISO_8859_1, ISO_8859_13, PACKED_5BIT_CHARS,
-    UTF_16_BE, UTF_16_LE, UTF_32_BE, UTF_32_LE, UTF_8,
+    is_variable_width_encoding, iso8859_1, iso8859_13, strict_sub_byte_code, sub_byte,
+    sub_byte_replacement_code, traits, utf16, utf16_has_malformed_with_width, utf32, utf8,
+    utf8_is_continuation, utf8_is_valid_continuation, utf8_lossy_with_offsets, utf8_sequence_len,
+    AsciiEncoding, Base4Encoding, BitsEncoding, Cp1252Encoding,
+    Dfi1661Dui001Encoding, Dfi264Dui001Encoding, DfiAlphaEncoding, DfiTable, EbcdicEncoding,
+    Encoding, EncodingBitOrder, EncodingByteOrder, EncodingError, EncodingKind, EncodingResult,
+    HexEncoding, IcaoEncoding, Iso8859_13Encoding, Iso8859_1Encoding, OctalEncoding,
+    Packed5BitEncoding, Packed6BitEncoding, Packed7BitEncoding, Packed8BitEncoding,
+    Packed8BitReverseEncoding, SubByteEncoding, SubByteVariant, Utf16Encoding, Utf32Encoding,
+    Utf8Encoding, ASCII, EBCDIC, ISO_8859_1, ISO_8859_13, PACKED_5BIT_CHARS, UTF_16_BE, UTF_16_LE,
+    UTF_32_BE, UTF_32_LE, UTF_8,
 };
 
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
@@ -134,8 +135,12 @@ pub fn decode_text_bytes_strict_with_utf16_width(
     encoding: impl Borrow<EncodingKind>,
     is_utf16_variable_width: bool,
 ) -> DFDLResult<String> {
-    dfdl_encodings::decode_text_bytes_strict_with_utf16_width(bytes, encoding, is_utf16_variable_width)
-        .map_err(encoding_error_to_dfdl)
+    dfdl_encodings::decode_text_bytes_strict_with_utf16_width(
+        bytes,
+        encoding,
+        is_utf16_variable_width,
+    )
+    .map_err(encoding_error_to_dfdl)
 }
 
 /// Decodes raw bytes into a Unicode `String`, preserving lone UTF-16 surrogates via PUA

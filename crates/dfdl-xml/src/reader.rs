@@ -213,6 +213,8 @@ pub struct XmlReader<'a> {
     /// When `pop_ns` is `true`, popping the event also pops the topmost [`NamespaceFrame`]
     /// from `ns_stack` (used for synthetic [`XmlEvent::EndElement`] emitted for `<tag/>`).
     pending_events: Vec<(XmlEvent<'a>, bool)>,
+    /// Whether at least one XML declaration (`<?xml ...?>`) has been seen (XML 1.0 §2.8).
+    seen_decl: bool,
     /// Whether at least one root start element has been seen (XML 1.0 §2.1).
     seen_root: bool,
     /// Whether the single root element has been closed (rejects multiple roots per XML 1.0 §2.1).
@@ -268,6 +270,7 @@ impl<'a> XmlReader<'a> {
             tag_stack: Vec::new(),
             pending_start: None,
             pending_events: Vec::new(),
+            seen_decl: false,
             seen_root: false,
             root_closed: false,
         }
@@ -495,6 +498,13 @@ impl<'a> XmlReader<'a> {
                 } else {
                     Some(uri.as_ref())
                 };
+            }
+        }
+        // Fall back to ambient `initial_bindings` default namespace (`""`) so
+        // `resolve_default_ns()` matches `in_scope_namespace_bindings()` (`AUD-15`).
+        for &(p, u) in &self.initial_bindings {
+            if p.is_empty() {
+                return if u.is_empty() { None } else { Some(u) };
             }
         }
         None
@@ -1130,6 +1140,13 @@ impl<'a> XmlReader<'a> {
             XmlError::new_static(XmlErrorKind::InternalInvariant, "No pending start element")
         })?;
 
+        // Compute total attribute count (including `xmlns` declarations) BEFORE moving `state.frame`.
+        let total_attrs = state
+            .raw_attrs
+            .len()
+            .saturating_add(state.frame.bindings.len())
+            .saturating_add(usize::from(state.has_default_ns));
+
         // Push namespace frame before resolving element/attribute QNames so local `xmlns` attrs apply.
         try_push(&mut self.ns_stack, state.frame)?;
 
@@ -1137,8 +1154,8 @@ impl<'a> XmlReader<'a> {
             let elem_qname = self.resolve_qname(state.raw_prefix, state.raw_local)?;
             let mut attributes = Vec::new();
 
-            // Enforce configured per-element attribute count limit.
-            if !self.limits.check_attribute_count(state.raw_attrs.len()) {
+            // Enforce configured per-element attribute count limit (including `xmlns` declarations).
+            if !self.limits.check_attribute_count(total_attrs) {
                 return Err(XmlError::new_static(
                     XmlErrorKind::LimitExceeded,
                     "Attribute count limit exceeded",
@@ -1320,6 +1337,16 @@ impl<'a> XmlReader<'a> {
                     ..
                 } => {
                     let loc = SourceLocation::at_offset(span.start());
+                    // XML 1.0 §2.8: XML declaration must appear at offset 0 (after optional BOM),
+                    // before the root element, and at most once per document (`AUD-15`).
+                    if self.seen_decl || span.start() != 0 || self.seen_root {
+                        return Err(XmlError::new_static(
+                            XmlErrorKind::Parse,
+                            "XML declaration must appear only once at the start of the document",
+                        )
+                        .with_location(loc));
+                    }
+                    self.seen_decl = true;
                     let ver_str = version.as_str();
                     if !Self::is_valid_xml_version_num(ver_str) {
                         return Err(XmlError::new(
@@ -1491,6 +1518,24 @@ impl<'a> XmlReader<'a> {
                                 "The namespace \"http://www.w3.org/XML/1998/namespace\" may only be bound to the prefix \"xml\"",
                             ).with_location(loc));
                         }
+                    }
+
+                    // Enforce `max_attributes` across BOTH regular attributes and `xmlns`/`xmlns:*`
+                    // declarations BEFORE duplicate-prefix scanning to prevent O(N^2) DoS (`AUD-03`).
+                    let total_attrs = state
+                        .raw_attrs
+                        .len()
+                        .saturating_add(state.frame.bindings.len())
+                        .saturating_add(usize::from(state.has_default_ns));
+                    if !self
+                        .limits
+                        .check_attribute_count(total_attrs.saturating_add(1))
+                    {
+                        return Err(XmlError::new_static(
+                            XmlErrorKind::LimitExceeded,
+                            "Attribute count limit exceeded",
+                        )
+                        .with_location(loc));
                     }
 
                     // Partition `xmlns="..."` / `xmlns:prefix="..."` declarations from regular attributes.

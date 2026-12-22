@@ -181,50 +181,30 @@ impl<'a> UnparserEngine<'a> {
     ) -> usize {
         // Seed an empty cycle-detection stack for the recursive traversal.
         let mut visited = Vec::new();
-        self.skip_term_children_visited(term_id, parent, cursor, &mut visited)
+        self.skip_term_children_visited_capped(term_id, parent, cursor, None, &mut visited)
     }
 
-    /// Cycle-guarded recursive worker for `Self::skip_term_children`, advancing `cursor`
-    /// across `parent.children` according to the structure of `term_id`.
-    ///
-    /// # Behavior by Term Kind
-    ///
-    /// - **Element (`SimpleElement` / `ComplexElement`)**: hidden elements consume zero infoset
-    ///   children; visible elements consume contiguous QName-matching children capped at `max_occurs`.
-    /// - **Sequence (`Ordered` vs. `Unordered`)**: ordered sequences step through `members` in
-    ///   declaration order; unordered sequences consume any contiguous child matching any visible
-    ///   element member regardless of order.
-    /// - **Choice**: looks up the next child's QName in `choice_plan().select_unparse_branch` and
-    ///   delegates to that branch's first term.
-    /// - **GroupRef**: follows `immediate_target` transparently.
-    ///
-    /// # Cycle-Stack Discipline
-    ///
-    /// `term_id` is pushed onto `visited` upon entry and popped on return so DAG-shared global
-    /// definitions visited along separate sibling paths are not mistaken for schema cycles,
-    /// while true recursive group cycles terminate immediately.
-    ///
-    /// # Arguments
-    ///
-    /// * `term_id` - Schema `NodeId` of the term currently being skipped.
-    /// * `parent` - Enclosing complex `InfosetElement` holding the child list.
-    /// * `cursor` - 0-based starting index into `parent.children`.
-    /// * `visited` - Active recursion stack of `NodeId`s used to break schema cycles.
-    ///
-    /// # Returns
-    ///
-    /// Updated 0-based cursor index after consuming any contiguous matching children.
-    ///
-    /// # Normative References
-    ///
-    /// - [DFDL 1.0 §14.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570192) (Hidden Groups)
-    /// - [DFDL 1.0 §15.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570194) (Choice Groups)
-    /// - [DFDL 1.0 §18.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570228) (Unparser Suspensions)
+    /// Cycle-guarded recursive worker delegating to [`Self::skip_term_children_visited_capped`]
+    /// with no explicit `sibling_name_cap`.
     pub(super) fn skip_term_children_visited(
         &self,
         term_id: NodeId,
         parent: &InfosetElement,
         cursor: usize,
+        visited: &mut Vec<NodeId>,
+    ) -> usize {
+        self.skip_term_children_visited_capped(term_id, parent, cursor, None, visited)
+    }
+
+    /// Cycle-guarded recursive worker for `Self::skip_term_children`, advancing `cursor`
+    /// across `parent.children` while respecting hidden flags on all term kinds and
+    /// optional `sibling_name_cap` bounds (`AUD-16`).
+    pub(crate) fn skip_term_children_visited_capped(
+        &self,
+        term_id: NodeId,
+        parent: &InfosetElement,
+        cursor: usize,
+        sibling_name_cap: Option<usize>,
         visited: &mut Vec<NodeId>,
     ) -> usize {
         // Break potential cyclic group references immediately without advancing.
@@ -235,44 +215,45 @@ impl<'a> UnparserEngine<'a> {
         let Some(term) = self.schema.semantic_term(term_id) else {
             return cursor;
         };
+        // Hidden elements, sequences, choices, and group refs never appear in the infoset (`AUD-16`).
+        if term.framing.is_hidden {
+            return cursor;
+        }
         visited.push(term_id);
         let next_cursor = match &term.kind {
             // Both simple and complex elements occupy contiguous infoset slots under `parent.children`
             // regardless of their internal content model.
             SemanticTermKind::SimpleElement { occurrence, .. }
             | SemanticTermKind::ComplexElement { occurrence, .. } => {
-                // Hidden elements never appear in the infoset, so they consume zero children.
-                if term.framing.is_hidden {
-                    cursor
-                } else {
-                    // Advance past contiguous children matching `term`'s QName up to `max_occurs`.
-                    let mut c = cursor;
-                    while let Some(InfosetNode::Element(ref elem)) = parent.children.get(c) {
-                        // Stop once `c - cursor` reaches the schema's `max_occurs` bound so
-                        // trailing siblings with the same QName retain their own occurrences.
-                        if occurrence
-                            .max_occurs
-                            .is_some_and(|cap| c.saturating_sub(cursor) >= cap)
-                        {
-                            break;
-                        }
-                        // Both `local_name` and optional `namespace` URI must match identically.
-                        let same_name = elem.name.local_name == term.name.local_name
-                            && match (&elem.name.namespace, &term.name.namespace) {
-                                (Some(ns1), Some(ns2)) => ns1 == ns2,
-                                (None, None) => true,
-                                _ => false,
-                            };
-                        // Advance to the next candidate occurrence with saturating arithmetic to avoid overflow.
-                        if same_name {
-                            c = c.saturating_add(1);
-                        } else {
-                            // Stop at the first non-matching sibling element.
-                            break;
-                        }
+                // Effective cap is the tighter of `occurrence.max_occurs` and `sibling_name_cap`.
+                let eff_cap = match (occurrence.max_occurs, sibling_name_cap) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (Some(a), None) => Some(a),
+                    (None, Some(b)) => Some(b),
+                    (None, None) => None,
+                };
+                // Advance past contiguous children matching `term`'s QName up to `eff_cap`.
+                let mut c = cursor;
+                while let Some(InfosetNode::Element(ref elem)) = parent.children.get(c) {
+                    if eff_cap.is_some_and(|cap| c.saturating_sub(cursor) >= cap) {
+                        break;
                     }
-                    c
+                    // Both `local_name` and optional `namespace` URI must match identically.
+                    let same_name = elem.name.local_name == term.name.local_name
+                        && match (&elem.name.namespace, &term.name.namespace) {
+                            (Some(ns1), Some(ns2)) => ns1 == ns2,
+                            (None, None) => true,
+                            _ => false,
+                        };
+                    // Advance to the next candidate occurrence with saturating arithmetic to avoid overflow.
+                    if same_name {
+                        c = c.saturating_add(1);
+                    } else {
+                        // Stop at the first non-matching sibling element.
+                        break;
+                    }
                 }
+                c
             }
             SemanticTermKind::Sequence(seq) => {
                 let mut c = cursor;
@@ -303,9 +284,22 @@ impl<'a> UnparserEngine<'a> {
                         }
                     }
                 } else {
-                    // Ordered sequences advance the cursor sequentially through each member.
-                    for m in &seq.members {
-                        c = self.skip_term_children_visited(m.member_id, parent, c, visited);
+                    // Ordered sequences advance the cursor sequentially through each member,
+                    // passing `sibling_name_cap` from the compiled `SequenceMemberPlan` (`AUD-16`).
+                    let member_plans = self
+                        .schema
+                        .sequence_plan(term_id)
+                        .map(|sp| sp.members.as_slice())
+                        .unwrap_or(&[]);
+                    for (idx, m) in seq.members.iter().enumerate() {
+                        let cap = member_plans.get(idx).and_then(|mp| mp.sibling_name_cap);
+                        c = self.skip_term_children_visited_capped(
+                            m.member_id,
+                            parent,
+                            c,
+                            cap,
+                            visited,
+                        );
                     }
                 }
                 c

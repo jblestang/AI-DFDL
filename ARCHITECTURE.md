@@ -111,7 +111,7 @@ graph TD
 
 ### Optional Host / `std` Crates (NOT `#![no_std]`)
 - **`dfdl-jit`**: Cranelift-based native decoder/encoder JIT compiler for eligible fixed/choice binary schemas.
-- **`dfdl-fallback-conformance`**: Optional host/`std` differential conformance harness comparing fallback execution paths against general engine paths.
+- **`dfdl-fallback-conformance`**: Optional host/`std` mandatory-property and no-default conformance suite (156 cases across 6 TDML files verifying GFD.240 §10 required properties and absence of processor defaults).
 - **`dfdl-tests`**: Integration suite, Apache Daffodil TDML conformance runner, `escape_scheme_conformance`, `differential_backend_parity` (27 schemas, 950 vectors across 4 parse + 3 unparse backends), `fast_path_differential_parity`, and deterministic `fuzz_smoke` suite.
 - **`dfdl-dump`**: CLI binary (`dfdl-dump`) that compiles a DFDL schema file, parses a binary input file, and emits the resulting XML Infoset.
 - **`dfdl-benchmark`**: Benchmarking and validation harness using FakeTDL messaging assets (thread-safe, panic-safe allocation tracking).

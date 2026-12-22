@@ -55,7 +55,6 @@ use alloc::string::String;
 
 use dfdl_core::expr::ast::ExprAst;
 use dfdl_core::expr::path::InfosetPath;
-use dfdl_types::types::QName;
 use dfdl_infoset::state::ElementState;
 use dfdl_infoset::tree::InfosetElement;
 use dfdl_infoset::value::DfdlValue;
@@ -65,6 +64,7 @@ use dfdl_sir::types::{
     TextTrimKind, Utf16Width,
 };
 use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::types::QName;
 
 use super::navigation::{calc_elem_value_length_bits, eval_ovc_for_path};
 use super::{bits_to_requested_units, eval_expr, navigation, unwrap_node_target, ExprContext};
@@ -824,9 +824,11 @@ fn try_length_shortcut(target: &LengthTarget<'_>, ctx: &ExprContext<'_>) -> Opti
                 s.clone()
             };
             // Fixed-width UTF-16 counts 16-bit code units (surrogate pairs count as 2).
-            let utf16_fixed = target
-                .term
-                .is_some_and(|t| target.enc.is_fixed_utf16(t.framing.utf16_width == Utf16Width::Fixed));
+            let utf16_fixed = target.term.is_some_and(|t| {
+                target
+                    .enc
+                    .is_fixed_utf16(t.framing.utf16_width == Utf16Width::Fixed)
+            });
             let char_count = if utf16_fixed {
                 text.encode_utf16().count()
             } else {

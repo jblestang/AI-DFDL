@@ -883,10 +883,11 @@ impl SchemaCompiler<'_> {
             effective_elem_props.try_extend_excluding(&resolved_st_local, &elem_direct_props)?;
         }
 
-        // Phase 8: Merge base-type defaults outward, apply element properties, expand unions,
-        // and validate DFDL entities/assertions.
-        // Apply defaults from innermost base type outward per DFDL §5.1 (bindings only;
-        // statements/discriminators from base simpleTypes were already attached once above):
+        // Phase 8: Merge innermost base simpleType defaults first (GFD.240 §8.1.4 Rule 5:
+        // when combining containing-schema `<dfdl:format>` defaults across a simpleType
+        // restriction chain, inner wins). `st_chain` is ordered most-derived [0] ->
+        // innermost base [last]; iterating in reverse lets innermost defaults win under
+        // first-wins `FillMissingExcluding` semantics.
         for st in st_chain.iter().rev() {
             // Expand `dfdl:ref` on each simpleType's precomputed `effective_props` before merging
             // unbound bindings into `effective_elem_props`.

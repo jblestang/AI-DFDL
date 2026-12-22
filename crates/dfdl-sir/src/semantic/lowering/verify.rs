@@ -9,8 +9,8 @@ use crate::semantic::expr_plan::{ExprId, RuntimeValue, TermExprPlan};
 use crate::semantic::framing::DelimiterKind;
 use crate::semantic::validation::StatementFlags;
 use crate::types::NodeId;
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_infoset::DfdlSimpleType;
+use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 
 impl SemanticSchema {
     /// Evaluates backend capability compatibility from lowered Semantic IR for the root element.
@@ -82,11 +82,11 @@ impl SemanticSchema {
         (id.0 as usize) < self.terms.len()
     }
 
-    /// Verifies that every [`RuntimeValue::Dynamic`] property in `codec` carries a bound,
-    /// owner-valid [`ExprId`] matching `ep` and the expected dynamic property origin.
+    /// Verifies that every [`RuntimeValue::Dynamic`] property in `codec` carries a valid,
+    /// owner-matching [`ExprId`] consistent with `ep` and the expected dynamic property origin.
     ///
-    /// Prevents unlowered `RuntimeValue::Dynamic(None)` placeholders or cross-term `ExprId`
-    /// handles from escaping into runtime decoders/encoders. Recurses into `RepType::wire_plan`.
+    /// Prevents out-of-bounds or cross-term `ExprId` handles from escaping into runtime
+    /// decoders/encoders. Recurses into `RepType::wire_plan`.
     ///
     /// # Arguments
     ///
@@ -96,7 +96,7 @@ impl SemanticSchema {
     ///
     /// # Errors
     ///
-    /// Returns `DFDLErrorKind::InternalInvariant` if any dynamic property is unbound (`None`),
+    /// Returns `DFDLErrorKind::InternalInvariant` if any dynamic property `ExprId` is
     /// out of bounds, owned by another term/origin, or inconsistent with `ep`.
     #[doc(hidden)]
     pub fn verify_codec_runtime_values(
@@ -105,18 +105,11 @@ impl SemanticSchema {
         codec: &PhysicalCodecPlan,
         ep: &TermExprPlan,
     ) -> DFDLResult<()> {
-        // Shared validator checking one `RuntimeValue::Dynamic` property against `expr_inventory` and `ep`.
+        // Shared validator checking one `RuntimeValue::Dynamic(ExprId)` property against `expr_inventory` and `ep`.
         let check = |prop_name: &'static str,
-                     prop_expr: Option<ExprId>,
+                     eid: ExprId,
                      ep_expr: Option<ExprId>|
          -> DFDLResult<()> {
-            // Unbound `Dynamic(None)` means `codec.bind_expr_ids` missed a dynamic property.
-            let Some(eid) = prop_expr else {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::InternalInvariant,
-                    "Internal SIR invariant error: RuntimeValue::Dynamic(None) retained on lowered SemanticSchema",
-                ));
-            };
             // `ExprId` must resolve to an actual lowered entry in `self.expr_inventory`.
             let Some(entry) = self.expr_entry(eid) else {
                 return Err(DFDLError::new_static(
@@ -131,16 +124,16 @@ impl SemanticSchema {
                     != crate::semantic::expr_plan::ExprOrigin::DynamicProperty(prop_name)
             {
                 return Err(DFDLError::new_static(
-                    DFDLErrorKind::InternalInvariant,
-                    "Internal SIR invariant error: codec RuntimeValue ExprId owner or origin mismatch",
-                ));
+                        DFDLErrorKind::InternalInvariant,
+                        "Internal SIR invariant error: codec RuntimeValue ExprId owner or origin mismatch",
+                    ));
             }
             // Codec handle must agree with `TermExprPlan`'s cached O(1) expression handle.
             if ep_expr != Some(eid) {
                 return Err(DFDLError::new_static(
-                    DFDLErrorKind::InternalInvariant,
-                    "Internal SIR invariant error: codec RuntimeValue ExprId disagrees with TermExprPlan",
-                ));
+                        DFDLErrorKind::InternalInvariant,
+                        "Internal SIR invariant error: codec RuntimeValue ExprId disagrees with TermExprPlan",
+                    ));
             }
             Ok(())
         };
@@ -409,7 +402,15 @@ impl SemanticSchema {
                 .flat_map(|s| s.iter())
                 .chain(sem_stmts.nvi_vars.iter().flat_map(|s| s.iter()))
             {
-                if let Some(eid) = stmt.expr_id {
+                // Validate `VarBindingTarget::Slot` bounds against `self.variable_map.variables`.
+                if let crate::semantic::VarBindingTarget::Slot(slot) = stmt.target {
+                    if self.variable_map.get_var_by_slot(slot).is_none() {
+                        return missing(
+                            "Internal SIR invariant error: out-of-bounds variable stmt VarSlot handle",
+                        );
+                    }
+                }
+                if let crate::semantic::VarInitValue::Expr(eid) = stmt.init {
                     // Variable statement `ExprId` must resolve in `self.expr_inventory`.
                     let Some(entry) = self.expr_entry(eid) else {
                         return missing("Internal SIR invariant error: out-of-bounds variable stmt ExprId handle");

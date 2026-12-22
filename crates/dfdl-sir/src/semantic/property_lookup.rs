@@ -1,11 +1,11 @@
 //! SIR-native `dfdl:property()` lookup and pre-compiled AST resolution.
 //!
-//! Mirrors `ResolvedProperties::lookup_dfdl_property` and
-//! `ResolvedProperties::lookup_dfdl_property_ast` purely from lowered SIR pools
-//! (`FramingPlan`, `TextFormatPlan`, `BinaryFormatPlan`, `CalendarPlan`,
-//! `ExtendedFramingPlan`, `PropertyIntrospectionPlan`, `NilPlan`,
-//! `CompiledEscapeScheme`, and `TermExprPlan`) without consulting HIR property
-//! storage.
+//! Authoritative single-source implementation of DFDL 1.0 §18.5.3
+//! `dfdl:property($propertyName)` lookup and pre-compiled AST resolution
+//! purely from lowered SIR pools (`FramingPlan`, `TextFormatPlan`,
+//! `BinaryFormatPlan`, `CalendarPlan`, `ExtendedFramingPlan`,
+//! `PropertyIntrospectionPlan`, `NilPlan`, `CompiledEscapeScheme`, and
+//! `TermExprPlan`) without consulting HIR property storage (`AUD-21`).
 //!
 //! # Architecture Role
 //!
@@ -107,8 +107,8 @@ use crate::types::{
     TextJustification, TextNumberCheckPolicy, TextNumberRep, TextNumberRoundingMode,
     TextZonedSignStyle,
 };
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::expr::properties::keys::PropertyKey;
+use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 
 use super::expr_plan::ExprOrigin;
 use super::framing::DelimiterKind;
@@ -119,8 +119,8 @@ impl SemanticSchema {
     /// Returns the pre-compiled `ExprAst` for `prop_name` when stored as a dynamic
     /// `{ expr }` expression on `term_id`.
     ///
-    /// Mirrors `ResolvedProperties::lookup_dfdl_property_ast` using only lowered SIR
-    /// expression and escape-scheme pools. Handles all 23 dynamic-capable DFDL
+    /// Authoritative SIR lookup using only lowered SIR expression and escape-scheme pools (`AUD-21`).
+    /// Handles all 23 dynamic-capable DFDL
     /// properties (`16` `DynamicProperty` entries, `5` dedicated `ExprOrigin`
     /// entries, and `2` escape-scheme character expressions).
     ///
@@ -315,8 +315,8 @@ impl SemanticSchema {
     ///   read from `SemanticTermKind` or `OccurrencePlan` on their owning term
     ///   kind and fall back to `PropertyIntrospectionPlan` when inherited onto
     ///   other terms.
-    /// - **HIR Parity**: Matches `ResolvedProperties::lookup_dfdl_property` across
-    ///   static, inherited, and dynamic properties in `O(1)` pool-indexed lookups.
+    /// - **Single Source of Truth**: Authoritative `dfdl:property` implementation
+    ///   backed by `O(1)` pool-indexed lookups over static, inherited, and dynamic properties.
     ///
     /// # Arguments
     ///

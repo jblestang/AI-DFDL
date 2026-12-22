@@ -344,14 +344,28 @@ impl<'a> ParserEngine<'a> {
                           bytes: &[u8],
                           at_eof: bool|
          -> DFDLResult<bool> {
+            // Trim any split trailing multi-byte scalar when cutting before true EOF (`AUD-03`).
+            let trimmed = if at_eof {
+                bytes
+            } else {
+                super::trim_incomplete_trailing_char(bytes, *encoding, is_utf16_variable_width)
+            };
             // Decode lossily to UTF-8 `text` while recording source byte offsets per decoded char.
-            // `offsets[i]` holds the starting byte offset in `bytes` of decoded character `i`.
+            // `offsets[i]` holds the starting byte offset in `trimmed` of decoded character `i`.
             let (text, offsets) =
-                dfdl_core::encoding::decode_text_bytes_with_offsets(bytes, encoding);
+                dfdl_core::encoding::decode_text_bytes_with_offsets_and_utf16_width(
+                    trimmed,
+                    encoding,
+                    is_utf16_variable_width,
+                );
             // Match anchored at byte offset 0 of `text` with runtime `max_regex_steps` budget (`AUD-F09`).
             let max_steps = self.limits.max_regex_steps;
-            let match_opt = re
-                .try_match_prefix_len_with_scratch_and_steps(&text, regex_scratch, max_steps)
+            let (match_opt, touched_end) = re
+                .try_match_prefix_len_with_scratch_steps_and_eof_probe(
+                    &text,
+                    regex_scratch,
+                    max_steps,
+                )
                 .map_err(|err| {
                     DFDLError::new(
                         DFDLErrorKind::ImplementationLimit,
@@ -361,9 +375,9 @@ impl<'a> ParserEngine<'a> {
                         ),
                     )
                 })?;
-            // If lookahead hit `MAX_PEEK` before EOF and matched the entire buffer, abort instead
-            // of silently truncating pattern semantics (`AUD-F20`, matching `length.rs:543`).
-            if !at_eof && match_opt == Some(text.len()) {
+            // If lookahead stopped before EOF and VM evaluation depended on the window boundary,
+            // abort instead of silently returning `Ok(false)` or truncating semantics (`AUD-03`).
+            if !at_eof && touched_end {
                 return Err(DFDLError::new_static(
                     DFDLErrorKind::ImplementationLimit,
                     "Implementation Limit: Pattern statement lookahead exceeded maximum buffer window (65536 bytes)",
@@ -373,22 +387,12 @@ impl<'a> ParserEngine<'a> {
             if let Some(m_end) = match_opt.filter(|&n| n > 0) {
                 if error_policy_error {
                     let matched_chars = text.get(..m_end).unwrap_or("").chars().count();
-                    // Resolve the byte index where the matched prefix ends; if truncated at the
-                    // `MAX_PEEK` boundary before EOF, trim up to 4 trailing bytes (max char width)
-                    // so a split multi-byte scalar is not misclassified as malformed.
-                    // Clamp to `bytes.len()` as a defensive slice bound invariant.
                     let matched_byte_end = offsets
                         .get(matched_chars)
                         .copied()
-                        .unwrap_or_else(|| {
-                            if !at_eof && bytes.len() > 4 {
-                                bytes.len().saturating_sub(4)
-                            } else {
-                                bytes.len()
-                            }
-                        })
-                        .min(bytes.len());
-                    let slice = bytes.get(..matched_byte_end).unwrap_or(&[]);
+                        .unwrap_or(trimmed.len())
+                        .min(trimmed.len());
+                    let slice = trimmed.get(..matched_byte_end).unwrap_or(&[]);
                     // Re-check strictly over `[0..matched_byte_end)` for invalid encoding sequences.
                     if dfdl_core::encoding::has_malformed_input_with_utf16_width(
                         slice,
@@ -406,21 +410,13 @@ impl<'a> ParserEngine<'a> {
             // Pattern did not match (or matched 0 chars): under `encodingErrorPolicy="error"`,
             // validate only the first character's source bytes (`offsets[1]`), since a non-match
             // must still fail if the very first character at the current position is malformed.
-            if error_policy_error && !bytes.is_empty() {
-                // Use `offsets[1]` (end of character 0) with the same non-EOF 4-byte tail guard
-                // when `offsets` only contains a single boundary entry.
+            if error_policy_error && !trimmed.is_empty() {
                 let first_end = offsets
                     .get(1)
                     .copied()
-                    .unwrap_or_else(|| {
-                        if !at_eof && bytes.len() > 4 {
-                            bytes.len().saturating_sub(4)
-                        } else {
-                            bytes.len()
-                        }
-                    })
-                    .min(bytes.len());
-                let slice = bytes.get(..first_end).unwrap_or(&[]);
+                    .unwrap_or(trimmed.len())
+                    .min(trimmed.len());
+                let slice = trimmed.get(..first_end).unwrap_or(&[]);
                 // Only inspect `[0..first_end)` so malformed bytes later in the buffer do not
                 // turn a legitimate regex mismatch into an encoding error.
                 if dfdl_core::encoding::has_malformed_input_with_utf16_width(
@@ -438,24 +434,29 @@ impl<'a> ParserEngine<'a> {
         };
 
         // Zero-copy fast path when the reader is byte-aligned and exposes a contiguous slice.
-        // Receiving fewer than `MAX_PEEK` bytes proves the slice extends all the way to EOF.
-        if let Some(slice) = self.reader.peek_bytes(MAX_PEEK) {
-            let is_eof = slice.len() < MAX_PEEK;
-            return eval_bytes(&mut self.regex_scratch, slice, is_eof);
+        // Probe `MAX_PEEK + 1` bytes so an exact 65,536-byte input at EOF is NOT misclassified
+        // as truncated (`AUD-03`).
+        let probe_len = MAX_PEEK.saturating_add(1);
+        if let Some(slice) = self.reader.peek_bytes(probe_len) {
+            let is_eof = slice.len() <= MAX_PEEK;
+            let window = if is_eof {
+                slice
+            } else {
+                slice.get(..MAX_PEEK).unwrap_or(slice)
+            };
+            return eval_bytes(&mut self.regex_scratch, window, is_eof);
         }
-        // Unaligned or fragmented bitstream fallback: read up to `MAX_PEEK` bytes and roll back.
+        // Unaligned or fragmented bitstream fallback: read up to `MAX_PEEK + 1` bytes and roll back.
         let reader_cp = self.reader.checkpoint();
         let mut buf = Vec::new();
         let mut hit_eof = false;
-        for _ in 0..MAX_PEEK {
+        for _ in 0..probe_len {
             // Stop once the reader hits bit/byte EOF so `hit_eof` accurately reflects end of input.
             if self.reader.is_eof() {
                 hit_eof = true;
                 break;
             }
             // Read 8 bits per byte via `read_bits(8)` to handle arbitrary bit alignments uniformly.
-            // Ignore capacity errors from `try_push` since `MAX_PEEK` (64 KiB) is bounded and
-            // an early-stopped buffer still provides a valid prefix window.
             if let Ok(b) = self.reader.read_bits(8) {
                 let _ = dfdl_core::util::try_push(&mut buf, b as u8);
             } else {
@@ -466,7 +467,11 @@ impl<'a> ParserEngine<'a> {
         }
         // Roll back before running regex/error-policy evaluation so the reader never advances.
         let _ = self.reader.rollback(reader_cp);
-        eval_bytes(&mut self.regex_scratch, &buf, hit_eof)
+        let is_eof = hit_eof || buf.len() <= MAX_PEEK;
+        if !is_eof {
+            buf.truncate(MAX_PEEK);
+        }
+        eval_bytes(&mut self.regex_scratch, &buf, is_eof)
     }
 
     /// Peeks at most one decoded Unicode scalar value from the bitstream without advancing the reader.
@@ -585,33 +590,14 @@ impl<'a> ParserEngine<'a> {
                 if self.reader.available_bits() >= 8 {
                     let lead = self.reader.read_bits(8)? as u8;
                     push_stack(&mut stack, &mut buf_len, lead);
-                    // Classify UTF-8 sequence width from leading bit pattern:
-                    // - `0xxxxxxx` (< 0x80): 1-byte ASCII scalar
-                    // - `110xxxxx`: 2-byte sequence
-                    // - `1110xxxx`: 3-byte sequence
-                    // - `11110xxx`: 4-byte sequence
-                    // - orphaned continuations / invalid leads (`10xxxxxx`, `11111xxx`): 1 byte so
-                    //   `has_malformed_input` / lossy decode treats that single byte as invalid.
-                    let expected_len = if lead < 0x80 {
-                        1usize
-                    } else if (lead & 0xE0) == 0xC0 {
-                        2
-                    } else if (lead & 0xF0) == 0xE0 {
-                        3
-                    } else if (lead & 0xF8) == 0xF0 {
-                        4
-                    } else {
-                        1
-                    };
-                    // Consume only valid continuation bytes (`0b10xxxxxx`) so an unrelated next
-                    // byte is not misread into this character's error slice.
-                    for _ in 1..expected_len {
+                    let expected_len = dfdl_core::encoding::utf8_sequence_len(lead);
+                    // Consume only valid continuation bytes obeying RFC 3629 maximal-subpart bounds.
+                    for cont_idx in 0..expected_len.saturating_sub(1) {
                         if self.reader.available_bits() < 8 {
                             break;
                         }
                         let cont = self.reader.read_bits(8)? as u8;
-                        // Stop before consuming a non-continuation byte (truncated UTF-8 sequence).
-                        if (cont & 0xC0) != 0x80 {
+                        if !dfdl_core::encoding::utf8_is_valid_continuation(lead, cont_idx, cont) {
                             break;
                         }
                         push_stack(&mut stack, &mut buf_len, cont);
@@ -965,8 +951,7 @@ impl<'a> ParserEngine<'a> {
                         let allow_coercion = self.allow_expression_result_coercion;
                         // Only collect path-value diagnostics when a custom message exists or when
                         // there is no active PoU (so failure is user-visible rather than backtracked).
-                        let collect_diag_on_fail =
-                            disc.message.is_some() || self.pou.is_empty();
+                        let collect_diag_on_fail = disc.message.is_some() || self.pou.is_empty();
                         // Respect general-interpreter override flags (e.g. for extensions/debugging).
                         let force_general =
                             self.force_general_exec || self.is_general_expr_eval_forced();

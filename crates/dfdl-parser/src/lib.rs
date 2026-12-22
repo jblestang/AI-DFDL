@@ -60,7 +60,7 @@ use dfdl_sir::types::{LengthUnits, NodeId};
 
 // Direct zero-allocation parsing into flat `InfosetArena`.
 pub(crate) mod arena;
-pub use arena::parse_into_arena;
+pub use arena::{parse_into_arena, parse_into_arena_with_reference_year};
 // Binary scalar and byte-array element parsing helpers.
 pub(crate) mod binary;
 // Calendar (`xs:date`, `xs:time`, `xs:dateTime`) text and binary parsing helpers.
@@ -1112,7 +1112,8 @@ impl<'a> ParserEngine<'a> {
             let t = core::mem::take(&mut self.delim_scope.in_scope_terminators);
             // Track hidden outer terminators so EOF omission rules still know an outer boundary exists.
             if !t.is_empty() || has_own_terminator {
-                self.delim_scope.outer_bounded_terminators = self.delim_scope.outer_bounded_terminators.saturating_add(1);
+                self.delim_scope.outer_bounded_terminators =
+                    self.delim_scope.outer_bounded_terminators.saturating_add(1);
             }
             Some((d, t, prev_outer, prev_following))
         } else {
@@ -1299,6 +1300,9 @@ impl<'a> ParserEngine<'a> {
         self.parse_term(root_id, builder)?;
 
         builder.push_event(InfosetEvent::EndDocument)?;
+        // Strip hidden groups before returning so direct `parse_document_into` callers
+        // receive a public DFDL 1.0 §14.5 Infoset without hidden nodes (`AUD-18`).
+        builder.strip_hidden_in_place();
 
         self.finish_document_parse(root_id)
     }
@@ -1925,7 +1929,7 @@ impl<'a> ParserEngine<'a> {
         let schema = self.schema;
         self.cached_var_length = None;
         for stmt in set_vars {
-            let slot_opt = stmt.slot;
+            let slot_opt = stmt.slot();
             let vmap = self
                 .active_variable_map
                 .as_ref()
@@ -1944,7 +1948,7 @@ impl<'a> ParserEngine<'a> {
                 continue;
             }
             let ast_opt = stmt
-                .expr_id
+                .expr_id()
                 .and_then(|eid| schema.expr_entry(eid))
                 .and_then(|e| e.ast.as_ref());
             // Evaluate expression AST if present, otherwise use the literal default string.
@@ -1961,7 +1965,11 @@ impl<'a> ParserEngine<'a> {
                     self.format_variable_stmt_error(e, stmt.source_line, "dfdl:setVariable")
                 })?
             } else {
-                DfdlValue::String(stmt.literal_value.clone().unwrap_or_default())
+                DfdlValue::String(
+                    stmt.literal_value()
+                        .map(alloc::string::String::from)
+                        .unwrap_or_default(),
+                )
             };
             self.cached_var_length = None;
             // Write via pre-resolved `VarSlot` when available for O(1) indexing, else by QName.
@@ -2024,7 +2032,7 @@ impl<'a> ParserEngine<'a> {
         let schema = self.schema;
         self.cached_var_length = None;
         for (idx, stmt) in nvi_vars.iter().enumerate() {
-            let slot_opt = stmt.slot;
+            let slot_opt = stmt.slot();
             let vmap = self
                 .active_variable_map
                 .as_ref()
@@ -2043,7 +2051,7 @@ impl<'a> ParserEngine<'a> {
                 continue;
             }
             let ast_opt = stmt
-                .expr_id
+                .expr_id()
                 .and_then(|eid| schema.expr_entry(eid))
                 .and_then(|e| e.ast.as_ref());
             let eval_res = if let Some(ast) = ast_opt {
@@ -2061,9 +2069,8 @@ impl<'a> ParserEngine<'a> {
                 })
             } else {
                 Ok(stmt
-                    .literal_value
-                    .as_ref()
-                    .map(|raw_str| DfdlValue::String(raw_str.clone())))
+                    .literal_value()
+                    .map(|raw_str| DfdlValue::String(alloc::string::String::from(raw_str))))
             };
             // Unwind earlier NVI pushes from this term if defaultValue evaluation fails.
             let evaluated = match eval_res {
@@ -2119,7 +2126,7 @@ impl<'a> ParserEngine<'a> {
         for stmt in slice.iter().rev() {
             let vmap = self.variable_map();
             let is_unparse_only = stmt
-                .slot
+                .slot()
                 .and_then(|slot| vmap.get_var_by_slot(slot))
                 .or_else(|| {
                     vmap.find_var_index_by_qname(&stmt.var_name)
@@ -2131,7 +2138,7 @@ impl<'a> ParserEngine<'a> {
             if is_unparse_only {
                 continue;
             }
-            if let Some(slot) = stmt.slot {
+            if let Some(slot) = stmt.slot() {
                 self.variable_map_mut().pop_variable_instance_slot(slot);
             } else {
                 self.variable_map_mut()
@@ -2686,7 +2693,9 @@ impl<'a> ParserEngine<'a> {
         self.pou.stack = sub_engine.pou.stack;
         self.diagnostics.errors = sub_engine.diagnostics.errors;
         self.diagnostics.errors_dropped = sub_engine.diagnostics.errors_dropped;
-        self.diagnostics.warnings.extend(sub_engine.diagnostics.warnings);
+        self.diagnostics
+            .warnings
+            .extend(sub_engine.diagnostics.warnings);
         res
     }
 

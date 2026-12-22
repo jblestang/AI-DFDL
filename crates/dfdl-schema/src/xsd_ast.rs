@@ -341,22 +341,6 @@ pub struct DfdlVariableDef {
     pub namespaces: Vec<(String, String)>,
 }
 
-/// Parsed `<dfdl:setVariable>` statement annotation.
-///
-/// Assigns a new value (via literal string or DFDL expression) to a previously
-/// declared variable within the scope of an element, group, or sequence/choice.
-///
-/// # Normative References
-///
-/// - [DFDL 1.0 §7.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570090)
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DfdlSetVariable {
-    /// Qualified name of the target variable (`ref` attribute on `<dfdl:setVariable>`).
-    pub var_name: QName,
-    /// DFDL expression (`{...}`) or literal string used to compute the assigned value.
-    pub value_expr: String,
-}
-
 /// Named simple type declaration (`<xs:simpleType name="...">`) in an XSD schema.
 ///
 /// Preserves both the direct annotations written on the `<xs:simpleType>` node

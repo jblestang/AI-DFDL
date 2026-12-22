@@ -77,9 +77,9 @@ use super::locale::{
 };
 use super::tz::effective_tz_offset_minutes_at_hms;
 use crate::shared::iso_calendar::{days_to_ymd, ymd_to_days};
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_sir::semantic::{CalendarPatternToken, CompiledCalendarPattern};
 use dfdl_sir::types::CalendarFirstDayOfWeek;
+use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 
 /// Maps a `CalendarFirstDayOfWeek` enum variant to its 1-based ISO-8601 weekday number.
 ///

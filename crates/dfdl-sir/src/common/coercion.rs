@@ -42,8 +42,8 @@
 extern crate alloc;
 use alloc::vec::Vec;
 
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_infoset::{DfdlSimpleType, DfdlValue};
+use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 
 /// Returns the canonical diagnostic type name for a runtime `DfdlValue` variant.
 ///
@@ -812,9 +812,9 @@ fn coerce_ivc_from_string(
                     ),
                 ));
             }
-            Ok(DfdlValue::Date(
-                dfdl_infoset::CalendarDate::parse_or_raw(clean),
-            ))
+            Ok(DfdlValue::Date(dfdl_infoset::CalendarDate::parse_or_raw(
+                clean,
+            )))
         }
         DfdlSimpleType::Time => {
             // Reject invalid time components (hours > 24, minutes > 59, etc.).
@@ -827,9 +827,9 @@ fn coerce_ivc_from_string(
                     ),
                 ));
             }
-            Ok(DfdlValue::Time(
-                dfdl_infoset::CalendarTime::parse_or_raw(clean),
-            ))
+            Ok(DfdlValue::Time(dfdl_infoset::CalendarTime::parse_or_raw(
+                clean,
+            )))
         }
         DfdlSimpleType::DateTime => {
             // Validate combined date + 'T' + time + optional timezone lexical grammar.
@@ -985,8 +985,9 @@ pub fn coerce_and_validate_ivc_value_with_positive(
             | DfdlSimpleType::UnsignedShort
             | DfdlSimpleType::UnsignedByte),
             DfdlValue::Double(d),
-        ) => dfdl_infoset::value::coerce_float_to_int(*d, *st)
-            .ok_or_else(|| range_parse_err(d, st)),
+        ) => {
+            dfdl_infoset::value::coerce_float_to_int(*d, *st).ok_or_else(|| range_parse_err(d, st))
+        }
         (
             st @ (DfdlSimpleType::Int
             | DfdlSimpleType::Long
@@ -1403,11 +1404,8 @@ pub fn parse_typed_literal_token_with_positive(
             .then(|| DfdlValue::Date(dfdl_infoset::CalendarDate::parse_or_raw(clean))),
         DfdlSimpleType::Time => dfdl_infoset::value::is_valid_xsd_time(clean)
             .then(|| DfdlValue::Time(dfdl_infoset::CalendarTime::parse_or_raw(clean))),
-        DfdlSimpleType::DateTime => {
-            dfdl_infoset::value::is_valid_xsd_datetime(clean).then(|| {
-                DfdlValue::DateTime(dfdl_infoset::CalendarDateTime::parse_or_raw(clean))
-            })
-        }
+        DfdlSimpleType::DateTime => dfdl_infoset::value::is_valid_xsd_datetime(clean)
+            .then(|| DfdlValue::DateTime(dfdl_infoset::CalendarDateTime::parse_or_raw(clean))),
         // Fixed-width signed/unsigned integer types delegate to IVC coercion.
         _ => coerce_and_validate_ivc_value_with_positive(
             &DfdlValue::String(alloc::string::String::from(clean)),

@@ -158,7 +158,7 @@ unsafe impl Sync for OwnedJitMemory {}
 
 /// Compiled JIT decoder executing native Cranelift-generated machine code.
 ///
-/// Owns the backing executable memory pages via [`OwnedJitMemory`], the resolved `JitCodecFn`
+/// Owns the backing executable memory pages via `OwnedJitMemory`, the resolved `JitCodecFn`
 /// entry point, the [`JitRecordLayout`] schema metadata used for bounds checks and
 /// typed host-buffer field extraction, and a copy of the raw emitted machine code
 /// for inspection or benchmarking.

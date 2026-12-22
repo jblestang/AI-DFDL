@@ -144,7 +144,8 @@ impl<'a> ParserEngine<'a> {
         // Probe enclosing delimiters innermost-first, plus unmirrored enclosing terminators;
         // mirrored terminators are already represented in `in_scope_delimiters`.
         for d in self.delim_scope.in_scope_delimiters.iter().rev().chain(
-            self.delim_scope.in_scope_terminators
+            self.delim_scope
+                .in_scope_terminators
                 .iter()
                 .rev()
                 .filter(|d| !d.mirrored_in_delimiters),
@@ -260,23 +261,27 @@ impl<'a> ParserEngine<'a> {
     ) -> bool {
         // Check local separator literal first.
         if let Some(sep) = sep_str {
-            if Self::peek_simple_ascii_delimiter_on(self.reader, sep, self.delim_scope.ignore_case) {
+            if Self::peek_simple_ascii_delimiter_on(self.reader, sep, self.delim_scope.ignore_case)
+            {
                 return true;
             }
         }
         // Check local terminator literal second.
         if let Some(term) = term_str {
-            if Self::peek_simple_ascii_delimiter_on(self.reader, term, self.delim_scope.ignore_case) {
+            if Self::peek_simple_ascii_delimiter_on(self.reader, term, self.delim_scope.ignore_case)
+            {
                 return true;
             }
         }
         // Reborrow `self.reader` to scan enclosing stacks innermost-first without borrowing `self`.
         let reader = &mut *self.reader;
-        self.delim_scope.in_scope_delimiters
+        self.delim_scope
+            .in_scope_delimiters
             .iter()
             .rev()
             .chain(
-                self.delim_scope.in_scope_terminators
+                self.delim_scope
+                    .in_scope_terminators
                     .iter()
                     .rev()
                     .filter(|d| !d.mirrored_in_delimiters),
@@ -405,7 +410,8 @@ impl<'a> ParserEngine<'a> {
         }
         // Validate and register first bytes for all enclosing delimiters and unmirrored terminators.
         for delim in self.delim_scope.in_scope_delimiters.iter().chain(
-            self.delim_scope.in_scope_terminators
+            self.delim_scope
+                .in_scope_terminators
                 .iter()
                 .filter(|d| !d.mirrored_in_delimiters),
         ) {
@@ -481,7 +487,7 @@ impl<'a> ParserEngine<'a> {
                     }
                     // When scanning full UTF-8 scalars, a delimiter starting with a continuation
                     // byte (`0x80..=0xBF`) would never align with a scalar lead byte check.
-                    if is_utf8_payload && b0 >= 0x80 && (b0 & 0xC0) == 0x80 {
+                    if is_utf8_payload && dfdl_core::encoding::utf8_is_continuation(b0) {
                         return false;
                     }
                     Self::mark_delimiter_stop_byte(table, b0, ignore_case);
@@ -586,7 +592,8 @@ impl<'a> ParserEngine<'a> {
         }
         // Populate stop bytes from all active enclosing delimiters and unmirrored terminators.
         for delim in self.delim_scope.in_scope_delimiters.iter().chain(
-            self.delim_scope.in_scope_terminators
+            self.delim_scope
+                .in_scope_terminators
                 .iter()
                 .filter(|d| !d.mirrored_in_delimiters),
         ) {
@@ -658,15 +665,8 @@ impl<'a> ParserEngine<'a> {
         // Consume and push the mandatory leading byte first.
         let lead = self.reader.read_bits(8)? as u8;
         try_push(bytes, lead)?;
-        // Determine expected continuation count from the UTF-8 lead-byte prefix; stray
-        // continuation bytes (`0x80..=0xBF`) and `0xF5..=0xFF` terminate as 1-byte subparts.
-        let extra = match lead {
-            0x00..=0x7F => 0,
-            0xC0..=0xDF => 1,
-            0xE0..=0xEF => 2,
-            0xF0..=0xF4 => 3,
-            _ => 0,
-        };
+        // Determine expected continuation count from the centralized UTF-8 lead-byte helper.
+        let extra = dfdl_core::encoding::utf8_sequence_len(lead).saturating_sub(1);
         // Read up to `extra` continuation bytes while enforcing UTF-8 maximal-subpart bounds.
         for pos in 0..extra {
             // Truncated sequence at EOF: return what was read so far as one subpart.
@@ -675,21 +675,7 @@ impl<'a> ParserEngine<'a> {
             }
             let cp = self.reader.checkpoint();
             let b = self.reader.read_bits(8)? as u8;
-            // First continuation byte has narrowed valid ranges for `0xE0`, `0xED`, `0xF0`, `0xF4`
-            // to reject overlong encodings, UTF-16 surrogates, and code points above U+10FFFF.
-            let valid_cont = if pos == 0 {
-                match lead {
-                    0xC0 | 0xC1 => (0x80..=0xBF).contains(&b),
-                    0xE0 => (0xA0..=0xBF).contains(&b),
-                    0xED => (0x80..=0x9F).contains(&b),
-                    0xF0 => (0x90..=0xBF).contains(&b),
-                    0xF4 => (0x80..=0x8F).contains(&b),
-                    _ => (0x80..=0xBF).contains(&b),
-                }
-            } else {
-                (0x80..=0xBF).contains(&b)
-            };
-            if !valid_cont {
+            if !dfdl_core::encoding::utf8_is_valid_continuation(lead, pos, b) {
                 // Malformed UTF-8 maximal subpart: rewind so `b` begins the next character.
                 let _ = self.reader.rollback(cp);
                 break;

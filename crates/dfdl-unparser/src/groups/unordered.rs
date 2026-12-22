@@ -215,14 +215,13 @@ impl<'a> UnparserEngine<'a> {
         // captured tail has at least one pass budget per independent deferred segment.
         if !segments.is_empty() {
             let init_max_replays = segments.len().max(suspensions::MAX_SUSPENSION_PASSES);
-            let mut replay_budget = self.limits.max_suspension_replays;
+            // Decrement the live engine-global suspension replay ceiling directly (`AUD-16`).
             self.resolve_suspensions(
                 ReplayMode::Unordered,
                 eval_ctx,
                 &segments,
                 0,
                 init_max_replays,
-                &mut replay_budget,
             )?;
         }
         // All contiguous unordered children, synthesized defaults, and deferred tails are complete.

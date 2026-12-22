@@ -39,10 +39,10 @@
 extern crate alloc;
 use alloc::string::String;
 
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
-use dfdl_infoset::{DfdlSimpleType, DfdlValue};
 use dfdl_core::io::traits::{BitOrder, ByteOrder};
+use dfdl_infoset::{DfdlSimpleType, DfdlValue};
 use dfdl_sir::types::{BinaryBooleanRep, TextJustification};
+use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 
 /// Returns the effective byte order for decoding a binary scalar given the active bitstream `bit_order`.
 ///
@@ -1093,9 +1093,7 @@ pub fn decode_bcd_layout_strict_with_reference_year(
                 return Err(parse_err());
             }
             Ok(DfdlValue::DateTime(
-                dfdl_infoset::CalendarDateTime::from_ymdhms(
-                    year, month, day, hour, minute, second,
-                ),
+                dfdl_infoset::CalendarDateTime::from_ymdhms(year, month, day, hour, minute, second),
             ))
         }
         _ => Err(parse_err()),
@@ -1254,9 +1252,7 @@ fn parse_raw_ascii_ymdhms(raw: &str) -> Option<(u16, u8, u8, u8, u8, u8)> {
 /// - [DFDL 1.0 §13.11.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570174) (Calendar Pattern Syntax)
 /// - [DFDL 1.0 §13.13](https://daffodil.apache.org/docs/dfdl/#_Toc62570177) (`binaryCalendarRep="bcd"`)
 #[inline]
-fn validate_binary_time_parts(
-    t: &dfdl_infoset::BinaryTime,
-) -> Option<(u16, u8, u8, u8, u8, u8)> {
+fn validate_binary_time_parts(t: &dfdl_infoset::BinaryTime) -> Option<(u16, u8, u8, u8, u8, u8)> {
     if !t.tz.is_none() || t.frac_digits != 0 || t.hour >= 24 || t.minute >= 60 || t.second >= 60 {
         return None;
     }
@@ -1264,9 +1260,7 @@ fn validate_binary_time_parts(
 }
 
 #[inline]
-fn validate_binary_date_parts(
-    d: &dfdl_infoset::BinaryDate,
-) -> Option<(u16, u8, u8, u8, u8, u8)> {
+fn validate_binary_date_parts(d: &dfdl_infoset::BinaryDate) -> Option<(u16, u8, u8, u8, u8, u8)> {
     if !d.tz.is_none()
         || d.year <= 0
         || d.year > 9999
@@ -1432,7 +1426,7 @@ pub fn encode_bcd_layout(
     encode_bcd_layout_parts(layout, parts, dst)
 }
 
-/// Encodes a compacted [`ArenaValue`] calendar directly into packed BCD bytes (`dst`).
+/// Encodes a compacted [`ArenaValue`](dfdl_infoset::ArenaValue) calendar directly into packed BCD bytes (`dst`).
 ///
 /// Mirrors [`encode_bcd_layout`] with zero heap allocation, resolving `DateRaw`/`TimeRaw`/
 /// `DateTimeRaw` spans against `bytes_slab`.

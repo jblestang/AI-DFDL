@@ -61,7 +61,7 @@
 //! Never                 | Parse Error / kept  | preserved (slot counted)    | all maxOccurs
 //! ```
 //!
-//! - `RollbackMode::Full` / `FullResetBitOrder`: restores reader, infoset, variables, diagnostics
+//! - `RollbackMode::Full`: restores reader, infoset, variables, diagnostics
 //!   (and resets bit order) on speculative PoU exit or discriminated PoU failure.
 //! - `RollbackMode::KeepReaderPos`: discards speculative/stop-value infoset node while keeping
 //!   the advanced cursor past the consumed separator or stop value.
@@ -1781,9 +1781,9 @@ impl<'a> ParserEngine<'a> {
             return Err(e);
         }
         // Once an Occurrence PoU has been discriminated, a subsequent parse failure is fatal
-        // to this element and must not backtrack as an absent optional occurrence.
+        // to this element: preserve diagnostics without failing on `max_backtrack_bytes` (`AUD-07`).
         if is_discriminated {
-            self.rollback_checkpoint(builder, cp, RollbackMode::FullResetBitOrder)?;
+            let _ = self.rollback_checkpoint(builder, cp, RollbackMode::FatalPreserveDiagnostics);
             let qname = self
                 .schema
                 .format_element_qname(state.term, &state.term.name);

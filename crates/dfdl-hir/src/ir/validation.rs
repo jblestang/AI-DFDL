@@ -605,46 +605,52 @@ fn validate_end_of_parent_element(
         );
         return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
     }
-    // 2. Check enclosing sequence position and immediate parent element lengthKind.
-    // Find every term referencing `term.id` (directly or via sequence/group).
-    for candidate in view.terms() {
-        match candidate.kind {
-            TermKind::Sequence(ref seq) => {
-                if let Some(pos) = seq.members.iter().position(|&id| id == term.id) {
-                    if pos.saturating_add(1) < seq.members.len() {
-                        let msg = alloc::format!(
-                            "Schema Definition Error: lengthKind='endOfParent' on element '{}' must be the last member in its enclosing sequence (GFD.240 §12.3.7)",
-                            elem.name.local_name
-                        );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
-                    }
-                    // Verify no enclosing complex parent owning this sequence is `lengthKind="delimited"`.
-                    for parent in view.terms() {
-                        if let TermKind::Element(ref pe) = parent.kind {
-                            if pe.type_ir == crate::ir::CompiledType::Complex(candidate.id)
-                                && parent.properties.length_kind == crate::ir::LengthKind::Delimited
-                            {
-                                let msg = alloc::format!(
-                                    "Schema Definition Error: lengthKind='endOfParent' on element '{}' cannot be used inside a parent element with lengthKind='delimited' (GFD.240 §12.3.7)",
-                                    elem.name.local_name
-                                );
-                                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
-                            }
+    // 2. Walk upward through arbitrary nested Sequence, Choice, and GroupRef ancestors (`AUD-06`),
+    //    checking sequence-last placement and rejecting any enclosing delimited complex parent.
+    let mut worklist = alloc::vec![term.id];
+    let mut visited = alloc::vec![term.id];
+    while let Some(cur_id) = worklist.pop() {
+        for candidate in view.terms() {
+            match candidate.kind {
+                TermKind::Sequence(ref seq) => {
+                    if let Some(pos) = seq.members.iter().position(|&id| id == cur_id) {
+                        if pos.saturating_add(1) < seq.members.len() {
+                            let msg = alloc::format!(
+                                "Schema Definition Error: lengthKind='endOfParent' on element '{}' must be the last member in its enclosing sequence (GFD.240 §12.3.7)",
+                                elem.name.local_name
+                            );
+                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        }
+                        if !visited.contains(&candidate.id) {
+                            visited.push(candidate.id);
+                            worklist.push(candidate.id);
                         }
                     }
                 }
+                TermKind::Choice(ref ch) => {
+                    if ch.branches.contains(&cur_id) && !visited.contains(&candidate.id) {
+                        visited.push(candidate.id);
+                        worklist.push(candidate.id);
+                    }
+                }
+                TermKind::GroupRef(target_id) => {
+                    if target_id == cur_id && !visited.contains(&candidate.id) {
+                        visited.push(candidate.id);
+                        worklist.push(candidate.id);
+                    }
+                }
+                TermKind::Element(ref pe)
+                    if pe.type_ir == crate::ir::CompiledType::Complex(cur_id)
+                        && candidate.properties.length_kind == crate::ir::LengthKind::Delimited =>
+                {
+                    let msg = alloc::format!(
+                        "Schema Definition Error: lengthKind='endOfParent' on element '{}' cannot be used inside a parent element with lengthKind='delimited' (GFD.240 §12.3.7)",
+                        elem.name.local_name
+                    );
+                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                }
+                _ => {}
             }
-            TermKind::Element(ref pe)
-                if pe.type_ir == crate::ir::CompiledType::Complex(term.id)
-                    && candidate.properties.length_kind == crate::ir::LengthKind::Delimited =>
-            {
-                let msg = alloc::format!(
-                    "Schema Definition Error: lengthKind='endOfParent' on element '{}' cannot be used inside a parent element with lengthKind='delimited' (GFD.240 §12.3.7)",
-                    elem.name.local_name
-                );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
-            }
-            _ => {}
         }
     }
     Ok(())
@@ -1677,4 +1683,94 @@ fn check_pattern_complex_descendants(
     // Pop current node before returning so sibling DAG paths referencing the same subgraph can re-check it.
     visited.pop();
     Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod tests {
+    use crate::builder::SchemaBuilder;
+    use crate::ir::{
+        CompiledChoice, CompiledElement, CompiledSequence, CompiledType, LengthKind,
+        Representation, ResolvedProperties, TermKind,
+    };
+    use dfdl_core::error::DFDLErrorKind;
+    use dfdl_core::infoset::DfdlSimpleType;
+    use dfdl_core::types::QName;
+
+    /// Verifies `validate_end_of_parent_element` climbs through nested `Sequence`/`Choice`
+    /// wrappers and rejects `endOfParent` inside a `lengthKind="delimited"` parent element (`AUD-06`).
+    #[test]
+    fn test_aud06_end_of_parent_nested_inside_delimited_parent_rejected() {
+        let mut b = SchemaBuilder::new();
+        let eop_p = ResolvedProperties {
+            representation: Representation::Text,
+            length_kind: LengthKind::EndOfParent,
+            ..Default::default()
+        };
+        let leaf = b
+            .add_term_with_props(
+                QName::local("tail"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("tail"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                eop_p,
+            )
+            .expect("leaf");
+        let inner_seq = b
+            .add_term_with_props(
+                QName::local("inner_seq"),
+                TermKind::Sequence(CompiledSequence {
+                    members: alloc::vec![leaf],
+                }),
+                ResolvedProperties::default(),
+            )
+            .expect("inner_seq");
+        let mid_choice = b
+            .add_term_with_props(
+                QName::local("mid_choice"),
+                TermKind::Choice(CompiledChoice {
+                    branches: alloc::vec![inner_seq],
+                }),
+                ResolvedProperties::default(),
+            )
+            .expect("mid_choice");
+        let outer_seq = b
+            .add_term_with_props(
+                QName::local("outer_seq"),
+                TermKind::Sequence(CompiledSequence {
+                    members: alloc::vec![mid_choice],
+                }),
+                ResolvedProperties::default(),
+            )
+            .expect("outer_seq");
+        let parent_p = ResolvedProperties {
+            representation: Representation::Text,
+            length_kind: LengthKind::Delimited,
+            ..Default::default()
+        };
+        let root = b
+            .add_term_with_props(
+                QName::local("parent"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("parent"),
+                    type_ir: CompiledType::Complex(outer_seq),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                parent_p,
+            )
+            .expect("parent");
+        b.set_root(root);
+        let err = b
+            .build()
+            .expect_err("nested endOfParent under delimited parent must fail");
+        assert_eq!(err.kind, DFDLErrorKind::SchemaDefinition);
+    }
 }

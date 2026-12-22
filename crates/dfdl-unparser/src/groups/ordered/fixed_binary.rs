@@ -254,22 +254,26 @@ impl<'a> UnparserEngine<'a> {
             for _occ in 0..step.repeat_count {
                 // Verify presence, QName, leaf-only shape, `Value` state, and codec fit for each slot.
                 let Some(InfosetNode::Element(ch)) = children.get(scan_idx) else {
-                    self.fused_telemetry.fallbacks = self.fused_telemetry.fallbacks.saturating_add(1);
+                    self.fused_telemetry.fallbacks =
+                        self.fused_telemetry.fallbacks.saturating_add(1);
                     return Ok(false);
                 };
                 // Any QName mismatch or nested child node disqualifies the flat scalar fast path.
                 if ch.name != step.name || !ch.children.is_empty() {
-                    self.fused_telemetry.fallbacks = self.fused_telemetry.fallbacks.saturating_add(1);
+                    self.fused_telemetry.fallbacks =
+                        self.fused_telemetry.fallbacks.saturating_add(1);
                     return Ok(false);
                 }
                 // Missing, nil, or unpopulated infoset states must use the general unparser.
                 let ElementState::Value(ref val) = ch.state else {
-                    self.fused_telemetry.fallbacks = self.fused_telemetry.fallbacks.saturating_add(1);
+                    self.fused_telemetry.fallbacks =
+                        self.fused_telemetry.fallbacks.saturating_add(1);
                     return Ok(false);
                 };
                 // Range/encoding incompatibilities fall back before touching `self.writer`.
                 if !fixed_binary_value_fits_codec(&step.codec, val) {
-                    self.fused_telemetry.fallbacks = self.fused_telemetry.fallbacks.saturating_add(1);
+                    self.fused_telemetry.fallbacks =
+                        self.fused_telemetry.fallbacks.saturating_add(1);
                     return Ok(false);
                 }
                 scan_idx = scan_idx.saturating_add(1);

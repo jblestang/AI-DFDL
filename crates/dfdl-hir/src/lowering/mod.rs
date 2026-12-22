@@ -37,8 +37,8 @@ use dfdl_sir::semantic::{
     BinaryFormatPlan, BinaryFormatPlanId, BitLengthBounds, CalendarPlan, CalendarPlanId,
     ChoiceParseDispatch, ChoicePlan, CompiledStaticDelimiter, CompiledValidationPlan,
     ContentBoundary, DelimiterKind, EffectFlags, EncodingId, EscapeSchemeId, ExprId,
-    ExtendedFramingId, ExtendedFramingPlan, FramingPlan, LoweredVarStmt, NamespaceEnvId, NilPlan,
-    NilPlanId, OccurrencePlan, PhysicalCodecPlan, Presence, PropertyIntrospectionId,
+    ExtendedFramingId, ExtendedFramingPlan, FramingPlan, NamespaceEnvId, NilPlan, NilPlanId,
+    OccurrencePlan, PhysicalCodecPlan, Presence, PropertyIntrospectionId,
     PropertyIntrospectionPlan, ResolvedGroupRef, RuntimeTunables, RuntimeValue, SchemaCapabilities,
     SemanticSchema, SemanticSchemaParts, SemanticTerm, SemanticTermKind, SequencePlan,
     StatementFlags, StatementPlan, StatementPlanId, StaticDelimId, SuspensionPlan,
@@ -193,6 +193,22 @@ pub fn try_lower_with_context(
             }
         }
     }
+    // Phase 1B: Lower all DFDL expressions, path bindings, and suspension reachability plans
+    // before Phase 2 so codecs and statements receive concrete `ExprId` and `VarSlot` handles
+    // in a single pass without placeholder backpatching.
+    let LoweredExprPlans {
+        expr_plans,
+        suspensions,
+        expr_inventory,
+        unparsed_start_bits_req,
+    } = expr_plan::lower_expr_and_suspension_plans(
+        root_element_id,
+        terms,
+        variable_map,
+        unqualified_path_step_policy,
+        slot_len,
+    )?;
+
     // Allocate `NodeId`-indexed scratch tables populated in Phases 2–9 and consumed in Phase 10.
     // Per-slot framing properties (alignment, skips, lengthKind, encoding, delims).
     let mut framings: Vec<Option<FramingPlan>> = vec![None; slot_len];
@@ -204,8 +220,10 @@ pub fn try_lower_with_context(
     let mut local_effects: Vec<EffectFlags> = vec![EffectFlags::NONE; slot_len];
 
     // Phase 2: Extract term-local effects, framing, statements, validation, and scalar codecs.
+    let empty_expr_plan = TermExprPlan::EMPTY;
     for term in terms {
         let slot = term.id.0 as usize;
+        let expr_plan = expr_plans.get(slot).unwrap_or(&empty_expr_plan);
         // Record term-local effect bitflags (variables, asserts, IVC/OVC, layers, dynamic props).
         if let Some(slot_eff) = local_effects.get_mut(slot) {
             *slot_eff = analysis::effect_flags_from_properties(&term.properties);
@@ -215,9 +233,10 @@ pub fn try_lower_with_context(
         if let Some(framing_slot) = framings.get_mut(slot) {
             *framing_slot = Some(framing::framing_plan_from_term(term));
         }
-        // Extract `dfdl:assert`, `dfdl:discriminator`, `setVariable`, and `newVariableInstance` metadata.
+        // Extract `dfdl:assert`, `dfdl:discriminator`, `setVariable`, and `newVariableInstance`
+        // metadata with typed `VarBindingTarget` and `VarInitValue` bindings from `expr_plan`.
         if let Some(stmt_slot) = statements.get_mut(slot) {
-            *stmt_slot = Some(validation::statement_plan_from_term(term));
+            *stmt_slot = Some(validation::statement_plan_from_term(term, expr_plan));
         }
         // Only `xs:element` terms carry validation plans; only simple elements carry wire codecs.
         if let TermKind::Element(ref elem) = term.kind {
@@ -225,12 +244,35 @@ pub fn try_lower_with_context(
             if let Some(val_slot) = validations.get_mut(slot) {
                 *val_slot = Some(validation::validation_plan_from_term(term));
             }
-            // Build the scalar physical wire codec for simple elements; complex elements delegate
-            // physical encoding/decoding to their child model group.
+            // Build the scalar physical wire codec for simple elements with concrete `ExprId`
+            // handles; complex elements delegate physical encoding/decoding to their child group.
             if let CompiledType::Simple(st) = elem.type_ir {
                 if let Some(codec_slot) = codecs.get_mut(slot) {
-                    *codec_slot = Some(codec::codec_from_simple_type(st, &term.properties));
+                    *codec_slot = Some(codec::codec_from_simple_type(
+                        st,
+                        &term.properties,
+                        expr_plan,
+                    )?);
                 }
+            }
+        }
+    }
+
+    // Bind lowered `ExprId` handles for `dfdl:discriminator` and `dfdl:assert` onto each `StatementPlan`
+    // so runtime statement evaluation reads pre-compiled expression entries directly.
+    for entry in &expr_inventory {
+        if let Some(Some(sp)) = statements.get_mut(entry.owner.0 as usize) {
+            match entry.origin {
+                // Each term has at most one `dfdl:discriminator` expression.
+                dfdl_sir::semantic::expr_plan::ExprOrigin::Discriminator => {
+                    sp.discriminator_expr = Some(entry.id);
+                }
+                // Preserve declaration order of `dfdl:assert` test expressions.
+                dfdl_sir::semantic::expr_plan::ExprOrigin::Assert(_) => {
+                    sp.assert_exprs.push(entry.id);
+                }
+                // Non-statement expressions (length, occursCount, IVC/OVC, etc.) live on `TermExprPlan`.
+                _ => {}
             }
         }
     }
@@ -316,41 +358,6 @@ pub fn try_lower_with_context(
     for term in terms {
         // Each call memoizes `term.id` and any unvisited descendants in `analyses`.
         lower_term_recursive(&mut lower_ctx, term.id, 0)?;
-    }
-
-    // Phase 6: Lower all DFDL expressions, path bindings, and suspension reachability plans.
-    // Produces the unified `ExprId` inventory, per-term `TermExprPlan` / `SuspensionPlan` tables,
-    // and the schema-wide `unparsed_start_bits_req` conservative requirement.
-    let LoweredExprPlans {
-        expr_plans,
-        suspensions,
-        expr_inventory,
-        unparsed_start_bits_req,
-    } = expr_plan::lower_expr_and_suspension_plans(
-        root_element_id,
-        terms,
-        variable_map,
-        unqualified_path_step_policy,
-        slot_len,
-    )?;
-
-    // Bind lowered `ExprId` handles for `dfdl:discriminator` and `dfdl:assert` onto each `StatementPlan`
-    // so runtime statement evaluation reads pre-compiled expression entries directly.
-    for entry in &expr_inventory {
-        if let Some(Some(sp)) = statements.get_mut(entry.owner.0 as usize) {
-            match entry.origin {
-                // Each term has at most one `dfdl:discriminator` expression.
-                dfdl_sir::semantic::expr_plan::ExprOrigin::Discriminator => {
-                    sp.discriminator_expr = Some(entry.id);
-                }
-                // Preserve declaration order of `dfdl:assert` test expressions.
-                dfdl_sir::semantic::expr_plan::ExprOrigin::Assert(_) => {
-                    sp.assert_exprs.push(entry.id);
-                }
-                // Non-statement expressions (length, occursCount, IVC/OVC, etc.) live on `TermExprPlan`.
-                _ => {}
-            }
-        }
     }
 
     // Phase 7: Lower `xs:choice` dispatch tables, attaching prebound `choiceDispatchKey` ops when available.
@@ -690,7 +697,8 @@ pub fn try_lower_with_context(
             }
         }
         // Extract the precomputed `StatementPlan` and `TermExprPlan` for this `NodeId` slot.
-        let Some(mut statements) = statements.get_mut(slot).and_then(Option::take) else {
+        // Variable bindings and codec `ExprId`s were already finalized in Phase 2.
+        let Some(statements) = statements.get_mut(slot).and_then(Option::take) else {
             return Err(DFDLError::new_static(
                 DFDLErrorKind::InternalInvariant,
                 "Internal SIR lowering error: missing StatementPlan slot",
@@ -702,107 +710,6 @@ pub fn try_lower_with_context(
                 "Internal SIR lowering error: missing TermExprPlan slot",
             ));
         };
-        // Bind resolved `VarSlot` and `ExprId` handles onto `dfdl:setVariable` statements.
-        if let Some(set_vars) = statements.set_vars.as_mut() {
-            for (idx, dst) in set_vars.iter_mut().enumerate() {
-                // Attach the resolved target variable slot index.
-                dst.slot = expr_plan.set_var_slots.get(idx).copied().flatten();
-                // Only attach `expr_id` when the statement had a parsed expression AST.
-                if term
-                    .properties
-                    .set_variables_compiled
-                    .get(idx)
-                    .is_some_and(|(_, ast_opt, _)| ast_opt.is_some())
-                {
-                    dst.expr_id = expr_plan.set_var_exprs.get(idx).copied().flatten();
-                }
-            }
-        } else if !expr_plan.set_var_slots.is_empty() {
-            // Materialize `set_vars` when `StatementPlan::from_term` omitted it or slots were bound later.
-            let set_var_lines = term
-                .properties
-                .ext
-                .as_deref()
-                .map(|e| e.set_variable_lines.as_slice())
-                .unwrap_or(&[]);
-            statements.set_vars = Some(
-                term.properties
-                    .set_variables_compiled
-                    .iter()
-                    .enumerate()
-                    .map(|(idx, (qn, ast_opt, raw))| LoweredVarStmt {
-                        // Target variable `QName`.
-                        var_name: qn.clone(),
-                        // Resolved `VariableMap` slot for this variable.
-                        slot: expr_plan.set_var_slots.get(idx).copied().flatten(),
-                        // Compiled `ExprId` only when dynamic expression syntax was parsed.
-                        expr_id: if ast_opt.is_some() {
-                            expr_plan.set_var_exprs.get(idx).copied().flatten()
-                        } else {
-                            None
-                        },
-                        // Store static string literal when no expression AST is present.
-                        literal_value: ast_opt.is_none().then(|| raw.clone()),
-                        // Original XSD line number for runtime error diagnostics.
-                        source_line: set_var_lines.get(idx).copied().flatten(),
-                    })
-                    .collect::<Vec<_>>()
-                    .into_boxed_slice(),
-            );
-        }
-        // Bind resolved `VarSlot` and `ExprId` handles onto `dfdl:newVariableInstance` statements.
-        if let Some(nvi_vars) = statements.nvi_vars.as_mut() {
-            for (idx, dst) in nvi_vars.iter_mut().enumerate() {
-                // Attach the resolved target variable slot index.
-                dst.slot = expr_plan.nvi_var_slots.get(idx).copied().flatten();
-                // Attach compiled default-value `ExprId` only when an AST exists.
-                if term
-                    .properties
-                    .new_variable_instances_compiled
-                    .get(idx)
-                    .is_some_and(|(_, ast_opt, _)| ast_opt.is_some())
-                {
-                    dst.expr_id = expr_plan.nvi_exprs.get(idx).copied().flatten();
-                }
-            }
-        } else if !expr_plan.nvi_var_slots.is_empty() {
-            // Materialize `nvi_vars` from compiled HIR declarations when `StatementPlan::from_term`
-            // deferred allocation until `VarSlot` binding.
-            let nvi_lines = term
-                .properties
-                .ext
-                .as_deref()
-                .map(|e| e.new_variable_instance_lines.as_slice())
-                .unwrap_or(&[]);
-            statements.nvi_vars = Some(
-                term.properties
-                    .new_variable_instances_compiled
-                    .iter()
-                    .enumerate()
-                    .map(|(idx, (qn, ast_opt, raw_opt))| LoweredVarStmt {
-                        // Scoped variable `QName`.
-                        var_name: qn.clone(),
-                        // Resolved `VariableMap` slot pushed/popped across this term's lifetime.
-                        slot: expr_plan.nvi_var_slots.get(idx).copied().flatten(),
-                        // Optional compiled `defaultValue` expression handle.
-                        expr_id: if ast_opt.is_some() {
-                            expr_plan.nvi_exprs.get(idx).copied().flatten()
-                        } else {
-                            None
-                        },
-                        // Optional static literal `defaultValue` when not an expression.
-                        literal_value: if ast_opt.is_none() {
-                            raw_opt.clone()
-                        } else {
-                            None
-                        },
-                        // Original XSD line number for runtime error diagnostics.
-                        source_line: nvi_lines.get(idx).copied().flatten(),
-                    })
-                    .collect::<Vec<_>>()
-                    .into_boxed_slice(),
-            );
-        }
         let Some(suspension) = suspensions.get(slot).cloned() else {
             return Err(DFDLError::new_static(
                 DFDLErrorKind::InternalInvariant,
@@ -827,16 +734,14 @@ pub fn try_lower_with_context(
                     ));
                 };
                 match elem.type_ir {
-                    // Simple element: bind dynamic expression IDs onto its physical wire codec.
+                    // Simple element: physical wire codec already carries concrete `ExprId` handles.
                     CompiledType::Simple(st) => {
-                        let Some(mut codec) = codecs.get_mut(slot).and_then(Option::take) else {
+                        let Some(codec) = codecs.get_mut(slot).and_then(Option::take) else {
                             return Err(DFDLError::new_static(
                                     DFDLErrorKind::InternalInvariant,
                                     "Internal SIR lowering error: missing PhysicalCodecPlan for simple element",
                                 ));
                         };
-                        // Replace placeholder `RuntimeValue::Dynamic(None)` handles with bound `ExprId`s.
-                        codec.bind_expr_ids(&expr_plan);
                         SemanticTermKind::SimpleElement {
                             simple_type: st,
                             is_nillable: elem.is_nillable,

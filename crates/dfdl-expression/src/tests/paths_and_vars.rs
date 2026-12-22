@@ -973,9 +973,9 @@ fn test_eval_builtin_functions_comprehensive() {
 fn test_wave_c3_clark_paths_strict_axes_and_absent_events() {
     use crate::{eval_expr, ExprContext};
     use dfdl_core::expr::parse_expr;
+    use dfdl_core::infoset::InfosetDocumentQueryExt;
     use dfdl_infoset::events::{InfosetEvent, InfosetEventSink};
     use dfdl_infoset::tree::InfosetTreeSource;
-    use dfdl_core::infoset::InfosetDocumentQueryExt;
     use dfdl_infoset::InfosetSource;
 
     // 1. InfosetBuilder::current_path preserves Clark-notation namespaces ({ns}local).
@@ -1035,10 +1035,14 @@ fn test_wave_c3_clark_paths_strict_axes_and_absent_events() {
 
     // /wrongroot/child and /root/root/child must never resolve via root fallback.
     assert!(doc
-        .find_element(&dfdl_core::expr::path::InfosetPath::parse("/wrongroot/child"))
+        .find_element(&dfdl_core::expr::path::InfosetPath::parse(
+            "/wrongroot/child"
+        ))
         .is_none());
     assert!(doc
-        .find_element(&dfdl_core::expr::path::InfosetPath::parse("/root/root/child"))
+        .find_element(&dfdl_core::expr::path::InfosetPath::parse(
+            "/root/root/child"
+        ))
         .is_none());
 
     // parent::wrong evaluated from /root/child/leaf must fail rather than falling back to sibling /root/wrong.

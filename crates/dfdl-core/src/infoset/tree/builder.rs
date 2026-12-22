@@ -783,6 +783,13 @@ impl InfosetBuilder {
         self.stack.capacity()
     }
 
+    /// Strips all hidden (`dfdl:hiddenGroupRef`) element subtrees from the completed document
+    /// in place so direct `parse_document_into` callers never observe hidden nodes (`AUD-18`).
+    #[inline]
+    pub fn strip_hidden_in_place(&mut self) {
+        self.doc.strip_hidden_in_place();
+    }
+
     /// Clears document and stack state so this builder can be reused across parses without
     /// releasing its stack allocation.
     ///

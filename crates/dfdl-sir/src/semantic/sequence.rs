@@ -46,8 +46,8 @@ use crate::types::{
     EmptyElementParsePolicy, NodeId, OccursCountKind, SeparatorPosition,
     SeparatorSuppressionPolicy, SequenceKind, TextJustification,
 };
-use dfdl_infoset::DfdlSimpleType;
 use dfdl_core::io::traits::{BitOrder, ByteOrder};
+use dfdl_infoset::DfdlSimpleType;
 use dfdl_types::types::QName;
 
 use super::calendar::CalendarPlanId;

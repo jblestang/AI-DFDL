@@ -415,85 +415,12 @@ impl<'a> ParserEngine<'a> {
         if let Some(bo) = req_bo.filter(|&bo| bo != prev_bo) {
             self.ensure_bit_order(bo)?;
         }
-        let mut bytes = Vec::new();
         let mut sub_byte_text = String::new();
         // 0-based count of sub-byte characters read so far; used to record the earliest unmapped
         // character index without eagerly failing before knowing how far the regex matches.
         let mut sub_byte_char_count: usize = 0;
         let mut first_sub_byte_unmapped: Option<usize> = None;
-        // DFDL §12.3.5 (lengthKind="pattern"):
-        // Read up to 1 MiB lookahead window without failing unless a match actually
-        // hits the buffer boundary before EOF.
-        const MAX_PATTERN_LOOKAHEAD_BYTES: usize = 1_048_576; // 1 MiB
-        let mut exceeded_limit = false;
-        while !self.reader.is_eof() {
-            if let Some(cb) = sub_byte_bits {
-                // Bound sub-byte decoded UTF-8 buffer growth to 1 MiB before flagging truncation.
-                if sub_byte_text.len() >= MAX_PATTERN_LOOKAHEAD_BYTES {
-                    exceeded_limit = true;
-                    break;
-                }
-                match self.reader.read_bits(cb) {
-                    Ok(code) => {
-                        // Track the first unmapped bit pattern for `encodingErrorPolicy="error"`,
-                        // substituting U+FFFD on the non-strict path so regex matching can proceed.
-                        if let Some(ch) =
-                            dfdl_core::encoding::decode_sub_byte_char_strict(code, eff_encoding)
-                        {
-                            sub_byte_text.push(ch);
-                        } else {
-                            if first_sub_byte_unmapped.is_none() {
-                                first_sub_byte_unmapped = Some(sub_byte_char_count);
-                            }
-                            sub_byte_text.push(dfdl_core::encoding::decode_sub_byte_char(
-                                code,
-                                eff_encoding,
-                            ));
-                        }
-                        sub_byte_char_count = sub_byte_char_count.saturating_add(1);
-                    }
-                    // Trailing partial character (< `cb` bits before EOF) ends lookahead cleanly.
-                    Err(_) => break,
-                }
-            } else {
-                // Byte-aligned encodings read raw 8-bit units up to the 1 MiB lookahead cap.
-                if bytes.len() >= MAX_PATTERN_LOOKAHEAD_BYTES {
-                    exceeded_limit = true;
-                    break;
-                }
-                if let Ok(b) = self.reader.read_bits(8) {
-                    // Propagate OOM as fatal `ImplementationLimit` instead of silently truncating
-                    // the lookahead buffer and skewing `lengthPattern` semantics.
-                    if try_push(&mut bytes, b as u8).is_err() {
-                        let _ = self.reader.rollback(reader_cp);
-                        if switched_bo {
-                            self.reader.set_bit_order(prev_bo);
-                        }
-                        return Err(DFDLError::new_static(
-                            DFDLErrorKind::ImplementationLimit,
-                            "Implementation Limit: Memory allocation failed while buffering dfdl:lengthPattern lookahead",
-                        ));
-                    }
-                } else {
-                    break;
-                }
-            }
-        }
-        // Always restore reader position and prior bit order before decoding or returning errors.
-        let _ = self.reader.rollback(reader_cp);
-        if switched_bo {
-            self.reader.set_bit_order(prev_bo);
-        }
-        // DFDL §12.3.5 (lengthKind="pattern"):
-        // Peek ahead and decode text according to the element's encoding while tracking
-        // byte offsets so character positions accurately map to source bytes or bits.
-        let (text_peek, offsets) = if sub_byte_bits.is_some() {
-            (sub_byte_text, Vec::new())
-        } else {
-            dfdl_core::encoding::decode_text_bytes_with_offsets(&bytes, eff_encoding)
-        };
-        // Use the pre-compiled regex from `ExtendedFramingPlan` when available, otherwise compile
-        // `lp_str` on the fly (for dynamic/uncompiled fallback terms).
+        // Resolve the compiled regex up front so progressive lookahead windows reuse it cleanly.
         let fallback_re;
         let compiled_re = if let Some(cached) = term
             .extended_framing(self.schema)
@@ -524,34 +451,190 @@ impl<'a> ParserEngine<'a> {
             fallback_re = re;
             Some(&fallback_re)
         };
-        if let Some(re) = compiled_re {
-            // Execute anchored prefix match at byte offset 0 using reusable `self.regex_scratch`
-            // VM state and `max_regex_steps` budget; surface VM resource/step limit aborts as
-            // `ImplementationLimit`.
-            let match_opt = re
-                .try_match_prefix_len_with_scratch_and_steps(
-                    &text_peek,
-                    &mut self.regex_scratch,
-                    self.limits.max_regex_steps,
-                )
-                .map_err(|err| {
-                    DFDLError::new(
-                        DFDLErrorKind::ImplementationLimit,
-                        &alloc::format!(
-                            "Implementation Limit: dfdl:lengthPattern evaluation aborted: {}",
-                            err
-                        ),
+        let Some(re) = compiled_re else {
+            if switched_bo {
+                let _ = self.reader.rollback(reader_cp);
+                self.reader.set_bit_order(prev_bo);
+            }
+            return Ok(0);
+        };
+
+        // DFDL §12.3.5 (lengthKind="pattern"):
+        // Scan up to 1 MiB using progressive zero-copy windows for byte-aligned streams so
+        // short pattern matches (e.g. JPEG/binary markers) never copy 1 MiB per occurrence (`AUD-03`).
+        const MAX_PATTERN_LOOKAHEAD_BYTES: usize = 1_048_576; // 1 MiB
+        const WINDOWS: [usize; 4] = [256, 4_096, 65_536, MAX_PATTERN_LOOKAHEAD_BYTES];
+        let utf16_var = term.framing.utf16_width == dfdl_sir::common::Utf16Width::Variable;
+
+        type PatternWindowResult = (String, Vec<usize>, Vec<u8>, Option<usize>, bool);
+        let (text_peek, offsets, raw_bytes_owned, match_opt, exceeded_limit): PatternWindowResult =
+            if let Some(cb) = sub_byte_bits {
+                let mut exceeded = false;
+                while !self.reader.is_eof() {
+                    if sub_byte_text.len() >= MAX_PATTERN_LOOKAHEAD_BYTES {
+                        exceeded = true;
+                        break;
+                    }
+                    match self.reader.read_bits(cb) {
+                        Ok(code) => {
+                            // Track the first unmapped bit pattern for `encodingErrorPolicy="error"`,
+                            // substituting U+FFFD on the non-strict path so regex matching can proceed.
+                            if let Some(ch) =
+                                dfdl_core::encoding::decode_sub_byte_char_strict(code, eff_encoding)
+                            {
+                                sub_byte_text.push(ch);
+                            } else {
+                                if first_sub_byte_unmapped.is_none() {
+                                    first_sub_byte_unmapped = Some(sub_byte_char_count);
+                                }
+                                sub_byte_text.push(dfdl_core::encoding::decode_sub_byte_char(
+                                    code,
+                                    eff_encoding,
+                                ));
+                            }
+                            sub_byte_char_count = sub_byte_char_count.saturating_add(1);
+                        }
+                        // Trailing partial character (< `cb` bits before EOF) ends lookahead cleanly.
+                        Err(_) => break,
+                    }
+                }
+                // Restore reader position and prior bit order before matching.
+                let _ = self.reader.rollback(reader_cp);
+                if switched_bo {
+                    self.reader.set_bit_order(prev_bo);
+                }
+                let (m_opt, touched_end) = re
+                    .try_match_prefix_len_with_scratch_steps_and_eof_probe(
+                        &sub_byte_text,
+                        &mut self.regex_scratch,
+                        self.limits.max_regex_steps,
                     )
-                })?;
-            // If lookahead hit the 1 MiB cap and the regex matched all the way to the buffer end,
-            // the true match length may exceed the window, so abort rather than silently truncate.
-            if exceeded_limit && match_opt == Some(text_peek.len()) {
-                let msg = alloc::format!(
+                    .map_err(|err| {
+                        DFDLError::new(
+                            DFDLErrorKind::ImplementationLimit,
+                            &alloc::format!(
+                                "Implementation Limit: dfdl:lengthPattern evaluation aborted: {}",
+                                err
+                            ),
+                        )
+                    })?;
+                if exceeded && touched_end {
+                    let msg = alloc::format!(
                     "Implementation Limit: dfdl:lengthPattern lookahead exceeded maximum buffer window ({} bytes)",
                     MAX_PATTERN_LOOKAHEAD_BYTES
                 );
-                return Err(DFDLError::new(DFDLErrorKind::ImplementationLimit, &msg));
-            }
+                    return Err(DFDLError::new(DFDLErrorKind::ImplementationLimit, &msg));
+                }
+                (sub_byte_text, Vec::new(), Vec::new(), m_opt, exceeded)
+            } else {
+                let mut chosen: Option<PatternWindowResult> = None;
+                for &win in &WINDOWS {
+                    let probe_len = win.saturating_add(1);
+                    let (slice_owned, at_eof) = if let Some(zero_copy) =
+                        self.reader.peek_bytes(probe_len)
+                    {
+                        let eof = zero_copy.len() <= win;
+                        let win_slice = if eof {
+                            zero_copy
+                        } else {
+                            zero_copy.get(..win).unwrap_or(zero_copy)
+                        };
+                        let trimmed = if eof {
+                            win_slice
+                        } else {
+                            super::trim_incomplete_trailing_char(win_slice, eff_encoding, utf16_var)
+                        };
+                        (trimmed.to_vec(), eof)
+                    } else {
+                        // Unaligned or fragmented bitstream fallback: read up to `win + 1` bytes and roll back.
+                        let mut tmp = Vec::new();
+                        let mut eof = false;
+                        for _ in 0..probe_len {
+                            if self.reader.is_eof() {
+                                eof = true;
+                                break;
+                            }
+                            if let Ok(b) = self.reader.read_bits(8) {
+                                if try_push(&mut tmp, b as u8).is_err() {
+                                    let _ = self.reader.rollback(reader_cp);
+                                    if switched_bo {
+                                        self.reader.set_bit_order(prev_bo);
+                                    }
+                                    return Err(DFDLError::new_static(
+                                    DFDLErrorKind::ImplementationLimit,
+                                    "Implementation Limit: Memory allocation failed while buffering dfdl:lengthPattern lookahead",
+                                ));
+                                }
+                            } else {
+                                eof = true;
+                                break;
+                            }
+                        }
+                        let _ = self.reader.rollback(reader_cp);
+                        let eof_final = eof || tmp.len() <= win;
+                        if !eof_final {
+                            tmp.truncate(win);
+                            let trimmed_len =
+                                super::trim_incomplete_trailing_char(&tmp, eff_encoding, utf16_var)
+                                    .len();
+                            tmp.truncate(trimmed_len);
+                        }
+                        (tmp, eof_final)
+                    };
+
+                    let (dec_text, dec_offsets) =
+                        dfdl_core::encoding::decode_text_bytes_with_offsets_and_utf16_width(
+                            &slice_owned,
+                            eff_encoding,
+                            utf16_var,
+                        );
+                    let (m_opt, touched_end) = re
+                        .try_match_prefix_len_with_scratch_steps_and_eof_probe(
+                            &dec_text,
+                            &mut self.regex_scratch,
+                            self.limits.max_regex_steps,
+                        )
+                        .map_err(|err| {
+                            let _ = self.reader.rollback(reader_cp);
+                            if switched_bo {
+                                self.reader.set_bit_order(prev_bo);
+                            }
+                            DFDLError::new(
+                                DFDLErrorKind::ImplementationLimit,
+                                &alloc::format!(
+                                "Implementation Limit: dfdl:lengthPattern evaluation aborted: {}",
+                                err
+                            ),
+                            )
+                        })?;
+
+                    // If the outcome did not depend on the artificial window end (or we reached EOF),
+                    // accept it immediately without scanning larger windows.
+                    if at_eof || !touched_end {
+                        chosen = Some((dec_text, dec_offsets, slice_owned, m_opt, !at_eof));
+                        break;
+                    }
+                    // At the maximum 1 MiB cap, any match/mismatch touching the boundary is ambiguous:
+                    // fail explicitly with `ImplementationLimit` instead of silently returning `Ok(0)`.
+                    if win == MAX_PATTERN_LOOKAHEAD_BYTES {
+                        let _ = self.reader.rollback(reader_cp);
+                        if switched_bo {
+                            self.reader.set_bit_order(prev_bo);
+                        }
+                        let msg = alloc::format!(
+                        "Implementation Limit: dfdl:lengthPattern lookahead exceeded maximum buffer window ({} bytes)",
+                        MAX_PATTERN_LOOKAHEAD_BYTES
+                    );
+                        return Err(DFDLError::new(DFDLErrorKind::ImplementationLimit, &msg));
+                    }
+                }
+                if switched_bo {
+                    self.reader.set_bit_order(prev_bo);
+                }
+                chosen.unwrap_or_else(|| (String::new(), Vec::new(), Vec::new(), None, false))
+            };
+        let bytes = raw_bytes_owned;
+        {
             if let Some(m_end) = match_opt.filter(|&n| n > 0) {
                 // Convert UTF-8 byte end offset `m_end` into character count and physical length.
                 let matched_slice = text_peek.get(..m_end).unwrap_or("");
@@ -589,8 +672,6 @@ impl<'a> ParserEngine<'a> {
                         let matched_bytes = offsets.get(chars).copied().unwrap_or(chars);
                         let slice_to_check =
                             bytes.get(..matched_bytes.min(bytes.len())).unwrap_or(&[]);
-                        let utf16_var =
-                            term.framing.utf16_width == dfdl_sir::common::Utf16Width::Variable;
                         dfdl_core::encoding::has_malformed_input_with_utf16_width(
                             slice_to_check,
                             eff_encoding,
@@ -616,8 +697,7 @@ impl<'a> ParserEngine<'a> {
                 let first_char_malformed = if sub_byte_bits.is_some() {
                     first_sub_byte_unmapped == Some(0)
                 } else if !bytes.is_empty() {
-                    // When the 1 MiB cap truncated `bytes` and `offsets[1]` is absent, trim up to
-                    // 4 trailing bytes so an incomplete multi-byte tail is not misclassified.
+                    // Trimming already removed incomplete trailing scalars when `!at_eof`.
                     let first_end = offsets
                         .get(1)
                         .copied()
@@ -630,8 +710,6 @@ impl<'a> ParserEngine<'a> {
                         })
                         .min(bytes.len());
                     let slice_to_check = bytes.get(..first_end).unwrap_or(&[]);
-                    let utf16_var =
-                        term.framing.utf16_width == dfdl_sir::common::Utf16Width::Variable;
                     dfdl_core::encoding::has_malformed_input_with_utf16_width(
                         slice_to_check,
                         eff_encoding,

@@ -3,7 +3,7 @@
 //! Computes cycle-safe [`TermAnalysis`] tables, DFDL §12 [`FramingPlan`]s, precompiled
 //! [`ChoicePlan`]s, normalized [`ResolvedGroupRef`] metadata, and extended
 //! [`PhysicalCodecPlan`] entries for every term in a
-//! `CompiledSchema` via [`SemanticLowerer`].
+//! `CompiledSchema` via `SemanticLowerer`.
 //!
 //! # Architecture Role
 //!
@@ -85,10 +85,10 @@ use super::validation::{CompiledValidationPlan, StatementPlan};
 use crate::common::CompiledEscapeScheme;
 use crate::types::NodeId;
 use dfdl_core::encoding::EncodingKind;
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::expr::variables::VariableMap;
 use dfdl_core::expr::PropertyKeyName;
 use dfdl_infoset::DfdlSimpleType;
+use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_types::types::UnqualifiedPathStepPolicy;
 
 mod pools;
@@ -427,21 +427,21 @@ pub struct SemanticSchemaParts {
     pub warnings: Vec<alloc::string::String>,
     /// Optional schema source identifier (file path or fixture name) for diagnostics.
     pub source_name: Option<alloc::string::String>,
-    /// Deduplicated character encoding pool indexed by [`FramingPlan::encoding_id`].
+    /// Deduplicated character encoding pool indexed by [`FramingPlan::encoding_id`](crate::semantic::framing::FramingPlan::encoding_id).
     pub encodings: Vec<EncodingKind>,
-    /// Deduplicated escape scheme pool indexed by [`FramingPlan::escape_scheme_id`].
+    /// Deduplicated escape scheme pool indexed by [`FramingPlan::escape_scheme_id`](crate::semantic::framing::FramingPlan::escape_scheme_id).
     pub escape_schemes: Vec<CompiledEscapeScheme>,
-    /// Deduplicated nil representation plan pool indexed by [`FramingPlan::nil_plan_id`].
+    /// Deduplicated nil representation plan pool indexed by [`FramingPlan::nil_plan_id`](crate::semantic::framing::FramingPlan::nil_plan_id).
     pub nil_plans: Vec<NilPlan>,
-    /// Deduplicated lowered calendar plans indexed by [`CalendarPlanId`].
+    /// Deduplicated lowered calendar plans indexed by [`CalendarPlanId`](crate::semantic::calendar::CalendarPlanId).
     pub calendars: Vec<CalendarPlan>,
-    /// Deduplicated text formatting plans indexed by [`FramingPlan::text_format_id`].
+    /// Deduplicated text formatting plans indexed by [`FramingPlan::text_format_id`](crate::semantic::framing::FramingPlan::text_format_id).
     pub text_formats: Vec<TextFormatPlan>,
-    /// Deduplicated binary formatting plans indexed by [`FramingPlan::binary_format_id`].
+    /// Deduplicated binary formatting plans indexed by [`FramingPlan::binary_format_id`](crate::semantic::framing::FramingPlan::binary_format_id).
     pub binary_formats: Vec<BinaryFormatPlan>,
-    /// Deduplicated precompiled static delimiter specifications indexed by [`StaticDelimId`].
+    /// Deduplicated precompiled static delimiter specifications indexed by [`StaticDelimId`](crate::semantic::framing::StaticDelimId).
     pub static_delims: Vec<CompiledStaticDelimiter>,
-    /// Deduplicated rare operational framing plans indexed by [`FramingPlan::extended_framing_id`].
+    /// Deduplicated rare operational framing plans indexed by [`FramingPlan::extended_framing_id`](crate::semantic::framing::FramingPlan::extended_framing_id).
     pub extended_framing: Vec<ExtendedFramingPlan>,
     /// Deduplicated cold `dfdl:property()` introspection pool indexed by `term_introspection_ids`.
     pub property_introspection: Vec<PropertyIntrospectionPlan>,

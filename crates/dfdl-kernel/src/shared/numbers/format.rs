@@ -471,8 +471,7 @@ pub fn format_text_number_with_compiled(
                             raw_i.bytes().all(|b| b == b'0') && raw_f.bytes().all(|b| b == b'0');
                         let is_ieee = matches!(
                             val,
-                            dfdl_infoset::DfdlValue::Float(_)
-                                | dfdl_infoset::DfdlValue::Double(_)
+                            dfdl_infoset::DfdlValue::Float(_) | dfdl_infoset::DfdlValue::Double(_)
                         );
                         // Preserve `-0` only when the original IEEE-754 float/double was already negative zero.
                         let keep_neg = is_neg && (!rounded_is_zero || (is_ieee && orig_is_zero));

@@ -71,6 +71,8 @@ pub(super) struct ImportIncludeCtx<'a, R: SchemaResolver> {
     pub(super) enclosing_tns: Option<&'a str>,
     /// Base URI/path used to resolve relative `schemaLocation` values.
     pub(super) base_location: Option<&'a str>,
+    /// Cumulative byte count across root + all resolved `<xs:include>`/`<xs:import>` schemas (`AUD-03`).
+    pub(super) total_schema_bytes: &'a mut usize,
 }
 
 impl SchemaCompiler<'_> {
@@ -135,6 +137,7 @@ impl SchemaCompiler<'_> {
             root_xml,
             enclosing_tns,
             base_location,
+            total_schema_bytes,
         } = ctx;
         let resolver: &mut R = resolver;
         let root_xml = *root_xml;
@@ -252,6 +255,20 @@ impl SchemaCompiler<'_> {
                     if root_xml == Some(imported_xml.as_str()) {
                         return Ok(());
                     }
+                    // Reject proprietary extensions inside included/imported DFDL schemas too (`AUD-04`).
+                    self.check_disallowed_extensions_xml(&imported_xml)?;
+                    // Enforce `ResourceLimits::max_schema_bytes` cumulatively across included/imported
+                    // schema documents (`AUD-03`).
+                    let next_total = total_schema_bytes.saturating_add(imported_xml.len());
+                    if next_total > self.max_schema_bytes {
+                        let msg = alloc::format!(
+                            "Implementation Limit: Cumulative schema size ({} bytes) exceeds max_schema_bytes ({} bytes)",
+                            next_total,
+                            self.max_schema_bytes
+                        );
+                        return Err(DFDLError::new(DFDLErrorKind::ImplementationLimit, &msg));
+                    }
+                    **total_schema_bytes = next_total;
                     // Warn on Daffodil classpath-relative `org/apache/daffodil/xsd/...` locations
                     // lacking a leading `/`, matching Daffodil's `deprecatedSchemaLocation` diagnostic.
                     if !location.starts_with('/')
@@ -337,10 +354,14 @@ impl SchemaCompiler<'_> {
                     // passing `root_xml` to catch direct self-references and `next_enclosing_tns`
                     // to preserve chameleon context down nested `<xs:include>` edges.
                     let mut imported_reader = XmlReader::with_limits(&imported_xml, self.limits);
+                    let mut nested_state = super::SchemaDocState {
+                        visited,
+                        total_schema_bytes,
+                    };
                     let mut imported_schema = match self.parse_schema_document_internal(
                         &mut imported_reader,
                         resolver,
-                        visited,
+                        &mut nested_state,
                         root_xml,
                         next_enclosing_tns,
                         Some(&resolved_loc),

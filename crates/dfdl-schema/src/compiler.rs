@@ -262,7 +262,7 @@ impl<'a> SchemaCompiler<'a> {
     /// Constructs a new `SchemaCompiler` with default XML reader limits and DFDL tunables.
     ///
     /// Note that `max_skip_length_in_bytes` initializes to `DEFAULT_MAX_SKIP_LENGTH_IN_BYTES`
-    /// rather than `0` (unlike `SchemaCompiler::default()`), matching Daffodil's default skip bound.
+    /// matching Daffodil's default skip bound (`SchemaCompiler::default()` delegates to `new()`).
     ///
     /// # Returns
     ///
@@ -1227,6 +1227,98 @@ impl<'a> SchemaCompiler<'a> {
         (Ok(compiled), warnings)
     }
 
+    /// Rejects proprietary `dfdlx:*` / `daf:*` extension elements, attributes, `<dfdl:property
+    /// name="dfdlx:...">`, and unprefixed Daffodil extension attributes when `disallow_extensions`
+    /// is enabled (`AUD-04`). Shared across root compilation and `<xs:include>` / `<xs:import>`.
+    pub(crate) fn check_disallowed_extensions_xml(&self, schema_xml: &str) -> DFDLResult<()> {
+        if !self.disallow_extensions {
+            return Ok(());
+        }
+        let is_ext_ns = |ns: Option<&str>, pfx: Option<&str>| -> bool {
+            matches!(pfx, Some("dfdlx" | "daf"))
+                || matches!(
+                    ns,
+                    Some(
+                        "http://www.ogf.org/dfdl/dfdl-1.0/extensions"
+                            | "urn:ogf:dfdl:2013:imp:daffodil.apache.org:2018:ext"
+                    )
+                )
+        };
+        let is_unprefixed_ext_attr = |elem_local: &str, attr_local: &str| -> bool {
+            if elem_local == "defineVariable" && attr_local == "direction" {
+                return true;
+            }
+            matches!(
+                attr_local,
+                "repType"
+                    | "repValues"
+                    | "repValueRanges"
+                    | "parseUnparsePolicy"
+                    | "runtimeProperties"
+                    | "choiceBranchKeyRanges"
+                    | "inputTypeCalc"
+                    | "outputTypeCalc"
+                    | "objectKind"
+                    | "alignmentKind"
+                    | "choiceDispatchKeyKind"
+                    | "choiceBranchKeyKind"
+                    | "layerTransform"
+                    | "layerLength"
+                    | "layerLengthKind"
+                    | "layerLengthUnits"
+                    | "layerBoundaryMark"
+                    | "layerEncoding"
+            )
+        };
+        let mut ext_reader = XmlReader::with_limits(schema_xml, self.limits);
+        while let Ok(Some(ev)) = ext_reader.next_event() {
+            if let dfdl_xml::XmlEvent::StartElement {
+                name, attributes, ..
+            } = ev
+            {
+                if is_ext_ns(name.namespace.as_deref(), name.prefix.as_deref()) {
+                    let msg = alloc::format!(
+                        "Schema Definition Error: Extension element '{}' is disallowed when disallow_extensions is enabled",
+                        name.local_name
+                    );
+                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                }
+                for attr in &attributes {
+                    if is_ext_ns(attr.name.namespace.as_deref(), attr.name.prefix) {
+                        let msg = alloc::format!(
+                            "Schema Definition Error: Extension attribute '{}' is disallowed when disallow_extensions is enabled",
+                            attr.name.local_name
+                        );
+                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    }
+                    // Reject `<dfdl:property name="dfdlx:...">` / `daf:...` long-form extensions.
+                    if name.local_name == "property"
+                        && attr.name.prefix.is_none()
+                        && attr.name.local_name == "name"
+                        && (attr.value.starts_with("dfdlx:") || attr.value.starts_with("daf:"))
+                    {
+                        let msg = alloc::format!(
+                            "Schema Definition Error: Extension property '{}' is disallowed when disallow_extensions is enabled",
+                            attr.value
+                        );
+                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    }
+                    // Reject unprefixed Daffodil extension attributes (e.g. `direction="parseOnly"`).
+                    if attr.name.prefix.is_none()
+                        && is_unprefixed_ext_attr(name.local_name.as_str(), attr.name.local_name)
+                    {
+                        let msg = alloc::format!(
+                            "Schema Definition Error: Extension attribute '{}' on '{}' is disallowed when disallow_extensions is enabled",
+                            attr.name.local_name, name.local_name
+                        );
+                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Parses an XSD schema document, resolves `dfdl:defineFormat` references, and lowers the
     /// resulting `XsdSchema` AST into an unfiltered raw HIR `CompiledSchema`.
     ///
@@ -1281,56 +1373,24 @@ impl<'a> SchemaCompiler<'a> {
                 Vec::new(),
             );
         }
-        // Optionally reject proprietary `dfdlx:*` / `daf:*` extensions for pure GFD.240 audits (`AUD-F16`).
+        // Optionally reject proprietary `dfdlx:*` / `daf:*` extensions for pure GFD.240 audits (`AUD-04`).
         if self.disallow_extensions {
-            let mut ext_reader = XmlReader::with_limits(schema_xml, self.limits);
-            while let Ok(Some(ev)) = ext_reader.next_event() {
-                if let dfdl_xml::XmlEvent::StartElement {
-                    name, attributes, ..
-                } = ev
-                {
-                    let is_ext_ns = |ns: Option<&str>, pfx: Option<&str>| -> bool {
-                        matches!(pfx, Some("dfdlx" | "daf"))
-                            || matches!(
-                                ns,
-                                Some(
-                                    "http://www.ogf.org/dfdl/dfdl-1.0/extensions"
-                                        | "urn:ogf:dfdl:2013:imp:daffodil.apache.org:2018:ext"
-                                )
-                            )
-                    };
-                    if is_ext_ns(name.namespace.as_deref(), name.prefix.as_deref()) {
-                        let msg = alloc::format!(
-                            "Schema Definition Error: Extension element '{}' is disallowed when disallow_extensions is enabled",
-                            name.local_name
-                        );
-                        return (
-                            Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg)),
-                            Vec::new(),
-                        );
-                    }
-                    for attr in &attributes {
-                        if is_ext_ns(attr.name.namespace.as_deref(), attr.name.prefix) {
-                            let msg = alloc::format!(
-                                "Schema Definition Error: Extension attribute '{}' is disallowed when disallow_extensions is enabled",
-                                attr.name.local_name
-                            );
-                            return (
-                                Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg)),
-                                Vec::new(),
-                            );
-                        }
-                    }
-                }
+            if let Err(err) = self.check_disallowed_extensions_xml(schema_xml) {
+                return (Err(err), Vec::new());
             }
         }
         // Initialize streaming XML reader bounded by `self.limits` and track visited schema URIs to prevent include/import cycles.
         let mut reader = XmlReader::with_limits(schema_xml, self.limits);
         let mut visited = Vec::new();
+        let mut total_schema_bytes = schema_xml.len();
+        let mut doc_state = schema_doc::SchemaDocState {
+            visited: &mut visited,
+            total_schema_bytes: &mut total_schema_bytes,
+        };
         let mut xsd_schema = match self.parse_schema_document_internal(
             &mut reader,
             &mut resolver,
-            &mut visited,
+            &mut doc_state,
             Some(schema_xml),
             None,
             None,

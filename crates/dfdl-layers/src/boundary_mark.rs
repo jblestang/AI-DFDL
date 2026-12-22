@@ -109,6 +109,16 @@ fn resolve_boundary_mark_bytes(
             "Schema Definition Error: boundaryMark layer does not support sub-byte layerEncoding",
         )
     })?;
+    // Reject boundaryMark characters unrepresentable in `layerEncoding` instead of lossy `'?'` substitution (`AUD-14`).
+    if let Some(ch) = dfdl_core::encoding::find_unmappable_char(mark, enc) {
+        return Err(DFDLError::new(
+            DFDLErrorKind::SchemaDefinition,
+            &alloc::format!(
+                "Schema Definition Error: boundaryMark character '{}' (U+{:04X}) cannot be encoded in layerEncoding '{}'",
+                ch, ch as u32, enc
+            ),
+        ));
+    }
     // Encode the delimiter string to wire bytes and guard against zero-length encodings.
     let bytes = encode_text_string(mark, enc);
     if bytes.is_empty() {
@@ -256,6 +266,28 @@ mod tests {
         assert!(matches!(
             layer.unparse_transform(&mut buf, &mut u_ctx),
             Err(ref e) if e.kind == DFDLErrorKind::Unparse
+        ));
+    }
+
+    /// Verifies `boundaryMark` rejects unmappable characters under `layerEncoding="US-ASCII"`
+    /// instead of silently substituting `'?'` (`AUD-14`).
+    #[test]
+    fn test_aud14_boundary_mark_rejects_unmappable_char() {
+        let mut vars = VariableMap::new();
+        vars.define_variable(
+            QName::local("boundaryMark"),
+            DfdlSimpleType::String,
+            Some(DfdlValue::String(alloc::string::String::from("é"))),
+        );
+        vars.define_variable(
+            QName::local("layerEncoding"),
+            DfdlSimpleType::String,
+            Some(DfdlValue::String(alloc::string::String::from("US-ASCII"))),
+        );
+        let err = resolve_boundary_mark_bytes(&vars, true);
+        assert!(matches!(
+            err,
+            Err(ref e) if e.kind == DFDLErrorKind::SchemaDefinition
         ));
     }
 }

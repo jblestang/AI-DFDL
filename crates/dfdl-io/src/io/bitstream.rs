@@ -237,7 +237,7 @@ impl<S: ByteSource + ?Sized> BitReader<S> {
     ///
     /// # Errors
     ///
-    /// Returns `DFDLErrorKind::Parse` when switching bit order at a non-byte-aligned bit offset.
+    /// Returns `DFDLErrorKind::SchemaDefinition` when switching bit order at a non-byte-aligned bit offset.
     ///
     /// # Normative References
     ///
@@ -245,8 +245,8 @@ impl<S: ByteSource + ?Sized> BitReader<S> {
     pub fn try_set_bit_order(&mut self, bit_order: BitOrder) -> DFDLResult<()> {
         if bit_order != self.bit_order && !self.position().0.is_multiple_of(8) {
             return Err(DFDLError::new_static(
-                DFDLErrorKind::Parse,
-                "Parse Error: dfdl:bitOrder may only change on a byte boundary",
+                DFDLErrorKind::SchemaDefinition,
+                "Schema Definition Error: dfdl:bitOrder may only change on a byte boundary",
             ));
         }
         self.set_bit_order(bit_order);
@@ -1351,7 +1351,7 @@ impl<W: ByteSink + ?Sized> BitWriter<W> {
     ///
     /// # Errors
     ///
-    /// Returns `DFDLErrorKind::Unparse` when switching bit order with staged sub-byte bits.
+    /// Returns `DFDLErrorKind::SchemaDefinition` when switching bit order with staged sub-byte bits.
     ///
     /// # Normative References
     ///
@@ -1359,8 +1359,8 @@ impl<W: ByteSink + ?Sized> BitWriter<W> {
     pub fn try_set_bit_order(&mut self, bit_order: BitOrder) -> DFDLResult<()> {
         if bit_order != self.bit_order && !self.position().0.is_multiple_of(8) {
             return Err(DFDLError::new_static(
-                DFDLErrorKind::Unparse,
-                "Unparse Error: dfdl:bitOrder may only change on a byte boundary",
+                DFDLErrorKind::SchemaDefinition,
+                "Schema Definition Error: dfdl:bitOrder may only change on a byte boundary",
             ));
         }
         self.set_bit_order(bit_order);
@@ -2275,9 +2275,10 @@ mod tests {
             .try_set_bit_order(BitOrder::LeastSignificantBitFirst)
             .is_ok());
         assert_eq!(r.read_bits(3).unwrap(), 0b011);
-        assert!(r
-            .try_set_bit_order(BitOrder::MostSignificantBitFirst)
-            .is_err());
+        assert!(matches!(
+            r.try_set_bit_order(BitOrder::MostSignificantBitFirst),
+            Err(ref e) if e.kind == DFDLErrorKind::SchemaDefinition
+        ));
 
         let mut w_msb = BitWriter::new(
             VecByteSink::new(),
@@ -2292,9 +2293,10 @@ mod tests {
             .is_ok());
         // Write 3 high bits `110` then fill remaining 5 low bits from 0xAB (1010_1011 -> 0_1011).
         w_msb.write_bits(0b110, 3).unwrap();
-        assert!(w_msb
-            .try_set_bit_order(BitOrder::LeastSignificantBitFirst)
-            .is_err());
+        assert!(matches!(
+            w_msb.try_set_bit_order(BitOrder::LeastSignificantBitFirst),
+            Err(ref e) if e.kind == DFDLErrorKind::SchemaDefinition
+        ));
         w_msb.flush_align_fill_byte(0xAB).unwrap();
         assert_eq!(w_msb.into_sink().into_vec(), alloc::vec![0b1100_1011]);
 

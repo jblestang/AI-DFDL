@@ -73,31 +73,108 @@ use dfdl_hir::properties::PropertyStore;
 use crate::compiler::SchemaCompiler;
 use crate::xsd_ast::{XsdChoice, XsdElement, XsdSchema, XsdSequence, XsdTerm, XsdType};
 
-/// Returns `true` if `ns` is a predefined DFDL runtime variable namespace URI.
+/// Returns `true` iff `(ns, local_name)` identifies one of the 4 normative GFD.240 §7.7.1
+/// predefined DFDL variables (`encoding`, `byteOrder`, `binaryFloatRep`, `outputNewLine`) (`AUD-08`).
 ///
-/// Predefined DFDL variables (such as `dfdl:encoding` or Daffodil extension
-/// variables) are implicitly available without an explicit `dfdl:defineVariable`
+/// Predefined DFDL variables are implicitly available without an explicit `dfdl:defineVariable`
 /// declaration in the user schema.
 ///
 /// # Arguments
 ///
 /// * `ns` - Resolved namespace URI string of the variable reference or target.
+/// * `local_name` - Local name of the referenced variable.
 ///
 /// # Returns
 ///
-/// `true` when `ns` matches the standard DFDL 1.0 namespace, the DFDL 1.0
-/// extensions namespace, or the legacy DFDL 7793 namespace; `false` otherwise.
+/// `true` when `ns` matches the standard DFDL 1.0 namespace or the legacy DFDL 7793 namespace
+/// and `local_name` is one of the four normative predefined variables; `false` otherwise.
 ///
 /// # Normative References
 ///
-/// - [DFDL 1.0 §7.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570090)
-fn is_dfdl_predefined_var_ns(ns: &str) -> bool {
-    matches!(
+/// - [DFDL 1.0 §7.7.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570090)
+fn is_dfdl_predefined_var(ns: &str, local_name: &str) -> bool {
+    let is_dfdl_ns = matches!(
         ns,
-        "http://www.ogf.org/dfdl/dfdl-1.0/"
-            | "http://www.ogf.org/dfdl/dfdl-1.0/extensions"
-            | "http://www.dfdl.org/7793"
-    )
+        "http://www.ogf.org/dfdl/dfdl-1.0/" | "http://www.dfdl.org/7793"
+    );
+    is_dfdl_ns
+        && matches!(
+            local_name,
+            "encoding" | "byteOrder" | "binaryFloatRep" | "outputNewLine"
+        )
+}
+
+/// Checks whether a parsed expression AST calls any proprietary `dfdlx:*` or `daf:*`
+/// extension function when `disallow_extensions` is enabled (`AUD-04`).
+fn find_disallowed_ext_fn_call(
+    ast: &ExprAst,
+    ns_bindings: &[(String, String)],
+    schema: &XsdSchema,
+) -> Option<String> {
+    match ast {
+        ExprAst::FnCall { name, args } => {
+            let pfx_ext = matches!(name.prefix.as_deref(), Some("dfdlx" | "daf"));
+            let resolved_ns = name.prefix.as_deref().and_then(|pfx| {
+                ns_bindings
+                    .iter()
+                    .rfind(|(p, _)| p == pfx)
+                    .or_else(|| {
+                        schema
+                            .global_format
+                            .in_scope_namespaces()
+                            .iter()
+                            .rfind(|(p, _)| p == pfx)
+                    })
+                    .map(|(_, uri)| uri.as_str())
+            });
+            let ns_ext = matches!(
+                resolved_ns.or(name.namespace.as_deref()),
+                Some(
+                    "http://www.ogf.org/dfdl/dfdl-1.0/extensions"
+                        | "urn:ogf:dfdl:2013:imp:daffodil.apache.org:2018:ext"
+                )
+            );
+            if pfx_ext || ns_ext {
+                return Some(match name.prefix.as_deref() {
+                    Some(p) => alloc::format!("{}:{}", p, name.local_name),
+                    None => name.local_name.clone(),
+                });
+            }
+            for a in args {
+                if let Some(hit) = find_disallowed_ext_fn_call(a, ns_bindings, schema) {
+                    return Some(hit);
+                }
+            }
+            None
+        }
+        ExprAst::IfThenElse {
+            cond,
+            then_expr,
+            else_expr,
+        } => find_disallowed_ext_fn_call(cond, ns_bindings, schema)
+            .or_else(|| find_disallowed_ext_fn_call(then_expr, ns_bindings, schema))
+            .or_else(|| find_disallowed_ext_fn_call(else_expr, ns_bindings, schema)),
+        ExprAst::Unary { expr, .. } => find_disallowed_ext_fn_call(expr, ns_bindings, schema),
+        ExprAst::Binary { left, right, .. } => {
+            find_disallowed_ext_fn_call(left, ns_bindings, schema)
+                .or_else(|| find_disallowed_ext_fn_call(right, ns_bindings, schema))
+        }
+        ExprAst::Path(path) => {
+            for step in path.steps() {
+                if let Some(ref pred_src) = step.predicate_expr {
+                    if let Ok(pred_ast) = parse_expr(pred_src) {
+                        if let Some(hit) =
+                            find_disallowed_ext_fn_call(&pred_ast, ns_bindings, schema)
+                        {
+                            return Some(hit);
+                        }
+                    }
+                }
+            }
+            None
+        }
+        _ => None,
+    }
 }
 
 /// Recursively collects every variable reference (`ExprAst::Variable`) inside an expression AST.
@@ -140,7 +217,17 @@ fn collect_ast_variables(ast: &ExprAst, out: &mut Vec<QName>) {
                 collect_ast_variables(a, out);
             }
         }
-        // Literals, paths, and other leaf AST nodes cannot contain nested variable references.
+        // Recurse into path step predicate expressions (e.g. `../arr[$undef]`, `AUD-08`).
+        ExprAst::Path(path) => {
+            for step in path.steps() {
+                if let Some(ref pred_src) = step.predicate_expr {
+                    if let Ok(pred_ast) = parse_expr(pred_src) {
+                        collect_ast_variables(&pred_ast, out);
+                    }
+                }
+            }
+        }
+        // Literals and other leaf AST nodes cannot contain nested variable references.
         _ => {}
     }
 }
@@ -270,6 +357,12 @@ fn var_defined(schema: &XsdSchema, ns: Option<&str>, local: &str) -> bool {
         .any(|v| v.name.local_name == local && v.name.namespace.as_deref() == ns)
 }
 
+/// Read-only context passed through variable and extension-function validation.
+struct VarCheckCtx<'a> {
+    schema: &'a XsdSchema,
+    disallow_extensions: bool,
+}
+
 /// Validates that all `$var` references inside a raw property value resolve to declared variables.
 ///
 /// If `raw` is not a DFDL `{ ... }` expression or fails to parse as an `ExprAst`,
@@ -280,7 +373,7 @@ fn var_defined(schema: &XsdSchema, ns: Option<&str>, local: &str) -> bool {
 ///
 /// - **Prefixed (`$pfx:name`)**: searches `ns_bindings` innermost-first (`rfind`),
 ///   then `schema.global_format.in_scope_namespaces()`, then pre-resolved
-///   `vq.namespace`. If the URI satisfies `is_dfdl_predefined_var_ns`, the
+///   `vq.namespace`. If `(uri, local_name)` satisfies `is_dfdl_predefined_var`, the
 ///   reference is accepted without requiring a `defineVariable` entry.
 /// - **Unprefixed (`$name`)**: checks in order:
 ///   1. Default `xmlns` namespace resolved from `ns_bindings`
@@ -293,7 +386,7 @@ fn var_defined(schema: &XsdSchema, ns: Option<&str>, local: &str) -> bool {
 /// * `raw` - Raw DFDL property string (either literal or `{ expr }`).
 /// * `store` - Property store owning the property (used for component `target_ns`).
 /// * `ns_bindings` - In-scope `(prefix, uri)` namespace bindings in outer-to-inner order.
-/// * `schema` - Schema containing `defined_variables` and global namespace bindings.
+/// * `ctx` - Read-only schema and extension-policy context (`defined_variables`, `disallow_extensions`).
 /// * `elem_name` - Optional enclosing element local name for error context.
 ///
 /// # Errors
@@ -309,9 +402,10 @@ fn check_expr_vars(
     raw: &str,
     store: &PropertyStore,
     ns_bindings: &[(String, String)],
-    schema: &XsdSchema,
+    ctx: &VarCheckCtx<'_>,
     elem_name: Option<&str>,
 ) -> DFDLResult<()> {
+    let schema = ctx.schema;
     // Only evaluate DFDL `{ ... }` expression properties; literal strings contain no `$var` refs.
     let Some(body) = dfdl_core::expr::PropertySyntax::parse(raw).as_expression() else {
         return Ok(());
@@ -324,6 +418,16 @@ fn check_expr_vars(
     let elem_ctx = elem_name
         .map(|n| alloc::format!(" on element '{}'", n))
         .unwrap_or_default();
+    // Reject `dfdlx:*` / `daf:*` extension function calls when `disallow_extensions` is enabled (`AUD-04`).
+    if ctx.disallow_extensions {
+        if let Some(ext_fn) = find_disallowed_ext_fn_call(&ast, ns_bindings, schema) {
+            let msg = alloc::format!(
+                "Schema Definition Error: Extension function '{}' in expression '{}' is disallowed when disallow_extensions is enabled{}",
+                ext_fn, raw, elem_ctx
+            );
+            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+        }
+    }
     let mut vars = Vec::new();
     collect_ast_variables(&ast, &mut vars);
     for vq in vars {
@@ -349,8 +453,8 @@ fn check_expr_vars(
                 );
                 return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
             };
-            // Predefined DFDL/Daffodil variables do not appear in `schema.defined_variables`.
-            if is_dfdl_predefined_var_ns(uri) {
+            // Only the 4 normative GFD.240 §7.7.1 predefined DFDL variables bypass `defined_variables` (`AUD-08`).
+            if is_dfdl_predefined_var(uri, &vq.local_name) {
                 continue;
             }
             var_defined(schema, Some(uri), &vq.local_name)
@@ -411,9 +515,10 @@ fn check_expr_vars(
 fn validate_store_vars(
     store: &PropertyStore,
     parent_ns: &[(String, String)],
-    schema: &XsdSchema,
+    ctx: &VarCheckCtx<'_>,
     elem_name: Option<&str>,
 ) -> DFDLResult<()> {
+    let schema = ctx.schema;
     // Merge enclosing namespace bindings with store-local bindings so inner declarations shadow outer ones.
     let mut merged_ns = parent_ns.to_vec();
     merged_ns.extend_from_slice(store.in_scope_namespaces());
@@ -423,7 +528,7 @@ fn validate_store_vars(
         let is_predefined = q
             .namespace
             .as_deref()
-            .is_some_and(is_dfdl_predefined_var_ns);
+            .is_some_and(|ns| is_dfdl_predefined_var(ns, &q.local_name));
         // User-defined target variables must exist in `schema.defined_variables`.
         if !is_predefined && !var_defined(schema, q.namespace.as_deref(), &q.local_name) {
             let msg = alloc::format!(
@@ -433,14 +538,14 @@ fn validate_store_vars(
             return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
         }
         // Check any `$var` references inside the `value` expression.
-        check_expr_vars(val_expr, store, &merged_ns, schema, elem_name)?;
+        check_expr_vars(val_expr, store, &merged_ns, ctx, elem_name)?;
     }
     // Validate `dfdl:newVariableInstance` target names and optional `defaultValue` expressions.
     for (q, def_expr) in store.new_variable_instances() {
         let is_predefined = q
             .namespace
             .as_deref()
-            .is_some_and(is_dfdl_predefined_var_ns);
+            .is_some_and(|ns| is_dfdl_predefined_var(ns, &q.local_name));
         if !is_predefined && !var_defined(schema, q.namespace.as_deref(), &q.local_name) {
             let msg = alloc::format!(
                 "Schema Definition Error: Variable '{}' referenced by dfdl:newVariableInstance is not defined",
@@ -450,15 +555,15 @@ fn validate_store_vars(
         }
         // `defaultValue` is optional on `newVariableInstance`; validate only when present.
         if let Some(def) = def_expr {
-            check_expr_vars(def, store, &merged_ns, schema, elem_name)?;
+            check_expr_vars(def, store, &merged_ns, ctx, elem_name)?;
         }
     }
     // Validate `dfdl:assert` test expressions and optional `{ ... }` failure message expressions.
     for a in store.asserts() {
-        check_expr_vars(&a.test_expr, store, &merged_ns, schema, elem_name)?;
+        check_expr_vars(&a.test_expr, store, &merged_ns, ctx, elem_name)?;
         // Assert failure messages may themselves be dynamic `{ ... }` expressions.
         if let Some(ref m) = a.message {
-            check_expr_vars(m, store, &merged_ns, schema, elem_name)?;
+            check_expr_vars(m, store, &merged_ns, ctx, elem_name)?;
         }
     }
     // Validate all expression-capable DFDL properties present on this component's store:
@@ -486,7 +591,7 @@ fn validate_store_vars(
     ] {
         // Only properties explicitly bound on this store are checked here.
         if let Some(val) = store.get_property(prop_key) {
-            check_expr_vars(val, store, &merged_ns, schema, elem_name)?;
+            check_expr_vars(val, store, &merged_ns, ctx, elem_name)?;
         }
     }
     Ok(())
@@ -519,9 +624,10 @@ fn validate_store_vars(
 fn validate_term_vars(
     term: &XsdTerm,
     parent_ns: &[(String, String)],
-    schema: &XsdSchema,
+    ctx: &VarCheckCtx<'_>,
     visited: &mut BTreeSet<(Option<String>, String, u8)>,
 ) -> DFDLResult<()> {
+    let schema = ctx.schema;
     match term {
         XsdTerm::Element(el) => {
             // If this element is an `<xs:element ref="..."/>`, also validate the referenced global element once.
@@ -539,34 +645,34 @@ fn validate_term_vars(
                         validate_term_vars(
                             &XsdTerm::Element(target_g.clone()),
                             parent_ns,
-                            schema,
+                            ctx,
                             visited,
                         )?;
                     }
                 }
             }
             // Validate annotations and properties directly attached to this element.
-            validate_store_vars(&el.properties, parent_ns, schema, Some(&el.name.local_name))?;
+            validate_store_vars(&el.properties, parent_ns, ctx, Some(&el.name.local_name))?;
             // Extend namespace scope with element-level declarations before descending into its type.
             let mut next_ns = parent_ns.to_vec();
             next_ns.extend_from_slice(el.properties.in_scope_namespaces());
             match &el.elem_type {
                 XsdType::InlineSequence(seq) => {
-                    validate_store_vars(&seq.properties, &next_ns, schema, None)?;
+                    validate_store_vars(&seq.properties, &next_ns, ctx, None)?;
                     // Sequence-local `xmlns` declarations shadow enclosing element bindings.
                     let mut seq_ns = next_ns;
                     seq_ns.extend_from_slice(seq.properties.in_scope_namespaces());
                     for m in &seq.members {
-                        validate_term_vars(m, &seq_ns, schema, visited)?;
+                        validate_term_vars(m, &seq_ns, ctx, visited)?;
                     }
                 }
                 XsdType::InlineChoice(ch) => {
-                    validate_store_vars(&ch.properties, &next_ns, schema, None)?;
+                    validate_store_vars(&ch.properties, &next_ns, ctx, None)?;
                     // Choice-local `xmlns` declarations shadow enclosing element bindings.
                     let mut ch_ns = next_ns;
                     ch_ns.extend_from_slice(ch.properties.in_scope_namespaces());
                     for opt in &ch.options {
-                        validate_term_vars(opt, &ch_ns, schema, visited)?;
+                        validate_term_vars(opt, &ch_ns, ctx, visited)?;
                     }
                 }
                 XsdType::Complex(q) => {
@@ -587,7 +693,7 @@ fn validate_term_vars(
                                     validate_term_vars(
                                         &XsdTerm::Sequence(seq.clone()),
                                         &next_ns,
-                                        schema,
+                                        ctx,
                                         visited,
                                     )?;
                                 }
@@ -595,7 +701,7 @@ fn validate_term_vars(
                                     validate_term_vars(
                                         &XsdTerm::Choice(ch.clone()),
                                         &next_ns,
-                                        schema,
+                                        ctx,
                                         visited,
                                     )?;
                                 }
@@ -618,7 +724,7 @@ fn validate_term_vars(
                         if !visited.insert(key) {
                             break;
                         }
-                        validate_store_vars(&st.local_props, &next_ns, schema, None)?;
+                        validate_store_vars(&st.local_props, &next_ns, ctx, None)?;
                         if let XsdType::Complex(nq) = &st.xsd_type {
                             // Resolve the base type QName against the simple type's own namespace bindings.
                             cur_ns = dfdl_core::types::resolve_prefix_namespace(
@@ -639,26 +745,26 @@ fn validate_term_vars(
             }
         }
         XsdTerm::Sequence(seq) => {
-            validate_store_vars(&seq.properties, parent_ns, schema, None)?;
+            validate_store_vars(&seq.properties, parent_ns, ctx, None)?;
             // Push sequence-level namespace declarations before walking sequence members.
             let mut seq_ns = parent_ns.to_vec();
             seq_ns.extend_from_slice(seq.properties.in_scope_namespaces());
             for m in &seq.members {
-                validate_term_vars(m, &seq_ns, schema, visited)?;
+                validate_term_vars(m, &seq_ns, ctx, visited)?;
             }
         }
         XsdTerm::Choice(ch) => {
-            validate_store_vars(&ch.properties, parent_ns, schema, None)?;
+            validate_store_vars(&ch.properties, parent_ns, ctx, None)?;
             // Push choice-level namespace declarations before walking branch options.
             let mut ch_ns = parent_ns.to_vec();
             ch_ns.extend_from_slice(ch.properties.in_scope_namespaces());
             for opt in &ch.options {
-                validate_term_vars(opt, &ch_ns, schema, visited)?;
+                validate_term_vars(opt, &ch_ns, ctx, visited)?;
             }
         }
         XsdTerm::GroupRef(q, props) => {
             // Validate properties attached directly to the `<xs:group ref="..."/>` site.
-            validate_store_vars(props, parent_ns, schema, None)?;
+            validate_store_vars(props, parent_ns, ctx, None)?;
             // Expand the referenced named group sequence (`kind_tag = 3`) if not yet visited.
             if let Some((_, gseq)) = schema.named_groups.iter().find(|(gq, _)| {
                 gq.local_name == q.local_name
@@ -670,12 +776,7 @@ fn validate_term_vars(
                     3u8,
                 );
                 if visited.insert(gkey) {
-                    validate_term_vars(
-                        &XsdTerm::Sequence(gseq.clone()),
-                        parent_ns,
-                        schema,
-                        visited,
-                    )?;
+                    validate_term_vars(&XsdTerm::Sequence(gseq.clone()), parent_ns, ctx, visited)?;
                 }
             }
         }
@@ -709,17 +810,22 @@ impl SchemaCompiler<'_> {
     pub(crate) fn validate_schema_var_refs(
         schema: &XsdSchema,
         root_elem: &XsdElement,
+        disallow_extensions: bool,
     ) -> DFDLResult<()> {
+        let ctx = VarCheckCtx {
+            schema,
+            disallow_extensions,
+        };
         let root_ns = schema.global_format.in_scope_namespaces();
         // Validate expressions inside top-level default and named format definitions first.
-        validate_store_vars(&schema.global_format, &[], schema, None)?;
+        validate_store_vars(&schema.global_format, &[], &ctx, None)?;
         // Named `<dfdl:defineFormat>` stores inherit root global-format namespace bindings.
         for (_, fmt) in &schema.defined_formats {
-            validate_store_vars(fmt, root_ns, schema, None)?;
+            validate_store_vars(fmt, root_ns, &ctx, None)?;
         }
         // Per-document `<dfdl:format>` stores (for imported/included schema files) also inherit `root_ns`.
         for (_, doc_fmt) in &schema.doc_formats {
-            validate_store_vars(doc_fmt, root_ns, schema, None)?;
+            validate_store_vars(doc_fmt, root_ns, &ctx, None)?;
         }
         // Seed `visited` with `root_elem` so self-recursive root element refs do not re-enter infinitely.
         let mut visited: BTreeSet<(Option<String>, String, u8)> = BTreeSet::new();
@@ -731,7 +837,7 @@ impl SchemaCompiler<'_> {
         validate_term_vars(
             &XsdTerm::Element(root_elem.clone()),
             root_ns,
-            schema,
+            &ctx,
             &mut visited,
         )?;
         Ok(())

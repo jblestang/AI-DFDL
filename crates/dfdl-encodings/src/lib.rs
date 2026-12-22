@@ -122,7 +122,10 @@ pub use utf16::{
     Utf16Encoding, LONE_SURROGATE_PUA_OFFSET,
 };
 pub use utf32::Utf32Encoding;
-pub use utf8::{utf8_lossy_with_offsets, Utf8Encoding};
+pub use utf8::{
+    utf8_is_continuation, utf8_is_valid_continuation, utf8_lossy_with_offsets, utf8_sequence_len,
+    Utf8Encoding,
+};
 
 /// Static singleton for UTF-8 (`UTF-8`) encoding.
 ///

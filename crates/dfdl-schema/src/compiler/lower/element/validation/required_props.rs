@@ -131,9 +131,7 @@ fn require_encoding_group(
     require(def, PropertyKey::IgnoreCase, kind, name)?;
     require(def, PropertyKey::OutputNewLine, kind, name)?;
     // `utf16Width` applies only when the static encoding is UTF-16/UTF-16BE/UTF-16LE.
-    if !resolved_props.encoding_prop.is_expression()
-        && resolved_props.encoding.is_utf16()
-    {
+    if !resolved_props.encoding_prop.is_expression() && resolved_props.encoding.is_utf16() {
         require(def, PropertyKey::Utf16Width, kind, name)?;
     }
     Ok(())
@@ -264,13 +262,15 @@ impl SchemaCompiler<'_> {
                             name,
                         )?;
                     }
-                    // Note: `emptyElementParsePolicy` is a `dfdlx:` extension rather than a
-                    // mandatory GFD.240 §10 property, so it is intentionally not required here.
+                } else if has_initiator || has_terminator {
+                    // GFD.240 §10: even on `dfdlx:repType` elements, framing delimiters require
+                    // encoding properties in scope (`AUD-04`).
+                    require_encoding_group(def, resolved_props, "element", name)?;
                 }
             } else {
-                // Complex elements (GFDL-12-039R / §10): `lengthKind` is required in scope and
-                // we inspect the resolved `length_kind` (which incorporates `dfdl:ref` and
-                // `<dfdl:format>` rather than only direct attributes on `<xs:element>`).
+                // Complex elements (GFDL-12-039R / §10): `bitOrder` and `lengthKind` are required
+                // in scope (`AUD-04`).
+                require(def, PropertyKey::BitOrder, "element", name)?;
                 require(def, PropertyKey::LengthKind, "element", name)?;
                 let eff_lk = resolved_props.length_kind;
                 if matches!(eff_lk, LengthKind::Explicit | LengthKind::Prefixed) {
@@ -300,9 +300,14 @@ impl SchemaCompiler<'_> {
                 {
                     require(def, PropertyKey::NilValueDelimiterPolicy, "element", name)?;
                 }
-                if matches!(compiled_type, CompiledType::Simple(_))
-                    && (elem.default_value.is_some() || elem.fixed_value.is_some())
-                {
+                // Check resolved/inherited default or fixed as well so `element ref` to a
+                // nillable global element with default/fixed also requires `useNilForDefault` (`AUD-04`).
+                let has_default_or_fixed = elem.default_value.is_some()
+                    || elem.fixed_value.is_some()
+                    || resolved_props.fixed_value().is_some()
+                    || effective_elem_props.get_property("default").is_some()
+                    || effective_elem_props.get_property("fixed").is_some();
+                if matches!(compiled_type, CompiledType::Simple(_)) && has_default_or_fixed {
                     require(def, PropertyKey::UseNilForDefault, "element", name)?;
                 }
             }
@@ -555,7 +560,16 @@ impl SchemaCompiler<'_> {
                 ) {
                     require(def, PropertyKey::BinaryCalendarEpoch, kind, name)?;
                 }
-                // GFD.240 §13.13 requires `binaryPackedSignCodes` for packed binary calendars.
+                // GFD.240 §13.13 requires `binaryPackedSignCodes` for packed binary calendars
+                // and `binaryNumberCheckPolicy` for packed/BCD/IBM4690 binary calendars (`AUD-04`).
+                if matches!(
+                    resolved_props.binary_calendar_rep(),
+                    BinaryCalendarRep::Packed
+                        | BinaryCalendarRep::Bcd
+                        | BinaryCalendarRep::Ibm4690Packed
+                ) {
+                    require(def, PropertyKey::BinaryNumberCheckPolicy, kind, name)?;
+                }
                 if resolved_props.binary_calendar_rep() == BinaryCalendarRep::Packed {
                     require(def, PropertyKey::BinaryPackedSignCodes, kind, name)?;
                 }
@@ -581,6 +595,7 @@ impl SchemaCompiler<'_> {
             return Ok(());
         }
         let def = resolved_props.defined_properties;
+        require(def, PropertyKey::BitOrder, "sequence", "")?;
         require(def, PropertyKey::SequenceKind, "sequence", "")?;
         require(def, PropertyKey::Separator, "sequence", "")?;
         require(def, PropertyKey::InitiatedContent, "sequence", "")?;
@@ -635,6 +650,7 @@ impl SchemaCompiler<'_> {
             return Ok(());
         }
         let def = resolved_props.defined_properties;
+        require(def, PropertyKey::BitOrder, "choice", "")?;
         require(def, PropertyKey::ChoiceLengthKind, "choice", "")?;
         // GFD.240 §15.1.1 requires `choiceLength` when `choiceLengthKind="explicit"`.
         if resolved_props.choice_length_kind == LengthKind::Explicit {

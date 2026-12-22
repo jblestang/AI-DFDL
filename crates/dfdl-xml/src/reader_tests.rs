@@ -984,3 +984,63 @@ fn test_aud003_xml_ns_uri_limits_and_wellformedness() {
         alloc::vec!["ex", ""]
     );
 }
+
+/// Verifies `AUD-03`: `xmlns` and `xmlns:*` namespace declarations count against
+/// `max_attributes` before duplicate-prefix scanning runs.
+#[test]
+fn test_aud03_max_attributes_counts_xmlns_bindings() {
+    let limits = XmlReaderLimits {
+        max_attributes: 3,
+        ..Default::default()
+    };
+
+    // 3 declarations fit exactly within `max_attributes = 3`.
+    let ok_xml = r#"<a xmlns="urn:0" xmlns:p1="urn:1" xmlns:p2="urn:2"/>"#;
+    let mut ok_reader = XmlReader::with_limits(ok_xml, limits);
+    assert!(matches!(
+        ok_reader.next_event().unwrap(),
+        Some(XmlEvent::StartElement { .. })
+    ));
+
+    // 4 declarations (3 `xmlns:*` + 1 default `xmlns`) must fail with `LimitExceeded`.
+    let bad_ns_xml = r#"<a xmlns="urn:0" xmlns:p1="urn:1" xmlns:p2="urn:2" xmlns:p3="urn:3"/>"#;
+    let mut bad_ns_reader = XmlReader::with_limits(bad_ns_xml, limits);
+    assert_eq!(
+        bad_ns_reader.next_event().unwrap_err().kind,
+        XmlErrorKind::LimitExceeded
+    );
+
+    // Mix of 2 `xmlns:*` + 2 regular attributes (= 4 total) must also fail with `LimitExceeded`.
+    let bad_mix_xml = r#"<a xmlns:p1="urn:1" xmlns:p2="urn:2" x="1" y="2"/>"#;
+    let mut bad_mix_reader = XmlReader::with_limits(bad_mix_xml, limits);
+    assert_eq!(
+        bad_mix_reader.next_event().unwrap_err().kind,
+        XmlErrorKind::LimitExceeded
+    );
+}
+
+/// Verifies `XmlReader` enforces offset-0 single XML declaration (XML 1.0 §2.8) and
+/// resolves ambient default namespace bindings consistently (`AUD-15`).
+#[test]
+fn test_aud15_xml_declaration_and_ambient_default_ns() {
+    // Leading whitespace before `<?xml ...?>` must fail with `Parse`.
+    let mut non_zero = XmlReader::new(" <?xml version=\"1.0\"?><a/>");
+    assert_eq!(non_zero.next_event().unwrap_err().kind, XmlErrorKind::Parse);
+
+    // Duplicate XML declaration after root start must fail with `Parse`.
+    let mut dup = XmlReader::new("<?xml version=\"1.0\"?><a><?xml version=\"1.0\"?></a>");
+    assert!(matches!(
+        dup.next_event().unwrap(),
+        Some(XmlEvent::StartDocument { .. })
+    ));
+    assert!(matches!(
+        dup.next_event().unwrap(),
+        Some(XmlEvent::StartElement { .. })
+    ));
+    assert_eq!(dup.next_event().unwrap_err().kind, XmlErrorKind::Parse);
+
+    // Ambient `initial_bindings` default namespace (`""`) must be visible via `resolve_default_ns()`.
+    let mut r = XmlReader::new("<a/>");
+    r.add_namespace_binding("", "urn:ambient-default");
+    assert_eq!(r.resolve_default_ns(), Some("urn:ambient-default"));
+}

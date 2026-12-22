@@ -43,8 +43,8 @@ pub mod registry;
 pub(crate) mod test_udfs;
 use alloc::string::String;
 
-use dfdl_core::infoset::InfosetDocumentQueryExt;
 use dfdl_core::expr::path::InfosetPath;
+use dfdl_core::infoset::InfosetDocumentQueryExt;
 use dfdl_infoset::tree::{InfosetDocument, InfosetElement};
 use dfdl_infoset::value::DfdlValue;
 use dfdl_types::error::DFDLResult;

@@ -2553,3 +2553,81 @@ fn test_wave3_p1_10_bcd_end_of_parent_skips_enclosing_delimiter() {
         ElementState::Value(DfdlValue::Decimal("789012".into()))
     );
 }
+
+/// Verifies `parse_binary_string` enforces `encodingErrorPolicy="error"` on invalid UTF-8 bytes
+/// and computes UTF-16 `lengthUnits="characters"` accurately (`AUD-06`).
+#[test]
+fn test_aud06_binary_string_error_policy_and_utf16_chars() {
+    // Part 1: Invalid UTF-8 under `encodingErrorPolicy="error"` must return `DFDLErrorKind::Parse`.
+    let mut b = SchemaBuilder::new();
+    let mut p_utf8 = ResolvedProperties::default();
+    p_utf8.representation = Representation::Binary;
+    p_utf8.encoding = dfdl_core::encoding::EncodingKind::Utf8;
+    p_utf8.encoding_error_policy_error = true;
+    p_utf8.length_kind = LengthKind::Explicit;
+    p_utf8.length_units = dfdl_hir::ir::LengthUnits::Bytes;
+    p_utf8.length = Some(2);
+    let r_utf8 = b
+        .add_term_with_props(
+            QName::local("s"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("s"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            p_utf8,
+        )
+        .unwrap();
+    b.set_root(r_utf8);
+    let sch_utf8 = b.build_semantic().unwrap();
+    let mut rd = BitReader::new(
+        SliceByteSource::new(&[0xFF, 0xFE]),
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    let err = ParserEngine::new(&sch_utf8, &mut rd)
+        .parse_document()
+        .expect_err("invalid UTF-8 under error policy must fail");
+    assert_eq!(err.kind, DFDLErrorKind::Parse);
+
+    // Part 2: UTF-16BE with `lengthUnits="characters"` and `length="2"` decodes 2 characters (4 bytes).
+    let mut b2 = SchemaBuilder::new();
+    let mut p_u16 = ResolvedProperties::default();
+    p_u16.representation = Representation::Binary;
+    p_u16.encoding = dfdl_core::encoding::EncodingKind::Utf16Be;
+    p_u16.length_kind = LengthKind::Explicit;
+    p_u16.length_units = dfdl_hir::ir::LengthUnits::Characters;
+    p_u16.length = Some(2);
+    let r_u16 = b2
+        .add_term_with_props(
+            QName::local("u"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("u"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            p_u16,
+        )
+        .unwrap();
+    b2.set_root(r_u16);
+    let sch_u16 = b2.build_semantic().unwrap();
+    let mut rd2 = BitReader::new(
+        SliceByteSource::new(&[0x00, b'H', 0x00, b'i']),
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    let doc = ParserEngine::new(&sch_u16, &mut rd2)
+        .parse_document()
+        .unwrap();
+    let root = doc.root.unwrap();
+    assert_eq!(
+        root.state,
+        dfdl_core::infoset::ElementState::Value(DfdlValue::String("Hi".into()))
+    );
+}

@@ -37,8 +37,8 @@ use alloc::vec::Vec;
 
 use pest::Parser;
 
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_infoset::DfdlSimpleType;
+use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 
 /// Internal Pest parser module generated from `schema/common/calendar_pattern.pest`.
 ///
@@ -297,14 +297,13 @@ impl CompiledCalendarPattern {
 
         // Bound Pest input length and call budget before parsing (`AUD-F09`).
         const MAX_PEST_INPUT_BYTES: usize = 65_536;
-        const PEST_CALL_LIMIT: usize = 100_000;
         if pattern.len() > MAX_PEST_INPUT_BYTES {
             return Err(DFDLError::new_static(
                 DFDLErrorKind::ImplementationLimit,
                 "Implementation Limit: dfdl:calendarPattern exceeds 65536 bytes",
             ));
         }
-        pest::set_call_limit(core::num::NonZeroUsize::new(PEST_CALL_LIMIT));
+        dfdl_core::util::init_pest_call_limit();
         // Parse the full input from SOI to EOI using the Pest ICU calendarPattern grammar.
         let Ok(mut pairs) = CalendarPatternPestParser::parse(Rule::calendar_pattern, pattern)
         else {

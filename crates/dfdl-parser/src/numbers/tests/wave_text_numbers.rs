@@ -3393,30 +3393,46 @@ fn test_wave_pu45_domain4() {
         .is_err());
     }
 
-    // P2-9: dfdl:property('textZonedSignStyle') exact casing.
-    // Verify `lookup_dfdl_property` emits the exact DFDL 1.0 enum casing ("asciiTranslatedEBCDIC", "asciiCARealiaModified").
-    let mut props_ebcdic = ResolvedProperties::default();
-    // Configure AsciiTranslatedEbcdic style.
-    props_ebcdic.text_number_extras_mut().text_zoned_sign_style =
-        TextZonedSignStyle::AsciiTranslatedEbcdic;
-    let mut props_realia = ResolvedProperties::default();
-    // Configure AsciiCaRealiaModified style.
-    props_realia.text_number_extras_mut().text_zoned_sign_style =
-        TextZonedSignStyle::AsciiCaRealiaModified;
+    // P2-9: dfdl:property('textZonedSignStyle') exact casing via authoritative SIR lookup.
+    // Verify `SemanticSchema::lookup_dfdl_property` emits the exact DFDL 1.0 enum casing
+    // ("asciiTranslatedEBCDIC", "asciiCARealiaModified").
+    let lookup_zoned_style = |style: TextZonedSignStyle| {
+        let mut props = ResolvedProperties::default();
+        props.text_number_extras_mut().text_zoned_sign_style = style;
+        let term = dfdl_hir::ir::CompiledTerm {
+            id: dfdl_sir::types::NodeId(0),
+            name: dfdl_core::types::QName::local("z"),
+            kind: dfdl_hir::ir::TermKind::Element(dfdl_hir::ir::CompiledElement {
+                name: dfdl_core::types::QName::local("z"),
+                type_ir: dfdl_hir::ir::CompiledType::Simple(
+                    dfdl_core::infoset::DfdlSimpleType::Int,
+                ),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            properties: alloc::sync::Arc::new(props),
+        };
+        let sem = dfdl_hir::lowering::lower_schema_from_terms(
+            dfdl_sir::types::NodeId(0),
+            &[term],
+            &dfdl_core::expr::variables::VariableMap::new(),
+            dfdl_core::types::UnqualifiedPathStepPolicy::NoNamespace,
+        )
+        .unwrap();
+        sem.lookup_dfdl_property(dfdl_sir::types::NodeId(0), "textZonedSignStyle")
+            .unwrap()
+            .into_owned()
+    };
     // EBCDIC acronym must be uppercase in "asciiTranslatedEBCDIC".
     assert_eq!(
-        props_ebcdic
-            .lookup_dfdl_property("textZonedSignStyle")
-            .unwrap()
-            .as_ref(),
+        lookup_zoned_style(TextZonedSignStyle::AsciiTranslatedEbcdic),
         "asciiTranslatedEBCDIC"
     );
     // CA-Realia acronym must be uppercase in "asciiCARealiaModified".
     assert_eq!(
-        props_realia
-            .lookup_dfdl_property("textZonedSignStyle")
-            .unwrap()
-            .as_ref(),
+        lookup_zoned_style(TextZonedSignStyle::AsciiCaRealiaModified),
         "asciiCARealiaModified"
     );
 

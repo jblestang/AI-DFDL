@@ -47,7 +47,7 @@ pub fn decode_text_bytes_strict(
 /// Strictly decodes raw bytes into a Unicode `String`, respecting `dfdl:utf16Width`.
 ///
 /// Under `is_utf16_variable_width == false` (`dfdl:utf16Width="fixed"`), unpaired surrogates do not
-/// trigger `MalformedInput` per GFD-R-P.240 §11.2; use [`decode_utf16_code_units_strict`]
+/// trigger `MalformedInput` per GFD-R-P.240 §11.2; use [`decode_utf16_code_units_strict`](crate::decode_utf16_code_units_strict)
 /// when lossless 16-bit code-unit preservation is required.
 #[inline]
 pub fn decode_text_bytes_strict_with_utf16_width(

@@ -65,7 +65,8 @@ pub use error::{MatchError, RegexError, RegexErrorKind, RegexWarning};
 use compiler::{compile_ast, validate_xsd_pattern, Program};
 use parser::parse;
 use vm::{
-    vm_match_anchored, vm_match_anchored_with_scratch, vm_search_from, vm_search_from_with_scratch,
+    vm_match_anchored, vm_match_anchored_with_scratch,
+    vm_match_anchored_with_scratch_and_eof_probe, vm_search_from, vm_search_from_with_scratch,
     VmScratch, VmSlots,
 };
 
@@ -712,19 +713,33 @@ impl DfdlRegex {
         scratch: &mut RegexScratch,
         max_steps: usize,
     ) -> Result<Option<usize>, MatchError> {
+        let (matched, _touched_end) =
+            self.try_match_prefix_len_with_scratch_steps_and_eof_probe(text, scratch, max_steps)?;
+        Ok(matched)
+    }
+
+    /// Like [`Self::try_match_prefix_len_with_scratch_and_steps`], also returning whether VM
+    /// evaluation reached or depended on the end of `text` (`touched_end`) so windowed lookahead
+    /// scanners never silently truncate matches or miss late matches (`AUD-03`).
+    pub fn try_match_prefix_len_with_scratch_steps_and_eof_probe(
+        &self,
+        text: &str,
+        scratch: &mut RegexScratch,
+        max_steps: usize,
+    ) -> Result<(Option<usize>, bool), MatchError> {
         let effective_steps = self.options.max_steps.min(max_steps);
-        let Some(slots) = vm_match_anchored_with_scratch(
+        let (slots_opt, touched_end) = vm_match_anchored_with_scratch_and_eof_probe(
             &self.program,
             text,
             0,
             None,
             effective_steps,
             &mut scratch.0,
-        )?
-        else {
-            return Ok(None);
-        };
-        Ok(slots_to_match(&slots).map(|m| m.end()))
+        )?;
+        Ok((
+            slots_opt.and_then(|slots| slots_to_match(&slots).map(|m| m.end())),
+            touched_end,
+        ))
     }
 
     /// Convenience wrapper for [`Self::try_match_prefix_len_with_scratch`] returning `None` on VM errors.
@@ -1543,5 +1558,77 @@ mod tests {
         assert_eq!(scaled.max_steps, 4_096);
         assert_eq!(scaled.max_backtrack_frames, 256);
         assert_eq!(scaled.max_undo_entries, 512);
+    }
+
+    /// Verifies `AUD-03`: lookbehind scanning and backreference matching debit `steps_remaining`,
+    /// and `touched_end` accurately reports whether a prefix match depends on the end of `text`.
+    #[test]
+    fn test_aud03_step_debits_and_eof_probe() {
+        // 1. Wide bounded lookbehind must hit `StepLimitExceeded` under a small step budget.
+        let lb_re = DfdlRegex::new(r"a+(?<=b.{0,200})").unwrap();
+        let lb_input = "a".repeat(250);
+        let mut lb_scratch = RegexScratch::default();
+        let lb_err = lb_re
+            .try_match_prefix_len_with_scratch_and_steps(&lb_input, &mut lb_scratch, 300)
+            .unwrap_err();
+        assert_eq!(lb_err, MatchError::StepLimitExceeded { limit: 300 });
+
+        // 2. Backreference byte-by-byte comparison must debit `steps_remaining`.
+        let br_re = DfdlRegex::new(r"(a+)\1").unwrap();
+        let br_input = "a".repeat(200);
+        let mut br_scratch = RegexScratch::default();
+        let br_err = br_re
+            .try_match_prefix_len_with_scratch_and_steps(&br_input, &mut br_scratch, 220)
+            .unwrap_err();
+        assert_eq!(br_err, MatchError::StepLimitExceeded { limit: 220 });
+
+        // 3. `touched_end`: definitive mismatch/match inside prefix returns `false`;
+        //    reaching buffer end returns `true`.
+        let lit_re = DfdlRegex::new(r"foo").unwrap();
+        let mut scratch = RegexScratch::default();
+        assert_eq!(
+            lit_re
+                .try_match_prefix_len_with_scratch_steps_and_eof_probe("foobar", &mut scratch, 1000)
+                .unwrap(),
+            (Some(3), false)
+        );
+        assert_eq!(
+            lit_re
+                .try_match_prefix_len_with_scratch_steps_and_eof_probe("barbaz", &mut scratch, 1000)
+                .unwrap(),
+            (None, false)
+        );
+        assert_eq!(
+            lit_re
+                .try_match_prefix_len_with_scratch_steps_and_eof_probe("fo", &mut scratch, 1000)
+                .unwrap(),
+            (None, true)
+        );
+        assert_eq!(
+            lit_re
+                .try_match_prefix_len_with_scratch_steps_and_eof_probe("foo", &mut scratch, 1000)
+                .unwrap(),
+            (Some(3), true)
+        );
+        let any_re = DfdlRegex::new(r".*END").unwrap();
+        assert_eq!(
+            any_re
+                .try_match_prefix_len_with_scratch_steps_and_eof_probe("abcdef", &mut scratch, 1000)
+                .unwrap(),
+            (None, true)
+        );
+    }
+
+    /// Verifies `AUD-09`: `StartPrefilter::AsciiBitmap` does not skip non-ASCII Unicode
+    /// case-fold equivalents `U+212A` (Kelvin sign) or `U+017F` (long s) under `(?i)`.
+    #[test]
+    fn test_aud09_unicode_case_fold_prefilter() {
+        let re_k = DfdlRegex::new("(?i)k").unwrap();
+        assert!(re_k.is_match("\u{212A}"));
+        assert!(re_k.is_match("xx\u{212A}yy"));
+
+        let re_s = DfdlRegex::new("(?i)s").unwrap();
+        assert!(re_s.is_match("\u{017F}"));
+        assert!(re_s.is_match("xx\u{017F}yy"));
     }
 }

@@ -97,11 +97,11 @@ use alloc::vec::Vec;
 
 use dfdl_core::expr::ast::{BinaryOp, ExprAst};
 use dfdl_core::expr::path::InfosetPath;
-use dfdl_types::types::QName;
 use dfdl_infoset::state::ElementState;
 use dfdl_infoset::tree::InfosetElement;
 use dfdl_infoset::value::DfdlValue;
 use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::types::QName;
 
 // Re-export primary evaluation context, depth limit, and length measurer hook for external callers.
 pub use context::{ContentLengthMeasurer, ExprContext, MeasurementRequest, MAX_EVAL_DEPTH};
@@ -1321,7 +1321,9 @@ fn eval_expr_fn_call<'a>(
                                         .as_ref()
                                         .map(|ns| alloc::string::ToString::to_string(ns.as_str())),
                                     // Scan in reverse so inner `xmlns:prefix` bindings shadow outer ones.
-                                    dfdl_core::expr::path::StepTarget::Prefixed { prefix, .. } => ctx
+                                    dfdl_core::expr::path::StepTarget::Prefixed {
+                                        prefix, ..
+                                    } => ctx
                                         .in_scope_namespaces
                                         .iter()
                                         .rev()

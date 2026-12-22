@@ -23,10 +23,18 @@ impl EncodingKind {
     /// surrogates are explicitly **non-errors**; only an odd trailing byte is malformed.
     #[inline]
     #[must_use]
-    pub fn has_malformed_input_with_utf16_width(&self, bytes: &[u8], is_utf16_variable_width: bool) -> bool {
+    pub fn has_malformed_input_with_utf16_width(
+        &self,
+        bytes: &[u8],
+        is_utf16_variable_width: bool,
+    ) -> bool {
         match self {
-            Self::Utf16Be => utf16::utf16_has_malformed_with_width(bytes, true, is_utf16_variable_width),
-            Self::Utf16Le => utf16::utf16_has_malformed_with_width(bytes, false, is_utf16_variable_width),
+            Self::Utf16Be => {
+                utf16::utf16_has_malformed_with_width(bytes, true, is_utf16_variable_width)
+            }
+            Self::Utf16Le => {
+                utf16::utf16_has_malformed_with_width(bytes, false, is_utf16_variable_width)
+            }
             other => Encoding::has_malformed_input(other, bytes),
         }
     }
@@ -104,7 +112,11 @@ impl EncodingKind {
     /// (`U+E800..=U+EFFF` -> `0xD800..=0xDFFF`) when `is_utf16_variable_width == false` (`AUD-F10`).
     #[inline]
     #[must_use]
-    pub fn encode_text_string_with_utf16_width(&self, s: &str, is_utf16_variable_width: bool) -> Vec<u8> {
+    pub fn encode_text_string_with_utf16_width(
+        &self,
+        s: &str,
+        is_utf16_variable_width: bool,
+    ) -> Vec<u8> {
         match self {
             Self::Utf16Be | Self::Utf16Le if !is_utf16_variable_width => {
                 crate::utf16::encode_utf16_with_width(s, matches!(self, Self::Utf16Be), false)
@@ -298,6 +310,30 @@ impl EncodingKind {
                 }
             }
         }
+    }
+
+    /// Encodes `text` directly into `out` honoring `dfdl:utf16Width` for UTF-16 encodings (`AUD-05`).
+    ///
+    /// When `utf16_variable` is `false` (`utf16Width="fixed"`), PUA-encoded lone surrogates
+    /// (`U+E800..=U+EFFF`) round-trip back to raw `0xD800..=0xDFFF` code units.
+    ///
+    /// # Errors
+    /// Returns `EncodingError::AllocationFailed` if `out` cannot reserve the required bytes.
+    pub fn encode_into_with_utf16_width(
+        self,
+        text: &str,
+        out: &mut Vec<u8>,
+        utf16_variable: bool,
+    ) -> EncodingResult<()> {
+        if matches!(self, Self::Utf16Be | Self::Utf16Le) {
+            let encoded = crate::utf16::encode_utf16_with_width(
+                text,
+                matches!(self, Self::Utf16Be),
+                utf16_variable,
+            );
+            return error::try_extend_from_slice(out, &encoded);
+        }
+        self.encode_into(text, out)
     }
 
     /// Encodes `text` directly into `out` using fallible `try_reserve` with zero intermediate
@@ -1049,5 +1085,45 @@ impl Encoding for EncodingKind {
             // Radix (`Bits`, `Base4`, `Octal`, `Hex`) and DFI encodings use `0`.
             _ => 0,
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod aud05_utf16_tests {
+    use super::*;
+
+    /// Verifies `encode_into_with_utf16_width` encodes BMP and non-BMP (surrogate pair) scalars
+    /// in both UTF-16BE and UTF-16LE for `Variable` and `Fixed` width modes (`AUD-05`).
+    #[test]
+    fn test_aud05_encode_into_with_utf16_width_bmp_and_surrogate() {
+        // BMP `'A'` + U+1F600 (UTF-16 surrogate pair D83D DE00).
+        let input = "A\u{1F600}";
+
+        let mut be_var = Vec::new();
+        EncodingKind::Utf16Be
+            .encode_into_with_utf16_width(input, &mut be_var, true)
+            .expect("utf16be var");
+        assert_eq!(be_var, &[0x00, 0x41, 0xD8, 0x3D, 0xDE, 0x00]);
+
+        let mut le_var = Vec::new();
+        EncodingKind::Utf16Le
+            .encode_into_with_utf16_width(input, &mut le_var, true)
+            .expect("utf16le var");
+        assert_eq!(le_var, &[0x41, 0x00, 0x3D, 0xD8, 0x00, 0xDE]);
+
+        // Under `Fixed` width mode, valid non-BMP scalars emit their surrogate pair and
+        // PUA-encoded lone surrogates (U+E800..=U+EFFF) map back to raw 0xD800..=0xDFFF units.
+        let mut be_fix = Vec::new();
+        EncodingKind::Utf16Be
+            .encode_into_with_utf16_width("A\u{1F600}\u{E800}", &mut be_fix, false)
+            .expect("utf16be fixed");
+        assert_eq!(be_fix, &[0x00, 0x41, 0xD8, 0x3D, 0xDE, 0x00, 0xD8, 0x00]);
+
+        let mut le_fix = Vec::new();
+        EncodingKind::Utf16Le
+            .encode_into_with_utf16_width("A\u{1F600}\u{E800}", &mut le_fix, false)
+            .expect("utf16le fixed");
+        assert_eq!(le_fix, &[0x41, 0x00, 0x3D, 0xD8, 0x00, 0xDE, 0x00, 0xD8]);
     }
 }

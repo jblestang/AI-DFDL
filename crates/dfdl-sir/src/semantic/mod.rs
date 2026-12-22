@@ -141,4 +141,5 @@ pub use validation::{
     validate_runtime_text_standard_distinctness_for_term, CompiledValidationPlan, LoweredAssert,
     LoweredDiscriminator, LoweredValidationConstraints, LoweredVarStmt, StatementFlags,
     StatementPlan, StatementPlanId, ValidationCheckKind, ValidationIssue, ValidationSeverity,
+    VarBindingTarget, VarInitValue,
 };

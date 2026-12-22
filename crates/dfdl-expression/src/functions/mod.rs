@@ -28,6 +28,7 @@
 /// XML namespace classification, prefix resolution, and static/runtime arity tables.
 pub mod namespace;
 /// Extensible registry for user-defined functions (`UserDefinedFunction`) and providers.
+#[doc(no_inline)]
 pub use crate::context::registry;
 
 /// Standard DFDL 1.0 functions (`dfdl:` namespace).
@@ -60,9 +61,9 @@ pub use registry::{
 extern crate alloc;
 
 use super::context::ExprContext;
-use dfdl_types::types::QName;
 use dfdl_infoset::value::DfdlValue;
 use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::types::QName;
 
 // Expose term constraint checking (`dfdl:checkConstraints`) to parser/unparser runtime.
 pub(crate) use dfdl::check_term_constraints;

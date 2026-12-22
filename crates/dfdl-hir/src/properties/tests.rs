@@ -1692,7 +1692,40 @@ fn test_wave_pu24_resolve_framing_bit_unit_skip_limits() {
 }
 
 /// Verifies Wave PU28 `binaryFloatRep` expression handling, `calendarPattern`
-/// syntax validation, and `calendarTimeZone` validity checks (`P1-28`, `P1-29`, `P1-30`).
+/// Lowers a single `ResolvedProperties` into a one-element `SemanticSchema` at `NodeId(0)`
+/// so property lookup tests query the authoritative SIR `lookup_dfdl_property` API.
+#[allow(clippy::unwrap_used)]
+fn lower_single_props_to_sir(
+    properties: crate::ir::ResolvedProperties,
+) -> dfdl_sir::semantic::SemanticSchema {
+    use crate::ir::{CompiledElement, CompiledTerm, CompiledType, TermKind};
+    use dfdl_core::expr::variables::VariableMap;
+    use dfdl_sir::types::NodeId;
+    use dfdl_types::{QName, UnqualifiedPathStepPolicy};
+
+    let term = CompiledTerm {
+        id: NodeId(0),
+        name: QName::local("r"),
+        kind: TermKind::Element(CompiledElement {
+            name: QName::local("r"),
+            type_ir: CompiledType::Simple(dfdl_infoset::DfdlSimpleType::Float),
+            min_occurs: 1,
+            max_occurs: Some(1),
+            is_nillable: false,
+            default_value: None,
+        }),
+        properties: alloc::sync::Arc::new(properties),
+    };
+    crate::lowering::try_lower_with_context(
+        NodeId(0),
+        &[term],
+        &VariableMap::new(),
+        UnqualifiedPathStepPolicy::NoNamespace,
+    )
+    .unwrap()
+}
+
+/// Verifies P1-28 (`binaryFloatRep`) and P1-29 (`calendarPattern` / `calendarTimeZone`) validation.
 ///
 /// Confirms that:
 /// - `binaryFloatRep` accepts dynamic DFDL expressions (`{ 'ieee' }`) and
@@ -1718,8 +1751,11 @@ fn test_wave_pu28_binary_float_rep_and_calendar_validation() {
     assert!(resolved_bfr
         .binary_float_rep_prop()
         .is_some_and(dfdl_sir::types::DfdlProp::is_expression));
+    let sem_bfr = lower_single_props_to_sir(resolved_bfr);
     assert_eq!(
-        resolved_bfr.lookup_dfdl_property("binaryFloatRep").unwrap(),
+        sem_bfr
+            .lookup_dfdl_property(dfdl_sir::types::NodeId(0), "binaryFloatRep")
+            .unwrap(),
         "{ 'ieee' }"
     );
     // Invalid static literal triggers SchemaDefinition error.
@@ -2348,7 +2384,7 @@ fn test_hir03_per_binding_provenance_preserved_on_prefix_collision() {
 }
 
 /// Verifies `DefinedProperties` bitset bounds, word boundaries, `from_stores` local-only
-/// filtering, and `ResolvedProperties::lookup_dfdl_property` rejecting defaulted properties.
+/// filtering, and `SemanticSchema::lookup_dfdl_property` rejecting defaulted properties.
 #[test]
 #[allow(clippy::unwrap_used)]
 fn test_defined_properties_bitset_and_lookup_sde() {
@@ -2393,23 +2429,26 @@ fn test_defined_properties_bitset_and_lookup_sde() {
     assert!(!from.contains(PropertyKey::LeadingSkip));
     assert!(!from.contains(PropertyKey::Initiator));
 
-    // `lookup_dfdl_property` must raise SDE for defaulted properties not defined in scope.
+    // `SemanticSchema::lookup_dfdl_property` must raise SDE for defaulted properties not defined in scope.
     let resolved = child.to_resolved_properties(Some(&parent)).unwrap();
+    let sem = lower_single_props_to_sir(resolved);
+    let root = dfdl_sir::types::NodeId(0);
     assert_eq!(
-        resolved.lookup_dfdl_property("encoding").unwrap(),
+        sem.lookup_dfdl_property(root, "encoding").unwrap(),
         "US-ASCII"
     );
     assert_eq!(
-        resolved.lookup_dfdl_property("bitOrder").unwrap_err().kind,
+        sem.lookup_dfdl_property(root, "bitOrder").unwrap_err().kind,
         dfdl_types::error::DFDLErrorKind::SchemaDefinition
     );
     assert_eq!(
-        resolved.lookup_dfdl_property("alignment").unwrap_err().kind,
+        sem.lookup_dfdl_property(root, "alignment")
+            .unwrap_err()
+            .kind,
         dfdl_types::error::DFDLErrorKind::SchemaDefinition
     );
     assert_eq!(
-        resolved
-            .lookup_dfdl_property("leadingSkip")
+        sem.lookup_dfdl_property(root, "leadingSkip")
             .unwrap_err()
             .kind,
         dfdl_types::error::DFDLErrorKind::SchemaDefinition

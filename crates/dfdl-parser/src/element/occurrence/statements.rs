@@ -92,7 +92,10 @@ impl<'a> ParserEngine<'a> {
         let term_enc = self.schema.encoding(term.framing.encoding_id);
         let saved_delim_enc =
             if self.delim_scope.encoding != *term_enc || term.framing.has_dynamic_encoding {
-                Some(core::mem::replace(&mut self.delim_scope.encoding, *term_enc))
+                Some(core::mem::replace(
+                    &mut self.delim_scope.encoding,
+                    *term_enc,
+                ))
             } else {
                 None
             };

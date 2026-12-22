@@ -362,7 +362,16 @@ pub(crate) fn vm_search_from_with_scratch(
         // Only launch the VM at valid UTF-8 character boundaries whose first char passes prefilter.
         if prefix_ok && text.is_char_boundary(pos) {
             scratch.prepare_for(program, None);
-            if run_vm_at(&env, pos, None, 0, scratch, &mut steps_remaining)? {
+            let mut touched_end = false;
+            if run_vm_at(
+                &env,
+                pos,
+                None,
+                0,
+                scratch,
+                &mut steps_remaining,
+                &mut touched_end,
+            )? {
                 return Ok(scratch.frames.first().map(|f| f.slots.clone()));
             }
         }
@@ -453,7 +462,33 @@ pub(crate) fn vm_match_anchored_with_scratch(
     max_steps: usize,
     scratch: &mut VmScratch,
 ) -> Result<Option<VmSlots>, MatchError> {
+    let (slots, _touched_end) = vm_match_anchored_with_scratch_and_eof_probe(
+        program,
+        text,
+        start,
+        required_end,
+        max_steps,
+        scratch,
+    )?;
+    Ok(slots)
+}
+
+/// Matches `program` anchored at `start`, returning both capture slots and whether evaluation
+/// observed or reached the end of `text` (`touched_end`).
+///
+/// Windowed lookahead callers (e.g., `dfdl:lengthKind="pattern"` and pattern assertions) use
+/// `touched_end` to distinguish a definitive match/mismatch inside the prefix window from an
+/// outcome that could change if more bytes were read from the underlying stream (`AUD-03`).
+pub(crate) fn vm_match_anchored_with_scratch_and_eof_probe(
+    program: &Program,
+    text: &str,
+    start: usize,
+    required_end: Option<usize>,
+    max_steps: usize,
+    scratch: &mut VmScratch,
+) -> Result<(Option<VmSlots>, bool), MatchError> {
     let mut steps_remaining = max_steps;
+    let mut touched_end = false;
     // Set `\G` to `start` so anchored prefix matches recognize the start of this attempt.
     let env = VmRunEnv {
         program,
@@ -464,10 +499,19 @@ pub(crate) fn vm_match_anchored_with_scratch(
         max_undo_entries: program.max_undo_entries,
     };
     scratch.prepare_for(program, None);
-    if run_vm_at(&env, start, required_end, 0, scratch, &mut steps_remaining)? {
-        Ok(scratch.frames.first().map(|f| f.slots.clone()))
+    let matched = run_vm_at(
+        &env,
+        start,
+        required_end,
+        0,
+        scratch,
+        &mut steps_remaining,
+        &mut touched_end,
+    )?;
+    if matched {
+        Ok((scratch.frames.first().map(|f| f.slots.clone()), touched_end))
     } else {
-        Ok(None)
+        Ok((None, touched_end))
     }
 }
 
@@ -592,6 +636,7 @@ fn run_vm_at(
     depth: usize,
     scratch: &mut VmScratch,
     steps_remaining: &mut usize,
+    touched_end: &mut bool,
 ) -> Result<bool, MatchError> {
     let mut pc: usize = 0;
     let mut pos: usize = start_pos;
@@ -623,6 +668,11 @@ fn run_vm_at(
 
             match instr {
                 Some(Instruction::Match) => {
+                    // Record when a successful match reaches the end of the provided buffer so
+                    // windowed callers know whether additional stream bytes could alter it.
+                    if pos >= env.text.len() {
+                        *touched_end = true;
+                    }
                     // In full-string or lookbehind mode (`required_end == Some`), reject partial prefixes.
                     if required_end.is_none_or(|req| req == pos) {
                         return Ok(true);
@@ -643,6 +693,11 @@ fn run_vm_at(
                             pos = pos.saturating_add(actual.len_utf8());
                             pc = pc.saturating_add(1);
                         }
+                        None => {
+                            // Reading past the end of `env.text` depends on EOF / window boundary.
+                            *touched_end = true;
+                            failed = true;
+                        }
                         _ => failed = true,
                     }
                 }
@@ -654,10 +709,31 @@ fn run_vm_at(
                             pos = pos.saturating_add(actual.len_utf8());
                             pc = pc.saturating_add(1);
                         }
+                        None => {
+                            // Class matching at EOF depends on whether more bytes follow.
+                            *touched_end = true;
+                            failed = true;
+                        }
                         _ => failed = true,
                     }
                 }
                 Some(Instruction::Anchor(kind)) => {
+                    // End/boundary anchors near the end of `env.text` depend on whether `text` ends at true EOF.
+                    // Non-multiline `$` and `\Z` inspect up to a trailing `\r\n` (2 B) or `\u{2028}`/`\u{2029}` (3 B).
+                    let anchor_touches_end = match *kind {
+                        AnchorKind::EndOfInput
+                        | AnchorKind::EndOfLine { multiline: true }
+                        | AnchorKind::WordBoundary
+                        | AnchorKind::NonWordBoundary
+                        | AnchorKind::StartOfLine { multiline: true } => pos >= env.text.len(),
+                        AnchorKind::EndOfLine { multiline: false } | AnchorKind::EndOfInputLine => {
+                            env.text.len().saturating_sub(pos) <= 3
+                        }
+                        _ => false,
+                    };
+                    if anchor_touches_end {
+                        *touched_end = true;
+                    }
                     // Anchors consume zero bytes and either advance `pc` or trigger backtracking.
                     if eval_anchor(*kind, env.text, pos, env.anchor_g_pos) {
                         pc = pc.saturating_add(1);
@@ -703,10 +779,16 @@ fn run_vm_at(
                     index,
                     case_insensitive,
                 }) => {
-                    // Match captured text for 1-based group `index` starting at `pos`.
-                    if let Some(new_pos) =
-                        eval_backref(slots, *index, *case_insensitive, env.text, pos)
-                    {
+                    // Match captured text for 1-based group `index` starting at `pos`, debiting `steps_remaining`.
+                    if let Some(new_pos) = eval_backref(
+                        slots,
+                        *index,
+                        *case_insensitive,
+                        env,
+                        pos,
+                        steps_remaining,
+                        touched_end,
+                    )? {
                         pos = new_pos;
                         pc = pc.saturating_add(1);
                     } else {
@@ -868,7 +950,7 @@ fn run_vm_at(
                 max_backtrack_frames: env.max_backtrack_frames,
                 max_undo_entries: env.max_undo_entries,
             };
-            if eval_lookaround(&call, depth, scratch, steps_remaining)? {
+            if eval_lookaround(&call, depth, scratch, steps_remaining, touched_end)? {
                 pc = pc.saturating_add(1);
             } else {
                 failed = true;
@@ -1013,6 +1095,24 @@ fn matches_before_final_line_terminator(text: &str, pos: usize) -> bool {
     is_line_terminator(first) && chars.next().is_none()
 }
 
+/// Mutable step budget threaded through regex VM helpers so lookbehind and backref loops
+/// enforce `step_limit` identically to the main bytecode dispatch loop (`AUD-03`).
+struct StepBudget<'a> {
+    remaining: &'a mut usize,
+    limit: usize,
+}
+
+impl StepBudget<'_> {
+    #[inline]
+    fn debit(&mut self) -> Result<(), MatchError> {
+        if *self.remaining == 0 {
+            return Err(MatchError::StepLimitExceeded { limit: self.limit });
+        }
+        *self.remaining = self.remaining.saturating_sub(1);
+        Ok(())
+    }
+}
+
 /// Matches a backreference to capture group `index` at `pos`, returning the new byte offset.
 ///
 /// Looks up the start/end byte offsets of 1-based capturing group `index` in `slots`.
@@ -1043,25 +1143,55 @@ fn eval_backref(
     slots: &[Option<usize>],
     index: usize,
     case_insensitive: bool,
-    text: &str,
+    env: &VmRunEnv<'_>,
     pos: usize,
-) -> Option<usize> {
+    steps_remaining: &mut usize,
+    touched_end: &mut bool,
+) -> Result<Option<usize>, MatchError> {
+    let text = env.text;
+    let mut budget = StepBudget {
+        remaining: steps_remaining,
+        limit: env.step_limit,
+    };
     // Compute `(2 * index, 2 * index + 1)` with overflow protection.
-    let start_slot = index.checked_mul(2)?;
-    let end_slot = start_slot.checked_add(1)?;
-    let cap_start = *slots.get(start_slot)?;
-    let cap_end = *slots.get(end_slot)?;
-    // Unset groups (`None`) always fail to match in Java/DFDL backreferences.
-    let (s, e) = (cap_start?, cap_end?);
-    let captured = text.get(s..e)?;
-    let tail = text.get(pos..)?;
+    let Some(start_slot) = index.checked_mul(2) else {
+        return Ok(None);
+    };
+    let Some(end_slot) = start_slot.checked_add(1) else {
+        return Ok(None);
+    };
+    let Some(&Some(s)) = slots.get(start_slot) else {
+        return Ok(None);
+    };
+    let Some(&Some(e)) = slots.get(end_slot) else {
+        return Ok(None);
+    };
+    let (Some(captured), Some(tail)) = (text.get(s..e), text.get(pos..)) else {
+        return Ok(None);
+    };
 
     if !case_insensitive {
-        // Fast byte-slice prefix comparison when case folding is inactive.
-        if tail.starts_with(captured) {
-            return Some(pos.saturating_add(captured.len()));
+        // Debit one VM step per compared byte so large backreferences cannot bypass `max_steps` (`AUD-03`).
+        let cap_bytes = captured.as_bytes();
+        let tail_bytes = tail.as_bytes();
+        let mut i: usize = 0;
+        while i < cap_bytes.len() {
+            budget.debit()?;
+            let Some(&tb) = tail_bytes.get(i) else {
+                // Reached end of input before completing the backreference match.
+                *touched_end = true;
+                return Ok(None);
+            };
+            if cap_bytes.get(i) != Some(&tb) {
+                return Ok(None);
+            }
+            i = i.saturating_add(1);
         }
-        return None;
+        let end_pos = pos.saturating_add(captured.len());
+        if end_pos >= text.len() {
+            *touched_end = true;
+        }
+        return Ok(Some(end_pos));
     }
 
     // Compare scalar-by-scalar under `UNICODE_CASE` because folded pairs may differ in UTF-8 byte length.
@@ -1070,11 +1200,21 @@ fn eval_backref(
     let mut advanced: usize = 0;
     loop {
         match (cap_chars.next(), tail_chars.next()) {
-            (None, _) => return Some(pos.saturating_add(advanced)),
-            (Some(_), None) => return None,
+            (None, _) => {
+                let end_pos = pos.saturating_add(advanced);
+                if end_pos >= text.len() {
+                    *touched_end = true;
+                }
+                return Ok(Some(end_pos));
+            }
+            (Some(_), None) => {
+                *touched_end = true;
+                return Ok(None);
+            }
             (Some(c1), Some(c2)) => {
+                budget.debit()?;
                 if !chars_equal_case_insensitive(c1, c2) {
-                    return None;
+                    return Ok(None);
                 }
                 advanced = advanced.saturating_add(c2.len_utf8());
             }
@@ -1122,6 +1262,7 @@ fn eval_lookaround(
     depth: usize,
     scratch: &mut VmScratch,
     steps_remaining: &mut usize,
+    touched_end: &mut bool,
 ) -> Result<bool, MatchError> {
     // Enforce hard nesting cap before growing `scratch.frames`.
     let child_depth = depth.saturating_add(1);
@@ -1176,6 +1317,7 @@ fn eval_lookaround(
                 child_depth,
                 scratch,
                 steps_remaining,
+                touched_end,
             )? {
                 propagate_child_slots(scratch)?;
                 Ok(true)
@@ -1192,13 +1334,19 @@ fn eval_lookaround(
                 child_depth,
                 scratch,
                 steps_remaining,
+                touched_end,
             )?;
             // Negative lookahead discards any partial child slots and inverts the match boolean.
             Ok(!matched)
         }
         LookaroundKind::PositiveLookbehind | LookaroundKind::NegativeLookbehind => {
-            // Enumerate all candidate UTF-8 byte offsets `min_chars..=max_chars` before `call.pos`.
+            // Enumerate all candidate UTF-8 byte offsets `min_chars..=max_chars` before `call.pos`,
+            // debiting `steps_remaining` for each scanned character (`AUD-03`).
             if let Some(frame) = scratch.frames.get_mut(depth) {
+                let mut budget = StepBudget {
+                    remaining: steps_remaining,
+                    limit: call.step_limit,
+                };
                 collect_lookbehind_starts(
                     call.text,
                     call.pos,
@@ -1206,7 +1354,8 @@ fn eval_lookaround(
                     call.max_chars,
                     &mut scratch.lookbehind_rev,
                     &mut frame.lookbehind_starts,
-                );
+                    &mut budget,
+                )?;
             }
             let num_starts = scratch
                 .frames
@@ -1231,6 +1380,7 @@ fn eval_lookaround(
                     child_depth,
                     scratch,
                     steps_remaining,
+                    touched_end,
                 )? {
                     if is_positive {
                         propagate_child_slots(scratch)?;
@@ -1320,16 +1470,19 @@ fn collect_lookbehind_starts(
     max_chars: usize,
     rev_offsets: &mut Vec<usize>,
     out: &mut Vec<usize>,
-) {
+    budget: &mut StepBudget<'_>,
+) -> Result<(), MatchError> {
     rev_offsets.clear();
     out.clear();
     // Bail out safely if `pos` is out of bounds or not on a UTF-8 character boundary.
     let Some(prefix) = text.get(..pos) else {
-        return;
+        return Ok(());
     };
     // Index 0 corresponds to 0 characters before `pos` (the offset `pos` itself).
     rev_offsets.push(pos);
     for (byte_off, _) in prefix.char_indices().rev() {
+        // Debit one step per scanned character so wide bounded lookbehinds respect `max_steps` (`AUD-03`).
+        budget.debit()?;
         rev_offsets.push(byte_off);
         // Stop once indices `0..=max_chars` (at most `max_chars + 1` entries) are recorded.
         if rev_offsets.len() > max_chars {
@@ -1341,9 +1494,11 @@ fn collect_lookbehind_starts(
     let max_idx = max_chars.min(rev_offsets.len().saturating_sub(1));
     let mut k = min_chars;
     while k <= max_idx {
+        budget.debit()?;
         if let Some(&byte_off) = rev_offsets.get(k) {
             out.push(byte_off);
         }
         k = k.saturating_add(1);
     }
+    Ok(())
 }

@@ -342,8 +342,18 @@ impl TdmlRunner {
         {
             let exp_trim = exp.trim();
             // Tier 0a: In TDML specification, an empty <tdml:error/> or <tdml:error></tdml:error>
-            // indicates that an error is expected without asserting specific text content.
-            if exp_trim.is_empty() {
+            // indicates a normal DFDL error without asserting specific text content.
+            // Reject `ImplementationLimit` and `InternalInvariant` just like Tier 0b (`AUD-12`).
+            if exp_trim.is_empty()
+                && matches!(
+                    err.kind,
+                    DFDLErrorKind::SchemaDefinition
+                        | DFDLErrorKind::Parse
+                        | DFDLErrorKind::Unparse
+                        | DFDLErrorKind::Validation
+                        | DFDLErrorKind::ExpressionError
+                )
+            {
                 return true;
             }
             // Tier 0b: Upstream Daffodil tests employ "Placeholder" or "????" as wildcards for unspecified diagnostics.

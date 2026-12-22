@@ -41,7 +41,7 @@
 //!   multi-context `GroupRef` degradation, namespace policies, and start-bit narrowing.
 //! - **Compaction, Pools & Guardrails:** PR 1–PR 6 memory budgets, zero runtime reparsing
 //!   (`AUD-17-02`), single-authority constant length (`AUD-17-01`), HIR/SIR boundary checks,
-//!   `lookup_dfdl_property` parity, and `verify_invariants` negative mutation coverage.
+//!   SIR property introspection, and `verify_invariants` negative mutation coverage.
 //!
 //! # Key Invariants Verified
 //!
@@ -55,7 +55,7 @@
 //!   `dfdl:valueLength` start-bit tracking, multi-context `GroupRef` degradation, and
 //!   compiled `BoundExprOp` fast paths.
 //! - **Pool deduplication & HIR/SIR decoupling:** Validates `u16`/`u32` pool interning,
-//!   sparse `NodeId` slot safety, `lookup_dfdl_property` parity with HIR, zero runtime
+//!   sparse `NodeId` slot safety, SIR `lookup_dfdl_property` introspection, zero runtime
 //!   reparsing of precompiled ASTs, and `SemanticSchema::verify_invariants` rejection of
 //!   corrupted plans.
 //!
@@ -92,7 +92,7 @@ use dfdl_sir::semantic::analysis::{BitLengthBounds, EffectFlags, Presence, Requi
 use dfdl_sir::semantic::choice::{ChoiceParseDispatch, ChoiceUnparseMatch};
 use dfdl_sir::semantic::codec::PhysicalCodecPlan;
 use dfdl_sir::semantic::expr_plan::{
-    DependencyDirection, ExprOrigin, PathDependencyKind, StaticExprType,
+    DependencyDirection, ExprOrigin, PathDependencyKind, StaticExprType, TermExprPlan,
 };
 use dfdl_sir::semantic::framing::{ContentBoundary, DelimiterKind, FramingPlan};
 use dfdl_sir::semantic::lowering::SemanticSchema;
@@ -100,6 +100,7 @@ use dfdl_sir::semantic::sequence::{
     separator_obligation, DefaultSynthesisKind, OccurrencePlan, OccurrenceReprState,
     SeparatorContext, SeparatorObligation,
 };
+use dfdl_types::error::DFDLErrorKind;
 use dfdl_types::QName;
 
 /// Constructs a simple-typed `CompiledTerm` element fixture for SIR lowering tests.
@@ -199,7 +200,9 @@ fn test_physical_codec_plan_classification() {
         ..Default::default()
     };
     // Lower into `PhysicalCodecPlan` and verify signedness, implicit/explicit bit widths, and byte order.
-    let int_plan = super::codec::codec_from_simple_type(DfdlSimpleType::Int, &bin_props);
+    let int_plan =
+        super::codec::codec_from_simple_type(DfdlSimpleType::Int, &bin_props, &TermExprPlan::EMPTY)
+            .unwrap();
     // `xs:int` defaults to 32-bit signed (`implicit_bits = 32`), overridden here to 12 bits (`Some(12)`), static LE.
     // Confirms sub-byte/non-byte-multiple explicit lengths override XSD implicit width cleanly.
     assert!(matches!(
@@ -233,7 +236,12 @@ fn test_physical_codec_plan_classification() {
     };
     // Assert: lowered to `TextString` with 64-bit fixed length (`8 bytes * 8 bits`) and `is_plain_raw_text = true`.
     // Without padding/justification/escape schemes, ASCII explicit strings qualify for raw byte-copy fast path.
-    let str_plan = super::codec::codec_from_simple_type(DfdlSimpleType::String, &str_props);
+    let str_plan = super::codec::codec_from_simple_type(
+        DfdlSimpleType::String,
+        &str_props,
+        &TermExprPlan::EMPTY,
+    )
+    .unwrap();
     assert!(matches!(
         str_plan,
         PhysicalCodecPlan::TextString {
@@ -258,7 +266,12 @@ fn test_physical_codec_plan_classification() {
     };
     // Assert: lowered to `BinaryHex` (32 bits) and effective representation resolves to Binary.
     // Raw byte sequences ignore text encoding/charset transformations even inside text containers.
-    let hex_plan = super::codec::codec_from_simple_type(DfdlSimpleType::HexBinary, &hex_props);
+    let hex_plan = super::codec::codec_from_simple_type(
+        DfdlSimpleType::HexBinary,
+        &hex_props,
+        &TermExprPlan::EMPTY,
+    )
+    .unwrap();
     assert!(matches!(
         hex_plan,
         PhysicalCodecPlan::BinaryHex {
@@ -284,7 +297,12 @@ fn test_physical_codec_plan_classification() {
     // Standard packed signed decimal preserves `ibm4690 = false`, `signed = true`, and `virtual_point = 2`.
     // Virtual decimal point scales `xs:decimal` significands cleanly without floating-point rounding.
     assert!(matches!(
-        super::codec::codec_from_simple_type(DfdlSimpleType::Decimal, &packed_props),
+        super::codec::codec_from_simple_type(
+            DfdlSimpleType::Decimal,
+            &packed_props,
+            &TermExprPlan::EMPTY,
+        )
+        .unwrap(),
         PhysicalCodecPlan::BinaryPacked {
             ibm4690: false,
             signed: true,
@@ -297,7 +315,12 @@ fn test_physical_codec_plan_classification() {
     // Verifies integer simple types strip `binaryDecimalVirtualPoint` during packed codec lowering.
     packed_props.binary_number_rep = BinaryNumberRep::Ibm4690Packed;
     assert!(matches!(
-        super::codec::codec_from_simple_type(DfdlSimpleType::UnsignedInt, &packed_props),
+        super::codec::codec_from_simple_type(
+            DfdlSimpleType::UnsignedInt,
+            &packed_props,
+            &TermExprPlan::EMPTY,
+        )
+        .unwrap(),
         PhysicalCodecPlan::BinaryPacked {
             ibm4690: true,
             signed: false,
@@ -309,7 +332,12 @@ fn test_physical_codec_plan_classification() {
     // Signless binary-coded decimal (`Long`) treats every nibble as a base-10 digit.
     packed_props.binary_number_rep = BinaryNumberRep::Bcd;
     assert!(matches!(
-        super::codec::codec_from_simple_type(DfdlSimpleType::Long, &packed_props),
+        super::codec::codec_from_simple_type(
+            DfdlSimpleType::Long,
+            &packed_props,
+            &TermExprPlan::EMPTY,
+        )
+        .unwrap(),
         PhysicalCodecPlan::BinaryBcd {
             virtual_point: 0,
             ..
@@ -325,7 +353,12 @@ fn test_physical_codec_plan_classification() {
     cal_props.calendar_mut().binary_calendar_rep = BinaryCalendarRep::BinaryMilliseconds;
     // Verify `xs:dateTime` with `BinaryMilliseconds` selects `BinaryCalendar`.
     assert!(matches!(
-        super::codec::codec_from_simple_type(DfdlSimpleType::DateTime, &cal_props),
+        super::codec::codec_from_simple_type(
+            DfdlSimpleType::DateTime,
+            &cal_props,
+            &TermExprPlan::EMPTY,
+        )
+        .unwrap(),
         PhysicalCodecPlan::BinaryCalendar {
             rep: BinaryCalendarRep::BinaryMilliseconds,
             ..
@@ -1167,7 +1200,12 @@ fn test_gate2_group_ref_normalization_and_extended_codecs() {
     };
     // Verify text `xs:int` with `TextNumberRep::Zoned` preserves radix, sign, and head trim mode.
     assert!(matches!(
-        super::codec::codec_from_simple_type(DfdlSimpleType::Int, &zoned_props),
+        super::codec::codec_from_simple_type(
+            DfdlSimpleType::Int,
+            &zoned_props,
+            &TermExprPlan::EMPTY,
+        )
+        .unwrap(),
         PhysicalCodecPlan::TextNumber {
             simple_type: DfdlSimpleType::Int,
             rep: TextNumberRep::Zoned,
@@ -1186,7 +1224,12 @@ fn test_gate2_group_ref_normalization_and_extended_codecs() {
     };
     // Verify text `xs:boolean` classifies into `PhysicalCodecPlan::TextBoolean`.
     assert!(matches!(
-        super::codec::codec_from_simple_type(DfdlSimpleType::Boolean, &bool_props),
+        super::codec::codec_from_simple_type(
+            DfdlSimpleType::Boolean,
+            &bool_props,
+            &TermExprPlan::EMPTY,
+        )
+        .unwrap(),
         PhysicalCodecPlan::TextBoolean { .. }
     ));
 
@@ -1198,7 +1241,12 @@ fn test_gate2_group_ref_normalization_and_extended_codecs() {
     };
     // Verify text `xs:date` classifies into `PhysicalCodecPlan::TextCalendar`.
     assert!(matches!(
-        super::codec::codec_from_simple_type(DfdlSimpleType::Date, &cal_props),
+        super::codec::codec_from_simple_type(
+            DfdlSimpleType::Date,
+            &cal_props,
+            &TermExprPlan::EMPTY,
+        )
+        .unwrap(),
         PhysicalCodecPlan::TextCalendar {
             simple_type: DfdlSimpleType::Date,
             ..
@@ -1220,7 +1268,12 @@ fn test_gate2_group_ref_normalization_and_extended_codecs() {
         alloc::string::String::from("ON"),
         alloc::string::String::from("1"),
     ));
-    let rep_plan = super::codec::codec_from_simple_type(DfdlSimpleType::String, &rep_props);
+    let rep_plan = super::codec::codec_from_simple_type(
+        DfdlSimpleType::String,
+        &rep_props,
+        &TermExprPlan::EMPTY,
+    )
+    .unwrap();
     // Effective representation follows the physical `repType` (`Binary`), not `xs:string`'s `Text`.
     // Downstream framing and alignment consult `effective_representation()` rather than logical XSD type.
     assert_eq!(rep_plan.effective_representation(), Representation::Binary);
@@ -5223,8 +5276,8 @@ fn test_w06_bound_expr_op_and_invariant_checks() {
     use crate::builder::SchemaBuilder;
     use crate::ir::{CompiledChoice, TestKind};
     use dfdl_core::expr::parse_expr;
-    use dfdl_core::infoset::InfosetBuilder;
     use dfdl_core::expr::path::InfosetPath;
+    use dfdl_core::infoset::InfosetBuilder;
     use dfdl_expression::{eval_compiled_expr, eval_expr, ExprContext};
     use dfdl_sir::semantic::expr_plan::BoundExprOp;
 
@@ -6535,7 +6588,7 @@ fn test_sir_nvi_vars_use_nil_for_default_validation_facets_and_effective_default
         .unwrap();
     assert_eq!(nvi_vars.len(), 1);
     assert_eq!(nvi_vars[0].var_name, var_qn);
-    assert_eq!(nvi_vars[0].slot, expected_slot);
+    assert_eq!(nvi_vars[0].slot(), expected_slot);
 }
 
 /// Verifies lowering of `StatementPlan` assert/discriminator descriptors, `setVariable`
@@ -6687,20 +6740,29 @@ fn test_sir_statement_plan_var_init_specs_and_lines() {
     // Assert: `set_vars` slots, expression handles, literal fallback strings, and schema source lines.
     let set_vars = sp.set_vars.as_deref().unwrap();
     assert_eq!(set_vars.len(), 2);
-    // First setVariable (`vExpr`) binds to dynamic expression (`expr_id.is_some()`, no literal).
+    // First setVariable (`vExpr`) binds to dynamic expression (`VarInitValue::Expr`).
     // Expression-backed `setVariable` stores an `ExprId` into `ExprInventory` and retains XML line `11`.
     assert_eq!(set_vars[0].var_name, QName::local("vExpr"));
-    assert!(set_vars[0].slot.is_some());
-    assert!(set_vars[0].expr_id.is_some());
-    assert_eq!(set_vars[0].literal_value, None);
+    assert!(matches!(
+        set_vars[0].target,
+        dfdl_sir::semantic::VarBindingTarget::Slot(_)
+    ));
+    assert!(matches!(
+        set_vars[0].init,
+        dfdl_sir::semantic::VarInitValue::Expr(_)
+    ));
+    assert_eq!(set_vars[0].literal_value(), None);
     assert_eq!(set_vars[0].source_line, Some(11));
 
-    // Second setVariable (`vLit`) stores static literal `"const_val"` with `expr_id = None`.
+    // Second setVariable (`vLit`) stores static literal `"const_val"` (`VarInitValue::Literal`).
     // Literal constants bypass expression evaluation completely while keeping XML line `12`.
     assert_eq!(set_vars[1].var_name, QName::local("vLit"));
-    assert!(set_vars[1].slot.is_some());
-    assert_eq!(set_vars[1].expr_id, None);
-    assert_eq!(set_vars[1].literal_value.as_deref(), Some("const_val"));
+    assert!(matches!(
+        set_vars[1].target,
+        dfdl_sir::semantic::VarBindingTarget::Slot(_)
+    ));
+    assert_eq!(set_vars[1].expr_id(), None);
+    assert_eq!(set_vars[1].literal_value(), Some("const_val"));
     assert_eq!(set_vars[1].source_line, Some(12));
 
     // Assert: `nvi_vars` slots, optional expression handles, and optional source lines.
@@ -6709,17 +6771,25 @@ fn test_sir_statement_plan_var_init_specs_and_lines() {
     // First NVI (`vNvi`) carries dynamic initializer `{ 10 * 2 }` at schema line 21.
     // Confirms `VarSlot` resolution, dynamic expression binding, and XML line `21`.
     assert_eq!(nvi_vars[0].var_name, QName::local("vNvi"));
-    assert!(nvi_vars[0].slot.is_some());
-    assert!(nvi_vars[0].expr_id.is_some());
-    assert_eq!(nvi_vars[0].literal_value, None);
+    assert!(matches!(
+        nvi_vars[0].target,
+        dfdl_sir::semantic::VarBindingTarget::Slot(_)
+    ));
+    assert!(matches!(
+        nvi_vars[0].init,
+        dfdl_sir::semantic::VarInitValue::Expr(_)
+    ));
+    assert_eq!(nvi_vars[0].literal_value(), None);
     assert_eq!(nvi_vars[0].source_line, Some(21));
 
     // Second NVI (`vLit`) has no default expression/literal and no line annotation (`None`).
     // Uninitialized `newVariableInstance` re-uses its variable's schema-level default on scope entry.
     assert_eq!(nvi_vars[1].var_name, QName::local("vLit"));
-    assert!(nvi_vars[1].slot.is_some());
-    assert_eq!(nvi_vars[1].expr_id, None);
-    assert_eq!(nvi_vars[1].literal_value, None);
+    assert!(matches!(
+        nvi_vars[1].target,
+        dfdl_sir::semantic::VarBindingTarget::Slot(_)
+    ));
+    assert_eq!(nvi_vars[1].init, dfdl_sir::semantic::VarInitValue::None);
     assert_eq!(nvi_vars[1].source_line, None);
 }
 
@@ -7071,19 +7141,18 @@ fn test_sir_format_binary_calendar_extras_pools_dedup_and_invariants() {
     assert_eq!(pi.alignment, 4);
 }
 
-/// Exhaustively verifies SIR-native `SemanticSchema::lookup_dfdl_property` and
-/// `SemanticSchema::lookup_dfdl_property_ast` parity against HIR `ResolvedProperties`
-/// across 110 DFDL property keys (covering defaults, rich dynamic expressions, and
-/// explicit constant overrides including raw `%HT;` / empty-TZ edge cases).
+/// Verifies SIR-native `SemanticSchema::lookup_dfdl_property` and
+/// `SemanticSchema::lookup_dfdl_property_ast` across default, expression-rich, and
+/// entity/constant-override terms (including negative unknown/prefixed key SDE probes).
 ///
 /// # Why This Matters
 ///
-/// `dfdl:property($name)` allows DFDL expressions to introspect properties at runtime,
-/// after HIR `ResolvedProperties` has been dropped or compacted into `SemanticSchema` pools
-/// (`PropertyIntrospectionPlan`, `TextFormatPlan`, `BinaryFormatPlan`, `CalendarPlan`,
-/// `FramingPlan`, `ExtendedFramingPlan`, `NilPlan`, `EscapeScheme`). Any mismatch in
-/// string formatting, default synthesis, raw entity preservation (`%HT;`), or precompiled
-/// AST lookup would break `dfdl:property()` semantics on SIR-only engines.
+/// `dfdl:property($name)` allows DFDL expressions to introspect properties at runtime
+/// directly from compacted `SemanticSchema` pools (`PropertyIntrospectionPlan`, `TextFormatPlan`,
+/// `BinaryFormatPlan`, `CalendarPlan`, `FramingPlan`, `ExtendedFramingPlan`, `NilPlan`,
+/// `EscapeScheme`). Verifying exact string formatting, default synthesis, raw entity
+/// preservation (`%HT;`, `{{lit`), and precompiled AST lookup prevents drift after removal of
+/// the legacy HIR lookup mirror (`AUD-21`).
 ///
 /// # Test Terms (`NodeId(0..=2)`)
 ///
@@ -7586,39 +7655,188 @@ fn test_sir_lookup_dfdl_property_parity_with_hir() {
         "dfdl:encoding",
     ];
 
-    // Assert: SIR property string values and compiled ASTs match HIR across every `(term, key)` pair.
+    // Assert: SIR property lookups return exact golden values and AST presence across all 3 terms.
+    // 1. Default term (`def` = NodeId(0)): defined defaults vs. SDEs on undefined/unknown/prefixed keys.
+    assert_eq!(
+        sem.lookup_dfdl_property(NodeId(0), "byteOrder").unwrap(),
+        "bigEndian"
+    );
+    assert_eq!(
+        sem.lookup_dfdl_property(NodeId(0), "bitOrder").unwrap(),
+        "mostSignificantBitFirst"
+    );
+    assert_eq!(
+        sem.lookup_dfdl_property(NodeId(0), "encoding").unwrap(),
+        "UTF-8"
+    );
+    assert_eq!(
+        sem.lookup_dfdl_property(NodeId(0), "floating").unwrap(),
+        "no"
+    );
+    assert_eq!(
+        sem.lookup_dfdl_property(NodeId(0), "representation")
+            .unwrap(),
+        "text"
+    );
+    assert_eq!(
+        sem.lookup_dfdl_property(NodeId(0), "lengthKind").unwrap(),
+        "explicit"
+    );
+    assert_eq!(
+        sem.lookup_dfdl_property(NodeId(0), "alignmentUnits")
+            .unwrap(),
+        "bytes"
+    );
+    assert_eq!(
+        sem.lookup_dfdl_property(NodeId(0), "encodingErrorPolicy")
+            .unwrap(),
+        "replace"
+    );
+    assert_eq!(
+        sem.lookup_dfdl_property(NodeId(1), "encodingErrorPolicy")
+            .unwrap_err()
+            .kind,
+        DFDLErrorKind::SchemaDefinition
+    );
+    assert_eq!(
+        sem.lookup_dfdl_property(NodeId(0), "unknownProperty")
+            .unwrap_err()
+            .kind,
+        DFDLErrorKind::SchemaDefinition
+    );
+    assert_eq!(
+        sem.lookup_dfdl_property(NodeId(0), "dfdl:encoding")
+            .unwrap_err()
+            .kind,
+        DFDLErrorKind::SchemaDefinition
+    );
+    assert!(sem
+        .lookup_dfdl_property_ast(NodeId(0), "byteOrder")
+        .is_none());
+
+    // 2. Rich expression-heavy term (`rich` = NodeId(1)): dynamic expression strings + compiled ASTs.
+    for (key, expected) in [
+        ("byteOrder", "{ 'littleEndian' }"),
+        ("encoding", "{ 'UTF-16LE' }"),
+        ("initiator", "{ '[' }"),
+        ("terminator", "{ ']' }"),
+        ("separator", "{ ',' }"),
+        ("length", "{ 12 }"),
+        ("nilValue", "{ 'NIL' }"),
+        ("choiceDispatchKey", "{ ./tag }"),
+        ("occursCount", "{ ./cnt }"),
+        ("inputValueCalc", "{ 1 + 2 }"),
+        ("outputValueCalc", "{ ./x }"),
+        ("escapeCharacter", "{ '\\' }"),
+        ("escapeEscapeCharacter", "{ '!' }"),
+        ("textStandardDecimalSeparator", "{ ',' }"),
+        ("textStandardGroupingSeparator", "{ '.' }"),
+        ("textStandardExponentRep", "{ 'E' }"),
+        ("textBooleanTrueRep", "{ 'Y' }"),
+        ("textBooleanFalseRep", "{ 'N' }"),
+        ("calendarPattern", "{ 'yyyy-MM-dd' }"),
+        ("calendarLanguage", "{ 'en' }"),
+        ("calendarTimeZone", "{ 'UTC' }"),
+        ("outputNewLine", "{ '%LF;' }"),
+        ("binaryFloatRep", "{ 'ieee' }"),
+    ] {
+        assert_eq!(
+            sem.lookup_dfdl_property(NodeId(1), key).unwrap().as_ref(),
+            expected,
+            "rich dynamic lookup mismatch for key={key}"
+        );
+        assert!(
+            sem.lookup_dfdl_property_ast(NodeId(1), key).is_some(),
+            "rich dynamic AST missing for key={key}"
+        );
+    }
+    for (key, expected) in [
+        ("utf16Width", "variable"),
+        ("ignoreCase", "yes"),
+        ("alignment", "implicit"),
+        ("alignmentUnits", "bits"),
+        ("alignmentKind", "manual"),
+        ("leadingSkip", "1"),
+        ("trailingSkip", "3"),
+        ("documentFinalTerminatorCanBeMissing", "yes"),
+        ("lengthKind", "explicit"),
+        ("lengthUnits", "characters"),
+        ("prefixIncludesPrefixLength", "yes"),
+        ("prefixLengthType", "xs:int"),
+        ("representation", "text"),
+        ("textPadKind", "padChar"),
+        ("textTrimKind", "padChar"),
+        ("textOutputMinLength", "7"),
+        ("textStringJustification", "center"),
+        ("textStringPadCharacter", "_"),
+        ("truncateSpecifiedLengthString", "yes"),
+        ("decimalSigned", "no"),
+        ("textNumberRep", "zoned"),
+        ("textNumberCheckPolicy", "strict"),
+        ("textNumberJustification", "center"),
+        ("textStandardBase", "16"),
+        ("binaryNumberRep", "bcd"),
+        ("binaryDecimalVirtualPoint", "-2"),
+        ("binaryPackedSignCodes", "A B C D"),
+        ("nilKind", "literalCharacter"),
+        ("nilValueDelimiterPolicy", "initiator"),
+        ("sequenceKind", "unordered"),
+        ("separatorPosition", "prefix"),
+        ("separatorSuppressionPolicy", "never"),
+        ("initiatedContent", "yes"),
+        ("choiceLengthKind", "explicit"),
+        ("choiceLength", "16"),
+        ("choiceBranchKey", "k1 k2"),
+        ("occursCountKind", "expression"),
+        ("occursStopValue", "STOP"),
+        ("useNilForDefault", "yes"),
+        ("textBidi", "no"),
+    ] {
+        assert_eq!(
+            sem.lookup_dfdl_property(NodeId(1), key).unwrap().as_ref(),
+            expected,
+            "rich constant lookup mismatch for key={key}"
+        );
+    }
+
+    // 3. Constant-override term (`con` = NodeId(2)): raw `%HT;`, escaped `{{lit`, empty TZ.
+    for (key, expected) in [
+        ("fillByte", "%HT;"),
+        ("alignment", "8"),
+        ("encodingErrorPolicy", "replace"),
+        ("length", "9"),
+        ("occursCount", "3"),
+        ("inputValueCalc", "{{lit"),
+        ("calendarTimeZone", ""),
+    ] {
+        assert_eq!(
+            sem.lookup_dfdl_property(NodeId(2), key).unwrap().as_ref(),
+            expected,
+            "const lookup mismatch for key={key}"
+        );
+    }
+    assert!(sem
+        .lookup_dfdl_property_ast(NodeId(2), "inputValueCalc")
+        .is_none());
+    // Sweep every listed key on every term to verify no panics or unexpected error kinds occur.
     for term in &terms {
         for key in keys {
-            // Evaluate HIR `lookup_dfdl_property` and normalize errors to `"{kind:?}: {message}"` for comparison.
-            let hir_val = term
-                .properties
-                .lookup_dfdl_property(key)
-                .map(alloc::borrow::Cow::into_owned)
-                .map_err(|e| alloc::format!("{:?}: {}", e.kind, e.message));
-            // Evaluate SIR `lookup_dfdl_property` on the lowered `SemanticSchema` for identical `(term.id, key)`.
-            let sir_val = sem
-                .lookup_dfdl_property(term.id, key)
-                .map(alloc::borrow::Cow::into_owned)
-                .map_err(|e| alloc::format!("{:?}: {}", e.kind, e.message));
-            // Exact string/error parity ensures runtime `dfdl:property()` behaves identically on SIR vs. HIR.
-            assert_eq!(
-                sir_val, hir_val,
-                "lookup_dfdl_property mismatch for term={} key={}",
-                term.id.0, key
-            );
-            // Verify precompiled property AST equality so dynamic property expressions execute identically without reparsing.
-            assert_eq!(
-                sem.lookup_dfdl_property_ast(term.id, key),
-                term.properties.lookup_dfdl_property_ast(key),
-                "lookup_dfdl_property_ast mismatch for term={} key={}",
-                term.id.0,
-                key
-            );
+            let res = sem.lookup_dfdl_property(term.id, key);
+            if let Err(err) = res {
+                assert_eq!(
+                    err.kind,
+                    DFDLErrorKind::SchemaDefinition,
+                    "unexpected error kind for term={} key={}: {:?}",
+                    term.id.0,
+                    key,
+                    err
+                );
+            }
         }
     }
 }
 
-/// Verifies `lookup_dfdl_property` and `lookup_dfdl_property_ast` parity between SIR and HIR
+/// Verifies `SemanticSchema::lookup_dfdl_property` and `lookup_dfdl_property_ast`
 /// for inherited sequence/choice properties on element terms, explicit empty delimiter strings
 /// vs. absent delimiters, and sequence/choice-owned properties.
 ///
@@ -7859,34 +8077,107 @@ fn test_sir_lookup_dfdl_property_inherited_and_static_parity() {
         "useNilForDefault",
     ];
 
-    // Assert: SIR property value and AST lookup match HIR across all four term kinds and all 27 keys.
+    // Assert: SIR property values and AST lookup across all four term kinds and all 27 keys.
+    // NodeId(0): inherited sequence/choice properties + static delimiters/calcs.
+    for (key, expected) in [
+        ("byteOrder", "littleEndian"),
+        ("encoding", "ISO-8859-1"),
+        ("fillByte", "*"),
+        ("alignment", "4"),
+        ("alignmentUnits", "bytes"),
+        ("leadingSkip", "2"),
+        ("trailingSkip", "1"),
+        ("initiator", "<"),
+        ("terminator", ">"),
+        ("separator", "|"),
+        ("lengthKind", "explicit"),
+        ("length", "8"),
+        ("occursCountKind", "fixed"),
+        ("occursCount", "5"),
+        ("inputValueCalc", "hello"),
+        ("outputValueCalc", "world"),
+        ("outputNewLine", "%CR;%LF;"),
+        ("sequenceKind", "unordered"),
+        ("separatorPosition", "postfix"),
+        ("separatorSuppressionPolicy", "trailingEmptyStrict"),
+        ("initiatedContent", "yes"),
+        ("choiceLengthKind", "explicit"),
+        ("choiceLength", "32"),
+        ("choiceDispatchKey", "k0"),
+        ("choiceBranchKey", "b1 b2"),
+        ("useNilForDefault", "yes"),
+    ] {
+        assert_eq!(
+            sem.lookup_dfdl_property(NodeId(0), key).unwrap().as_ref(),
+            expected,
+            "term 0 mismatch for key={key}"
+        );
+    }
+    assert!(sem
+        .lookup_dfdl_property_ast(NodeId(0), "inputValueCalc")
+        .is_none());
+    // NodeId(1): explicit empty delimiter strings `""` + dynamic calculation ASTs.
+    for key in ["initiator", "terminator", "separator"] {
+        assert_eq!(
+            sem.lookup_dfdl_property(NodeId(1), key).unwrap().as_ref(),
+            "",
+            "explicit empty delimiter must round-trip for key={key}"
+        );
+    }
+    assert_eq!(
+        sem.lookup_dfdl_property(NodeId(1), "inputValueCalc")
+            .unwrap()
+            .as_ref(),
+        "{ 42 }"
+    );
+    assert!(sem
+        .lookup_dfdl_property_ast(NodeId(1), "inputValueCalc")
+        .is_some());
+    assert_eq!(
+        sem.lookup_dfdl_property(NodeId(1), "outputValueCalc")
+            .unwrap()
+            .as_ref(),
+        "{ 99 }"
+    );
+    assert!(sem
+        .lookup_dfdl_property_ast(NodeId(1), "outputValueCalc")
+        .is_some());
+    // NodeId(2): sequence owner properties.
+    for (key, expected) in [
+        ("sequenceKind", "unordered"),
+        ("separator", ","),
+        ("separatorPosition", "prefix"),
+        ("separatorSuppressionPolicy", "never"),
+        ("initiatedContent", "yes"),
+    ] {
+        assert_eq!(
+            sem.lookup_dfdl_property(NodeId(2), key).unwrap().as_ref(),
+            expected,
+            "seq owner mismatch for key={key}"
+        );
+    }
+    // NodeId(3): choice owner properties + dynamic `choiceDispatchKey` AST.
+    for (key, expected) in [
+        ("choiceLengthKind", "explicit"),
+        ("choiceLength", "24"),
+        ("initiatedContent", "yes"),
+        ("choiceDispatchKey", "{ ./kind }"),
+    ] {
+        assert_eq!(
+            sem.lookup_dfdl_property(NodeId(3), key).unwrap().as_ref(),
+            expected,
+            "choice owner mismatch for key={key}"
+        );
+    }
+    assert!(sem
+        .lookup_dfdl_property_ast(NodeId(3), "choiceDispatchKey")
+        .is_some());
+    // Ensure every listed key on every term returns either `Ok` or `SchemaDefinition` (never panics).
     for term in &terms {
         for key in keys {
-            // Evaluate HIR `ResolvedProperties::lookup_dfdl_property` for ground-truth string or error.
-            let hir_val = term
-                .properties
-                .lookup_dfdl_property(key)
-                .map(alloc::borrow::Cow::into_owned)
-                .map_err(|e| alloc::format!("{:?}: {}", e.kind, e.message));
-            // Evaluate SIR `SemanticSchema::lookup_dfdl_property` via compacted `PropertyIntrospectionPlan`.
-            let sir_val = sem
-                .lookup_dfdl_property(term.id, key)
-                .map(alloc::borrow::Cow::into_owned)
-                .map_err(|e| alloc::format!("{:?}: {}", e.kind, e.message));
-            // Exact string/error parity ensures runtime `dfdl:property()` yields zero behavioral drift.
-            assert_eq!(
-                sir_val, hir_val,
-                "inherited/static lookup_dfdl_property mismatch for term={} key={}",
-                term.id.0, key
-            );
-            // Exact AST parity ensures dynamic expressions returned by `dfdl:property()` execute without reparsing.
-            assert_eq!(
-                sem.lookup_dfdl_property_ast(term.id, key),
-                term.properties.lookup_dfdl_property_ast(key),
-                "inherited/static lookup_dfdl_property_ast mismatch for term={} key={}",
-                term.id.0,
-                key
-            );
+            if let Err(err) = sem.lookup_dfdl_property(term.id, key) {
+                assert_eq!(err.kind, DFDLErrorKind::SchemaDefinition);
+            }
         }
     }
 }
@@ -8512,18 +8803,16 @@ fn test_pr4_runtime_value_and_statement_flags() {
     assert_eq!(rv_const.static_copied(), Some(ByteOrder::BigEndian));
     assert_eq!(rv_const.expr_id(), None);
 
-    // Dynamic variant starts unbound (`None`), reports `is_dynamic() == true`, and transitions upon `bind_expr_id`.
+    // Dynamic variant always carries a concrete `ExprId` (illegal unbound `None` state removed in AUD-21).
     let dyn_ast = dfdl_core::expr::parse_expr("'littleEndian'").unwrap();
-    let mut rv_dyn: RuntimeValue<ByteOrder> = RuntimeValue::Dynamic(None);
+    let rv_dyn: RuntimeValue<ByteOrder> = RuntimeValue::Dynamic(ExprId(7));
     assert!(!rv_dyn.is_static());
     assert!(rv_dyn.is_dynamic());
     assert_eq!(rv_dyn.static_copied(), None);
-    // Bind synthetic `ExprId(7)` and verify accessor returns the bound handle.
-    rv_dyn.bind_expr_id(Some(ExprId(7)));
     assert_eq!(rv_dyn.expr_id(), Some(ExprId(7)));
 
     // 2. Dynamic `byteOrder` on `SimpleElement` populates both `TermExprPlan.byte_order_expr`
-    //    and `PhysicalCodecPlan::BinaryStandardInt::byte_order` as `RuntimeValue::Dynamic(Some(eid))`.
+    //    and `PhysicalCodecPlan::BinaryStandardInt::byte_order` as `RuntimeValue::Dynamic(eid)`.
     let props = ResolvedProperties {
         representation: Representation::Binary,
         // Explicit 2-byte (16-bit) unsigned integer so endianness actively governs byte decoding.
@@ -8561,9 +8850,12 @@ fn test_pr4_runtime_value_and_statement_flags() {
                 None,
                 "dynamic byteOrder must not report a static ByteOrder"
             );
-            // Physical codec plan must hold `RuntimeValue::Dynamic(Some(eid))` matching `TermExprPlan`.
+            // Physical codec plan must hold `RuntimeValue::Dynamic(eid)` matching `TermExprPlan`.
             if let PhysicalCodecPlan::BinaryStandardInt { byte_order, .. } = codec {
-                assert_eq!(*byte_order, RuntimeValue::Dynamic(ep.byte_order_expr));
+                assert_eq!(
+                    *byte_order,
+                    RuntimeValue::Dynamic(ep.byte_order_expr.unwrap())
+                );
             } else {
                 panic!("expected BinaryStandardInt codec");
             }
@@ -8882,14 +9174,10 @@ fn test_aud_17_01_constant_length_single_authority() {
     assert_eq!(err.kind, DFDLErrorKind::InternalInvariant);
 }
 
-/// Verifies AUD-17-02 invariant check rejecting an unbound `RuntimeValue::Dynamic(None)`
-/// inside `PhysicalCodecPlan` via `SemanticSchema::verify_self_invariants()`.
-///
-/// # Why This Matters
-///
-/// Every dynamic codec property (`byteOrder`, `encoding`, `binaryFloatRep`, etc.) must
-/// resolve to an `ExprId` inside `ExprInventory` during SIR lowering. Leaving `Dynamic(None)`
-/// would cause a runtime evaluation failure or fallback bug when executing against compiled SIR.
+/// Verifies AUD-17-02 / AUD-21 invariant check rejecting an out-of-bounds
+/// `RuntimeValue::Dynamic(ExprId(9999))` inside `PhysicalCodecPlan` via
+/// `SemanticSchema::verify_self_invariants()`, and verifies `codec_from_simple_type` rejects
+/// dynamic property expressions missing a `TermExprPlan` `ExprId`.
 ///
 /// # Normative References
 ///
@@ -8897,26 +9185,34 @@ fn test_aud_17_01_constant_length_single_authority() {
 #[test]
 fn test_aud_17_02_runtime_value_dynamic_none_rejected() {
     use dfdl_io::io::traits::BitOrder;
-    use dfdl_sir::semantic::expr_plan::RuntimeValue;
+    use dfdl_sir::semantic::expr_plan::{ExprId, RuntimeValue};
     use dfdl_sir::semantic::lowering::SemanticTermKind;
     use dfdl_sir::types::DfdlPropExpr;
     use dfdl_types::error::DFDLErrorKind;
 
     // Arrange: build valid schema with dynamic `byteOrder` expression `{ 'littleEndian' }`.
-    // Dynamically controlled `byteOrder` forces `PhysicalCodecPlan::BinaryStandardInt::byte_order` into `RuntimeValue::Dynamic`.
     let dyn_ast = dfdl_core::expr::parse_expr("'littleEndian'").unwrap();
     let props = ResolvedProperties {
         representation: Representation::Binary,
-        // 16-bit explicit unsigned integer exercises multi-byte endianness binding.
         length_kind: LengthKind::Explicit,
         length_prop: Some(DfdlProp::Constant(2)),
-        // Attach parsed XPath literal expression evaluating to `'littleEndian'`.
         byte_order_prop: DfdlProp::Expression(alloc::boxed::Box::new(DfdlPropExpr {
             raw: alloc::string::String::from("{ 'littleEndian' }"),
             ast: dyn_ast,
         })),
         ..Default::default()
     };
+    // Lowering a dynamic property directly against `TermExprPlan::EMPTY` must fail cleanly.
+    assert_eq!(
+        super::codec::codec_from_simple_type(
+            DfdlSimpleType::UnsignedShort,
+            &props,
+            &dfdl_sir::semantic::TermExprPlan::EMPTY,
+        )
+        .unwrap_err()
+        .kind,
+        DFDLErrorKind::InternalInvariant
+    );
     // Lower into a single-element `SemanticSchema`.
     let elem = simple_elem_term(
         0,
@@ -8928,9 +9224,7 @@ fn test_aud_17_02_runtime_value_dynamic_none_rejected() {
         props,
     );
     let mut bad = super::lower_terms(&[elem]);
-    // Act: corrupt `PhysicalCodecPlan::BinaryStandardInt::byte_order` to unbound `Dynamic(None)`,
-    // which would leave runtime evaluation with no `ExprId` to resolve.
-    // Mutating the lowered codec directly tests post-lowering self-validation without builder intervention.
+    // Act: corrupt `PhysicalCodecPlan::BinaryStandardInt::byte_order` to out-of-bounds `ExprId(9999)`.
     bad.mutate_semantic_term_for_test(NodeId(0), |s| {
         if let SemanticTermKind::SimpleElement { ref mut codec, .. } = s.kind {
             *codec = PhysicalCodecPlan::BinaryStandardInt {
@@ -8939,13 +9233,86 @@ fn test_aud_17_02_runtime_value_dynamic_none_rejected() {
                 implicit_bits: 16,
                 explicit_bits: Some(16),
                 dynamic_length: false,
-                // Unbound `None` here is forbidden after lowering.
-                byte_order: RuntimeValue::Dynamic(None),
+                byte_order: RuntimeValue::Dynamic(ExprId(9999)),
                 bit_order: BitOrder::MostSignificantBitFirst,
             };
         }
     });
-    // Assert: self-invariant verifier catches the unbound `RuntimeValue::Dynamic(None)` handle.
+    // Assert: self-invariant verifier catches the out-of-bounds `ExprId(9999)` handle.
+    assert_eq!(
+        bad.verify_self_invariants().unwrap_err().kind,
+        DFDLErrorKind::InternalInvariant
+    );
+}
+
+/// Verifies `AUD-21`: `verify_self_invariants()` rejects an out-of-bounds
+/// `VarInitValue::Expr(ExprId(9999))` in a `StatementPlan`, and `VarBindingTarget` /
+/// `VarInitValue` convenience accessors stay consistent.
+#[test]
+fn test_aud_21_lowered_var_stmt_invariants() {
+    use dfdl_sir::semantic::expr_plan::{ExprId, VarSlot};
+    use dfdl_sir::semantic::validation::{LoweredVarStmt, VarBindingTarget, VarInitValue};
+    use dfdl_types::error::DFDLErrorKind;
+    use dfdl_types::QName;
+
+    let stmt_expr = LoweredVarStmt {
+        var_name: QName::local("v"),
+        target: VarBindingTarget::Slot(VarSlot(3)),
+        init: VarInitValue::Expr(ExprId(9999)),
+        source_line: None,
+    };
+    assert_eq!(stmt_expr.slot(), Some(VarSlot(3)));
+    assert_eq!(stmt_expr.expr_id(), Some(ExprId(9999)));
+    assert_eq!(stmt_expr.literal_value(), None);
+
+    let stmt_lit = LoweredVarStmt {
+        var_name: QName::local("w"),
+        target: VarBindingTarget::DynamicByName,
+        init: VarInitValue::Literal(alloc::string::String::from("abc")),
+        source_line: Some(7),
+    };
+    assert_eq!(stmt_lit.slot(), None);
+    assert_eq!(stmt_lit.expr_id(), None);
+    assert_eq!(stmt_lit.literal_value(), Some("abc"));
+
+    let mut props = ResolvedProperties {
+        representation: Representation::Binary,
+        length_kind: LengthKind::Explicit,
+        length_prop: Some(DfdlProp::Constant(1)),
+        ..Default::default()
+    };
+    props.set_variables_compiled.push((
+        QName::local("v"),
+        Some(dfdl_core::expr::parse_expr("1 + 2").unwrap()),
+        alloc::string::String::from("{ 1 + 2 }"),
+    ));
+    let mut vars = dfdl_core::expr::variables::VariableMap::new();
+    vars.define_variable(QName::local("v"), DfdlSimpleType::Int, None);
+    let elem = simple_elem_term(
+        0,
+        "x",
+        DfdlSimpleType::UnsignedByte,
+        1,
+        Some(1),
+        false,
+        props,
+    );
+    let sem = super::lower_with_context(NodeId(0), &[elem], &vars);
+    let sp = sem.statement_plan(NodeId(0)).unwrap();
+    let set_vars = sp.set_vars.as_deref().unwrap();
+    assert!(matches!(set_vars[0].target, VarBindingTarget::Slot(_)));
+    assert!(matches!(set_vars[0].init, VarInitValue::Expr(_)));
+    assert!(sem.verify_self_invariants().is_ok());
+
+    // Mutate pooled `StatementPlan` directly to inject an out-of-bounds `ExprId(9999)`
+    // and verify `verify_self_invariants()` rejects it as `InternalInvariant`.
+    assert!(sem.expr_entry(ExprId(9999)).is_none());
+    let mut bad = sem;
+    bad.mutate_statement_plan_for_test(NodeId(0), |plan| {
+        if let Some(ref mut svs) = plan.set_vars {
+            svs[0].init = VarInitValue::Expr(ExprId(9999));
+        }
+    });
     assert_eq!(
         bad.verify_self_invariants().unwrap_err().kind,
         DFDLErrorKind::InternalInvariant

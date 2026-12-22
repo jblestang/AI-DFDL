@@ -69,8 +69,8 @@ pub fn try_remap_raw_chars_to_pua(text: &str) -> DFDLResult<String> {
 
 /// Remaps characters disallowed in XML 1.0 Infosets to Unicode PUA code points.
 ///
-/// Uses fallible allocation internally and truncates cleanly rather than panicking on OOM;
-/// callers requiring explicit error propagation should use [`try_remap_raw_chars_to_pua`].
+/// **Warning:** On OOM this infallible wrapper truncates silently rather than panicking.
+/// Production code returning `DFDLResult` MUST use [`try_remap_raw_chars_to_pua`] (`AUD-17`).
 pub fn remap_raw_chars_to_pua(text: &str) -> String {
     let mut out = String::new();
     let _ = out.try_reserve(text.len());
@@ -118,6 +118,9 @@ pub fn try_remap_pua_to_raw_chars(text: &str) -> DFDLResult<String> {
 
 /// Remaps Unicode PUA code points strictly symmetric with [`remap_raw_chars_to_pua`] back to
 /// their raw control/non-character values without panicking on OOM.
+///
+/// **Warning:** On OOM this infallible wrapper truncates silently.
+/// Production code returning `DFDLResult` MUST use [`try_remap_pua_to_raw_chars`] (`AUD-17`).
 ///
 /// Reverses **only** `U+E000..=U+E008`, `U+E00B..=U+E00C`, `U+E00E..=U+E01F`,
 /// `U+F0FE`, and `U+F0FF`. Legal XML 1.0 characters (`U+E009`, `U+E00A`, `U+E00D`,
@@ -173,6 +176,9 @@ pub fn try_remap_pua_to_raw_chars_legacy(text: &str) -> DFDLResult<String> {
 }
 
 /// Legacy inverse PUA mapping for Apache Daffodil TDML fixtures without panicking on OOM.
+///
+/// **Warning:** On OOM this infallible wrapper truncates silently.
+/// Production code returning `DFDLResult` MUST use [`try_remap_pua_to_raw_chars_legacy`] (`AUD-17`).
 pub fn remap_pua_to_raw_chars_legacy(text: &str) -> String {
     let mut out = String::new();
     let _ = out.try_reserve(text.len());

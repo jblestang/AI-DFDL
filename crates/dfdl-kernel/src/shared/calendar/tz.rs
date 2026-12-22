@@ -417,8 +417,27 @@ pub fn effective_tz_offset_minutes_at_hms(
                 let m8 = i8::try_from(month.clamp(1, 12)).unwrap_or(1);
                 let d8 = i8::try_from(day.clamp(1, 31)).unwrap_or(1);
                 // When DST observation is disabled, return the historical/modern standard offset.
+                // Map out-of-range years to a leap/non-leap representative inside `1900..=2100`
+                // so Feb 29 on proleptic Gregorian leap years (e.g., 1896, 2400) does not fail
+                // `Date::new` on non-leap `1900`/`2100` and silently return `+00:00` (`AUD-09`).
                 if !observe_dst {
-                    let y_std = i16::try_from(year.clamp(1900, 2100)).unwrap_or(2020);
+                    let is_leap = (year.rem_euclid(4) == 0 && year.rem_euclid(100) != 0)
+                        || year.rem_euclid(400) == 0;
+                    let y_std = if year < 1900 {
+                        if is_leap {
+                            1904
+                        } else {
+                            1901
+                        }
+                    } else if year > 2100 {
+                        if is_leap {
+                            2096
+                        } else {
+                            2099
+                        }
+                    } else {
+                        i16::try_from(year).unwrap_or(2020)
+                    };
                     return Some(iana_standard_offset_minutes_at(&tz, y_std, m8, d8));
                 }
                 // Guard `jiff`'s `-9999..=9999` year limit; out-of-range years use modern standard time.
@@ -826,5 +845,35 @@ mod tests {
         }
         assert!(lookup_bundled_iana("America/New_York").is_some());
         assert!(lookup_bundled_iana("Etc/GMT+5").is_some());
+    }
+
+    /// Verifies `AUD-09`: out-of-range leap years (1896, 2400) preserve their standard UTC offset
+    /// on Feb 29 when `calendarObserveDST="no"` instead of clamping to non-leap 1900/2100.
+    #[test]
+    fn test_aud09_leap_year_standard_offset_outside_1900_2100() {
+        let ny_1896 = CivilDateTime {
+            year: 1896,
+            month: 2,
+            day: 29,
+            hour: 12,
+            minute: 0,
+            second: 0,
+        };
+        let ny_2400 = CivilDateTime {
+            year: 2400,
+            month: 2,
+            day: 29,
+            hour: 12,
+            minute: 0,
+            second: 0,
+        };
+        assert_eq!(
+            effective_tz_offset_minutes_at_hms("America/New_York", ny_1896, false, false),
+            Some(-300)
+        );
+        assert_eq!(
+            effective_tz_offset_minutes_at_hms("America/New_York", ny_2400, false, false),
+            Some(-300)
+        );
     }
 }

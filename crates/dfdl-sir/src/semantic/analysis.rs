@@ -367,7 +367,6 @@ impl TermAnalysis {
     /// # Returns
     ///
     /// A populated `TermAnalysis` record.
-    /// Parameters bundle for [`TermAnalysis::from_spec`] / [`TermAnalysis::new`].
     #[must_use]
     pub const fn from_parts(parts: TermAnalysisParts) -> Self {
         Self {

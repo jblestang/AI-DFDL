@@ -89,19 +89,19 @@ pub const MAX_COMPILE_FIXED_POINT_ITERS: usize = 1_024;
 /// referenced through many distinct enclosing element stacks.
 pub const MAX_COMPILE_NODE_CONTEXTS: usize = 16;
 
-/// Default maximum property bindings permitted in a single [`PropertyStore`](crate::expr::PropertyStore).
+/// Default maximum property bindings permitted in a single `PropertyStore`.
 ///
 /// Bounds the number of resolved DFDL property entries stored per compiled schema
 /// when no explicit override is configured.
 pub const MAX_COMPILE_PROPERTY_BINDINGS: usize = 16_384;
 
-/// Maximum flattened scalar steps allowed inside a single [`FixedBinarySequencePlan`](crate::schema::semantic::FixedBinarySequencePlan) (`W05`).
+/// Maximum flattened scalar steps allowed inside a single `FixedBinarySequencePlan` (`W05`).
 ///
 /// Caps per-sequence unrolled binary-field fast-path expansion so nested fixed-width
 /// sequences with exponential group reuse fall back cleanly rather than blowing up plan size.
 pub const MAX_FIXED_BINARY_STEPS_PER_PLAN: usize = 512;
 
-/// Aggregate cap on expanded [`FixedBinaryFieldStep`](crate::schema::semantic::FixedBinaryFieldStep) entries across one compiled schema (`W05`).
+/// Aggregate cap on expanded `FixedBinaryFieldStep` entries across one compiled schema (`W05`).
 ///
 /// Enforced as a schema-wide decrementing budget during sequence lowering so total
 /// fast-path binary step allocations remain strictly bounded across all sequences.

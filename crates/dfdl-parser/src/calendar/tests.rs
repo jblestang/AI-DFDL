@@ -3736,3 +3736,66 @@ fn test_bcd_hhmmss_fast_path_with_calendar_language() {
         .unwrap_err();
     assert_eq!(err.kind, DFDLErrorKind::SchemaDefinition);
 }
+
+/// Verifies binary calendar out-of-range year (`<= 0` or `> 9999`) returns fatal
+/// `DFDLErrorKind::ImplementationLimit` with `DFDLErrorCode::TunableLimitExceeded`
+/// matching text calendar error classification (`AUD-17`).
+#[test]
+fn test_aud17_binary_calendar_year_bounds_implementation_limit() {
+    use crate::ParserEngine;
+    use dfdl_core::error::DFDLErrorKind;
+    use dfdl_core::io::bitstream::BitReader;
+    use dfdl_core::io::source::SliceByteSource;
+    use dfdl_core::io::traits::{BitOrder, ByteOrder};
+    use dfdl_core::types::QName;
+    use dfdl_hir::builder::SchemaBuilder;
+    use dfdl_hir::ir::{
+        CalendarProperties, CompiledElement, CompiledType, LengthKind, Representation,
+        ResolvedProperties, TermKind,
+    };
+    // Epoch 0001-01-01T00:00:00Z minus 86400s (in ms) lands in year 0 (below minValidYear = 1).
+    let mut b = SchemaBuilder::new();
+    let props = ResolvedProperties {
+        representation: Representation::Binary,
+        calendar: Some(alloc::boxed::Box::new(CalendarProperties {
+            binary_calendar_rep: dfdl_hir::ir::BinaryCalendarRep::BinaryMilliseconds,
+            binary_calendar_epoch: Some(String::from("0001-01-01T00:00:00+00:00")),
+            ..Default::default()
+        })),
+        length_kind: LengthKind::Explicit,
+        length_units: dfdl_hir::ir::LengthUnits::Bytes,
+        length: Some(8),
+        ..Default::default()
+    };
+    let r = b
+        .add_term_with_props(
+            QName::local("dt"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("dt"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::DateTime),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            props,
+        )
+        .unwrap();
+    b.set_root(r);
+    let bin_sch = b.build_semantic().unwrap();
+    let neg_day_ms: i64 = -86_400_000;
+    let bytes = neg_day_ms.to_be_bytes();
+    let mut rd2 = BitReader::new(
+        SliceByteSource::new(&bytes),
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    let err = ParserEngine::new(&bin_sch, &mut rd2)
+        .parse_document()
+        .unwrap_err();
+    assert_eq!(err.kind, DFDLErrorKind::ImplementationLimit);
+    assert_eq!(
+        err.code,
+        Some(dfdl_core::error::DFDLErrorCode::TunableLimitExceeded)
+    );
+}

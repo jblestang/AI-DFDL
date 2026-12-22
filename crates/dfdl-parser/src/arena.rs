@@ -460,11 +460,25 @@ pub fn parse_into_arena<B: ByteSource, S: AsRef<SemanticSchema> + ?Sized>(
     reader: &mut BitReader<B>,
     arena: &mut InfosetArena,
 ) -> DFDLResult<()> {
+    parse_into_arena_with_reference_year(schema, reader, arena, None)
+}
+
+/// Like [`parse_into_arena`], propagating an explicit deterministic `reference_year` for
+/// DFDL 1.0 §13.11 `dfdl:calendarCenturyStart` two-digit year resolution (`AUD-10`).
+pub fn parse_into_arena_with_reference_year<B: ByteSource, S: AsRef<SemanticSchema> + ?Sized>(
+    schema: &S,
+    reader: &mut BitReader<B>,
+    arena: &mut InfosetArena,
+    reference_year: Option<i32>,
+) -> DFDLResult<()> {
     let schema = schema.as_ref();
     // Delegate ineligible schemas to `ParserEngine` so general features work transparently.
     if !schema_supports_direct_arena(schema) {
         // Construct an ephemeral engine over `&mut BitReader<B>` and enforce strict validation.
         let mut engine = ParserEngine::new(schema, reader);
+        if let Some(y) = reference_year {
+            engine.set_reference_year(Some(y));
+        }
         return engine.parse_into_arena_checked(arena);
     }
 
@@ -482,11 +496,11 @@ pub fn parse_into_arena<B: ByteSource, S: AsRef<SemanticSchema> + ?Sized>(
         force_general_exec: false,
         // Stateless API has no dynamic `ParserEngine` calendar overrides.
         has_calendar_overrides: false,
-        has_reference_year: false,
+        has_reference_year: reference_year.is_some(),
         // Enforce default nesting-depth cap symmetrically with `ParserEngine` (`AUD-F05`).
         current_nesting_depth: 0,
         max_nesting_depth: u16::try_from(default_limits.max_nesting_depth).unwrap_or(u16::MAX),
-        reference_year: 0,
+        reference_year: reference_year.unwrap_or(0),
         fused_sequence_hits: 0,
         // Stateless entry point runs without validation overhead (`ValidationMode::Off`).
         validation: None,
@@ -965,25 +979,23 @@ impl<'a, 'v, B: ByteSource + ?Sized> DirectArenaParser<'a, 'v, B> {
                 len = 1;
                 // Determine expected UTF-8 character byte width from RFC 3629 leading-byte prefixes;
                 // single-byte encodings (`US-ASCII`, `ISO-8859-1`) always need exactly 1 byte.
-                let need = if matches!(enc, dfdl_core::encoding::EncodingKind::Utf8) {
-                    if lead < 0x80 {
-                        1
-                    } else if (lead & 0xE0) == 0xC0 {
-                        2
-                    } else if (lead & 0xF0) == 0xE0 {
-                        3
-                    } else if (lead & 0xF8) == 0xF0 {
-                        4
-                    } else {
-                        1
-                    }
+                let need = if enc.is_utf8() {
+                    dfdl_core::encoding::utf8_sequence_len(lead)
                 } else {
                     1
                 };
                 // Peek continuation bytes without consuming past EOF or exceeding the 4-byte stack buffer.
                 while len < need && self.reader.available_bits() >= 8 {
                     if let (Ok(bx), Some(slot)) = (self.reader.read_bits(8), stack.get_mut(len)) {
-                        *slot = bx as u8;
+                        let byte = bx as u8;
+                        if !dfdl_core::encoding::utf8_is_valid_continuation(
+                            lead,
+                            len.saturating_sub(1),
+                            byte,
+                        ) {
+                            break;
+                        }
+                        *slot = byte;
                         len = len.saturating_add(1);
                     } else {
                         break;
@@ -3056,5 +3068,43 @@ mod tests {
     #[test]
     fn test_direct_arena_parser_size_within_64_bytes() {
         assert!(core::mem::size_of::<DirectArenaParser<'_, '_, SliceByteSource<'_>>>() <= 64);
+    }
+
+    /// Verifies `parse_into_arena_with_reference_year` parses an arena-eligible schema cleanly
+    /// while accepting an explicit deterministic reference year (`AUD-10`).
+    #[test]
+    fn test_aud10_parse_into_arena_with_reference_year() {
+        let mut sb = SchemaBuilder::new();
+        let p = ResolvedProperties {
+            representation: Representation::Binary,
+            length_kind: LengthKind::Implicit,
+            ..Default::default()
+        };
+        let root = sb
+            .add_term_with_props(
+                QName::local("num"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("num"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedByte),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                p,
+            )
+            .unwrap();
+        sb.set_root(root);
+        let schema = sb.build_semantic().unwrap();
+        let mut reader = BitReader::new(
+            SliceByteSource::new(&[0x2A]),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        let mut arena = InfosetArena::new();
+        crate::parse_into_arena_with_reference_year(&schema, &mut reader, &mut arena, Some(2006))
+            .unwrap();
+        let doc = arena.to_document().unwrap();
+        assert_eq!(doc.total_nodes, 1);
     }
 }

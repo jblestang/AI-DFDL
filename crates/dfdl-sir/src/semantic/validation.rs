@@ -30,11 +30,10 @@
 //!   pool on `SemanticSchema` indexed by `StatementPlanId` (`u16`), while the 1-byte
 //!   `StatementFlags` bitmask lives inline on `SemanticTerm` for branch-free hot-path
 //!   queries without pool lookup.
-//! - **Two-phase variable & expression resolution**: `StatementPlan::from_term` lowers
-//!   statement structure from a single `CompiledTerm` with `slot: None` and
-//!   `expr_id: None` on `LoweredVarStmt` (plus `discriminator_expr: None` and empty
-//!   `assert_exprs`); a subsequent pass over `SemanticSchema` binds `VarSlot` and
-//!   `ExprId` handles across the schema's variable table and expression inventory.
+//! - **Single-pass variable & expression binding**: `StatementPlan` is lowered directly
+//!   from a `CompiledTerm` and its precomputed `TermExprPlan` with typed
+//!   `VarBindingTarget` and `VarInitValue` variants; `discriminator_expr` and `assert_exprs`
+//!   are populated immediately from the unified expression inventory.
 //! - **Shared diagnostic formatting**: `push_facet_validation_errors_with` and
 //!   `push_fixed_value_validation_error_with` are shared by both SIR (`ResolvedProperties`)
 //!   and HIR (`SemanticSchema`) to guarantee identical validation messages across layers.
@@ -59,9 +58,9 @@ use alloc::vec::Vec;
 use super::expr_plan::{ExprId, VarSlot};
 use crate::common::SimpleTypeFacets;
 use crate::types::{FailureType, NodeId, TestKind};
-use dfdl_types::error::{DFDLError, DFDLErrorKind};
-use dfdl_infoset::{DfdlSimpleType, DfdlValue};
 use dfdl_core::pattern::DfdlRegex;
+use dfdl_infoset::{DfdlSimpleType, DfdlValue};
+use dfdl_types::error::{DFDLError, DFDLErrorKind};
 use dfdl_types::types::QName;
 
 /// Diagnostic severity policy for validation constraint failures.
@@ -385,15 +384,34 @@ impl CompiledValidationPlan {
     }
 }
 
-/// Lowered `dfdl:setVariable` / `dfdl:newVariableInstance` descriptor carrying variable `QName`,
-/// pre-resolved `VarSlot`, initialization expression handle or literal, and XML source line.
+/// Target variable storage resolution for a lowered variable statement (`AUD-21`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum VarBindingTarget {
+    /// Resolved 0-based static variable table slot in `SemanticSchema`.
+    Slot(VarSlot),
+    /// No static table slot (e.g., predefined `$dfdl:*` or compat-mode QName fallback).
+    DynamicByName,
+}
+
+/// Mutually exclusive initializer payload for `dfdl:setVariable` / `dfdl:newVariableInstance` (`AUD-21`).
 ///
-/// Created by `StatementPlan::from_term` with `slot: None` and `expr_id: None`, then
-/// patched by `SemanticSchema` lowering once variable slots and expression inventory IDs
-/// are assigned. When initialized by a DFDL expression, `expr_id` is `Some` and
-/// `literal_value` is `None`; when initialized by a constant literal, `literal_value`
-/// is `Some` and `expr_id` is `None`; for `dfdl:newVariableInstance` without `defaultValue`,
-/// both `expr_id` and `literal_value` remain `None`.
+/// Prevents illegal states where both an expression handle and a literal string are populated.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VarInitValue {
+    /// No initializer (valid for `<dfdl:newVariableInstance>` without `defaultValue`).
+    None,
+    /// Constant literal value string.
+    Literal(String),
+    /// Precompiled `{ ... }` expression handle in `ExprInventory`.
+    Expr(ExprId),
+}
+
+/// Lowered `dfdl:setVariable` or `dfdl:newVariableInstance` descriptor carrying variable `QName`,
+/// typed storage target, mutually exclusive initializer, and optional XML source line.
+///
+/// Built in a single pass from `CompiledTerm` and its precomputed `TermExprPlan`. Uses
+/// [`VarBindingTarget`] and [`VarInitValue`] to prevent illegal combinations such as
+/// simultaneous literal and expression initializers.
 ///
 /// # Normative References
 ///
@@ -403,14 +421,44 @@ impl CompiledValidationPlan {
 pub struct LoweredVarStmt {
     /// Variable qualified name (`ref` attribute on the annotation) declared on the statement.
     pub var_name: QName,
-    /// Pre-resolved 0-based variable table slot when statically known in the schema's variable inventory.
-    pub slot: Option<VarSlot>,
-    /// Unified expression inventory handle when initialized by a precompiled `{ ... }` expression AST.
-    pub expr_id: Option<ExprId>,
-    /// Static literal value string when initialized by a constant literal (never set alongside `expr_id`).
-    pub literal_value: Option<String>,
+    /// Statically resolved variable slot or explicit dynamic-by-name fallback (`AUD-21`).
+    pub target: VarBindingTarget,
+    /// Mutually exclusive initializer (`None`, `Literal`, or `Expr`) (`AUD-21`).
+    pub init: VarInitValue,
     /// Optional 1-based XML source line number for schema/runtime error diagnostics.
     pub source_line: Option<usize>,
+}
+
+impl LoweredVarStmt {
+    /// Returns the statically resolved [`VarSlot`], or `None` for [`VarBindingTarget::DynamicByName`].
+    #[inline]
+    #[must_use]
+    pub const fn slot(&self) -> Option<VarSlot> {
+        match self.target {
+            VarBindingTarget::Slot(s) => Some(s),
+            VarBindingTarget::DynamicByName => None,
+        }
+    }
+
+    /// Returns the precompiled [`ExprId`] when `self.init` is [`VarInitValue::Expr`].
+    #[inline]
+    #[must_use]
+    pub const fn expr_id(&self) -> Option<ExprId> {
+        match self.init {
+            VarInitValue::Expr(eid) => Some(eid),
+            VarInitValue::None | VarInitValue::Literal(_) => None,
+        }
+    }
+
+    /// Returns the literal initializer slice when `self.init` is [`VarInitValue::Literal`].
+    #[inline]
+    #[must_use]
+    pub fn literal_value(&self) -> Option<&str> {
+        match self.init {
+            VarInitValue::Literal(ref s) => Some(s.as_str()),
+            VarInitValue::None | VarInitValue::Expr(_) => None,
+        }
+    }
 }
 
 /// Compact index into `SemanticSchema`'s deduplicated `StatementPlan` pool.

@@ -656,7 +656,9 @@ impl<'a> UnparserEngine<'a> {
                     .diagnostics
                     .errors_dropped
                     .saturating_add(sub.diagnostics.errors_dropped);
-                self.diagnostics.warnings.extend(core::mem::take(&mut sub.diagnostics.warnings));
+                self.diagnostics
+                    .warnings
+                    .extend(core::mem::take(&mut sub.diagnostics.warnings));
                 self.fused_telemetry.hits = self
                     .fused_telemetry
                     .hits
@@ -1043,7 +1045,9 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
             ));
         };
         // Skip zero-byte writes when the element has no initiator.
+        // Enforce 8-bit Mandatory Text Alignment before static ASCII initiators (`AUD-02`).
         if !lit.is_empty() {
+            self.arena_align_writer(8, term.framing.fill_byte)?;
             self.writer.write_bytes(lit)?;
         }
         Ok(())
@@ -1748,15 +1752,102 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                 ),
             ));
         }
-        // Require a materialized scalar `ArenaValue`; reject `Absent`/`Nil`/`Complex`.
-        let ArenaElementState::Value(av) = node.state else {
-            return Err(DFDLError::new(
-                DFDLErrorKind::Unparse,
-                &alloc::format!(
-                    "Unparse Error: Element '{}' has no scalar value",
-                    term.name.local_name
-                ),
-            ));
+        // Handle `ArenaElementState::Empty` for `xs:string` and `xs:hexBinary` identically to
+        // general unparsing (`AUD-02`); reject `Absent`/`Nil`/`NoValue` on scalar positions.
+        let av = match node.state {
+            ArenaElementState::Value(av) => av,
+            ArenaElementState::Empty => {
+                return match *codec {
+                    PhysicalCodecPlan::BinaryHex {
+                        explicit_bits: Some(bits),
+                        ..
+                    } => {
+                        let expected_bytes = bits / 8;
+                        if let Some(max_hex) = self.schema.max_hex_binary_length_in_bytes() {
+                            if expected_bytes > max_hex {
+                                return Err(DFDLError::new_static(
+                                    DFDLErrorKind::ImplementationLimit,
+                                    "Implementation Limit: hexBinary length exceeds max_hex_binary_length_in_bytes",
+                                ));
+                            }
+                        }
+                        self.arena_apply_left_framing(
+                            term.framing.alignment_bits,
+                            term.framing.fill_byte,
+                            term.framing.bit_order,
+                        )?;
+                        self.arena_write_initiator(term)?;
+                        let fb = term.framing.fill_byte;
+                        let pad_buf = [fb; 64];
+                        let mut rem = expected_bytes;
+                        while rem > 0 {
+                            let chunk = rem.min(pad_buf.len());
+                            if let Some(slice) = pad_buf.get(..chunk) {
+                                self.writer.write_bytes(slice)?;
+                            }
+                            rem = rem.saturating_sub(chunk);
+                        }
+                        Ok(())
+                    }
+                    PhysicalCodecPlan::TextString {
+                        fixed_bit_length: Some(bits),
+                        ..
+                    } => {
+                        let len_usize = bits / 8;
+                        self.arena_apply_left_framing(
+                            term.framing.alignment_bits,
+                            term.framing.fill_byte,
+                            term.framing.bit_order,
+                        )?;
+                        self.arena_align_writer(8, term.framing.fill_byte)?;
+                        self.arena_write_initiator(term)?;
+                        let tf = term.text_format(self.schema);
+                        let (pad_byte, justification) = match (term.framing.text_pad_kind, tf) {
+                            (TextPadKind::PadChar, Some(t)) => (
+                                decode_single_ascii_pad_byte(&t.text_pad_char),
+                                t.text_string_justification,
+                            ),
+                            (TextPadKind::PadChar, None) => (Some(b' '), TextJustification::Left),
+                            _ => (Some(term.framing.fill_byte), TextJustification::Left),
+                        };
+                        let mut stack = [0u8; 64];
+                        if let Some(dst) = stack.get_mut(..len_usize) {
+                            if !encode_fixed_ascii_padded(dst, "", pad_byte, justification) {
+                                return Err(DFDLError::new_static(
+                                    DFDLErrorKind::Unparse,
+                                    "Unparse Error: ASCII string length/padding mismatch",
+                                ));
+                            }
+                            self.writer.write_bytes(dst)
+                        } else {
+                            let mut heap = alloc::vec![0u8; len_usize];
+                            if !encode_fixed_ascii_padded(&mut heap, "", pad_byte, justification) {
+                                return Err(DFDLError::new_static(
+                                    DFDLErrorKind::Unparse,
+                                    "Unparse Error: ASCII string length/padding mismatch",
+                                ));
+                            }
+                            self.writer.write_bytes(&heap)
+                        }
+                    }
+                    _ => Err(DFDLError::new(
+                        DFDLErrorKind::Unparse,
+                        &alloc::format!(
+                            "Unparse Error: Element '{}' has no scalar value",
+                            term.name.local_name
+                        ),
+                    )),
+                };
+            }
+            _ => {
+                return Err(DFDLError::new(
+                    DFDLErrorKind::Unparse,
+                    &alloc::format!(
+                        "Unparse Error: Element '{}' has no scalar value",
+                        term.name.local_name
+                    ),
+                ));
+            }
         };
         self.arena_encode_simple_element_value(term, codec, arena, av)
     }
@@ -1957,6 +2048,15 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                 let raw = arena.bytes_span(span);
                 // Explicit `xs:hexBinary` pads short values with `fillByte` and rejects overlong values.
                 let expected_bytes = bits / 8;
+                // Enforce `max_hex_binary_length_in_bytes` consistently with general unparsing (`AUD-02`).
+                if let Some(max_hex) = self.schema.max_hex_binary_length_in_bytes() {
+                    if expected_bytes > max_hex || raw.len() > max_hex {
+                        return Err(DFDLError::new_static(
+                            DFDLErrorKind::ImplementationLimit,
+                            "Implementation Limit: hexBinary length exceeds max_hex_binary_length_in_bytes",
+                        ));
+                    }
+                }
                 if raw.len() > expected_bytes {
                     return Err(err_mismatch("Unparse Error: hexBinary length mismatch"));
                 }
@@ -2425,8 +2525,8 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                         "Fixed ASCII length exceeds usize",
                     ));
                 };
-                // Fast zero-copy path when exact-length ASCII string requires no padding.
-                if s.len() == len_usize {
+                // Fast zero-copy path when exact-length pure-ASCII string requires no padding (`AUD-02`).
+                if s.len() == len_usize && s.is_ascii() {
                     return self.writer.write_bytes(s.as_bytes());
                 }
                 // Pad into a 64-byte stack buffer when small; allocate only for longer fields.
@@ -2606,6 +2706,9 @@ fn extract_arena_scalar(node: &ArenaNode, expected_name: &QName) -> DFDLResult<A
 fn arena_int_for_simple_type(av: ArenaValue, st: DfdlSimpleType, bits: usize) -> Option<u64> {
     // Check signed two's-complement range in `i128` to avoid overflow when `bits == 64`.
     let fits_signed = |v: i128| -> bool {
+        if bits == 0 {
+            return false;
+        }
         // All 8..=64-bit signed values fit in `>= 64` wire bits.
         if bits >= 64 {
             return true;
@@ -2617,8 +2720,12 @@ fn arena_int_for_simple_type(av: ArenaValue, st: DfdlSimpleType, bits: usize) ->
         v >= 0i128.saturating_sub(half) && v <= half.saturating_sub(1)
     };
     // Check unsigned range `[0, 2^bits - 1]` for bit widths strictly below 64.
-    let fits_unsigned =
-        |v: u64| -> bool { bits >= 64 || v <= (1u64 << (bits as u32)).saturating_sub(1) };
+    let fits_unsigned = |v: u64| -> bool {
+        if bits == 0 {
+            return false;
+        }
+        bits >= 64 || v <= (1u64 << (bits as u32)).saturating_sub(1)
+    };
     match (st, av) {
         // Signed integer variants: sign-extend into `i64` then bit-cast to `u64`.
         (DfdlSimpleType::Byte, ArenaValue::Byte(v)) if fits_signed(i128::from(v)) => {

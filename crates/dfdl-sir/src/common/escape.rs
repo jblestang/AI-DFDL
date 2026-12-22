@@ -486,13 +486,22 @@ impl CompiledEscapeScheme {
                             let tail = matched_delim.get(first_ch.len_utf8()..).unwrap_or("");
                             let mut t_rest = tail;
                             while let Some(tc) = t_rest.chars().next() {
-                                if extra_escaped.contains(&tc) || t_rest.starts_with(escape_char) {
+                                if t_rest.starts_with(escape_char) {
+                                    // Escaping a literal `escapeCharacter` inside a delimiter tail
+                                    // requires `escapeEscapeCharacter` (`AUD-05`).
+                                    let Some(esc_prefix) = escape_escape else {
+                                        return Err(DFDLError::new_static(
+                                            DFDLErrorKind::Unparse,
+                                            "Unparse Error: Cannot escape dfdl:escapeCharacter when dfdl:escapeEscapeCharacter is not defined",
+                                        ));
+                                    };
+                                    result.push_str(esc_prefix);
                                     result.push_str(escape_char);
-                                    if t_rest.starts_with(escape_char) {
-                                        result.push_str(escape_char);
-                                        t_rest = t_rest.get(escape_char.len()..).unwrap_or("");
-                                        continue;
-                                    }
+                                    t_rest = t_rest.get(escape_char.len()..).unwrap_or("");
+                                    continue;
+                                }
+                                if extra_escaped.contains(&tc) {
+                                    result.push_str(escape_char);
                                 }
                                 result.push(tc);
                                 t_rest = t_rest.get(tc.len_utf8()..).unwrap_or("");
@@ -612,6 +621,24 @@ impl CompiledEscapeScheme {
                             rest = after_run;
                             continue;
                         }
+                        // Escape trailing `eec` runs even when `block_end` starts with `esc_prefix`
+                        // (e.g. `eec="\\"`, `block_end="\\\""`) so parsing recovers all `k` literals
+                        // without consuming the closing `block_end` (`AUD-05`).
+                        if block_end != esc_prefix && rest.starts_with(esc_prefix) {
+                            let mut eec_count: usize = 0;
+                            let mut after_run = rest;
+                            while let Some(next) = after_run.strip_prefix(esc_prefix) {
+                                eec_count = eec_count.saturating_add(1);
+                                after_run = next;
+                            }
+                            if after_run.is_empty() {
+                                // Trailing eec run immediately before closing block_end: emit 2*k eecs.
+                                for _ in 0..eec_count.saturating_mul(2) {
+                                    result.push_str(esc_prefix);
+                                }
+                                break;
+                            }
+                        }
                         if rest == esc_prefix {
                             // Escape a trailing escapeEscapeCharacter immediately before closing block_end.
                             result.push_str(esc_prefix);
@@ -704,5 +731,62 @@ mod aud020_escape_tests {
             )
             .expect("escape");
         assert_eq!(out, r"a\::\;b");
+    }
+
+    /// Verifies `Delimiters` policy escapes `escapeCharacter` inside a multi-char delimiter tail
+    /// using `eec + ec`, and rejects the case with `Unparse` error when `eec` is `None` (`AUD-05`).
+    #[test]
+    fn test_aud05_delimiters_tail_escape_char_requires_eec() {
+        let with_eec = CompiledEscapeScheme {
+            escape_kind: EscapeKind::EscapeCharacter,
+            escape_character: Some(alloc::string::String::from("\\")),
+            escape_escape_character: Some(alloc::string::String::from("!")),
+            escape_character_policy: EscapeCharacterPolicy::Delimiters,
+            ..Default::default()
+        };
+        let out = with_eec
+            .escape_text_with_encoding(
+                "a:\\b",
+                &EscapeTextOverrides::default(),
+                &[(":\\", false)],
+                None,
+            )
+            .expect("escape with eec");
+        assert_eq!(out, r"a\:!\b");
+
+        let without_eec = CompiledEscapeScheme {
+            escape_kind: EscapeKind::EscapeCharacter,
+            escape_character: Some(alloc::string::String::from("\\")),
+            escape_escape_character: None,
+            escape_character_policy: EscapeCharacterPolicy::Delimiters,
+            ..Default::default()
+        };
+        let err = without_eec
+            .escape_text_with_encoding(
+                "a:\\b",
+                &EscapeTextOverrides::default(),
+                &[(":\\", false)],
+                None,
+            )
+            .expect_err("escape without eec must fail");
+        assert_eq!(err.kind, DFDLErrorKind::Unparse);
+    }
+
+    /// Verifies `EscapeBlock` doubles trailing `eec` runs even when `block_end` starts with
+    /// `esc_prefix` (e.g. `eec="\\"`, `block_end="\\\""`) (`AUD-05`).
+    #[test]
+    fn test_aud05_escape_block_trailing_eec_when_block_end_shares_prefix() {
+        let scheme = CompiledEscapeScheme {
+            escape_kind: EscapeKind::EscapeBlock,
+            escape_block_start: Some(alloc::string::String::from("\"")),
+            escape_block_end: Some(alloc::string::String::from("\\\"")),
+            escape_escape_character: Some(alloc::string::String::from("\\")),
+            generate_escape_block: GenerateEscapeBlock::Always,
+            ..Default::default()
+        };
+        let out = scheme
+            .escape_text_with_encoding(r"abc\\", &EscapeTextOverrides::default(), &[], None)
+            .expect("escape block");
+        assert_eq!(out, "\"abc\\\\\\\\\\\"");
     }
 }

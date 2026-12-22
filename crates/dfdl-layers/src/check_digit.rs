@@ -108,13 +108,23 @@ fn parse_check_digit_length_val(v: &DfdlValue) -> Option<usize> {
 }
 
 /// Reads optional `checkDigit` `length` with full variable lifecycle validation.
+///
+/// Defaults to `10` only when the `length` variable is absent; explicit non-positive,
+/// non-numeric, or overflowing values fail with `DFDLErrorKind::Parse` (`AUD-14`).
 fn read_check_digit_length(
     variable_map: &dfdl_core::expr::variables::VariableMap,
     is_parsing: bool,
 ) -> DFDLResult<usize> {
     match variable_map.read_variable_opt("length", is_parsing)? {
         None => Ok(10),
-        Some(v) => Ok(parse_check_digit_length_val(&v).unwrap_or(10)),
+        Some(v) => parse_check_digit_length_val(&v).ok_or_else(|| {
+            DFDLError::new(
+                DFDLErrorKind::Parse,
+                &alloc::format!(
+                    "Parse Error: Invalid checkDigit layer length '{v}' (must be a positive integer)"
+                ),
+            )
+        }),
     }
 }
 
@@ -288,5 +298,20 @@ mod tests {
             vars.get_variable_qname(&cd_qname),
             Some(&DfdlValue::UnsignedShort(compute_check_digit(&ok_buf)))
         );
+    }
+
+    /// Verifies `read_check_digit_length` defaults to `10` when unset, while rejecting
+    /// explicit invalid values (`0`, `-1`) with `DFDLErrorKind::Parse` (`AUD-14`).
+    #[test]
+    fn test_aud14_check_digit_rejects_explicit_invalid_length() {
+        let unset = VariableMap::new();
+        assert_eq!(read_check_digit_length(&unset, true).ok(), Some(10));
+
+        for bad in [DfdlValue::Int(0), DfdlValue::Int(-1)] {
+            let mut vars = VariableMap::new();
+            vars.define_variable(QName::local("length"), DfdlSimpleType::Int, Some(bad));
+            let err = read_check_digit_length(&vars, true);
+            assert!(matches!(err, Err(ref e) if e.kind == DFDLErrorKind::Parse));
+        }
     }
 }

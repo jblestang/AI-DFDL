@@ -61,13 +61,13 @@
 extern crate alloc;
 
 /// DFDL annotation attribute and `<dfdl:property>` element extraction.
-pub mod annotation;
+pub(crate) mod annotation;
 /// Multi-stage XSD + DFDL compiler lowering schemas into `CompiledSchema` and `SemanticSchema`.
 pub mod compiler;
 /// External schema resolution traits, in-memory/caching adapters, and built-in Daffodil formats.
 pub mod resolver;
 /// Intermediate XSD Abstract Syntax Tree types and contiguous `XsdArena` term storage.
-pub mod xsd_ast;
+pub(crate) mod xsd_ast;
 
 /// Re-exports of the primary compiler entry point and validation policies.
 pub use compiler::{InvalidRestrictionPolicy, MissingPropertyPolicy, SchemaCompiler};

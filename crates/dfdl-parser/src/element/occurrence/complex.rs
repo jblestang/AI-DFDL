@@ -664,14 +664,21 @@ impl<'a> ParserEngine<'a> {
                     }
                 } else {
                     // Innermost failing complex element: prepend `Failed to populate <qname>`
-                    // and mark `with_populate_context()` so ancestors preserve this root message.
+                    // (adding `"Parse Error: "` only when `e.kind == Parse` so fatal errors are not
+                    // misleadingly prefixed, `AUD-19`) and mark `with_populate_context()`.
                     let qname = self.schema.format_element_qname(term, &term.name);
-                    let wrapped = e
-                        .wrap_message(alloc::format!(
+                    let wrapped_msg = if e.kind == DFDLErrorKind::Parse {
+                        alloc::format!(
                             "Parse Error: Failed to populate {}: {}{}",
                             qname, msg_str, shortage_suffix
-                        ))
-                        .with_populate_context();
+                        )
+                    } else {
+                        alloc::format!(
+                            "Failed to populate {}: {}{}",
+                            qname, msg_str, shortage_suffix
+                        )
+                    };
+                    let wrapped = e.wrap_message(wrapped_msg).with_populate_context();
                     // Attach `shortage_bits` when this level first detected an input shortfall.
                     if let Some(bits) = exp_opt {
                         wrapped.with_shortage_bits(bits)

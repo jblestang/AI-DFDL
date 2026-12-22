@@ -89,11 +89,10 @@ pub(super) fn tokenize_diag(pat: &str) -> Vec<(&str, Vec<DiagToken<'_>>)> {
     let mut out = Vec::new();
     // Bound Pest input length and call budget before parsing (`AUD-F09`).
     const MAX_PEST_INPUT_BYTES: usize = 65_536;
-    const PEST_CALL_LIMIT: usize = 100_000;
     if pat.len() > MAX_PEST_INPUT_BYTES {
         return out;
     }
-    pest::set_call_limit(core::num::NonZeroUsize::new(PEST_CALL_LIMIT));
+    dfdl_core::util::init_pest_call_limit();
     // Parse permissively; `diag_pattern` matches `SOI ~ ... ~ EOI` so failure is only defensive.
     let Ok(mut pairs) = NumberPatternPestParser::parse(Rule::diag_pattern, pat) else {
         return out;
@@ -660,14 +659,13 @@ pub(super) fn diagnose_invalid_pattern(pat: &str, is_zoned: bool) -> DFDLError {
 pub fn validate_zoned_pattern(pat: &str) -> DFDLResult<()> {
     // Bound Pest input length and call budget before parsing (`AUD-F09`).
     const MAX_PEST_INPUT_BYTES: usize = 65_536;
-    const PEST_CALL_LIMIT: usize = 100_000;
     if pat.len() > MAX_PEST_INPUT_BYTES {
         return Err(DFDLError::new_static(
             DFDLErrorKind::ImplementationLimit,
             "Implementation Limit: zoned textNumberPattern exceeds 65536 bytes",
         ));
     }
-    pest::set_call_limit(core::num::NonZeroUsize::new(PEST_CALL_LIMIT));
+    dfdl_core::util::init_pest_call_limit();
     // Fast path: pattern satisfies the strict `zoned_pattern` PEG rule.
     if NumberPatternPestParser::parse(Rule::zoned_pattern, pat).is_ok() {
         return Ok(());

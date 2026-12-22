@@ -422,11 +422,10 @@ impl CompiledZonedPattern {
     pub fn compile_optional(pat: &str) -> Option<Self> {
         // Bound Pest input length and call budget before parsing (`AUD-F09`).
         const MAX_PEST_INPUT_BYTES: usize = 65_536;
-        const PEST_CALL_LIMIT: usize = 100_000;
         if pat.len() > MAX_PEST_INPUT_BYTES {
             return None;
         }
-        pest::set_call_limit(core::num::NonZeroUsize::new(PEST_CALL_LIMIT));
+        dfdl_core::util::init_pest_call_limit();
         // Parse against the zoned subset; non-zoned patterns yield `None`.
         let mut pairs = NumberPatternPestParser::parse(Rule::zoned_pattern, pat).ok()?;
         let root = pairs.next()?;
@@ -924,14 +923,13 @@ impl CompiledNumberPattern {
     ) -> DFDLResult<Self> {
         // Bound Pest input length and call budget before parsing (`AUD-F09`).
         const MAX_PEST_INPUT_BYTES: usize = 65_536;
-        const PEST_CALL_LIMIT: usize = 100_000;
         if pat.len() > MAX_PEST_INPUT_BYTES {
             return Err(DFDLError::new_static(
                 DFDLErrorKind::ImplementationLimit,
                 "Implementation Limit: dfdl:textNumberPattern exceeds 65536 bytes",
             ));
         }
-        pest::set_call_limit(core::num::NonZeroUsize::new(PEST_CALL_LIMIT));
+        dfdl_core::util::init_pest_call_limit();
         // Attempt strict PEG grammar parse; branch to SDE diagnostics or lenient fallback on failure.
         let Ok(mut pairs) = NumberPatternPestParser::parse(Rule::strict_pattern, pat) else {
             return if validate {

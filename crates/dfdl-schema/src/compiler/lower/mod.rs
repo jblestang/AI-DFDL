@@ -444,7 +444,17 @@ impl SchemaCompiler<'_> {
                         collect_expr_vars(a, out);
                     }
                 }
-                // Literals and path expressions do not introduce variable dependencies.
+                // Recurse into path step predicate expressions (e.g. `../arr[$undef]`, `AUD-08`).
+                dfdl_core::expr::ExprAst::Path(path) => {
+                    for step in path.steps() {
+                        if let Some(ref pred_src) = step.predicate_expr {
+                            if let Ok(pred_ast) = dfdl_core::expr::parse_expr(pred_src) {
+                                collect_expr_vars(&pred_ast, out);
+                            }
+                        }
+                    }
+                }
+                // Literals do not introduce variable dependencies.
                 _ => {}
             }
         }
@@ -471,28 +481,45 @@ impl SchemaCompiler<'_> {
         ///   declarations win over outer schema bindings.
         /// - Variables declared with `namespace: None` only match unprefixed references
         ///   when no default namespace binding is active.
-        fn resolve_var_index(q: &QName, schema: &XsdSchema) -> Option<usize> {
-            // If prefix is present, resolve against root schema namespaces; fall back to schema
-            // variables matching that namespace and local name.
+        fn resolve_var_index(
+            q: &QName,
+            local_ns: &[(String, String)],
+            schema: &XsdSchema,
+        ) -> Option<usize> {
+            // Prefer the defining variable's own in-scope namespaces (imported schemas),
+            // then fall back to root schema namespaces (`AUD-08`).
             let resolved_ns = if let Some(ref pfx) = q.prefix {
-                schema
-                    .global_format
-                    .in_scope_namespaces()
+                local_ns
                     .iter()
                     .rfind(|(p, _)| p == pfx)
+                    .or_else(|| {
+                        schema
+                            .global_format
+                            .in_scope_namespaces()
+                            .iter()
+                            .rfind(|(p, _)| p == pfx)
+                    })
                     .map(|(_, uri)| uri.as_str())
                     .or(q.namespace.as_deref())
             } else {
                 // Unprefixed variable names inherit any explicit `q.namespace`, or else the
                 // innermost default (`""` prefix) namespace binding if declared.
-                q.namespace.as_deref().or_else(|| {
-                    schema
-                        .global_format
-                        .in_scope_namespaces()
-                        .iter()
-                        .rfind(|(p, _)| p.is_empty())
-                        .map(|(_, uri)| uri.as_str())
-                })
+                q.namespace
+                    .as_deref()
+                    .or_else(|| {
+                        local_ns
+                            .iter()
+                            .rfind(|(p, _)| p.is_empty())
+                            .map(|(_, uri)| uri.as_str())
+                    })
+                    .or_else(|| {
+                        schema
+                            .global_format
+                            .in_scope_namespaces()
+                            .iter()
+                            .rfind(|(p, _)| p.is_empty())
+                            .map(|(_, uri)| uri.as_str())
+                    })
             };
             // Match both namespace URI (or lack thereof) and local name.
             if let Some(ns) = resolved_ns {
@@ -583,7 +610,7 @@ impl SchemaCompiler<'_> {
             collect_expr_vars(&ast, &mut deps);
             // Recursively inspect every referenced variable in declaration order.
             for dep in deps {
-                let Some(dep_idx) = resolve_var_index(&dep, schema) else {
+                let Some(dep_idx) = resolve_var_index(&dep, &var_def.namespaces, schema) else {
                     let msg = alloc::format!(
                         "Schema Definition Error: Undefined variable '{}' referenced in defaultValue of variable '{}'",
                         dep.local_name, var_def.name.local_name
@@ -842,7 +869,7 @@ impl SchemaCompiler<'_> {
 
         // Phase 5: Validate variable references reachable from `root_elem` and check
         // duplicate definitions prioritized by reachability.
-        Self::validate_schema_var_refs(schema, root_elem)?;
+        Self::validate_schema_var_refs(schema, root_elem, self.disallow_extensions)?;
 
         if !schema.duplicate_defs.is_empty() {
             let reachable = Self::collect_reachable_def_names(schema, root_elem);

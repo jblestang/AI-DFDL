@@ -180,9 +180,19 @@ impl SchemaCompiler<'_> {
                     // neither rejected as unsupported XSD constructs nor misread as model groups.
                     let child_local = child_name.local_name.as_str();
                     let child_is_xsd = is_xsd_element_name(child_name, &schema.xsd_prefixes);
-                    // Skip all descendant elements while inside an `<xs:annotation>` subtree;
-                    // saturating arithmetic guards against counter overflow on deeply nested XML.
+                    // Inside `<xs:complexType><xs:annotation>`, reject misplaced DFDL annotations
+                    // per GFD.240 §6.2 Table 10 while continuing to skip `<xs:documentation>` (`AUD-08`).
                     if ct_ann_depth > 0 {
+                        if crate::annotation::is_dfdl_ns(
+                            child_name.namespace.as_deref(),
+                            child_name.prefix.as_deref(),
+                        ) {
+                            let msg = alloc::format!(
+                                "Schema Definition Error: DFDL annotation dfdl:{} is not allowed on xs:complexType",
+                                child_local
+                            );
+                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        }
                         ct_ann_depth = ct_ann_depth.saturating_add(1);
                         continue;
                     }

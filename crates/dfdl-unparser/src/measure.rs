@@ -973,8 +973,7 @@ fn measure_element_content_core(
                                     _ => {
                                         if eff_enc_ref.is_fixed_utf16(
                                             term.framing.utf16_width == Utf16Width::Fixed,
-                                        )
-                                        {
+                                        ) {
                                             esc_s.encode_utf16().count()
                                         } else {
                                             esc_s.chars().count()

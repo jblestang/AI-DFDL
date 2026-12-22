@@ -1950,17 +1950,31 @@ impl<'a> ParserEngine<'a> {
         let explicit_len = dynamic_len.unwrap_or(0);
         // Check for fixed sub-byte character width (e.g. 5/6/7-bit encodings).
         let eff_char_bits = self.eff_encoding_char_bits_sir(term);
-        let (is_utf8_enc, default_char_bits) = {
-            let enc = self.eff_encoding_ref_sir(term);
-            (
-                *enc == dfdl_core::encoding::EncodingKind::Utf8,
-                enc.char_bits(),
-            )
-        };
+        let eff_enc = self.eff_encoding_sir(term);
+        let utf16_var = term.framing.utf16_width == dfdl_sir::common::Utf16Width::Variable;
+        let is_utf8_enc = eff_enc == dfdl_core::encoding::EncodingKind::Utf8;
+        let default_char_bits = eff_enc.char_bits();
         // Sub-byte encoding fast path: decode `char_bits` at a time into Unicode scalars.
         if let Some(char_bits) = eff_char_bits.or(default_char_bits) {
-            let sub_byte_enc = self.eff_encoding_sir(term);
             let mut s = String::new();
+            let err_policy = term.framing.encoding_error_policy_error;
+            let mut push_sub_byte = |val: u64| -> DFDLResult<()> {
+                if err_policy {
+                    let Some(ch) = dfdl_core::encoding::decode_sub_byte_char_strict(val, eff_enc)
+                    else {
+                        return Err(DFDLError::new(
+                            DFDLErrorKind::Parse,
+                            &alloc::format!(
+                                "Parse Error: Unmapped sub-byte code {val} for encoding {eff_enc} with encodingErrorPolicy='error'"
+                            ),
+                        ));
+                    };
+                    s.push(ch);
+                } else {
+                    s.push(dfdl_core::encoding::decode_sub_byte_char(val, eff_enc));
+                }
+                Ok(())
+            };
             if let Some(l) = dynamic_len {
                 // Convert bit count into character count when `lengthUnits="bits"`.
                 let num_chars = match term.framing.length_units {
@@ -1970,13 +1984,13 @@ impl<'a> ParserEngine<'a> {
                 // Read and decode `num_chars` fixed-bit characters sequentially.
                 for _ in 0..num_chars {
                     let val = self.read_binary_bits(char_bits)?;
-                    s.push(dfdl_core::encoding::decode_sub_byte_char(val, sub_byte_enc));
+                    push_sub_byte(val)?;
                 }
             } else {
                 // Without explicit length, consume `char_bits`-wide characters until EOF.
                 while !self.reader.is_eof() {
                     if let Ok(val) = self.read_binary_bits(char_bits) {
-                        s.push(dfdl_core::encoding::decode_sub_byte_char(val, sub_byte_enc));
+                        push_sub_byte(val)?;
                     } else {
                         break;
                     }
@@ -1991,20 +2005,78 @@ impl<'a> ParserEngine<'a> {
             for _ in 0..explicit_len {
                 let lead = self.read_binary_bits(8)? as u8;
                 try_push(&mut bytes, lead)?;
-                // Classify UTF-8 continuation byte count from lead byte prefix bits (0, 1, 2, or 3).
-                let extra = match lead {
-                    0x00..=0x7F => 0,
-                    0xC0..=0xDF => 1,
-                    0xE0..=0xEF => 2,
-                    0xF0..=0xF7 => 3,
-                    // Unexpected continuation/invalid lead byte: let `decode_text_bytes` apply policy.
-                    _ => 0,
-                };
-                // Consume the remaining continuation bytes for multi-byte UTF-8 scalars.
-                for _ in 0..extra {
+                let extra = dfdl_core::encoding::utf8_sequence_len(lead).saturating_sub(1);
+                // Consume only valid continuation bytes, rolling back on truncated/invalid sequences.
+                for pos in 0..extra {
+                    if self.reader.available_bits() < 8 {
+                        break;
+                    }
+                    let cp_cont = self.reader.checkpoint();
+                    let b = self.read_binary_bits(8)? as u8;
+                    if !dfdl_core::encoding::utf8_is_valid_continuation(lead, pos, b) {
+                        let _ = self.reader.rollback(cp_cont);
+                        break;
+                    }
+                    try_push(&mut bytes, b)?;
+                }
+            }
+        } else if term.framing.length_units == LengthUnits::Characters
+            && matches!(
+                eff_enc,
+                dfdl_core::encoding::EncodingKind::Utf16Be
+                    | dfdl_core::encoding::EncodingKind::Utf16Le
+            )
+        {
+            // Fixed UTF-16 counts 16-bit code units; variable UTF-16 counts Unicode scalars (`AUD-06`).
+            let is_be = eff_enc == dfdl_core::encoding::EncodingKind::Utf16Be;
+            if !utf16_var {
+                for _ in 0..explicit_len.saturating_mul(2) {
                     let b = self.read_binary_bits(8)? as u8;
                     try_push(&mut bytes, b)?;
                 }
+            } else {
+                for _ in 0..explicit_len {
+                    let b0 = self.read_binary_bits(8)? as u8;
+                    let b1 = self.read_binary_bits(8)? as u8;
+                    try_push(&mut bytes, b0)?;
+                    try_push(&mut bytes, b1)?;
+                    let unit = if is_be {
+                        u16::from_be_bytes([b0, b1])
+                    } else {
+                        u16::from_le_bytes([b0, b1])
+                    };
+                    // High surrogate pairs with an immediately following low surrogate code unit.
+                    if (0xD800..=0xDBFF).contains(&unit) {
+                        let b2 = self.read_binary_bits(8)? as u8;
+                        let b3 = self.read_binary_bits(8)? as u8;
+                        try_push(&mut bytes, b2)?;
+                        try_push(&mut bytes, b3)?;
+                    }
+                }
+            }
+        } else if term.framing.length_units == LengthUnits::Characters
+            && matches!(
+                eff_enc,
+                dfdl_core::encoding::EncodingKind::Ucs2Be
+                    | dfdl_core::encoding::EncodingKind::Ucs2Le
+            )
+        {
+            // UCS-2 is strictly 2 bytes per character (`AUD-06`).
+            for _ in 0..explicit_len.saturating_mul(2) {
+                let b = self.read_binary_bits(8)? as u8;
+                try_push(&mut bytes, b)?;
+            }
+        } else if term.framing.length_units == LengthUnits::Characters
+            && matches!(
+                eff_enc,
+                dfdl_core::encoding::EncodingKind::Utf32Be
+                    | dfdl_core::encoding::EncodingKind::Utf32Le
+            )
+        {
+            // UTF-32 is strictly 4 bytes per character (`AUD-06`).
+            for _ in 0..explicit_len.saturating_mul(4) {
+                let b = self.read_binary_bits(8)? as u8;
+                try_push(&mut bytes, b)?;
             }
         } else if term.framing.length_units == LengthUnits::Bits {
             // Bit-measured string: pack 8-bit octets and MSB-align any trailing partial byte.
@@ -2025,14 +2097,26 @@ impl<'a> ParserEngine<'a> {
                 bits_left = bits_left.saturating_sub(chunk);
             }
         } else {
-            // Byte/non-UTF-8 character count: read `explicit_len` octets directly.
+            // Byte or single-byte character count: read `explicit_len` octets directly.
             for _ in 0..explicit_len {
                 let b = self.read_binary_bits(8)? as u8;
                 try_push(&mut bytes, b)?;
             }
         }
-        // Decode accumulated octets using the element's resolved character encoding.
-        let s = dfdl_core::encoding::decode_text_bytes(&bytes, self.eff_encoding_ref_sir(term))?;
+        // Enforce `encodingErrorPolicy="error"` consistently with text parsing (`AUD-06`).
+        if term.framing.encoding_error_policy_error
+            && dfdl_core::encoding::has_malformed_input_with_utf16_width(&bytes, eff_enc, utf16_var)
+        {
+            return Err(DFDLError::new(
+                DFDLErrorKind::Parse,
+                &alloc::format!(
+                    "Parse Error: Malformed input for encoding {eff_enc} with encodingErrorPolicy='error'"
+                ),
+            ));
+        }
+        // Decode accumulated octets honoring `utf16Width`.
+        let s =
+            dfdl_core::encoding::decode_text_bytes_with_utf16_width(&bytes, eff_enc, utf16_var)?;
         Ok(DfdlValue::String(s))
     }
 

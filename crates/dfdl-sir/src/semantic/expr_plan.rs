@@ -414,19 +414,14 @@ impl SuspensionPlanId {
 /// or a dynamic expression bound to an [`ExprId`] handle in `SemanticSchema::expr_inventory`.
 ///
 /// Replaces separate constant-value vs expression-string checks across `SemanticTerm` properties
-/// with a single discriminated representation.
-///
-/// # Edge Cases
-///
-/// `RuntimeValue::Dynamic(None)` occurs only when a term property is lowered standalone outside a
-/// full `SemanticSchema` (e.g., before inventory backpatching or in isolated unit tests).
+/// with a single discriminated representation whose dynamic variant always carries a bound
+/// [`ExprId`] by construction (`AUD-21`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RuntimeValue<T> {
     /// Static constant property value resolved entirely at schema compile time.
     Static(T),
-    /// Runtime-evaluated expression referencing [`ExprId`] in `SemanticSchema`
-    /// (`None` only when lowered standalone outside a `SemanticSchema`).
-    Dynamic(Option<ExprId>),
+    /// Runtime-evaluated expression referencing a concrete [`ExprId`] in `SemanticSchema`.
+    Dynamic(ExprId),
 }
 
 impl<T> RuntimeValue<T> {
@@ -479,12 +474,11 @@ impl<T> RuntimeValue<T> {
         }
     }
 
-    /// Returns the bound [`ExprId`] handle when this property is dynamic and bound.
+    /// Returns the bound [`ExprId`] handle when this property is dynamic.
     ///
     /// # Returns
     ///
-    /// `Some(ExprId)` for bound dynamic expressions; `None` for static constants or unbound
-    /// standalone dynamic placeholders.
+    /// `Some(ExprId)` for dynamic expressions; `None` for static constants.
     ///
     /// # Usage
     ///
@@ -495,22 +489,7 @@ impl<T> RuntimeValue<T> {
     pub const fn expr_id(&self) -> Option<ExprId> {
         match *self {
             Self::Static(_) => None,
-            Self::Dynamic(id) => id,
-        }
-    }
-
-    /// Binds `id` when this value is [`Self::Dynamic`].
-    ///
-    /// No-op when `self` is `RuntimeValue::Static`, preserving compile-time constants during
-    /// semantic lowering backpatching.
-    ///
-    /// # Arguments
-    ///
-    /// - `id`: Optional unified `ExprId` assigned during `SemanticSchema` expression inventory creation.
-    #[inline]
-    pub fn bind_expr_id(&mut self, id: Option<ExprId>) {
-        if let Self::Dynamic(ref mut slot) = *self {
-            *slot = id;
+            Self::Dynamic(id) => Some(id),
         }
     }
 }

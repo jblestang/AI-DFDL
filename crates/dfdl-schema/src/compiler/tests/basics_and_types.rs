@@ -198,12 +198,17 @@ fn test_compile_schema_with_group_ref_and_root() {
     let mut reader = XmlReader::with_limits(xml, compiler.limits);
     let mut resolver = |_loc: &str| -> Option<String> { None };
     let mut visited = Vec::new();
+    let mut total_bytes = xml.len();
+    let mut doc_state = super::super::schema_doc::SchemaDocState {
+        visited: &mut visited,
+        total_schema_bytes: &mut total_bytes,
+    };
     // Act: parse XML tokens into `XsdSchema` with default compiler limits.
     let xsd_schema = compiler
         .parse_schema_document_internal(
             &mut reader,
             &mut resolver,
-            &mut visited,
+            &mut doc_state,
             Some(xml),
             None,
             None,
@@ -3035,5 +3040,28 @@ fn test_aud018_schema_validation_and_variable_namespaces() {
             .get(idx)
             .and_then(|v| v.default_value.clone()),
         Some(dfdl_core::infoset::DfdlValue::Int(42))
+    );
+}
+
+/// Verifies `AUD-03`: `max_schema_bytes` is enforced cumulatively across `<xs:include>` / `<xs:import>`.
+#[test]
+fn test_aud03_cumulative_max_schema_bytes_enforced_on_include() {
+    let root_xsd = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+        <xs:include schemaLocation="part.dfdl.xsd"/>
+        <xs:element name="r" type="xs:int" dfdl:representation="binary"/>
+    </xs:schema>"#;
+    let part_xsd = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+        <!-- padding comment to push cumulative byte count past limit -->
+    </xs:schema>"#;
+    // Permit root alone, reject root + included document.
+    let compiler = SchemaCompiler::compat().with_max_schema_bytes(root_xsd.len() + 10);
+    let err = compiler
+        .compile_str_with_resolver(root_xsd, |loc: &str| {
+            (loc == "part.dfdl.xsd").then(|| String::from(part_xsd))
+        })
+        .unwrap_err();
+    assert_eq!(
+        err.kind,
+        dfdl_core::error::DFDLErrorKind::ImplementationLimit
     );
 }

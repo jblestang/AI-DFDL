@@ -160,7 +160,9 @@ pub fn verify_invariants(schema: &SemanticSchema, terms: &[CompiledTerm]) -> DFD
             }
         }
         // Verify statement flags, assert/discriminator payloads, and namespace bindings.
-        let expected_stmts = validation::statement_plan_from_term(term);
+        let empty_ep = TermExprPlan::EMPTY;
+        let ep = schema.expr_plan(sem_term.id).unwrap_or(&empty_ep);
+        let expected_stmts = validation::statement_plan_from_term(term, ep);
         let Some(sem_stmts) = schema.statement_plan(sem_term.id) else {
             return missing("Internal SIR invariant error: out-of-bounds StatementPlanId handle");
         };

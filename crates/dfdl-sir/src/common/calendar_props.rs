@@ -23,8 +23,8 @@ extern crate alloc;
 
 use pest::Parser;
 
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_infoset::iso_calendar::{days_in_month, is_valid_tz_hm_range};
+use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 
 /// Private Pest parser wrapper generated from `common/calendar_props.pest`.
 ///
@@ -1017,11 +1017,10 @@ pub fn validate_calendar_time_zone(tz: &str) -> DFDLResult<()> {
 pub fn is_valid_xs_date_time_epoch(s: &str) -> bool {
     // Bound Pest input length and call budget before parsing (`AUD-F09`).
     const MAX_PEST_INPUT_BYTES: usize = 65_536;
-    const PEST_CALL_LIMIT: usize = 100_000;
     if s.len() > MAX_PEST_INPUT_BYTES {
         return false;
     }
-    pest::set_call_limit(core::num::NonZeroUsize::new(PEST_CALL_LIMIT));
+    dfdl_core::util::init_pest_call_limit();
     // Parse against the strict Pest `xs_date_time` PEG rule (`SOI` to `EOI`).
     let Ok(mut pairs) = CalendarPropsPestParser::parse(Rule::xs_date_time, s) else {
         return false;

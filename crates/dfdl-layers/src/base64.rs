@@ -147,8 +147,23 @@ pub fn decode_base64_mime_checked(input: &[u8], max_bytes: usize) -> DFDLResult<
             let d0 = quantum.first().copied().unwrap_or(0) as u32;
             let d1 = quantum.get(1).copied().unwrap_or(0) as u32;
             let out_len = if quantum.get(2).copied() == Some(0xFE) {
+                // RFC 4648 §3.5: non-zero trailing pad bits in `xx==` are invalid (`AUD-20`).
+                if (d1 & 0x0F) != 0 {
+                    return Err(DFDLError::new_static(
+                        DFDLErrorKind::Parse,
+                        "Parse Error: Non-zero Base64 trailing padding bits (RFC 4648 §3.5)",
+                    ));
+                }
                 1
             } else {
+                let d2 = quantum.get(2).copied().unwrap_or(0) as u32;
+                // RFC 4648 §3.5: non-zero trailing pad bits in `xxx=` are invalid (`AUD-20`).
+                if (d2 & 0x03) != 0 {
+                    return Err(DFDLError::new_static(
+                        DFDLErrorKind::Parse,
+                        "Parse Error: Non-zero Base64 trailing padding bits (RFC 4648 §3.5)",
+                    ));
+                }
                 2
             };
             // Enforce decoded byte limit and reserve fallibly before pushing final partial quantum bytes.
@@ -498,5 +513,29 @@ mod tests {
             }
         };
         assert_eq!(encoded.len(), encoded.capacity());
+    }
+
+    /// Verifies `base64_MIME` strictly rejects non-zero trailing padding bits per RFC 4648 §3.5 (`AUD-20`).
+    #[test]
+    fn test_aud20_base64_rejects_nonzero_trailing_pad_bits() {
+        // `AB==`: second char 'B' (1) has non-zero low 4 bits (`0x01`).
+        assert!(matches!(
+            decode_base64_mime_checked(b"AB==", 64),
+            Err(ref e) if e.kind == DFDLErrorKind::Parse
+        ));
+        // `AAB=`: third char 'B' (1) has non-zero low 2 bits (`0x01`).
+        assert!(matches!(
+            decode_base64_mime_checked(b"AAB=", 64),
+            Err(ref e) if e.kind == DFDLErrorKind::Parse
+        ));
+        // Canonical zero pad bits (`AA==`, `AAA=`) succeed.
+        assert_eq!(
+            decode_base64_mime_checked(b"AA==", 64).ok().map(|v| v.0),
+            Some(alloc::vec![0])
+        );
+        assert_eq!(
+            decode_base64_mime_checked(b"AAA=", 64).ok().map(|v| v.0),
+            Some(alloc::vec![0, 0])
+        );
     }
 }

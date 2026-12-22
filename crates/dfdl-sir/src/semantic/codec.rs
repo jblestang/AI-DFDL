@@ -10,10 +10,9 @@
 //! resolution from execution:
 //! 1. Property classification runs via `PhysicalCodecPlan::from_simple_type` (or the narrower
 //!    `from_wire_simple_type`, `from_binary_simple_type`, and `from_text_simple_type` entry points).
-//!    Dynamic DFDL expressions are initially marked `RuntimeValue::Dynamic(None)`.
-//! 2. Expression lowering populates a `TermExprPlan`, after which
-//!    `PhysicalCodecPlan::bind_expr_ids` links each `Dynamic` slot to its concrete `ExprId`.
-//! 3. Execution backends pattern-match directly on `PhysicalCodecPlan` instead of re-evaluating
+//!    Dynamic DFDL expressions are resolved directly to `RuntimeValue::Dynamic(expr_id)` from the
+//!    precomputed `TermExprPlan`.
+//! 2. Execution backends pattern-match directly on `PhysicalCodecPlan` instead of re-evaluating
 //!    `dfdl:representation`, `dfdl:lengthKind`, `dfdl:binaryNumberRep`, or `dfdl:encoding` rules
 //!    on every element occurrence.
 //!
@@ -38,14 +37,14 @@
 extern crate alloc;
 use alloc::boxed::Box;
 
-use super::expr_plan::{RuntimeValue, TermExprPlan};
+use super::expr_plan::RuntimeValue;
 use crate::types::{
     BinaryBooleanRep, BinaryCalendarRep, BinaryFloatRep, LengthKind, LengthUnits, Representation,
     TextNumberRep, TextTrimKind,
 };
 use dfdl_core::encoding::EncodingKind;
-use dfdl_infoset::DfdlSimpleType;
 use dfdl_core::io::traits::{BitOrder, ByteOrder};
+use dfdl_infoset::DfdlSimpleType;
 
 /// Pre-classified codec plan for a simple-typed schema element (or dynamic binary fallback).
 ///
@@ -388,57 +387,6 @@ impl PhysicalCodecPlan {
             // Forward through `RepType` to inspect the underlying wire codec's byte order.
             Self::RepType { wire_plan, .. } => wire_plan.static_byte_order(),
             _ => None,
-        }
-    }
-
-    /// Binds dynamic `RuntimeValue` slots on this codec plan to their lowered `ExprId` handles.
-    ///
-    /// Called during semantic lowering after `TermExprPlan` has compiled any expression-valued
-    /// properties on the enclosing element term (`byte_order_expr`, `binary_float_rep_expr`,
-    /// `encoding_expr`). Static slots ignore `bind_expr_id` as a no-op.
-    ///
-    /// # Arguments
-    ///
-    /// - `ep`: Lowered expression plan containing compiled `ExprId` handles for this term.
-    ///
-    /// # Normative References
-    ///
-    /// - [DFDL 1.0 §9](https://daffodil.apache.org/docs/dfdl/#_Toc62570103) (DFDL expressions in property values)
-    pub fn bind_expr_ids(&mut self, ep: &TermExprPlan) {
-        match self {
-            // Binary variants parameterized only by `byte_order`.
-            Self::BinaryStandardInt { byte_order, .. }
-            | Self::BinaryDecimalOrBigInt { byte_order, .. }
-            | Self::BinaryBoolean { byte_order, .. }
-            | Self::BinaryHex { byte_order, .. } => {
-                byte_order.bind_expr_id(ep.byte_order_expr);
-            }
-            // Binary floats may have both `byteOrder` and `binaryFloatRep` expressions.
-            Self::BinaryFloat {
-                byte_order,
-                float_rep,
-                ..
-            } => {
-                byte_order.bind_expr_id(ep.byte_order_expr);
-                float_rep.bind_expr_id(ep.binary_float_rep_expr);
-            }
-            // All text codecs share `encoding` expression binding.
-            Self::TextString { encoding, .. }
-            | Self::TextNumber { encoding, .. }
-            | Self::TextBoolean { encoding, .. }
-            | Self::TextCalendar { encoding, .. }
-            | Self::TextHexBinary { encoding, .. } => {
-                encoding.bind_expr_id(ep.encoding_expr);
-            }
-            // Propagate expression bindings into the wrapped wire codec plan.
-            Self::RepType { wire_plan, .. } => {
-                wire_plan.bind_expr_ids(ep);
-            }
-            // Variants without dynamic `RuntimeValue` fields require no expression binding.
-            Self::BinaryPacked { .. }
-            | Self::BinaryBcd { .. }
-            | Self::BinaryCalendar { .. }
-            | Self::BinaryString { .. } => {}
         }
     }
 }

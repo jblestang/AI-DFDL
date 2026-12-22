@@ -49,26 +49,17 @@ pub use iso::{
 // Re-export civil-timestamp timezone offset resolution for parsing and unparsing.
 pub use tz::{effective_tz_offset_minutes_at_hms, CivilDateTime};
 
-/// Returns the current UTC calendar year when compiled with `std`, or `2026` under `#![no_std]`.
+/// Deterministic default reference year used when callers do not supply an explicit
+/// `reference_year` for DFDL 1.0 §13.11 `dfdl:calendarCenturyStart` windowing (`AUD-10`).
+pub const DEFAULT_REFERENCE_YEAR: i32 = 2026;
+
+/// Returns [`DEFAULT_REFERENCE_YEAR`] deterministically across `std`, `#![no_std]`, and wall-clock time.
 ///
-/// Used as the default reference year for the DFDL 1.0 §13.11 `dfdl:calendarCenturyStart`
-/// 100-year window.
+/// Hosts that require a wall-clock reference year should pass it explicitly via
+/// `ParserEngine::with_reference_year` or `parse_into_arena_with_reference_year` (`AUD-10`).
 #[must_use]
-pub fn current_utc_year() -> i32 {
-    #[cfg(feature = "std")]
-    {
-        if let Ok(dur) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
-            let days = i64::try_from(dur.as_secs() / 86_400).unwrap_or(0);
-            // Unix epoch `1970-01-01` is day `719_162` from `0001-01-01` (`ymd_to_days(1970, 1, 1)`).
-            let (year, _, _) = days_to_ymd(719_162i64.saturating_add(days));
-            return i32::try_from(year).unwrap_or(2026);
-        }
-        2026
-    }
-    #[cfg(not(feature = "std"))]
-    {
-        2026
-    }
+pub const fn current_utc_year() -> i32 {
+    DEFAULT_REFERENCE_YEAR
 }
 
 /// Resolves a two-digit year `yy` (`0..=99`) into the 100-year window starting at
@@ -88,4 +79,18 @@ pub fn resolve_two_digit_year(yy: i32, century_start: u8, reference_year: i32) -
     }
     let offset = (yy.rem_euclid(100)).saturating_sub(cs).rem_euclid(100);
     window_start.saturating_add(offset)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Verifies `current_utc_year()` is deterministic and matches `DEFAULT_REFERENCE_YEAR` (`AUD-10`).
+    #[test]
+    fn test_aud10_default_reference_year_is_deterministic() {
+        assert_eq!(DEFAULT_REFERENCE_YEAR, 2026);
+        assert_eq!(current_utc_year(), DEFAULT_REFERENCE_YEAR);
+        assert_eq!(resolve_two_digit_year(5, 5, DEFAULT_REFERENCE_YEAR), 2005);
+        assert_eq!(resolve_two_digit_year(4, 5, DEFAULT_REFERENCE_YEAR), 2104);
+    }
 }

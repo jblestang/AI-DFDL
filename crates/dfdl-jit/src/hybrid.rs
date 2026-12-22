@@ -34,7 +34,7 @@
 //! - `subtrees` is a dense vector indexed directly by `node_id.0 as usize` so
 //!   hot-path lookups never hash or allocate.
 //! - Direct infoset materialization and packing preserve canonical schema member
-//!   order and element [`QName`] metadata so JIT outputs match [`ParserEngine`]
+//!   order and element [`QName`](dfdl_core::types::QName) metadata so JIT outputs match [`ParserEngine`]
 //!   1:1.
 //! - Unparse falls back transparently to [`UnparserEngine`] whenever the input
 //!   [`InfosetDocument`] shape does not match the compiled flat layout.

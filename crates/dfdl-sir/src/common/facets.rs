@@ -38,8 +38,8 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_infoset::value::DfdlValue;
+use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 
 /// Compiled XML Schema simple-type constraining facets and DFDL representation mappings.
 ///
@@ -218,10 +218,10 @@ impl SimpleTypeFacets {
         val: &DfdlValue,
     ) -> dfdl_types::error::DFDLResult<Vec<String>> {
         let mut errors = Vec::new();
-        // Remap raw C0 control chars in strings to XML-safe PUA codepoints so patterns and
-        // enumerations written with PUA escapes match uniformly.
+        // Remap raw C0 control chars in strings to XML-safe PUA codepoints fallibly so OOM
+        // propagates as `ImplementationLimit` rather than silently truncating (`AUD-17`).
         let str_rep = match val {
-            DfdlValue::String(s) => dfdl_core::util::remap_raw_chars_to_pua(s),
+            DfdlValue::String(s) => dfdl_core::util::try_remap_raw_chars_to_pua(s)?,
             _ => alloc::format!("{}", val),
         };
 

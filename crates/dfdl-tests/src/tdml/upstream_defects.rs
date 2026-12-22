@@ -820,6 +820,16 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
         override_expected_xml: None,
         _rationale: "Upstream SimpleTypes.tdml copy-pasted 'Left over data' from whiteSpaceBeforeLengthExceededShort onto 5-byte s_1='11 111'; companion whiteSpaceDuringValidShort and all 5 sibling whiteSpaceDuringLengthExceeded* tests assert 'Unable to parse'",
     },
+    // Per GFD.240 §12.3.4 Table 20, a negative runtime prefix length is a Processing Error
+    // (`Parse`) so enclosing Points of Uncertainty can backtrack, not a Runtime SDE.
+    UpstreamDefect {
+        test_name: "pl_check_prefix_facets_before_use5",
+        kind: UpstreamDefectKind::ExpectedParseError,
+        error_substring: "after dfdl:prefixIncludesPrefixLength adjustment is negative (-1), must be non-negative",
+        required_error_kind: Some(DFDLErrorKind::Parse),
+        override_expected_xml: None,
+        _rationale: "Upstream PrefixedTests.tdml asserts Daffodil's implementation-specific 'Runtime Schema Definition Error' when runtime prefix byte '0' minus prefix length 1 yields -1; per GFD.240 §12.3.4 Table 20, a negative runtime prefix length is a Processing Error (Parse) so enclosing Points of Uncertainty can backtrack",
+    },
     // RFC 1951/1952 DEFLATE permits non-unique compressed bytes; two-pass
     // round-trip verifies gzip layer decompresses back to identical infoset.
     UpstreamDefect {

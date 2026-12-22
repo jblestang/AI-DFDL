@@ -221,48 +221,7 @@ impl<'a> ParserEngine<'a> {
         bytes: &mut Vec<u8>,
     ) -> DFDLResult<()> {
         if is_utf8 {
-            // Read the UTF-8 lead byte first via `read_bits(8)` (works on any alignment) and append
-            // it unconditionally; malformed bytes are preserved for `encodingErrorPolicy` handling.
-            let b0 = self.reader.read_bits(8)? as u8;
-            try_push(bytes, b0)?;
-            // Classify expected UTF-8 continuation bytes from the lead-byte high-bit pattern:
-            // `0xxxxxxx` -> 0, `110xxxxx` -> 1, `1110xxxx` -> 2, `11110xxx` -> 3.
-            let extra = if b0 < 0x80 {
-                // ASCII single-byte code point (U+0000..=U+007F).
-                0
-            } else if (b0 & 0xE0) == 0xC0 {
-                // 2-byte UTF-8 sequence lead byte.
-                1
-            } else if (b0 & 0xF0) == 0xE0 {
-                // 3-byte UTF-8 sequence lead byte.
-                2
-            } else if (b0 & 0xF8) == 0xF0 {
-                // 4-byte UTF-8 sequence lead byte.
-                3
-            } else {
-                // Invalid lead byte (e.g. stray continuation 0x80..0xBF or 0xF8..0xFF): treat as 1-byte unit.
-                0
-            };
-            for _ in 0..extra {
-                // Stop gracefully if fewer than 8 bits remain before end of stream/parent
-                // so downstream decoding handles truncation via `encodingErrorPolicy`.
-                if self.reader.available_bits() < 8 {
-                    break;
-                }
-                // Checkpoint before reading each candidate continuation byte so a non-continuation
-                // byte (e.g., an ASCII delimiter interrupting a truncated UTF-8 sequence) is never lost.
-                let cp_cont = self.reader.checkpoint();
-                let bx = self.reader.read_bits(8)? as u8;
-                // Accept only valid UTF-8 continuation bytes (`10xxxxxx`); otherwise rewind
-                // so the non-continuation byte can be inspected as a delimiter or next unit.
-                if (bx & 0xC0) == 0x80 {
-                    try_push(bytes, bx)?;
-                } else {
-                    // Rollback leaves `bx` unread for the caller's delimiter/next-unit lookahead.
-                    let _ = self.reader.rollback(cp_cont);
-                    break;
-                }
-            }
+            self.read_utf8_char_bytes(bytes, None)?;
         } else if utf16_var && self.reader.available_bits() >= 16 {
             // Read the first 16-bit UTF-16 code unit in stream order.
             let b0 = self.reader.read_bits(8)? as u8;

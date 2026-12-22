@@ -315,7 +315,10 @@ fn test_wave_pu12_domain1_parser() {
     let doc0 = p0.parse_document().unwrap();
     // Post-parse invariant: `delim_encoding` must be restored to UTF-8.
     // If `dy`'s dynamic `IBM037` leaked, `tail` or post-parse checks would fail.
-    assert_eq!(p0.delim_scope.encoding, dfdl_core::encoding::EncodingKind::Utf8);
+    assert_eq!(
+        p0.delim_scope.encoding,
+        dfdl_core::encoding::EncodingKind::Utf8
+    );
     let root_el = doc0.root.as_ref().unwrap();
     // All three sequence children (`enc`, `dy`, `tail`) must be materialized.
     assert_eq!(root_el.children.len(), 3);

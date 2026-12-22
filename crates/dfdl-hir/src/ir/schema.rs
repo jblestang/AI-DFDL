@@ -588,7 +588,10 @@ impl CompiledSchema {
     /// - [DFDL 1.0 §18.5.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570224) (Path Navigation)
     /// - [XPath 2.0](https://www.w3.org/TR/xpath20/)
     #[must_use]
-    pub fn find_term_by_path(&self, path: &dfdl_core::expr::path::InfosetPath) -> Option<&CompiledTerm> {
+    pub fn find_term_by_path(
+        &self,
+        path: &dfdl_core::expr::path::InfosetPath,
+    ) -> Option<&CompiledTerm> {
         let steps = path.steps();
         // Empty path resolves directly to the schema root element.
         if steps.is_empty() {

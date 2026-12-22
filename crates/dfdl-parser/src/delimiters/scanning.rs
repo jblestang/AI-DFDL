@@ -391,18 +391,13 @@ impl<'a> ParserEngine<'a> {
                 if b0 < 0x80 {
                     return Some(b0 as char);
                 }
-                // Inspect top bits of lead byte (`110xxxxx`, `1110xxxx`, `11110xxx`) for sequence length.
-                let seq_len = if (b0 & 0xE0) == 0xC0 {
-                    2
-                } else if (b0 & 0xF0) == 0xE0 {
-                    3
-                } else if (b0 & 0xF8) == 0xF0 {
-                    4
-                } else {
-                    // Invalid UTF-8 lead byte (e.g., stray continuation `0x80..=0xBF` or `0xF8..`).
+                // Determine expected sequence width from the centralized UTF-8 lead-byte helper.
+                let seq_len = dfdl_core::encoding::utf8_sequence_len(b0);
+                if seq_len == 1 {
+                    // Invalid UTF-8 lead byte (e.g., stray continuation `0x80..=0xBF` or `0xF5..`).
                     let _ = reader.rollback(cp);
                     return None;
-                };
+                }
                 let mut utf8_buf = [0u8; 4];
                 utf8_buf[0] = b0;
                 // Read remaining `seq_len - 1` continuation bytes, rolling back if truncated at EOF.
@@ -1231,7 +1226,12 @@ impl<'a> ParserEngine<'a> {
         tokens: &[DelimToken],
         ignore_case: bool,
     ) -> DFDLResult<()> {
-        Self::match_single_delim_tokens_on(self.reader, &self.delim_scope.encoding, tokens, ignore_case)
+        Self::match_single_delim_tokens_on(
+            self.reader,
+            &self.delim_scope.encoding,
+            tokens,
+            ignore_case,
+        )
     }
 
     /// Formats a short human-readable preview of the next byte or bits at `self.reader`
@@ -1328,11 +1328,13 @@ impl<'a> ParserEngine<'a> {
         // Requires UTF-8 or ASCII-compatible encoding, ASCII-only case folding when `delim_ignore_case`
         // is enabled, and absence of alternative-splitting whitespace, `%` entities, or `\` escapes.
         if self.reader.is_byte_aligned()
-            && (matches!(self.delim_scope.encoding, dfdl_core::encoding::EncodingKind::Utf8)
-                || (matches!(
-                    self.delim_scope.encoding,
-                    dfdl_core::encoding::EncodingKind::Ascii
-                ) && delimiter.is_ascii()))
+            && (matches!(
+                self.delim_scope.encoding,
+                dfdl_core::encoding::EncodingKind::Utf8
+            ) || (matches!(
+                self.delim_scope.encoding,
+                dfdl_core::encoding::EncodingKind::Ascii
+            ) && delimiter.is_ascii()))
             && (!self.delim_scope.ignore_case || delimiter.is_ascii())
             && !delimiter.bytes().any(|b| {
                 b == b' ' || b == b'\t' || b == b'\r' || b == b'\n' || b == b'%' || b == b'\\'
@@ -1861,7 +1863,9 @@ impl<'a> ParserEngine<'a> {
         sep_match_len: usize,
     ) -> Option<String> {
         // Skip iteration completely when neither stack holds an enclosing delimiter.
-        if self.delim_scope.in_scope_delimiters.is_empty() && self.delim_scope.in_scope_terminators.is_empty() {
+        if self.delim_scope.in_scope_delimiters.is_empty()
+            && self.delim_scope.in_scope_terminators.is_empty()
+        {
             return None;
         }
         let reader = &mut *self.reader;
@@ -1870,7 +1874,8 @@ impl<'a> ParserEngine<'a> {
         Self::find_longer_in_delim_iter(
             reader,
             self.delim_scope.in_scope_delimiters.iter().rev().chain(
-                self.delim_scope.in_scope_terminators
+                self.delim_scope
+                    .in_scope_terminators
                     .iter()
                     .rev()
                     .filter(|d| !d.mirrored_in_delimiters),
@@ -2003,7 +2008,8 @@ impl<'a> ParserEngine<'a> {
     /// - [DFDL 1.0 §12.3.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570152)
     pub(crate) fn peek_any_in_scope_terminator(&mut self) -> bool {
         // Iterate innermost-to-outermost so common inner terminators short-circuit first.
-        self.delim_scope.in_scope_terminators
+        self.delim_scope
+            .in_scope_terminators
             .iter()
             .rev()
             .any(|delim| match delim.compiled {
@@ -2044,15 +2050,19 @@ impl<'a> ParserEngine<'a> {
     /// - [DFDL 1.0 §12.3.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570152)
     pub(crate) fn peek_any_in_scope_delimiter(&mut self) -> bool {
         // Fast exit when no enclosing delimiters or terminators are active.
-        if self.delim_scope.in_scope_delimiters.is_empty() && self.delim_scope.in_scope_terminators.is_empty() {
+        if self.delim_scope.in_scope_delimiters.is_empty()
+            && self.delim_scope.in_scope_terminators.is_empty()
+        {
             return false;
         }
         // Probe `in_scope_delimiters` first, then any unmirrored `in_scope_terminators`.
-        self.delim_scope.in_scope_delimiters
+        self.delim_scope
+            .in_scope_delimiters
             .iter()
             .rev()
             .chain(
-                self.delim_scope.in_scope_terminators
+                self.delim_scope
+                    .in_scope_terminators
                     .iter()
                     .rev()
                     .filter(|d| !d.mirrored_in_delimiters),
@@ -2098,7 +2108,8 @@ impl<'a> ParserEngine<'a> {
     /// - [DFDL 1.0 §12.3.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570152)
     pub(crate) fn peek_outer_in_scope_delimiter(&mut self, outer_delims_len: usize) -> bool {
         // Guard against out-of-bounds prefix lengths if stack depth changed unexpectedly.
-        let Some(outer_delims) = self.delim_scope.in_scope_delimiters.get(..outer_delims_len) else {
+        let Some(outer_delims) = self.delim_scope.in_scope_delimiters.get(..outer_delims_len)
+        else {
             return false;
         };
         // Check from nearest outer delimiter backward to the outermost delimiter.
@@ -2158,7 +2169,8 @@ impl<'a> ParserEngine<'a> {
                 .iter()
                 .rev()
                 .chain(
-                    self.delim_scope.in_scope_terminators
+                    self.delim_scope
+                        .in_scope_terminators
                         .iter()
                         .rev()
                         .filter(|d| !d.mirrored_in_delimiters),

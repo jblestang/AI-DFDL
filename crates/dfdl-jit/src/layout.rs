@@ -64,7 +64,7 @@
 //! ------------------------------  ---------------------------------------------------------------
 //! BinaryStandardInt               !dynamic_length && MSBF && static byteOrder && valid width
 //! BinaryFloat                     !dynamic_length && Ieee && MSBF && static byteOrder && 32/64-bit
-//! BinaryBoolean                   standard rep (true: None/Empty/1, false: None/0), 1..=64 bits
+//! BinaryBoolean                   standard rep (true: None/Empty/1, false: None/0), 1..=32 bits (GFD.240 §13.10)
 //! BinaryHex                       !dynamic_length && explicit_bits.is_some() && byte-aligned
 //! TextString                      is_plain_raw_text && encoding.is_static() && fixed_bit_length
 //! Decimal/BigInt/BCD/Packed/Cal   Never (always falls back to interpreter)
@@ -1664,8 +1664,8 @@ impl JitRecordLayout {
                                 };
                                 // Default binary boolean width in DFDL §13.10 is 32 bits when implicit.
                                 let b_len = explicit_bits.unwrap_or(32);
-                                // JIT boolean extraction supports 1..=64 bits.
-                                if b_len == 0 || b_len > 64 {
+                                // GFD.240 §13.10 caps binary boolean width at 1..=32 bits (`AUD-14`).
+                                if b_len == 0 || b_len > 32 {
                                     return Err(JitError::UnsupportedSchema(format!(
                                         "boolean element '{}' bit length {} out of range (requires interpreter)",
                                         elem_name, b_len

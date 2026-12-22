@@ -692,6 +692,12 @@ fn collect_ascii_bitmap(
                     return false;
                 }
                 let b = *ch as u8;
+                // Under `UNICODE_CASE`, ASCII `'k'`/`'K'` folds with `U+212A` (Kelvin sign)
+                // and `'s'`/`'S'` folds with `U+017F` (long s), so skip `AsciiBitmap` prefiltering
+                // to prevent false negatives (`AUD-09`).
+                if *case_insensitive && matches!(b.to_ascii_lowercase(), b'k' | b's') {
+                    return false;
+                }
                 // Record both ASCII cases when case-insensitive matching is active.
                 if *case_insensitive {
                     set_ascii_bit(bitmap, b.to_ascii_lowercase());

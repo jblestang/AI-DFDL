@@ -3313,3 +3313,113 @@ fn test_branch_empty_and_unordered_match_whitebox() {
     assert!(!eng_pu.branch_can_be_empty(expr_def_el));
     assert!(eng_pu.branch_matches_element(br_unord_seq, &QName::local("ub")));
 }
+
+/// Verifies `skip_term_children_visited_capped` skips hidden sequences and honors
+/// `sibling_name_cap`, and `suspension_replay_budget` tracks limits globally (`AUD-16`).
+#[test]
+fn test_aud16_skip_hidden_seq_sibling_cap_and_global_replay_budget() {
+    use dfdl_core::infoset::state::ElementState;
+    use dfdl_core::infoset::tree::{InfosetElement, InfosetNode};
+    use dfdl_core::infoset::DfdlSimpleType;
+    use dfdl_core::types::QName;
+    use dfdl_hir::ir::{
+        CompiledElement, CompiledSequence, CompiledType, ResolvedProperties, TermKind,
+    };
+    let mut b = SchemaBuilder::new();
+    let hidden_leaf = b
+        .add_term(
+            QName::local("h"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("h"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedByte),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+        )
+        .unwrap();
+    let hseq_p = ResolvedProperties {
+        is_hidden: true,
+        ..Default::default()
+    };
+    let hidden_seq = b
+        .add_term_with_props(
+            QName::local("hseq"),
+            TermKind::Sequence(CompiledSequence {
+                members: vec![hidden_leaf],
+            }),
+            hseq_p,
+        )
+        .unwrap();
+    let vis_a = b
+        .add_term(
+            QName::local("h"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("h"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedByte),
+                min_occurs: 1,
+                max_occurs: Some(3),
+                is_nillable: false,
+                default_value: None,
+            }),
+        )
+        .unwrap();
+    let root_seq = b
+        .add_term(
+            QName::local("root_seq"),
+            TermKind::Sequence(CompiledSequence {
+                members: vec![hidden_seq, vis_a],
+            }),
+        )
+        .unwrap();
+    let root = b
+        .add_term(
+            QName::local("root"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("root"),
+                type_ir: CompiledType::Complex(root_seq),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+        )
+        .unwrap();
+    b.set_root(root);
+    let sch = b.build_semantic().unwrap();
+
+    let mut parent = InfosetElement::complex(QName::local("root"));
+    for v in [1u8, 2, 3] {
+        parent
+            .try_add_child(InfosetNode::Element(InfosetElement::simple(
+                QName::local("h"),
+                ElementState::Value(DfdlValue::UnsignedByte(v)),
+            )))
+            .unwrap();
+    }
+
+    let limits = dfdl_core::limits::ResourceLimits {
+        max_suspension_replays: 5,
+        ..Default::default()
+    };
+    let mut w = BitWriter::new(
+        VecByteSink::new(),
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    let eng = UnparserEngine::new(&sch, &mut w).with_limits(limits);
+    assert_eq!(eng.suspension_replay_budget, 5);
+
+    let mut visited = Vec::new();
+    // Hidden sequence must consume zero children even though its child shares name "h".
+    assert_eq!(
+        eng.skip_term_children_visited_capped(hidden_seq, &parent, 0, None, &mut visited),
+        0
+    );
+    // Visible `vis_a` with `max_occurs=3` capped by `sibling_name_cap=Some(1)` consumes only 1 child.
+    assert_eq!(
+        eng.skip_term_children_visited_capped(vis_a, &parent, 0, Some(1), &mut visited),
+        1
+    );
+}

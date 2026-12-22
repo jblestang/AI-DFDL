@@ -339,8 +339,7 @@ impl<'a> UnparserEngine<'a> {
                             // inherently variable encodings (UTF-8) and `utf16Width="variable"` reject
                             // under-length character padding without a `padChar`.
                             let is_var_width = eff_encoding.is_variable_width()
-                                || (eff_encoding.is_utf16()
-                                    && utf16_width == Utf16Width::Variable);
+                                || (eff_encoding.is_utf16() && utf16_width == Utf16Width::Variable);
                             if is_var_width {
                                 // Cannot infer byte width for missing variable-width characters without `padChar`.
                                 return Err(DFDLError::new(

@@ -5,7 +5,7 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 use dfdl_sir::semantic::{
     CompiledValidationPlan, LoweredAssert, LoweredDiscriminator, LoweredValidationConstraints,
-    LoweredVarStmt, StatementPlan,
+    LoweredVarStmt, StatementPlan, TermExprPlan, VarBindingTarget, VarInitValue,
 };
 use dfdl_sir::types::TestKind;
 
@@ -91,26 +91,28 @@ pub fn validation_plan_from_term(term: &CompiledTerm) -> CompiledValidationPlan 
     }
 }
 
-/// Lowers a `StatementPlan` from a `CompiledTerm`.
+/// Lowers a `StatementPlan` from a `CompiledTerm` and its precomputed `TermExprPlan`.
 ///
 /// Copies pre-compiled regexes, statement descriptors, and optional 1-based XML source
-/// line numbers from `term.properties`. Variable slots (`LoweredVarStmt::slot`) and
-/// expression handles (`LoweredVarStmt::expr_id`, `discriminator_expr`, `assert_exprs`)
-/// are initialized to `None`/empty and populated in a subsequent `SemanticSchema` pass.
+/// line numbers from `term.properties`, and binds variable targets (`VarBindingTarget`)
+/// and initializers (`VarInitValue`) directly in a single pass. `discriminator_expr` and
+/// `assert_exprs` are attached by the caller from the unified expression inventory.
 ///
 /// # Arguments
 ///
 /// - `term`: Compiled schema IR term whose `properties` carry raw statement definitions.
+/// - `expr_plan`: Precomputed `TermExprPlan` carrying resolved `VarSlot` and `ExprId` handles.
 ///
 /// # Returns
 ///
-/// A `StatementPlan` ready for expression/slot binding and pool deduplication.
+/// A finalized `StatementPlan` ready for `discriminator_expr`/`assert_exprs` binding and
+/// pool deduplication.
 ///
 /// # Normative References
 ///
 /// - [DFDL 1.0 §9.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570125) (Statement evaluation)
 #[must_use]
-pub fn statement_plan_from_term(term: &CompiledTerm) -> StatementPlan {
+pub fn statement_plan_from_term(term: &CompiledTerm, expr_plan: &TermExprPlan) -> StatementPlan {
     let props = &term.properties;
     let has_disc = props.discriminator.is_some();
     // Optional 1-based XML source line numbers are stored in cold `ext` properties and
@@ -120,8 +122,7 @@ pub fn statement_plan_from_term(term: &CompiledTerm) -> StatementPlan {
         .as_deref()
         .map(|e| e.set_variable_lines.as_slice())
         .unwrap_or(&[]);
-    // Lower `dfdl:setVariable` entries into boxed slice only when non-empty; `slot` and
-    // `expr_id` are deferred until `SemanticSchema` resolves the variable/expression tables.
+    // Lower `dfdl:setVariable` entries directly with typed target and initializer variants.
     let set_vars = if props.set_variables_compiled.is_empty() {
         None
     } else {
@@ -130,13 +131,29 @@ pub fn statement_plan_from_term(term: &CompiledTerm) -> StatementPlan {
                 .set_variables_compiled
                 .iter()
                 .enumerate()
-                .map(|(idx, (qn, ast_opt, raw))| LoweredVarStmt {
-                    var_name: qn.clone(),
-                    slot: None,
-                    expr_id: None,
-                    // Retain raw literal only when no expression AST was parsed.
-                    literal_value: ast_opt.is_none().then(|| raw.clone()),
-                    source_line: set_var_lines.get(idx).copied().flatten(),
+                .map(|(idx, (qn, ast_opt, raw))| {
+                    let target = expr_plan
+                        .set_var_slots
+                        .get(idx)
+                        .copied()
+                        .flatten()
+                        .map_or(VarBindingTarget::DynamicByName, VarBindingTarget::Slot);
+                    let init = if ast_opt.is_some() {
+                        expr_plan
+                            .set_var_exprs
+                            .get(idx)
+                            .copied()
+                            .flatten()
+                            .map_or(VarInitValue::None, VarInitValue::Expr)
+                    } else {
+                        VarInitValue::Literal(raw.clone())
+                    };
+                    LoweredVarStmt {
+                        var_name: qn.clone(),
+                        target,
+                        init,
+                        source_line: set_var_lines.get(idx).copied().flatten(),
+                    }
                 })
                 .collect::<Vec<_>>()
                 .into_boxed_slice(),
@@ -149,7 +166,7 @@ pub fn statement_plan_from_term(term: &CompiledTerm) -> StatementPlan {
         .map(|e| e.new_variable_instance_lines.as_slice())
         .unwrap_or(&[]);
     // Lower `dfdl:newVariableInstance` entries; unlike `setVariable`, `defaultValue` is
-    // optional (`raw_opt`), so both `expr_id` and `literal_value` may be `None`.
+    // optional (`raw_opt`), so `init` may be `VarInitValue::None`.
     let nvi_vars = if props.new_variable_instances_compiled.is_empty() {
         None
     } else {
@@ -158,16 +175,31 @@ pub fn statement_plan_from_term(term: &CompiledTerm) -> StatementPlan {
                 .new_variable_instances_compiled
                 .iter()
                 .enumerate()
-                .map(|(idx, (qn, ast_opt, raw_opt))| LoweredVarStmt {
-                    var_name: qn.clone(),
-                    slot: None,
-                    expr_id: None,
-                    literal_value: if ast_opt.is_none() {
-                        raw_opt.clone()
+                .map(|(idx, (qn, ast_opt, raw_opt))| {
+                    let target = expr_plan
+                        .nvi_var_slots
+                        .get(idx)
+                        .copied()
+                        .flatten()
+                        .map_or(VarBindingTarget::DynamicByName, VarBindingTarget::Slot);
+                    let init = if ast_opt.is_some() {
+                        expr_plan
+                            .nvi_exprs
+                            .get(idx)
+                            .copied()
+                            .flatten()
+                            .map_or(VarInitValue::None, VarInitValue::Expr)
                     } else {
-                        None
-                    },
-                    source_line: nvi_lines.get(idx).copied().flatten(),
+                        raw_opt
+                            .clone()
+                            .map_or(VarInitValue::None, VarInitValue::Literal)
+                    };
+                    LoweredVarStmt {
+                        var_name: qn.clone(),
+                        target,
+                        init,
+                        source_line: nvi_lines.get(idx).copied().flatten(),
+                    }
                 })
                 .collect::<Vec<_>>()
                 .into_boxed_slice(),

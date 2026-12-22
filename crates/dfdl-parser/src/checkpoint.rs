@@ -113,11 +113,6 @@ pub(crate) enum RollbackMode {
     ///
     /// Used for standard backtracking where the active bit order did not diverge from `cp`.
     Full,
-    /// Same as `RollbackMode::Full`, also explicitly resetting `reader` bit order to
-    /// `cp.reader_cp.bit_order`.
-    ///
-    /// Used when an attempted term or branch may have mutated `dfdl:bitOrder` before failing.
-    FullResetBitOrder,
     /// Rollback `reader` to an explicit alternate bitstream checkpoint (`dfdl_core::io::Checkpoint`)
     /// and reset bit order to `cp.reader_cp.bit_order`, while restoring infoset, variables,
     /// diagnostics, and scope stacks to `cp`.
@@ -242,7 +237,8 @@ impl<'a> ParserEngine<'a> {
     /// - [DFDL 1.0 §9.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570125)
     #[inline]
     pub(crate) fn is_pou_discriminated(&self, token: PouToken) -> bool {
-        self.pou.stack
+        self.pou
+            .stack
             .get(token.prev_len)
             .is_some_and(|p| p.is_discriminated)
     }
@@ -304,7 +300,7 @@ impl<'a> ParserEngine<'a> {
     /// # State Matrix by `RollbackMode`
     ///
     /// - `Full`: restores reader pos, infoset, variables, diagnostics, scope stacks.
-    /// - `FullResetBitOrder`: restores reader pos + `BitOrder`, infoset, variables, diagnostics, scope stacks.
+    /// - `Full`: restores reader pos, infoset, variables, diagnostics, scope stacks.
     /// - `ToReaderPosResetBitOrder(pos)`: restores reader to `pos` + `cp.reader_cp.bit_order`, infoset, variables, diagnostics, scope stacks.
     /// - `KeepReaderPos`: keeps reader pos + `BitOrder`; restores infoset, variables, diagnostics, scope stacks.
     /// - `PreserveVariables`: keeps variables; restores reader pos, infoset, diagnostics, scope stacks.
@@ -336,9 +332,9 @@ impl<'a> ParserEngine<'a> {
         // enforced deterministically on every reader-rewinding rollback mode.
         let cur_bit_pos = self.reader.position().0;
         let target_bit_pos = match mode {
-            RollbackMode::Full
-            | RollbackMode::FullResetBitOrder
-            | RollbackMode::PreserveVariables => Some(cp.reader_cp.bit_position.0),
+            RollbackMode::Full | RollbackMode::PreserveVariables => {
+                Some(cp.reader_cp.bit_position.0)
+            }
             RollbackMode::ToReaderPosResetBitOrder(pos) => Some(pos.bit_position.0),
             RollbackMode::KeepReaderPos
             | RollbackMode::KeepReaderAndVariables
@@ -357,15 +353,6 @@ impl<'a> ParserEngine<'a> {
             // Standard full rollback: restore all parser state without altering active BitOrder.
             RollbackMode::Full => {
                 self.reader.rollback(cp.reader_cp)?;
-                builder.rollback(cp.builder_cp);
-                self.rollback_variable_map(cp.vmap_cp);
-                self.rollback_diagnostics(cp);
-                self.rollback_scope_stacks(cp);
-            }
-            // Full rollback plus explicit BitOrder reset in case the failed attempt changed bitOrder.
-            RollbackMode::FullResetBitOrder => {
-                self.reader.rollback(cp.reader_cp)?;
-                self.reader.set_bit_order(cp.reader_cp.bit_order);
                 builder.rollback(cp.builder_cp);
                 self.rollback_variable_map(cp.vmap_cp);
                 self.rollback_diagnostics(cp);
@@ -624,14 +611,6 @@ mod tests {
                 5i32,
                 0usize,
                 0usize,
-            ),
-            (
-                RollbackMode::FullResetBitOrder,
-                0,
-                BitOrder::MostSignificantBitFirst,
-                5,
-                0,
-                0,
             ),
             (
                 RollbackMode::KeepReaderPos,

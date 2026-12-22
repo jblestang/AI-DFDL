@@ -75,16 +75,16 @@ mod arena;
 // Simple-type value serialization, numeric/text/calendar codecs, and unparse validation.
 pub mod element;
 // Framing, alignment, delimiter evaluation, padding, and fill-byte helpers.
-pub mod framing;
+pub(crate) mod framing;
 // Sequence body, separator emission, and fused binary sequence execution.
 pub(crate) mod groups;
 // Bit-length measurement helpers for `dfdl:contentLength` and `dfdl:valueLength`.
-pub mod measure;
+pub(crate) mod measure;
 pub use measure::{MeasurementRequest, UnparserContentMeasurer, UNPARSER_CONTENT_MEASURER};
 // Prefixed-length (`dfdl:lengthKind="prefixed"`) sub-writer framing and bit emission.
 mod prefix;
 // Suspension records, variable/OVC rollback checkpoints, and `UndoMap`.
-pub mod suspensions;
+pub(crate) mod suspensions;
 // Unit tests covering unparser semantics, framing, OVC, choices, and layers.
 #[cfg(test)]
 pub(crate) mod tests;
@@ -384,6 +384,8 @@ pub struct UnparserEngine<'a> {
     /// whose forward variable/path dependencies are not yet bound to emit zero-width-accurate
     /// placeholders without polluting `ovc_values`.
     pub(crate) measuring_length: bool,
+    /// Global remaining unparser suspension replay budget shared across nested sequences (`AUD-16`).
+    pub(crate) suspension_replay_budget: usize,
     /// Current active sequence nesting depth for cross-sequence OVC bubbling.
     ///
     /// Incremented and decremented inside `groups.rs` sequence execution.
@@ -548,6 +550,8 @@ impl<'a> UnparserEngine<'a> {
             diagnostics: UnparseDiagnostics::default(),
             dynamic_overrides: DynamicUnparseOverrides::default(),
             measuring_length: false,
+            suspension_replay_budget: dfdl_core::limits::ResourceLimits::default()
+                .max_suspension_replays,
             sequence_depth: 0,
             debug_trace: false,
             skip_next_leading_sep: false,
@@ -568,6 +572,7 @@ impl<'a> UnparserEngine<'a> {
     #[inline]
     #[must_use]
     pub fn with_limits(mut self, limits: dfdl_core::limits::ResourceLimits) -> Self {
+        self.suspension_replay_budget = limits.max_suspension_replays;
         self.limits = limits;
         self
     }
@@ -575,7 +580,55 @@ impl<'a> UnparserEngine<'a> {
     /// Replaces the runtime safety limits enforced by this unparser engine in place.
     #[inline]
     pub fn set_limits(&mut self, limits: dfdl_core::limits::ResourceLimits) {
+        self.suspension_replay_budget = limits.max_suspension_replays;
         self.limits = limits;
+    }
+
+    /// Maps a logical `dfdlx:repType` enumeration value to its physical wire representation
+    /// via `term.facets().rep_values` and coerces the result to `rep_st` (`AUD-13`).
+    pub(crate) fn map_logical_to_rep_value(
+        term: &SemanticTerm,
+        val_ref: &DfdlValue,
+        rep_st: dfdl_core::infoset::DfdlSimpleType,
+        positive_int: bool,
+    ) -> DFDLResult<DfdlValue> {
+        let val_str = match val_ref {
+            DfdlValue::String(s) => s.as_str(),
+            _ => "",
+        };
+        let rep_values = term
+            .facets()
+            .map(|f| f.rep_values.as_slice())
+            .unwrap_or(&[]);
+        let found_rep = if !val_str.is_empty() {
+            rep_values.iter().find(|(k, _)| k.as_str() == val_str)
+        } else {
+            None
+        };
+        let rep_str_owned;
+        let rep_str = if let Some((_, rs)) = found_rep {
+            rs.as_str()
+        } else {
+            let val_formatted = alloc::format!("{}", val_ref);
+            if let Some((_, rs)) = rep_values.iter().find(|(k, _)| k == &val_formatted) {
+                rep_str_owned = rs.clone();
+                rep_str_owned.as_str()
+            } else {
+                let msg = alloc::format!(
+                    "Unparse Error: Value '{}' not found in enumeration",
+                    val_formatted
+                );
+                return Err(DFDLError::new(DFDLErrorKind::Unparse, &msg));
+            }
+        };
+        Ok(
+            dfdl_kernel::shared::coercion::coerce_and_validate_ivc_value_with_positive(
+                &DfdlValue::String(String::from(rep_str)),
+                &rep_st,
+                positive_int,
+            )
+            .unwrap_or_else(|_| DfdlValue::String(String::from(rep_str))),
+        )
     }
 
     /// Forces general member-by-member execution instead of fused semantic fast paths (`Phase B`).
@@ -2426,6 +2479,7 @@ impl<'a> UnparserEngine<'a> {
         sub_unparser.layer_registry = self.layer_registry;
         sub_unparser.measure_strip = self.measure_strip;
         sub_unparser.limits = self.limits;
+        sub_unparser.suspension_replay_budget = self.suspension_replay_budget;
         sub_unparser.current_nesting_depth = self.current_nesting_depth;
         // Translate child start-bit anchors into document-relative coordinates (`AUD-013`).
         sub_unparser.start_bit_base_offset = self
@@ -2449,10 +2503,15 @@ impl<'a> UnparserEngine<'a> {
                 self.unparsed_start_bits.insert(k, v);
             }
         }
+        // Propagate remaining suspension replay budget back from layer body (`AUD-16`).
+        self.suspension_replay_budget = sub_unparser.suspension_replay_budget;
         // Append any non-fatal validation errors and warnings emitted inside the layer.
-        self.diagnostics.errors
+        self.diagnostics
+            .errors
             .extend(sub_unparser.diagnostics.errors);
-        self.diagnostics.warnings.extend(sub_unparser.diagnostics.warnings);
+        self.diagnostics
+            .warnings
+            .extend(sub_unparser.diagnostics.warnings);
 
         // Capture exact payload bit length before flushing trailing bits, then transform & emit.
         // Passing `bit_length` lets bit-aware layers distinguish payload bits from final-byte flush pad.
@@ -2748,7 +2807,8 @@ impl<'a> UnparserEngine<'a> {
                 None,
                 &mut self.diagnostics.errors,
             )?;
-            self.diagnostics.errors_dropped = self.diagnostics.errors_dropped.saturating_add(dropped);
+            self.diagnostics.errors_dropped =
+                self.diagnostics.errors_dropped.saturating_add(dropped);
         }
         if check_fixed {
             if let Some(st) = term.simple_type() {
@@ -3806,46 +3866,8 @@ impl<'a> UnparserEngine<'a> {
         }) = self.schema.codec_plan(term.id)
         {
             self.validate_unparse_facets_and_fixed(term, val_ref, &elem.name, false)?;
-            let val_str = match val_ref {
-                DfdlValue::String(s) => s.as_str(),
-                _ => "",
-            };
-            let rep_values = term
-                .facets()
-                .map(|f| f.rep_values.as_slice())
-                .unwrap_or(&[]);
-            // Try direct string slice match first to avoid formatting allocation.
-            let found_rep = if !val_str.is_empty() {
-                rep_values.iter().find(|(k, _)| k.as_str() == val_str)
-            } else {
-                None
-            };
-            let rep_str_owned;
-            let rep_str = if let Some((_, rs)) = found_rep {
-                rs.as_str()
-            } else {
-                // Fall back to `Display` formatting for non-string logical values (e.g., integers).
-                let val_formatted = alloc::format!("{}", val_ref);
-                if let Some((_, rs)) = rep_values.iter().find(|(k, _)| k == &val_formatted) {
-                    rep_str_owned = rs.clone();
-                    rep_str_owned.as_str()
-                } else {
-                    let msg = alloc::format!(
-                        "Unparse Error: Value '{}' not found in enumeration",
-                        val_formatted
-                    );
-                    return Err(DFDLError::new(DFDLErrorKind::Unparse, &msg));
-                }
-            };
-            // Coerce the mapped physical string into the representation type (e.g., `xs:unsignedByte`).
             let rep_st = rep_simple_type.unwrap_or(*logical_type);
-            let rep_val =
-                dfdl_kernel::shared::coercion::coerce_and_validate_ivc_value_with_positive(
-                    &DfdlValue::String(String::from(rep_str)),
-                    &rep_st,
-                    positive_int,
-                )
-                .unwrap_or_else(|_| DfdlValue::String(String::from(rep_str)));
+            let rep_val = Self::map_logical_to_rep_value(term, val_ref, rep_st, positive_int)?;
             return self.unparse_simple_value_with_resolved_plan(
                 Some(wire_plan.as_ref()),
                 &rep_val,

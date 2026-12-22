@@ -51,8 +51,8 @@ use crate::types::{
     TextJustification, TextNumberCheckPolicy, TextNumberRep, TextNumberRoundingMode, TextTrimKind,
     TextZonedSignStyle,
 };
-use dfdl_infoset::{DfdlSimpleType, DfdlValue};
 use dfdl_core::pattern::DfdlRegex;
+use dfdl_infoset::{DfdlSimpleType, DfdlValue};
 
 /// Compact index into `SemanticSchema`'s deduplicated [`TextFormatPlan`] pool.
 ///

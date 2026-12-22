@@ -746,7 +746,8 @@ fn is_known_xsd_attribute(name: &str) -> bool {
 ///
 /// - [DFDL 1.0 §6.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570070)
 /// - [DFDL 1.0 §7.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570090)
-pub fn parse_property_element(
+#[cfg(test)]
+pub(crate) fn parse_property_element(
     name_attr: Option<&str>,
     value_text: &str,
     store: &mut PropertyStore,

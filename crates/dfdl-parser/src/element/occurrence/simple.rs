@@ -170,165 +170,24 @@ impl<'a> ParserEngine<'a> {
         // value parsing using the element's compiled codec plan.
         // Wrap simple-value parsing so `in_scope_terminators` and `in_scope_delimiters`
         // are ALWAYS popped on every exit path, including `repType` wire-parse errors (`AUD-F20`).
-        let simple_val_res = (|| -> DFDLResult<(DfdlValue, usize)> {
-            if let Some(dfdl_sir::semantic::PhysicalCodecPlan::RepType {
-                rep_simple_type,
+        let simple_val_res = if let Some(dfdl_sir::semantic::PhysicalCodecPlan::RepType {
+            rep_simple_type,
+            wire_plan,
+            ..
+        }) = self.schema.codec_plan(term.id)
+        {
+            self.parse_rep_type_logical_value(
+                term,
+                st,
+                *rep_simple_type,
                 wire_plan,
-                ..
-            }) = self.schema.codec_plan(term.id)
-            {
-                // Decode the physical wire value using `repType`'s simple type and pre-resolved plan.
-                let rep_st = rep_simple_type.unwrap_or(st);
-                // Propagate wire-parse failures immediately; empty-rep fallback does not bypass a
-                // failed `repType` wire decode before enumeration mapping.
-                let (wire_res, content_start_bit) = self.parse_simple_value_with_resolved_plan(
-                    wire_plan,
-                    term,
-                    rep_st,
-                    Some(elem_local_name),
-                    builder,
-                )?;
-                // Widen fixed-width integer wire values to `i64` for fast binary search against
-                // `rep_values_numeric`; `UnsignedLong` values exceeding `i64::MAX` fall back to
-                // string-formatted matching below to avoid sign wrap-around.
-                let wire_i64 = match &wire_res {
-                    DfdlValue::UnsignedInt(u) => Some(*u as i64),
-                    DfdlValue::UnsignedShort(u) => Some(*u as i64),
-                    DfdlValue::UnsignedByte(u) => Some(*u as i64),
-                    // Guard against casting `u64` values larger than `i64::MAX` into negative `i64`.
-                    DfdlValue::UnsignedLong(u) if *u <= i64::MAX as u64 => Some(*u as i64),
-                    DfdlValue::Int(i) => Some(*i as i64),
-                    DfdlValue::Short(s) => Some(*s as i64),
-                    DfdlValue::Byte(b) => Some(*b as i64),
-                    DfdlValue::Long(l) => Some(*l),
-                    // Non-integer types (`String`, `Decimal`, `Integer`, etc.) use text lookup below.
-                    _ => None,
-                };
-                // Map the decoded wire representation to its logical enumeration string via `repValues`.
-                // Each facet stores `(logical_enum_value, wire_rep_value)` pairs in `rep_values`, plus
-                // a sorted `(i64, logical_enum_value)` index in `rep_values_numeric` for integer types.
-                let facets = term.facets();
-                let mapped: DFDLResult<DfdlValue> = if let Some(num) = wire_i64 {
-                    // Only use the numeric binary-search index when the schema compiler populated it.
-                    if let Some(rep_num) = facets.filter(|f| !f.rep_values_numeric.is_empty()) {
-                        // Prefer sorted numeric binary search when `rep_values_numeric` was prebuilt.
-                        if let Ok(idx) = rep_num
-                            .rep_values_numeric
-                            .binary_search_by_key(&num, |(n, _)| *n)
-                        {
-                            // Defensive bounds check on the index returned by `binary_search_by_key`.
-                            if let Some((_, enum_val)) = rep_num.rep_values_numeric.get(idx) {
-                                Ok(DfdlValue::String(enum_val.clone()))
-                            } else {
-                                // Should be unreachable unless `rep_values_numeric` changed concurrently.
-                                Err(DFDLError::new_static(
-                                    DFDLErrorKind::Parse,
-                                    "Enumeration representation lookup out of bounds",
-                                ))
-                            }
-                        } else {
-                            // Binary search miss: fall back to string comparison in `rep_values`
-                            // using a 40-byte stack buffer (covers `i64::MIN`'s 20 chars without heap
-                            // allocation) to catch non-numeric or duplicate string-keyed entries.
-                            let mut stack_buf = [0u8; 40];
-                            let wire_str = dfdl_core::util::format_i64_stack(num, &mut stack_buf);
-                            if let Some((enum_str, _)) = rep_num
-                                .rep_values
-                                .iter()
-                                .find(|(_, r)| r.as_str() == wire_str)
-                            {
-                                Ok(DfdlValue::String(enum_str.clone()))
-                            } else {
-                                // Report unmapped integer wire value as a recoverable `Parse` error.
-                                let msg = alloc::format!(
-                                    "Parse Error: Value '{}' not found in enumeration repValues",
-                                    num
-                                );
-                                Err(DFDLError::new(DFDLErrorKind::Parse, &msg))
-                            }
-                        }
-                    } else {
-                        // No prebuilt numeric table: format `i64` on the stack and scan `rep_values`.
-                        let mut stack_buf = [0u8; 40];
-                        let wire_str = dfdl_core::util::format_i64_stack(num, &mut stack_buf);
-                        if let Some((enum_str, _)) = facets
-                            .into_iter()
-                            .flat_map(|f| f.rep_values.iter())
-                            .find(|(_, r)| r.as_str() == wire_str)
-                        {
-                            Ok(DfdlValue::String(enum_str.clone()))
-                        } else {
-                            // No enumeration facet matched the formatted wire integer.
-                            let msg = alloc::format!(
-                                "Parse Error: Value '{}' not found in enumeration repValues",
-                                num
-                            );
-                            Err(DFDLError::new(DFDLErrorKind::Parse, &msg))
-                        }
-                    }
-                } else {
-                    // Non-i64 wire values (strings, decimals, huge `u64`, etc.): check raw text first,
-                    // then fall back to `Display` formatting against `rep_values`.
-                    let wire_str = match &wire_res {
-                        DfdlValue::String(s) => s.as_str(),
-                        DfdlValue::Decimal(s) => s.as_str(),
-                        _ => "",
-                    };
-                    // Empty strings/decimals fall through to the `Display` branch so both empty and
-                    // non-string variants share one canonical formatted lookup path.
-                    if !wire_str.is_empty() {
-                        // Fast path for non-empty `String` or `Decimal` without extra allocation.
-                        if let Some((enum_str, _)) = facets
-                            .into_iter()
-                            .flat_map(|f| f.rep_values.iter())
-                            .find(|(_, r)| r.as_str() == wire_str)
-                        {
-                            Ok(DfdlValue::String(enum_str.clone()))
-                        } else {
-                            // Raw slice did not match; retry with formatted `Display` output.
-                            let wire_formatted = alloc::format!("{}", wire_res);
-                            if let Some((enum_str, _)) = facets
-                                .into_iter()
-                                .flat_map(|f| f.rep_values.iter())
-                                .find(|(_, r)| r == &wire_formatted)
-                            {
-                                Ok(DfdlValue::String(enum_str.clone()))
-                            } else {
-                                // Unmatched wire string/decimal representation.
-                                let msg = alloc::format!(
-                                    "Parse Error: Value '{}' not found in enumeration repValues",
-                                    wire_formatted
-                                );
-                                Err(DFDLError::new(DFDLErrorKind::Parse, &msg))
-                            }
-                        }
-                    } else {
-                        // Empty `String`/`Decimal` or non-string variant (e.g., `UnsignedLong > i64::MAX`,
-                        // `Integer`, `Boolean`): format via `Display` and scan `rep_values`.
-                        let wire_formatted = alloc::format!("{}", wire_res);
-                        if let Some((enum_str, _)) = facets
-                            .into_iter()
-                            .flat_map(|f| f.rep_values.iter())
-                            .find(|(_, r)| r == &wire_formatted)
-                        {
-                            Ok(DfdlValue::String(enum_str.clone()))
-                        } else {
-                            // Unmatched formatted wire value.
-                            let msg = alloc::format!(
-                                "Parse Error: Value '{}' not found in enumeration repValues",
-                                wire_formatted
-                            );
-                            Err(DFDLError::new(DFDLErrorKind::Parse, &msg))
-                        }
-                    }
-                };
-                // Preserve the wire `content_start_bit` alongside the mapped logical `String` value.
-                mapped.map(|v| (v, content_start_bit))
-            } else {
-                // Standard simple-type path: decode directly according to the term's codec plan.
-                self.parse_simple_value_with_plan(term, st, Some(elem_local_name), builder)
-            }
-        })();
+                Some(elem_local_name),
+                builder,
+            )
+        } else {
+            // Standard simple-type path: decode directly according to the term's codec plan.
+            self.parse_simple_value_with_plan(term, st, Some(elem_local_name), builder)
+        };
         // Always pop the occurrence-local terminator/delimiter entries pushed above so the
         // enclosing delimiter stacks remain balanced even when simple-value parsing fails.
         // Both stacks were pushed together when `simple_term` was `Some`, so popping both
@@ -613,5 +472,142 @@ impl<'a> ParserEngine<'a> {
             // Nothing to emit to the infoset when the empty element is treated as absent.
             SimpleParsed::TreatAsAbsent => Ok(()),
         }
+    }
+
+    /// Parses a `dfdlx:repType` element's physical wire value and maps it to its logical
+    /// enumeration value via `facets.rep_values_numeric` / `facets.rep_values` (`AUD-13`).
+    ///
+    /// Shared by simple-element parsing and `nilKind="logicalValue"` matching so logical nil
+    /// comparisons operate on the transformed logical value rather than raw wire bits.
+    pub(super) fn parse_rep_type_logical_value(
+        &mut self,
+        term: &SemanticTerm,
+        st: DfdlSimpleType,
+        rep_simple_type: Option<DfdlSimpleType>,
+        wire_plan: &dfdl_sir::semantic::PhysicalCodecPlan,
+        elem_name: Option<&str>,
+        builder: &InfosetBuilder,
+    ) -> DFDLResult<(DfdlValue, usize)> {
+        // Decode the physical wire value using `repType`'s simple type and pre-resolved plan.
+        let rep_st = rep_simple_type.unwrap_or(st);
+        let (wire_res, content_start_bit) = self
+            .parse_simple_value_with_resolved_plan(wire_plan, term, rep_st, elem_name, builder)?;
+        // Widen fixed-width integer wire values to `i64` for fast binary search against
+        // `rep_values_numeric`; `UnsignedLong` values > `i64::MAX` use string lookup below.
+        let wire_i64 = match &wire_res {
+            DfdlValue::UnsignedInt(u) => Some(*u as i64),
+            DfdlValue::UnsignedShort(u) => Some(*u as i64),
+            DfdlValue::UnsignedByte(u) => Some(*u as i64),
+            DfdlValue::UnsignedLong(u) if *u <= i64::MAX as u64 => Some(*u as i64),
+            DfdlValue::Int(i) => Some(*i as i64),
+            DfdlValue::Short(s) => Some(*s as i64),
+            DfdlValue::Byte(b) => Some(*b as i64),
+            DfdlValue::Long(l) => Some(*l),
+            _ => None,
+        };
+        let facets = term.facets();
+        let mapped: DFDLResult<DfdlValue> = if let Some(num) = wire_i64 {
+            if let Some(rep_num) = facets.filter(|f| !f.rep_values_numeric.is_empty()) {
+                if let Ok(idx) = rep_num
+                    .rep_values_numeric
+                    .binary_search_by_key(&num, |(n, _)| *n)
+                {
+                    if let Some((_, enum_val)) = rep_num.rep_values_numeric.get(idx) {
+                        Ok(DfdlValue::String(enum_val.clone()))
+                    } else {
+                        Err(DFDLError::new_static(
+                            DFDLErrorKind::Parse,
+                            "Enumeration representation lookup out of bounds",
+                        ))
+                    }
+                } else {
+                    let mut stack_buf = [0u8; 40];
+                    let wire_str = dfdl_core::util::format_i64_stack(num, &mut stack_buf);
+                    if let Some((enum_str, _)) = rep_num
+                        .rep_values
+                        .iter()
+                        .find(|(_, r)| r.as_str() == wire_str)
+                    {
+                        Ok(DfdlValue::String(enum_str.clone()))
+                    } else {
+                        Err(DFDLError::new(
+                            DFDLErrorKind::Parse,
+                            &alloc::format!(
+                                "Parse Error: Value '{}' not found in enumeration repValues",
+                                num
+                            ),
+                        ))
+                    }
+                }
+            } else {
+                let mut stack_buf = [0u8; 40];
+                let wire_str = dfdl_core::util::format_i64_stack(num, &mut stack_buf);
+                if let Some((enum_str, _)) = facets
+                    .into_iter()
+                    .flat_map(|f| f.rep_values.iter())
+                    .find(|(_, r)| r.as_str() == wire_str)
+                {
+                    Ok(DfdlValue::String(enum_str.clone()))
+                } else {
+                    Err(DFDLError::new(
+                        DFDLErrorKind::Parse,
+                        &alloc::format!(
+                            "Parse Error: Value '{}' not found in enumeration repValues",
+                            num
+                        ),
+                    ))
+                }
+            }
+        } else {
+            let wire_str = match &wire_res {
+                DfdlValue::String(s) => s.as_str(),
+                DfdlValue::Decimal(s) => s.as_str(),
+                _ => "",
+            };
+            if !wire_str.is_empty() {
+                if let Some((enum_str, _)) = facets
+                    .into_iter()
+                    .flat_map(|f| f.rep_values.iter())
+                    .find(|(_, r)| r.as_str() == wire_str)
+                {
+                    Ok(DfdlValue::String(enum_str.clone()))
+                } else {
+                    let wire_formatted = alloc::format!("{}", wire_res);
+                    if let Some((enum_str, _)) = facets
+                        .into_iter()
+                        .flat_map(|f| f.rep_values.iter())
+                        .find(|(_, r)| r == &wire_formatted)
+                    {
+                        Ok(DfdlValue::String(enum_str.clone()))
+                    } else {
+                        Err(DFDLError::new(
+                            DFDLErrorKind::Parse,
+                            &alloc::format!(
+                                "Parse Error: Value '{}' not found in enumeration repValues",
+                                wire_formatted
+                            ),
+                        ))
+                    }
+                }
+            } else {
+                let wire_formatted = alloc::format!("{}", wire_res);
+                if let Some((enum_str, _)) = facets
+                    .into_iter()
+                    .flat_map(|f| f.rep_values.iter())
+                    .find(|(_, r)| r == &wire_formatted)
+                {
+                    Ok(DfdlValue::String(enum_str.clone()))
+                } else {
+                    Err(DFDLError::new(
+                        DFDLErrorKind::Parse,
+                        &alloc::format!(
+                            "Parse Error: Value '{}' not found in enumeration repValues",
+                            wire_formatted
+                        ),
+                    ))
+                }
+            }
+        };
+        mapped.map(|v| (v, content_start_bit))
     }
 }

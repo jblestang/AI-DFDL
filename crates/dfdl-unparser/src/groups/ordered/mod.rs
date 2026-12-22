@@ -652,15 +652,13 @@ impl<'a> UnparserEngine<'a> {
                 let init_max_replays = collected_segments
                     .len()
                     .max(suspensions::MAX_SUSPENSION_PASSES);
-                let mut replay_budget = self.limits.max_suspension_replays;
-                // Replay in `ReplayMode::Ordered` until all segments emit or detect a cycle.
+                // Decrement the live engine-global suspension replay ceiling directly (`AUD-16`).
                 self.resolve_suspensions(
                     ReplayMode::Ordered,
                     &seq_args,
                     &collected_segments,
                     0,
                     init_max_replays,
-                    &mut replay_budget,
                 )?;
             }
             Ok(())

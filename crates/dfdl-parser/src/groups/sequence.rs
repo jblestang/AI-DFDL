@@ -847,7 +847,11 @@ impl<'a> ParserEngine<'a> {
             {
                 if let Some(sep) = sep_opt {
                     // Remove the innermost matching separator entry and keep it to push back below.
-                    if let Some(pos) = self.delim_scope.in_scope_delimiters.iter().rposition(|d| d.text == sep)
+                    if let Some(pos) = self
+                        .delim_scope
+                        .in_scope_delimiters
+                        .iter()
+                        .rposition(|d| d.text == sep)
                     {
                         removed_sep_entry = Some(self.delim_scope.in_scope_delimiters.remove(pos));
                     }
@@ -1676,7 +1680,7 @@ impl<'a> ParserEngine<'a> {
                         };
                         // Commit byte offset for this successfully decoded occurrence.
                         off = off.saturating_add(occ_bytes);
-                        // Record non-fatal XSD facet validation errors when validation mode is active;
+                        // Record non-fatal XSD facet and `@fixed` validation errors when validation mode is active;
                         // `end_bit / 8` supplies the byte offset used in validation diagnostic positions.
                         if let Some(sterm) = step_term {
                             let end_bit = start_bit.saturating_add(step.bits_per_occ);
@@ -1690,6 +1694,21 @@ impl<'a> ParserEngine<'a> {
                             // Track how many validation diagnostics were dropped if the error cap was hit.
                             self.diagnostics.errors_dropped =
                                 self.diagnostics.errors_dropped.saturating_add(dropped);
+                            // Enforce `xs:element/@fixed` on the fused aligned path identically to general parsing (`AUD-02`).
+                            if let SemanticTermKind::SimpleElement { simple_type, .. } = sterm.kind
+                            {
+                                if !self.schema.push_fixed_value_validation_error(
+                                    sterm,
+                                    &value,
+                                    simple_type,
+                                    &step.name,
+                                    Some(end_bit / 8),
+                                    &mut self.diagnostics.errors,
+                                ) {
+                                    self.diagnostics.errors_dropped =
+                                        self.diagnostics.errors_dropped.saturating_add(1);
+                                }
+                            }
                         }
                         // Emit decoded scalar and its `(start_bit, bit_length)` span into the infoset.
                         // Note: unlike the bitstream cursor `off`, pushed infoset nodes remain in `builder`
@@ -1843,7 +1862,7 @@ impl<'a> ParserEngine<'a> {
                         )?
                     }
                 };
-                // Record non-fatal facet validation diagnostics if validation is enabled.
+                // Record non-fatal facet and `@fixed` validation diagnostics if validation is enabled.
                 if let Some(sterm) = step_term_for_facets {
                     let end_bit = start_bit.saturating_add(step.bits_per_occ);
                     let dropped = self.schema.push_facet_validation_errors(
@@ -1856,6 +1875,20 @@ impl<'a> ParserEngine<'a> {
                     // Accumulate dropped validation count when diagnostics exceed capacity.
                     self.diagnostics.errors_dropped =
                         self.diagnostics.errors_dropped.saturating_add(dropped);
+                    // Enforce `xs:element/@fixed` on the fused bit-level path identically to general parsing (`AUD-02`).
+                    if let SemanticTermKind::SimpleElement { simple_type, .. } = sterm.kind {
+                        if !self.schema.push_fixed_value_validation_error(
+                            sterm,
+                            &value,
+                            simple_type,
+                            &step.name,
+                            Some(end_bit / 8),
+                            &mut self.diagnostics.errors,
+                        ) {
+                            self.diagnostics.errors_dropped =
+                                self.diagnostics.errors_dropped.saturating_add(1);
+                        }
+                    }
                 }
                 // Emit decoded scalar with its exact bit span into `InfosetBuilder`.
                 builder.push_simple_value_with_location(

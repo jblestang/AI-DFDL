@@ -20,9 +20,9 @@ use crate::semantic::framing::{
 };
 use crate::types::NodeId;
 use dfdl_core::encoding::EncodingKind;
-use dfdl_types::error::DFDLError;
 use dfdl_core::expr::PropertyKeyName;
 use dfdl_infoset::DfdlSimpleType;
+use dfdl_types::error::DFDLError;
 
 impl SemanticSchema {
     /// Resolves a pooled [`TextFormatPlan`] referenced by [`TextFormatPlanId`].
@@ -645,7 +645,10 @@ impl SemanticSchema {
     ///
     /// - [DFDL 1.0 §18.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570221) (Path Expressions)
     #[must_use]
-    pub fn find_term_by_path(&self, path: &dfdl_core::expr::path::InfosetPath) -> Option<&SemanticTerm> {
+    pub fn find_term_by_path(
+        &self,
+        path: &dfdl_core::expr::path::InfosetPath,
+    ) -> Option<&SemanticTerm> {
         let steps = path.steps();
         // Empty path resolves directly to the schema root element.
         if steps.is_empty() {
@@ -882,6 +885,30 @@ impl SemanticSchema {
         // Mutate the allocated or existing pooled `TermExprPlan` entry in place.
         if let Some(ep) = self.expr_plans.get_mut(target_id.as_usize()) {
             f(ep);
+        }
+    }
+
+    /// Test-only helper mutating a term's pooled [`StatementPlan`] in place for negative
+    /// invariant verification (e.g. injecting an out-of-bounds `VarInitValue::Expr(ExprId)`).
+    ///
+    /// # Arguments
+    ///
+    /// - `id`: Target term `NodeId`.
+    /// - `f`: Closure mutating the term's `StatementPlan` in place.
+    #[cfg(any(test, feature = "test-helpers"))]
+    #[doc(hidden)]
+    pub fn mutate_statement_plan_for_test<
+        F: FnOnce(&mut crate::semantic::validation::StatementPlan),
+    >(
+        &mut self,
+        id: NodeId,
+        f: F,
+    ) {
+        let Some(sp_id) = self.semantic_term(id).and_then(|t| t.statement_plan_id) else {
+            return;
+        };
+        if let Some(sp) = self.statement_plans.get_mut(sp_id.as_usize()) {
+            f(sp);
         }
     }
 

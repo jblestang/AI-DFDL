@@ -1181,3 +1181,344 @@ fn test_differential_backend_parity_26_schemas() {
     );
     assert!(total_vectors >= 800, "total_vectors={total_vectors}");
 }
+
+/// Targeted regression parity suite for all `AUD-02` fast-path and `PortableValidator` fixes.
+#[test]
+fn test_aud02_regression_parity() {
+    use dfdl_parser::ValidationMode;
+
+    // Helper: parse with general vs fast path and return `(doc_result, validation_errors_len)`.
+    let parse_pair = |schema: &dfdl_sir::semantic::SemanticSchema, payload: &[u8]| {
+        let mut r_gen = BitReader::new(
+            SliceByteSource::new(payload),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        let mut p_gen = ParserEngine::new(schema, &mut r_gen).with_force_general_exec(true);
+        p_gen.set_validation_mode(ValidationMode::Limited);
+        let (res_gen, errs_gen) = match p_gen.parse_document_with_diagnostics() {
+            Ok((doc, errs)) => (Ok(doc), errs.len()),
+            Err(e) => (Err(e), 0),
+        };
+
+        let mut r_fast = BitReader::new(
+            SliceByteSource::new(payload),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        let mut p_fast = ParserEngine::new(schema, &mut r_fast);
+        p_fast.set_validation_mode(ValidationMode::Limited);
+        let (res_fast, errs_fast) = match p_fast.parse_document_with_diagnostics() {
+            Ok((doc, errs)) => (Ok(doc), errs.len()),
+            Err(e) => (Err(e), 0),
+        };
+
+        (res_gen, errs_gen, res_fast, errs_fast)
+    };
+
+    // 1. FixedBinarySequencePlan must enforce `@fixed` validation identically to general engine.
+    let fixed_xsd = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+        <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+            <dfdl:format representation="binary" byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+                alignment="8" alignmentUnits="bits" lengthKind="implicit" lengthUnits="bytes"
+                encoding="US-ASCII" encodingErrorPolicy="error" fillByte="%#r00;"
+                binaryNumberRep="binary" binaryNumberCheckPolicy="lax"
+                sequenceKind="ordered" initiatedContent="no" initiator="" terminator="" separator=""
+                floating="no" leadingSkip="0" trailingSkip="0"/>
+        </xs:appinfo></xs:annotation>
+        <xs:element name="r"><xs:complexType><xs:sequence>
+            <xs:element name="magic" type="xs:unsignedInt" fixed="42"/>
+            <xs:element name="val" type="xs:unsignedInt"/>
+        </xs:sequence></xs:complexType></xs:element>
+    </xs:schema>"#;
+    let fixed_sch = SchemaCompiler::compat().compile_str(fixed_xsd).unwrap();
+    let bad_magic = [0, 0, 0, 1, 0, 0, 0, 9];
+    let (rg, eg, rf, ef) = parse_pair(&fixed_sch, &bad_magic);
+    assert!(rg.is_ok() && rf.is_ok());
+    assert_eq!(eg, 1, "general engine must flag @fixed violation");
+    assert_eq!(ef, 1, "FixedBinarySequencePlan must flag @fixed violation");
+
+    // 2. Arena eligibility must fail-closed on namespaced `../<local>` / `fn:count(../<local>)`.
+    let ns_xsd = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+        xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/"
+        xmlns:fn="http://www.w3.org/2005/xpath-functions"
+        targetNamespace="urn:aud02" elementFormDefault="qualified">
+        <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+            <dfdl:format representation="binary" byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+                alignment="8" alignmentUnits="bits" lengthKind="implicit" lengthUnits="bytes"
+                encoding="US-ASCII" encodingErrorPolicy="error" fillByte="%#r00;"
+                binaryNumberRep="binary" binaryNumberCheckPolicy="lax"
+                sequenceKind="ordered" initiatedContent="no" initiator="" terminator="" separator=""
+                floating="no" leadingSkip="0" trailingSkip="0" occursCountKind="expression"/>
+        </xs:appinfo></xs:annotation>
+        <xs:element name="r"><xs:complexType><xs:sequence>
+            <xs:element name="n" type="xs:unsignedByte" dfdl:outputValueCalc="{ fn:count(../item) }"/>
+            <xs:element name="item" type="xs:unsignedByte" maxOccurs="unbounded" dfdl:occursCount="{ ../n }"/>
+        </xs:sequence></xs:complexType></xs:element>
+    </xs:schema>"#;
+    let ns_sch = SchemaCompiler::compat().compile_str(ns_xsd).unwrap();
+    assert!(!ns_sch.capabilities().supports_direct_arena_parse());
+    assert!(!ns_sch.capabilities().supports_direct_arena_unparse());
+
+    // 3 & 4. DirectArenaUnparser must fail-closed on `TextPadKind::None`, `TextTrimKind::Head`,
+    //    and `TextJustification::None`.
+    let make_ascii_xsd = |extra: &str| {
+        format!(
+            r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+                <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+                    <dfdl:format representation="text" encoding="US-ASCII" encodingErrorPolicy="error"
+                        byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+                        alignment="8" alignmentUnits="bits" lengthKind="explicit" lengthUnits="bytes"
+                        fillByte="%#r20;" textStringPadCharacter="%SP;" textPadKind="padChar"
+                        textTrimKind="none" textStringJustification="left" truncateSpecifiedLengthString="no"
+                        sequenceKind="ordered" initiatedContent="no" initiator="" terminator="" separator=""
+                        floating="no" leadingSkip="0" trailingSkip="0"/>
+                </xs:appinfo></xs:annotation>
+                <xs:element name="r" type="xs:string" dfdl:length="8" {extra}/>
+            </xs:schema>"#
+        )
+    };
+    let s_pad_none = SchemaCompiler::compat()
+        .compile_str(&make_ascii_xsd(r#"dfdl:textPadKind="none""#))
+        .unwrap();
+    assert!(!s_pad_none.capabilities().supports_direct_arena_unparse());
+    let s_trim_head = SchemaCompiler::compat()
+        .compile_str(&make_ascii_xsd(
+            r#"dfdl:textPadKind="padChar" dfdl:textTrimKind="padChar" dfdl:textStringJustification="right""#,
+        ))
+        .unwrap();
+    let mut a_rh = InfosetArena::new();
+    a_rh.push_simple_value(
+        dfdl_core::types::QName::local("r"),
+        &dfdl_core::infoset::DfdlValue::String(String::from("hi")),
+        false,
+        None,
+    )
+    .unwrap();
+    let mut s_rh = VecByteSink::new();
+    let mut w_rh = BitWriter::new(
+        &mut s_rh,
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    UnparserEngine::new(&s_trim_head, &mut w_rh)
+        .unparse_arena(&a_rh)
+        .unwrap();
+    assert_eq!(s_rh.as_slice(), b"      hi");
+
+    // 5. >256 B FixedAsciiString must reject non-ASCII UTF-8 bytes of exact byte length 260.
+    let long_ascii_sch = SchemaCompiler::compat()
+        .compile_str(
+            r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+                <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+                    <dfdl:format representation="text" encoding="US-ASCII" encodingErrorPolicy="error"
+                        byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+                        alignment="8" alignmentUnits="bits" lengthKind="explicit" lengthUnits="bytes"
+                        fillByte="%#r20;" textStringPadCharacter="%SP;" textPadKind="padChar"
+                        textTrimKind="none" textStringJustification="left" truncateSpecifiedLengthString="no"
+                        sequenceKind="ordered" initiatedContent="no" initiator="" terminator="" separator=""
+                        floating="no" leadingSkip="0" trailingSkip="0"/>
+                </xs:appinfo></xs:annotation>
+                <xs:element name="r"><xs:complexType><xs:sequence>
+                    <xs:element name="s" type="xs:string" dfdl:length="260"/>
+                </xs:sequence></xs:complexType></xs:element>
+            </xs:schema>"#,
+        )
+        .unwrap();
+    let mut non_ascii = "a".repeat(258);
+    non_ascii.push('é'); // 2 UTF-8 bytes -> total byte len == 260, non-ASCII
+    assert_eq!(non_ascii.len(), 260);
+    let mut arena = InfosetArena::new();
+    arena
+        .start_element(dfdl_core::types::QName::local("r"), false, None)
+        .unwrap();
+    arena
+        .push_simple_value(
+            dfdl_core::types::QName::local("s"),
+            &dfdl_core::infoset::DfdlValue::String(non_ascii),
+            false,
+            None,
+        )
+        .unwrap();
+    arena
+        .end_element(&dfdl_core::types::QName::local("r"))
+        .unwrap();
+    let mut sink = VecByteSink::new();
+    let mut writer = BitWriter::new(
+        &mut sink,
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    let mut unp = UnparserEngine::new(&long_ascii_sch, &mut writer);
+    let err_na = unp.unparse_arena(&arena).unwrap_err();
+    assert_eq!(err_na.kind, dfdl_core::error::DFDLErrorKind::Unparse);
+
+    // 6. DirectArenaUnparser must emit 8-bit MTA before static ASCII initiator on binary element.
+    let mta_sch = SchemaCompiler::compat()
+        .compile_str(
+            r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+                <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+                    <dfdl:format representation="binary" byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+                        alignment="1" alignmentUnits="bits" lengthKind="explicit" lengthUnits="bits"
+                        encoding="US-ASCII" encodingErrorPolicy="error" fillByte="%#r00;"
+                        binaryNumberRep="binary" binaryNumberCheckPolicy="lax"
+                        sequenceKind="ordered" initiatedContent="no" initiator="" terminator="" separator=""
+                        floating="no" leadingSkip="0" trailingSkip="0"/>
+                </xs:appinfo></xs:annotation>
+                <xs:element name="r"><xs:complexType><xs:sequence>
+                    <xs:element name="nib" type="xs:unsignedByte" dfdl:length="4"/>
+                    <xs:element name="tag" type="xs:unsignedByte" dfdl:length="8" dfdl:initiator="X"/>
+                </xs:sequence></xs:complexType></xs:element>
+            </xs:schema>"#,
+        )
+        .unwrap();
+    let mut arena_mta = InfosetArena::new();
+    arena_mta
+        .start_element(dfdl_core::types::QName::local("r"), false, None)
+        .unwrap();
+    arena_mta
+        .push_simple_value(
+            dfdl_core::types::QName::local("nib"),
+            &dfdl_core::infoset::DfdlValue::UnsignedByte(0x0A),
+            false,
+            None,
+        )
+        .unwrap();
+    arena_mta
+        .push_simple_value(
+            dfdl_core::types::QName::local("tag"),
+            &dfdl_core::infoset::DfdlValue::UnsignedByte(0x55),
+            false,
+            None,
+        )
+        .unwrap();
+    arena_mta
+        .end_element(&dfdl_core::types::QName::local("r"))
+        .unwrap();
+    let mut sink_mta = VecByteSink::new();
+    let mut writer_mta = BitWriter::new(
+        &mut sink_mta,
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    UnparserEngine::new(&mta_sch, &mut writer_mta)
+        .unparse_arena(&arena_mta)
+        .unwrap();
+    assert_eq!(sink_mta.as_slice(), &[0xA0, b'X', 0x55]);
+
+    // 7. PortableValidator fail-closed checks:
+    //    (a) fixed simple array with leadingSkip > 0
+    let arr_skip_sch = SchemaCompiler::compat()
+        .compile_str(
+            r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+                <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+                    <dfdl:format representation="binary" byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+                        alignment="8" alignmentUnits="bits" lengthKind="implicit" lengthUnits="bytes"
+                        encoding="US-ASCII" encodingErrorPolicy="error" fillByte="%#r00;"
+                        binaryNumberRep="binary" binaryNumberCheckPolicy="lax"
+                        sequenceKind="ordered" initiatedContent="no" initiator="" terminator="" separator=""
+                        floating="no" leadingSkip="0" trailingSkip="0" occursCountKind="fixed"/>
+                </xs:appinfo></xs:annotation>
+                <xs:element name="r"><xs:complexType><xs:sequence>
+                    <xs:element name="a" type="xs:unsignedByte" minOccurs="3" maxOccurs="3" dfdl:leadingSkip="1"/>
+                </xs:sequence></xs:complexType></xs:element>
+            </xs:schema>"#,
+        )
+        .unwrap();
+    assert!(ValidatorPlan::compile(&arr_skip_sch).is_err());
+
+    //    (b) explicit-length complex element
+    let cpx_len_sch = SchemaCompiler::compat()
+        .compile_str(
+            r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+                <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+                    <dfdl:format representation="binary" byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+                        alignment="8" alignmentUnits="bits" lengthKind="implicit" lengthUnits="bytes"
+                        encoding="US-ASCII" encodingErrorPolicy="error" fillByte="%#r00;"
+                        binaryNumberRep="binary" binaryNumberCheckPolicy="lax"
+                        sequenceKind="ordered" initiatedContent="no" initiator="" terminator="" separator=""
+                        floating="no" leadingSkip="0" trailingSkip="0"/>
+                </xs:appinfo></xs:annotation>
+                <xs:element name="r" dfdl:lengthKind="explicit" dfdl:length="4"><xs:complexType><xs:sequence>
+                    <xs:element name="a" type="xs:unsignedByte"/>
+                </xs:sequence></xs:complexType></xs:element>
+            </xs:schema>"#,
+        )
+        .unwrap();
+    assert!(ValidatorPlan::compile(&cpx_len_sch).is_err());
+
+    //    (c) BinaryStandardInt with explicit_bits > default_bits (rejected by compiler or ValidatorPlan)
+    let wide_int_res = SchemaCompiler::compat().compile_str(
+        r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+                <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+                    <dfdl:format representation="binary" byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+                        alignment="8" alignmentUnits="bits" lengthKind="explicit" lengthUnits="bits"
+                        encoding="US-ASCII" encodingErrorPolicy="error" fillByte="%#r00;"
+                        binaryNumberRep="binary" binaryNumberCheckPolicy="lax"
+                        sequenceKind="ordered" initiatedContent="no" initiator="" terminator="" separator=""
+                        floating="no" leadingSkip="0" trailingSkip="0"/>
+                </xs:appinfo></xs:annotation>
+                <xs:element name="r"><xs:complexType><xs:sequence>
+                    <xs:element name="a" type="xs:unsignedByte" dfdl:length="16"/>
+                </xs:sequence></xs:complexType></xs:element>
+            </xs:schema>"#,
+    );
+    assert!(
+        wide_int_res.is_err() || ValidatorPlan::compile(&wide_int_res.unwrap()).is_err(),
+        "explicit_bits > default_bits must be rejected by compiler or ValidatorPlan"
+    );
+
+    //    (d) off-byte-boundary bitOrder switch (§11.4 SDE)
+    let bo_switch_sch = SchemaCompiler::compat()
+        .compile_str(
+            r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+                <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+                    <dfdl:format representation="binary" byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+                        alignment="1" alignmentUnits="bits" lengthKind="explicit" lengthUnits="bits"
+                        encoding="US-ASCII" encodingErrorPolicy="error" fillByte="%#r00;"
+                        binaryNumberRep="binary" binaryNumberCheckPolicy="lax"
+                        sequenceKind="ordered" initiatedContent="no" initiator="" terminator="" separator=""
+                        floating="no" leadingSkip="0" trailingSkip="0"/>
+                </xs:appinfo></xs:annotation>
+                <xs:element name="r"><xs:complexType><xs:sequence>
+                    <xs:element name="a" type="xs:unsignedByte" dfdl:length="4"/>
+                    <xs:element name="b" type="xs:unsignedByte" dfdl:length="4" dfdl:byteOrder="littleEndian" dfdl:bitOrder="leastSignificantBitFirst"/>
+                </xs:sequence></xs:complexType></xs:element>
+            </xs:schema>"#,
+        )
+        .unwrap();
+    assert!(ValidatorPlan::compile(&bo_switch_sch).is_err());
+
+    //    (e) Float `@fixed` exact IEEE equality (no `f64::EPSILON` slack) and `NaN` enum parity
+    let float_sch = SchemaCompiler::compat()
+        .compile_str(
+            r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+                <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+                    <dfdl:format representation="binary" byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+                        alignment="8" alignmentUnits="bits" lengthKind="implicit" lengthUnits="bytes"
+                        encoding="US-ASCII" encodingErrorPolicy="error" fillByte="%#r00;"
+                        binaryNumberRep="binary" binaryNumberCheckPolicy="lax" binaryFloatRep="ieee"
+                        sequenceKind="ordered" initiatedContent="no" initiator="" terminator="" separator=""
+                        floating="no" leadingSkip="0" trailingSkip="0"/>
+                </xs:appinfo></xs:annotation>
+                <xs:element name="r"><xs:complexType><xs:sequence>
+                    <xs:element name="f" type="xs:double" fixed="1.0"/>
+                    <xs:element name="e"><xs:simpleType><xs:restriction base="xs:double">
+                        <xs:enumeration value="NaN"/>
+                    </xs:restriction></xs:simpleType></xs:element>
+                </xs:sequence></xs:complexType></xs:element>
+            </xs:schema>"#,
+        )
+        .unwrap();
+    if let Ok(plan) = ValidatorPlan::compile(&float_sch) {
+        let mut payload = Vec::new();
+        payload.extend_from_slice(&(1.0f64 + f64::EPSILON).to_be_bytes());
+        payload.extend_from_slice(&f64::NAN.to_be_bytes());
+        let mut validator = PortableValidator::new(plan, ValidatorConfig::default());
+        let outcome = validator.validate(&payload);
+        assert!(
+            !outcome.is_valid && outcome.issues_count == 1,
+            "expected exactly 1 issue (fixed mismatch for 1.0+EPSILON, NaN enum accepted), got {outcome:?}"
+        );
+    }
+}

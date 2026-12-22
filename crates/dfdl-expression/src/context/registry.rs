@@ -1,14 +1,14 @@
 //! Extensible function registry for user-defined and extension DFDL functions.
 //!
 //! Provides two extension mechanisms matching different integration granularities:
-//! - [`UserDefinedFunction`]: register an individual `(namespace, local_name)` function.
-//! - [`FunctionNamespaceProvider`]: register an entire namespace URI backed by a single provider.
+//! - `UserDefinedFunction`: register an individual `(namespace, local_name)` function.
+//! - `FunctionNamespaceProvider`: register an entire namespace URI backed by a single provider.
 //!
 //! # Architecture Role
 //!
 //! Both static schema compilation (arity and unprefixed default-namespace function checks) and
-//! runtime expression evaluation consult [`FunctionRegistry`] before falling back to built-in
-//! XPath/XSD/DFDL/DFDLX/Math dispatchers. Callers may attach a [`FunctionRegistry`] directly to
+//! runtime expression evaluation consult `FunctionRegistry` before falling back to built-in
+//! XPath/XSD/DFDL/DFDLX/Math dispatchers. Callers may attach a `FunctionRegistry` directly to
 //! [`ExprContext`], `ParserEngine`, or `UnparserEngine` for isolated evaluation, or (when `std` is
 //! enabled) configure a process-wide fallback via `set_global_function_registry` /
 //! `set_default_function_init` (mirroring [`dfdl_core::kernel::layer`]).
@@ -47,9 +47,9 @@ use core::fmt;
 
 use super::ExprContext;
 use dfdl_core::expr::fn_signatures::format_arity_error;
-use dfdl_types::types::QName;
 use dfdl_infoset::value::DfdlValue;
 use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::types::QName;
 
 /// Trait for an individual user-defined DFDL expression function.
 ///

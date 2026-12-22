@@ -54,12 +54,13 @@
 use crate::types::{
     AlignmentKind, BinaryBooleanRep, BinaryCalendarRep, BinaryFloatRep, CalendarCheckPolicy,
     LengthKind, LengthUnits, NodeId, OccursCountKind, ParseUnparsePolicy, SequenceKind,
-    TextPadKind, TextTrimKind,
+    TextJustification, TextPadKind, TextTrimKind,
 };
 use dfdl_core::encoding::EncodingKind;
 use dfdl_core::expr::ast::ExprAst;
-use dfdl_infoset::DfdlSimpleType;
 use dfdl_core::expr::path::{PathAxis, StepTarget};
+use dfdl_core::types::UnqualifiedPathStepPolicy;
+use dfdl_infoset::DfdlSimpleType;
 
 use super::choice::ChoiceParseDispatch;
 use super::codec::PhysicalCodecPlan;
@@ -379,6 +380,44 @@ pub fn extract_ovc_count_sibling_local(ast: &ExprAst) -> Option<&str> {
     extract_parent_sibling_local(args.first()?)
 }
 
+/// Returns `true` iff `term` can resolve an unprefixed `../<local>` or `fn:count(../<local>)`
+/// path by local name without consulting namespaces or `unqualifiedPathStepPolicy` (`AUD-02`).
+fn unprefixed_sibling_path_ok(schema: &SemanticSchema, term: &SemanticTerm) -> bool {
+    if schema.unqualified_path_step_policy() != UnqualifiedPathStepPolicy::NoNamespace {
+        return false;
+    }
+    if term.name.namespace.is_some() {
+        return false;
+    }
+    // Reject if a non-empty default namespace is bound in scope of `term`.
+    !schema
+        .term_namespaces(term.id)
+        .iter()
+        .any(|(pfx, uri)| pfx.is_empty() && !uri.is_empty())
+}
+
+/// Checks whether a sequence member relies on unprefixed `../<local>` arena path lookups.
+fn member_uses_unprefixed_parent_sibling(
+    schema: &SemanticSchema,
+    term_id: NodeId,
+    is_unparse: bool,
+) -> bool {
+    if schema
+        .term_expr_ast(term_id, ExprOrigin::OccursCount)
+        .is_some_and(|ast| extract_parent_sibling_local(ast).is_some())
+    {
+        return true;
+    }
+    if is_unparse
+        && schema
+            .term_expr_ast(term_id, ExprOrigin::OutputValueCalc)
+            .is_some_and(|ast| extract_ovc_count_sibling_local(ast).is_some())
+    {
+        return true;
+    }
+    false
+}
+
 /// Validates framing invariants and dynamic expression restrictions shared by parse and unparse.
 ///
 /// # Arguments
@@ -453,11 +492,12 @@ fn framing_and_exprs_ok(
         {
             return false;
         }
-        // On unparse, any `outputValueCalc` must lower to `fn:count(../<local>)`.
+        // On unparse, any `outputValueCalc` must lower to `fn:count(../<local>)` and be namespace-unambiguous (`AUD-02`).
         if validate_ovc && ep.ovc_expr.is_some() {
             let valid_ovc = schema
                 .term_expr_ast(term.id, ExprOrigin::OutputValueCalc)
-                .is_some_and(|ast| extract_ovc_count_sibling_local(ast).is_some());
+                .is_some_and(|ast| extract_ovc_count_sibling_local(ast).is_some())
+                && unprefixed_sibling_path_ok(schema, term);
             if !valid_ovc {
                 return false;
             }
@@ -583,10 +623,12 @@ fn occurrence_ok(
             if occ.is_scalar || occ.occurs_count_constant.is_some() {
                 return true;
             }
-            // Dynamic array counts must reference an earlier sibling scalar via `../<local>`.
+            // Dynamic array counts must reference an earlier sibling scalar via `../<local>`
+            // without namespace ambiguity (`AUD-02`).
             schema
                 .term_expr_ast(term.id, ExprOrigin::OccursCount)
                 .is_some_and(|ast| extract_parent_sibling_local(ast).is_some())
+                && unprefixed_sibling_path_ok(schema, term)
         }
         // Speculative `parsed` arrays and sentinel `stopValue` arrays require general engine support.
         OccursCountKind::Parsed | OccursCountKind::StopValue => false,
@@ -836,13 +878,23 @@ fn check_term_direct_arena_inner(
                 }
             }
             if is_unparse {
-                // Also check text padding compatibility when `TextString` uses padding on unparse.
+                // Fail-closed for `TextString` padding/trim/justification forms where `DirectArenaUnparser`
+                // diverges from general `padding.rs` (`AUD-02`: `TextPadKind::None`, `TextTrimKind::Head`,
+                // `TextJustification::None`).
                 if let PhysicalCodecPlan::TextString { .. } = codec {
-                    if term.framing.text_pad_kind == TextPadKind::PadChar {
-                        if let Some(tf) = term.text_format(schema) {
-                            if decode_single_ascii_pad_byte(&tf.text_pad_char).is_none() {
-                                return false;
-                            }
+                    if term.framing.text_pad_kind == TextPadKind::None
+                        || term.framing.text_trim_kind == TextTrimKind::Head
+                    {
+                        return false;
+                    }
+                    if let Some(tf) = term.text_format(schema) {
+                        if tf.text_string_justification == TextJustification::None {
+                            return false;
+                        }
+                        if term.framing.text_pad_kind == TextPadKind::PadChar
+                            && decode_single_ascii_pad_byte(&tf.text_pad_char).is_none()
+                        {
+                            return false;
                         }
                     }
                 }
@@ -912,11 +964,23 @@ fn check_term_direct_arena_inner(
             }
             // Also verify every member even if `seq.fixed_binary.is_some()` so `force_general_exec`
             // and member-by-member fallbacks inside the direct arena engines agree statically.
+            let any_sibling_path = seq
+                .members
+                .iter()
+                .any(|mp| member_uses_unprefixed_parent_sibling(schema, mp.member_id, is_unparse));
             for mp in &seq.members {
                 // Reject representationless/empty-sequence members that require general handling.
                 if !mp.has_representation
                     || mp.is_empty_non_hidden_seq
                     || mp.is_empty_statement_sequence
+                {
+                    return false;
+                }
+                // Fail-closed when any sibling uses `../<local>` and another sibling is namespaced (`AUD-02`).
+                if any_sibling_path
+                    && schema
+                        .semantic_term(mp.member_id)
+                        .is_some_and(|mt| mt.name.namespace.is_some())
                 {
                     return false;
                 }

@@ -327,14 +327,36 @@ impl<'a> UnparserEngine<'a> {
                         ),
                     ));
                 };
-                // Unwrap `dfdlx:repType` plans to their underlying wire codec plan before
-                // delegating, since the nil literal already represents the physical wire value.
-                // Direct physical codec plans pass through unchanged.
-                let eff_plan = self.schema.codec_plan(term.id).map(|p| match p {
-                    PhysicalCodecPlan::RepType { wire_plan, .. } => wire_plan.as_ref(),
-                    other => other,
-                });
-                // Serialize the coerced logical nil value without string truncation.
+                // For `dfdlx:repType` elements, map the logical nil value through `repValues`
+                // to its physical wire representation before unparsing via `wire_plan` (`AUD-13`).
+                if let Some(PhysicalCodecPlan::RepType {
+                    rep_simple_type,
+                    wire_plan,
+                    ..
+                }) = self.schema.codec_plan(term.id)
+                {
+                    let rep_st = rep_simple_type.unwrap_or(st);
+                    let has_rep_values = term.facets().is_some_and(|f| !f.rep_values.is_empty());
+                    let wire_val = if has_rep_values {
+                        Self::map_logical_to_rep_value(
+                            term,
+                            &typed_val,
+                            rep_st,
+                            term.is_positive_integer(),
+                        )?
+                    } else {
+                        typed_val
+                    };
+                    return self.unparse_simple_payload_with_plan(
+                        Some(wire_plan.as_ref()),
+                        &wire_val,
+                        term,
+                        Some(rep_st),
+                        false,
+                    );
+                }
+                // Direct physical codec plan: serialize the coerced logical nil value directly.
+                let eff_plan = self.schema.codec_plan(term.id);
                 self.unparse_simple_payload_with_plan(eff_plan, &typed_val, term, Some(st), false)
             }
             NilKind::LiteralValue => {

@@ -74,6 +74,14 @@ use crate::xsd_ast::XsdSchema;
 
 pub use imports::resolve_schema_location;
 
+/// Mutable recursion state shared across root and included/imported schema document parses.
+pub(crate) struct SchemaDocState<'a> {
+    /// Already-visited `(kind, namespace, location)` keys preventing include/import cycles.
+    pub(crate) visited: &'a mut Vec<String>,
+    /// Cumulative byte count across root and all resolved `<xs:include>`/`<xs:import>` documents (`AUD-03`).
+    pub(crate) total_schema_bytes: &'a mut usize,
+}
+
 impl SchemaCompiler<'_> {
     /// Parses `<xs:schema>` root attributes, namespace prefixes, and root format annotations.
     ///
@@ -790,7 +798,7 @@ impl SchemaCompiler<'_> {
         &self,
         reader: &mut XmlReader,
         resolver: &mut R,
-        visited: &mut Vec<String>,
+        doc_state: &mut SchemaDocState<'_>,
         root_xml: Option<&str>,
         enclosing_tns: Option<&str>,
         base_location: Option<&str>,
@@ -863,12 +871,33 @@ impl SchemaCompiler<'_> {
                             &mut imports::ImportIncludeCtx {
                                 schema: &mut schema,
                                 resolver,
-                                visited,
+                                visited: doc_state.visited,
                                 root_xml,
                                 enclosing_tns,
                                 base_location,
+                                total_schema_bytes: doc_state.total_schema_bytes,
                             },
                         )?;
+                    } else if in_schema
+                        && is_dfdl
+                        && matches!(
+                            local,
+                            "defineVariable"
+                                | "format"
+                                | "defineFormat"
+                                | "defineEscapeScheme"
+                                | "escapeScheme"
+                        )
+                        && self.missing_property_policy
+                            == crate::compiler::MissingPropertyPolicy::StrictDfdl10
+                    {
+                        // GFD.240 §6.2: top-level DFDL annotations must be wrapped in `<xs:annotation><xs:appinfo>` (`AUD-15`).
+                        return Err(DFDLError::new(
+                            DFDLErrorKind::SchemaDefinition,
+                            &alloc::format!(
+                                "Schema Definition Error: Bare <dfdl:{local}> directly under <xs:schema> must be inside <xs:annotation><xs:appinfo> (GFD.240 §6.2)"
+                            ),
+                        ));
                     } else if in_schema && is_dfdl && local == "defineVariable" {
                         // Top-level `<dfdl:defineVariable>` external/internal variable declaration.
                         self.parse_define_variable_element(

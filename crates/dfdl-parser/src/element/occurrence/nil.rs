@@ -429,9 +429,25 @@ impl<'a> ParserEngine<'a> {
             self.suppress_own_terminator = true;
         }
         // Parse the simple value using the element's normal simple-type plan without emitting
-        // an infoset value event yet.
-        let parse_attempt =
-            self.parse_simple_value_with_plan(term, st, Some(&term.name.local_name), builder);
+        // an infoset value event yet. For `dfdlx:repType` elements, map the wire value to its
+        // logical enumeration value before comparing against `logical_nil_targets` (`AUD-13`).
+        let parse_attempt = if let Some(dfdl_sir::semantic::PhysicalCodecPlan::RepType {
+            rep_simple_type,
+            wire_plan,
+            ..
+        }) = self.schema.codec_plan(term.id)
+        {
+            self.parse_rep_type_logical_value(
+                term,
+                st,
+                *rep_simple_type,
+                wire_plan,
+                Some(&term.name.local_name),
+                builder,
+            )
+        } else {
+            self.parse_simple_value_with_plan(term, st, Some(&term.name.local_name), builder)
+        };
         // Always restore terminator suppression and pop temporary delimiter entries before
         // inspecting `parse_attempt` so error paths never corrupt the delimiter stacks.
         self.suppress_own_terminator = prev_suppress;
@@ -1788,30 +1804,35 @@ impl<'a> ParserEngine<'a> {
                                 nil_matched = true;
                                 break;
                             }
-                            let is_delim = self.delim_scope.in_scope_delimiters.iter().rev().any(|delim| {
-                                !delim.text.is_empty()
-                                    && delim.text != "%ES;"
-                                    && match delim.compiled {
-                                        // Use precompiled delimiter matcher when available,
-                                        // otherwise fall back to literal bit-level peeking.
-                                        Some(ref compiled) => {
-                                            Self::peek_compiled_delimiter_bits_on(
-                                                self.reader,
-                                                &delim.encoding,
-                                                delim.ignore_case,
-                                                compiled,
-                                            )
-                                            .is_some()
-                                        }
-                                        None => Self::peek_literal_delimiter_bits_on(
-                                            self.reader,
-                                            &delim.encoding,
-                                            delim.ignore_case,
-                                            &delim.text,
-                                        )
-                                        .is_some(),
-                                    }
-                            });
+                            let is_delim =
+                                self.delim_scope
+                                    .in_scope_delimiters
+                                    .iter()
+                                    .rev()
+                                    .any(|delim| {
+                                        !delim.text.is_empty()
+                                            && delim.text != "%ES;"
+                                            && match delim.compiled {
+                                                // Use precompiled delimiter matcher when available,
+                                                // otherwise fall back to literal bit-level peeking.
+                                                Some(ref compiled) => {
+                                                    Self::peek_compiled_delimiter_bits_on(
+                                                        self.reader,
+                                                        &delim.encoding,
+                                                        delim.ignore_case,
+                                                        compiled,
+                                                    )
+                                                    .is_some()
+                                                }
+                                                None => Self::peek_literal_delimiter_bits_on(
+                                                    self.reader,
+                                                    &delim.encoding,
+                                                    delim.ignore_case,
+                                                    &delim.text,
+                                                )
+                                                .is_some(),
+                                            }
+                                    });
                             if is_delim {
                                 nil_matched = true;
                                 break;
@@ -1968,7 +1989,7 @@ impl<'a> ParserEngine<'a> {
                     // Under `dfdl:initiatedContent="yes"`, an initiator resolving to an
                     // empty-only delimiter cannot discriminate an occurrence/branch.
                     if parent_initiated_content
-                        && init.split_whitespace().any(Self::is_empty_only_delimiter)
+                        && init.split_whitespace().any(Self::delim_token_matches_empty)
                     {
                         let msg = alloc::format!(
                             "Runtime Schema Definition Error: Dynamic initiator for element '{}' resolved to empty-only delimiter '{}' under dfdl:initiatedContent='yes'",

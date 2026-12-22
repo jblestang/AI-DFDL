@@ -65,8 +65,8 @@ use crate::types::{
     Representation, SequenceKind,
 };
 use dfdl_core::encoding::EncodingKind;
-use dfdl_infoset::DfdlSimpleType;
 use dfdl_core::io::traits::BitOrder;
+use dfdl_infoset::DfdlSimpleType;
 use dfdl_types::limits::MAX_COMPILE_GRAPH_DEPTH;
 
 use super::analysis::EffectFlags;
@@ -1039,15 +1039,22 @@ fn check_common_term(
                 state.push_reason(term.id, label, UnsupportedReason::VariableOrDynamicOccurs);
                 return false;
             }
-            // Repeated scalar elements in JIT cannot carry per-occurrence leading skip bits.
+            // Repeated scalar elements cannot carry per-occurrence leading skip bits on either
+            // JIT or PortableValidator (avoids non-uniform stride divergence, `AUD-02`).
             if count > 1 && !is_complex && framing.leading_skip_bits > 0 {
                 state.push_reason(term.id, label, UnsupportedReason::UnalignedFramingOrSkip);
                 return false;
             }
-        } else if count > 1 && is_choice_branch_root {
-            // Portable validator requires a singular element at direct choice branch roots.
-            state.push_reason(term.id, label, UnsupportedReason::VariableOrDynamicOccurs);
-            return false;
+        } else {
+            if count > 1 && is_choice_branch_root {
+                // Portable validator requires a singular element at direct choice branch roots.
+                state.push_reason(term.id, label, UnsupportedReason::VariableOrDynamicOccurs);
+                return false;
+            }
+            if count > 1 && !is_complex && framing.leading_skip_bits > 0 {
+                state.push_reason(term.id, label, UnsupportedReason::UnalignedFramingOrSkip);
+                return false;
+            }
         }
 
         // Reject `dfdl:inputValueCalc` and `dfdl:outputValueCalc` computed elements.
@@ -1068,17 +1075,23 @@ fn check_common_term(
             state.push_reason(term.id, label, UnsupportedReason::UnsupportedByteOrBitOrder);
             return false;
         }
-        // Allow only fixed-bit, fixed-char, explicit-unspecified, or implicit content boundaries;
-        // delimited or pattern-bounded content is rejected.
-        // Note: `FixedChars(_)` is subsequently constrained to plain byte-aligned text by
-        // `check_simple_codec` (`PhysicalCodecPlan::TextString`).
-        if !matches!(
-            framing.content_boundary,
-            ContentBoundary::FixedBits(_)
-                | ContentBoundary::FixedChars(_)
-                | ContentBoundary::ExplicitUnspecified
-                | ContentBoundary::Implicit
-        ) {
+        // Allow `Implicit` and inherited `ExplicitUnspecified` on complex elements; fail-closed on
+        // explicit-length complex elements (`FixedBits`, `FixedChars`, `ExplicitExpr`, etc.) (`AUD-02`).
+        let boundary_ok = if is_complex {
+            matches!(
+                framing.content_boundary,
+                ContentBoundary::Implicit | ContentBoundary::ExplicitUnspecified
+            )
+        } else {
+            matches!(
+                framing.content_boundary,
+                ContentBoundary::FixedBits(_)
+                    | ContentBoundary::FixedChars(_)
+                    | ContentBoundary::ExplicitUnspecified
+                    | ContentBoundary::Implicit
+            )
+        };
+        if !boundary_ok {
             state.push_reason(
                 term.id,
                 label,
@@ -1206,9 +1219,20 @@ fn check_simple_codec(
                     return false;
                 }
             };
-            // Verify explicit or implicit bit width lies within `[1..=64]`.
+            // Verify explicit/implicit bit width fits within the declared XSD integer type (`1..=default_bits`),
+            // and honor `disallow_signed_integer_length_1bit` identically to `ParserEngine` (`AUD-02`).
             let bits = explicit_bits.unwrap_or(default_bits);
-            if bits == 0 || bits > 64 {
+            let is_signed = matches!(
+                simple_type,
+                DfdlSimpleType::Byte
+                    | DfdlSimpleType::Short
+                    | DfdlSimpleType::Int
+                    | DfdlSimpleType::Long
+            );
+            if bits == 0
+                || bits > default_bits
+                || (is_signed && bits == 1 && state.schema.disallow_signed_integer_length_1bit())
+            {
                 state.push_reason(
                     term.id,
                     label,

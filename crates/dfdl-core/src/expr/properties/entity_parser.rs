@@ -360,11 +360,10 @@ pub fn parse_entity_tokens(input: &str) -> Vec<RawEntityToken<'_>> {
     let mut out = Vec::new();
     // Bound Pest input length and recursion/call budget (`AUD-F09`).
     const MAX_PEST_INPUT_BYTES: usize = 65_536;
-    const PEST_CALL_LIMIT: usize = 100_000;
     if input.len() > MAX_PEST_INPUT_BYTES {
         return out;
     }
-    pest::set_call_limit(core::num::NonZeroUsize::new(PEST_CALL_LIMIT));
+    crate::util::init_pest_call_limit();
     // Parse with the `entity_string` grammar (`SOI ~ entity_item* ~ EOI`).
     let Ok(mut pairs) = EntityPestParser::parse(Rule::entity_string, input) else {
         return out;
@@ -413,11 +412,10 @@ pub fn parse_delim_alternatives(input: &str) -> Vec<&str> {
     let mut alts = Vec::new();
     // Parse with `delim_list` so `%...;` shields internal whitespace from splitting.
     const MAX_PEST_INPUT_BYTES: usize = 65_536;
-    const PEST_CALL_LIMIT: usize = 100_000;
     if input.len() > MAX_PEST_INPUT_BYTES {
         return Vec::new();
     }
-    pest::set_call_limit(core::num::NonZeroUsize::new(PEST_CALL_LIMIT));
+    crate::util::init_pest_call_limit();
     let Ok(mut pairs) = EntityPestParser::parse(Rule::delim_list, input) else {
         return alts;
     };
@@ -465,11 +463,10 @@ pub fn first_delim_alternative(input: &str) -> &str {
     }
     // Run `delim_list` so `%...;` entities containing spaces (e.g. `%#x 20;`) stay intact.
     const MAX_PEST_INPUT_BYTES: usize = 65_536;
-    const PEST_CALL_LIMIT: usize = 100_000;
     if trimmed.len() > MAX_PEST_INPUT_BYTES {
         return trimmed;
     }
-    pest::set_call_limit(core::num::NonZeroUsize::new(PEST_CALL_LIMIT));
+    crate::util::init_pest_call_limit();
     let Ok(mut pairs) = EntityPestParser::parse(Rule::delim_list, trimmed) else {
         return trimmed;
     };
@@ -542,11 +539,10 @@ pub fn parse_delim_alt_tokens(input: &str) -> Vec<RawEntityToken<'_>> {
     let mut out = Vec::new();
     // General fallback: parse via `delim_entity_string` so `%,` and arbitrary sequences work.
     const MAX_PEST_INPUT_BYTES: usize = 65_536;
-    const PEST_CALL_LIMIT: usize = 100_000;
     if input.len() > MAX_PEST_INPUT_BYTES {
         return Vec::new();
     }
-    pest::set_call_limit(core::num::NonZeroUsize::new(PEST_CALL_LIMIT));
+    crate::util::init_pest_call_limit();
     let Ok(mut pairs) = EntityPestParser::parse(Rule::delim_entity_string, input) else {
         return out;
     };

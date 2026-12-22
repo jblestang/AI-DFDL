@@ -60,7 +60,7 @@ use dfdl_core::io::traits::{BitOrder, ByteOrder};
 use dfdl_core::kernel::state::ValueSlotId;
 use dfdl_sir::semantic::{
     BackendProfile, CapabilityDiagnostic, CapabilityReport, CapabilityStatus, ChoiceParseDispatch,
-    CompiledValidationPlan, ExprOrigin, FramingPlan, LoweredValidationConstraints,
+    CompiledValidationPlan, ContentBoundary, ExprOrigin, FramingPlan, LoweredValidationConstraints,
     PhysicalCodecPlan, RuntimeValue, SemanticSchema, SemanticTerm, SemanticTermKind,
     UnsupportedReason,
 };
@@ -478,6 +478,7 @@ impl ValidatorPlan {
             schema,
             live_slots: &live_slots,
             cursor,
+            current_bit_order: root_term.framing.bit_order,
             out_ops: ops,
             skipped_count: skipped_field_count,
             checked_count: checked_field_count,
@@ -792,6 +793,8 @@ struct LowerCtx<'a> {
     live_slots: &'a BTreeMap<u32, ValueSlotId>,
     /// Current static bit offset within the input stream.
     cursor: usize,
+    /// Active `dfdl:bitOrder` for GFD.240 §11.4 byte-boundary change validation (`AUD-02`).
+    current_bit_order: BitOrder,
     /// Accumulated `ValidatorOp` instruction sequence.
     out_ops: Vec<ValidatorOp>,
     /// Count of unreferenced fields lowered to `SkipCheckedBits`.
@@ -846,6 +849,19 @@ fn lower_term(
         })?;
     let framing = &term.framing;
 
+    // Enforce GFD.240 §11.4: switching `dfdl:bitOrder` off a byte boundary is an SDE (`AUD-02`).
+    // Fail-closed here so `ParserEngine` raises the exact SchemaDefinition error.
+    if framing.bit_order != ctx.current_bit_order {
+        if !ctx.cursor.is_multiple_of(8) {
+            return Err(CapabilityDiagnostic {
+                term_id: node_id,
+                term_name: term.name.local_name.clone(),
+                reason: UnsupportedReason::UnsupportedByteOrBitOrder,
+            });
+        }
+        ctx.current_bit_order = framing.bit_order;
+    }
+
     // Resolve static occurrence count: only required singletons (1..=1) and fixed-count
     // arrays (min == max > 1 with Fixed or Implicit occursCountKind) are supported.
     let count_for_occ =
@@ -898,6 +914,18 @@ fn lower_term(
             occurrence,
             ..
         } => {
+            // Fail-closed on explicit-length complex elements (`FixedBits`, `FixedChars`, `ExplicitExpr`, etc.):
+            // allow `Implicit` and inherited `ExplicitUnspecified` (`AUD-02`).
+            if !matches!(
+                framing.content_boundary,
+                ContentBoundary::Implicit | ContentBoundary::ExplicitUnspecified
+            ) {
+                return Err(CapabilityDiagnostic {
+                    term_id: node_id,
+                    term_name: term.name.local_name.clone(),
+                    reason: UnsupportedReason::UnsupportedLengthKind(framing.length_kind),
+                });
+            }
             // Unroll fixed-count complex elements in place so each occurrence applies
             // its own leadingSkip, alignment, and child offsets statically.
             let count = count_for_occ(occurrence)?;
@@ -920,24 +948,66 @@ fn lower_term(
             ..
         } => {
             let count = count_for_occ(occurrence)?;
+            // Reject fixed simple arrays with `leadingSkip > 0` (avoids dropping skip on
+            // occurrences `1..count`, `AUD-02`).
+            if count > 1 && framing.leading_skip_bits > 0 {
+                return Err(CapabilityDiagnostic {
+                    term_id: node_id,
+                    term_name: term.name.local_name.clone(),
+                    reason: UnsupportedReason::UnalignedFramingOrSkip,
+                });
+            }
             // Apply leadingSkip and alignment before the first occurrence (occurrence 0).
             if framing.leading_skip_bits > 0 {
                 ctx.cursor = ctx.cursor.saturating_add(framing.leading_skip_bits);
             }
             apply_alignment(&mut ctx.cursor, framing, node_id, &term.name.local_name)?;
 
+            // Enforce 8-bit Mandatory Text Alignment before ASCII strings (`AUD-02`).
+            let is_ascii_codec = matches!(codec, PhysicalCodecPlan::TextString { .. })
+                || matches!(
+                    codec,
+                    PhysicalCodecPlan::RepType { wire_plan, .. }
+                        if matches!(wire_plan.as_ref(), PhysicalCodecPlan::TextString { .. })
+                );
+            if is_ascii_codec && !ctx.cursor.is_multiple_of(8) {
+                if framing.alignment_kind == dfdl_sir::types::AlignmentKind::Automatic {
+                    let rem = ctx.cursor % 8;
+                    ctx.cursor = ctx.cursor.saturating_add(8usize.saturating_sub(rem));
+                } else {
+                    return Err(CapabilityDiagnostic {
+                        term_id: node_id,
+                        term_name: term.name.local_name.clone(),
+                        reason: UnsupportedReason::UnalignedFramingOrSkip,
+                    });
+                }
+            }
+
             // Check whether a downstream choiceDispatchKey requires retaining this field.
             let retain_slot = ctx.live_slots.get(&node_id.0).copied();
             let scalar_template = build_scalar_op(
+                ctx,
                 term,
                 *simple_type,
                 framing,
                 codec,
                 validation,
-                ctx.cursor,
                 retain_slot,
             )?;
             let bit_len = scalar_template.bit_length;
+            // `HexBinary` and `AsciiString` slice `input` by `abs_start / 8`, so require exact
+            // byte alignment (`AUD-02`).
+            if matches!(
+                scalar_template.wire_kind,
+                WireKind::HexBinary | WireKind::AsciiString
+            ) && !ctx.cursor.is_multiple_of(8)
+            {
+                return Err(CapabilityDiagnostic {
+                    term_id: node_id,
+                    term_name: term.name.local_name.clone(),
+                    reason: UnsupportedReason::UnalignedFramingOrSkip,
+                });
+            }
             // Only unreferenced, unconstrained Int and HexBinary scalars can be skipped
             // safely; Float/Bool/AsciiString have bit-pattern/encoding invariants to check.
             let can_skip = retain_slot.is_none()
@@ -983,6 +1053,17 @@ fn lower_term(
                 let mut elem_end = ctx.cursor.saturating_add(bit_len);
                 apply_alignment(&mut elem_end, framing, node_id, &term.name.local_name)?;
                 let elem_stride = elem_end.saturating_sub(ctx.cursor);
+                if matches!(
+                    scalar_template.wire_kind,
+                    WireKind::HexBinary | WireKind::AsciiString
+                ) && !elem_stride.is_multiple_of(8)
+                {
+                    return Err(CapabilityDiagnostic {
+                        term_id: node_id,
+                        term_name: term.name.local_name.clone(),
+                        reason: UnsupportedReason::UnalignedFramingOrSkip,
+                    });
+                }
                 // Store 0 as the relative offset in elem_op; the runtime adds i * elem_stride
                 // to start_bit_offset on each iteration.
                 let mut rel_template = scalar_template;
@@ -1124,16 +1205,24 @@ fn lower_term(
                 }
 
                 // Lower each branch in an isolated cursor/op buffer starting at the shared
-                // choice entry cursor, preserving accumulated skipped/checked counts.
+                // choice entry cursor, preserving accumulated skipped/checked counts and bitOrder.
                 let mut branch_ctx = LowerCtx {
                     schema,
                     live_slots: ctx.live_slots,
                     cursor: ctx.cursor,
+                    current_bit_order: ctx.current_bit_order,
                     out_ops: Vec::new(),
                     skipped_count: ctx.skipped_count,
                     checked_count: ctx.checked_count,
                 };
                 lower_term(&mut branch_ctx, bp.branch_id, has_trailing_siblings)?;
+                if has_trailing_siblings && branch_ctx.current_bit_order != ctx.current_bit_order {
+                    return Err(CapabilityDiagnostic {
+                        term_id: node_id,
+                        term_name: term.name.local_name.clone(),
+                        reason: UnsupportedReason::UnsupportedByteOrBitOrder,
+                    });
+                }
                 ctx.skipped_count = branch_ctx.skipped_count;
                 ctx.checked_count = branch_ctx.checked_count;
                 branch_ops.push(ChoiceBranchOps {
@@ -1214,14 +1303,16 @@ fn lower_term(
 /// - [XML Schema 1.0 Part 1](https://www.w3.org/TR/xmlschema-1/) (`xs:element/@fixed`)
 /// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/) (Facet constraints)
 fn build_scalar_op(
+    ctx: &LowerCtx<'_>,
     term: &SemanticTerm,
     logical_type: DfdlSimpleType,
     framing: &FramingPlan,
     codec: &PhysicalCodecPlan,
     vplan: &CompiledValidationPlan,
-    bit_offset: usize,
     retain_slot: Option<ValueSlotId>,
 ) -> Result<ScalarCheckOp, CapabilityDiagnostic> {
+    let schema = ctx.schema;
+    let bit_offset = ctx.cursor;
     let label = term.name.local_name.as_str();
     // Unwrap dfdlx:repType aliases to inspect the physical wire codec and wire simple type.
     let (wire_plan, wire_st) = match codec {
@@ -1252,15 +1343,26 @@ fn build_scalar_op(
                     reason: UnsupportedReason::DynamicPropertyOrExpression("byteOrder"),
                 });
             };
-            // `simple_type` is unused because width/signedness are already resolved.
-            let _ = simple_type;
-            (
-                // Prefer explicit dfdl:length bit width; fall back to intrinsic type width.
-                explicit_bits.unwrap_or(usize::from(*implicit_bits)),
-                bo,
-                *bit_order,
-                WireKind::Int { signed: *signed },
-            )
+            // `simple_type` is validated against explicit bit width and 1-bit signed rule (`AUD-02`).
+            let default_bits = match simple_type {
+                DfdlSimpleType::Byte | DfdlSimpleType::UnsignedByte => 8,
+                DfdlSimpleType::Short | DfdlSimpleType::UnsignedShort => 16,
+                DfdlSimpleType::Int | DfdlSimpleType::UnsignedInt => 32,
+                DfdlSimpleType::Long | DfdlSimpleType::UnsignedLong => 64,
+                _ => usize::from(*implicit_bits),
+            };
+            let bits = explicit_bits.unwrap_or(usize::from(*implicit_bits));
+            if bits == 0
+                || bits > default_bits
+                || (*signed && bits == 1 && schema.disallow_signed_integer_length_1bit())
+            {
+                return Err(CapabilityDiagnostic {
+                    term_id: term.id,
+                    term_name: alloc::string::String::from(label),
+                    reason: UnsupportedReason::UnsupportedSimpleType(*simple_type),
+                });
+            }
+            (bits, bo, *bit_order, WireKind::Int { signed: *signed })
         }
         PhysicalCodecPlan::BinaryFloat {
             is_double,
@@ -1377,6 +1479,46 @@ fn build_scalar_op(
     };
 
     let constraints = vplan.constraints.as_deref();
+    // Fail-closed for `dfdlx:repType` elements that carry logical `@fixed`, numeric ranges, or a
+    // narrowing logical `xs:enumeration` (one that rejects a reachable `repValues` logical label or
+    // constrains an empty `repValues` table) so the general engine validates mapped logical values
+    // (`AUD-02`). Standard `repType` enums where every `repValues` logical label is present in
+    // `enumeration` remain eligible.
+    if matches!(codec, PhysicalCodecPlan::RepType { .. }) {
+        let has_logical_constraints = constraints.is_some_and(|c| {
+            let has_fixed_or_range = c.fixed_value.is_some()
+                || c.min_inclusive().is_some()
+                || c.max_inclusive().is_some()
+                || c.min_exclusive().is_some()
+                || c.max_exclusive().is_some();
+            if has_fixed_or_range {
+                return true;
+            }
+            let enums = c.enumeration();
+            if enums.is_empty() {
+                return false;
+            }
+            let rv_num = c.rep_values_numeric();
+            let rv_str = c.rep_values();
+            if rv_num.is_empty() && rv_str.is_empty() {
+                return true;
+            }
+            let num_narrowed = rv_num
+                .iter()
+                .any(|(_, logical)| !enums.iter().any(|e| e == logical));
+            let str_narrowed = rv_str
+                .iter()
+                .any(|(logical, _)| !enums.iter().any(|e| e == logical));
+            num_narrowed || str_narrowed
+        });
+        if has_logical_constraints {
+            return Err(CapabilityDiagnostic {
+                term_id: term.id,
+                term_name: alloc::string::String::from(label),
+                reason: UnsupportedReason::UnsupportedSimpleType(logical_type),
+            });
+        }
+    }
     // Precompile `xs:element/@fixed` against the resolved WireKind.
     let fixed = constraints
         .and_then(|c| c.fixed_value.as_ref())

@@ -225,7 +225,9 @@ fn child_value<'a>(doc: &'a InfosetDocument, name: &str) -> &'a DfdlValue {
 fn ogf_s5_s13_binary_and_text_representations() {
     // Define a mixed binary/text sequence with explicit alignment transitions back to byte boundaries.
     let xsd = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+        <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
         <dfdl:format byteOrder="bigEndian" bitOrder="mostSignificantBitFirst" alignment="1" alignmentUnits="bits" leadingSkip="0" trailingSkip="0" fillByte="%#r00;" floating="no" initiator="" terminator="" sequenceKind="ordered" separator="" initiatedContent="no" choiceLengthKind="implicit" occursCountKind="implicit" encoding="UTF-8" encodingErrorPolicy="error" ignoreCase="no" outputNewLine="%LF;" emptyElementParsePolicy="treatAsEmpty" escapeSchemeRef="" textPadKind="none" textTrimKind="none" textBidi="no" textNumberRep="standard" textStandardBase="10" textNumberPattern="0.###;-0.###" textNumberCheckPolicy="lax" textStandardZeroRep="" textStandardDecimalSeparator="." textStandardGroupingSeparator="," textStandardExponentRep="E" textNumberRounding="pattern" truncateSpecifiedLengthString="no" calendarPatternKind="implicit" calendarCheckPolicy="strict" calendarTimeZone="UTC" calendarFirstDayOfWeek="Sunday" calendarDaysInFirstWeek="4" calendarCenturyStart="53" calendarLanguage="en" binaryNumberRep="binary" binaryNumberCheckPolicy="lax" binaryFloatRep="ieee" representation="binary" lengthKind="implicit" lengthUnits="bytes" prefixIncludesPrefixLength="no" documentFinalTerminatorCanBeMissing="no" emptyValueDelimiterPolicy="both"/>
+        </xs:appinfo></xs:annotation>
         <xs:element name="ScalarSuite">
             <xs:complexType>
                 <xs:sequence>
@@ -299,7 +301,9 @@ fn ogf_s7_variables_scope_and_direction() {
             <dfdl:defineVariable name="scale" type="xs:int" defaultValue="2"/>
             <dfdl:defineVariable name="pOnly" type="xs:int" defaultValue="5" dfdlx:direction="parseOnly"/>
         </xs:appinfo></xs:annotation>
+        <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
         <dfdl:format byteOrder="bigEndian" bitOrder="mostSignificantBitFirst" alignment="1" alignmentUnits="bytes" leadingSkip="0" trailingSkip="0" fillByte="%#r00;" floating="no" initiator="" terminator="" sequenceKind="ordered" separator="" initiatedContent="no" choiceLengthKind="implicit" occursCountKind="implicit" encoding="UTF-8" encodingErrorPolicy="error" ignoreCase="no" outputNewLine="%LF;" emptyElementParsePolicy="treatAsEmpty" escapeSchemeRef="" textPadKind="none" textTrimKind="none" textBidi="no" truncateSpecifiedLengthString="no" binaryNumberRep="binary" binaryNumberCheckPolicy="lax" binaryFloatRep="ieee" representation="binary" lengthKind="implicit" lengthUnits="bytes" prefixIncludesPrefixLength="no" documentFinalTerminatorCanBeMissing="no" emptyValueDelimiterPolicy="both" nilKind="literalValue" nilValue="" nilValueDelimiterPolicy="both" useNilForDefault="no" separatorPosition="infix" separatorSuppressionPolicy="anyEmpty"/>
+        </xs:appinfo></xs:annotation>
         <xs:element name="VarDoc">
             <xs:complexType>
                 <xs:sequence>
@@ -344,7 +348,9 @@ fn ogf_s7_variables_scope_and_direction() {
 fn ogf_s9_points_of_uncertainty_assert_and_discriminator() {
     // 1. Assert fails -> PoU rolls back and selects second branch.
     let xsd_assert = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+        <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
         <dfdl:format byteOrder="bigEndian" bitOrder="mostSignificantBitFirst" alignment="1" alignmentUnits="bytes" leadingSkip="0" trailingSkip="0" fillByte="%#r00;" floating="no" initiator="" terminator="" sequenceKind="ordered" separator="" initiatedContent="no" choiceLengthKind="implicit" occursCountKind="implicit" encoding="UTF-8" encodingErrorPolicy="error" ignoreCase="no" outputNewLine="%LF;" emptyElementParsePolicy="treatAsEmpty" escapeSchemeRef="" textPadKind="none" textTrimKind="none" textBidi="no" truncateSpecifiedLengthString="no" binaryNumberRep="binary" binaryNumberCheckPolicy="lax" binaryFloatRep="ieee" representation="binary" lengthKind="implicit" lengthUnits="bytes" prefixIncludesPrefixLength="no" documentFinalTerminatorCanBeMissing="no" emptyValueDelimiterPolicy="both" nilKind="literalValue" nilValue="" nilValueDelimiterPolicy="both" useNilForDefault="no" separatorPosition="infix" separatorSuppressionPolicy="anyEmpty"/>
+        </xs:appinfo></xs:annotation>
         <xs:element name="Pou">
             <xs:complexType>
                 <xs:choice>
@@ -371,7 +377,9 @@ fn ogf_s9_points_of_uncertainty_assert_and_discriminator() {
 
     // 2. Discriminator commits branch 1 even when a subsequent child assert fails -> fatal ParseError.
     let xsd_disc = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+        <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
         <dfdl:format byteOrder="bigEndian" bitOrder="mostSignificantBitFirst" alignment="1" alignmentUnits="bytes" leadingSkip="0" trailingSkip="0" fillByte="%#r00;" floating="no" initiator="" terminator="" sequenceKind="ordered" separator="" initiatedContent="no" choiceLengthKind="implicit" occursCountKind="implicit" encoding="UTF-8" encodingErrorPolicy="error" ignoreCase="no" outputNewLine="%LF;" emptyElementParsePolicy="treatAsEmpty" escapeSchemeRef="" textPadKind="none" textTrimKind="none" textBidi="no" truncateSpecifiedLengthString="no" binaryNumberRep="binary" binaryNumberCheckPolicy="lax" binaryFloatRep="ieee" representation="binary" lengthKind="implicit" lengthUnits="bytes" prefixIncludesPrefixLength="no" documentFinalTerminatorCanBeMissing="no" emptyValueDelimiterPolicy="both" nilKind="literalValue" nilValue="" nilValueDelimiterPolicy="both" useNilForDefault="no" separatorPosition="infix" separatorSuppressionPolicy="anyEmpty"/>
+        </xs:appinfo></xs:annotation>
         <xs:element name="DiscPou">
             <xs:complexType>
                 <xs:choice>
@@ -424,7 +432,9 @@ fn ogf_s9_points_of_uncertainty_assert_and_discriminator() {
 fn ogf_s12_framing_alignment_and_lengths() {
     // Define `LenU8` as a 1-byte unsigned prefix type and a sequence combining framing regions.
     let xsd = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+        <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
         <dfdl:format byteOrder="bigEndian" bitOrder="mostSignificantBitFirst" alignment="1" alignmentUnits="bytes" leadingSkip="0" trailingSkip="0" fillByte="%#rAA;" floating="no" initiator="" terminator="" sequenceKind="ordered" separator="" initiatedContent="no" choiceLengthKind="implicit" occursCountKind="implicit" encoding="UTF-8" encodingErrorPolicy="error" ignoreCase="no" outputNewLine="%LF;" emptyElementParsePolicy="treatAsEmpty" escapeSchemeRef="" textPadKind="none" textTrimKind="none" textBidi="no" truncateSpecifiedLengthString="no" binaryNumberRep="binary" binaryNumberCheckPolicy="lax" binaryFloatRep="ieee" representation="binary" lengthKind="implicit" lengthUnits="bytes" prefixIncludesPrefixLength="no" documentFinalTerminatorCanBeMissing="no" emptyValueDelimiterPolicy="both"/>
+        </xs:appinfo></xs:annotation>
         <xs:simpleType name="LenU8" dfdl:lengthKind="explicit" dfdl:length="1" dfdl:lengthUnits="bytes">
             <xs:restriction base="xs:unsignedByte"/>
         </xs:simpleType>
@@ -485,7 +495,9 @@ fn ogf_s12_framing_alignment_and_lengths() {
 fn ogf_s14_sequences_and_separator_suppression() {
     // 1. trailingEmpty vs never vs anyEmpty on delimited text sequences.
     let xsd = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+        <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
         <dfdl:format byteOrder="bigEndian" bitOrder="mostSignificantBitFirst" alignment="1" alignmentUnits="bytes" leadingSkip="0" trailingSkip="0" fillByte="%#r20;" floating="no" initiator="" terminator="" sequenceKind="ordered" separator="" initiatedContent="no" choiceLengthKind="implicit" occursCountKind="implicit" encoding="UTF-8" encodingErrorPolicy="error" ignoreCase="no" outputNewLine="%LF;" emptyElementParsePolicy="treatAsEmpty" escapeSchemeRef="" textPadKind="none" textTrimKind="none" textBidi="no" textNumberRep="standard" textStandardBase="10" textNumberPattern="0.###;-0.###" textNumberCheckPolicy="lax" textStandardZeroRep="" textStandardDecimalSeparator="." textStandardGroupingSeparator="," textStandardExponentRep="E" textNumberRounding="pattern" truncateSpecifiedLengthString="no" representation="text" lengthKind="delimited" lengthUnits="bytes" documentFinalTerminatorCanBeMissing="no" emptyValueDelimiterPolicy="both" separatorPosition="infix" separatorSuppressionPolicy="anyEmpty" nilKind="literalValue" nilValue="" nilValueDelimiterPolicy="both" useNilForDefault="no"/>
+        </xs:appinfo></xs:annotation>
         <xs:element name="SeqDoc">
             <xs:complexType>
                 <xs:sequence dfdl:separator="," dfdl:separatorPosition="infix" dfdl:separatorSuppressionPolicy="trailingEmpty">
@@ -506,7 +518,9 @@ fn ogf_s14_sequences_and_separator_suppression() {
 
     // 2. Unordered sequence parse + unparse roundtrip.
     let xsd_unord = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+        <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
         <dfdl:format byteOrder="bigEndian" bitOrder="mostSignificantBitFirst" alignment="1" alignmentUnits="bytes" leadingSkip="0" trailingSkip="0" fillByte="%#r20;" floating="no" initiator="" terminator="" sequenceKind="ordered" separator="" initiatedContent="no" choiceLengthKind="implicit" occursCountKind="implicit" encoding="UTF-8" encodingErrorPolicy="error" ignoreCase="no" outputNewLine="%LF;" emptyElementParsePolicy="treatAsEmpty" escapeSchemeRef="" textPadKind="none" textTrimKind="none" textBidi="no" textNumberRep="standard" textStandardBase="10" textNumberPattern="0.###;-0.###" textNumberCheckPolicy="lax" textStandardZeroRep="" textStandardDecimalSeparator="." textStandardGroupingSeparator="," textStandardExponentRep="E" textNumberRounding="pattern" truncateSpecifiedLengthString="no" representation="text" lengthKind="delimited" lengthUnits="bytes" documentFinalTerminatorCanBeMissing="no" emptyValueDelimiterPolicy="both" separatorPosition="infix" separatorSuppressionPolicy="anyEmpty" nilKind="literalValue" nilValue="" nilValueDelimiterPolicy="both" useNilForDefault="no"/>
+        </xs:appinfo></xs:annotation>
         <xs:element name="USeq">
             <xs:complexType>
                 <xs:sequence dfdl:sequenceKind="unordered" dfdl:separator="," dfdl:separatorPosition="infix" dfdl:separatorSuppressionPolicy="anyEmpty">
@@ -546,7 +560,9 @@ fn ogf_s14_sequences_and_separator_suppression() {
 fn ogf_s15_choices_dispatch_and_initiated() {
     // Define a tagged union where `kind` is converted to `xs:string` to key the `<xs:choice>`.
     let xsd = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/" xmlns:dfdlx="http://www.ogf.org/dfdl/dfdl-1.0/extensions">
+        <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
         <dfdl:format byteOrder="bigEndian" bitOrder="mostSignificantBitFirst" alignment="1" alignmentUnits="bytes" leadingSkip="0" trailingSkip="0" fillByte="%#r00;" floating="no" initiator="" terminator="" sequenceKind="ordered" separator="" initiatedContent="no" choiceLengthKind="implicit" occursCountKind="implicit" encoding="UTF-8" encodingErrorPolicy="error" ignoreCase="no" outputNewLine="%LF;" emptyElementParsePolicy="treatAsEmpty" escapeSchemeRef="" textPadKind="none" textTrimKind="none" textBidi="no" truncateSpecifiedLengthString="no" binaryNumberRep="binary" binaryNumberCheckPolicy="lax" binaryFloatRep="ieee" representation="binary" lengthKind="implicit" lengthUnits="bytes" prefixIncludesPrefixLength="no" documentFinalTerminatorCanBeMissing="no" emptyValueDelimiterPolicy="both" nilKind="literalValue" nilValue="" nilValueDelimiterPolicy="both" useNilForDefault="no" separatorPosition="infix" separatorSuppressionPolicy="anyEmpty"/>
+        </xs:appinfo></xs:annotation>
         <xs:element name="ChoiceDoc">
             <xs:complexType>
                 <xs:sequence>
@@ -589,7 +605,9 @@ fn ogf_s15_choices_dispatch_and_initiated() {
 fn ogf_s16_occurs_defaults_and_nil() {
     // 1. Expression-counted array `{ ../count }` + Fixed default synthesis (`useNilForDefault="yes"`).
     let xsd = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+        <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
         <dfdl:format byteOrder="bigEndian" bitOrder="mostSignificantBitFirst" alignment="1" alignmentUnits="bytes" leadingSkip="0" trailingSkip="0" fillByte="%#r00;" floating="no" initiator="" terminator="" sequenceKind="ordered" separator="" initiatedContent="no" choiceLengthKind="implicit" occursCountKind="implicit" encoding="UTF-8" encodingErrorPolicy="error" ignoreCase="no" outputNewLine="%LF;" emptyElementParsePolicy="treatAsEmpty" escapeSchemeRef="" textPadKind="none" textTrimKind="none" textBidi="no" truncateSpecifiedLengthString="no" binaryNumberRep="binary" binaryNumberCheckPolicy="lax" binaryFloatRep="ieee" representation="binary" lengthKind="implicit" lengthUnits="bytes" prefixIncludesPrefixLength="no" documentFinalTerminatorCanBeMissing="no" emptyValueDelimiterPolicy="both"/>
+        </xs:appinfo></xs:annotation>
         <xs:element name="OccDoc">
             <xs:complexType>
                 <xs:sequence>
@@ -607,7 +625,9 @@ fn ogf_s16_occurs_defaults_and_nil() {
 
     // 2. Nillable with useNilForDefault="yes" synthesizes nil representation during unparse.
     let xsd_nil = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+        <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
         <dfdl:format byteOrder="bigEndian" bitOrder="mostSignificantBitFirst" alignment="1" alignmentUnits="bytes" leadingSkip="0" trailingSkip="0" fillByte="%#r20;" floating="no" initiator="" terminator="" sequenceKind="ordered" separator="" initiatedContent="no" choiceLengthKind="implicit" occursCountKind="implicit" encoding="UTF-8" encodingErrorPolicy="error" ignoreCase="no" outputNewLine="%LF;" emptyElementParsePolicy="treatAsEmpty" escapeSchemeRef="" textPadKind="none" textTrimKind="none" textBidi="no" textNumberRep="standard" textStandardBase="10" textNumberPattern="0.###;-0.###" textNumberCheckPolicy="lax" textStandardZeroRep="" textStandardDecimalSeparator="." textStandardGroupingSeparator="," textStandardExponentRep="E" textNumberRounding="pattern" truncateSpecifiedLengthString="no" representation="text" lengthKind="explicit" lengthUnits="bytes" documentFinalTerminatorCanBeMissing="no" emptyValueDelimiterPolicy="both"/>
+        </xs:appinfo></xs:annotation>
         <xs:element name="NilDoc">
             <xs:complexType>
                 <xs:sequence>
@@ -644,7 +664,9 @@ fn ogf_s16_occurs_defaults_and_nil() {
 fn ogf_s17_s18_6_ovc_suspensions_and_length_fns() {
     // Define forward OVC chain (`totalCheck` -> `payloadLen` -> `body`) and backward OVC (`backEcho` -> `hdrByte`).
     let xsd = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+        <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
         <dfdl:format byteOrder="bigEndian" bitOrder="mostSignificantBitFirst" alignment="1" alignmentUnits="bytes" leadingSkip="0" trailingSkip="0" fillByte="%#r00;" floating="no" initiator="" terminator="" sequenceKind="ordered" separator="" initiatedContent="no" choiceLengthKind="implicit" occursCountKind="implicit" encoding="UTF-8" encodingErrorPolicy="error" ignoreCase="no" outputNewLine="%LF;" emptyElementParsePolicy="treatAsEmpty" escapeSchemeRef="" textPadKind="none" textTrimKind="none" textBidi="no" truncateSpecifiedLengthString="no" binaryNumberRep="binary" binaryNumberCheckPolicy="lax" binaryFloatRep="ieee" representation="binary" lengthKind="implicit" lengthUnits="bytes" prefixIncludesPrefixLength="no" documentFinalTerminatorCanBeMissing="no" emptyValueDelimiterPolicy="both" nilKind="literalValue" nilValue="" nilValueDelimiterPolicy="both" useNilForDefault="no" separatorPosition="infix" separatorSuppressionPolicy="anyEmpty"/>
+        </xs:appinfo></xs:annotation>
         <xs:element name="OvcChain">
             <xs:complexType>
                 <xs:sequence>
@@ -695,7 +717,9 @@ fn ogf_s17_s18_6_ovc_suspensions_and_length_fns() {
 fn ogf_s18_xpath_expressions_and_functions() {
     // Define input bytes `a`, `b` followed by four calculated XPath 2.0 expression elements.
     let xsd = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/" xmlns:fn="http://www.w3.org/2005/xpath-functions">
+        <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
         <dfdl:format byteOrder="bigEndian" bitOrder="mostSignificantBitFirst" alignment="1" alignmentUnits="bytes" leadingSkip="0" trailingSkip="0" fillByte="%#r00;" floating="no" initiator="" terminator="" sequenceKind="ordered" separator="" initiatedContent="no" choiceLengthKind="implicit" occursCountKind="implicit" encoding="UTF-8" encodingErrorPolicy="error" ignoreCase="no" outputNewLine="%LF;" emptyElementParsePolicy="treatAsEmpty" escapeSchemeRef="" textPadKind="none" textTrimKind="none" textBidi="no" truncateSpecifiedLengthString="no" binaryNumberRep="binary" binaryNumberCheckPolicy="lax" binaryFloatRep="ieee" representation="binary" lengthKind="implicit" lengthUnits="bytes" prefixIncludesPrefixLength="no" documentFinalTerminatorCanBeMissing="no" emptyValueDelimiterPolicy="both" nilKind="literalValue" nilValue="" nilValueDelimiterPolicy="both" useNilForDefault="no" separatorPosition="infix" separatorSuppressionPolicy="anyEmpty"/>
+        </xs:appinfo></xs:annotation>
         <xs:element name="ExprDoc">
             <xs:complexType>
                 <xs:sequence>

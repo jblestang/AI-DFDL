@@ -728,7 +728,7 @@ impl<'a> UnparserEngine<'a> {
         }
         let schema = self.schema;
         for stmt in set_vars {
-            let slot_opt = stmt.slot;
+            let slot_opt = stmt.slot();
             let vmap = self.variable_map();
             // Prefer O(1) slot lookup; fall back to QName lookup when slots are unpopulated.
             let var_opt = slot_opt
@@ -746,14 +746,18 @@ impl<'a> UnparserEngine<'a> {
             }
             // Evaluate the compiled DFDL expression when present; otherwise use the literal text.
             let ast_opt = stmt
-                .expr_id
+                .expr_id()
                 .and_then(|eid| schema.expr_entry(eid))
                 .and_then(|e| e.ast.as_ref());
             let evaluated = if let Some(ast) = ast_opt {
                 let mut ctx = self.try_make_expr_context_opt(ast.needs_full_current_path())?;
                 dfdl_expression::eval_expr(ast, &mut ctx)?
             } else {
-                DfdlValue::String(stmt.literal_value.clone().unwrap_or_default())
+                DfdlValue::String(
+                    stmt.literal_value()
+                        .map(alloc::string::String::from)
+                        .unwrap_or_default(),
+                )
             };
             // Post-OVC hook: skip if the variable is already `Read` with an identical coerced value.
             if allow_idempotent_read {
@@ -825,7 +829,7 @@ impl<'a> UnparserEngine<'a> {
         }
         let schema = self.schema;
         for (idx, stmt) in nvi_vars.iter().enumerate() {
-            let slot_opt = stmt.slot;
+            let slot_opt = stmt.slot();
             let vmap = self.variable_map();
             let is_parse_only = slot_opt
                 .and_then(|slot| vmap.get_var_by_slot(slot))
@@ -841,7 +845,7 @@ impl<'a> UnparserEngine<'a> {
                 continue;
             }
             let ast_opt = stmt
-                .expr_id
+                .expr_id()
                 .and_then(|eid| schema.expr_entry(eid))
                 .and_then(|e| e.ast.as_ref());
             let eval_res = if let Some(ast) = ast_opt {
@@ -851,9 +855,8 @@ impl<'a> UnparserEngine<'a> {
                 // Without defaultValue, initialize in Undefined state (§7.8); downstream
                 // suspensions resolve any forward dfdl:setVariable cleanly.
                 Ok(stmt
-                    .literal_value
-                    .as_ref()
-                    .map(|raw_str| DfdlValue::String(raw_str.clone())))
+                    .literal_value()
+                    .map(|raw_str| DfdlValue::String(String::from(raw_str))))
             };
             let evaluated = match eval_res {
                 Ok(val) => val,
@@ -909,7 +912,7 @@ impl<'a> UnparserEngine<'a> {
         for stmt in slice.iter().rev() {
             let vmap = self.variable_map();
             let is_parse_only = stmt
-                .slot
+                .slot()
                 .and_then(|slot| vmap.get_var_by_slot(slot))
                 .or_else(|| {
                     vmap.find_var_index_by_qname(&stmt.var_name)
@@ -921,7 +924,7 @@ impl<'a> UnparserEngine<'a> {
             if is_parse_only {
                 continue;
             }
-            if let Some(slot) = stmt.slot {
+            if let Some(slot) = stmt.slot() {
                 self.variable_map_mut().pop_variable_instance_slot(slot);
             } else {
                 self.variable_map_mut()

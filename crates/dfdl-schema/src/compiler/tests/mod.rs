@@ -62,6 +62,8 @@ mod elements_and_validation;
 mod facets_and_chameleon;
 /// Chameleon includes, HIR/IR lowering coverage, scoping isolation, and bit-packed discriminator tests.
 mod lowering_and_discriminators;
+/// Wave 2 audit regression tests (`AUD-04` and `AUD-08`).
+mod wave2_conformance;
 /// Wave S1 conformance tests: excluded XSD constructs, `fixed`/complex defaults, QNames, and annotation boundaries.
 mod wave_s1_conformance;
 /// Wave S2 conformance tests: imports/chameleon includes, recursion/cycles, format non-leakage, and variable distinctness.

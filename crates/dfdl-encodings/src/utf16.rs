@@ -353,7 +353,11 @@ pub fn decode_utf16_with_offsets_and_width(
 
 /// Encodes a UTF-8 string into UTF-16 bytes, restoring PUA-encoded lone surrogates
 /// (`U+E800..=U+EFFF` -> `0xD800..=0xDFFF`) when `is_utf16_variable_width == false` (`AUD-F10`).
-pub fn encode_utf16_with_width(text: &str, is_big_endian: bool, is_utf16_variable_width: bool) -> Vec<u8> {
+pub fn encode_utf16_with_width(
+    text: &str,
+    is_big_endian: bool,
+    is_utf16_variable_width: bool,
+) -> Vec<u8> {
     let mut out = Vec::new();
     let emit_u16 = |out: &mut Vec<u8>, u: u16| -> bool {
         let (first, second) = if is_big_endian {
@@ -505,7 +509,7 @@ impl Encoding for Utf16Encoding {
     /// * `bytes` - Raw UTF-16 byte slice.
     ///
     /// # Errors
-    /// Returns [`EncodingError::AllocationFailed`](crate::EncodingError::AllocationFailed) if
+    /// Returns [`EncodingError::AllocationFailed`] if
     /// intermediate code-unit or output allocation fails.
     #[inline]
     fn decode_text_bytes(&self, bytes: &[u8]) -> EncodingResult<String> {

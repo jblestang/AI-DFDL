@@ -2144,8 +2144,8 @@ pub(super) fn unescape_escape_character_text(raw: &str, opts: &EscapeCharTextOpt
     let trim_leading = opts.trim_leading;
     let trim_trailing = opts.trim_trailing;
     let encoding = opts.encoding;
-    // Strip leading/trailing padding before unescaping so escaped pad characters inside content survive
-    // (e.g. `\   ` keeps its spaces while unescaped leading/trailing spaces are trimmed).
+    // Per DFDL 1.0 §13.2.1, pad characters are trimmed before escape scheme unescaping
+    // and without reference to the escape scheme (pad characters are never escaped).
     let mut s = raw;
     if !pad_decoded.is_empty() {
         if trim_leading {
@@ -2396,4 +2396,30 @@ fn decode_sub_byte_with_policy(
     }
     // Under `encodingErrorPolicy="replace"`, substitute the encoding's replacement character.
     Ok(dfdl_core::encoding::decode_sub_byte_char(code, encoding))
+}
+
+#[cfg(test)]
+mod aud05_pad_escape_tests {
+    use super::*;
+
+    /// Verifies DFDL 1.0 §13.2.1: pad characters are trimmed before escape scheme unescaping
+    /// and without reference to the escape scheme (`padding_escape` parity).
+    #[test]
+    fn test_aud05_pad_trimmed_before_escape_scheme() {
+        let opts = EscapeCharTextOpts {
+            ec: Some("/"),
+            eec: Some("["),
+            extra_escaped: &[],
+            policy: dfdl_sir::types::EscapeCharacterPolicy::All,
+            delimiters: &[],
+            pad_decoded: "\\",
+            trim_leading: true,
+            trim_trailing: true,
+            encoding: None,
+        };
+        assert_eq!(
+            unescape_escape_character_text(r"\\\word/\\\", &opts),
+            "word"
+        );
+    }
 }

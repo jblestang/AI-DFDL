@@ -1772,10 +1772,10 @@ fn test_wave_pu26_escape_scheme() {
         .is_err());
 }
 
-/// Verifies `lookup_dfdl_property("floating")` and compile-time XPath function arity checks.
+/// Verifies `SemanticSchema::lookup_dfdl_property("floating")` and compile-time XPath function arity checks.
 ///
 /// Checks two schema IR contracts:
-/// - `ResolvedProperties::lookup_dfdl_property("floating")` returns `"no"` by default.
+/// - Lowered `SemanticSchema::lookup_dfdl_property(NodeId(0), "floating")` returns `"no"` by default.
 /// - `validate_query_style_paths` rejects excess compile-time arguments for `fn:true(1)`,
 ///   `fn:abs(-5, 9)`, and `fn:substring('abc', 1, 2, 3)` with `DFDLErrorKind::SchemaDefinition`.
 ///
@@ -1787,10 +1787,15 @@ fn test_wave_pu26_escape_scheme() {
 /// - [XPath 2.0](https://www.w3.org/TR/xpath20/) (Standard Function Signatures)
 #[test]
 fn test_wave_pu29_lookup_floating_and_compile_arity() {
-    // Assert: default `floating` property value resolves to `"no"` per DFDL §14.2.1.
-    // Used by `dfdl:property("floating")` at runtime and schema validation.
-    let p = ResolvedProperties::default();
-    assert_eq!(p.lookup_dfdl_property("floating").unwrap().as_ref(), "no");
+    // Assert: default `floating` property value resolves to `"no"` per DFDL §14.2.1
+    // through the single-source-of-truth SIR `lookup_dfdl_property` API.
+    let sem = lower_single_props_to_sir(ResolvedProperties::default());
+    assert_eq!(
+        sem.lookup_dfdl_property(NodeId(0), "floating")
+            .unwrap()
+            .as_ref(),
+        "no"
+    );
 
     // Assert: each over-arity function call inside `inputValueCalc` triggers an SDE during validation:
     // - `fn:true(1)` (expected 0 args)
@@ -2107,6 +2112,35 @@ fn test_aud02_validate_query_style_paths_preserves_warnings_on_error() {
     );
 }
 
+/// Lowers a single `ResolvedProperties` into a one-element `SemanticSchema` at `NodeId(0)`
+/// so tests query the single-source-of-truth SIR `lookup_dfdl_property*` APIs directly.
+fn lower_single_props_to_sir(properties: ResolvedProperties) -> dfdl_sir::semantic::SemanticSchema {
+    use crate::ir::{CompiledElement, CompiledTerm, CompiledType, TermKind};
+    use dfdl_core::expr::variables::VariableMap;
+    use dfdl_types::{QName, UnqualifiedPathStepPolicy};
+
+    let term = CompiledTerm {
+        id: NodeId(0),
+        name: QName::local("r"),
+        kind: TermKind::Element(CompiledElement {
+            name: QName::local("r"),
+            type_ir: CompiledType::Simple(dfdl_infoset::DfdlSimpleType::String),
+            min_occurs: 1,
+            max_occurs: Some(1),
+            is_nillable: false,
+            default_value: None,
+        }),
+        properties: alloc::sync::Arc::new(properties),
+    };
+    crate::lowering::try_lower_with_context(
+        NodeId(0),
+        &[term],
+        &VariableMap::new(),
+        UnqualifiedPathStepPolicy::NoNamespace,
+    )
+    .unwrap()
+}
+
 /// Verifies pre-compiled AST retention for escape-scheme expressions and `choiceDispatchKey`.
 ///
 /// Configures a `PropertyStore` with text representation, `escapeKind="escapeCharacter"`,
@@ -2114,7 +2148,7 @@ fn test_aud02_validate_query_style_paths_preserves_warnings_on_error() {
 /// verifies:
 /// - `CompiledEscapeScheme` holds pre-compiled `escape_character_ast` and
 ///   `escape_escape_character_ast`.
-/// - `ResolvedProperties::lookup_dfdl_property_ast` returns `Some(...)` for all three text-mode
+/// - `SemanticSchema::lookup_dfdl_property_ast` returns `Some(...)` for all three text-mode
 ///   properties, whereas binary representation returns `None` for `escapeCharacter`.
 /// - `SchemaBuilder::build` preserves `escape_scheme` on the built root term.
 ///
@@ -2157,16 +2191,19 @@ fn test_dc03_escape_scheme_and_dispatch_key_precompiled_asts() {
     // Pre-compiled ASTs must be populated directly on `CompiledEscapeScheme`.
     assert!(scheme.escape_character_ast.is_some());
     assert!(scheme.escape_escape_character_ast.is_some());
-    // `lookup_dfdl_property_ast` must also surface those pre-compiled ASTs by property name:
+    // `SemanticSchema::lookup_dfdl_property_ast` must also surface those pre-compiled ASTs by property name:
+    let sem_text = lower_single_props_to_sir(props.clone());
     // - `escapeCharacter` returns `Some(...)`.
-    assert!(props.lookup_dfdl_property_ast("escapeCharacter").is_some());
+    assert!(sem_text
+        .lookup_dfdl_property_ast(NodeId(0), "escapeCharacter")
+        .is_some());
     // - `escapeEscapeCharacter` returns `Some(...)`.
-    assert!(props
-        .lookup_dfdl_property_ast("escapeEscapeCharacter")
+    assert!(sem_text
+        .lookup_dfdl_property_ast(NodeId(0), "escapeEscapeCharacter")
         .is_some());
     // - `choiceDispatchKey` returns `Some(...)`.
-    assert!(props
-        .lookup_dfdl_property_ast("choiceDispatchKey")
+    assert!(sem_text
+        .lookup_dfdl_property_ast(NodeId(0), "choiceDispatchKey")
         .is_some());
 
     // Assert: binary representation has no text escape scheme AST (`lookup_dfdl_property_ast` -> `None`).
@@ -2176,8 +2213,9 @@ fn test_dc03_escape_scheme_and_dispatch_key_precompiled_asts() {
         binary_number_rep: BinaryNumberRep::Binary,
         ..Default::default()
     };
-    assert!(bin_props
-        .lookup_dfdl_property_ast("escapeCharacter")
+    let sem_bin = lower_single_props_to_sir(bin_props);
+    assert!(sem_bin
+        .lookup_dfdl_property_ast(NodeId(0), "escapeCharacter")
         .is_none());
     // Assert: `SchemaBuilder::build` retains `escape_scheme` on the compiled root element `r`.
     let mut b = crate::builder::SchemaBuilder::new();

@@ -70,8 +70,6 @@ use pest_grammar::{DfdlPestParser, Rule};
 pub const MAX_EXPR_INPUT_BYTES: usize = 65_536;
 /// Maximum allowed lexical nesting depth (parens/predicates/comments/unary/if) and AST recursion depth.
 pub const MAX_EXPR_AST_DEPTH: usize = 128;
-/// Defense-in-depth global Pest PEG call limit protecting against pathological backtracking.
-const PEST_CALL_LIMIT: usize = 100_000;
 
 /// Zero-allocation lexical pre-validator rejecting oversized or deeply nested expressions
 /// before invoking Pest's recursive-descent parser (`AUD-008`).
@@ -264,7 +262,7 @@ pub fn parse_expr(input: &str) -> DFDLResult<ExprAst> {
 
     // Reject oversized or deeply nested inputs before invoking Pest (`AUD-008`).
     check_expr_input_limits(trimmed)?;
-    pest::set_call_limit(core::num::NonZeroUsize::new(PEST_CALL_LIMIT));
+    crate::util::init_pest_call_limit();
 
     // Parse with Pest from SOI to EOI; surface `text()` node tests as SchemaDefinition errors
     // and call-limit hits as ImplementationLimit.
@@ -838,7 +836,7 @@ pub fn parse_path(path_str: &str) -> DFDLResult<InfosetPath> {
     let trimmed = path_str.trim();
     // Reject oversized or deeply nested paths before invoking Pest (`AUD-008`).
     check_expr_input_limits(trimmed)?;
-    pest::set_call_limit(core::num::NonZeroUsize::new(PEST_CALL_LIMIT));
+    crate::util::init_pest_call_limit();
     // Parse with `Rule::standalone_path` so SOI/EOI anchoring rejects trailing junk.
     let mut pairs = DfdlPestParser::parse(Rule::standalone_path, trimmed)
         .map_err(|e| map_pest_error(e, trimmed, false))?;

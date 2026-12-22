@@ -1588,9 +1588,9 @@ fn test_eval_fn_call_builtins() {
 /// - [DFDL 1.0 §12.3.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570151)
 #[test]
 fn test_calc_elem_value_length_recursive() {
-    use dfdl_types::types::QName;
     use dfdl_infoset::state::ElementState;
     use dfdl_infoset::tree::{InfosetDocument, InfosetElement, InfosetNode};
+    use dfdl_types::types::QName;
 
     // Arrange: `child1` holds a 5-byte UTF-8 `String` ("12345" -> 40 bits / 5 bytes).
     let child1 = InfosetElement::simple(

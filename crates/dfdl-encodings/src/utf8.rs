@@ -40,6 +40,52 @@ use crate::error::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Utf8Encoding;
 
+/// Returns `true` if `byte` is a UTF-8 continuation byte (`0x80..=0xBF`, bit pattern `10xxxxxx`).
+#[inline]
+#[must_use]
+pub const fn utf8_is_continuation(byte: u8) -> bool {
+    (byte & 0xC0) == 0x80
+}
+
+/// Returns the expected UTF-8 sequence length (`1..=4` bytes) for leading byte `lead`.
+///
+/// Includes `0xC0..=0xC1` as `2` to match Apache Daffodil's 2-byte overlong collapse
+/// (`PatternTests.tdml::lengthPatternEncodingErrorReplace`). Stray continuation bytes
+/// (`0x80..=0xBF`) and invalid leading bytes (`0xF5..=0xFF`) return `1`.
+#[inline]
+#[must_use]
+pub const fn utf8_sequence_len(lead: u8) -> usize {
+    match lead {
+        0x00..=0x7F => 1,
+        0xC0..=0xDF => 2,
+        0xE0..=0xEF => 3,
+        0xF0..=0xF4 => 4,
+        _ => 1,
+    }
+}
+
+/// Returns `true` if `byte` is a valid UTF-8 continuation byte at 0-based continuation index
+/// `cont_index` following `lead`, enforcing RFC 3629 maximal-subpart narrowing on `cont_index == 0`.
+///
+/// Rejects overlong `0xE0` sequences (`< 0xA0`), UTF-16 surrogate halves after `0xED` (`> 0x9F`),
+/// overlong `0xF0` sequences (`< 0x90`), and code points above `U+10FFFF` after `0xF4` (`> 0x8F`).
+/// For `0xC0 | 0xC1`, accepts `0x80..=0xBF` so callers collapse them as 2-byte malformed subparts.
+#[inline]
+#[must_use]
+pub const fn utf8_is_valid_continuation(lead: u8, cont_index: usize, byte: u8) -> bool {
+    if cont_index == 0 {
+        match lead {
+            0xE0 => matches!(byte, 0xA0..=0xBF),
+            0xED => matches!(byte, 0x80..=0x9F),
+            0xF0 => matches!(byte, 0x90..=0xBF),
+            0xF4 => matches!(byte, 0x80..=0x8F),
+            _ => utf8_is_continuation(byte),
+        }
+    } else {
+        utf8_is_continuation(byte)
+    }
+}
+
 /// Decodes UTF-8 replacing each malformed sequence with `U+FFFD` fallibly (`encodingErrorPolicy="replace"`).
 fn decode_utf8_lossy(bytes: &[u8]) -> EncodingResult<String> {
     let mut text = String::new();
@@ -58,7 +104,7 @@ fn decode_utf8_lossy(bytes: &[u8]) -> EncodingResult<String> {
                     let rem = rest.get(valid_len..).unwrap_or_default();
                     if rem.len() >= 2
                         && matches!(rem.first().copied(), Some(0xC0 | 0xC1))
-                        && rem.get(1).copied().is_some_and(|b| (b & 0xC0) == 0x80)
+                        && rem.get(1).copied().is_some_and(utf8_is_continuation)
                     {
                         bad = 2;
                     }
@@ -110,7 +156,7 @@ pub fn utf8_lossy_with_offsets(bytes: &[u8]) -> (String, Vec<usize>) {
                     let rem = rest.get(valid_len..).unwrap_or_default();
                     if rem.len() >= 2
                         && matches!(rem.first().copied(), Some(0xC0 | 0xC1))
-                        && rem.get(1).copied().is_some_and(|b| (b & 0xC0) == 0x80)
+                        && rem.get(1).copied().is_some_and(utf8_is_continuation)
                     {
                         bad = 2;
                     }
@@ -254,5 +300,36 @@ mod tests {
         // Assert: collapsed single U+FFFD at offset 0, then 'b' at 2, sentinel 3.
         assert_eq!(text, "\u{FFFD}b");
         assert_eq!(offsets, alloc::vec![0, 2, 3]);
+    }
+
+    /// Verifies centralized UTF-8 lead-byte length and RFC 3629 maximal-subpart continuation helpers.
+    #[test]
+    fn test_utf8_framing_helpers() {
+        assert!(!utf8_is_continuation(0x7F));
+        assert!(utf8_is_continuation(0x80));
+        assert!(utf8_is_continuation(0xBF));
+        assert!(!utf8_is_continuation(0xC0));
+
+        assert_eq!(utf8_sequence_len(0x41), 1);
+        assert_eq!(utf8_sequence_len(0x80), 1);
+        assert_eq!(utf8_sequence_len(0xC0), 2);
+        assert_eq!(utf8_sequence_len(0xDF), 2);
+        assert_eq!(utf8_sequence_len(0xE0), 3);
+        assert_eq!(utf8_sequence_len(0xF0), 4);
+        assert_eq!(utf8_sequence_len(0xF4), 4);
+        assert_eq!(utf8_sequence_len(0xF5), 1);
+        assert_eq!(utf8_sequence_len(0xFF), 1);
+
+        assert!(utf8_is_valid_continuation(0xE0, 0, 0xA0));
+        assert!(!utf8_is_valid_continuation(0xE0, 0, 0x9F));
+        assert!(utf8_is_valid_continuation(0xED, 0, 0x9F));
+        assert!(!utf8_is_valid_continuation(0xED, 0, 0xA0));
+        assert!(utf8_is_valid_continuation(0xF0, 0, 0x90));
+        assert!(!utf8_is_valid_continuation(0xF0, 0, 0x8F));
+        assert!(utf8_is_valid_continuation(0xF4, 0, 0x8F));
+        assert!(!utf8_is_valid_continuation(0xF4, 0, 0x90));
+        assert!(utf8_is_valid_continuation(0xE0, 1, 0x80));
+        assert!(!utf8_is_valid_continuation(0xE0, 1, 0x41));
+        assert!(utf8_is_valid_continuation(0xC0, 0, 0xA0));
     }
 }

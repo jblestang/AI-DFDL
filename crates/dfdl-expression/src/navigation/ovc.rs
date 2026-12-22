@@ -2,8 +2,8 @@
 
 use alloc::string::String;
 use dfdl_core::expr::ast::ExprAst;
-use dfdl_core::expr::path::{paths_refer_to_same_node_with_ns, steps_match_node};
 use dfdl_core::expr::path::InfosetPath;
+use dfdl_core::expr::path::{paths_refer_to_same_node_with_ns, steps_match_node};
 use dfdl_infoset::DfdlValue;
 use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 

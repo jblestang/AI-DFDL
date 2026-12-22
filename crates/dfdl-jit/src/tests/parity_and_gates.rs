@@ -822,3 +822,39 @@ fn test_phase3_jit3_to_jit6_soundness_and_parity() {
     let err = hybrid_sub.unparse_document(&doc_oob).unwrap_err();
     assert_eq!(err.kind, dfdl_core::error::DFDLErrorKind::Unparse);
 }
+
+/// Verifies JIT layout rejects >32-bit `BinaryBoolean` (GFD.240 §13.10) while accepting 32-bit (`AUD-14`).
+#[test]
+fn test_aud14_jit_rejects_64bit_binary_boolean_accepts_32bit() {
+    let compiler = dfdl_schema::SchemaCompiler::compat();
+    let make_bool_schema = |bits: usize| {
+        let xml = format!(
+            r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+                 xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+                 <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+                   <dfdl:format representation="binary" byteOrder="bigEndian"
+                     bitOrder="mostSignificantBitFirst" alignment="1" alignmentUnits="bits"
+                     leadingSkip="0" trailingSkip="0" lengthKind="explicit" lengthUnits="bits"
+                     binaryBooleanTrueRep="" binaryBooleanFalseRep="0"/>
+                 </xs:appinfo></xs:annotation>
+                 <xs:element name="root"><xs:complexType><xs:sequence>
+                   <xs:element name="flag" type="xs:boolean" dfdl:length="{bits}"/>
+                 </xs:sequence></xs:complexType></xs:element>
+               </xs:schema>"#
+        );
+        compiler.compile_str(&xml).expect("compile bool schema")
+    };
+
+    let s32 = make_bool_schema(32);
+    assert!(
+        JitCompiler::compile(&s32, None).is_ok(),
+        "expected 32-bit binary boolean to compile, got {:?}",
+        JitCompiler::compile(&s32, None).err()
+    );
+
+    let s64 = make_bool_schema(64);
+    assert!(matches!(
+        JitCompiler::compile(&s64, None),
+        Err(crate::JitError::UnsupportedSchema(_))
+    ));
+}

@@ -43,7 +43,41 @@
 #![deny(missing_docs)]
 
 use std::fmt;
-use std::fs;
+use std::fs::{self, File};
+use std::io::Read;
+
+/// Maximum binary payload size (256 MiB) accepted by `dfdl-dump` file loading (`AUD-03`).
+pub const DEFAULT_MAX_INPUT_BYTES: usize = 256 * 1024 * 1024;
+
+/// Reads at most `max_bytes` from `path`, failing with `ImplementationLimit` before allocating
+/// unbounded memory for oversized schema or payload inputs (`AUD-03`).
+fn read_file_bounded(path: &Path, max_bytes: usize, label: &str) -> Result<Vec<u8>, DumpError> {
+    let file = File::open(path).map_err(|source| DumpError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let cap = (max_bytes as u64).saturating_add(1);
+    let mut buf = Vec::new();
+    file.take(cap)
+        .read_to_end(&mut buf)
+        .map_err(|source| DumpError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    if buf.len() > max_bytes {
+        let msg = format!(
+            "Implementation Limit: {} '{}' exceeds maximum size of {} bytes",
+            label,
+            path.display(),
+            max_bytes
+        );
+        return Err(DumpError::Dfdl(DFDLError::new(
+            DFDLErrorKind::ImplementationLimit,
+            &msg,
+        )));
+    }
+    Ok(buf)
+}
 use std::path::{Path, PathBuf};
 
 use dfdl_core::error::{DFDLError, DFDLErrorKind};
@@ -484,10 +518,12 @@ pub fn compile_schema_file(
     // Idempotently register built-in DFDL layers before schema compilation validates layer names.
     dfdl_layers::init();
 
-    // Read the root schema text from disk, preserving the path in any I/O error.
-    let schema_xml = fs::read_to_string(schema_path).map_err(|source| DumpError::Io {
+    // Read the root schema text with bounded size enforcement (`AUD-03`).
+    let max_schema_bytes = dfdl_core::limits::ResourceLimits::default().max_schema_bytes;
+    let schema_bytes = read_file_bounded(schema_path, max_schema_bytes, "Schema file")?;
+    let schema_xml = String::from_utf8(schema_bytes).map_err(|err| DumpError::Io {
         path: schema_path.to_path_buf(),
-        source,
+        source: std::io::Error::new(std::io::ErrorKind::InvalidData, err),
     })?;
 
     // Anchor relative xs:include/xs:import lookups to the root schema's directory.
@@ -650,11 +686,8 @@ pub fn parse_bytes_to_xml(schema: &SemanticSchema, payload: &[u8]) -> Result<Str
 pub fn dump_files_to_xml(config: &CliConfig) -> Result<String, DumpError> {
     // Compile the DFDL schema (and resolve any local includes/imports) first.
     let schema = compile_schema_file(&config.schema_path, config.root_element.as_deref())?;
-    // Read the raw binary payload into memory, annotating I/O errors with `input_path`.
-    let payload = fs::read(&config.input_path).map_err(|source| DumpError::Io {
-        path: config.input_path.clone(),
-        source,
-    })?;
+    // Read the raw binary payload with bounded size enforcement (`AUD-03`).
+    let payload = read_file_bounded(&config.input_path, DEFAULT_MAX_INPUT_BYTES, "Input payload")?;
     // Execute parsing with configured external variables and leftover-data tolerance.
     parse_bytes_to_xml_with_options(
         &schema,

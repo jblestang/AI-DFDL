@@ -1011,7 +1011,7 @@ impl SchemaBuilder {
     /// Builds and validates the immutable [`CompiledSchema`] without path/signature checks.
     ///
     /// Consumes `self`, transferring `terms`, `variable_map`, tunables, `warnings`, and
-    /// `source_name` into [`CompiledSchemaParts`](crate::ir::schema::CompiledSchemaParts).
+    /// `source_name` into `CompiledSchemaParts`.
     ///
     /// Pass order:
     /// 1. Resolve [DFDL 1.0 §12.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570144) implicit
@@ -1022,7 +1022,7 @@ impl SchemaBuilder {
     /// 5. Validate SIR semantic constraints (`validate_sir_semantic_parts`).
     ///
     /// Production schema compilation should prefer [`Self::build_with_path_validation`], which
-    /// additionally runs [`CompiledSchema::validate_query_style_paths`] after SIR lowering.
+    /// additionally runs `CompiledSchema::validate_query_style_paths` after SIR lowering.
     ///
     /// # Usage Guidance
     ///

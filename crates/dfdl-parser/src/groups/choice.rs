@@ -722,14 +722,18 @@ impl<'a> ParserEngine<'a> {
                                     let consumed =
                                         self.reader.position().0.saturating_sub(start_pos);
                                     if consumed > choice_bits {
-                                        // Over-consumption fails the branch; if already discriminated, roll
-                                        // back partial branch state and abort the choice immediately.
+                                        // Over-consumption fails the branch; if already discriminated, preserve
+                                        // diagnostics without failing on `max_backtrack_bytes` (`AUD-07`).
                                         if self.is_pou_discriminated(pou) {
-                                            self.rollback_state(builder, &cp)?;
+                                            let _ = self.rollback_checkpoint(
+                                                builder,
+                                                &cp,
+                                                crate::checkpoint::RollbackMode::FatalPreserveDiagnostics,
+                                            );
                                             return Err(DFDLError::new(
-                                        DFDLErrorKind::Parse,
-                                        "Parse Error: All Choice Alternatives Failed: Branch consumed data exceeding explicit choiceLength",
-                                    ));
+                                                DFDLErrorKind::Parse,
+                                                "Parse Error: All Choice Alternatives Failed: Branch consumed data exceeding explicit choiceLength",
+                                            ));
                                         }
                                         self.rollback_state(builder, &cp)?;
                                         push_branch_err(
@@ -755,14 +759,18 @@ impl<'a> ParserEngine<'a> {
                                                 let _ = self.rollback_state(builder, &cp);
                                                 return Err(e);
                                             }
-                                            // Roll back partial infoset output before failing or trying
-                                            // the next alternative.
+                                            // Preserve diagnostics without hitting `max_backtrack_bytes`
+                                            // on an already-discriminated PoU failure (`AUD-07`).
                                             if self.is_pou_discriminated(pou) {
-                                                self.rollback_state(builder, &cp)?;
+                                                let _ = self.rollback_checkpoint(
+                                                    builder,
+                                                    &cp,
+                                                    crate::checkpoint::RollbackMode::FatalPreserveDiagnostics,
+                                                );
                                                 let msg = alloc::format!(
-                                            "Parse Error: All Choice Alternatives Failed: {}",
-                                            e
-                                        );
+                                                    "Parse Error: All Choice Alternatives Failed: {}",
+                                                    e
+                                                );
                                                 return Err(DFDLError::new(
                                                     DFDLErrorKind::Parse,
                                                     &msg,
@@ -792,9 +800,13 @@ impl<'a> ParserEngine<'a> {
                                     return Err(e);
                                 }
                                 // If a discriminator or `initiatedContent` resolved this choice PoU before
-                                // the branch failed, roll back this attempt and fail the choice immediately.
+                                // the branch failed, preserve diagnostics without full rollback (`AUD-07`).
                                 if self.is_pou_discriminated(pou) {
-                                    self.rollback_state(builder, &cp)?;
+                                    let _ = self.rollback_checkpoint(
+                                        builder,
+                                        &cp,
+                                        crate::checkpoint::RollbackMode::FatalPreserveDiagnostics,
+                                    );
                                     let msg = alloc::format!(
                                         "Parse Error: All Choice Alternatives Failed: {}",
                                         e

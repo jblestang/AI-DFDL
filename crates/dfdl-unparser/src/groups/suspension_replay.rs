@@ -1852,16 +1852,15 @@ impl<'a> UnparserEngine<'a> {
         segments: &[suspensions::DeferredSegment],
         replay_depth: usize,
         initial_max_replays: usize,
-        remaining_steps: &mut usize,
     ) -> DFDLResult<()> {
-        // Charge one step against the global suspension replay budget (`AUD-013`).
-        if *remaining_steps == 0 {
+        // Charge one step directly against the live engine-global suspension replay budget (`AUD-16`).
+        if self.suspension_replay_budget == 0 {
             return Err(DFDLError::new_static(
                 DFDLErrorKind::ImplementationLimit,
                 "Implementation Limit: unparser suspension replay budget exceeded",
             ));
         }
-        *remaining_steps = remaining_steps.saturating_sub(1);
+        self.suspension_replay_budget = self.suspension_replay_budget.saturating_sub(1);
         // Only ordered sequences synthesize an empty parent fallback for omitted members.
         let allow_empty_parent_fallback = mode == ReplayMode::Ordered;
         // Per-segment output chunks and diagnostics, indexed identically to `segments`.
@@ -2076,14 +2075,14 @@ impl<'a> UnparserEngine<'a> {
                     snapshot_var_values(self.active_variable_map.as_ref());
                 // Effective replay budget scales with segment count and `MAX_SUSPENSION_PASSES`.
                 for _fp_iter in 0..max_replays {
-                    // Charge every fixed-point iteration against the shared global budget (`AUD-013`).
-                    if *remaining_steps == 0 {
+                    // Charge every fixed-point iteration directly against the live engine-global budget (`AUD-16`).
+                    if self.suspension_replay_budget == 0 {
                         return Err(DFDLError::new_static(
                             DFDLErrorKind::ImplementationLimit,
                             "Implementation Limit: unparser suspension replay budget exceeded",
                         ));
                     }
-                    *remaining_steps = remaining_steps.saturating_sub(1);
+                    self.suspension_replay_budget = self.suspension_replay_budget.saturating_sub(1);
                     // Truncate diagnostics back to pre-tail counts before re-applying `seg0` diags
                     // so failed/superseded replay iterations never duplicate warnings or errors.
                     self.diagnostics.errors.truncate(seg0.pre_tail_val_err_len);
@@ -2202,7 +2201,6 @@ impl<'a> UnparserEngine<'a> {
                             &replay_segs,
                             replay_depth.saturating_add(1),
                             max_replays,
-                            remaining_steps,
                         )?;
                     }
                     // Convergence check 1: if the replayed tail produced identical start bits, OVC

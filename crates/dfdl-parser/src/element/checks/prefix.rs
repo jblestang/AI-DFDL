@@ -1063,7 +1063,9 @@ impl<'a> ParserEngine<'a> {
 /// # Errors
 ///
 /// - `DFDLErrorKind::SchemaDefinition` if `total_consumed_bits` is not divisible by 8 (for
-///   `Bytes`) or by the character width (for fixed-width `Characters`), or if `len < prefix_units`.
+///   `Bytes`) or by the character width (for fixed-width `Characters`).
+/// - `DFDLErrorKind::Parse` if `len < prefix_units` (GFD.240 §12.3.4 Table 20: negative
+///   runtime prefix length is a Processing Error so enclosing PoUs can backtrack).
 ///
 /// # Normative References
 ///
@@ -1137,14 +1139,14 @@ fn adjust_prefix_includes_length(
             }
         }
     };
-    // Subtracting a prefix larger than the encoded total length yields a negative payload -> SDE.
+    // Subtracting a prefix larger than the encoded total length yields a negative payload -> Parse (Processing Error).
     if len < prefix_units {
         // Compute signed difference via `i64` for diagnostic clarity without wraparound.
         let diff = (len as i64).saturating_sub(prefix_units as i64);
         let msg = alloc::format!(
-            "Runtime Schema Definition Error: Prefixed length result ({len}) after dfdl:prefixIncludesPrefixLength adjustment is negative ({diff}), must be non-negative"
+            "Parse Error: Prefixed length result ({len}) after dfdl:prefixIncludesPrefixLength adjustment is negative ({diff}), must be non-negative"
         );
-        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+        return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
     }
     // Safe: `len >= prefix_units` was just verified above, so `saturating_sub` equals exact `len - prefix_units`.
     Ok(len.saturating_sub(prefix_units))

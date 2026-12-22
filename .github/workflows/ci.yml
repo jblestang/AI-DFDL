@@ -87,8 +87,14 @@ jobs:
       - name: Rust Cache
         uses: Swatinem/rust-cache@v2
 
-      - name: Run workspace unit and integration tests (excluding full TDML corpus)
-        run: cargo test --workspace --verbose -- --skip test_apache_daffodil_official_tdml_suite
+      - name: Run workspace unit and integration tests (excluding full TDML corpus and release JPEG)
+        run: cargo test --workspace --verbose -- --skip test_apache_daffodil_official_tdml_suite --skip test_dfdlschema_jpeg
+
+      - name: Run TDML helper tests (previously masked by substring skip)
+        run: cargo test -p dfdl-tests --lib test_apache_daffodil_official_tdml_suite_ -- --nocapture
+
+      - name: Run DFDLSchemas JPEG test in release mode
+        run: cargo test --release -p dfdl-tests --lib tests::dfdl_schemas::test_dfdlschema_jpeg -- --exact --nocapture
 
   fuzz-smoke:
     name: Adversarial Fuzz Smoke Tests

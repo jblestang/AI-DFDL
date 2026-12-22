@@ -64,6 +64,73 @@ mod xml_validate;
 // Re-export `validate_string_as_xml` for element-level string validation within `kernel::parser::element`.
 pub(super) use xml_validate::validate_string_as_xml;
 
+/// Trims an incomplete trailing multi-byte character when a lookahead window stops before EOF.
+///
+/// Prevents lossy decoding from substituting `U+FFFD` at an artificial buffer boundary and
+/// causing `dfdl:lengthKind="pattern"` or pattern assertions to truncate or fail prematurely
+/// (`AUD-03`). Call ONLY when `!at_eof`.
+pub(super) fn trim_incomplete_trailing_char(
+    bytes: &[u8],
+    encoding: dfdl_core::encoding::EncodingKind,
+    utf16_var: bool,
+) -> &[u8] {
+    use dfdl_core::encoding::EncodingKind;
+    let len = bytes.len();
+    if len == 0 {
+        return bytes;
+    }
+    match encoding {
+        EncodingKind::Utf8 => {
+            // Walk back at most 4 bytes to locate the lead byte of the final UTF-8 scalar.
+            let back_limit = len.min(4);
+            let start_scan = len.saturating_sub(back_limit);
+            let mut idx = len;
+            while idx > start_scan {
+                idx = idx.saturating_sub(1);
+                let Some(&b) = bytes.get(idx) else {
+                    break;
+                };
+                if !dfdl_core::encoding::utf8_is_continuation(b) {
+                    let expected = dfdl_core::encoding::utf8_sequence_len(b);
+                    if idx.saturating_add(expected) > len {
+                        return bytes.get(..idx).unwrap_or(bytes);
+                    }
+                    return bytes;
+                }
+            }
+            bytes
+        }
+        EncodingKind::Utf16Be | EncodingKind::Utf16Le => {
+            let even_len = len & !1;
+            let aligned = bytes.get(..even_len).unwrap_or(bytes);
+            if !utf16_var || even_len < 2 {
+                return aligned;
+            }
+            // In variable-width UTF-16, a trailing high surrogate lacks its paired low surrogate.
+            let hi_pos = even_len.saturating_sub(2);
+            let (Some(&b0), Some(&b1)) =
+                (aligned.get(hi_pos), aligned.get(hi_pos.saturating_add(1)))
+            else {
+                return aligned;
+            };
+            let unit = if encoding == EncodingKind::Utf16Be {
+                u16::from_be_bytes([b0, b1])
+            } else {
+                u16::from_le_bytes([b0, b1])
+            };
+            if (0xD800..=0xDBFF).contains(&unit) {
+                return aligned.get(..hi_pos).unwrap_or(aligned);
+            }
+            aligned
+        }
+        EncodingKind::Utf32Be | EncodingKind::Utf32Le => {
+            let aligned_len = len & !3;
+            bytes.get(..aligned_len).unwrap_or(bytes)
+        }
+        _ => bytes,
+    }
+}
+
 use super::super::ParserEngine;
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::infoset::{DfdlSimpleType, DfdlValue, InfosetBuilder};

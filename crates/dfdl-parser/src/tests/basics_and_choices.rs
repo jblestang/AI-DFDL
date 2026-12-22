@@ -3102,7 +3102,10 @@ fn test_wave_pu13_pou_statements_and_backtracking() {
     // `bad` fails NVI at occurrence 0 -> in-scope failure cleanly rolls back;
     // verify outer `delim_encoding` remains UTF-8 rather than leaking UTF-16BE.
     let _ = p23.parse_document();
-    assert_eq!(p23.delim_scope.encoding, dfdl_core::encoding::EncodingKind::Utf8);
+    assert_eq!(
+        p23.delim_scope.encoding,
+        dfdl_core::encoding::EncodingKind::Utf8
+    );
 
     // Part 5: compile-time constant folding still catches static setVariable conversion errors.
     let mut bs_const = SchemaBuilder::new();
@@ -3818,4 +3821,207 @@ fn test_differential_fast_path_vs_general_eval_choice_dispatch_and_occurs_count(
     let sch_clark = b_ns.build_semantic().unwrap();
     // Assert: tag=1 dispatches to `a` (reading 42) identically in fast-path and general eval.
     assert_diff_parity(&sch_clark, &[1, 42]).unwrap();
+}
+
+/// Verifies discriminated choice rollback preserves the branch `Parse` error rather than
+/// masking it with `ImplementationLimit` when `max_backtrack_bytes` is smaller than the
+/// bytes already consumed by the discriminated branch (`AUD-07`).
+#[test]
+fn test_aud07_discriminated_choice_preserves_parse_error_under_tiny_backtrack_limit() {
+    let mut b = SchemaBuilder::new();
+    let mut bin_p = ResolvedProperties::default();
+    bin_p.representation = Representation::Binary;
+    bin_p.length_kind = LengthKind::Implicit;
+
+    // Discriminator succeeds unconditionally, committing the Point of Uncertainty to branch 1.
+    let mut disc_p = bin_p.clone();
+    disc_p.discriminator = Some(String::from("{ fn:true() }"));
+    let head = b
+        .add_term_with_props(
+            QName::local("head"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("head"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedLong), // 8 bytes > max_backtrack_bytes (4)
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            disc_p,
+        )
+        .unwrap();
+    // Second member requires 8 more bytes, causing a Parse EOF error after 8 bytes consumed.
+    let tail = b
+        .add_term_with_props(
+            QName::local("tail"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("tail"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedLong),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            bin_p.clone(),
+        )
+        .unwrap();
+    let b1 = b
+        .add_term_with_props(
+            QName::local("b1"),
+            TermKind::Sequence(CompiledSequence {
+                members: vec![head, tail],
+            }),
+            ResolvedProperties::default(),
+        )
+        .unwrap();
+    let b2 = b
+        .add_term_with_props(
+            QName::local("b2"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("b2"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedByte),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            bin_p,
+        )
+        .unwrap();
+    let ch = b
+        .add_term_with_props(
+            QName::local("ch"),
+            TermKind::Choice(CompiledChoice {
+                branches: vec![b1, b2],
+            }),
+            ResolvedProperties::default(),
+        )
+        .unwrap();
+    let root = b
+        .add_term_with_props(
+            QName::local("root"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("root"),
+                type_ir: CompiledType::Complex(ch),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties::default(),
+        )
+        .unwrap();
+    b.set_root(root);
+    let sch = b.build_semantic().unwrap();
+
+    // Limit backtracking to 4 bytes while branch 1 consumes 8 bytes before failing.
+    let limits = dfdl_core::limits::ResourceLimits {
+        max_backtrack_bytes: 4,
+        ..Default::default()
+    };
+    let mut rd = BitReader::new(
+        SliceByteSource::new(&[1, 2, 3, 4, 5, 6, 7, 8]),
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    let err = ParserEngine::new(&sch, &mut rd)
+        .with_limits(limits)
+        .parse_document()
+        .expect_err("discriminated branch 1 must fail");
+    assert_eq!(
+        err.kind,
+        DFDLErrorKind::Parse,
+        "expected Parse error (not ImplementationLimit), got {err:?}"
+    );
+}
+
+/// Verifies `prefixIncludesPrefixLength="yes"` runtime underflow (`prefix < prefix_width`)
+/// yields `DFDLErrorKind::Parse` so an enclosing choice cleanly backtracks to branch 2 (`AUD-07`).
+#[test]
+fn test_aud07_prefix_includes_underflow_backtracks_in_choice() {
+    let mut b = SchemaBuilder::new();
+    let mut pref_p = ResolvedProperties::default();
+    pref_p.representation = Representation::Text;
+    pref_p.encoding = dfdl_core::encoding::EncodingKind::Ascii;
+    pref_p.length_kind = LengthKind::Prefixed;
+    pref_p.prefix_includes_prefix_length = true;
+    pref_p.prefix_length_type = Some(alloc::boxed::Box::new(
+        dfdl_sir::common::PrefixLengthDescriptor {
+            name: alloc::string::String::from("xs:unsignedByte"),
+            representation: Representation::Binary,
+            ..Default::default()
+        },
+    ));
+    let b1 = b
+        .add_term_with_props(
+            QName::local("prefixed"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("prefixed"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            pref_p,
+        )
+        .unwrap();
+    let mut fallback_p = ResolvedProperties::default();
+    fallback_p.representation = Representation::Binary;
+    fallback_p.length_kind = LengthKind::Implicit;
+    let b2 = b
+        .add_term_with_props(
+            QName::local("fallback"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("fallback"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedByte),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            fallback_p,
+        )
+        .unwrap();
+    let ch = b
+        .add_term_with_props(
+            QName::local("ch"),
+            TermKind::Choice(CompiledChoice {
+                branches: vec![b1, b2],
+            }),
+            ResolvedProperties::default(),
+        )
+        .unwrap();
+    let root = b
+        .add_term_with_props(
+            QName::local("root"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("root"),
+                type_ir: CompiledType::Complex(ch),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties::default(),
+        )
+        .unwrap();
+    b.set_root(root);
+    let sch = b.build_semantic().unwrap();
+
+    // Prefix byte `0x00` minus its own 1-byte width yields `-1` -> Parse error -> backtrack to `fallback`.
+    let mut rd = BitReader::new(
+        SliceByteSource::new(&[0x00]),
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    let doc = ParserEngine::new(&sch, &mut rd).parse_document().unwrap();
+    let root_node = doc.root.unwrap();
+    assert_eq!(root_node.children.len(), 1);
+    let InfosetNode::Element(el) = &root_node.children[0];
+    assert_eq!(el.name.local_name, "fallback");
+    assert_eq!(
+        el.state,
+        dfdl_core::infoset::ElementState::Value(DfdlValue::UnsignedByte(0))
+    );
 }

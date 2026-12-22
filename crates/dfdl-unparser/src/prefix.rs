@@ -302,6 +302,8 @@ impl<'a> UnparserEngine<'a> {
                 self.content_length_cache.borrow().clone(),
             ),
             current_term_id: self.current_term_id,
+            // Propagate engine-global suspension replay ceiling into scratch sub-unparser (`AUD-16`).
+            suspension_replay_budget: self.suspension_replay_budget,
             // Preserve validation/trace configuration while isolating per-pass diagnostics.
             validation_mode: self.validation_mode,
             diagnostics: crate::UnparseDiagnostics::default(),

@@ -347,10 +347,14 @@ pub fn validate_zoned_encoding(
     enc: &dfdl_core::encoding::EncodingKind,
     style: dfdl_sir::types::TextZonedSignStyle,
 ) -> DFDLResult<()> {
-    // Zoned overpunch requires a single-byte-per-character encoding (reject sub-byte and UTF-16/32).
+    // Zoned overpunch requires a single-byte-per-character encoding (reject sub-byte, UTF-16/32, and UCS-2).
     if enc.is_sub_byte()
         || enc.is_utf16()
         || enc.is_utf32()
+        || matches!(
+            enc,
+            dfdl_core::encoding::EncodingKind::Ucs2Be | dfdl_core::encoding::EncodingKind::Ucs2Le
+        )
     {
         return Err(DFDLError::new(
             DFDLErrorKind::SchemaDefinition,
@@ -1128,6 +1132,21 @@ mod tests {
                 dfdl_sir::types::TextNumberCheckPolicy::Strict,
             );
             assert_eq!(reparsed.ok().as_deref(), Some("-0000009.99"));
+        }
+    }
+
+    /// Verifies `validate_zoned_encoding` rejects `Ucs2Be` and `Ucs2Le` (`AUD-14`).
+    #[test]
+    fn test_aud14_validate_zoned_encoding_rejects_ucs2() {
+        for enc in [
+            dfdl_core::encoding::EncodingKind::Ucs2Be,
+            dfdl_core::encoding::EncodingKind::Ucs2Le,
+        ] {
+            let err = validate_zoned_encoding(&enc, TextZonedSignStyle::AsciiStandard);
+            assert!(
+                matches!(err, Err(ref e) if e.kind == DFDLErrorKind::SchemaDefinition),
+                "expected SchemaDefinition for {enc:?}, got {err:?}"
+            );
         }
     }
 }

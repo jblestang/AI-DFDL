@@ -623,13 +623,17 @@ impl<'a> ParserEngine<'a> {
                                 break;
                             }
                             Err(e) => {
-                                // Roll back speculative reader/infoset mutations before deciding
-                                // whether to abort or try the next candidate member.
-                                // A resolved PoU (`discriminated`) or fatal error aborts immediately.
-                                let rb_res = self.rollback_state(builder, &cp);
+                                // A resolved PoU (`discriminated`) or fatal error aborts immediately
+                                // without risking `max_backtrack_bytes` masking the root cause (`AUD-07`).
                                 if e.is_fatal() || discriminated {
+                                    let _ = self.rollback_checkpoint(
+                                        builder,
+                                        &cp,
+                                        crate::checkpoint::RollbackMode::FatalPreserveDiagnostics,
+                                    );
                                     return Err(e);
                                 }
+                                let rb_res = self.rollback_state(builder, &cp);
                                 if let Err(rb_err) = rb_res {
                                     if rb_err.is_fatal() {
                                         return Err(rb_err);
@@ -720,11 +724,17 @@ impl<'a> ParserEngine<'a> {
                                 break;
                             }
                             Err(e) => {
-                                // Roll back partial writes; propagate fatal or discriminated errors.
-                                let rb_res = self.rollback_state(builder, &cp);
+                                // Preserve diagnostics without risking `max_backtrack_bytes` on
+                                // fatal or already-discriminated errors (`AUD-07`).
                                 if e.is_fatal() || discriminated {
+                                    let _ = self.rollback_checkpoint(
+                                        builder,
+                                        &cp,
+                                        crate::checkpoint::RollbackMode::FatalPreserveDiagnostics,
+                                    );
                                     return Err(e);
                                 }
+                                let rb_res = self.rollback_state(builder, &cp);
                                 if let Err(rb_err) = rb_res {
                                     if rb_err.is_fatal() {
                                         return Err(rb_err);

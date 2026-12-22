@@ -11,7 +11,7 @@ To support `#![no_std]` + `alloc` targets, predictable allocation behavior, and 
 | Supply-chain vetting | `cargo vet check --locked` | **PASS** (`29 fully audited, 82 exempted`) |
 | RustSec advisories | `cargo audit --deny warnings` | **PASS** (0 vulnerabilities across 132 workspace + third-party crates; 1,683 advisories loaded) |
 | Licenses / bans / sources | `cargo deny check licenses bans sources` | **PASS** (`bans ok, licenses ok, sources ok`) |
-| `cargo-deny` advisories | `cargo deny check advisories` | **BLOCKED by tool version**: `cargo-deny 0.18.5` fails parsing `RUSTSEC-2026-0073.md` (`unsupported CVSS version: 4.0`). Upgrade `cargo-deny`; `cargo audit 0.23.0` covers advisories in the interim. |
+| `cargo-deny` advisories | `cargo deny check` | **PASS** (`advisories ok, bans ok, licenses ok, sources ok`; verified 2026-12-22) |
 
 ### Custom `cargo vet` Criteria (`supply-chain/audits.toml` & `supply-chain/config.toml`)
 - **`security-reviewed`**: Clean `build.rs` and proc-macro behavior, no known RustSec advisories, `unsafe` blocks reviewed or `#![forbid(unsafe_code)]`, and untrusted-input DoS / memory-safety boundaries assessed.

@@ -902,15 +902,10 @@ fn exec_scalar(
                 }
                 f
             };
-            // Check `fixed` carefully: `NaN` must NOT silently pass `(NaN - exp).abs() > EPSILON` (`VAL-4`).
+            // Check `fixed` using exact IEEE 754 equality + NaN==NaN matching
+            // `dfdl_values_logically_equal` (`AUD-02`).
             if let Some(ScalarConst::Float(exp)) = sc.fixed {
-                let matches_fixed = if fval.is_nan() && exp.is_nan() {
-                    true
-                } else if fval.is_nan() || exp.is_nan() {
-                    false
-                } else {
-                    fval.to_bits() == exp.to_bits() || (fval - exp).abs() <= f64::EPSILON
-                };
+                let matches_fixed = fval == exp || (fval.is_nan() && exp.is_nan());
                 if !matches_fixed {
                     rt.push_issue(
                         config.max_issues,
@@ -921,13 +916,16 @@ fn exec_scalar(
                     );
                 }
             }
-            // Check `xs:enumeration` membership using IEEE 754 floating-point equality.
+            // Check `xs:enumeration` membership using IEEE 754 equality + NaN==NaN matching
+            // `dfdl_values_logically_equal` (`AUD-02`).
             if let Some(ref enums) = sc.enumeration {
-                // Note: `NaN` never equals any `ScalarConst::Float` per IEEE 754 semantics.
-                if !enums
-                    .iter()
-                    .any(|e| matches!(e, ScalarConst::Float(ev) if ev == &fval))
-                {
+                if !enums.iter().any(|e| {
+                    matches!(
+                        e,
+                        ScalarConst::Float(ev)
+                            if *ev == fval || (ev.is_nan() && fval.is_nan())
+                    )
+                }) {
                     rt.push_issue(
                         config.max_issues,
                         sc.term_id,

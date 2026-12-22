@@ -332,8 +332,12 @@ impl<'a> ParserEngine<'a> {
             let term_enc = self.schema.encoding(term.framing.encoding_id);
             // Update `delim_encoding` whenever the term's static encoding differs or dynamic
             // encoding resolution may mutate it later in the inner phase.
-            let enc = if self.delim_scope.encoding != *term_enc || term.framing.has_dynamic_encoding {
-                Some(core::mem::replace(&mut self.delim_scope.encoding, *term_enc))
+            let enc = if self.delim_scope.encoding != *term_enc || term.framing.has_dynamic_encoding
+            {
+                Some(core::mem::replace(
+                    &mut self.delim_scope.encoding,
+                    *term_enc,
+                ))
             } else {
                 None
             };

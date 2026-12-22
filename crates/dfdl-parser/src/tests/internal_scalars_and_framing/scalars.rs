@@ -2530,3 +2530,158 @@ fn test_ascii_integer_fast_path_semantics_and_errors() {
         DfdlValue::Int(0)
     );
 }
+
+/// Verifies `AUD-03`: progressive `lengthKind="pattern"` windows avoid silent truncation past
+/// 1 MiB, avoid false positives on anchored prefix mismatches, handle split UTF-8 characters
+/// across window boundaries cleanly, and pattern asserts distinguish exact 65,536 B EOF from
+/// truncated lookahead.
+#[test]
+fn test_aud03_pattern_windows_and_assert_eof_boundaries() {
+    use dfdl_core::encoding::EncodingKind;
+    use dfdl_core::infoset::state::ElementState;
+    use dfdl_hir::ir::CompiledAssert;
+    use dfdl_sir::types::{FailureType, LengthKind, TestKind};
+
+    let build_pattern_schema = |pat: &str| {
+        let mut sb = SchemaBuilder::new();
+        let mut props = ResolvedProperties {
+            representation: Representation::Text,
+            encoding: EncodingKind::Utf8,
+            length_kind: LengthKind::Pattern,
+            ..Default::default()
+        };
+        props.ext_mut().length_pattern = Some(String::from(pat));
+        let root = sb
+            .add_term_with_props(
+                QName::local("s"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("s"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                props,
+            )
+            .unwrap();
+        sb.set_root(root);
+        sb.build_semantic().unwrap()
+    };
+
+    // 1. `lengthKind="pattern"` with `.*END` on >1 MiB input lacking `END` must fail with `ImplementationLimit`.
+    let end_schema = build_pattern_schema(".*END");
+    let big_no_end = vec![b'a'; 1_048_576 + 16];
+    let mut r1 = BitReader::new(
+        SliceByteSource::new(&big_no_end),
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    let mut limits = dfdl_core::limits::ResourceLimits::default();
+    limits.max_regex_steps = 10_000_000;
+    let mut p1 = ParserEngine::new(&end_schema, &mut r1).with_limits(limits);
+    let err1 = p1.parse_document().unwrap_err();
+    assert_eq!(err1.kind, DFDLErrorKind::ImplementationLimit);
+
+    // 2. `^foo` on >1 MiB `"bar..."` resolves inside the first window (no false positive).
+    let foo_schema = build_pattern_schema("^foo");
+    let mut big_bar = vec![b'b'; 1_048_576 + 16];
+    big_bar[0] = b'b';
+    big_bar[1] = b'a';
+    big_bar[2] = b'r';
+    let mut r2 = BitReader::new(
+        SliceByteSource::new(&big_bar),
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    let mut p2 = ParserEngine::new(&foo_schema, &mut r2).with_limits(limits);
+    // Element gets length 0 -> leftover data parse error (NOT ImplementationLimit).
+    let err2 = p2.parse_document().unwrap_err();
+    assert_eq!(err2.kind, DFDLErrorKind::Parse);
+
+    // 3. Multi-byte UTF-8 char straddling the 256-byte window boundary must decode losslessly.
+    let utf8_schema = build_pattern_schema(".*!");
+    let mut utf8_data = vec![b'x'; 255];
+    utf8_data.extend_from_slice("é!".as_bytes()); // 'é' is 2 bytes: starts at 255, crosses 256
+    let mut r3 = BitReader::new(
+        SliceByteSource::new(&utf8_data),
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    let mut p3 = ParserEngine::new(&utf8_schema, &mut r3);
+    let doc3 = p3.parse_document().unwrap();
+    let root_el = doc3.root.unwrap();
+    assert_eq!(
+        root_el.state,
+        ElementState::Value(DfdlValue::String(format!("{}é!", "x".repeat(255))))
+    );
+
+    // 4. Pattern assert helper: exact 65,536 B match succeeds; 65,537 B touching cut fails with
+    //    `ImplementationLimit`; `^foo` on 70 KiB `"bar..."` fails as normal `Parse`.
+    let build_assert_schema = |pat: &str| {
+        let mut sb = SchemaBuilder::new();
+        let mut props = ResolvedProperties {
+            representation: Representation::Text,
+            encoding: EncodingKind::Utf8,
+            length_kind: LengthKind::Delimited,
+            ..Default::default()
+        };
+        props.asserts.push(CompiledAssert {
+            test_expr: String::from(pat),
+            test_ast: None,
+            compiled_regex: None,
+            test_kind: TestKind::Pattern,
+            failure_type: FailureType::ProcessingError,
+            message: None,
+        });
+        let root = sb
+            .add_term_with_props(
+                QName::local("s"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("s"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                props,
+            )
+            .unwrap();
+        sb.set_root(root);
+        sb.build_semantic().unwrap()
+    };
+
+    let exact_schema = build_assert_schema("a{65536}");
+    let exact_65536 = vec![b'a'; 65_536];
+    let mut r4 = BitReader::new(
+        SliceByteSource::new(&exact_65536),
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    let mut p4 = ParserEngine::new(&exact_schema, &mut r4).with_limits(limits);
+    assert!(p4.parse_document().is_ok());
+
+    let over_schema = build_assert_schema(".*END");
+    let over_65537 = vec![b'a'; 65_537];
+    let mut r5 = BitReader::new(
+        SliceByteSource::new(&over_65537),
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    let mut p5 = ParserEngine::new(&over_schema, &mut r5).with_limits(limits);
+    assert_eq!(
+        p5.parse_document().unwrap_err().kind,
+        DFDLErrorKind::ImplementationLimit
+    );
+
+    let foo_assert_schema = build_assert_schema("^foo");
+    let big_bar_70k = vec![b'b'; 70_000];
+    let mut r6 = BitReader::new(
+        SliceByteSource::new(&big_bar_70k),
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    let mut p6 = ParserEngine::new(&foo_assert_schema, &mut r6).with_limits(limits);
+    assert_eq!(p6.parse_document().unwrap_err().kind, DFDLErrorKind::Parse);
+}

@@ -679,15 +679,17 @@ impl<'a> ParserEngine<'a> {
         let (year, month, day) = days_to_ymd(days);
 
         // Enforce DFDL tunable year limits (`minValidYear = 1`, `maxValidYear = 9999`).
-        // Years `<= 0` (BCE) or `> 9999` are rejected even though `LOWER_BOUND_MILLIS`/`UPPER_BOUND_MILLIS` span wider.
+        // Emit fatal `ImplementationLimit` + `TunableLimitExceeded` to match text calendars (`AUD-17`),
+        // preserving the message substring for TDML parity.
         if !(1..=9999).contains(&year) {
             return Err(DFDLError::new(
-                DFDLErrorKind::Parse,
+                DFDLErrorKind::ImplementationLimit,
                 &alloc::format!(
                     "Parse Error: Tunable Limit Exceeded Error: Year {} is not within the limits of minValidYear (1) and maxValidYear (9999)",
                     year
                 ),
-            ));
+            )
+            .with_code(dfdl_core::error::DFDLErrorCode::TunableLimitExceeded));
         }
 
         // Format into canonical XSD infoset syntax, padding non-zero millisecond fractions to 6 digits (`microseconds`).

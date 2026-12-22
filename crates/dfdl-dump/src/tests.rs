@@ -576,11 +576,13 @@ fn test_dump_files_with_external_variable() {
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
        xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/"
        xmlns:ex="http://example.com/vars">
+<xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
 <dfdl:format byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
              alignment="1" alignmentUnits="bytes" leadingSkip="0" trailingSkip="0"
              initiator="" terminator="" separator="" fillByte="%#r00;" floating="no"
              representation="binary" binaryNumberRep="binary" binaryNumberCheckPolicy="lax"/>
 <dfdl:defineVariable name="multiplier" type="xs:int" defaultValue="10" external="true"/>
+</xs:appinfo></xs:annotation>
 <xs:element name="Calculated" type="xs:int" dfdl:inputValueCalc="{ $multiplier + 1 }"/>
 </xs:schema>"#,
     )
@@ -657,10 +659,12 @@ fn test_dump_files_with_allow_leftover_data() {
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
        xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+<xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
 <dfdl:format byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
              alignment="1" alignmentUnits="bytes" leadingSkip="0" trailingSkip="0"
              initiator="" terminator="" separator="" fillByte="%#r00;" floating="no"
              representation="binary" binaryNumberRep="binary" binaryNumberCheckPolicy="lax"/>
+</xs:appinfo></xs:annotation>
 <xs:element name="ShortVal" type="xs:unsignedShort" dfdl:lengthKind="explicit" dfdl:lengthUnits="bits" dfdl:length="12"/>
 </xs:schema>"#,
     )
@@ -1970,4 +1974,27 @@ fn test_infoset_to_xml_namespaces_pua_cr_and_inf() {
     assert!(xml.contains("<wrap xmlns=\"urn:default\">"));
     // Verify NUL->U+E000, CR->&#xD;, U+FFFE->U+F0FE, and U+FFFF->U+F0FF in serialized output.
     assert!(xml.contains("<plain xmlns=\"\">a\u{E000}b&#xD;c\u{F0FE}\u{F0FF}</plain>"));
+}
+
+/// Verifies `AUD-03`: `read_file_bounded` rejects inputs exceeding `max_bytes` with
+/// `ImplementationLimit` and accepts inputs at or below the cap.
+#[test]
+fn test_aud03_read_file_bounded_enforces_limit() {
+    let dir = unique_temp_dir("aud03_bounded");
+    let path = dir.join("sample.bin");
+    fs::write(&path, [1u8, 2, 3, 4, 5]).unwrap();
+
+    assert_eq!(
+        read_file_bounded(&path, 5, "Test").unwrap(),
+        vec![1, 2, 3, 4, 5]
+    );
+    let err = read_file_bounded(&path, 4, "Test").unwrap_err();
+    assert!(
+        matches!(
+            err,
+            DumpError::Dfdl(ref dfdl_err) if dfdl_err.kind == DFDLErrorKind::ImplementationLimit
+        ),
+        "Expected ImplementationLimit, got {err:?}"
+    );
+    let _ = fs::remove_dir_all(&dir);
 }
