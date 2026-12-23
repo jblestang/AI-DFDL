@@ -38,7 +38,7 @@ impl SemanticSchema {
     ) {
         self.tunables = tunables;
         self.warnings = warnings;
-        self.source_name = source_name;
+        self.source_name = source_name.map(alloc::string::String::into_boxed_str);
     }
 
     /// Returns the root entry element [`NodeId`].

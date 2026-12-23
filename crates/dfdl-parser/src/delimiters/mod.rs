@@ -106,10 +106,24 @@ impl<'a> ParserEngine<'a> {
         builder: &InfosetBuilder,
     ) -> DFDLResult<alloc::borrow::Cow<'p, str>> {
         let origin = dfdl_sir::semantic::ExprOrigin::DynamicProperty(prop_name);
-        // Check whether the semantic IR compiled a runtime expression AST for this property.
-        if let Some(ast) = self.schema.term_expr_ast(term.id, origin) {
+        // Check whether the semantic IR compiled a runtime expression entry for this property.
+        if let Some(entry) = self.schema.term_expr_entry(term.id, origin) {
             let ns = self.schema.term_origin_namespaces(term.id, origin);
-            let val = self.evaluate_ast_at(ast, builder, None, Some(ns))?;
+            let needs_doc = entry.ast.as_ref().is_none_or(|a| a.needs_infoset_doc());
+            let current_path = if needs_doc {
+                builder.try_current_path_for_element(None)?
+            } else {
+                dfdl_core::types::InfosetPath::root()
+            };
+            let force_general = self.is_general_expr_eval_forced();
+            let raw_val =
+                self.with_expr_context(builder, &current_path, None, Some(ns), |ctx| {
+                    dfdl_expression::eval_compiled_expr(entry, ctx, force_general)
+                })?;
+            let val = match raw_val {
+                DfdlValue::String(s) => s,
+                other => alloc::format!("{}", other),
+            };
             // Validate DFDL character entities and property-specific constraints at runtime
             // because dynamic expressions bypass static schema-compile literal validation.
             dfdl_core::expr::properties::entities::validate_dfdl_property_entities_evaluated(

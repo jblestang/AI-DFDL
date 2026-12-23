@@ -409,8 +409,8 @@ pub enum SemanticTermKind {
     GroupRef(ResolvedGroupRef),
 }
 
-/// Owned component bundle passed to [`SemanticSchema::from_parts`] to construct an immutable
-/// [`SemanticSchema`] while enforcing direct-arena capability invariants by construction.
+/// Owned component bundle passed to [`SemanticSchema::try_from_parts`] to construct an immutable
+/// [`SemanticSchema`] while enforcing direct-arena capability and SIR invariants by construction.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SemanticSchemaParts {
     /// Entry-point root element `NodeId` within `terms`.
@@ -463,6 +463,8 @@ pub struct SemanticSchemaParts {
     pub namespace_envs: Vec<Vec<(alloc::string::String, alloc::string::String)>>,
     /// Per-property namespace binding overrides (only populated when imported/merged formats differ).
     pub prop_ns_overrides: Vec<(NodeId, PropertyKeyName, NamespaceEnvId)>,
+    /// Optional compiled linear bytecode plan (populated automatically during `assemble_from_parts`).
+    pub linear_bytecode: Option<alloc::boxed::Box<super::bytecode::LinearBytecodePlan>>,
 }
 
 /// Precomputed Semantic IR terms, expression inventory, global context, and deduplicated format pools aligned by `NodeId` slot.
@@ -489,7 +491,10 @@ pub struct SemanticSchema {
     /// Non-fatal Schema Definition Warnings collected during compilation and path validation.
     pub(crate) warnings: Vec<alloc::string::String>,
     /// Optional schema source identifier (file path or fixture name) for diagnostics.
-    pub(crate) source_name: Option<alloc::string::String>,
+    ///
+    /// Stored as `Box<str>` (16 B) instead of `String` (24 B) to preserve the 600-byte
+    /// `SemanticSchema` size budget alongside `linear_bytecode`.
+    pub(crate) source_name: Option<alloc::boxed::Box<str>>,
     /// Deduplicated character encoding pool indexed by [`FramingPlan::encoding_id`].
     ///
     /// Slot `0` is always seeded with `EncodingKind::Utf8` so UTF-8 terms share handle `0` without
@@ -564,21 +569,15 @@ pub struct SemanticSchema {
     /// Sorted by `NodeId.0` after lowering so `lookup_prop_ns_override` can binary-search via
     /// `partition_point`.
     pub(crate) prop_ns_overrides: Vec<(NodeId, PropertyKeyName, NamespaceEnvId)>,
+    /// Optional compiled linear bytecode IR for pure or hybrid `InfosetArena` execution.
+    pub(crate) linear_bytecode: Option<alloc::boxed::Box<super::bytecode::LinearBytecodePlan>>,
 }
 
 impl SemanticSchema {
-    /// Constructs a [`SemanticSchema`] from lowered [`SemanticSchemaParts`], finalizing
-    /// direct-arena parse/unparse eligibility capability bits by construction.
+    /// Builds a [`SemanticSchema`] from owned parts, computing direct-arena capability bits.
     ///
-    /// # Arguments
-    ///
-    /// - `parts`: Owned lowered tables, pools, metadata, and baseline capability flags.
-    ///
-    /// # Returns
-    ///
-    /// Finalized [`SemanticSchema`] with `capabilities` updated for direct-arena eligibility.
-    #[must_use]
-    pub fn from_parts(parts: SemanticSchemaParts) -> Self {
+    /// Shared core used by both [`Self::try_from_parts`] and test-only [`Self::from_parts`].
+    fn assemble_from_parts(parts: SemanticSchemaParts) -> Self {
         let mut schema = Self {
             root_element_id: parts.root_element_id,
             terms: parts.terms,
@@ -588,7 +587,7 @@ impl SemanticSchema {
             has_runtime_variables: parts.has_runtime_variables,
             tunables: parts.tunables,
             warnings: parts.warnings,
-            source_name: parts.source_name,
+            source_name: parts.source_name.map(alloc::string::String::into_boxed_str),
             encodings: parts.encodings,
             escape_schemes: parts.escape_schemes,
             nil_plans: parts.nil_plans,
@@ -605,6 +604,7 @@ impl SemanticSchema {
             capabilities: parts.capabilities,
             namespace_envs: parts.namespace_envs,
             prop_ns_overrides: parts.prop_ns_overrides,
+            linear_bytecode: parts.linear_bytecode,
         };
         let direct_parse = crate::semantic::arena_eligibility::compute_direct_arena_parse(&schema);
         let direct_unparse =
@@ -612,7 +612,61 @@ impl SemanticSchema {
         schema.capabilities = schema
             .capabilities
             .with_direct_arena(direct_parse, direct_unparse);
+        if schema.linear_bytecode.is_none() {
+            schema.linear_bytecode =
+                crate::semantic::bytecode::LinearBytecodePlan::try_compile(&schema)
+                    .map(alloc::boxed::Box::new);
+        }
         schema
+    }
+
+    /// Returns the compiled linear bytecode plan when pure or hybrid bytecode execution is available.
+    #[inline]
+    #[must_use]
+    pub fn linear_bytecode(&self) -> Option<&super::bytecode::LinearBytecodePlan> {
+        self.linear_bytecode.as_deref()
+    }
+
+    /// Constructs a validated [`SemanticSchema`] from lowered [`SemanticSchemaParts`],
+    /// computing direct-arena eligibility capability bits and enforcing
+    /// [`Self::verify_self_invariants`] by construction across all build profiles.
+    ///
+    /// # Arguments
+    ///
+    /// - `parts`: Owned lowered tables, pools, metadata, and baseline capability flags.
+    ///
+    /// # Returns
+    ///
+    /// Verified [`SemanticSchema`] whose pools, handles, topology, plans, and capabilities
+    /// satisfy every standalone SIR invariant.
+    ///
+    /// # Errors
+    ///
+    /// Returns `DFDLErrorKind::InternalInvariant` if any structural, handle, plan, or
+    /// capability invariant fails.
+    pub fn try_from_parts(parts: SemanticSchemaParts) -> DFDLResult<Self> {
+        let schema = Self::assemble_from_parts(parts);
+        schema.verify_self_invariants()?;
+        Ok(schema)
+    }
+
+    /// Unchecked test-only constructor building a [`SemanticSchema`] from
+    /// [`SemanticSchemaParts`] without invoking [`Self::verify_self_invariants`].
+    ///
+    /// Production callers must use [`Self::try_from_parts`].
+    ///
+    /// # Arguments
+    ///
+    /// - `parts`: Owned lowered tables, pools, metadata, and baseline capability flags.
+    ///
+    /// # Returns
+    ///
+    /// Finalized [`SemanticSchema`] with `capabilities` updated for direct-arena eligibility.
+    #[cfg(any(test, feature = "test-helpers"))]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn from_parts(parts: SemanticSchemaParts) -> Self {
+        Self::assemble_from_parts(parts)
     }
 }
 

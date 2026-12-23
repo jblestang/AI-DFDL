@@ -72,6 +72,7 @@
 
 // Direct zero-allocation unparsing from flat `InfosetArena`.
 mod arena;
+mod bytecode_vm;
 // Simple-type value serialization, numeric/text/calendar codecs, and unparse validation.
 pub mod element;
 // Framing, alignment, delimiter evaluation, padding, and fill-byte helpers.
@@ -525,7 +526,15 @@ impl<'a> UnparserEngine<'a> {
         schema: &'a S,
         writer: &'a mut BitWriter<BS>,
     ) -> Self {
-        let schema = schema.as_ref();
+        Self::new_from_dyn(schema.as_ref(), writer)
+    }
+
+    /// Creates a new `UnparserEngine` over an already-erased `dyn ByteSink` writer.
+    #[inline]
+    pub(crate) fn new_from_dyn(
+        schema: &'a SemanticSchema,
+        writer: &'a mut BitWriter<dyn ByteSink + 'a>,
+    ) -> Self {
         // Initialize all traversal stacks, undo logs, and telemetry counters to clean defaults.
         Self {
             active_variable_map: None,
@@ -3557,13 +3566,17 @@ impl<'a> UnparserEngine<'a> {
         }
         let mut is_measurement_placeholder = false;
         let schema = self.schema;
-        // Prefer precompiled SIR AST; fall back to parsing `ovc_fallback_raw` when present.
-        let sir_ast = schema.term_expr_ast(term.id, ExprOrigin::OutputValueCalc);
-        let eval_res = if let Some(sir_ast) = sir_ast {
-            let mut ctx = self.try_make_expr_context_opt(sir_ast.needs_full_current_path())?;
+        // Prefer precompiled SIR entry (`BoundExprOp` + AST); fall back to parsing `ovc_fallback_raw`.
+        let sir_entry = schema.term_expr_entry(term.id, ExprOrigin::OutputValueCalc);
+        let eval_res = if let Some(entry) = sir_entry {
+            let needs_full = entry
+                .ast
+                .as_ref()
+                .is_none_or(|a| a.needs_full_current_path());
+            let mut ctx = self.try_make_expr_context_opt(needs_full)?;
             ctx.in_scope_namespaces =
                 schema.term_origin_namespaces(term.id, ExprOrigin::OutputValueCalc);
-            dfdl_expression::eval_expr(sir_ast, &mut ctx)
+            dfdl_expression::eval_compiled_expr(entry, &mut ctx, false)
         } else if let Some(ovc_raw) = term
             .extended_framing(schema)
             .and_then(|fe| fe.ovc_fallback_raw.as_deref())

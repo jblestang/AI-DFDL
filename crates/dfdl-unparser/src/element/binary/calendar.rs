@@ -639,14 +639,18 @@ impl<'a> UnparserEngine<'a> {
                 self.write_calendar_nibbles(pad_count, pad_nibble, digits)
             }
             BinaryCalendarRep::Packed => {
-                // Resolve packed sign nibbles; calendar dates/times are non-negative (positive or zero).
-                let sign_codes = term
-                    .binary_format(self.schema)
-                    .and_then(|b| b.binary_packed_sign_codes.as_deref());
-                // Extract (positive, negative, unsigned, zero) sign nibbles; default to IBM C/D/F/C.
-                let (p_nib, _n_nib, _u_nib, z_nib) =
-                    dfdl_core::util::parse_packed_sign_codes(sign_codes)?
-                        .unwrap_or((0x0C, 0x0D, 0x0F, 0x0C));
+                // Resolve packed sign nibbles from pre-parsed SIR cache; default to IBM C/D/F/C.
+                let bf = term.binary_format(self.schema);
+                let [p_nib, _n_nib, _u_nib, z_nib] =
+                    match bf.and_then(|b| b.parsed_packed_sign_codes) {
+                        Some(codes) => codes,
+                        None => {
+                            let sign_codes = bf.and_then(|b| b.binary_packed_sign_codes.as_deref());
+                            dfdl_core::util::parse_packed_sign_codes(sign_codes)?
+                                .map(|(p, n, u, z)| [p, n, u, z])
+                                .unwrap_or([0x0C, 0x0D, 0x0F, 0x0C])
+                        }
+                    };
                 let mut raw_digits = self.collect_binary_calendar_digits(val, s_val, term)?;
                 // Choose zero sign nibble when all digits are '0', otherwise positive sign nibble.
                 let sign_nibble = if raw_digits.as_slice().iter().all(|&d| d == 0) {

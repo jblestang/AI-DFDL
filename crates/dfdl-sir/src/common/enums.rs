@@ -105,6 +105,28 @@ impl InScopeDelimiter {
             compiled,
         }
     }
+
+    /// Creates an `InScopeDelimiter` reusing a precompiled delimiter matcher when available.
+    ///
+    /// Avoids calling `CompiledDelimiter::compile` at runtime for static delimiters lowered in SIR.
+    #[must_use]
+    pub fn with_compiled(
+        text: String,
+        ignore_case: bool,
+        encoding: dfdl_core::encoding::EncodingKind,
+        compiled: Option<alloc::sync::Arc<super::CompiledDelimiter>>,
+    ) -> Self {
+        let compiled = compiled.or_else(|| {
+            super::CompiledDelimiter::compile(&text, &encoding).map(alloc::sync::Arc::new)
+        });
+        Self {
+            text,
+            ignore_case,
+            mirrored_in_delimiters: false,
+            encoding,
+            compiled,
+        }
+    }
 }
 
 // =============================================================================

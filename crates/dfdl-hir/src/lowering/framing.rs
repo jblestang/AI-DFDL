@@ -72,12 +72,27 @@ pub fn nil_plan_from_term(term: &CompiledTerm) -> Option<NilPlan> {
     } else {
         None
     };
+    let nil_value = props.nil_value_str().map(alloc::string::String::from);
+    // Pre-split static (non-expression) nilValue alternatives once at lowering time.
+    let static_nil_alternatives: alloc::boxed::Box<[alloc::string::String]> =
+        match nil_value.as_deref() {
+            Some(raw)
+                if matches!(
+                    dfdl_core::expr::PropertySyntax::parse(raw),
+                    dfdl_core::expr::PropertySyntax::Literal(_)
+                ) =>
+            {
+                dfdl_sir::common::split_delimiter_alternatives(raw).into_boxed_slice()
+            }
+            _ => alloc::vec::Vec::new().into_boxed_slice(),
+        };
     Some(NilPlan {
         nil_kind: props.nil_kind,
         nil_value_delimiter_policy: props.nil_value_delimiter_policy,
-        nil_value: props.nil_value_str().map(alloc::string::String::from),
+        nil_value,
         first_nil_alt_matches_empty,
         implicit_binary_nil_bytes,
+        static_nil_alternatives,
     })
 }
 

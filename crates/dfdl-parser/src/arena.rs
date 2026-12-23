@@ -231,7 +231,11 @@ fn resolve_parent_sibling_occurs_count(
     // Walk committed children of `parent_id`, ignoring hidden elements and complex containers.
     for (_, child) in arena.children(pid) {
         // Match only non-hidden simple-valued siblings with the exact local name.
-        if !child.is_hidden() && child.name.local_name == local {
+        if !child.is_hidden()
+            && arena
+                .node_name(child)
+                .is_some_and(|n| n.local_name == local)
+        {
             if let ArenaElementState::Value(v) = child.state {
                 // Keep the latest scalar value and track total matches to detect ambiguity.
                 matched = Some(v);
@@ -300,13 +304,13 @@ fn resolve_parent_sibling_occurs_count(
 ///
 /// # Normative References
 /// - [DFDL 1.0 §9.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570121) (Validation)
-struct DirectArenaParseValidation<'v> {
+pub(super) struct DirectArenaParseValidation<'v> {
     /// Active validation strictness (`Limited` or `Full`).
-    mode: ValidationMode,
+    pub(super) mode: ValidationMode,
     /// Diagnostic list accumulating non-fatal validation errors.
-    errors: &'v mut Vec<DFDLError>,
+    pub(super) errors: &'v mut Vec<DFDLError>,
     /// Counter tracking diagnostics dropped on allocation failure.
-    dropped: &'v mut usize,
+    pub(super) dropped: &'v mut usize,
 }
 
 /// Lightweight, stack-only direct arena parser (~48 B, zero `Vec` / `BTreeMap` / `RegexScratch`).
@@ -328,31 +332,31 @@ struct DirectArenaParseValidation<'v> {
 /// # Memory Layout Invariant
 /// Kept compact (`<= 64` bytes on 64-bit targets, verified in `tests`) so recursive descent across
 /// nested complex elements and sequences incurs minimal stack frame growth.
-struct DirectArenaParser<'a, 'v, B: ByteSource + ?Sized> {
+pub(super) struct DirectArenaParser<'a, 'v, B: ByteSource + ?Sized> {
     /// Immutable lowered Semantic IR schema supplying terms, codecs, and validation plans.
-    schema: &'a SemanticSchema,
+    pub(super) schema: &'a SemanticSchema,
     /// Borrowed bit-level input stream positioned at the current parse offset.
-    reader: &'a mut BitReader<B>,
+    pub(super) reader: &'a mut BitReader<B>,
     /// Whether XPath expression results may be implicitly coerced (`!disallow_expression_result_coercion`).
-    allow_expression_result_coercion: bool,
+    pub(super) allow_expression_result_coercion: bool,
     /// Forces member-by-member execution instead of `FixedBinarySequencePlan` fusion when `true`.
-    force_general_exec: bool,
+    pub(super) force_general_exec: bool,
     /// Whether runtime calendar overrides (`calendarLanguage` / `calendarTimeZone`) are set on `ParserEngine`.
-    has_calendar_overrides: bool,
+    pub(super) has_calendar_overrides: bool,
     /// Whether an explicit deterministic `reference_year` was supplied (`AUD-F10b`).
-    has_reference_year: bool,
+    pub(super) has_reference_year: bool,
     /// Current recursive term depth (packed into existing padding after the `bool` fields).
-    current_nesting_depth: u16,
+    pub(super) current_nesting_depth: u16,
     /// Maximum allowed recursive term depth from `ResourceLimits::max_nesting_depth`.
-    max_nesting_depth: u16,
+    pub(super) max_nesting_depth: u16,
     /// Deterministic reference year value when `has_reference_year == true` (`AUD-F10b`).
-    reference_year: i32,
+    pub(super) reference_year: i32,
     /// Telemetry counter incremented for each sequence executed via `FixedBinarySequencePlan`.
-    fused_sequence_hits: usize,
+    pub(super) fused_sequence_hits: usize,
     /// Optional validation state (`None` on fast `ValidationMode::Off` stateless runs).
-    validation: Option<DirectArenaParseValidation<'v>>,
+    pub(super) validation: Option<DirectArenaParseValidation<'v>>,
     /// Maximum array occurrences permitted on direct-arena loops (`u32` keeps struct `<= 64` bytes).
-    max_array_occurrences: u32,
+    pub(super) max_array_occurrences: u32,
 }
 
 /// Emits XSD facet and `@fixed` validation diagnostics for an `ArenaValue` when validation is enabled.
@@ -379,7 +383,7 @@ struct DirectArenaParser<'a, 'v, B: ByteSource + ?Sized> {
 /// # Normative References
 /// - [DFDL 1.0 §9.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570121) (Validation)
 /// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/) (Simple Type Facets)
-fn push_arena_scalar_validation(
+pub(super) fn push_arena_scalar_validation(
     schema: &SemanticSchema,
     validation: &mut Option<DirectArenaParseValidation<'_>>,
     term: &SemanticTerm,
@@ -487,8 +491,9 @@ pub fn parse_into_arena_with_reference_year<B: ByteSource, S: AsRef<SemanticSche
     reference_year: Option<i32>,
 ) -> DFDLResult<()> {
     let schema = schema.as_ref();
-    // Delegate ineligible schemas to `ParserEngine` so general features work transparently.
-    if !schema_supports_direct_arena(schema) {
+    // Delegate ineligible schemas (outside both direct-arena and hybrid bytecode paths).
+    let bytecode_parse_ok = schema.linear_bytecode().is_some_and(|p| p.parse_eligible);
+    if !schema_supports_direct_arena(schema) && !bytecode_parse_ok {
         // Construct an ephemeral engine over `&mut BitReader<B>` and enforce strict validation.
         let mut engine = ParserEngine::new(schema, reader);
         if let Some(y) = reference_year {
@@ -497,8 +502,12 @@ pub fn parse_into_arena_with_reference_year<B: ByteSource, S: AsRef<SemanticSche
         return engine.parse_into_arena_checked(arena);
     }
 
-    // Reset arena indices to 0 while keeping underlying `Vec` buffers allocated for reuse.
-    arena.reset();
+    // Bind schema QName pool with zero atomic traffic on reuse when bytecode is eligible.
+    if let Some(plan) = schema.linear_bytecode().filter(|p| p.parse_eligible) {
+        arena.reset_for_qnames(&plan.qnames);
+    } else {
+        arena.reset();
+    }
     let root_id = schema.root_element_id();
     // Instantiate stack-only runner with validation disabled and monomorphized `BitReader<B>`.
     let default_limits = dfdl_core::limits::ResourceLimits::default();
@@ -522,8 +531,33 @@ pub fn parse_into_arena_with_reference_year<B: ByteSource, S: AsRef<SemanticSche
         max_array_occurrences: u32::try_from(default_limits.max_array_occurrences)
             .unwrap_or(u32::MAX),
     };
-    // Parse from the root term and enforce DFDL §9.1/§9.3 leftover-data checks at EOF.
-    runner.arena_parse_term(root_id, arena, None)?;
+    // Parse from the root term via compiled linear bytecode when eligible, else recursive arena.
+    if let Some(plan) = schema.linear_bytecode().filter(|p| p.parse_eligible) {
+        if plan.has_general_calls {
+            let mut call_gen = |r: &mut DirectArenaParser<'_, '_, B>,
+                                term_id: NodeId,
+                                arena: &mut InfosetArena|
+             -> DFDLResult<()> {
+                let mut builder = dfdl_core::infoset::InfosetBuilder::new();
+                let mut eng = ParserEngine::new(r.schema, r.reader);
+                eng.allow_expression_result_coercion = r.allow_expression_result_coercion;
+                if r.has_reference_year {
+                    eng.set_reference_year(Some(r.reference_year));
+                }
+                eng.parse_term(term_id, &mut builder)?;
+                let doc = builder.build()?;
+                if let Some(root_elem) = doc.root.as_ref() {
+                    arena.ingest_subtree(root_elem)?;
+                }
+                Ok(())
+            };
+            super::bytecode_vm::run_parse_bytecode(&mut runner, plan, arena, Some(&mut call_gen))?;
+        } else {
+            super::bytecode_vm::run_parse_bytecode(&mut runner, plan, arena, None)?;
+        }
+    } else {
+        runner.arena_parse_term(root_id, arena, None)?;
+    }
     check_eof_leftover(schema, runner.reader, root_id)
 }
 
@@ -557,17 +591,27 @@ impl<'a> ParserEngine<'a> {
     /// - [DFDL 1.0 §9](https://daffodil.apache.org/docs/dfdl/#_Toc62570103) (Parsing Overview)
     /// - [DFDL 1.0 §9.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570121) (Validation)
     pub fn parse_into_arena(&mut self, arena: &mut InfosetArena) -> DFDLResult<Vec<DFDLError>> {
-        // Clear arena node/byte cursors and engine validation buffers while retaining capacities.
-        arena.reset();
+        // Clear engine validation buffers and bind schema QName pool when bytecode is eligible.
         self.diagnostics.errors.clear();
         self.diagnostics.errors_dropped = 0;
 
-        // Fall back up-front for schemas outside the static direct-arena subset.
-        if !schema_supports_direct_arena(self.schema) {
+        // Fall back up-front for schemas outside both direct-arena and hybrid bytecode paths.
+        let bytecode_plan = if !self.force_general_exec {
+            self.schema.linear_bytecode().filter(|p| p.parse_eligible)
+        } else {
+            None
+        };
+        if !schema_supports_direct_arena(self.schema) && bytecode_plan.is_none() {
+            arena.reset();
             // Run full general parser with diagnostics, then copy the tree into `arena`.
             let (doc, errs) = self.parse_document_with_diagnostics()?;
             arena.ingest_document(&doc)?;
             return Ok(errs);
+        }
+        if let Some(plan) = bytecode_plan {
+            arena.reset_for_qnames(&plan.qnames);
+        } else {
+            arena.reset();
         }
 
         let root_id = self.schema.root_element_id();
@@ -602,8 +646,59 @@ impl<'a> ParserEngine<'a> {
                 max_array_occurrences: u32::try_from(self.limits.max_array_occurrences)
                     .unwrap_or(u32::MAX),
             };
-            // Parse root element directly into `arena` with no `InfosetBuilder` intermediate nodes.
-            let parse_res = runner.arena_parse_term(root_id, arena, None);
+            // Prefer compiled linear bytecode VM when eligible and not forced general.
+            let parse_res = if !self.force_general_exec {
+                if let Some(plan) = self.schema.linear_bytecode().filter(|p| p.parse_eligible) {
+                    if plan.has_general_calls {
+                        let mut call_gen =
+                            |r: &mut DirectArenaParser<'_, '_, dyn ByteSource + '_>,
+                             term_id: NodeId,
+                             arena: &mut InfosetArena|
+                             -> DFDLResult<()> {
+                                let mut builder = dfdl_core::infoset::InfosetBuilder::new();
+                                let mut eng = ParserEngine::new_from_dyn(r.schema, r.reader);
+                                eng.allow_expression_result_coercion =
+                                    r.allow_expression_result_coercion;
+                                if r.has_reference_year {
+                                    eng.set_reference_year(Some(r.reference_year));
+                                }
+                                if let Some(ref val_state) = r.validation {
+                                    eng.validation_mode = val_state.mode;
+                                }
+                                eng.parse_term(term_id, &mut builder)?;
+                                if let Some(ref mut val_state) = r.validation {
+                                    for err in core::mem::take(&mut eng.diagnostics.errors) {
+                                        if dfdl_core::util::try_push(val_state.errors, err).is_err()
+                                        {
+                                            *val_state.dropped =
+                                                val_state.dropped.saturating_add(1);
+                                        }
+                                    }
+                                    *val_state.dropped = val_state
+                                        .dropped
+                                        .saturating_add(eng.diagnostics.errors_dropped);
+                                }
+                                let doc = builder.build()?;
+                                if let Some(root_elem) = doc.root.as_ref() {
+                                    arena.ingest_subtree(root_elem)?;
+                                }
+                                Ok(())
+                            };
+                        super::bytecode_vm::run_parse_bytecode(
+                            &mut runner,
+                            plan,
+                            arena,
+                            Some(&mut call_gen),
+                        )
+                    } else {
+                        super::bytecode_vm::run_parse_bytecode(&mut runner, plan, arena, None)
+                    }
+                } else {
+                    runner.arena_parse_term(root_id, arena, None)
+                }
+            } else {
+                runner.arena_parse_term(root_id, arena, None)
+            };
             // Propagate fused sequence telemetry back to the enclosing `ParserEngine`.
             self.fused_sequence_hits = self
                 .fused_sequence_hits
@@ -664,7 +759,7 @@ impl<'a, 'v, B: ByteSource + ?Sized> DirectArenaParser<'a, 'v, B> {
     /// - [DFDL 1.0 §11.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570139) (Byte Order)
     /// - [DFDL 1.0 §11.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570140) (Bit Order)
     #[inline(always)]
-    fn ensure_bit_order(&mut self, target: BitOrder) -> DFDLResult<()> {
+    pub(super) fn ensure_bit_order(&mut self, target: BitOrder) -> DFDLResult<()> {
         if self.reader.bit_order() != target {
             return self.switch_bit_order(target);
         }
@@ -687,7 +782,7 @@ impl<'a, 'v, B: ByteSource + ?Sized> DirectArenaParser<'a, 'v, B> {
     /// so transitioning from a sub-byte MSBF element to a byte-aligned LSBF element succeeds at
     /// the post-alignment byte boundary (`AUD-F02`).
     #[inline]
-    fn arena_apply_left_framing(
+    pub(super) fn arena_apply_left_framing(
         &mut self,
         align_bits: usize,
         bit_order: BitOrder,
@@ -717,7 +812,7 @@ impl<'a, 'v, B: ByteSource + ?Sized> DirectArenaParser<'a, 'v, B> {
     /// - [DFDL 1.0 §12.1.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570146) (Alignment)
     /// - [DFDL 1.0 §12.1.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570147) (Implicit Alignment)
     #[inline]
-    fn arena_align_to(&mut self, align_bits: usize) -> DFDLResult<()> {
+    pub(super) fn arena_align_to(&mut self, align_bits: usize) -> DFDLResult<()> {
         if align_bits > 1 {
             // Compute alignment remainder in bits; skip padding bits only when misaligned.
             let bit_pos = self.reader.position().0;
@@ -754,7 +849,7 @@ impl<'a, 'v, B: ByteSource + ?Sized> DirectArenaParser<'a, 'v, B> {
     /// # Normative References
     /// - [DFDL 1.0 §12.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570149) (Initiators)
     #[inline]
-    fn arena_consume_initiator(&mut self, term: &SemanticTerm) -> DFDLResult<()> {
+    pub(super) fn arena_consume_initiator(&mut self, term: &SemanticTerm) -> DFDLResult<()> {
         // Retrieve pre-validated single-token ASCII initiator bytes (empty slice when `None`).
         let Some(lit) = static_ascii_initiator(self.schema, term) else {
             return Err(DFDLError::new_static(
@@ -830,7 +925,7 @@ impl<'a, 'v, B: ByteSource + ?Sized> DirectArenaParser<'a, 'v, B> {
     /// - [DFDL 1.0 §14](https://daffodil.apache.org/docs/dfdl/#_Toc62570181) (Sequence Groups)
     /// - [DFDL 1.0 §15](https://daffodil.apache.org/docs/dfdl/#_Toc62570193) (Choice Groups)
     /// - [DFDL 1.0 §15.1.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570196) (Choice Dispatch Key)
-    fn arena_parse_term(
+    pub(super) fn arena_parse_term(
         &mut self,
         term_id: NodeId,
         arena: &mut InfosetArena,
@@ -895,7 +990,7 @@ impl<'a, 'v, B: ByteSource + ?Sized> DirectArenaParser<'a, 'v, B> {
                                 .position()
                                 .0
                                 .is_multiple_of(fb.required_alignment_bits)
-                            && self.arena_parse_fixed_binary_seq(fb, arena)?
+                            && self.arena_parse_fixed_binary_seq(fb, None, arena)?
                         {
                             return Ok(());
                         }
@@ -970,7 +1065,7 @@ impl<'a, 'v, B: ByteSource + ?Sized> DirectArenaParser<'a, 'v, B> {
     /// `has_dot_pattern_discriminator_only` (`Ascii`, `Utf8`, `Iso8859_1`), excludes the five
     /// Unicode line terminators (`\n`, `\r`, `\u{0085}`, `\u{2028}`, `\u{2029}`), and rejects
     /// `< 8`-bit tails or malformed character bytes under `encodingErrorPolicy="error"`.
-    fn arena_dot_pattern_matches(&mut self, term: &SemanticTerm) -> DFDLResult<bool> {
+    pub(super) fn arena_dot_pattern_matches(&mut self, term: &SemanticTerm) -> DFDLResult<bool> {
         // Single-byte-compatible encodings require at least one full 8-bit unit for `.`.
         if self.reader.available_bits() < 8 {
             return Ok(false);
@@ -1051,7 +1146,7 @@ impl<'a, 'v, B: ByteSource + ?Sized> DirectArenaParser<'a, 'v, B> {
 
     /// Enforces `max_array_occurrences` and schema `maxOccursBounds` on direct-arena arrays.
     #[inline]
-    fn arena_check_array_bounds(&self, count: usize) -> DFDLResult<()> {
+    pub(super) fn arena_check_array_bounds(&self, count: usize) -> DFDLResult<()> {
         if let Some(bound) = self.schema.max_occurs_bounds() {
             if count > bound {
                 return Err(DFDLError::new_static(
@@ -1307,7 +1402,7 @@ impl<'a, 'v, B: ByteSource + ?Sized> DirectArenaParser<'a, 'v, B> {
     ///
     /// # Normative References
     /// - [DFDL 1.0 §16.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570199) (`occursCountKind`)
-    fn arena_resolve_occurs_count(
+    pub(super) fn arena_resolve_occurs_count(
         &self,
         term: &SemanticTerm,
         occ: &OccurrencePlan,
@@ -1521,7 +1616,7 @@ impl<'a, 'v, B: ByteSource + ?Sized> DirectArenaParser<'a, 'v, B> {
     /// - [DFDL 1.0 §13.10](https://daffodil.apache.org/docs/dfdl/#_Toc62570172) (Binary Booleans)
     /// - [DFDL 1.0 §13.11](https://daffodil.apache.org/docs/dfdl/#_Toc62570173) (Binary Calendars)
     /// - [DFDL 1.0 §13.15](https://daffodil.apache.org/docs/dfdl/#_Toc62570179) (HexBinary)
-    fn arena_decode_simple_codec(
+    pub(super) fn arena_decode_simple_codec(
         &mut self,
         term: &SemanticTerm,
         codec: &PhysicalCodecPlan,
@@ -1962,9 +2057,10 @@ impl<'a, 'v, B: ByteSource + ?Sized> DirectArenaParser<'a, 'v, B> {
     /// - [DFDL 1.0 §11.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570140) (Bit Order)
     /// - [DFDL 1.0 §12.1.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570146) (Alignment)
     /// - [DFDL 1.0 §14](https://daffodil.apache.org/docs/dfdl/#_Toc62570181) (Sequence Groups)
-    fn arena_parse_fixed_binary_seq(
+    pub(super) fn arena_parse_fixed_binary_seq(
         &mut self,
         fb: &FixedBinarySequencePlan,
+        step_name_ids: Option<&[u32]>,
         arena: &mut InfosetArena,
     ) -> DFDLResult<bool> {
         // Enforce `maxOccursBounds` and `max_array_occurrences` only when any step is an array.
@@ -2027,7 +2123,11 @@ impl<'a, 'v, B: ByteSource + ?Sized> DirectArenaParser<'a, 'v, B> {
                     // Deferred error captured when a step or arena push fails mid-sequence.
                     let mut slice_err: Option<DFDLError> = None;
 
-                    'aligned_steps: for step in &fb.steps {
+                    'aligned_steps: for (step_idx, step) in fb.steps.iter().enumerate() {
+                        // Look up pre-interned zero-atomic ArenaNameId once per step when bound.
+                        let step_name_id = step_name_ids
+                            .and_then(|ids| ids.get(step_idx).copied())
+                            .map(dfdl_core::infoset::ArenaNameId);
                         // Byte width of one occurrence (`bits_per_occ` is guaranteed `8 * occ_bytes`).
                         let occ_bytes = step.bits_per_occ / 8;
                         // Resolve the step's `SemanticTerm` once per step when facet/`@fixed` validation is enabled.
@@ -2230,11 +2330,20 @@ impl<'a, 'v, B: ByteSource + ?Sized> DirectArenaParser<'a, 'v, B> {
                                 }
                             }
                             // Append decoded simple element and its bit-range span into pre-reserved batch.
-                            if let Err(e) = batch.push_simple(
-                                step.name.clone(),
-                                arena_val,
-                                Some((start_bit, step.bits_per_occ)),
-                            ) {
+                            let push_res = if let Some(nid) = step_name_id {
+                                batch.push_simple_id(
+                                    nid,
+                                    arena_val,
+                                    Some((start_bit, step.bits_per_occ)),
+                                )
+                            } else {
+                                batch.push_simple(
+                                    step.name.clone(),
+                                    arena_val,
+                                    Some((start_bit, step.bits_per_occ)),
+                                )
+                            };
+                            if let Err(e) = push_res {
                                 // Defer arena push error until `skip_bits(off * 8)` synchronizes cursor.
                                 slice_err = Some(e);
                                 break 'aligned_steps;
@@ -2258,7 +2367,10 @@ impl<'a, 'v, B: ByteSource + ?Sized> DirectArenaParser<'a, 'v, B> {
         }
 
         // Bit-level execution for unaligned cursors, sub-byte steps, or non-slice byte sources.
-        for step in &fb.steps {
+        for (step_idx, step) in fb.steps.iter().enumerate() {
+            let step_name_id = step_name_ids
+                .and_then(|ids| ids.get(step_idx).copied())
+                .map(dfdl_core::infoset::ArenaNameId);
             // Look up `SemanticTerm` once per step only when validation is enabled and facets exist.
             let step_term = if validate && step.has_facets {
                 Some(
@@ -2404,12 +2516,21 @@ impl<'a, 'v, B: ByteSource + ?Sized> DirectArenaParser<'a, 'v, B> {
                     )?;
                 }
                 // Push simple scalar value and `(start_bit, bit_len)` location span into `arena`.
-                arena.push_simple_arena_value(
-                    step.name.clone(),
-                    arena_val,
-                    false,
-                    Some((start_bit, step.bits_per_occ)),
-                )?;
+                if let Some(nid) = step_name_id {
+                    arena.push_simple_arena_value_id(
+                        nid,
+                        arena_val,
+                        false,
+                        Some((start_bit, step.bits_per_occ)),
+                    )?;
+                } else {
+                    arena.push_simple_arena_value(
+                        step.name.clone(),
+                        arena_val,
+                        false,
+                        Some((start_bit, step.bits_per_occ)),
+                    )?;
+                }
             }
         }
         Ok(true)

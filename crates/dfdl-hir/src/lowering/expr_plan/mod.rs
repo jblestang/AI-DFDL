@@ -16,6 +16,7 @@ use dfdl_types::UnqualifiedPathStepPolicy;
 use crate::ir::{CompiledTerm, CompiledType, TermKind};
 
 mod ast_analysis;
+mod bytecode;
 mod dfs;
 
 use ast_analysis::*;

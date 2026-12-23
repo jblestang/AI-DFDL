@@ -36,6 +36,7 @@
 extern crate alloc;
 
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use super::calendar::{
@@ -77,6 +78,27 @@ const FLAG_HAS_NIL_ATTR: u8 = 1 << 1;
 /// # Normative References
 /// - [DFDL 1.0 §13.15](https://daffodil.apache.org/docs/dfdl/#_Toc62570179) (Nil Properties)
 const FLAG_NIL_ATTR_VAL: u8 = 1 << 2;
+
+/// Bit mask extracting the 24-bit [`ArenaNameId`] index packed into `ArenaNode::name_and_flags`.
+const NAME_ID_MASK: u32 = 0x00FF_FFFF;
+
+/// Bit shift locating the 8-bit element flag byte in `ArenaNode::name_and_flags`.
+const FLAGS_SHIFT: u32 = 24;
+
+/// Dense 24-bit interned element-name handle inside an [`InfosetArena`].
+///
+/// Indexes first into the schema-shared `bound_names: Option<Arc<[QName]>>` pool and then
+/// into `local_names: Vec<QName>` for ad-hoc programmatic insertions. Packed alongside flags
+/// in a single `u32` so [`ArenaNode`] stays **64 bytes** (`1` cache line) and `Copy` with
+/// zero atomic `Arc` reference-count traffic during parsing, unparsing, and `reset()`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ArenaNameId(pub u32);
+
+/// Packs an [`ArenaNameId`] and 8-bit flags into `ArenaNode::name_and_flags`.
+#[inline]
+const fn pack_name_and_flags(name_id: ArenaNameId, flags: u8) -> u32 {
+    (name_id.0 & NAME_ID_MASK) | ((flags as u32) << FLAGS_SHIFT)
+}
 
 /// Dense 32-bit node handle inside an `InfosetArena`.
 ///
@@ -186,12 +208,14 @@ pub enum ArenaElementState {
 ///
 /// # Normative References
 /// - [DFDL 1.0 §4.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570051) (Element Information Item)
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ArenaNode {
-    /// Qualified element name (8-byte `Arc<QNameInner>` handle).
-    pub name: QName,
     /// Semantic value or container state.
     pub state: ArenaElementState,
+    /// 0-based start bit position in the input/output bitstream, or `LOC_NONE` (`u64::MAX`) when absent.
+    pub loc_start: u64,
+    /// Bit length of this element's representation, or `LOC_NONE` (`u64::MAX`) when absent.
+    pub loc_len: u64,
     /// 0-based index of enclosing parent node, or `ARENA_NONE` at the document root.
     pub parent: u32,
     /// 0-based index of the first direct child node, or `ARENA_NONE` when childless.
@@ -202,18 +226,15 @@ pub struct ArenaNode {
     pub next_sibling: u32,
     /// Number of direct children currently linked under this node.
     pub child_count: u32,
-    /// 0-based start bit position in the input/output bitstream, or `LOC_NONE` (`u64::MAX`) when absent.
-    pub loc_start: u64,
-    /// Bit length of this element's representation, or `LOC_NONE` (`u64::MAX`) when absent.
-    pub loc_len: u64,
-    /// Bit-packed `is_hidden` (`FLAG_HIDDEN`) and `nil_attribute` (`FLAG_HAS_NIL_ATTR`, `FLAG_NIL_ATTR_VAL`) flags.
-    pub flags: u8,
+    /// Packed 24-bit [`ArenaNameId`] (low bits) and 8-bit element flags (high byte).
+    pub name_and_flags: u32,
 }
 
-// Compile-time layout assertions guaranteeing compact cache-line density for arena nodes.
+// Compile-time layout assertions guaranteeing 1-cache-line `Copy`, drop-free arena nodes.
 const _: () = assert!(core::mem::size_of::<ArenaValue>() <= 24);
 const _: () = assert!(core::mem::size_of::<ArenaElementState>() <= 24);
-const _: () = assert!(core::mem::size_of::<ArenaNode>() <= 80);
+const _: () = assert!(core::mem::size_of::<ArenaNode>() == 64);
+const _: () = assert!(!core::mem::needs_drop::<ArenaNode>());
 
 /// Packs `is_hidden` and optional `xsi:nil` attribute metadata into a single `u8` bitfield.
 ///
@@ -238,20 +259,34 @@ const fn encode_flags(is_hidden: bool, nil_attribute: Option<bool>) -> u8 {
 }
 
 impl ArenaNode {
+    /// Returns the packed 24-bit interned [`ArenaNameId`] for this node.
+    #[inline]
+    #[must_use]
+    pub const fn name_id(&self) -> ArenaNameId {
+        ArenaNameId(self.name_and_flags & NAME_ID_MASK)
+    }
+
+    /// Returns the packed 8-bit flag byte (`FLAG_HIDDEN`, `FLAG_HAS_NIL_ATTR`, `FLAG_NIL_ATTR_VAL`).
+    #[inline]
+    #[must_use]
+    pub const fn flags(&self) -> u8 {
+        (self.name_and_flags >> FLAGS_SHIFT) as u8
+    }
+
     /// Returns `true` if this element originated in a DFDL hidden group.
     ///
     /// # Arguments
     /// - `&self`: The node whose packed flags are inspected.
     ///
     /// # Returns
-    /// `true` when `FLAG_HIDDEN` is set in `self.flags`; otherwise `false`.
+    /// `true` when `FLAG_HIDDEN` is set in `self.flags()`; otherwise `false`.
     ///
     /// # Normative References
     /// - [DFDL 1.0 §14.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570192) (Hidden Groups)
     #[inline]
     #[must_use]
     pub const fn is_hidden(&self) -> bool {
-        (self.flags & FLAG_HIDDEN) != 0
+        (self.flags() & FLAG_HIDDEN) != 0
     }
 
     /// Returns the explicit `xsi:nil` attribute state recorded on this node.
@@ -268,8 +303,9 @@ impl ArenaNode {
     #[inline]
     #[must_use]
     pub const fn nil_attribute(&self) -> Option<bool> {
-        if (self.flags & FLAG_HAS_NIL_ATTR) != 0 {
-            Some((self.flags & FLAG_NIL_ATTR_VAL) != 0)
+        let f = self.flags();
+        if (f & FLAG_HAS_NIL_ATTR) != 0 {
+            Some((f & FLAG_NIL_ATTR_VAL) != 0)
         } else {
             None
         }
@@ -392,27 +428,14 @@ impl<'a> ArenaChildBatch<'a> {
         self.arena.push_str(s)
     }
 
-    /// Appends a leaf simple-value element into the pre-reserved batch without per-node linking.
-    ///
-    /// Each node's `next_sibling` is optimistically chained to `raw_id + 1`; `commit_inner`
-    /// seals the final pushed node's `next_sibling` to `ARENA_NONE` and links the batch onto
-    /// the parent container once.
-    ///
-    /// # Arguments
-    /// - `&mut self`: Active batch guard.
-    /// - `name`: Qualified element name (`QName`).
-    /// - `value`: Pre-encoded inline `ArenaValue` (any slab spans must belong to `self.arena`).
-    /// - `location`: Optional `(start_bit, bit_length)` span in 0-based bits.
-    ///
-    /// # Returns
-    /// The `ArenaNodeId` assigned to the pushed simple node.
+    /// Appends a leaf simple-value element using a pre-interned [`ArenaNameId`] (zero atomics).
     ///
     /// # Errors
     /// Returns `DFDLErrorKind::ImplementationLimit` if more than `expected_count` nodes are pushed.
     #[inline]
-    pub fn push_simple(
+    pub fn push_simple_id(
         &mut self,
-        name: QName,
+        name_id: ArenaNameId,
         value: ArenaValue,
         location: Option<(usize, usize)>,
     ) -> DFDLResult<ArenaNodeId> {
@@ -436,19 +459,36 @@ impl<'a> ArenaChildBatch<'a> {
         };
         // Non-allocating push into the slice pre-reserved by `begin_child_batch`.
         self.arena.nodes.push(ArenaNode {
-            name,
             state: ArenaElementState::Value(value),
+            loc_start,
+            loc_len,
             parent: self.parent_raw,
             first_child: ARENA_NONE,
             last_child: ARENA_NONE,
             next_sibling: next_id,
             child_count: 0,
-            loc_start,
-            loc_len,
-            flags: self.flags,
+            name_and_flags: pack_name_and_flags(name_id, self.flags),
         });
         self.pushed = self.pushed.saturating_add(1);
         Ok(ArenaNodeId(raw_id))
+    }
+
+    /// Appends a leaf simple-value element into the pre-reserved batch without per-node linking.
+    ///
+    /// Interns `name` into the arena's QName table before delegating to [`Self::push_simple_id`].
+    ///
+    /// # Errors
+    /// Returns `DFDLErrorKind::ImplementationLimit` if more than `expected_count` nodes are pushed
+    /// or QName interning exceeds limits.
+    #[inline]
+    pub fn push_simple(
+        &mut self,
+        name: QName,
+        value: ArenaValue,
+        location: Option<(usize, usize)>,
+    ) -> DFDLResult<ArenaNodeId> {
+        let name_id = self.arena.intern_qname(name)?;
+        self.push_simple_id(name_id, value, location)
     }
 
     /// Links all pushed batch nodes onto the parent container and updates arena counters once.
@@ -558,6 +598,10 @@ pub struct InfosetArena {
     nodes: Vec<ArenaNode>,
     /// Contiguous byte slab holding UTF-8 strings, `hexBinary` octets, decimals, and raw calendars.
     bytes: Vec<u8>,
+    /// Schema-shared pre-interned QName pool bound via [`Self::reset_for_qnames`] (indices `0..bound_len`).
+    bound_names: Option<Arc<[QName]>>,
+    /// Ad-hoc QNames interned via programmatic insertion (indices `bound_len..`).
+    local_names: Vec<QName>,
     /// Handle to the document's root element (`None` when empty or stripped).
     root: Option<ArenaNodeId>,
     /// Active open-element stack used to link children during streaming construction.
@@ -587,6 +631,8 @@ impl InfosetArena {
             limits: ResourceLimits::default(),
             nodes: Vec::new(),
             bytes: Vec::new(),
+            bound_names: None,
+            local_names: Vec::new(),
             root: None,
             stack: Vec::new(),
             visible_nodes: 0,
@@ -608,6 +654,8 @@ impl InfosetArena {
             limits,
             nodes: Vec::new(),
             bytes: Vec::new(),
+            bound_names: None,
+            local_names: Vec::new(),
             root: None,
             stack: Vec::new(),
             visible_nodes: 0,
@@ -646,17 +694,132 @@ impl InfosetArena {
 
     /// Clears all nodes and slab bytes in O(1) while retaining allocated vector capacities.
     ///
-    /// # Arguments
-    /// - `&mut self`: The arena to reset for reuse across parses.
+    /// Also releases any schema-bound QName pool so ad-hoc arenas never retain stale schemas.
+    /// Hot bytecode callers should prefer [`Self::reset_for_qnames`] for zero-atomic pool reuse.
     #[inline]
     pub fn reset(&mut self) {
         // Clear lengths without shrinking backing allocations so steady-state parses allocate zero bytes.
         self.nodes.clear();
         self.bytes.clear();
         self.stack.clear();
+        if !self.local_names.is_empty() {
+            self.local_names.clear();
+        }
+        self.bound_names = None;
         self.root = None;
         self.visible_nodes = 0;
         self.any_hidden = false;
+    }
+
+    /// Clears all nodes and slab bytes in O(1) and binds `pool` with zero atomic traffic on reuse.
+    ///
+    /// When `self.bound_names` already points to `pool` (`Arc::ptr_eq`), neither `Arc::clone`
+    /// nor `Arc::drop` runs, making reset a drop-free length reset on `Copy` nodes.
+    #[inline]
+    pub fn reset_for_qnames(&mut self, pool: &Arc<[QName]>) {
+        self.nodes.clear();
+        self.bytes.clear();
+        self.stack.clear();
+        if !self.local_names.is_empty() {
+            self.local_names.clear();
+        }
+        if !self
+            .bound_names
+            .as_ref()
+            .is_some_and(|b| Arc::ptr_eq(b, pool))
+        {
+            self.bound_names = Some(Arc::clone(pool));
+        }
+        self.root = None;
+        self.visible_nodes = 0;
+        self.any_hidden = false;
+    }
+
+    /// Returns `true` when this arena's interned name table is bound to `pool` (`Arc::ptr_eq`).
+    #[inline]
+    #[must_use]
+    pub fn is_bound_to_qnames(&self, pool: &Arc<[QName]>) -> bool {
+        self.bound_names
+            .as_ref()
+            .is_some_and(|b| Arc::ptr_eq(b, pool))
+    }
+
+    /// Resolves an interned [`ArenaNameId`] to its [`QName`] in O(1).
+    #[inline]
+    #[must_use]
+    pub fn name_by_id(&self, id: ArenaNameId) -> Option<&QName> {
+        let idx = id.0 as usize;
+        if let Some(bound) = self.bound_names.as_deref() {
+            if idx < bound.len() {
+                return bound.get(idx);
+            }
+            return self.local_names.get(idx.saturating_sub(bound.len()));
+        }
+        self.local_names.get(idx)
+    }
+
+    /// Resolves the [`QName`] associated with `node` in O(1).
+    #[inline]
+    #[must_use]
+    pub fn node_name(&self, node: &ArenaNode) -> Option<&QName> {
+        self.name_by_id(node.name_id())
+    }
+
+    /// Interns `qname` into `self.local_names` (reusing existing entries in `bound_names` or
+    /// `local_names`) and returns its 24-bit [`ArenaNameId`].
+    ///
+    /// # Errors
+    /// Returns `DFDLErrorKind::ImplementationLimit` if the 24-bit `NAME_ID_MASK` is exceeded or
+    /// `local_names` allocation fails.
+    #[inline]
+    pub fn intern_qname(&mut self, qname: QName) -> DFDLResult<ArenaNameId> {
+        let bound_len = self.bound_names.as_deref().map_or(0, <[QName]>::len);
+        if let Some(bound) = self.bound_names.as_deref() {
+            if let Some(pos) = bound.iter().position(|q| q == &qname) {
+                return u32::try_from(pos)
+                    .ok()
+                    .filter(|&v| v <= NAME_ID_MASK)
+                    .map(ArenaNameId)
+                    .ok_or_else(|| {
+                        DFDLError::new_static(
+                            DFDLErrorKind::ImplementationLimit,
+                            "InfosetArena name table exceeded 24-bit ArenaNameId limit",
+                        )
+                    });
+            }
+        }
+        if let Some(pos) = self.local_names.iter().position(|q| q == &qname) {
+            let full = bound_len.saturating_add(pos);
+            return u32::try_from(full)
+                .ok()
+                .filter(|&v| v <= NAME_ID_MASK)
+                .map(ArenaNameId)
+                .ok_or_else(|| {
+                    DFDLError::new_static(
+                        DFDLErrorKind::ImplementationLimit,
+                        "InfosetArena name table exceeded 24-bit ArenaNameId limit",
+                    )
+                });
+        }
+        let full = bound_len
+            .checked_add(self.local_names.len())
+            .ok_or_else(|| {
+                DFDLError::new_static(
+                    DFDLErrorKind::ImplementationLimit,
+                    "InfosetArena name table index overflow",
+                )
+            })?;
+        let raw = u32::try_from(full)
+            .ok()
+            .filter(|&v| v <= NAME_ID_MASK)
+            .ok_or_else(|| {
+                DFDLError::new_static(
+                    DFDLErrorKind::ImplementationLimit,
+                    "InfosetArena name table exceeded 24-bit ArenaNameId limit",
+                )
+            })?;
+        try_push(&mut self.local_names, qname)?;
+        Ok(ArenaNameId(raw))
     }
 
     /// Returns configured resource bounds.
@@ -1236,9 +1399,9 @@ impl InfosetArena {
     /// Returns `DFDLErrorKind::ImplementationLimit` if node limits are exceeded or `try_push`
     /// fails to grow `self.nodes`.
     #[inline]
-    fn alloc_and_link_node(
+    fn alloc_and_link_node_id(
         &mut self,
-        name: QName,
+        name_id: ArenaNameId,
         state: ArenaElementState,
         is_hidden: bool,
         nil_attribute: Option<bool>,
@@ -1263,16 +1426,15 @@ impl InfosetArena {
             None => (LOC_NONE, LOC_NONE),
         };
         let node = ArenaNode {
-            name,
             state,
+            loc_start,
+            loc_len,
             parent: parent_raw,
             first_child: ARENA_NONE,
             last_child: ARENA_NONE,
             next_sibling: ARENA_NONE,
             child_count: 0,
-            loc_start,
-            loc_len,
-            flags: encode_flags(is_hidden, nil_attribute),
+            name_and_flags: pack_name_and_flags(name_id, encode_flags(is_hidden, nil_attribute)),
         };
         // Fallibly push before mutating parent links so OOM leaves the tree untouched.
         try_push(&mut self.nodes, node)?;
@@ -1308,32 +1470,11 @@ impl InfosetArena {
         Ok(id)
     }
 
-    /// Opens a complex (or nilled) container node on the active stack and returns its `ArenaNodeId`.
-    ///
-    /// Checks `ResourceLimits::max_nesting_depth` before allocating and pushes the new node
-    /// onto `self.stack` so subsequent insertions become its direct children until
-    /// `Self::end_element` is called.
-    ///
-    /// # Arguments
-    /// - `&mut self`: The arena to extend.
-    /// - `name`: Qualified element name (`QName`).
-    /// - `is_hidden`: `true` when opened inside a DFDL hidden group.
-    /// - `nil_attribute`: Optional explicit `xsi:nil` boolean attribute (`Some(true)` sets
-    ///   `ArenaElementState::Nil`; otherwise `ArenaElementState::NoValue`).
-    ///
-    /// # Returns
-    /// The `ArenaNodeId` of the newly opened container element.
-    ///
-    /// # Errors
-    /// Returns `DFDLErrorKind::ImplementationLimit` if nesting depth or node limits are
-    /// exceeded, or if vector growth fails.
-    ///
-    /// # Normative References
-    /// - [DFDL 1.0 §4.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570051) (Complex Element Information Item)
-    /// - [DFDL 1.0 §13.15](https://daffodil.apache.org/docs/dfdl/#_Toc62570179) (Nil Complex Elements)
-    pub fn start_element(
+    /// Opens a complex (or nilled) container node using a pre-interned [`ArenaNameId`] (zero atomics).
+    #[inline]
+    pub fn start_element_id(
         &mut self,
-        name: QName,
+        name_id: ArenaNameId,
         is_hidden: bool,
         nil_attribute: Option<bool>,
     ) -> DFDLResult<ArenaNodeId> {
@@ -1358,23 +1499,41 @@ impl InfosetArena {
         } else {
             ArenaElementState::NoValue
         };
-        let id = self.alloc_and_link_node(name, state, is_hidden, nil_attribute, None)?;
+        let id = self.alloc_and_link_node_id(name_id, state, is_hidden, nil_attribute, None)?;
         self.stack.push(id);
         Ok(id)
     }
 
+    /// Opens a complex (or nilled) container node on the active stack and returns its `ArenaNodeId`.
+    pub fn start_element(
+        &mut self,
+        name: QName,
+        is_hidden: bool,
+        nil_attribute: Option<bool>,
+    ) -> DFDLResult<ArenaNodeId> {
+        let name_id = self.intern_qname(name)?;
+        self.start_element_id(name_id, is_hidden, nil_attribute)
+    }
+
+    /// Closes the currently open container on the stack, validating `expected_name_id` (u32 compare).
+    #[inline]
+    pub fn end_element_id(&mut self, expected_name_id: ArenaNameId) -> DFDLResult<ArenaNodeId> {
+        let id = self.stack.pop().ok_or_else(|| {
+            DFDLError::new_static(DFDLErrorKind::Parse, "Unexpected EndElement event")
+        })?;
+        let matches = self
+            .node(id)
+            .is_some_and(|n| n.name_id().0 == expected_name_id.0);
+        if !matches {
+            return Err(DFDLError::new_static(
+                DFDLErrorKind::Parse,
+                "Mismatched EndElement event QName",
+            ));
+        }
+        Ok(id)
+    }
+
     /// Closes the currently open container on the stack, validating `expected_name`.
-    ///
-    /// # Arguments
-    /// - `&mut self`: The arena whose active stack is popped.
-    /// - `expected_name`: Expected `QName` of the element being closed.
-    ///
-    /// # Returns
-    /// The `ArenaNodeId` of the closed container node.
-    ///
-    /// # Errors
-    /// Returns `DFDLErrorKind::Parse` if `self.stack` is empty (`Unexpected EndElement event`)
-    /// or if the popped node's `name` does not match `expected_name`.
     #[inline]
     pub fn end_element(&mut self, expected_name: &QName) -> DFDLResult<ArenaNodeId> {
         // Pop top of stack; an empty stack indicates unbalanced `StartElement`/`EndElement` calls.
@@ -1382,7 +1541,10 @@ impl InfosetArena {
             DFDLError::new_static(DFDLErrorKind::Parse, "Unexpected EndElement event")
         })?;
         // Verify structural pairing against the expected `QName`.
-        let matches = self.node(id).is_some_and(|n| &n.name == expected_name);
+        let matches = self
+            .node(id)
+            .and_then(|n| self.node_name(n))
+            .is_some_and(|nm| nm == expected_name);
         if !matches {
             return Err(DFDLError::new_static(
                 DFDLErrorKind::Parse,
@@ -1435,7 +1597,21 @@ impl InfosetArena {
         nil_attribute: Option<bool>,
         location: Option<(usize, usize)>,
     ) -> DFDLResult<ArenaNodeId> {
-        self.alloc_and_link_node(name, state, is_hidden, nil_attribute, location)
+        let name_id = self.intern_qname(name)?;
+        self.alloc_and_link_node_id(name_id, state, is_hidden, nil_attribute, location)
+    }
+
+    /// Appends a leaf element using a pre-interned [`ArenaNameId`] (zero atomics).
+    #[inline]
+    pub fn push_leaf_state_id(
+        &mut self,
+        name_id: ArenaNameId,
+        state: ArenaElementState,
+        is_hidden: bool,
+        nil_attribute: Option<bool>,
+        location: Option<(usize, usize)>,
+    ) -> DFDLResult<ArenaNodeId> {
+        self.alloc_and_link_node_id(name_id, state, is_hidden, nil_attribute, location)
     }
 
     /// Opens a batched child-insertion guard under the currently active container element.
@@ -1527,20 +1703,25 @@ impl InfosetArena {
         })
     }
 
+    /// Appends a leaf simple-value element using a pre-interned [`ArenaNameId`] (zero atomics).
+    #[inline]
+    pub fn push_simple_arena_value_id(
+        &mut self,
+        name_id: ArenaNameId,
+        value: ArenaValue,
+        is_hidden: bool,
+        location: Option<(usize, usize)>,
+    ) -> DFDLResult<ArenaNodeId> {
+        self.alloc_and_link_node_id(
+            name_id,
+            ArenaElementState::Value(value),
+            is_hidden,
+            None,
+            location,
+        )
+    }
+
     /// Appends a leaf simple-value element from an inline `ArenaValue` (0 extra heap allocations).
-    ///
-    /// # Arguments
-    /// - `&mut self`: The arena to append to.
-    /// - `name`: Qualified element name (`QName`).
-    /// - `value`: Pre-encoded `ArenaValue` (any slab spans must already belong to `self`).
-    /// - `is_hidden`: `true` if inside a DFDL hidden group.
-    /// - `location`: Optional `(start_bit, bit_length)` span in 0-based bits.
-    ///
-    /// # Returns
-    /// The `ArenaNodeId` of the appended simple element node.
-    ///
-    /// # Errors
-    /// Propagates `DFDLErrorKind::ImplementationLimit` from `Self::alloc_and_link_node`.
     #[inline]
     pub fn push_simple_arena_value(
         &mut self,
@@ -1549,13 +1730,8 @@ impl InfosetArena {
         is_hidden: bool,
         location: Option<(usize, usize)>,
     ) -> DFDLResult<ArenaNodeId> {
-        self.alloc_and_link_node(
-            name,
-            ArenaElementState::Value(value),
-            is_hidden,
-            None,
-            location,
-        )
+        let name_id = self.intern_qname(name)?;
+        self.push_simple_arena_value_id(name_id, value, is_hidden, location)
     }
 
     /// Appends a leaf simple-value element from an owned `DfdlValue`, interning any string/byte slice.
@@ -1813,6 +1989,17 @@ impl InfosetArena {
         })
     }
 
+    /// Appends a complete [`InfosetElement`] subtree under the currently open parent node
+    /// (or as root when empty) and returns its allocated [`ArenaNodeId`].
+    pub fn ingest_subtree(&mut self, root: &InfosetElement) -> DFDLResult<ArenaNodeId> {
+        self.ingest_element(root)
+    }
+
+    /// Materializes a single arena node subtree rooted at `root_id` into an owned [`InfosetElement`].
+    pub fn materialize_subtree(&self, root_id: ArenaNodeId) -> DFDLResult<InfosetElement> {
+        self.materialize_element(root_id).map(|(elem, _)| elem)
+    }
+
     /// Materializes an owned `InfosetDocument` equivalent to this arena's current tree.
     ///
     /// # Arguments
@@ -1877,8 +2064,14 @@ impl InfosetArena {
                                 )
                             })?;
                     }
+                    let name = self.node_name(node).cloned().ok_or_else(|| {
+                        DFDLError::new_static(
+                            DFDLErrorKind::InternalInvariant,
+                            "InfosetArena node ArenaNameId out of bounds",
+                        )
+                    })?;
                     let elem = InfosetElement {
-                        name: node.name.clone(),
+                        name,
                         state,
                         children,
                         is_hidden: node.is_hidden(),
@@ -1931,10 +2124,11 @@ mod tests {
     /// Verifies compile-time type size budgets and zero-growth capacity reuse across `reset()`.
     #[test]
     fn test_arena_layout_sizes_and_reusable_capacity() {
-        // Assert runtime size checks match compile-time layout budgets.
+        // Assert runtime size checks match compile-time 64-byte `Copy` layout budgets.
         assert!(size_of::<ArenaValue>() <= 24);
         assert!(size_of::<ArenaElementState>() <= 24);
-        assert!(size_of::<ArenaNode>() <= 80);
+        assert_eq!(size_of::<ArenaNode>(), 64);
+        assert!(!core::mem::needs_drop::<ArenaNode>());
 
         // Arrange: pre-allocate arena and populate a 3-node Infoset tree with slab string + uint.
         let mut arena = InfosetArena::with_capacity(16, 128);

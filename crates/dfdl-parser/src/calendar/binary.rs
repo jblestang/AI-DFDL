@@ -305,16 +305,21 @@ impl<'a> ParserEngine<'a> {
                 }
                 (explicit_pat, compiled_owned.as_ref())
             } else {
-                // Implicit binary patterns per DFDL §13.13: `yyyyMMdd`, `HHmmss`, or `yyyyMMddHHmmss`.
-                // `DateTime` (and any unexpected fallback type) uses the full 14-digit date+time layout.
+                // Reuse the precompiled implicit default binary pattern from `CalendarPlan` when available.
                 let default_pat = match simple_type {
                     DfdlSimpleType::Date => "yyyyMMdd",
                     DfdlSimpleType::Time => "HHmmss",
                     _ => "yyyyMMddHHmmss",
                 };
-                // Parse the static implicit default pattern without re-running user-pattern schema diagnostics.
-                compiled_owned =
-                    alloc::borrow::Cow::Owned(CompiledCalendarPattern::parse_lenient(default_pat));
+                compiled_owned = match cal
+                    .and_then(|c| c.implicit_compiled_pattern.as_ref())
+                    .filter(|p| p.raw == default_pat)
+                {
+                    Some(c) => alloc::borrow::Cow::Borrowed(c),
+                    None => alloc::borrow::Cow::Owned(CompiledCalendarPattern::parse_lenient(
+                        default_pat,
+                    )),
+                };
                 (default_pat, compiled_owned.as_ref())
             };
         // Normalize decoded digit count against the pattern's expected decimal digit width (`0` disables normalization).

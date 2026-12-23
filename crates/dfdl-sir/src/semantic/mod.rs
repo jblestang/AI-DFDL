@@ -57,6 +57,8 @@ pub mod analysis;
 // Static direct-arena parse/unparse eligibility check computed once during lowering.
 #[doc(hidden)]
 pub mod arena_eligibility;
+/// Unified linear bytecode IR (`LinearBytecodePlan`) for pure and hybrid `InfosetArena` execution.
+pub mod bytecode;
 /// Compiled calendar patterns and packed BCD numeric slot layouts (`CalendarPlan`, `BcdNumericLayout`) for DFDL §13.11–§13.13.
 pub mod calendar;
 /// Backend eligibility and guard classification (`BackendProfile`, `CapabilityReport`, `analyze_capability`) across interpreter, validator, and JIT.
@@ -102,6 +104,10 @@ pub use crate::common::compute_dual_grouping_sizes;
 
 // Flat public facade re-exporting core SIR plan types, handles, and capability entry points.
 pub use analysis::{BitLengthBounds, EffectFlags, Presence, Requirement, TermAnalysis};
+pub use bytecode::{
+    BytecodeLookAheadEntry, BytecodeLookAheadTable, BytecodeUnparseChoiceEntry,
+    BytecodeUnparseChoiceTable, LinearBytecodePlan, ParseOp, UnparseOp,
+};
 pub use calendar::{BcdFieldKind, BcdFieldSlot, BcdNumericLayout, CalendarPlan, CalendarPlanId};
 pub use capability::{
     analyze_capability, analyze_choice_branch_capability, BackendProfile, CapabilityDiagnostic,
@@ -113,12 +119,12 @@ pub use choice::{
 };
 pub use codec::PhysicalCodecPlan;
 pub use expr_plan::{
-    BoundExprOp, CompiledExprEntry, DependencyDirection, ExprDependencies, ExprId, ExprOrigin,
-    PathDependencyKind, ResolvedPathRef, RuntimeValue, StaticExprType, SuspensionPlan,
-    SuspensionPlanId, TermExprPlan, TermExprPlanId, VarSlot,
+    BoundExprOp, CompiledExprEntry, DependencyDirection, ExprDependencies, ExprId, ExprOp,
+    ExprOrigin, ExprProgram, LengthFnUnits, PathDependencyKind, ResolvedPathRef, RuntimeValue,
+    StaticExprType, SuspensionPlan, SuspensionPlanId, TermExprPlan, TermExprPlanId, VarSlot,
 };
 pub use format::{
-    BinaryFormatPlan, BinaryFormatPlanId, ExtendedFramingId, ExtendedFramingPlan,
+    BinaryFormatPlan, BinaryFormatPlanId, DecodedPadChar, ExtendedFramingId, ExtendedFramingPlan,
     PropertyIntrospectionId, PropertyIntrospectionPlan, TextFormatPlan, TextFormatPlanId,
 };
 pub use framing::{

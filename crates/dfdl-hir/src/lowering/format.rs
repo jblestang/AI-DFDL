@@ -4,7 +4,8 @@ use crate::ir::ResolvedProperties;
 use alloc::boxed::Box;
 use alloc::string::String;
 use dfdl_sir::semantic::{
-    BinaryFormatPlan, ExtendedFramingPlan, PropertyIntrospectionPlan, TextFormatPlan,
+    BinaryFormatPlan, DecodedPadChar, ExtendedFramingPlan, PropertyIntrospectionPlan,
+    TextFormatPlan,
 };
 use dfdl_sir::types::{
     LengthKind, OccursCountKind, SeparatorPosition, SeparatorSuppressionPolicy, SequenceKind,
@@ -33,9 +34,17 @@ pub fn text_format_plan_from_props(props: &ResolvedProperties) -> Option<TextFor
     let extras = props.text_number_extras.as_deref();
     let boolean = props.boolean.as_deref();
     let text_bidi = props.ext.as_deref().and_then(|e| e.text_bidi.clone());
+    let text_pad_char_decoded = DecodedPadChar::from_raw(&props.text_pad_char);
+    let text_number_pad_decoded = extras
+        .and_then(|e| e.text_number_pad_character.as_deref())
+        .and_then(DecodedPadChar::from_raw);
+    let text_boolean_pad_decoded = boolean
+        .and_then(|b| b.text_boolean_pad_character.as_deref())
+        .and_then(DecodedPadChar::from_raw);
     // Construct the candidate plan, boxing heap-allocated pattern and literal fields.
     let plan = TextFormatPlan {
         text_pad_char: props.text_pad_char.clone(),
+        text_pad_char_decoded,
         text_string_justification: props.text_string_justification,
         text_number_rep: props.text_number_rep,
         text_number_check_policy: props.text_number_check_policy,
@@ -60,6 +69,7 @@ pub fn text_format_plan_from_props(props: &ResolvedProperties) -> Option<TextFor
         text_number_pad_character: extras
             .and_then(|e| e.text_number_pad_character.as_deref())
             .map(Box::from),
+        text_number_pad_decoded,
         text_standard_nan_rep: extras
             .and_then(|e| e.text_standard_nan_rep.as_deref())
             .map(Box::from),
@@ -81,6 +91,7 @@ pub fn text_format_plan_from_props(props: &ResolvedProperties) -> Option<TextFor
         text_boolean_pad_character: boolean
             .and_then(|b| b.text_boolean_pad_character.as_deref())
             .map(Box::from),
+        text_boolean_pad_decoded,
         text_bidi,
     };
     // Elide all-default plans so common terms do not allocate a pool slot.
@@ -114,6 +125,12 @@ pub fn binary_format_plan_from_props(props: &ResolvedProperties) -> Option<Binar
         .binary_float_rep_prop()
         .and_then(|p| p.raw_expr())
         .map(String::from);
+    let binary_packed_sign_codes = props.binary_packed_sign_codes().map(String::from);
+    let parsed_packed_sign_codes =
+        dfdl_core::util::parse_packed_sign_codes(binary_packed_sign_codes.as_deref())
+            .ok()
+            .flatten()
+            .map(|(p, n, u, z)| [p, n, u, z]);
     let plan = BinaryFormatPlan {
         binary_number_rep: props.binary_number_rep,
         binary_decimal_virtual_point: props.binary_decimal_virtual_point,
@@ -121,7 +138,8 @@ pub fn binary_format_plan_from_props(props: &ResolvedProperties) -> Option<Binar
         binary_float_rep: props.binary_float_rep(),
         binary_float_rep_raw,
         binary_number_check_policy: props.binary_number_check_policy(),
-        binary_packed_sign_codes: props.binary_packed_sign_codes().map(String::from),
+        binary_packed_sign_codes,
+        parsed_packed_sign_codes,
         binary_boolean_true_rep: props.binary_boolean_true_rep(),
         binary_boolean_false_rep: props.binary_boolean_false_rep(),
     };

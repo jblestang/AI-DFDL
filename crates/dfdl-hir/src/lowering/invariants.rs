@@ -501,15 +501,36 @@ pub fn verify_invariants(schema: &SemanticSchema, terms: &[CompiledTerm]) -> DFD
             }
             // `LookAheadU64` reads at most 64 bits within a bounded 512-bit prefix window so
             // dispatch peeking never buffers unbounded input or shifts past `u64` width.
-            if let dfdl_sir::semantic::expr_plan::BoundExprOp::LookAheadU64 {
-                offset, bits, ..
-            } = bound
-            {
-                if *bits > 64 || offset.saturating_add(*bits) > 512 {
-                    return missing(
+            match bound {
+                dfdl_sir::semantic::expr_plan::BoundExprOp::LookAheadU64 {
+                    offset, bits, ..
+                } => {
+                    if *bits > 64 || offset.saturating_add(*bits) > 512 {
+                        return missing(
                             "Internal SIR invariant error: BoundExprOp::LookAheadU64 exceeds 64-bit / 512-bit bounds",
                         );
+                    }
                 }
+                dfdl_sir::semantic::expr_plan::BoundExprOp::Bytecode(prog) => {
+                    let ops_len = prog.ops.len();
+                    if ops_len == 0 || prog.max_stack > 64 {
+                        return missing(
+                            "Internal SIR invariant error: invalid ExprProgram length or stack bound",
+                        );
+                    }
+                    for op in prog.ops.iter() {
+                        if let dfdl_sir::semantic::expr_plan::ExprOp::Jump(t)
+                        | dfdl_sir::semantic::expr_plan::ExprOp::JumpIfFalse(t) = *op
+                        {
+                            if usize::from(t) > ops_len {
+                                return missing(
+                                    "Internal SIR invariant error: ExprOp jump target out of bounds",
+                                );
+                            }
+                        }
+                    }
+                }
+                _ => {}
             }
         }
     }

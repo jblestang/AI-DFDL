@@ -181,9 +181,8 @@ impl<'a> UnparserEngine<'a> {
         };
 
         // Resolve `dfdl:nilKind` from the compiled NilPlan, defaulting to `LiteralValue`.
-        let nil_kind = term
-            .nil_plan(self.schema)
-            .map_or(NilKind::LiteralValue, |n| n.nil_kind);
+        let nil_plan_opt = term.nil_plan(self.schema);
+        let nil_kind = nil_plan_opt.map_or(NilKind::LiteralValue, |n| n.nil_kind);
         // Resolve effective `dfdl:lengthKind` once for all nilKind branches.
         let eff_len_kind = self.eff_length_kind(term);
 
@@ -287,10 +286,25 @@ impl<'a> UnparserEngine<'a> {
                 // representation (valid for simple elements only).
                 // Reject physical-only entities (`%WSP;`, `%NL;`, `%#rXX;`) and empty literals.
                 dfdl_core::expr::properties::validate_logical_value_nil_value(nil_val)?;
-                // Split whitespace-delimited `nilValue` alternatives and select the first
-                // entry for unparsing, decoding any DFDL character entities (e.g. `%ES;`).
-                let alts = dfdl_kernel::shared::delimiters::split_delimiter_alternatives(nil_val);
-                let first_alt = alts.first().map(String::as_str).unwrap_or(nil_val);
+                // Select the first whitespace-delimited `nilValue` alternative using SIR's
+                // pre-tokenized slice when static, falling back to splitting for dynamic values.
+                let first_alt_owned;
+                let first_alt = if let Some(np) = nil_plan_opt.filter(|np| {
+                    !np.static_nil_alternatives.is_empty()
+                        && np.nil_value.as_deref() == Some(nil_val)
+                }) {
+                    np.static_nil_alternatives
+                        .first()
+                        .map(String::as_str)
+                        .unwrap_or(nil_val)
+                } else {
+                    first_alt_owned =
+                        dfdl_kernel::shared::delimiters::split_delimiter_alternatives(nil_val);
+                    first_alt_owned
+                        .first()
+                        .map(String::as_str)
+                        .unwrap_or(nil_val)
+                };
                 // Decode character entities (`%ES;` -> `""`, `%SP;` -> `" "`, etc.) before
                 // lexical-to-typed coercion into `DfdlValue`.
                 let decoded =

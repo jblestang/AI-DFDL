@@ -89,6 +89,9 @@ pub mod operators;
 mod tests;
 /// Measurement of `dfdl:valueLength` and `dfdl:contentLength` in bits, bytes, or characters.
 mod value_length;
+/// Stack-based bytecode VM executing compiled `BoundExprOp::Bytecode` programs.
+mod vm;
+pub use vm::eval_expr_program_on_arena;
 
 extern crate alloc;
 use alloc::format;
@@ -491,6 +494,13 @@ pub fn eval_compiled_expr(
                                 }
                             }
                         }
+                    }
+                }
+                // Compiled stack-VM bytecode program; returns `Ok(None)` to fall back to AST eval
+                // for edge cases (missing nodes, OVC, length-span queries, cast diagnostics).
+                dfdl_sir::semantic::BoundExprOp::Bytecode(prog) => {
+                    if let Some(val) = vm::eval_expr_program(prog, ctx)? {
+                        return Ok(val);
                     }
                 }
             }

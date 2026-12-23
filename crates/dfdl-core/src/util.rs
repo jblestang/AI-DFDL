@@ -32,9 +32,11 @@ pub use crate::codec::ibm390::{
 /// Re-export Comp-3 packed decimal, BCD, and IBM 4690 packed binary-number codecs (§13.7.1).
 pub use crate::codec::packed::{
     decode_ibm4690_packed, decode_ibm4690_packed_str, decode_packed_decimal,
-    decode_packed_decimal_checked, decode_packed_decimal_with_signs, encode_bcd, encode_bcd_digits,
-    encode_ibm4690_packed, encode_ibm4690_packed_digits, encode_packed_decimal,
-    encode_packed_decimal_with_signs, parse_packed_sign_codes, validate_packed_sign_nibble,
+    decode_packed_decimal_checked, decode_packed_decimal_checked_parsed,
+    decode_packed_decimal_with_parsed_signs, decode_packed_decimal_with_signs, encode_bcd,
+    encode_bcd_digits, encode_ibm4690_packed, encode_ibm4690_packed_digits, encode_packed_decimal,
+    encode_packed_decimal_with_parsed_signs, encode_packed_decimal_with_signs,
+    parse_packed_sign_codes, validate_packed_sign_nibble, validate_packed_sign_nibble_parsed,
 };
 /// Re-export arbitrary-width (`1..=64` bit) integer byte-order swapping helpers (§13.7.1.4).
 pub use crate::io::byte_order::{order_integer_bytes, order_integer_bytes_unparse};

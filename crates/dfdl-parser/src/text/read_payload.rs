@@ -433,16 +433,28 @@ impl<'a> ParserEngine<'a> {
             eff_trim,
             TextTrimKind::Tail | TextTrimKind::Both | TextTrimKind::PadChar
         );
-        // Resolve type-specific pad character (`textNumberPadCharacter`, `textCalendarPadCharacter`,
-        // `textBooleanPadCharacter`, or `textPadChar`) and check whether it is a `%#rXX;` raw byte.
+        // Resolve type-specific pad character from SIR's pre-decoded `DecodedPadChar` cache,
+        // falling back to runtime parsing only when the raw pad string is not single-char/raw-byte.
         let esc_scheme = term.escape_scheme(self.schema);
-        let pad_raw_str = super::pad_char_for_type(simple_type, self.schema, term);
-        let pad_raw_byte = dfdl_core::expr::properties::parse_raw_byte_entity(pad_raw_str);
+        let pad_decoded_opt = super::decoded_pad_char_for_type(simple_type, self.schema, term);
+        let pad_raw_byte =
+            match pad_decoded_opt {
+                Some(dfdl_sir::semantic::DecodedPadChar::RawByte(b)) => Some(b),
+                Some(dfdl_sir::semantic::DecodedPadChar::Char(_)) => None,
+                None => dfdl_core::expr::properties::parse_raw_byte_entity(
+                    super::pad_char_for_type(simple_type, self.schema, term),
+                ),
+            };
         // Decoded pad string is only needed when an escape scheme performs character-level trimming
         // (raw-byte pads trim before decoding; plain reads without escape schemes trim in `parse_scalar`).
         let pad_decoded = if pad_raw_byte.is_some() || esc_scheme.is_none() {
             String::new()
+        } else if let Some(dfdl_sir::semantic::DecodedPadChar::Char(ch)) = pad_decoded_opt {
+            let mut s = String::with_capacity(ch.len_utf8());
+            s.push(ch);
+            s
         } else {
+            let pad_raw_str = super::pad_char_for_type(simple_type, self.schema, term);
             dfdl_core::expr::properties::decode_dfdl_character_entities(pad_raw_str)
         };
         // Bundle derived encoding flags, unit sizes, and padding/trim settings for helper methods.
@@ -1204,14 +1216,38 @@ impl<'a> ParserEngine<'a> {
                 try_push(bytes, b)?;
             }
         } else {
-            // Precompile local separator/terminator against the effective delimiter encoding.
+            // Resolve precompiled separator/terminator matchers for the effective delimiter
+            // encoding (reusing SIR / active-stack caches before falling back to runtime compile).
             let eff_delim_enc = self.eff_encoding_sir(term);
+            let lookup_compiled = |delim_raw: &str,
+                                   static_kind: dfdl_sir::semantic::DelimiterKind|
+             -> Option<
+                alloc::sync::Arc<dfdl_sir::semantic::CompiledDelimiter>,
+            > {
+                if let Some(sd) = self.schema.delimiter_static(static_kind) {
+                    if sd.raw.as_ref() == delim_raw {
+                        if let Some(arc) = sd.compiled_arc_for_encoding(&eff_delim_enc) {
+                            return Some(arc);
+                        }
+                    }
+                }
+                self.delim_scope
+                    .in_scope_delimiters
+                    .iter()
+                    .rev()
+                    .find(|d| d.text == delim_raw && d.encoding == eff_delim_enc)
+                    .and_then(|d| d.compiled.clone())
+                    .or_else(|| {
+                        dfdl_sir::semantic::CompiledDelimiter::compile(delim_raw, &eff_delim_enc)
+                            .map(alloc::sync::Arc::new)
+                    })
+            };
             let compiled_sep = sep_str
                 .filter(|s| !s.is_empty())
-                .and_then(|s| dfdl_sir::semantic::CompiledDelimiter::compile(s, &eff_delim_enc));
+                .and_then(|s| lookup_compiled(s, dfdl_sir::semantic::DelimiterKind::None));
             let compiled_term = term_str
                 .filter(|t| !t.is_empty())
-                .and_then(|t| dfdl_sir::semantic::CompiledDelimiter::compile(t, &eff_delim_enc));
+                .and_then(|t| lookup_compiled(t, term.framing.terminator));
             // Both delimiters must compile cleanly (absent or empty counts as ok) to guarantee
             // Tier 2 stop-table completeness; otherwise Tier 3 handles every character unit.
             let sep_compiled_ok = sep_str.is_none_or(|s| s.is_empty() || compiled_sep.is_some());
@@ -1222,8 +1258,8 @@ impl<'a> ParserEngine<'a> {
                 (layout.unit_bytes == 1 && sep_compiled_ok && term_compiled_ok)
                     .then(|| {
                         self.build_compiled_stop_table(
-                            compiled_sep.as_ref(),
-                            compiled_term.as_ref(),
+                            compiled_sep.as_deref(),
+                            compiled_term.as_deref(),
                             layout.is_utf8,
                         )
                     })
@@ -1252,8 +1288,8 @@ impl<'a> ParserEngine<'a> {
                                 }
                                 // Confirm whether the byte(s) at `stop_idx` actually begin an active delimiter.
                                 if self.is_at_any_compiled_delimiter(
-                                    compiled_sep.as_ref(),
-                                    compiled_term.as_ref(),
+                                    compiled_sep.as_deref(),
+                                    compiled_term.as_deref(),
                                 ) {
                                     break;
                                 }
@@ -1285,9 +1321,10 @@ impl<'a> ParserEngine<'a> {
                     }
 
                     // Non-slice fallback for Tier 2 when `peek_bytes` yields nothing.
-                    if self
-                        .is_at_any_compiled_delimiter(compiled_sep.as_ref(), compiled_term.as_ref())
-                    {
+                    if self.is_at_any_compiled_delimiter(
+                        compiled_sep.as_deref(),
+                        compiled_term.as_deref(),
+                    ) {
                         break;
                     }
                     // Handle partial tail at EOF when remaining bits are smaller than one unit.
@@ -1313,9 +1350,10 @@ impl<'a> ParserEngine<'a> {
                 // EBCDIC, unaligned readers, or delimiters outside stop-table coverage.
                 while !self.reader.is_eof() {
                     // Check local and in-scope delimiters before consuming the next character unit.
-                    if self
-                        .is_at_any_compiled_delimiter(compiled_sep.as_ref(), compiled_term.as_ref())
-                    {
+                    if self.is_at_any_compiled_delimiter(
+                        compiled_sep.as_deref(),
+                        compiled_term.as_deref(),
+                    ) {
                         break;
                     }
                     // Flush remaining whole bytes and exit if fewer bits than `unit_bits` remain.

@@ -921,7 +921,7 @@ pub(super) fn lower_bound_expr_op(
     variable_map: &VariableMap,
 ) -> Option<BoundExprOp> {
     let ast = ast?;
-    match ast {
+    let fast_single = match ast {
         // Constant literal: zero-cost clone at evaluation time.
         ExprAst::Literal(val) => Some(BoundExprOp::Literal(val.clone())),
         // Direct `$var` lookup resolved statically to its O(1) `VarSlot`.
@@ -960,7 +960,7 @@ pub(super) fn lower_bound_expr_op(
                     }
                 }
             }
-            // Non-lookAhead function calls evaluate via general AST dispatch.
+            // Non-lookAhead function calls may still compile to `BoundExprOp::Bytecode`.
             None
         }
         ExprAst::Binary {
@@ -973,14 +973,18 @@ pub(super) fn lower_bound_expr_op(
             | (ExprAst::Literal(lit), ExprAst::Path(p))
                 if p.is_self_only() =>
             {
-                // Clone literal value into fast-path opcode; non-self paths fall back to AST eval.
+                // Clone literal value into fast-path opcode; non-self paths fall back to bytecode/AST.
                 Some(BoundExprOp::SelfEqLiteral(lit.clone()))
             }
             _ => None,
         },
-        // Any general expression falls back to standard AST interpretation.
+        // Any general expression falls through to bytecode compilation below.
         _ => None,
-    }
+    };
+    fast_single.or_else(|| {
+        super::bytecode::compile_expr_program(ast, root_element_id, terms, ns_env, variable_map)
+            .map(|prog| BoundExprOp::Bytecode(alloc::boxed::Box::new(prog)))
+    })
 }
 
 /// Computes `StaticExprType` across candidate resolved element [`NodeId`]s.

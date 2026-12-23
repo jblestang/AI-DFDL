@@ -583,6 +583,8 @@ pub fn try_lower_with_context(
             )?),
             None => None,
         };
+        // Resolve the term's static encoding so static delimiters precompile their byte tables.
+        let static_delim_enc = (!framing.has_dynamic_encoding).then_some(term.properties.encoding);
         // Precompile non-empty static delimiter literals; dynamic expressions map to `Dynamic`.
         // Empty delimiter literals normalize to `DelimiterKind::None` (no delimiter active).
         let mut intern_static_delim = |prop: Option<&DfdlProp<alloc::string::String>>,
@@ -599,7 +601,7 @@ pub fn try_lower_with_context(
                 Some(s) => {
                     let id = intern_u16_pool(
                         &mut static_delims,
-                        CompiledStaticDelimiter::compile(s),
+                        CompiledStaticDelimiter::compile_for_encoding(s, static_delim_enc),
                         StaticDelimId,
                         "Implementation Limit Exceeded: static delimiter pool index overflow",
                     )?;
@@ -917,10 +919,10 @@ pub fn try_lower_with_context(
             .iter()
             .any(|entry| entry.ast.as_ref().is_some_and(expr_ast_references_variable));
 
-    // Assemble immutable `SemanticSchema` with default tunables/empty warnings (attached later
-    // by `SemanticLowerer` via `set_schema_metadata`). `from_parts` computes direct-arena
-    // capability bits by construction.
-    let schema = SemanticSchema::from_parts(SemanticSchemaParts {
+    // Assemble and verify immutable `SemanticSchema` with default tunables/empty warnings
+    // (attached later by `SemanticLowerer` via `set_schema_metadata`). `try_from_parts`
+    // computes direct-arena capability bits and enforces `verify_self_invariants()` by construction.
+    SemanticSchema::try_from_parts(SemanticSchemaParts {
         // Schema entry-point element ID.
         root_element_id,
         // Dense `NodeId`-indexed table of lowered `SemanticTerm`s.
@@ -961,8 +963,8 @@ pub fn try_lower_with_context(
         // Deduplicated namespace environments and sorted property-level overrides.
         namespace_envs,
         prop_ns_overrides,
-    });
-    Ok(schema)
+        linear_bytecode: None,
+    })
 }
 
 /// Extracts [`RuntimeTunables`] from an HIR [`CompiledSchema`].
@@ -1028,9 +1030,9 @@ impl SemanticLowerer {
             hir.variable_map(),
             hir.unqualified_path_step_policy(),
         )?;
-        // Step 2: Verify self-invariants in all builds (`AUD-M13`), and full HIR-to-SIR
+        // Step 2: `try_lower_with_context` already ran `SemanticSchema::try_from_parts`
+        // (enforcing `verify_self_invariants()` in all builds); verify full HIR-to-SIR
         // correspondence in debug/test builds, followed by SIR-level semantic validation.
-        semantic.verify_self_invariants()?;
         #[cfg(any(debug_assertions, test))]
         verify_invariants(&semantic, hir.terms())?;
         crate::ir::validation::validate_sir_semantic_parts(&hir, &semantic)?;
@@ -1063,8 +1065,8 @@ impl SemanticLowerer {
             hir.variable_map(),
             hir.unqualified_path_step_policy(),
         )?;
-        // Step 2: Verify self-invariants in all builds (`AUD-M13`), full cross-IR invariants in debug/test.
-        semantic.verify_self_invariants()?;
+        // Step 2: `try_lower_with_context` already enforced `verify_self_invariants()` via
+        // `try_from_parts`; verify full cross-IR invariants in debug/test builds.
         #[cfg(any(debug_assertions, test))]
         verify_invariants(&semantic, hir.terms())?;
         crate::ir::validation::validate_sir_semantic_parts(hir, &semantic)?;
@@ -1110,10 +1112,8 @@ impl SemanticLowerer {
             Ok(s) => s,
             Err(err) => return Err((err, hir.into_warnings())),
         };
-        // Verify SIR self-invariants in all builds (`AUD-M13`) and cross-IR invariants in debug/test.
-        if let Err(err) = semantic.verify_self_invariants() {
-            return Err((err, hir.into_warnings()));
-        }
+        // `try_lower_with_context` already enforced `verify_self_invariants()` via `try_from_parts`;
+        // verify cross-IR invariants in debug/test builds.
         #[cfg(any(debug_assertions, test))]
         if let Err(err) = verify_invariants(&semantic, hir.terms()) {
             return Err((err, hir.into_warnings()));

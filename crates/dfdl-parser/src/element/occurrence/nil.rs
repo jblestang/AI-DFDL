@@ -1984,8 +1984,15 @@ impl<'a> ParserEngine<'a> {
             return Ok(false);
         };
         let parent_initiated_content = state.parent_initiated_content;
-        // Split whitespace-separated candidate nil values while preserving DFDL entities.
-        let alternatives = split_delimiter_alternatives(nil_raw);
+        // Reuse pre-tokenized static nilValue alternatives from SIR when available;
+        // split dynamically only when nilValue was an `{ expr }` expression.
+        let alternatives_owned;
+        let alternatives: &[String] = if !nil_plan.static_nil_alternatives.is_empty() {
+            &nil_plan.static_nil_alternatives
+        } else {
+            alternatives_owned = split_delimiter_alternatives(nil_raw);
+            &alternatives_owned
+        };
         let nvdp = nil_plan.nil_value_delimiter_policy;
         let nil_kind = nil_plan.nil_kind;
         // Determine whether element initiator/terminator participate under `nilValueDelimiterPolicy`.
@@ -2061,7 +2068,7 @@ impl<'a> ParserEngine<'a> {
                     builder,
                     LogicalNilSpec {
                         nil_raw,
-                        alternatives: &alternatives,
+                        alternatives,
                         eff_nil_rep,
                         expect_terminator,
                     },
@@ -2076,7 +2083,7 @@ impl<'a> ParserEngine<'a> {
                     term,
                     nil_kind,
                     builder,
-                    &alternatives,
+                    alternatives,
                     expect_terminator,
                     &mut nil_content_start_bit,
                 )?
@@ -2086,7 +2093,7 @@ impl<'a> ParserEngine<'a> {
                     term,
                     nil_kind,
                     builder,
-                    &alternatives,
+                    alternatives,
                     expect_terminator,
                     &mut nil_content_start_bit,
                 )?

@@ -557,19 +557,29 @@ impl<'a> ParserEngine<'a> {
         // setting so inner delimited members scan against the complete active delimiter set.
         if let Some(ref sep) = eval_sep {
             let seq_enc = self.eff_encoding_sir(term);
-            self.push_in_scope_delimiter(
+            let precompiled_sep = self
+                .schema
+                .delimiter_static(term.framing.separator)
+                .and_then(|sd| sd.compiled_arc_for_encoding(&seq_enc));
+            self.push_in_scope_delimiter_compiled(
                 sep.clone().into_owned(),
                 term.framing.ignore_case,
                 seq_enc,
+                precompiled_sep,
             );
         }
         // Push terminator to both the terminator stack (for precedence/lookahead) and delimiter stack.
         if let Some(ref t) = eval_term {
             let seq_enc = self.eff_encoding_sir(term);
-            self.push_in_scope_terminator_and_delimiter(
+            let precompiled_term = self
+                .schema
+                .delimiter_static(term.framing.terminator)
+                .and_then(|sd| sd.compiled_arc_for_encoding(&seq_enc));
+            self.push_in_scope_terminator_and_delimiter_compiled(
                 t.clone().into_owned(),
                 term.framing.ignore_case,
                 seq_enc,
+                precompiled_term,
             );
         }
         Ok((eval_sep, eval_term))

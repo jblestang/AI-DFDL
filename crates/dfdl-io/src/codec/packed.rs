@@ -211,9 +211,27 @@ pub fn validate_packed_sign_nibble(
     check_policy: dfdl_types::BinaryNumberCheckPolicy,
     decimal_signed: bool,
 ) -> DFDLResult<bool> {
+    let custom_signs = parse_packed_sign_codes(sign_codes_opt)?.map(|(p, n, u, z)| [p, n, u, z]);
+    validate_packed_sign_nibble_parsed(
+        sign_nibble,
+        all_zero,
+        custom_signs,
+        check_policy,
+        decimal_signed,
+    )
+}
+
+/// Validates a packed-decimal sign nibble using pre-parsed `[positive, negative, unsigned, zero]`
+/// nibble codes, avoiding runtime string splitting on every packed decimal element.
+pub fn validate_packed_sign_nibble_parsed(
+    sign_nibble: u8,
+    all_zero: bool,
+    custom_signs: Option<[u8; 4]>,
+    check_policy: dfdl_types::BinaryNumberCheckPolicy,
+    decimal_signed: bool,
+) -> DFDLResult<bool> {
     // Resolve custom sign codes or default to IBM Comp-3 (C=pos, D=neg, F=unsigned, C=zero).
-    let custom_signs = parse_packed_sign_codes(sign_codes_opt)?;
-    let (p, n, u, z) = custom_signs.unwrap_or((0x0C, 0x0D, 0x0F, 0x0C));
+    let [p, n, u, z] = custom_signs.unwrap_or([0x0C, 0x0D, 0x0F, 0x0C]);
     // Classify sign nibble according to dfdl:binaryNumberCheckPolicy.
     let is_negative = match check_policy {
         dfdl_types::BinaryNumberCheckPolicy::Strict => {
@@ -259,7 +277,7 @@ pub fn validate_packed_sign_nibble(
             }
         }
         dfdl_types::BinaryNumberCheckPolicy::Lax => {
-            if let Some((cp, cn, cu, cz)) = custom_signs {
+            if let Some([cp, cn, cu, cz]) = custom_signs {
                 // Lax mode with explicit sign codes checks configured slots first,
                 // then falls back to all standard IBM Comp-3 sign nibbles.
                 if sign_nibble == cn {
@@ -341,6 +359,18 @@ pub fn decode_packed_decimal_checked(
     check_policy: dfdl_types::BinaryNumberCheckPolicy,
     decimal_signed: bool,
 ) -> DFDLResult<(bool, alloc::string::String)> {
+    let custom_signs = parse_packed_sign_codes(sign_codes_opt)?.map(|(p, n, u, z)| [p, n, u, z]);
+    decode_packed_decimal_checked_parsed(bytes, custom_signs, check_policy, decimal_signed)
+}
+
+/// Decodes a packed decimal byte slice using pre-parsed `[positive, negative, unsigned, zero]`
+/// sign nibbles, avoiding runtime parsing of `dfdl:binaryPackedSignCodes`.
+pub fn decode_packed_decimal_checked_parsed(
+    bytes: &[u8],
+    custom_signs: Option<[u8; 4]>,
+    check_policy: dfdl_types::BinaryNumberCheckPolicy,
+    decimal_signed: bool,
+) -> DFDLResult<(bool, alloc::string::String)> {
     use alloc::string::String;
     // A packed decimal requires at least 1 byte (1 digit nibble + 1 sign nibble).
     if bytes.is_empty() {
@@ -398,10 +428,10 @@ pub fn decode_packed_decimal_checked(
     }
 
     // Validate the trailing sign nibble against policy, signedness, and all_zero state.
-    let is_negative = validate_packed_sign_nibble(
+    let is_negative = validate_packed_sign_nibble_parsed(
         sign_nibble,
         all_zero,
-        sign_codes_opt,
+        custom_signs,
         check_policy,
         decimal_signed,
     )?;
@@ -449,43 +479,43 @@ pub fn decode_packed_decimal_with_signs(
     bytes: &[u8],
     sign_codes_opt: Option<&str>,
 ) -> DFDLResult<i64> {
+    let parsed = parse_packed_sign_codes(sign_codes_opt)?.map(|(p, n, u, z)| [p, n, u, z]);
+    decode_packed_decimal_with_parsed_signs(bytes, parsed)
+}
+
+/// Decodes a packed decimal integer using pre-parsed `[positive, negative, unsigned, zero]`
+/// sign nibbles, avoiding runtime string parsing of `dfdl:binaryPackedSignCodes`.
+pub fn decode_packed_decimal_with_parsed_signs(
+    bytes: &[u8],
+    parsed_signs: Option<[u8; 4]>,
+) -> DFDLResult<i64> {
     // Preserve custom strict nibble checking when callers supply explicit sign codes.
-    let (is_neg, digits) = if let Some(sc) = sign_codes_opt {
-        if let Some((p, n, u, z)) = parse_packed_sign_codes(Some(sc))? {
-            // Check empty input before inspecting the trailing sign nibble directly.
-            if bytes.is_empty() {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Parse,
-                    "Parse Error: Length in bits 0 out of range (Cannot decode empty packed decimal bytes)",
-                ));
-            }
-            // Extract normalized digits under Lax so we can apply explicit slot matching below.
-            let (base_neg, base_digits) = decode_packed_decimal_checked(
-                bytes,
-                Some(sc),
-                dfdl_types::BinaryNumberCheckPolicy::Lax,
-                true,
-            )?;
-            let last = bytes.last().copied().unwrap_or(0) & 0x0F;
-            // Verify that the trailing sign nibble belongs to the caller's custom 4-tuple.
-            if last == n {
-                (base_digits != "0" || base_neg, base_digits)
-            } else if last == p || last == u || (base_digits == "0" && last == z) {
-                (false, base_digits)
-            } else {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Parse,
-                    "Parse Error: Invalid sign nibble in packed decimal",
-                ));
-            }
+    let (is_neg, digits) = if let Some([p, n, u, z]) = parsed_signs {
+        // Check empty input before inspecting the trailing sign nibble directly.
+        if bytes.is_empty() {
+            return Err(DFDLError::new(
+                DFDLErrorKind::Parse,
+                "Parse Error: Length in bits 0 out of range (Cannot decode empty packed decimal bytes)",
+            ));
+        }
+        // Extract normalized digits under Lax while preserving custom sign codes (e.g. zero `0x00`).
+        let (base_neg, base_digits) = decode_packed_decimal_checked_parsed(
+            bytes,
+            Some([p, n, u, z]),
+            dfdl_types::BinaryNumberCheckPolicy::Lax,
+            true,
+        )?;
+        let last = bytes.last().copied().unwrap_or(0) & 0x0F;
+        // Verify that the trailing sign nibble belongs to the caller's custom 4-tuple.
+        if last == n {
+            (base_digits != "0" || base_neg, base_digits)
+        } else if last == p || last == u || (base_digits == "0" && last == z) {
+            (false, base_digits)
         } else {
-            // Fallback if sign_codes_opt yields None after parsing.
-            decode_packed_decimal_checked(
-                bytes,
-                None,
-                dfdl_types::BinaryNumberCheckPolicy::Lax,
-                true,
-            )?
+            return Err(DFDLError::new(
+                DFDLErrorKind::Parse,
+                "Parse Error: Invalid sign nibble in packed decimal",
+            ));
         }
     } else {
         // Default IBM sign-nibble decoding in Lax mode.
@@ -681,6 +711,18 @@ pub fn encode_packed_decimal_with_signs(
     sign_codes_opt: Option<&str>,
     decimal_signed: bool,
 ) -> DFDLResult<Vec<u8>> {
+    let parsed = parse_packed_sign_codes(sign_codes_opt)?.map(|(p, n, u, z)| [p, n, u, z]);
+    encode_packed_decimal_with_parsed_signs(digits, is_neg, parsed, decimal_signed)
+}
+
+/// Encodes a packed decimal integer using pre-parsed `[positive, negative, unsigned, zero]`
+/// sign nibbles, avoiding runtime string parsing of `dfdl:binaryPackedSignCodes`.
+pub fn encode_packed_decimal_with_parsed_signs(
+    digits: &str,
+    is_neg: bool,
+    parsed_signs: Option<[u8; 4]>,
+    decimal_signed: bool,
+) -> DFDLResult<Vec<u8>> {
     use alloc::string::String;
     // Normalize leading zeros so byte count reflects minimal representation.
     let stripped = digits.trim_start_matches('0');
@@ -699,7 +741,7 @@ pub fn encode_packed_decimal_with_signs(
     }
 
     // Select the trailing sign nibble from custom sign codes or IBM defaults.
-    let (p, n, u, z) = parse_packed_sign_codes(sign_codes_opt)?.unwrap_or((0x0C, 0x0D, 0x0F, 0x0C));
+    let [p, n, u, z] = parsed_signs.unwrap_or([0x0C, 0x0D, 0x0F, 0x0C]);
     let sign_nibble = if !decimal_signed {
         u
     } else if is_zero {

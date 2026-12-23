@@ -120,6 +120,9 @@ pub struct NilPlan {
     /// binary (accounting for `xs:string` forcing text and `xs:hexBinary` forcing binary). `None`
     /// for text representations, complex elements, or non-implicit lengths.
     pub implicit_binary_nil_bytes: Option<usize>,
+    /// Pre-tokenized static `nilValue` alternatives when `nil_value` is a literal (non-expression)
+    /// string; empty when absent or dynamically evaluated.
+    pub static_nil_alternatives: alloc::boxed::Box<[alloc::string::String]>,
 }
 
 /// Compact index into `SemanticSchema`'s interned static delimiter table.
@@ -181,10 +184,20 @@ pub struct CompiledStaticDelimiter {
     pub unparse_has_raw_byte: bool,
     /// Pre-decoded unparse string when neither `%NL;` nor `%#rXX;` is present (`None` otherwise).
     pub unparse_decoded_text: Option<alloc::boxed::Box<str>>,
+    /// Pre-split non-empty, non-`%ES;` whitespace-separated alternatives for escape-scheme
+    /// active-delimiter registration without runtime splitting or filtering.
+    pub non_es_alternatives: alloc::boxed::Box<[alloc::boxed::Box<str>]>,
+    /// Encoding for which [`Self::compiled_parse`] was precompiled, when the owning term uses a
+    /// static encoding.
+    pub compiled_encoding: Option<dfdl_core::encoding::EncodingKind>,
+    /// Precompiled parser delimiter table for [`Self::compiled_encoding`], eliminating runtime
+    /// `CompiledDelimiter::compile` calls on static-encoding delimited scans.
+    pub compiled_parse: Option<alloc::sync::Arc<crate::common::CompiledDelimiter>>,
 }
 
 impl CompiledStaticDelimiter {
-    /// Compiles and pre-analyzes a static DFDL delimiter specification string.
+    /// Compiles and pre-analyzes a static DFDL delimiter specification string without a target
+    /// encoding (leaves [`Self::compiled_parse`] as `None`).
     ///
     /// # Arguments
     ///
@@ -193,8 +206,9 @@ impl CompiledStaticDelimiter {
     ///
     /// # Returns
     ///
-    /// A `CompiledStaticDelimiter` with precomputed empty/epsilon predicates for parsing and,
-    /// when free of `%NL;` and `%#rXX;` entities, a pre-decoded string for unparsing.
+    /// A `CompiledStaticDelimiter` with precomputed empty/epsilon predicates for parsing,
+    /// pre-split non-`%ES;` alternatives, and when free of `%NL;` and `%#rXX;` entities, a
+    /// pre-decoded string for unparsing.
     ///
     /// # Normative References
     ///
@@ -204,7 +218,7 @@ impl CompiledStaticDelimiter {
     pub fn compile(raw: &str) -> Self {
         use crate::common::{
             decode_unparse_delimiter_pieces, delim_token_matches_empty,
-            first_delimiter_alternative, UnparseDelimPiece,
+            first_delimiter_alternative, split_delimiter_alternatives, UnparseDelimPiece,
         };
 
         // Precompute parser predicates: empty/all-%ES;, whitespace-only, and any-epsilon match.
@@ -217,6 +231,18 @@ impl CompiledStaticDelimiter {
             ""
         } else {
             first_delimiter_alternative(raw)
+        };
+        // Pre-split non-empty, non-`%ES;` alternatives once so unparse escape-scheme tracking
+        // never re-splits delimiter lists at runtime.
+        let non_es_alternatives: alloc::boxed::Box<[alloc::boxed::Box<str>]> = if raw.is_empty() {
+            alloc::vec::Vec::new().into_boxed_slice()
+        } else {
+            split_delimiter_alternatives(raw)
+                .into_iter()
+                .filter(|alt| !alt.is_empty() && alt != "%ES;")
+                .map(|alt| alt.into_boxed_str())
+                .collect::<alloc::vec::Vec<_>>()
+                .into_boxed_slice()
         };
         // Detect unescaped `%NL;` (depends on runtime `outputNewLine`) and `%#rXX;` raw bytes.
         let unparse_has_nl = contains_unescaped_nl_entity(first_alt);
@@ -265,6 +291,66 @@ impl CompiledStaticDelimiter {
             unparse_has_nl,
             unparse_has_raw_byte,
             unparse_decoded_text,
+            non_es_alternatives,
+            compiled_encoding: None,
+            compiled_parse: None,
+        }
+    }
+
+    /// Compiles a static delimiter specification together with an encoding-specialized parser
+    /// delimiter table when `encoding` is statically known and `raw` is non-empty.
+    ///
+    /// # Arguments
+    ///
+    /// - `raw`: Static DFDL delimiter literal.
+    /// - `encoding`: Optional static `EncodingKind` of the defining term (`None` when dynamic).
+    ///
+    /// # Returns
+    ///
+    /// A `CompiledStaticDelimiter` with [`Self::compiled_parse`] populated whenever `encoding`
+    /// is `Some` and `CompiledDelimiter::compile` succeeds.
+    #[must_use]
+    pub fn compile_for_encoding(
+        raw: &str,
+        encoding: Option<dfdl_core::encoding::EncodingKind>,
+    ) -> Self {
+        let mut sd = Self::compile(raw);
+        if let Some(enc) = encoding {
+            if !raw.is_empty() {
+                sd.compiled_parse =
+                    crate::common::CompiledDelimiter::compile(raw, &enc).map(alloc::sync::Arc::new);
+                sd.compiled_encoding = Some(enc);
+            }
+        }
+        sd
+    }
+
+    /// Returns the precompiled [`CompiledDelimiter`](crate::common::CompiledDelimiter) when this
+    /// entry was compiled for `enc`, avoiding runtime recompilation on encoding match.
+    #[inline]
+    #[must_use]
+    pub fn compiled_for_encoding(
+        &self,
+        enc: &dfdl_core::encoding::EncodingKind,
+    ) -> Option<&crate::common::CompiledDelimiter> {
+        if self.compiled_encoding.as_ref() == Some(enc) {
+            self.compiled_parse.as_deref()
+        } else {
+            None
+        }
+    }
+
+    /// Returns a cloned `Arc` handle to the precompiled delimiter when compiled for `enc`.
+    #[inline]
+    #[must_use]
+    pub fn compiled_arc_for_encoding(
+        &self,
+        enc: &dfdl_core::encoding::EncodingKind,
+    ) -> Option<alloc::sync::Arc<crate::common::CompiledDelimiter>> {
+        if self.compiled_encoding.as_ref() == Some(enc) {
+            self.compiled_parse.clone()
+        } else {
+            None
         }
     }
 }

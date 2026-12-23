@@ -853,6 +853,20 @@ impl SemanticSchema {
         }
     }
 
+    /// Test-only helper mutating [`Self::linear_bytecode`] for negative invariant verification.
+    #[cfg(any(test, feature = "test-helpers"))]
+    #[doc(hidden)]
+    pub fn mutate_linear_bytecode_for_test<
+        F: FnOnce(&mut crate::semantic::bytecode::LinearBytecodePlan),
+    >(
+        &mut self,
+        f: F,
+    ) {
+        if let Some(bc) = self.linear_bytecode.as_deref_mut() {
+            f(bc);
+        }
+    }
+
     /// Test-only helper mutating a [`TermExprPlan`] slot (pushing a mutable entry if needed) for negative invariant verification.
     ///
     /// If `id` previously pointed to `None` (`EMPTY_TERM_EXPR_PLAN`), clones `EMPTY` into

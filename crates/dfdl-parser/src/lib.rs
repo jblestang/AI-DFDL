@@ -60,6 +60,7 @@ use dfdl_sir::types::{LengthUnits, NodeId};
 
 // Direct zero-allocation parsing into flat `InfosetArena`.
 pub(crate) mod arena;
+mod bytecode_vm;
 pub use arena::{parse_into_arena, parse_into_arena_with_reference_year};
 // Binary scalar and byte-array element parsing helpers.
 pub(crate) mod binary;
@@ -513,6 +514,45 @@ impl<'a> ParserEngine<'a> {
             // Preserve full sub-millisecond `xs:dateTime` precision unless enabled via tunable/setter.
             truncate_datetime_to_millis: schema.truncate_datetime_to_millis(),
             // Use ambient UTC year (`2026` under `#![no_std]`) unless overridden explicitly.
+            reference_year: None,
+            enclosing_complex_elements: Vec::new(),
+            diagnostics: ParseDiagnostics::default(),
+            cached_var_length: None,
+            regex_scratch: dfdl_core::pattern::RegexScratch::new(),
+            dynamic_overrides: DynamicPropOverrides::default(),
+            current_term_id: None,
+            in_hidden_group: false,
+            layer_bit_origin: 0,
+            suppress_own_terminator: false,
+            function_registry: None,
+            layer_registry: None,
+            #[cfg(test)]
+            force_general_expr_eval: false,
+            force_general_exec: false,
+            fused_sequence_hits: 0,
+            fused_sequence_fallbacks: 0,
+            limits: dfdl_core::limits::ResourceLimits::default(),
+            recursion_depth: 0,
+        }
+    }
+
+    /// Creates a `ParserEngine` from an already type-erased `dyn ByteSource` reader.
+    pub(crate) fn new_from_dyn(
+        schema: &'a SemanticSchema,
+        reader: &'a mut BitReader<dyn ByteSource + 'a>,
+    ) -> Self {
+        Self {
+            active_variable_map: None,
+            schema,
+            reader,
+            current_occurs_index: 1,
+            in_array_context: false,
+            has_following_enclosing_sibling: false,
+            delim_scope: DelimiterScope::default(),
+            pou: PouTracker::default(),
+            validation_mode: ValidationMode::Off,
+            allow_expression_result_coercion: !schema.disallow_expression_result_coercion(),
+            truncate_datetime_to_millis: schema.truncate_datetime_to_millis(),
             reference_year: None,
             enclosing_complex_elements: Vec::new(),
             diagnostics: ParseDiagnostics::default(),
@@ -1601,10 +1641,26 @@ impl<'a> ParserEngine<'a> {
         ignore_case: bool,
         encoding: dfdl_core::encoding::EncodingKind,
     ) {
+        self.push_in_scope_delimiter_compiled(text, ignore_case, encoding, None);
+    }
+
+    /// Pushes an in-scope delimiter reusing an optional precompiled matcher from SIR.
+    pub(crate) fn push_in_scope_delimiter_compiled(
+        &mut self,
+        text: String,
+        ignore_case: bool,
+        encoding: dfdl_core::encoding::EncodingKind,
+        compiled: Option<alloc::sync::Arc<dfdl_sir::common::CompiledDelimiter>>,
+    ) {
         if !text.is_empty() {
             let _ = dfdl_core::util::try_push(
                 &mut self.delim_scope.in_scope_delimiters,
-                dfdl_sir::semantic::InScopeDelimiter::new(text, ignore_case, encoding),
+                dfdl_sir::semantic::InScopeDelimiter::with_compiled(
+                    text,
+                    ignore_case,
+                    encoding,
+                    compiled,
+                ),
             );
         }
     }
@@ -1630,11 +1686,28 @@ impl<'a> ParserEngine<'a> {
         ignore_case: bool,
         encoding: dfdl_core::encoding::EncodingKind,
     ) {
+        self.push_in_scope_terminator_and_delimiter_compiled(text, ignore_case, encoding, None);
+    }
+
+    /// Pushes an in-scope terminator mirrored onto `in_scope_delimiters`, reusing an optional
+    /// precompiled matcher from SIR.
+    pub(crate) fn push_in_scope_terminator_and_delimiter_compiled(
+        &mut self,
+        text: String,
+        ignore_case: bool,
+        encoding: dfdl_core::encoding::EncodingKind,
+        compiled: Option<alloc::sync::Arc<dfdl_sir::common::CompiledDelimiter>>,
+    ) {
         if text.is_empty() {
             return;
         }
-        // Compile the delimiter matcher once, then share its `compiled` matcher across both stacks.
-        let delim_entry = dfdl_sir::semantic::InScopeDelimiter::new(text, ignore_case, encoding);
+        // Reuse the SIR precompiled matcher when available, sharing its `Arc` across both stacks.
+        let delim_entry = dfdl_sir::semantic::InScopeDelimiter::with_compiled(
+            text,
+            ignore_case,
+            encoding,
+            compiled,
+        );
         let term_entry = dfdl_sir::semantic::InScopeDelimiter {
             text: delim_entry.text.clone(),
             ignore_case,

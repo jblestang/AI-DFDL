@@ -281,13 +281,39 @@ fn trim_scalar_text<'a>(
     already_trimmed: bool,
     trim_kind: TextTrimKind,
 ) -> &'a str {
-    // Resolve the type-specific pad character (e.g. `textNumberPadCharacter` for numbers)
-    // and check whether it uses a raw-byte entity such as `%#r00;`.
+    // Fast path: reuse SIR's pre-decoded `DecodedPadChar` before falling back to string parsing.
+    if already_trimmed {
+        return raw_val_str;
+    }
+    let pad_decoded_opt = super::decoded_pad_char_for_type(simple_type, schema, term);
+    if matches!(
+        pad_decoded_opt,
+        Some(dfdl_sir::semantic::DecodedPadChar::RawByte(_))
+    ) {
+        return raw_val_str;
+    }
+    if let Some(dfdl_sir::semantic::DecodedPadChar::Char(pad_ch)) = pad_decoded_opt {
+        let trimmed = match trim_kind {
+            TextTrimKind::None => raw_val_str,
+            TextTrimKind::Head => raw_val_str.trim_start_matches(pad_ch),
+            TextTrimKind::Tail => raw_val_str.trim_end_matches(pad_ch),
+            TextTrimKind::Both | TextTrimKind::PadChar => raw_val_str.trim_matches(pad_ch),
+        };
+        if simple_type.is_numeric()
+            && trimmed.is_empty()
+            && !raw_val_str.is_empty()
+            && pad_ch == '0'
+            && raw_val_str.bytes().all(|b| b == b'0')
+        {
+            return "0";
+        }
+        return trimmed;
+    }
+    // Fallback for multi-character or unparseable pad strings.
     let pad_char_str = super::pad_char_for_type(simple_type, schema, term);
     let pad_raw_byte = dfdl_core::expr::properties::parse_raw_byte_entity(pad_char_str);
     // Raw-byte pad entities are handled at byte level during framing; avoid char-level trimming.
-    // Likewise, skip redundant trimming if framing already stripped pad characters.
-    if already_trimmed || pad_raw_byte.is_some() {
+    if pad_raw_byte.is_some() {
         return raw_val_str;
     }
     // Strip matching pad characters from the head, tail, or both ends per `textTrimKind`.

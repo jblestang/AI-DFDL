@@ -395,12 +395,25 @@ impl<'a> UnparserEngine<'a> {
         match rep {
             BinaryNumberRep::Packed => {
                 // IBM packed decimal: trailing sign nibble (C/D/F or custom), 0x00 zero-padding, >= 8 bits.
-                let bytes = dfdl_core::util::encode_packed_decimal_with_signs(
-                    &digits,
-                    is_neg,
-                    bf_opt.and_then(|b| b.binary_packed_sign_codes.as_deref()),
-                    eff_signed,
-                )?;
+                let bytes = if bf_opt.is_some_and(|b| b.parsed_packed_sign_codes.is_some())
+                    || bf_opt
+                        .and_then(|b| b.binary_packed_sign_codes.as_deref())
+                        .is_none()
+                {
+                    dfdl_core::util::encode_packed_decimal_with_parsed_signs(
+                        &digits,
+                        is_neg,
+                        bf_opt.and_then(|b| b.parsed_packed_sign_codes),
+                        eff_signed,
+                    )?
+                } else {
+                    dfdl_core::util::encode_packed_decimal_with_signs(
+                        &digits,
+                        is_neg,
+                        bf_opt.and_then(|b| b.binary_packed_sign_codes.as_deref()),
+                        eff_signed,
+                    )?
+                };
                 self.write_nibble_packed_bytes(
                     &bytes,
                     &NibblePackedSpec {

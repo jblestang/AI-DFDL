@@ -99,6 +99,48 @@ pub(super) fn pad_char_for_type<'s>(
     }
 }
 
+/// Returns the pre-decoded [`DecodedPadChar`](dfdl_sir::semantic::DecodedPadChar) for
+/// `simple_type` when available in SIR, avoiding runtime entity parsing.
+#[inline]
+pub(super) fn decoded_pad_char_for_type(
+    simple_type: DfdlSimpleType,
+    schema: &SemanticSchema,
+    term: &SemanticTerm,
+) -> Option<dfdl_sir::semantic::DecodedPadChar> {
+    let tf = term.text_format(schema);
+    let fallback = tf.map_or(Some(dfdl_sir::semantic::DecodedPadChar::Char(' ')), |t| {
+        t.text_pad_char_decoded
+    });
+    if simple_type.is_numeric() {
+        tf.and_then(|t| {
+            t.text_number_pad_character
+                .as_ref()
+                .map(|_| t.text_number_pad_decoded)
+        })
+        .unwrap_or(fallback)
+    } else if matches!(
+        simple_type,
+        DfdlSimpleType::Date | DfdlSimpleType::Time | DfdlSimpleType::DateTime
+    ) {
+        term.calendar_plan(schema)
+            .and_then(|c| {
+                c.text_calendar_pad_character
+                    .as_ref()
+                    .map(|_| c.text_calendar_pad_decoded)
+            })
+            .unwrap_or(fallback)
+    } else if simple_type == DfdlSimpleType::Boolean {
+        tf.and_then(|t| {
+            t.text_boolean_pad_character
+                .as_ref()
+                .map(|_| t.text_boolean_pad_decoded)
+        })
+        .unwrap_or(fallback)
+    } else {
+        fallback
+    }
+}
+
 impl<'a> ParserEngine<'a> {
     /// Parses a text scalar value using a precomputed `PhysicalCodecPlan`.
     ///

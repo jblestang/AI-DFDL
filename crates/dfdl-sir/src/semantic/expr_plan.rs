@@ -653,8 +653,156 @@ impl ExprOrigin {
     }
 }
 
+/// Unit selector for compiled `dfdl:valueLength` / `dfdl:contentLength` bytecode ops.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LengthFnUnits {
+    /// Length in bits (`'bits'`).
+    Bits,
+    /// Length in 8-bit bytes (`'bytes'`).
+    Bytes,
+    /// Length in encoded characters (`'characters'`).
+    Characters,
+}
+
+/// Compact stack-VM instruction for compiled DFDL expressions ([`ExprProgram`]).
+///
+/// Executed by `dfdl_expression::vm::eval_expr_program` against a fixed 64-slot stack
+/// without walking heap-allocated `ExprAst` trees or allocating intermediate `InfosetPath`s
+/// on the common relative-path hit path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExprOp {
+    /// Pushes `consts[idx]` onto the VM stack.
+    PushConst(u16),
+    /// Pushes the value of pre-resolved variable slot `slot`.
+    LoadVar(VarSlot),
+    /// Pushes the value of the current context element (`.`).
+    LoadSelf,
+    /// Pushes the value of a simple relative path (`../^up/names[name_start..+step_count]`).
+    LoadRelPath {
+        /// Number of leading `..` parent steps.
+        up: u8,
+        /// Start index in `ExprProgram::names`.
+        name_start: u16,
+        /// Number of child step names following `..`.
+        step_count: u8,
+    },
+    /// Pushes `fn:count(...)` for a relative path as `DfdlValue::Long`.
+    CountRelPath {
+        /// Number of leading `..` parent steps.
+        up: u8,
+        /// Start index in `ExprProgram::names`.
+        name_start: u16,
+        /// Number of child step names following `..`.
+        step_count: u8,
+    },
+    /// Pushes `fn:exists(...)` for a relative path as `DfdlValue::Boolean`.
+    ExistsRelPath {
+        /// Number of leading `..` parent steps.
+        up: u8,
+        /// Start index in `ExprProgram::names`.
+        name_start: u16,
+        /// Number of child step names following `..`.
+        step_count: u8,
+    },
+    /// Pushes `fn:empty(...)` for a relative path as `DfdlValue::Boolean`.
+    EmptyRelPath {
+        /// Number of leading `..` parent steps.
+        up: u8,
+        /// Start index in `ExprProgram::names`.
+        name_start: u16,
+        /// Number of child step names following `..`.
+        step_count: u8,
+    },
+    /// Pushes `dfdl:valueLength(path, units)` for a relative path.
+    ValueLengthRelPath {
+        /// Number of leading `..` parent steps.
+        up: u8,
+        /// Start index in `ExprProgram::names`.
+        name_start: u16,
+        /// Number of child step names following `..`.
+        step_count: u8,
+        /// Requested measurement units.
+        units: LengthFnUnits,
+    },
+    /// Pushes `dfdl:contentLength(path, units)` for a relative path.
+    ContentLengthRelPath {
+        /// Number of leading `..` parent steps.
+        up: u8,
+        /// Start index in `ExprProgram::names`.
+        name_start: u16,
+        /// Number of child step names following `..`.
+        step_count: u8,
+        /// Requested measurement units.
+        units: LengthFnUnits,
+    },
+    /// Pushes `dfdlx:lookAhead(offset, bits)` as unsigned long / decimal.
+    LookAhead {
+        /// Bit offset ahead of current parse cursor.
+        offset: u16,
+        /// Number of bits to peek (`<= 64`).
+        bits: u8,
+    },
+    /// Pushes `dfdl:occursIndex()` as `DfdlValue::Long`.
+    OccursIndex,
+    /// Pops one value and pushes unary arithmetic negation (`-x`).
+    UnaryNeg,
+    /// Pops one value and pushes logical negation (`fn:not(x)`).
+    UnaryNot,
+    /// Pops `rhs`, `lhs` and pushes `lhs + rhs`.
+    Add,
+    /// Pops `rhs`, `lhs` and pushes `lhs - rhs`.
+    Sub,
+    /// Pops `rhs`, `lhs` and pushes `lhs * rhs`.
+    Mul,
+    /// Pops `rhs`, `lhs` and pushes `lhs div rhs`.
+    Div,
+    /// Pops `rhs`, `lhs` and pushes `lhs idiv rhs`.
+    Idiv,
+    /// Pops `rhs`, `lhs` and pushes `lhs mod rhs`.
+    Mod,
+    /// Pops `rhs`, `lhs` and pushes `lhs eq rhs`.
+    Eq,
+    /// Pops `rhs`, `lhs` and pushes `lhs ne rhs`.
+    Ne,
+    /// Pops `rhs`, `lhs` and pushes `lhs lt rhs`.
+    Lt,
+    /// Pops `rhs`, `lhs` and pushes `lhs le rhs`.
+    Le,
+    /// Pops `rhs`, `lhs` and pushes `lhs gt rhs`.
+    Gt,
+    /// Pops `rhs`, `lhs` and pushes `lhs ge rhs`.
+    Ge,
+    /// Pops one value and converts to `xs:string`.
+    CastToString,
+    /// Pops one value and converts to `xs:int`.
+    CastToInt,
+    /// Pops one value and converts to `xs:long`.
+    CastToLong,
+    /// Pops one value and converts to `xs:unsignedInt`.
+    CastToUnsignedInt,
+    /// Pops one value and converts to `xs:boolean` via EBV.
+    CastToBoolean,
+    /// Pops one value; if its XPath EBV is `false`, sets `pc = target`.
+    JumpIfFalse(u16),
+    /// Unconditionally sets `pc = target`.
+    Jump(u16),
+}
+
+/// Compiled linear bytecode program for a DFDL expression.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExprProgram {
+    /// Flat instruction stream (`!ops.is_empty()`).
+    pub ops: alloc::boxed::Box<[ExprOp]>,
+    /// Deduplicated constant pool indexed by `ExprOp::PushConst`.
+    pub consts: alloc::boxed::Box<[DfdlValue]>,
+    /// Flattened relative path step names indexed by `*RelPath`.
+    pub names: alloc::boxed::Box<[alloc::boxed::Box<str>]>,
+    /// Statically verified maximum operand-stack depth (`<= 64`).
+    pub max_stack: u16,
+}
+
 /// Pre-bound fast-path opcode for common DFDL expression forms (`Literal`, direct
-/// variable load, bounded `dfdlx:lookAhead`, or `. = literal`).
+/// variable load, bounded `dfdlx:lookAhead`, `. = literal`, or compiled [`ExprProgram`] bytecode).
 ///
 /// Recognized by `lower_bound_expr_op` during Pass 3 so hot parse/unparse expressions can
 /// execute without walking a heap-allocated `ExprAst` tree or resolving variable QNames.
@@ -691,6 +839,9 @@ pub enum BoundExprOp {
     /// Accelerates common `dfdl:assert` / `dfdl:discriminator` value-check predicates.
     /// Requires `path.is_self_only()` so no infoset traversal or path resolution occurs at runtime.
     SelfEqLiteral(DfdlValue),
+    /// Compiled stack-VM bytecode program for general arithmetic, conditionals, relative paths,
+    /// node queries, and length functions (`dfdl:valueLength` / `dfdl:contentLength`).
+    Bytecode(alloc::boxed::Box<ExprProgram>),
 }
 
 /// One compiled expression entry recorded in the unified [`ExprId`] inventory.

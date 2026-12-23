@@ -1539,3 +1539,349 @@ fn test_phase2_aud_f09_f16_f17_f20_limits_and_semantics() {
         .parse_document()
         .is_ok());
 }
+
+/// Verifies Gap 6 hybrid `LinearBytecodePlan` execution (`CallGeneral`) on a mixed
+/// fixed-binary header + delimited-text trailer schema against the general parser/unparser.
+#[test]
+fn test_gap6_hybrid_call_general_parse_unparse_parity() {
+    let xsd = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+        <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+            <dfdl:format byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+                         alignment="1" alignmentUnits="bytes" leadingSkip="0" trailingSkip="0"
+                         encoding="UTF-8" encodingErrorPolicy="replace"
+                         fillByte="%#r00;" ignoreCase="no"
+                         representation="binary" lengthKind="implicit"
+                         textPadKind="none" textTrimKind="none"
+                         emptyValueDelimiterPolicy="both"/>
+        </xs:appinfo></xs:annotation>
+        <xs:element name="Msg">
+            <xs:complexType>
+                <xs:sequence>
+                    <xs:element name="id" type="xs:int"/>
+                    <xs:element name="seq" type="xs:int"/>
+                    <xs:element name="note" type="xs:string"
+                                dfdl:representation="text"
+                                dfdl:lengthKind="delimited"
+                                dfdl:terminator="%NL;"/>
+                </xs:sequence>
+            </xs:complexType>
+        </xs:element>
+    </xs:schema>"#;
+    let schema = SchemaCompiler::compat()
+        .compile_str(xsd)
+        .expect("compile hybrid schema");
+    let bc = schema
+        .linear_bytecode()
+        .expect("expected hybrid LinearBytecodePlan");
+    assert!(bc.has_general_calls);
+    assert!(bc.parse_eligible);
+    assert!(bc.unparse_eligible);
+
+    let mut payload = Vec::new();
+    payload.extend_from_slice(&42i32.to_be_bytes());
+    payload.extend_from_slice(&7i32.to_be_bytes());
+    payload.extend_from_slice(b"hello world\n");
+
+    let (gen_doc, gen_bits) = parse_doc(&schema, &payload, true).expect("general parse");
+    let (bc_doc, bc_bits) =
+        parse_arena(&schema, &payload, ResourceLimits::default(), false).expect("bytecode parse");
+    assert_eq!(bc_doc, gen_doc);
+    assert_eq!(bc_bits, gen_bits);
+
+    // Roundtrip unparse parity: bytecode VM + CallGeneral vs general UnparserEngine.
+    let arena = InfosetArena::from_document(&bc_doc).expect("from_document");
+    let mut bc_sink = VecByteSink::new();
+    {
+        let mut bw = BitWriter::new(
+            &mut bc_sink,
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        dfdl_unparser::unparse_arena(&schema, &mut bw, &arena).expect("bytecode unparse");
+    }
+    let mut gen_sink = VecByteSink::new();
+    {
+        let mut bw = BitWriter::new(
+            &mut gen_sink,
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        let mut eng = UnparserEngine::new(&schema, &mut bw).with_force_general_exec(true);
+        eng.unparse_document(&gen_doc).expect("general unparse");
+    }
+    assert_eq!(bc_sink.as_slice(), gen_sink.as_slice());
+    assert_eq!(bc_sink.as_slice(), payload.as_slice());
+}
+
+/// Phase 2 differential parity: delimited infix CSV sequence (strings + base-10 ints including
+/// negative and `>= 1000` with grouping separator), plus missing-delimiter error parity.
+#[test]
+fn test_phase2_delimited_csv_bytecode_vm_parity() {
+    let xsd = r##"<?xml version="1.0" encoding="UTF-8"?>
+    <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+               xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+      <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+        <dfdl:format representation="text" encoding="UTF-8" encodingErrorPolicy="replace"
+                     lengthKind="delimited" bitOrder="mostSignificantBitFirst"
+                     textNumberRep="standard" textNumberCheckPolicy="lax"
+                     textStandardBase="10" textNumberPattern="#,##0.###;-#,##0.###"
+                     textStandardZeroRep="" textStandardDecimalSeparator="."
+                     textStandardGroupingSeparator="," textStandardExponentRep="E"
+                     textNumberRounding="explicit" textNumberRoundingMode="roundHalfEven"
+                     textNumberRoundingIncrement="0"
+                     alignment="1" alignmentUnits="bytes"
+                     leadingSkip="0" trailingSkip="0" fillByte="%SP;"
+                     initiator="" terminator="" separator="" ignoreCase="no"
+                     outputNewLine="%LF;" textBidi="no" floating="no"
+                     sequenceKind="ordered" separatorPosition="infix"
+                     separatorSuppressionPolicy="anyEmpty"
+                     documentFinalTerminatorCanBeMissing="no"
+                     emptyValueDelimiterPolicy="both"
+                     textPadKind="none" textTrimKind="none"
+                     initiatedContent="no" escapeSchemeRef=""/>
+      </xs:appinfo></xs:annotation>
+      <xs:element name="Row">
+        <xs:complexType>
+          <xs:sequence dfdl:separator="," dfdl:separatorPosition="infix"
+                       dfdl:separatorSuppressionPolicy="never" dfdl:terminator="%NL;">
+            <xs:element name="label" type="xs:string"/>
+            <xs:element name="neg" type="xs:int"/>
+            <xs:element name="big" type="xs:int"/>
+            <xs:element name="tail" type="xs:string"/>
+          </xs:sequence>
+        </xs:complexType>
+      </xs:element>
+    </xs:schema>"##;
+    let schema = SchemaCompiler::compat().compile_str(xsd).expect("compile");
+    let bc = schema
+        .linear_bytecode()
+        .expect("expected LinearBytecodePlan for CSV row");
+    assert!(bc.parse_eligible && bc.unparse_eligible);
+    assert!(!bc.has_general_calls);
+
+    let payload = b"alpha,-42,1234,omega\n";
+    let (gen_doc, gen_bits) = parse_doc(&schema, payload, true).expect("general parse");
+    let (bc_doc, bc_bits) =
+        parse_arena(&schema, payload, ResourceLimits::default(), false).expect("bytecode parse");
+    assert_eq!(bc_doc, gen_doc);
+    assert_eq!(bc_bits, gen_bits);
+
+    // Roundtrip unparse parity (bytecode VM vs general engine).
+    let arena = InfosetArena::from_document(&bc_doc).expect("from_document");
+    let mut bc_sink = VecByteSink::new();
+    {
+        let mut bw = BitWriter::new(
+            &mut bc_sink,
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        dfdl_unparser::unparse_arena(&schema, &mut bw, &arena).expect("bytecode unparse");
+    }
+    let mut gen_sink = VecByteSink::new();
+    {
+        let mut bw = BitWriter::new(
+            &mut gen_sink,
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        let mut eng = UnparserEngine::new(&schema, &mut bw).with_force_general_exec(true);
+        eng.unparse_document(&gen_doc).expect("general unparse");
+    }
+    assert_eq!(bc_sink.as_slice(), gen_sink.as_slice());
+
+    // Malformed row (missing separator / terminator) must fail identically on both engines.
+    for bad in [b"alpha,-42".as_slice(), b"alpha,-42,1234,omega".as_slice()] {
+        let gen_err = parse_doc(&schema, bad, true).unwrap_err();
+        let bc_err = parse_arena(&schema, bad, ResourceLimits::default(), false).unwrap_err();
+        assert_eq!(bc_err, gen_err);
+    }
+}
+
+/// Phase 2 differential parity: `dfdl:inputValueCalc`, dynamic explicit-byte-length strings,
+/// and `occursCountKind="expression"` arrays running purely in the bytecode VM.
+#[test]
+fn test_phase2_dynamic_expr_bytecode_vm_parity() {
+    let xsd = r#"<?xml version="1.0" encoding="UTF-8"?>
+    <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+               xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+      <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+        <dfdl:format representation="binary" byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+                     binaryNumberRep="binary" binaryNumberCheckPolicy="lax"
+                     alignment="1" alignmentUnits="bytes" leadingSkip="0" trailingSkip="0"
+                     initiator="" terminator="" separator="" fillByte="%#r00;"
+                     sequenceKind="ordered" initiatedContent="no" floating="no"
+                     encodingErrorPolicy="replace" ignoreCase="no" outputNewLine="%LF;"
+                     textBidi="no" textPadKind="none" textTrimKind="none"
+                     truncateSpecifiedLengthString="no" escapeSchemeRef=""
+                     lengthUnits="bytes" lengthKind="implicit" encoding="US-ASCII"
+                     occursCountKind="implicit"/>
+      </xs:appinfo></xs:annotation>
+      <xs:element name="DynMsg">
+        <xs:complexType>
+          <xs:sequence>
+            <xs:element name="len" type="xs:unsignedByte"/>
+            <xs:element name="cnt" type="xs:unsignedByte"/>
+            <xs:element name="doubleCnt" type="xs:int"
+                        dfdl:inputValueCalc="{ xs:int(../cnt) * 2 }"/>
+            <xs:element name="payload" type="xs:string"
+                        dfdl:lengthKind="explicit" dfdl:length="{ ../len }"
+                        minOccurs="0" maxOccurs="16"
+                        dfdl:occursCountKind="expression" dfdl:occursCount="{ ../cnt }"/>
+          </xs:sequence>
+        </xs:complexType>
+      </xs:element>
+    </xs:schema>"#;
+    let schema = SchemaCompiler::compat().compile_str(xsd).expect("compile");
+    let bc = schema
+        .linear_bytecode()
+        .expect("expected LinearBytecodePlan for DynMsg");
+    assert!(bc.parse_eligible && bc.unparse_eligible);
+    assert!(!bc.has_general_calls);
+
+    for payload in [
+        b"\x04\x03abcdEFGHijkl".as_slice(),
+        b"\x00\x00".as_slice(),
+        b"\x02\x01xy".as_slice(),
+    ] {
+        let (gen_doc, gen_bits) = parse_doc(&schema, payload, true).expect("general parse");
+        let (bc_doc, bc_bits) = parse_arena(&schema, payload, ResourceLimits::default(), false)
+            .expect("bytecode parse");
+        assert_eq!(bc_doc, gen_doc);
+        assert_eq!(bc_bits, gen_bits);
+
+        let arena = InfosetArena::from_document(&bc_doc).expect("from_document");
+        let mut bc_sink = VecByteSink::new();
+        {
+            let mut bw = BitWriter::new(
+                &mut bc_sink,
+                BitOrder::MostSignificantBitFirst,
+                ByteOrder::BigEndian,
+            );
+            dfdl_unparser::unparse_arena(&schema, &mut bw, &arena).expect("bytecode unparse");
+        }
+        let mut gen_sink = VecByteSink::new();
+        {
+            let mut bw = BitWriter::new(
+                &mut gen_sink,
+                BitOrder::MostSignificantBitFirst,
+                ByteOrder::BigEndian,
+            );
+            let mut eng = UnparserEngine::new(&schema, &mut bw).with_force_general_exec(true);
+            eng.unparse_document(&gen_doc).expect("general unparse");
+        }
+        assert_eq!(bc_sink.as_slice(), gen_sink.as_slice());
+        assert_eq!(bc_sink.as_slice(), payload);
+    }
+}
+
+/// Phase 2 differential parity: speculative 4-branch `xs:choice` with expression discriminators,
+/// PoU rollback across branches 1..4, all-branches-failed error parity, and non-backtracking on
+/// fatal resource-limit errors.
+#[test]
+fn test_phase2_speculative_choice_pou_bytecode_vm_parity() {
+    let xsd = r#"<?xml version="1.0" encoding="UTF-8"?>
+    <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+               xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+      <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+        <dfdl:format representation="binary" byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+                     binaryNumberRep="binary" binaryNumberCheckPolicy="lax"
+                     alignment="1" alignmentUnits="bytes" leadingSkip="0" trailingSkip="0"
+                     initiator="" terminator="" separator="" fillByte="%#r00;"
+                     sequenceKind="ordered" choiceLengthKind="implicit" floating="no"
+                     lengthUnits="bytes" lengthKind="implicit" encoding="US-ASCII"
+                     initiatedContent="no"/>
+      </xs:appinfo></xs:annotation>
+      <xs:element name="ChoiceBatch">
+        <xs:complexType>
+          <xs:sequence>
+            <xs:element name="item" minOccurs="4" maxOccurs="4" dfdl:occursCountKind="fixed">
+              <xs:complexType>
+                <xs:choice>
+                  <xs:element name="b1" type="xs:unsignedInt">
+                    <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+                      <dfdl:discriminator test="{ . eq 1 }"/>
+                    </xs:appinfo></xs:annotation>
+                  </xs:element>
+                  <xs:element name="b2" type="xs:unsignedInt">
+                    <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+                      <dfdl:discriminator test="{ . eq 2 }"/>
+                    </xs:appinfo></xs:annotation>
+                  </xs:element>
+                  <xs:element name="b3" type="xs:unsignedInt">
+                    <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+                      <dfdl:discriminator test="{ . eq 3 }"/>
+                    </xs:appinfo></xs:annotation>
+                  </xs:element>
+                  <xs:element name="b4" type="xs:unsignedInt">
+                    <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+                      <dfdl:discriminator test="{ . eq 4 }"/>
+                    </xs:appinfo></xs:annotation>
+                  </xs:element>
+                </xs:choice>
+              </xs:complexType>
+            </xs:element>
+          </xs:sequence>
+        </xs:complexType>
+      </xs:element>
+    </xs:schema>"#;
+    let schema = SchemaCompiler::compat().compile_str(xsd).expect("compile");
+    let bc = schema
+        .linear_bytecode()
+        .expect("expected LinearBytecodePlan for ChoiceBatch");
+    assert!(bc.parse_eligible && bc.unparse_eligible);
+    assert!(!bc.has_general_calls);
+
+    let mut payload = Vec::new();
+    for v in [1u32, 2, 3, 4] {
+        payload.extend_from_slice(&v.to_be_bytes());
+    }
+    let (gen_doc, gen_bits) = parse_doc(&schema, &payload, true).expect("general parse");
+    let (bc_doc, bc_bits) =
+        parse_arena(&schema, &payload, ResourceLimits::default(), false).expect("bytecode parse");
+    assert_eq!(bc_doc, gen_doc);
+    assert_eq!(bc_bits, gen_bits);
+
+    // Roundtrip unparse parity.
+    let arena = InfosetArena::from_document(&bc_doc).expect("from_document");
+    let mut bc_sink = VecByteSink::new();
+    {
+        let mut bw = BitWriter::new(
+            &mut bc_sink,
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        dfdl_unparser::unparse_arena(&schema, &mut bw, &arena).expect("bytecode unparse");
+    }
+    let mut gen_sink = VecByteSink::new();
+    {
+        let mut bw = BitWriter::new(
+            &mut gen_sink,
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        let mut eng = UnparserEngine::new(&schema, &mut bw).with_force_general_exec(true);
+        eng.unparse_document(&gen_doc).expect("general unparse");
+    }
+    assert_eq!(bc_sink.as_slice(), gen_sink.as_slice());
+    assert_eq!(bc_sink.as_slice(), payload.as_slice());
+
+    // All branches fail (value 99) -> identical Parse error on both engines.
+    let mut bad = Vec::new();
+    for v in [1u32, 99, 3, 4] {
+        bad.extend_from_slice(&v.to_be_bytes());
+    }
+    assert_eq!(
+        parse_arena(&schema, &bad, ResourceLimits::default(), false).unwrap_err(),
+        parse_doc(&schema, &bad, true).unwrap_err()
+    );
+
+    // Fatal nesting-depth limit error inside choice must not be swallowed by PoU rollback.
+    let limits = ResourceLimits {
+        max_nesting_depth: 1,
+        ..ResourceLimits::default()
+    };
+    let bc_fatal = parse_arena(&schema, &payload, limits, false).unwrap_err();
+    let gen_fatal = parse_arena(&schema, &payload, limits, true).unwrap_err();
+    assert_eq!(bc_fatal, DFDLErrorKind::ImplementationLimit);
+    assert_eq!(gen_fatal, DFDLErrorKind::ImplementationLimit);
+}

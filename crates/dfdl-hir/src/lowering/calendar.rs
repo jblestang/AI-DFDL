@@ -135,6 +135,24 @@ pub fn calendar_plan_from_props_any(
         None
     };
 
+    let compiled_pattern = props.compiled_calendar_pattern().cloned();
+    // Gap 5: precompile implicit default binary calendar pattern when `pattern_kind_explicit` is false.
+    let implicit_compiled_pattern = if !pattern_kind_explicit
+        && is_cal_type
+        && matches!(
+            binary_rep,
+            BinaryCalendarRep::Bcd | BinaryCalendarRep::Packed | BinaryCalendarRep::Ibm4690Packed
+        ) {
+        let default_pat = match simple_type_opt {
+            Some(DfdlSimpleType::Date) => "yyyyMMdd",
+            Some(DfdlSimpleType::Time) => "HHmmss",
+            _ => "yyyyMMddHHmmss",
+        };
+        Some(CompiledCalendarPattern::parse_lenient(default_pat))
+    } else {
+        None
+    };
+
     // Assemble the deduplicated `CalendarPlan` record for interning on `SemanticSchema`.
     Some(CalendarPlan {
         binary_rep,
@@ -147,10 +165,14 @@ pub fn calendar_plan_from_props_any(
         time_zone_raw,
         language,
         pattern_raw,
-        compiled_pattern: props.compiled_calendar_pattern().cloned(),
+        compiled_pattern,
+        implicit_compiled_pattern,
         observe_dst: props.calendar_observe_dst(),
         text_calendar_justification: props.text_calendar_justification(),
         text_calendar_pad_character: props.text_calendar_pad_character().map(String::from),
+        text_calendar_pad_decoded: props
+            .text_calendar_pad_character()
+            .and_then(dfdl_sir::semantic::DecodedPadChar::from_raw),
         binary_epoch: props.binary_calendar_epoch().map(String::from),
         bcd_layout,
     })

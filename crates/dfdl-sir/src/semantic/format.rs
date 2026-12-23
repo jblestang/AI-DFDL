@@ -167,6 +167,53 @@ impl PropertyIntrospectionId {
     }
 }
 
+/// Pre-decoded single DFDL pad character or `%#rXX;` raw byte lowered once into SIR.
+///
+/// Eliminates repeated `parse_raw_byte_entity` and `decode_dfdl_character_entities` calls on
+/// every padded or trimmed text element at runtime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DecodedPadChar {
+    /// Raw byte pad entity (`%#rXX;`).
+    RawByte(u8),
+    /// Single Unicode scalar pad character (after DFDL entity decoding).
+    Char(char),
+}
+
+impl DecodedPadChar {
+    /// Decodes a raw DFDL pad-character property string into a `DecodedPadChar` when it is
+    /// either a valid `%#rXX;` raw-byte entity or decodes to a single Unicode character.
+    #[must_use]
+    pub fn from_raw(raw: &str) -> Option<Self> {
+        if let Some(b) = dfdl_core::expr::properties::parse_raw_byte_entity(raw) {
+            return Some(Self::RawByte(b));
+        }
+        let decoded = dfdl_core::expr::properties::decode_dfdl_character_entities(raw);
+        let mut chars = decoded.chars();
+        let ch = chars.next()?;
+        chars.next().is_none().then_some(Self::Char(ch))
+    }
+
+    /// Returns the raw byte value if this pad char came from a `%#rXX;` entity.
+    #[inline]
+    #[must_use]
+    pub const fn raw_byte(self) -> Option<u8> {
+        match self {
+            Self::RawByte(b) => Some(b),
+            Self::Char(_) => None,
+        }
+    }
+
+    /// Returns the Unicode scalar value if this pad char is a character (not a raw byte).
+    #[inline]
+    #[must_use]
+    pub const fn as_char(self) -> Option<char> {
+        match self {
+            Self::Char(c) => Some(c),
+            Self::RawByte(_) => None,
+        }
+    }
+}
+
 /// Lowered SIR text formatting plan for strings, text numbers, text booleans, and bidi (§13.2–§13.10).
 ///
 /// Deduplicated in `SemanticSchema` and accessed during text scalar parsing, unparsing, padding/trimming,
@@ -184,6 +231,8 @@ impl PropertyIntrospectionId {
 pub struct TextFormatPlan {
     /// Default single-character string padding (`dfdl:textStringPadCharacter`, default `" "`).
     pub text_pad_char: String,
+    /// Pre-decoded pad character or `%#rXX;` raw byte for [`Self::text_pad_char`].
+    pub text_pad_char_decoded: Option<DecodedPadChar>,
     /// Justification mode for strings (`dfdl:textStringJustification`, default `Left`).
     pub text_string_justification: TextJustification,
     /// Text number representation (`standard` vs `zoned`) (`dfdl:textNumberRep`).
@@ -212,6 +261,8 @@ pub struct TextFormatPlan {
     pub text_standard_exponent_rep: Option<Box<str>>,
     /// Text number pad character (`dfdl:textNumberPadCharacter`), falling back to space when unset.
     pub text_number_pad_character: Option<Box<str>>,
+    /// Pre-decoded pad character or `%#rXX;` raw byte for [`Self::text_number_pad_character`].
+    pub text_number_pad_decoded: Option<DecodedPadChar>,
     /// Representation of IEEE NaN (`dfdl:textStandardNaNRep`).
     pub text_standard_nan_rep: Option<Box<str>>,
     /// Representation of IEEE Infinity (`dfdl:textStandardInfinityRep`).
@@ -234,6 +285,8 @@ pub struct TextFormatPlan {
     pub text_boolean_justification: TextJustification,
     /// Text boolean pad character (`dfdl:textBooleanPadCharacter`).
     pub text_boolean_pad_character: Option<Box<str>>,
+    /// Pre-decoded pad character or `%#rXX;` raw byte for [`Self::text_boolean_pad_character`].
+    pub text_boolean_pad_decoded: Option<DecodedPadChar>,
     /// Optional DFDL §13.3 bidirectional text properties (`textBidi`, `textBidiTextOrdering`, etc.).
     pub text_bidi: Option<Box<TextBidiProperties>>,
 }
@@ -246,6 +299,7 @@ impl Default for TextFormatPlan {
     fn default() -> Self {
         Self {
             text_pad_char: String::from(" "),
+            text_pad_char_decoded: Some(DecodedPadChar::Char(' ')),
             text_string_justification: TextJustification::Left,
             text_number_rep: TextNumberRep::default(),
             text_number_check_policy: TextNumberCheckPolicy::Lax,
@@ -260,6 +314,7 @@ impl Default for TextFormatPlan {
             text_standard_grouping_separator_explicit: false,
             text_standard_exponent_rep: None,
             text_number_pad_character: None,
+            text_number_pad_decoded: None,
             text_standard_nan_rep: None,
             text_standard_infinity_rep: None,
             text_standard_zero_rep: None,
@@ -271,6 +326,7 @@ impl Default for TextFormatPlan {
             text_boolean_false_rep: None,
             text_boolean_justification: TextJustification::Left,
             text_boolean_pad_character: None,
+            text_boolean_pad_decoded: None,
             text_bidi: None,
         }
     }
@@ -416,6 +472,8 @@ pub struct BinaryFormatPlan {
     pub binary_number_check_policy: BinaryNumberCheckPolicy,
     /// Custom packed decimal sign nibbles (`dfdl:binaryPackedSignCodes`, 4-token positive/negative/unsigned/zero codes).
     pub binary_packed_sign_codes: Option<String>,
+    /// Pre-parsed `[positive, negative, unsigned, zero]` nibbles for [`Self::binary_packed_sign_codes`].
+    pub parsed_packed_sign_codes: Option<[u8; 4]>,
     /// Binary integer representation for logical `true` (`dfdl:binaryBooleanTrueRep`, or `NotSpecified` for any non-false value).
     pub binary_boolean_true_rep: BinaryBooleanRep,
     /// Binary integer representation for logical `false` (`dfdl:binaryBooleanFalseRep`, default `0` at runtime if `NotSpecified`).
@@ -436,6 +494,7 @@ impl Default for BinaryFormatPlan {
             binary_float_rep_raw: None,
             binary_number_check_policy: BinaryNumberCheckPolicy::default(),
             binary_packed_sign_codes: None,
+            parsed_packed_sign_codes: None,
             binary_boolean_true_rep: BinaryBooleanRep::NotSpecified,
             binary_boolean_false_rep: BinaryBooleanRep::NotSpecified,
         }

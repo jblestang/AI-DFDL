@@ -129,15 +129,17 @@ impl<'a> UnparserEngine<'a> {
         };
 
         let (eval_str, was_expr): (Cow<'d, str>, bool) = if is_dyn {
-            // Prefer precompiled AST from the schema expression plan; fall back to parsing `raw_delim`
-            // on demand when an ad-hoc or uncompiled dynamic expression string is supplied.
-            let ast = if let Some(a) = ast_id
-                .and_then(|eid| self.schema.expr_entry(eid))
-                .and_then(|e| e.ast.as_ref())
-            {
-                a
+            // Prefer precompiled entry (`BoundExprOp` + AST) from the schema expression plan;
+            // fall back to parsing `raw_delim` when an ad-hoc expression string is supplied.
+            let val = if let Some(entry) = ast_id.and_then(|eid| self.schema.expr_entry(eid)) {
+                let needs_full = entry
+                    .ast
+                    .as_ref()
+                    .is_none_or(|a| a.needs_full_current_path());
+                let mut ctx = self.try_make_expr_context_opt(needs_full)?;
+                dfdl_expression::eval_compiled_expr(entry, &mut ctx, false)?
             } else {
-                // Dynamic expression fallback when no compiled AST exists in `ExprPlan`.
+                // Dynamic expression fallback when no compiled entry exists in `ExprPlan`.
                 let inner = match dfdl_core::expr::PropertySyntax::parse(raw_delim) {
                     dfdl_core::expr::PropertySyntax::Expression(body) => body,
                     dfdl_core::expr::PropertySyntax::UnterminatedExpression(u) => {
@@ -159,9 +161,6 @@ impl<'a> UnparserEngine<'a> {
                 )?;
                 return Ok((Cow::Owned(s), prop_name));
             };
-            // Only allocate full path segments if the precompiled AST requires them.
-            let mut ctx = self.try_make_expr_context_opt(ast.needs_full_current_path())?;
-            let val = dfdl_expression::eval_expr(ast, &mut ctx)?;
             (Cow::Owned(value_into_string(val)), true)
         } else if matched_known {
             // Static delimiter property known to be literal: return without reparsing `{...}`.
@@ -903,17 +902,15 @@ impl<'a> UnparserEngine<'a> {
                 let Some(sd) = self.schema.static_delim(sd_id) else {
                     return Ok(());
                 };
-                if !sd.raw.is_empty() {
-                    // Split whitespace-separated alternatives so every alternative can trigger escaping.
-                    let alts =
-                        dfdl_kernel::shared::delimiters::split_delimiter_alternatives(&sd.raw);
+                if !sd.non_es_alternatives.is_empty() {
                     let ic = term.framing.ignore_case;
-                    for alt in alts {
-                        // `%ES;` matches empty string and never needs escaping in element text.
-                        if !alt.is_empty() && alt != "%ES;" {
-                            // Tag static entries with `false` (non-dynamic).
-                            self.active_delimiters.push((alt, ic, false));
-                        }
+                    for alt in sd.non_es_alternatives.iter() {
+                        // Tag static entries with `false` (non-dynamic); `%ES;` was filtered at lowering time.
+                        self.active_delimiters.push((
+                            alloc::string::String::from(alt.as_ref()),
+                            ic,
+                            false,
+                        ));
                     }
                 }
                 Ok(())

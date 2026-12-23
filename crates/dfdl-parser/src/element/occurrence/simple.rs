@@ -155,10 +155,15 @@ impl<'a> ParserEngine<'a> {
         // sensitivity so delimited simple-value readers stop at the boundary without consuming it.
         if let Some(ref t) = simple_term {
             let eff_enc = self.eff_encoding_sir(term);
-            self.push_in_scope_terminator_and_delimiter(
+            let precompiled_term = self
+                .schema
+                .delimiter_static(term.framing.terminator)
+                .and_then(|sd| sd.compiled_arc_for_encoding(&eff_enc));
+            self.push_in_scope_terminator_and_delimiter_compiled(
                 t.to_string(),
                 term.framing.ignore_case,
                 eff_enc,
+                precompiled_term,
             );
         }
         // Cache local element name for expression/SIR error context and codec calls.

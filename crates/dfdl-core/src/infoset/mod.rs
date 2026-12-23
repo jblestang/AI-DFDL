@@ -6,8 +6,8 @@ pub use dfdl_infoset::{arena, calendar, events, iso_calendar, pua, state, value}
 pub mod tree;
 
 pub use arena::{
-    ArenaBytesSpan, ArenaCheckpoint, ArenaChildIter, ArenaElementState, ArenaNode, ArenaNodeId,
-    ArenaValue, InfosetArena, ARENA_NONE,
+    ArenaBytesSpan, ArenaCheckpoint, ArenaChildIter, ArenaElementState, ArenaNameId, ArenaNode,
+    ArenaNodeId, ArenaValue, InfosetArena, ARENA_NONE,
 };
 pub use calendar::{
     BinaryDate, BinaryDateTime, BinaryTime, CalendarDate, CalendarDateTime, CalendarTime,

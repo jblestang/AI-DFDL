@@ -478,8 +478,8 @@ pub(crate) struct DeferredSegment {
 /// - [DFDL 1.0 §11.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570139) — `dfdl:bitOrder` (`mostSignificantBitFirst` / `leastSignificantBitFirst`)
 /// - [DFDL 1.0 §11.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570140) — Bit-order transitions at byte boundaries
 /// - [DFDL 1.0 §17](https://daffodil.apache.org/docs/dfdl/#_Toc62570212) — Unparser bitstream assembly
-pub(crate) fn write_bit_chunk(
-    writer: &mut BitWriter<dyn ByteSink + '_>,
+pub(crate) fn write_bit_chunk<BS: ByteSink + ?Sized>(
+    writer: &mut BitWriter<BS>,
     bytes: &[u8],
     total_bits: usize,
     initial_pad_bits: usize,

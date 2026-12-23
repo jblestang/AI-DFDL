@@ -2930,14 +2930,28 @@ impl<'a> ParserEngine<'a> {
                 "Parse Error: Packed binary calendar must contain at least one digit nibble",
             ));
         }
-        // Validate the trailing sign nibble and forbid negative values for calendars.
-        let is_neg = dfdl_core::util::validate_packed_sign_nibble(
-            sign_nibble,
-            all_zero,
-            bin_fmt.and_then(|b| b.binary_packed_sign_codes.as_deref()),
-            bin_fmt.map_or_else(Default::default, |b| b.binary_number_check_policy),
-            true,
-        )?;
+        // Validate the trailing sign nibble using pre-parsed SIR sign codes when available.
+        let is_neg = if bin_fmt.is_some_and(|b| b.parsed_packed_sign_codes.is_some())
+            || bin_fmt
+                .and_then(|b| b.binary_packed_sign_codes.as_deref())
+                .is_none()
+        {
+            dfdl_core::util::validate_packed_sign_nibble_parsed(
+                sign_nibble,
+                all_zero,
+                bin_fmt.and_then(|b| b.parsed_packed_sign_codes),
+                bin_fmt.map_or_else(Default::default, |b| b.binary_number_check_policy),
+                true,
+            )?
+        } else {
+            dfdl_core::util::validate_packed_sign_nibble(
+                sign_nibble,
+                all_zero,
+                bin_fmt.and_then(|b| b.binary_packed_sign_codes.as_deref()),
+                bin_fmt.map_or_else(Default::default, |b| b.binary_number_check_policy),
+                true,
+            )?
+        };
         // Calendar fields cannot represent negative packed magnitudes.
         if is_neg {
             let type_name = simple_type.xsd_name();

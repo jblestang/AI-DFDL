@@ -8966,6 +8966,42 @@ fn test_pr3_compiled_static_delimiter_flags() {
     assert!(!CompiledStaticDelimiter::compile(", ;").is_single_ascii_literal);
     assert!(!CompiledStaticDelimiter::compile("é").is_single_ascii_literal);
     assert!(!CompiledStaticDelimiter::compile("").is_single_ascii_literal);
+
+    // Gap 1: `non_es_alternatives` filters `%ES;` and preserves non-empty alternatives in order.
+    let mixed_es = CompiledStaticDelimiter::compile("%ES; , %ES; ;");
+    let alts: Vec<&str> = mixed_es
+        .non_es_alternatives
+        .iter()
+        .map(|s| s.as_ref())
+        .collect();
+    assert_eq!(alts, vec![",", ";"]);
+
+    // Gap 1: `compile_for_encoding` populates `compiled_parse` for matching encodings only.
+    let utf8_delim = CompiledStaticDelimiter::compile_for_encoding(
+        ",",
+        Some(dfdl_core::encoding::EncodingKind::Utf8),
+    );
+    assert!(utf8_delim
+        .compiled_for_encoding(&dfdl_core::encoding::EncodingKind::Utf8)
+        .is_some());
+    assert!(utf8_delim
+        .compiled_for_encoding(&dfdl_core::encoding::EncodingKind::Ebcdic)
+        .is_none());
+    let ebcdic_delim = CompiledStaticDelimiter::compile_for_encoding(
+        ",",
+        Some(dfdl_core::encoding::EncodingKind::Ebcdic),
+    );
+    assert!(ebcdic_delim
+        .compiled_for_encoding(&dfdl_core::encoding::EncodingKind::Ebcdic)
+        .is_some());
+    assert_ne!(
+        utf8_delim.compiled_parse.as_ref(),
+        ebcdic_delim.compiled_parse.as_ref()
+    );
+    // Unspecified (dynamic) encoding leaves `compiled_parse` empty.
+    let dyn_delim = CompiledStaticDelimiter::compile_for_encoding(",", None);
+    assert!(dyn_delim.compiled_parse.is_none());
+    assert!(dyn_delim.compiled_encoding.is_none());
 }
 
 /// Verifies precomputed `FixedBinarySequencePlan` flags (`total_occurrences`, `has_array_steps`,
@@ -9804,5 +9840,498 @@ fn test_qual_17_02_property_based_lowering_invariants() {
             use_dyn_bo || use_dyn_enc,
             "case {case_idx}"
         );
+    }
+}
+
+/// Verifies Gap 2: dynamic `{ expr }` formatting properties and statement messages all lower
+/// into `SemanticSchema::expr_inventory` with `parsed == true`.
+#[test]
+fn test_gap2_dynamic_props_and_messages_lower_to_expr_inventory() {
+    use crate::ir::{BooleanProperties, CalendarProperties, CompiledAssert, TextNumberExtras};
+    use dfdl_sir::semantic::ExprOrigin;
+    use dfdl_sir::types::{DfdlPropExpr, TestKind};
+
+    fn dyn_str(expr: &str, raw: &str) -> DfdlProp<String> {
+        let ast = dfdl_core::expr::parse_expr(expr).unwrap();
+        DfdlProp::Expression(alloc::boxed::Box::new(DfdlPropExpr {
+            raw: String::from(raw),
+            ast,
+        }))
+    }
+
+    let mut props = ResolvedProperties::default();
+    props.ext_mut().output_new_line_prop = Some(dyn_str("'%LF;'", "{ '%LF;' }"));
+    props.text_number_extras = Some(alloc::boxed::Box::new(TextNumberExtras {
+        text_standard_decimal_separator_prop: dyn_str("'.'", "{ '.' }"),
+        ..Default::default()
+    }));
+    props.boolean = Some(alloc::boxed::Box::new(BooleanProperties {
+        text_boolean_true_rep_prop: Some(dyn_str("'Y'", "{ 'Y' }")),
+        ..Default::default()
+    }));
+    props.calendar = Some(alloc::boxed::Box::new(CalendarProperties {
+        calendar_language_prop: Some(dyn_str("'en'", "{ 'en' }")),
+        ..Default::default()
+    }));
+    props.nil_value_prop = Some(dyn_str("'NIL'", "{ 'NIL' }"));
+    props.discriminator_test_kind = TestKind::Expression;
+    props.discriminator = Some(String::from("{ fn:true() }"));
+    props.discriminator_message = Some(String::from("{ 'disc failed' }"));
+    props.asserts.push(CompiledAssert {
+        test_kind: TestKind::Expression,
+        test_expr: String::from("{ fn:true() }"),
+        test_ast: Some(dfdl_core::expr::parse_expr("fn:true()").unwrap()),
+        compiled_regex: None,
+        message: Some(String::from("{ 'assert failed' }")),
+        failure_type: Default::default(),
+    });
+
+    let terms = [simple_elem_term(
+        0,
+        "x",
+        DfdlSimpleType::String,
+        1,
+        Some(1),
+        true,
+        props,
+    )];
+    let sem = super::lower_terms(&terms);
+    sem.verify_self_invariants().unwrap();
+
+    for origin in [
+        ExprOrigin::DynamicProperty("outputNewLine"),
+        ExprOrigin::DynamicProperty("textStandardDecimalSeparator"),
+        ExprOrigin::DynamicProperty("textBooleanTrueRep"),
+        ExprOrigin::DynamicProperty("calendarLanguage"),
+        ExprOrigin::DynamicProperty("nilValue"),
+        ExprOrigin::DiscriminatorMessage,
+        ExprOrigin::AssertMessage(0),
+    ] {
+        let entry = sem
+            .term_expr_entry(NodeId(0), origin)
+            .unwrap_or_else(|| panic!("missing expr inventory entry for {origin:?}"));
+        assert!(entry.parsed, "entry for {origin:?} must be parsed");
+        assert!(entry.ast.is_some(), "entry for {origin:?} must retain AST");
+    }
+}
+
+/// Verifies Gap 3: pre-decoded pad characters, pre-parsed packed sign codes, and pre-split
+/// static `nilValue` alternatives in SIR.
+#[test]
+fn test_gap3_predecoded_pads_sign_codes_and_nil_alts() {
+    use dfdl_sir::semantic::DecodedPadChar;
+    use dfdl_sir::types::DfdlPropExpr;
+
+    // DecodedPadChar handles literals, DFDL entities, raw-byte entities, and rejects multi-char.
+    assert_eq!(
+        DecodedPadChar::from_raw(" "),
+        Some(DecodedPadChar::Char(' '))
+    );
+    assert_eq!(
+        DecodedPadChar::from_raw("%SP;"),
+        Some(DecodedPadChar::Char(' '))
+    );
+    assert_eq!(
+        DecodedPadChar::from_raw("%#r00;"),
+        Some(DecodedPadChar::RawByte(0x00))
+    );
+    assert_eq!(DecodedPadChar::from_raw("ab"), None);
+
+    // BinaryFormatPlan caches parsed packed sign codes.
+    let mut bin_props = ResolvedProperties {
+        representation: dfdl_sir::types::Representation::Binary,
+        ..Default::default()
+    };
+    bin_props.ext_mut().binary_packed_sign_codes = Some(String::from("C D F 0"));
+    let bf = super::format::binary_format_plan_from_props(&bin_props).unwrap();
+    assert_eq!(bf.parsed_packed_sign_codes, Some([0x0C, 0x0D, 0x0F, 0x00]));
+
+    // NilPlan pre-splits static nilValue lists and leaves dynamic expressions empty.
+    let static_nil_props = ResolvedProperties {
+        nil_value_prop: Some(DfdlProp::Constant(String::from("- %ES; NIL"))),
+        ..Default::default()
+    };
+    let static_term = simple_elem_term(
+        0,
+        "a",
+        DfdlSimpleType::String,
+        1,
+        Some(1),
+        true,
+        static_nil_props,
+    );
+    let np_static = super::framing::nil_plan_from_term(&static_term).unwrap();
+    assert_eq!(
+        np_static.static_nil_alternatives.as_ref(),
+        &[String::from("-"), String::from("%ES;"), String::from("NIL")]
+    );
+
+    let dyn_nil_props = ResolvedProperties {
+        nil_value_prop: Some(DfdlProp::Expression(alloc::boxed::Box::new(DfdlPropExpr {
+            raw: String::from("{ ../n }"),
+            ast: dfdl_core::expr::parse_expr("../n").unwrap(),
+        }))),
+        ..Default::default()
+    };
+    let dyn_term = simple_elem_term(
+        1,
+        "b",
+        DfdlSimpleType::String,
+        1,
+        Some(1),
+        true,
+        dyn_nil_props,
+    );
+    let np_dyn = super::framing::nil_plan_from_term(&dyn_term).unwrap();
+    assert!(np_dyn.static_nil_alternatives.is_empty());
+}
+
+/// Verifies Gap 4 & Gap 5: compound expressions compile into `BoundExprOp::Bytecode`,
+/// corrupted bytecode fails `verify_self_invariants`, and implicit binary calendars
+/// precompile their default pattern in `CalendarPlan`.
+#[test]
+fn test_gap4_expr_bytecode_and_gap5_implicit_calendar_pattern() {
+    use crate::ir::CalendarProperties;
+    use dfdl_sir::semantic::{BoundExprOp, ExprOp, ExprOrigin};
+    use dfdl_sir::types::{BinaryCalendarRep, DfdlPropExpr};
+
+    let props = ResolvedProperties {
+        length_prop: Some(DfdlProp::Expression(alloc::boxed::Box::new(DfdlPropExpr {
+            raw: String::from("{ ../len * 2 + 1 }"),
+            ast: dfdl_core::expr::parse_expr("../len * 2 + 1").unwrap(),
+        }))),
+        occurs_count_prop: Some(DfdlProp::Expression(alloc::boxed::Box::new(DfdlPropExpr {
+            raw: String::from("{ if (../flag eq 1) then fn:count(../item) else 0 }"),
+            ast: dfdl_core::expr::parse_expr("if (../flag eq 1) then fn:count(../item) else 0")
+                .unwrap(),
+        }))),
+        ..Default::default()
+    };
+    let terms = [simple_elem_term(
+        0,
+        "payload",
+        DfdlSimpleType::String,
+        1,
+        Some(1),
+        false,
+        props,
+    )];
+    let sem = super::lower_terms(&terms);
+    sem.verify_self_invariants().unwrap();
+
+    // `../len * 2 + 1` lowers to `BoundExprOp::Bytecode`.
+    let len_entry = sem
+        .term_expr_entry(NodeId(0), ExprOrigin::Length)
+        .expect("missing length entry");
+    match &len_entry.bound_op {
+        Some(BoundExprOp::Bytecode(prog)) => {
+            assert!(prog.max_stack <= 64);
+            assert!(prog
+                .ops
+                .iter()
+                .any(|op| matches!(op, ExprOp::LoadRelPath { up: 1, .. })));
+            assert!(prog.ops.iter().any(|op| matches!(op, ExprOp::Mul)));
+            assert!(prog.ops.iter().any(|op| matches!(op, ExprOp::Add)));
+        }
+        other => panic!("expected BoundExprOp::Bytecode, got {other:?}"),
+    }
+
+    // Conditional with `fn:count` lowers to `JumpIfFalse` + `CountRelPath`.
+    let occ_entry = sem
+        .term_expr_entry(NodeId(0), ExprOrigin::OccursCount)
+        .expect("missing occursCount entry");
+    match &occ_entry.bound_op {
+        Some(BoundExprOp::Bytecode(prog)) => {
+            assert!(prog
+                .ops
+                .iter()
+                .any(|op| matches!(op, ExprOp::JumpIfFalse(_))));
+            assert!(prog
+                .ops
+                .iter()
+                .any(|op| matches!(op, ExprOp::CountRelPath { up: 1, .. })));
+        }
+        other => panic!("expected BoundExprOp::Bytecode, got {other:?}"),
+    }
+
+    // Gap 5: implicit binary BCD calendar precompiles `"yyyyMMdd"` without setting `compiled_pattern`.
+    let cal_props = ResolvedProperties {
+        representation: dfdl_sir::types::Representation::Binary,
+        calendar: Some(alloc::boxed::Box::new(CalendarProperties {
+            binary_calendar_rep: BinaryCalendarRep::Bcd,
+            calendar_pattern_kind_explicit: false,
+            ..Default::default()
+        })),
+        ..Default::default()
+    };
+    let cp = super::calendar::calendar_plan_from_props_any(Some(DfdlSimpleType::Date), &cal_props)
+        .unwrap();
+    assert!(cp.compiled_pattern.is_none());
+    assert_eq!(
+        cp.implicit_compiled_pattern
+            .as_ref()
+            .map(|p| p.raw.as_str()),
+        Some("yyyyMMdd")
+    );
+}
+
+/// Verifies Gap 6: pure and hybrid `CallGeneral` `LinearBytecodePlan` compilation and
+/// negative invariant rejection on corrupted jump targets.
+#[test]
+fn test_gap6_linear_bytecode_pure_hybrid_and_invariants() {
+    use dfdl_core::encoding::EncodingKind;
+    use dfdl_core::io::{BitOrder, ByteOrder};
+    use dfdl_sir::semantic::bytecode::{ParseOp, UnparseOp};
+    use dfdl_sir::types::{LengthKind, LengthUnits, OccursCountKind, Representation};
+
+    let base_bin = || ResolvedProperties {
+        representation: Representation::Binary,
+        encoding: EncodingKind::Ascii,
+        byte_order: ByteOrder::BigEndian,
+        bit_order: BitOrder::MostSignificantBitFirst,
+        length_kind: LengthKind::Implicit,
+        length_units: LengthUnits::Bytes,
+        occurs_count_kind: OccursCountKind::Fixed,
+        ..Default::default()
+    };
+    let int_props = || ResolvedProperties {
+        length_kind: LengthKind::Explicit,
+        length: Some(4),
+        length_prop: Some(DfdlProp::Constant(4)),
+        ..base_bin()
+    };
+
+    // 1. Pure fixed-binary schema -> `!has_general_calls`, parse & unparse eligible.
+    let pure_terms = [
+        CompiledTerm {
+            id: NodeId(0),
+            name: QName::local("pkt"),
+            kind: TermKind::Element(CompiledElement {
+                name: QName::local("pkt"),
+                type_ir: CompiledType::Complex(NodeId(1)),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            properties: alloc::sync::Arc::new(base_bin()),
+        },
+        CompiledTerm {
+            id: NodeId(1),
+            name: QName::local(""),
+            kind: TermKind::Sequence(CompiledSequence {
+                members: alloc::vec![NodeId(2), NodeId(3)],
+            }),
+            properties: alloc::sync::Arc::new(base_bin()),
+        },
+        simple_elem_term(2, "a", DfdlSimpleType::Int, 1, Some(1), false, int_props()),
+        simple_elem_term(3, "b", DfdlSimpleType::Int, 1, Some(1), false, int_props()),
+    ];
+    let mut pure_sem = super::lower_terms(&pure_terms);
+    let pure_bc = pure_sem.linear_bytecode().expect("pure bytecode plan");
+    assert!(!pure_bc.has_general_calls);
+    assert!(pure_bc.parse_eligible);
+    assert!(pure_bc.unparse_eligible);
+    assert!(matches!(pure_bc.parse_ops.last(), Some(ParseOp::Halt)));
+    assert!(matches!(pure_bc.unparse_ops.last(), Some(UnparseOp::Halt)));
+    pure_sem.verify_self_invariants().unwrap();
+
+    // Negative invariant check: corrupt a jump/loop target past `parse_ops.len()`.
+    pure_sem.mutate_linear_bytecode_for_test(|bc| {
+        let mut ops = bc.parse_ops.to_vec();
+        ops.insert(0, ParseOp::Jump(9999));
+        bc.parse_ops = ops.into_boxed_slice();
+    });
+    assert!(pure_sem.verify_self_invariants().is_err());
+
+    // 2. Hybrid schema: 2 fixed binary ints + 1 delimited text string -> `CallGeneral`.
+    let delim_str_props = ResolvedProperties {
+        representation: Representation::Text,
+        length_kind: LengthKind::Delimited,
+        terminator_prop: Some(DfdlProp::Constant(String::from("%NL;"))),
+        ..base_bin()
+    };
+    let hybrid_terms = [
+        CompiledTerm {
+            id: NodeId(0),
+            name: QName::local("msg"),
+            kind: TermKind::Element(CompiledElement {
+                name: QName::local("msg"),
+                type_ir: CompiledType::Complex(NodeId(1)),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            properties: alloc::sync::Arc::new(base_bin()),
+        },
+        CompiledTerm {
+            id: NodeId(1),
+            name: QName::local(""),
+            kind: TermKind::Sequence(CompiledSequence {
+                members: alloc::vec![NodeId(2), NodeId(3), NodeId(4)],
+            }),
+            properties: alloc::sync::Arc::new(base_bin()),
+        },
+        simple_elem_term(2, "id", DfdlSimpleType::Int, 1, Some(1), false, int_props()),
+        simple_elem_term(
+            3,
+            "seq",
+            DfdlSimpleType::Int,
+            1,
+            Some(1),
+            false,
+            int_props(),
+        ),
+        simple_elem_term(
+            4,
+            "note",
+            DfdlSimpleType::String,
+            1,
+            Some(1),
+            false,
+            delim_str_props,
+        ),
+    ];
+    let hybrid_sem = super::lower_terms(&hybrid_terms);
+    let hybrid_bc = hybrid_sem.linear_bytecode().expect("hybrid bytecode plan");
+    assert!(hybrid_bc.has_general_calls);
+    assert!(hybrid_bc.parse_eligible);
+    assert!(hybrid_bc.unparse_eligible);
+    assert!(hybrid_bc
+        .parse_ops
+        .iter()
+        .any(|op| matches!(op, ParseOp::CallGeneral { term_id: NodeId(4) })));
+    assert!(hybrid_bc
+        .unparse_ops
+        .iter()
+        .any(|op| matches!(op, UnparseOp::CallGeneral { term_id: NodeId(4) })));
+    hybrid_sem.verify_self_invariants().unwrap();
+}
+
+/// Regression test ensuring nested `xs:choice` groups reserve distinct `table_idx` slots
+/// matching their own `choice_term_id` in both parse and unparse bytecode tapes.
+#[test]
+fn test_gap6_nested_choice_table_indices() {
+    use dfdl_core::encoding::EncodingKind;
+    use dfdl_core::io::{BitOrder, ByteOrder};
+    use dfdl_sir::semantic::bytecode::{ParseOp, UnparseOp};
+    use dfdl_sir::types::{LengthKind, LengthUnits, OccursCountKind, Representation};
+
+    let base_bin = || ResolvedProperties {
+        representation: Representation::Binary,
+        encoding: EncodingKind::Ascii,
+        byte_order: ByteOrder::BigEndian,
+        bit_order: BitOrder::MostSignificantBitFirst,
+        length_kind: LengthKind::Implicit,
+        length_units: LengthUnits::Bytes,
+        occurs_count_kind: OccursCountKind::Fixed,
+        ..Default::default()
+    };
+    let tag_branch = |key: &str| ResolvedProperties {
+        length_kind: LengthKind::Explicit,
+        length: Some(1),
+        length_prop: Some(DfdlProp::Constant(1)),
+        choice_branch_key: Some(String::from(key)),
+        ..base_bin()
+    };
+    let choice_props = |dispatch: &str| ResolvedProperties {
+        choice_dispatch_key: Some(String::from(dispatch)),
+        ..base_bin()
+    };
+    let outer_choice = NodeId(1);
+    let inner_choice = NodeId(2);
+    let terms = [
+        CompiledTerm {
+            id: NodeId(0),
+            name: QName::local("root"),
+            kind: TermKind::Element(CompiledElement {
+                name: QName::local("root"),
+                type_ir: CompiledType::Complex(outer_choice),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            properties: alloc::sync::Arc::new(base_bin()),
+        },
+        CompiledTerm {
+            id: outer_choice,
+            name: QName::local(""),
+            kind: TermKind::Choice(CompiledChoice {
+                branches: alloc::vec![inner_choice, NodeId(5)],
+            }),
+            properties: alloc::sync::Arc::new(choice_props("{ dfdlx:lookAhead(0, 8) }")),
+        },
+        CompiledTerm {
+            id: inner_choice,
+            name: QName::local(""),
+            kind: TermKind::Choice(CompiledChoice {
+                branches: alloc::vec![NodeId(3), NodeId(4)],
+            }),
+            properties: alloc::sync::Arc::new(ResolvedProperties {
+                choice_branch_key: Some(String::from("1")),
+                ..choice_props("{ dfdlx:lookAhead(8, 8) }")
+            }),
+        },
+        simple_elem_term(
+            3,
+            "a",
+            DfdlSimpleType::UnsignedByte,
+            1,
+            Some(1),
+            false,
+            tag_branch("10"),
+        ),
+        simple_elem_term(
+            4,
+            "b",
+            DfdlSimpleType::UnsignedByte,
+            1,
+            Some(1),
+            false,
+            tag_branch("20"),
+        ),
+        simple_elem_term(
+            5,
+            "c",
+            DfdlSimpleType::UnsignedByte,
+            1,
+            Some(1),
+            false,
+            tag_branch("2"),
+        ),
+    ];
+    let sem = super::lower_terms(&terms);
+    sem.verify_self_invariants().unwrap();
+    let bc = sem.linear_bytecode().expect("nested choice bytecode plan");
+    assert!(bc.unparse_eligible);
+    assert_eq!(bc.unparse_choice_tables.len(), 2);
+    for op in bc.unparse_ops.iter() {
+        if let UnparseOp::ChoiceSelect {
+            choice_term_id,
+            table_idx,
+        } = *op
+        {
+            assert_eq!(
+                bc.unparse_choice_tables[usize::from(table_idx)].choice_term_id,
+                choice_term_id
+            );
+        }
+    }
+    if bc.parse_eligible {
+        assert_eq!(bc.lookahead_tables.len(), 2);
+        for op in bc.parse_ops.iter() {
+            if let ParseOp::ChoiceLookAhead {
+                choice_term_id,
+                table_idx,
+            } = *op
+            {
+                assert_eq!(
+                    bc.lookahead_tables[usize::from(table_idx)].choice_term_id,
+                    choice_term_id
+                );
+            }
+        }
     }
 }

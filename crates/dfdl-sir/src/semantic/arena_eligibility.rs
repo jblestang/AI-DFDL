@@ -185,8 +185,9 @@ pub fn static_ascii_initiator<'s>(
         // Absence of an initiator requires matching/emitting zero prefix bytes.
         DelimiterKind::None => Some(&[]),
         DelimiterKind::Static(id) => {
-            // Case-insensitive initiator matching requires general delimiter handling.
-            if term.framing.ignore_case {
+            // Case-insensitive initiator matching and dynamic encodings require general handling
+            // so a placeholder `encoding_id` is never read as a static single-byte encoding.
+            if term.framing.ignore_case || term.framing.has_dynamic_encoding {
                 return None;
             }
             // Static initiators must be single-byte-compatible encodings (ASCII/UTF-8/ISO-8859-1).
@@ -451,7 +452,7 @@ fn member_uses_unprefixed_parent_sibling(
 /// - [DFDL 1.0 §12.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570149) — Delimiters and escapes
 /// - [DFDL 1.0 §17](https://daffodil.apache.org/docs/dfdl/#_Toc62570212) — `inputValueCalc` /
 ///   `outputValueCalc`
-fn framing_and_exprs_ok(
+pub(crate) fn framing_and_exprs_ok(
     schema: &SemanticSchema,
     term: &SemanticTerm,
     allow_initiator: bool,
@@ -459,7 +460,9 @@ fn framing_and_exprs_ok(
 ) -> bool {
     let f = &term.framing;
     // Reject hidden terms, escape schemes, non-default extended framing, non-zero skip regions,
-    // explicit alignment overrides, parse/unparse-only policies, terminators, and separators.
+    // explicit alignment overrides, parse/unparse-only policies, terminators, separators, and
+    // dynamic encoding/byte-order/length framing flags (mirroring `check_common_term`, even when
+    // no `TermExprPlan` entry is attached to the term).
     if f.is_hidden
         || f.escape_scheme_id.is_some()
         || !extended_framing_ok(schema, term)
@@ -470,6 +473,9 @@ fn framing_and_exprs_ok(
         || !f.terminator.is_none()
         || !f.separator.is_none()
         || f.has_escape_scheme
+        || f.has_dynamic_encoding
+        || f.has_dynamic_byte_order
+        || f.has_dynamic_length
     {
         return false;
     }
@@ -563,13 +569,15 @@ pub fn has_dot_pattern_discriminator_only(
         .statement_plan(term.id)
         .and_then(|sp| sp.discriminator.as_ref())
         .is_some_and(|d| d.raw == ".");
-    // On parse, require a single-byte-compatible encoding so `.` maps to `>= 1` remaining byte.
+    // On parse, require a static single-byte-compatible encoding so `.` maps to `>= 1` remaining
+    // byte without relying on a placeholder `encoding_id` when `dfdl:encoding` is dynamic.
     has_dot
         && (!require_single_byte_encoding
-            || matches!(
-                schema.encoding(term.framing.encoding_id),
-                EncodingKind::Ascii | EncodingKind::Utf8 | EncodingKind::Iso8859_1
-            ))
+            || (!term.framing.has_dynamic_encoding
+                && matches!(
+                    schema.encoding(term.framing.encoding_id),
+                    EncodingKind::Ascii | EncodingKind::Utf8 | EncodingKind::Iso8859_1
+                )))
 }
 
 /// Validates occurrence configuration for direct arena element parsing or unparsing.
@@ -596,7 +604,7 @@ pub fn has_dot_pattern_discriminator_only(
 /// - [DFDL 1.0 §16.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570199) — `dfdl:occursCountKind`
 ///   (`fixed`, `implicit`, `expression`, `parsed`, `stopValue`) and `dfdl:occursCount`
 /// - [DFDL 1.0 §17](https://daffodil.apache.org/docs/dfdl/#_Toc62570212) (`dfdl:outputValueCalc`)
-fn occurrence_ok(
+pub(crate) fn occurrence_ok(
     schema: &SemanticSchema,
     term: &SemanticTerm,
     occ: &OccurrencePlan,
@@ -1116,4 +1124,26 @@ pub fn compute_direct_arena_unparse(schema: &SemanticSchema) -> bool {
     let mut visited = StackVisited::new();
     // Walk from the root element in unparse mode (`is_unparse = true`).
     check_term_direct_arena(schema, root_id, &mut visited, true)
+}
+
+/// Checks whether an individual subtree `term_id` satisfies direct-arena parse eligibility.
+#[inline]
+#[must_use]
+pub(crate) fn subtree_supports_direct_arena_parse(
+    schema: &SemanticSchema,
+    term_id: NodeId,
+) -> bool {
+    let mut visited = StackVisited::new();
+    check_term_direct_arena(schema, term_id, &mut visited, false)
+}
+
+/// Checks whether an individual subtree `term_id` satisfies direct-arena unparse eligibility.
+#[inline]
+#[must_use]
+pub(crate) fn subtree_supports_direct_arena_unparse(
+    schema: &SemanticSchema,
+    term_id: NodeId,
+) -> bool {
+    let mut visited = StackVisited::new();
+    check_term_direct_arena(schema, term_id, &mut visited, true)
 }

@@ -798,7 +798,7 @@ pub(crate) fn eval_binary(
 /// # Normative References
 /// - [DFDL 1.0 §18.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570217)
 /// - [XPath 2.0](https://www.w3.org/TR/xpath20/)
-pub(crate) fn eval_binary_with_kind(
+pub fn eval_binary_with_kind(
     op: BinaryOp,
     left: DfdlValue,
     right: DfdlValue,

@@ -293,12 +293,17 @@ pub struct CalendarPlan {
     pub pattern_raw: Option<String>,
     /// Pre-compiled `dfdl:calendarPattern` IR when present and statically compilable.
     pub compiled_pattern: Option<CompiledCalendarPattern>,
+    /// Pre-compiled implicit default calendar pattern when `pattern_kind_explicit == false`
+    /// (`"yyyyMMdd"` / `"HHmmss"` / `"yyyyMMddHHmmss"` for binary BCD/packed/ibm4690Packed).
+    pub implicit_compiled_pattern: Option<CompiledCalendarPattern>,
     /// DFDL `dfdl:calendarObserveDST` policy (`true` = `"yes"`).
     pub observe_dst: bool,
     /// DFDL `dfdl:textCalendarJustification` alignment for padded text calendars.
     pub text_calendar_justification: TextJustification,
     /// DFDL `dfdl:textCalendarPadCharacter`, if defined.
     pub text_calendar_pad_character: Option<String>,
+    /// Pre-decoded single pad character or `%#rXX;` raw byte for [`Self::text_calendar_pad_character`].
+    pub text_calendar_pad_decoded: Option<super::format::DecodedPadChar>,
     /// Reference epoch for binary seconds/milliseconds (`dfdl:binaryCalendarEpoch`).
     pub binary_epoch: Option<String>,
     /// Generic packed BCD numeric layout when statically valid for fast-path execution.
