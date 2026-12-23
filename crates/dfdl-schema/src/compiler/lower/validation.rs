@@ -132,6 +132,7 @@ fn find_disallowed_ext_fn_call(
                 Some(
                     "http://www.ogf.org/dfdl/dfdl-1.0/extensions"
                         | "urn:ogf:dfdl:2013:imp:daffodil.apache.org:2018:ext"
+                        | "urn:ogf:dfdl:2013:imp:daffodil.apache.org:2018:int"
                 )
             );
             if pfx_ext || ns_ext {
@@ -588,6 +589,12 @@ fn validate_store_vars(
         "escapeCharacter",
         "escapeEscapeCharacter",
         "nilValue",
+        "outputNewLine",
+        "binaryFloatRep",
+        "calendarLanguage",
+        "calendarTimeZone",
+        "calendarPattern",
+        "discriminatorMessage",
     ] {
         // Only properties explicitly bound on this store are checked here.
         if let Some(val) = store.get_property(prop_key) {
@@ -826,6 +833,17 @@ impl SchemaCompiler<'_> {
         // Per-document `<dfdl:format>` stores (for imported/included schema files) also inherit `root_ns`.
         for (_, doc_fmt) in &schema.doc_formats {
             validate_store_vars(doc_fmt, root_ns, &ctx, None)?;
+        }
+        // Validate expressions inside top-level `defineEscapeScheme` and `defineVariable/@defaultValue` (`AUD-H05`).
+        for (_, esc_fmt) in &schema.defined_escape_schemes {
+            validate_store_vars(esc_fmt, root_ns, &ctx, None)?;
+        }
+        for vdef in &schema.defined_variables {
+            if let Some(ref def_val) = vdef.default_value {
+                let mut v_ns = root_ns.to_vec();
+                v_ns.extend(vdef.namespaces.iter().cloned());
+                check_expr_vars(def_val, &schema.global_format, &v_ns, &ctx, None)?;
+            }
         }
         // Seed `visited` with `root_elem` so self-recursive root element refs do not re-enter infinitely.
         let mut visited: BTreeSet<(Option<String>, String, u8)> = BTreeSet::new();

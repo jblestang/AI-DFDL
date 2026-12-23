@@ -4057,21 +4057,31 @@ impl<'a> UnparserEngine<'a> {
                 .term_analysis(term.id)
                 .and_then(dfdl_sir::semantic::TermAnalysis::constant_content_and_value_bits);
             return self.unparse_with_prefix_length_exact(term, false, exact_bits, |sub| {
+                // Save and reset `child_cursor` and `active_delimiters` so direct-emit fast path
+                // behaves identically to `fork_scratch` and non-prefixed complex unparsing (`AUD-C03`).
+                let prev_cursor = sub.child_cursor;
+                let prev_delims = core::mem::take(&mut sub.active_delimiters);
+                sub.child_cursor = 0;
                 // Serialize the complex type's model group into the prefix-length sub-writer (or direct writer).
-                sub.unparse_term(child_id, elem)?;
-                // Verify the model group consumed every child present on `elem`.
-                if let Some(unconsumed) = elem.children.get(sub.child_cursor) {
-                    let unconsumed_name = match unconsumed {
-                        InfosetNode::Element(e) => e.name.clark_notation(),
-                    };
-                    let elem_name = elem.name.clark_notation();
-                    let msg = alloc::format!(
-                        "Unparse Error: expected element end for '{}', but received element start '{}'",
-                        elem_name, unconsumed_name
-                    );
-                    return Err(DFDLError::new(DFDLErrorKind::Unparse, &msg));
-                }
-                Ok(())
+                let body_res = (|| {
+                    sub.unparse_term(child_id, elem)?;
+                    // Verify the model group consumed every child present on `elem`.
+                    if let Some(unconsumed) = elem.children.get(sub.child_cursor) {
+                        let unconsumed_name = match unconsumed {
+                            InfosetNode::Element(e) => e.name.clark_notation(),
+                        };
+                        let elem_name = elem.name.clark_notation();
+                        let msg = alloc::format!(
+                            "Unparse Error: expected element end for '{}', but received element start '{}'",
+                            elem_name, unconsumed_name
+                        );
+                        return Err(DFDLError::new(DFDLErrorKind::Unparse, &msg));
+                    }
+                    Ok(())
+                })();
+                sub.child_cursor = prev_cursor;
+                sub.active_delimiters = prev_delims;
+                body_res
             });
         } else {
             // Per GFD.240 §12.3.7.3:

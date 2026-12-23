@@ -2,6 +2,7 @@
 name = "dfdl-parser"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.98.1"
 publish = false
 authors = ["DFDL Engine Developers"]
 description = "Streaming backtracking DFDL 1.0 parser engine"

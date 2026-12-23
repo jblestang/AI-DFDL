@@ -2158,9 +2158,15 @@ impl<'a> ParserEngine<'a> {
         if delimiter.is_empty() {
             return false;
         }
-        // Save entry position so `self.reader` is untouched on both `true` and `false` returns.
+        // Save entry position and enforce `max_backtrack_bytes` (`AUD-H13`).
         let cp = self.reader.checkpoint();
+        let start_bit = self.reader.position().0;
+        let max_bits = self.limits.max_backtrack_bytes.saturating_mul(8);
         while !self.reader.is_eof() {
+            if self.reader.position().0.saturating_sub(start_bit) > max_bits {
+                let _ = self.reader.rollback(cp);
+                return false;
+            }
             // Stop successfully once an enclosing delimiter or unmirrored terminator distinct
             // from `delimiter` is reached; ignore empty or `%ES;` entries.
             let at_outer_delim = self
@@ -2242,34 +2248,52 @@ impl<'a> ParserEngine<'a> {
         if delimiter.is_empty() {
             return false;
         }
-        // Save entry position so `self.reader` is always restored before returning.
+        // Save entry position and enforce `max_backtrack_bytes` (`AUD-H13`).
         let cp = self.reader.checkpoint();
+        let start_bit = self.reader.position().0;
+        let max_bits = self.limits.max_backtrack_bytes.saturating_mul(8);
         let mut count: usize = 0;
         while !self.reader.is_eof() {
-            // Stop once a distinct non-empty / non-`%ES;` enclosing delimiter is reached.
-            let at_outer_delim = self.delim_scope.in_scope_delimiters.iter().rev().any(|d| {
-                !d.text.is_empty()
-                    && d.text != "%ES;"
-                    && d.text != delimiter
-                    && match d.compiled {
-                        // Fast probe using pre-compiled delimiter when available.
-                        Some(ref compiled) => Self::peek_compiled_delimiter_bits_on(
-                            self.reader,
-                            &d.encoding,
-                            d.ignore_case,
-                            compiled,
-                        )
-                        .is_some(),
-                        // Fallback probe against raw delimiter string.
-                        None => Self::peek_literal_delimiter_bits_on(
-                            self.reader,
-                            &d.encoding,
-                            d.ignore_case,
-                            &d.text,
-                        )
-                        .is_some(),
-                    }
-            });
+            if self.reader.position().0.saturating_sub(start_bit) > max_bits {
+                let _ = self.reader.rollback(cp);
+                return false;
+            }
+            // Stop once a distinct non-empty / non-`%ES;` enclosing delimiter or unmirrored terminator is reached.
+            let at_outer_delim = self
+                .delim_scope
+                .in_scope_delimiters
+                .iter()
+                .rev()
+                .chain(
+                    self.delim_scope
+                        .in_scope_terminators
+                        .iter()
+                        .rev()
+                        .filter(|d| !d.mirrored_in_delimiters),
+                )
+                .any(|d| {
+                    !d.text.is_empty()
+                        && d.text != "%ES;"
+                        && d.text != delimiter
+                        && match d.compiled {
+                            // Fast probe using pre-compiled delimiter when available.
+                            Some(ref compiled) => Self::peek_compiled_delimiter_bits_on(
+                                self.reader,
+                                &d.encoding,
+                                d.ignore_case,
+                                compiled,
+                            )
+                            .is_some(),
+                            // Fallback probe against raw delimiter string.
+                            None => Self::peek_literal_delimiter_bits_on(
+                                self.reader,
+                                &d.encoding,
+                                d.ignore_case,
+                                &d.text,
+                            )
+                            .is_some(),
+                        }
+                });
             if at_outer_delim {
                 break;
             }
@@ -2280,10 +2304,10 @@ impl<'a> ParserEngine<'a> {
                 let _ = self.reader.rollback(cp);
                 return false;
             }
-            // Track total matched separators; saturating add avoids theoretical overflow.
-            count = count.saturating_add(1);
-            // Break if `delimiter` consumed 0 bits so the loop always terminates.
-            if self.reader.position().0 == pre_sep_bit {
+            // Only count non-empty physical separators (`AUD-H13`).
+            if self.reader.position().0 > pre_sep_bit {
+                count = count.saturating_add(1);
+            } else {
                 break;
             }
         }

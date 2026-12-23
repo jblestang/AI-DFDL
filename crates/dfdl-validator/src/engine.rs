@@ -178,6 +178,7 @@ impl ValidatorConfig {
 ///
 /// # Normative References
 /// - [DFDL 1.0 §7.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570077) — Processing Errors
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProcessingFailureKind {
     /// Input buffer ended (or bit-offset arithmetic overflowed `usize`) before required bits
@@ -462,6 +463,25 @@ impl PortableValidator {
                 issues_count: self.runtime.issues.len(),
                 issues_dropped: self.runtime.issues_dropped,
             };
+        }
+
+        // Enforce minimum wire bit length even when an empty root sequence emits zero ops (`AUD-M11`).
+        let min_bits = self.plan.min_wire_bits();
+        if self.plan.ops().is_empty() && min_bits > 0 {
+            if total_bits < min_bits {
+                return ValidationOutcome {
+                    is_valid: false,
+                    consumed_bits: 0,
+                    processing_error: Some(ProcessingFailure {
+                        term_id: self.plan.root_term_id(),
+                        bit_offset: 0,
+                        kind: ProcessingFailureKind::Truncated,
+                    }),
+                    issues_count: self.runtime.issues.len(),
+                    issues_dropped: self.runtime.issues_dropped,
+                };
+            }
+            consumed_bits = min_bits;
         }
 
         // Enforce complete input consumption unless trailing bytes are explicitly allowed.

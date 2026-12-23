@@ -3020,16 +3020,26 @@ fn test_wave7_expression_conformance_fixes() {
     // Bare unprefixed `true`/`false` are no longer folded to boolean literals in path position.
     assert!(eval_expr(&parse_expr("true").unwrap(), &mut ctx).is_err());
 
-    // `xs:dateTime` truncates sub-millisecond fractional digits with trailing zeros
-    // for Apache Daffodil TDML compatibility (`Functions.tdml::xsDateTime_constructor_06`).
+    // `xs:dateTime` preserves full sub-millisecond precision by default (`AUD-H19`), and truncates
+    // with trailing zeros only when `truncate_datetime_to_millis` is enabled for Daffodil compat.
     assert_eq!(
         eval_expr(
             &parse_expr("xs:string(xs:dateTime('2020-01-01T12:00:00.123456Z'))").unwrap(),
             &mut ctx
         )
         .unwrap(),
+        DfdlValue::String(String::from("2020-01-01T12:00:00.123456Z"))
+    );
+    let mut trunc_ctx = ctx.with_truncate_datetime_to_millis(true);
+    assert_eq!(
+        eval_expr(
+            &parse_expr("xs:string(xs:dateTime('2020-01-01T12:00:00.123456Z'))").unwrap(),
+            &mut trunc_ctx
+        )
+        .unwrap(),
         DfdlValue::String(String::from("2020-01-01T12:00:00.123000Z"))
     );
+    let _ = trunc_ctx;
 
     // Direct `f32` comparison avoids `f64 -> f32` double-rounding.
     assert!(crate::operators::eval_eq(

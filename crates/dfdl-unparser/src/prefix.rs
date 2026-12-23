@@ -482,11 +482,15 @@ impl<'a> UnparserEngine<'a> {
                 // Unparse body directly into `self.writer` and verify bit count matches `payload_bits`.
                 let body_start = self.writer.position().0;
                 unparse_body(self)?;
-                // Verify static TermAnalysis width matches the actual bits written by `unparse_body`.
-                debug_assert_eq!(
-                    self.writer.position().0.saturating_sub(body_start),
-                    payload_bits
-                );
+                // Verify static TermAnalysis width matches the actual bits written by `unparse_body`
+                // with a fallible invariant error instead of panicking in debug builds (`AUD-C04`).
+                let actual_bits = self.writer.position().0.saturating_sub(body_start);
+                if actual_bits != payload_bits {
+                    return Err(DFDLError::new_static(
+                        DFDLErrorKind::InternalInvariant,
+                        "Prefixed direct-emit bit count diverged from constant TermAnalysis width",
+                    ));
+                }
                 return Ok(());
             }
         }

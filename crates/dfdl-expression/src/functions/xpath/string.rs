@@ -173,6 +173,8 @@ pub(super) fn eval(
                         "Schema Definition Error: fn:concat requires at least 2 arguments",
                     ));
                 }
+                /// Maximum string output byte length for `fn:concat` to prevent exponential DoS (`AUD-H06`).
+                const MAX_CONCAT_BYTES: usize = 16 * 1024 * 1024;
                 use core::fmt::Write;
                 let mut res = String::new();
                 // Preserve `.0` on finite whole `Float`s for Apache Daffodil TDML compatibility (`Functions.tdml::concat_03`).
@@ -180,15 +182,46 @@ pub(super) fn eval(
                     match arg {
                         DfdlValue::Float(f) if f.is_finite() => {
                             let tmp = format!("{}", f);
+                            let dot_zero: usize = if tmp.contains(['.', 'e', 'E']) { 0 } else { 2 };
+                            let extra = tmp.len().saturating_add(dot_zero);
+                            if res.len().saturating_add(extra) > MAX_CONCAT_BYTES {
+                                return Err(DFDLError::new_static(
+                                    DFDLErrorKind::ImplementationLimit,
+                                    "Implementation Limit: fn:concat result exceeds maximum length (16 MiB)",
+                                ));
+                            }
+                            res.try_reserve(extra).map_err(|_| {
+                                DFDLError::new_static(
+                                    DFDLErrorKind::ImplementationLimit,
+                                    "Implementation Limit: fn:concat allocation failed",
+                                )
+                            })?;
                             res.push_str(&tmp);
                             if !tmp.contains(['.', 'e', 'E']) {
                                 res.push_str(".0");
                             }
                         }
                         _ => {
-                            let _ = write!(res, "{}", arg);
+                            let tmp = format!("{}", arg);
+                            if res.len().saturating_add(tmp.len()) > MAX_CONCAT_BYTES {
+                                return Err(DFDLError::new_static(
+                                    DFDLErrorKind::ImplementationLimit,
+                                    "Implementation Limit: fn:concat result exceeds maximum length (16 MiB)",
+                                ));
+                            }
+                            res.try_reserve(tmp.len()).map_err(|_| {
+                                DFDLError::new_static(
+                                    DFDLErrorKind::ImplementationLimit,
+                                    "Implementation Limit: fn:concat allocation failed",
+                                )
+                            })?;
+                            let _ = write!(res, "{}", tmp);
                         }
                     }
+                }
+                // Charge proportional work for large concatenated payloads (`AUD-H06`).
+                if res.len() >= 1024 {
+                    ctx.charge_work_n(res.len() / 64)?;
                 }
                 Ok(DfdlValue::String(res))
             }

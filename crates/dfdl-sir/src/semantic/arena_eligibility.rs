@@ -231,11 +231,24 @@ pub fn static_ascii_initiator<'s>(
 /// - [DFDL 1.0 §13.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570160) — `dfdl:textStringPadCharacter`
 #[doc(hidden)]
 pub fn decode_single_ascii_pad_byte(raw: &str) -> Option<u8> {
+    // Zero-allocation fast path for 1-byte ASCII literals (except `%` entity prefix).
+    if raw.len() == 1 && raw.is_ascii() && raw != "%" {
+        return raw.as_bytes().first().copied();
+    }
+    // Zero-allocation fast path for common single-byte ASCII DFDL character entities.
+    match raw {
+        "%SP;" => return Some(b' '),
+        "%NUL;" => return Some(0),
+        "%HT;" => return Some(b'\t'),
+        "%LF;" => return Some(b'\n'),
+        "%CR;" => return Some(b'\r'),
+        _ => {}
+    }
     // Fast-path raw byte entities (`%#rXX;`), keeping only 7-bit ASCII values (`<= 0x7F`).
     if let Some(rb) = dfdl_core::expr::properties::parse_raw_byte_entity(raw) {
         return (rb <= 0x7F).then_some(rb);
     }
-    // Otherwise expand named/numeric DFDL entities (e.g., `%SP;`, `%NUL;`) and verify 1-byte ASCII.
+    // Otherwise expand named/numeric DFDL entities (e.g., `%#x20;`) and verify 1-byte ASCII.
     let decoded = dfdl_core::expr::properties::decode_dfdl_character_entities(raw);
     if decoded.len() == 1 && decoded.is_ascii() {
         decoded.as_bytes().first().copied()
@@ -673,9 +686,10 @@ pub(crate) fn simple_codec_supported(
             ..
         } => {
             // Support 1..=64-bit unsigned ints and 2..=64-bit signed two's-complement ints
-            // (a 1-bit signed two's-complement integer has no positive magnitude range).
-            let bits = explicit_bits.unwrap_or(usize::from(*implicit_bits));
-            (1..=64).contains(&bits) && !(*signed && bits == 1)
+            // bounded by the logical XSD type's `implicit_bits` (`AUD-H01`).
+            let max_bits = usize::from(*implicit_bits);
+            let bits = explicit_bits.unwrap_or(max_bits);
+            (1..=64).contains(&bits) && bits <= max_bits && !(*signed && bits == 1)
         }
         PhysicalCodecPlan::BinaryFloat {
             is_double,
@@ -746,8 +760,18 @@ pub(crate) fn simple_codec_supported(
             if *bits == 0 || *bits % 8 != 0 {
                 return false;
             }
-            // When `textTrimKind="padChar"`, the pad character must resolve to a single ASCII byte.
-            if *trim_kind == TextTrimKind::PadChar {
+            // Direct arena codecs support raw `None` and `PadChar` trimming; `TextString.trim_kind`
+            // already holds the justification-resolved direction (`None | Tail | Head | Both`).
+            if !matches!(
+                term.framing.text_trim_kind,
+                TextTrimKind::None | TextTrimKind::PadChar
+            ) {
+                return false;
+            }
+            // When trimming is active, the pad character must resolve to a single ASCII byte.
+            if *trim_kind != TextTrimKind::None
+                || term.framing.text_trim_kind == TextTrimKind::PadChar
+            {
                 if let Some(tf) = term.text_format(schema) {
                     if decode_single_ascii_pad_byte(&tf.text_pad_char).is_none() {
                         return false;

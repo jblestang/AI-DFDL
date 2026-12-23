@@ -157,7 +157,16 @@ fn unwrap_node_target<'a>(
     ctx: &mut ExprContext,
 ) -> DFDLResult<&'a ExprAst> {
     // Iteratively peel transparent wrappers until a leaf AST (usually `ExprAst::Path`) remains.
+    let mut wrap_depth: usize = 0;
     loop {
+        ctx.charge_work()?;
+        if wrap_depth >= MAX_EVAL_DEPTH {
+            return Err(DFDLError::new_static(
+                DFDLErrorKind::ImplementationLimit,
+                "Implementation Limit: expression evaluation depth limit exceeded",
+            ));
+        }
+        wrap_depth = wrap_depth.saturating_add(1);
         match target {
             // `dfdlx:trace(inner)` is transparent for node identity; descend into its first arg.
             ExprAst::FnCall {
@@ -178,8 +187,8 @@ fn unwrap_node_target<'a>(
             } => {
                 if ctx.depth >= MAX_EVAL_DEPTH {
                     return Err(DFDLError::new_static(
-                        DFDLErrorKind::ExpressionError,
-                        "Expression evaluation depth limit exceeded",
+                        DFDLErrorKind::ImplementationLimit,
+                        "Implementation Limit: expression evaluation depth limit exceeded",
                     ));
                 }
                 // Increment depth and disallow multi-node paths inside `if` conditions (DFDL §18.4).
@@ -385,6 +394,7 @@ pub fn eval_compiled_expr(
     // (for instance, when OVC maps or test variable overrides alter normal slot bindings).
     if !force_general {
         if let Some(ref bound) = entry.bound_op {
+            ctx.charge_work()?;
             match bound {
                 // Constant literal fast path: clone precomputed `DfdlValue` without AST traversal.
                 dfdl_sir::semantic::BoundExprOp::Literal(val) => return Ok(val.clone()),
@@ -394,6 +404,12 @@ pub fn eval_compiled_expr(
                     // to `lookup_variable`, which prioritizes `ctx.variables` over `variable_map`.
                     if ctx.variables.is_empty() {
                         if let Some(vmap) = ctx.variable_map {
+                            // Lazy evaluation for defaults invalidated by external overrides (`AUD-H07`).
+                            if let Some(val) =
+                                try_eval_lazy_var_default_slot(vmap, slot.0 as usize, ctx)?
+                            {
+                                return Ok(val);
+                            }
                             match vmap.get_variable_validated_slot(*slot, ctx.is_parsing) {
                                 Ok(val) => return Ok(val),
                                 // Propagate access/cycle errors immediately; fall back on UndefinedVariable
@@ -530,8 +546,8 @@ pub fn eval_expr(ast: &ExprAst, ctx: &mut ExprContext) -> DFDLResult<DfdlValue> 
     // Guard every recursion entry point against stack exhaustion on deeply nested expressions.
     if ctx.depth >= MAX_EVAL_DEPTH {
         return Err(DFDLError::new_static(
-            DFDLErrorKind::ExpressionError,
-            "Expression evaluation depth limit exceeded",
+            DFDLErrorKind::ImplementationLimit,
+            "Implementation Limit: expression evaluation depth limit exceeded",
         ));
     }
 
@@ -644,8 +660,8 @@ fn eval_expr_ebv(
             // Re-check recursion budget after `unwrap_node_target` in case `if` conditions nested deeply.
             if ctx.depth >= MAX_EVAL_DEPTH {
                 return Err(DFDLError::new_static(
-                    DFDLErrorKind::ExpressionError,
-                    "Expression evaluation depth limit exceeded",
+                    DFDLErrorKind::ImplementationLimit,
+                    "Implementation Limit: expression evaluation depth limit exceeded",
                 ));
             }
             // Normalize the path against `ctx.current_path` and collect all matching infoset nodes.
@@ -870,6 +886,14 @@ fn eval_expr_fn_call<'a>(
     let (ns, resolved_uri) = resolve_fn_target(name, ctx.in_scope_namespaces, active_registry);
 
     match (ns, name.local_name.as_str()) {
+        // Reject all `dfdlx:*` / extension functions at runtime when `disallow_extensions` is set (`AUD-H05`).
+        (FnNamespace::Dfdlx, _) if ctx.disallow_extensions => {
+            let msg = alloc::format!(
+                "Schema Definition Error: Extension function '{}' is disallowed when disallow_extensions is enabled",
+                name.local_name
+            );
+            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+        }
         // Standard `fn:trace` is explicitly unsupported in DFDL 1.0; users must use `dfdlx:trace`.
         (FnNamespace::Fn, "trace") => {
             return Err(DFDLError::new_static(
@@ -1641,6 +1665,43 @@ pub fn eval_property_or_literal(text: &str, ctx: &mut ExprContext) -> alloc::str
     }
 }
 
+/// Lazily evaluates a variable's retained `default_expr` when its root instance is `Undefined`
+/// (e.g., invalidated after `set_external_variable` or deferred for an un-defaulted external var) (`AUD-H07`).
+fn try_eval_lazy_var_default_slot(
+    vmap: &dfdl_core::expr::variables::VariableMap,
+    slot: usize,
+    ctx: &mut ExprContext,
+) -> DFDLResult<Option<DfdlValue>> {
+    use dfdl_core::expr::variables::VariableState;
+    let Some(var) = vmap.variables.get(slot) else {
+        return Ok(None);
+    };
+    if var.state.get() != VariableState::Undefined || var.instance_stack.len() != 1 {
+        return Ok(None);
+    }
+    let Some((ref ast, ref ns)) = var.default_expr else {
+        return Ok(None);
+    };
+    // Guard against circular lazy defaults using `VariableState::Evaluating`.
+    var.state.set(VariableState::Evaluating);
+    let mut sub_ctx = ctx.derive_for_path(ctx.current_path);
+    if !ns.is_empty() {
+        sub_ctx.in_scope_namespaces = ns;
+    }
+    let eval_res = eval_expr(ast, &mut sub_ctx);
+    var.state.set(VariableState::Undefined);
+    let val = eval_res?;
+    let coerced = var.var_type.coerce_value(&val).ok_or_else(|| {
+        let msg = alloc::format!(
+            "Schema Definition Error: Unable to convert lazy variable default '{}' to type {:?}",
+            val,
+            var.var_type
+        );
+        DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg)
+    })?;
+    Ok(Some(coerced))
+}
+
 /// Resolves and reads a DFDL variable reference (`$var` or `$prefix:var`) from `ctx`.
 ///
 /// Lookup precedence:
@@ -1672,7 +1733,7 @@ pub fn eval_property_or_literal(text: &str, ctx: &mut ExprContext) -> alloc::str
 /// # Normative References
 /// - [DFDL 1.0 §7.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570085) (Pre-defined and User Variables)
 /// - [DFDL 1.0 §18.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570220) (Variable References)
-fn lookup_variable(name: &QName, ctx: &ExprContext) -> DFDLResult<DfdlValue> {
+fn lookup_variable(name: &QName, ctx: &mut ExprContext) -> DFDLResult<DfdlValue> {
     // Resolve lexical prefixes / default namespace into a canonical QName first so unbound
     // prefixes fail immediately with `SchemaDefinition` before checking variable maps.
     let (resolved_qname, has_explicit_ns_or_default) =
@@ -1689,6 +1750,12 @@ fn lookup_variable(name: &QName, ctx: &ExprContext) -> DFDLResult<DfdlValue> {
     }
     // Consult the schema's `VariableMap` if one is attached to the evaluation context.
     if let Some(vmap) = ctx.variable_map {
+        // Lazy evaluation for defaults invalidated by external overrides (`AUD-H07`).
+        if let Some(slot) = vmap.find_var_index_by_qname(&resolved_qname) {
+            if let Some(val) = try_eval_lazy_var_default_slot(vmap, slot, ctx)? {
+                return Ok(val);
+            }
+        }
         // Primary QName lookup against the schema's `VariableMap`.
         match vmap.get_variable_validated_qname(&resolved_qname, ctx.is_parsing) {
             Ok(val) => return Ok(val),

@@ -1945,6 +1945,8 @@ fn test_wave_pu35_domain6_unparser() {
                 // Built-in DFDL functions & layers only.
                 function_registry: None,
                 layer_registry: None,
+                limits: None,
+                nesting_depth: 0,
             },)
             .unwrap(),
             8
@@ -1974,6 +1976,8 @@ fn test_wave_pu35_domain6_unparser() {
                 in_scope_namespaces: &[],
                 function_registry: None,
                 layer_registry: None,
+                limits: None,
+                nesting_depth: 0,
             },)
             .unwrap(),
             24

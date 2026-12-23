@@ -291,6 +291,12 @@ pub trait ByteSink {
     /// # Errors
     /// Returns an error if `pos` is unaligned or exceeds the currently written extent.
     fn set_position(&mut self, pos: BitOffset) -> DFDLResult<()>;
+
+    /// Returns the optional maximum output byte cap enforced by this sink, if any (`AUD-M10`).
+    #[inline]
+    fn max_bytes(&self) -> Option<usize> {
+        None
+    }
 }
 
 /// Blanket forwarding implementation of `ByteSink` for mutable references,
@@ -322,6 +328,11 @@ impl<T: ByteSink + ?Sized> ByteSink for &mut T {
     fn set_position(&mut self, pos: BitOffset) -> DFDLResult<()> {
         // Truncate/rewind the underlying sink to `pos`.
         (**self).set_position(pos)
+    }
+
+    #[inline]
+    fn max_bytes(&self) -> Option<usize> {
+        (**self).max_bytes()
     }
 }
 

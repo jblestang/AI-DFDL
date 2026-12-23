@@ -2,6 +2,7 @@
 name = "dfdl-expression"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.98.1"
 publish = false
 authors = ["DFDL Engine Developers"]
 description = "DFDL 1.0 §18 / XPath 2.0 expression evaluator, built-in function library, and UDF registry"

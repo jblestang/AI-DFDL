@@ -1998,3 +1998,31 @@ fn test_aud03_read_file_bounded_enforces_limit() {
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// `AUD-H20`: `FilesystemResolver::read_if_contained` rejects oversized includes and path escapes.
+#[test]
+fn test_aud_h20_filesystem_resolver_bounded_and_contained() {
+    let dir = unique_temp_dir("aud_h20_resolver");
+    let root_schema = dir.join("root.xsd");
+    let small_inc = dir.join("small.xsd");
+    let big_inc = dir.join("big.xsd");
+    fs::write(&root_schema, b"<xs:schema/>").unwrap();
+    fs::write(&small_inc, b"abcd").unwrap();
+    fs::write(&big_inc, b"0123456789").unwrap();
+
+    let mut resolver = FilesystemResolver::for_schema_file(&root_schema);
+    resolver.max_schema_bytes = 6;
+    assert_eq!(
+        resolver.read_if_contained(&small_inc).as_deref(),
+        Some("abcd")
+    );
+    assert!(resolver.read_if_contained(&big_inc).is_none());
+
+    let outside = unique_temp_dir("aud_h20_outside");
+    let ext = outside.join("ext.xsd");
+    fs::write(&ext, b"x").unwrap();
+    assert!(resolver.read_if_contained(&ext).is_none());
+
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&outside);
+}

@@ -2,6 +2,7 @@
 name = "dfdl-example"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.98.1"
 publish = false
 authors = ["DFDL Engine Developers"]
 description = "DFDL examples and Eurocontrol ASTERIX parsing, validation, and XML dump"

@@ -125,6 +125,10 @@ pub struct MeasurementRequest<'a> {
     pub function_registry: Option<&'a registry::FunctionRegistry>,
     /// Optional DFDL layer transform registry for layered sequences.
     pub layer_registry: Option<&'a dfdl_core::kernel::layer::LayerRegistry>,
+    /// Optional caller `ResourceLimits` propagated into speculative measurement sub-engines (`AUD-H08`).
+    pub limits: Option<dfdl_types::limits::ResourceLimits>,
+    /// Current unparser recursion nesting depth when invoking measurement (`AUD-H08`).
+    pub nesting_depth: usize,
 }
 
 /// Dependency-inversion hook allowing `dfdl-unparser` (or another length engine) to supply
@@ -256,6 +260,14 @@ pub struct ExprContext<'a> {
     pub layer_registry: Option<&'a dfdl_core::kernel::layer::LayerRegistry>,
     /// Maximum abstract evaluation steps allowed before raising `ImplementationLimit`.
     pub max_work: usize,
+    /// Optional caller `ResourceLimits` propagated into speculative unparser measurement (`AUD-H08`).
+    pub limits: Option<dfdl_types::limits::ResourceLimits>,
+    /// Active engine nesting depth propagated into speculative unparser measurement (`AUD-H08`).
+    pub nesting_depth: usize,
+    /// Whether proprietary `dfdlx:*` / `daf:*` extension functions are rejected at runtime (`AUD-H05`).
+    pub disallow_extensions: bool,
+    /// Whether `xs:dateTime($str)` truncates fractional seconds to milliseconds (`AUD-H19`).
+    pub truncate_datetime_to_millis: bool,
     /// Owned step counter used by the root `ExprContext` when no parent counter is shared.
     owned_work_used: core::cell::Cell<usize>,
     /// Shared step counter borrowed from an ancestor `ExprContext` across `derive_for_path`.
@@ -313,6 +325,10 @@ impl<'a> ExprContext<'a> {
             function_registry: None,
             layer_registry: None,
             max_work: dfdl_types::limits::ResourceLimits::default().max_expression_work,
+            limits: None,
+            nesting_depth: 0,
+            disallow_extensions: false,
+            truncate_datetime_to_millis: false,
             owned_work_used: core::cell::Cell::new(0),
             shared_work_used: None,
         }
@@ -366,6 +382,10 @@ impl<'a> ExprContext<'a> {
             function_registry: None,
             layer_registry: None,
             max_work: dfdl_types::limits::ResourceLimits::default().max_expression_work,
+            limits: None,
+            nesting_depth: 0,
+            disallow_extensions: false,
+            truncate_datetime_to_millis: false,
             owned_work_used: core::cell::Cell::new(0),
             shared_work_used: None,
         }
@@ -378,6 +398,36 @@ impl<'a> ExprContext<'a> {
     #[must_use]
     pub fn with_max_work(mut self, max_work: usize) -> Self {
         self.max_work = max_work;
+        self
+    }
+
+    /// Propagates caller `ResourceLimits` and active nesting depth into measurement sub-engines (`AUD-H08`).
+    #[inline]
+    #[must_use]
+    pub fn with_limits_and_depth(
+        mut self,
+        limits: dfdl_types::limits::ResourceLimits,
+        nesting_depth: usize,
+    ) -> Self {
+        self.max_work = limits.max_expression_work;
+        self.limits = Some(limits);
+        self.nesting_depth = nesting_depth;
+        self
+    }
+
+    /// Enables or disables rejection of proprietary `dfdlx:*`/`daf:*` extension functions at runtime (`AUD-H05`).
+    #[inline]
+    #[must_use]
+    pub fn with_disallow_extensions(mut self, disallow: bool) -> Self {
+        self.disallow_extensions = disallow;
+        self
+    }
+
+    /// Configures whether `xs:dateTime($str)` truncates fractional seconds to milliseconds (`AUD-H19`).
+    #[inline]
+    #[must_use]
+    pub fn with_truncate_datetime_to_millis(mut self, truncate: bool) -> Self {
+        self.truncate_datetime_to_millis = truncate;
         self
     }
 
@@ -394,15 +444,15 @@ impl<'a> ExprContext<'a> {
         self.active_work_cell().get()
     }
 
-    /// Charges one abstract evaluation step against the shared work budget.
+    /// Charges `steps` abstract evaluation steps against the shared work budget.
     ///
     /// # Errors
     ///
     /// Returns `DFDLErrorKind::ImplementationLimit` when cumulative steps exceed `self.max_work`.
     #[inline]
-    pub(crate) fn charge_work(&self) -> DFDLResult<()> {
+    pub(crate) fn charge_work_n(&self, steps: usize) -> DFDLResult<()> {
         let cell = self.active_work_cell();
-        let next = cell.get().saturating_add(1);
+        let next = cell.get().saturating_add(steps);
         cell.set(next);
         if next > self.max_work {
             return Err(dfdl_types::error::DFDLError::new_static(
@@ -411,6 +461,16 @@ impl<'a> ExprContext<'a> {
             ));
         }
         Ok(())
+    }
+
+    /// Charges one abstract evaluation step against the shared work budget.
+    ///
+    /// # Errors
+    ///
+    /// Returns `DFDLErrorKind::ImplementationLimit` when cumulative steps exceed `self.max_work`.
+    #[inline]
+    pub(crate) fn charge_work(&self) -> DFDLResult<()> {
+        self.charge_work_n(1)
     }
 
     /// Attaches the active schema term `NodeId` for lazy `dfdl:property($propertyName)` evaluation.
@@ -529,6 +589,10 @@ impl<'a> ExprContext<'a> {
             function_registry: self.function_registry,
             layer_registry: self.layer_registry,
             max_work: self.max_work,
+            limits: self.limits,
+            nesting_depth: self.nesting_depth,
+            disallow_extensions: self.disallow_extensions,
+            truncate_datetime_to_millis: self.truncate_datetime_to_millis,
             owned_work_used: core::cell::Cell::new(0),
             // Charge all child/predicate evaluations against the root context's counter.
             shared_work_used: Some(self.active_work_cell()),
@@ -957,22 +1021,27 @@ impl<'a> ExprContext<'a> {
         path: &InfosetPath,
     ) -> DFDLResult<alloc::vec::Vec<&'a InfosetElement>> {
         // Delegate in `Sequence` lookup mode to `doc` first, then `builder`.
-        if let Some(doc) = self.doc {
+        let res = if let Some(doc) = self.doc {
             doc.find_elements_sequence(
                 path,
                 self.unqualified_path_step_policy,
                 self.in_scope_namespaces,
-            )
+            )?
         } else if let Some(builder) = self.builder {
             builder.find_elements_sequence(
                 path,
                 self.unqualified_path_step_policy,
                 self.in_scope_namespaces,
-            )
+            )?
         } else {
             // Return an empty node sequence when no Infoset tree is present.
-            Ok(alloc::vec::Vec::new())
+            return Ok(alloc::vec::Vec::new());
+        };
+        // Charge proportional work for large sequence scans (`AUD-H06`).
+        if res.len() >= 64 {
+            self.charge_work_n(res.len() / 64)?;
         }
+        Ok(res)
     }
 
     /// Resolves a single element using an explicit 1-based array occurrence index.

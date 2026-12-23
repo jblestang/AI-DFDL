@@ -1443,7 +1443,8 @@ impl<'a> TdmlParserState<'a> {
             "http://example.com"
         };
         // Normalize Pass-1 whitespace char refs in attributes so Pass-2 parsing matches standalone schemas.
-        let decoded_inner = decode_pass1_attr_ws_char_refs(inner_slice);
+        let decoded_inner =
+            wrap_bare_top_level_dfdl_annotations(&decode_pass1_attr_ws_char_refs(inner_slice));
         // Assemble the self-contained `<xs:schema>` document with standard DFDL/XSD/Daffodil namespaces
         // (`xs`, `xsd`, `dfdl`, `ex`, `tns`, `tdml`, `dfdlx`, `daf`), resolved `xmlns`, and `extra_ns`.
         let wrapped = format!(
@@ -1638,4 +1639,112 @@ pub(super) fn resolve_external_file_string(
     }
     // Direct path fallback (e.g., relative to current working directory).
     read_xml_file_to_string(std::path::Path::new(rel)).ok()
+}
+
+/// Wraps bare top-level `<dfdl:format>`, `<dfdl:defineFormat>`, `<dfdl:defineVariable>`, and
+/// `<dfdl:defineEscapeScheme>` direct children inside `<tdml:defineSchema>` with standard
+/// `<xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">...</xs:appinfo></xs:annotation>`
+/// so `TDML_STRICT_PROPS=1` measures genuine property conformance rather than TDML shorthand (`AUD-H18`).
+fn wrap_bare_top_level_dfdl_annotations(inner: &str) -> String {
+    let bytes = inner.as_bytes();
+    let mut out = String::with_capacity(inner.len());
+    let mut i = 0usize;
+    let mut depth = 0usize;
+    let mut wrapping_tag: Option<&str> = None;
+
+    let is_bare_dfdl_tag = |name: &str| {
+        matches!(
+            name,
+            "dfdl:format" | "dfdl:defineFormat" | "dfdl:defineVariable" | "dfdl:defineEscapeScheme"
+        )
+    };
+
+    while i < bytes.len() {
+        let Some(rel_lt) = inner.get(i..).and_then(|s| s.find('<')) else {
+            out.push_str(inner.get(i..).unwrap_or(""));
+            break;
+        };
+        let lt = i.saturating_add(rel_lt);
+        out.push_str(inner.get(i..lt).unwrap_or(""));
+        let rest = inner.get(lt..).unwrap_or("");
+        if rest.starts_with("<!--") {
+            let end = rest
+                .find("-->")
+                .map(|p| lt.saturating_add(p).saturating_add(3))
+                .unwrap_or(bytes.len());
+            out.push_str(inner.get(lt..end).unwrap_or(""));
+            i = end;
+            continue;
+        }
+        if rest.starts_with("<![CDATA[") {
+            let end = rest
+                .find("]]>")
+                .map(|p| lt.saturating_add(p).saturating_add(3))
+                .unwrap_or(bytes.len());
+            out.push_str(inner.get(lt..end).unwrap_or(""));
+            i = end;
+            continue;
+        }
+        if rest.starts_with("<?") {
+            let end = rest
+                .find("?>")
+                .map(|p| lt.saturating_add(p).saturating_add(2))
+                .unwrap_or(bytes.len());
+            out.push_str(inner.get(lt..end).unwrap_or(""));
+            i = end;
+            continue;
+        }
+        // Scan to matching '>' honoring quoted attribute values.
+        let mut j = lt.saturating_add(1);
+        let mut quote: Option<u8> = None;
+        while j < bytes.len() {
+            let Some(&b) = bytes.get(j) else {
+                break;
+            };
+            match quote {
+                Some(q) if b == q => quote = None,
+                Some(_) => {}
+                None if b == b'"' || b == b'\'' => quote = Some(b),
+                None if b == b'>' => break,
+                None => {}
+            }
+            j = j.saturating_add(1);
+        }
+        let end = j.saturating_add(1).min(bytes.len());
+        let tag_slice = inner.get(lt..end).unwrap_or("");
+        let is_close = tag_slice.starts_with("</");
+        let is_self_close = !is_close && tag_slice.trim_end().ends_with("/>");
+        let name_start = if is_close { 2 } else { 1 };
+        let tag_name = tag_slice
+            .get(name_start..)
+            .unwrap_or("")
+            .split(|c: char| c.is_whitespace() || c == '/' || c == '>')
+            .next()
+            .unwrap_or("");
+
+        if is_close {
+            depth = depth.saturating_sub(1);
+            out.push_str(tag_slice);
+            if depth == 0 && wrapping_tag == Some(tag_name) {
+                out.push_str("</xs:appinfo></xs:annotation>");
+                wrapping_tag = None;
+            }
+        } else if depth == 0 && is_bare_dfdl_tag(tag_name) {
+            out.push_str(r#"<xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">"#);
+            out.push_str(tag_slice);
+            if is_self_close {
+                out.push_str("</xs:appinfo></xs:annotation>");
+            } else {
+                wrapping_tag = Some(tag_name);
+                depth = depth.saturating_add(1);
+            }
+        } else {
+            out.push_str(tag_slice);
+            if !is_self_close {
+                depth = depth.saturating_add(1);
+            }
+        }
+        i = end;
+    }
+    out
 }

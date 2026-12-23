@@ -1046,16 +1046,25 @@ fn parse_path_from_pair_at(
                 }
             }
 
-            // Normalize redundant node tests on `parent::` (`parent::.`, `parent::..`) and `self::` (`self::.`).
+            // Reject invalid abbreviated node tests `parent::.`, `parent::..`, and `self::.` (`AUD-M06`).
             if axis == PathAxis::Parent
-                && (step_node_empty
-                    || target == StepTarget::ParentNode
-                    || target == StepTarget::SelfNode)
+                && (target == StepTarget::ParentNode || target == StepTarget::SelfNode)
             {
+                return Err(DFDLError::new_static(
+                    DFDLErrorKind::SchemaDefinition,
+                    "Schema Definition Error: Invalid abbreviated step after 'parent::' axis",
+                ));
+            }
+            if axis == PathAxis::SelfAxis && target == StepTarget::SelfNode {
+                return Err(DFDLError::new_static(
+                    DFDLErrorKind::SchemaDefinition,
+                    "Schema Definition Error: Invalid abbreviated step after 'self::' axis",
+                ));
+            }
+            // Normalize bare axis steps (`parent::` / `self::`) when no node test was provided.
+            if axis == PathAxis::Parent && step_node_empty {
                 target = StepTarget::ParentNode;
-            } else if axis == PathAxis::SelfAxis
-                && (step_node_empty || target == StepTarget::SelfNode)
-            {
+            } else if axis == PathAxis::SelfAxis && step_node_empty {
                 target = StepTarget::SelfNode;
             }
 
@@ -1291,9 +1300,8 @@ mod tests {
         assert!(!p_rel.is_absolute());
         assert_eq!(&p_rel.segments()[..], &["items", "item[1]"]);
 
-        // Self axis steps
-        let p_self_dot = parse_path("self::.").unwrap();
-        assert_eq!(&p_self_dot.segments()[..], &["."]);
+        // Self axis steps: `self::.` is rejected (`AUD-M06`).
+        assert!(parse_path("self::.").is_err());
 
         let p_self_elem = parse_path("self::child").unwrap();
         assert_eq!(&p_self_elem.segments()[..], &[".(child)"]);
@@ -1477,12 +1485,9 @@ mod tests {
             }
         ));
 
-        // Axis steps variations: parent::., parent::.., self::., parent::name, self::name
-        let p_par_dot = parse_path("parent::.").unwrap();
-        assert_eq!(&p_par_dot.segments()[..], &[".."]);
-
-        let p_par_dotdot = parse_path("parent::..").unwrap();
-        assert_eq!(&p_par_dotdot.segments()[..], &[".."]);
+        // Axis steps variations: parent::., parent::.., self::. rejected (`AUD-M06`); named allowed.
+        assert!(parse_path("parent::.").is_err());
+        assert!(parse_path("parent::..").is_err());
 
         let p_par_name = parse_path("parent::item").unwrap();
         assert_eq!(&p_par_name.segments()[..], &["..(item)"]);
@@ -1497,9 +1502,8 @@ mod tests {
         let p_self_pred = parse_path("self::item[1]").unwrap();
         assert_eq!(&p_self_pred.segments()[..], &[".(item)[1]"]);
 
-        // Self::.
-        let p_self_dot = parse_path("self::.").unwrap();
-        assert_eq!(&p_self_dot.segments()[..], &["."]);
+        // Self::. rejected (`AUD-M06`).
+        assert!(parse_path("self::.").is_err());
 
         // Wildcard path step rejected per DFDL expression syntax
         assert!(parse_path("/root/*").is_err());
@@ -1536,11 +1540,9 @@ mod tests {
             }
         ));
 
-        // Parent axis with .. and .
-        let p_par_dot = parse_path("parent::..").unwrap();
-        assert_eq!(&p_par_dot.segments()[..], &[".."]);
-        let p_par_dot2 = parse_path("parent::.").unwrap();
-        assert_eq!(&p_par_dot2.segments()[..], &[".."]);
+        // Parent axis with .. and . rejected (`AUD-M06`).
+        assert!(parse_path("parent::..").is_err());
+        assert!(parse_path("parent::.").is_err());
 
         // Function call with multiple arguments and 0 arguments
         let ast_fn = parse_expr("fn:concat('a', 'b', 'c')").unwrap();
@@ -1716,15 +1718,10 @@ mod tests {
             .unwrap();
         assert!(build_unary(pair_uop, 0).is_err());
 
-        // 7. Path axis step node forms: parent::.., parent::., self::. (lines 440, 452)
-        let p_parent_dotdot = parse_path("parent::..").unwrap();
-        assert_eq!(&p_parent_dotdot.segments()[..], &[".."]);
-
-        let p_parent_dot = parse_path("parent::.").unwrap();
-        assert_eq!(&p_parent_dot.segments()[..], &[".."]);
-
-        let p_self_dot = parse_path("self::.").unwrap();
-        assert_eq!(&p_self_dot.segments()[..], &["."]);
+        // 7. Path axis step node forms: parent::.., parent::., self::. rejected (`AUD-M06`).
+        assert!(parse_path("parent::..").is_err());
+        assert!(parse_path("parent::.").is_err());
+        assert!(parse_path("self::.").is_err());
 
         // 8. Variable reference AST building (lines 348-352)
         let pair_var = DfdlPestParser::parse(Rule::var_ref, "$myVar")

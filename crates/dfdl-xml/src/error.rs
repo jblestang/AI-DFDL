@@ -87,6 +87,7 @@ impl SourceLocation {
 ///
 /// - [XML 1.0 (Fifth Edition)](https://www.w3.org/TR/xml/)
 /// - [Namespaces in XML 1.0](https://www.w3.org/TR/xml-names/)
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum XmlErrorKind {
     /// Malformed XML syntax, invalid character/entity reference, mismatched

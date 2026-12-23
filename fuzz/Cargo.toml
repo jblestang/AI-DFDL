@@ -10,8 +10,10 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 dfdl-core = { path = "../crates/dfdl-core", features = ["std"] }
+dfdl-expression = { path = "../crates/dfdl-expression", features = ["std"] }
 dfdl-infoset = { path = "../crates/dfdl-infoset", features = ["std"] }
 dfdl-io = { path = "../crates/dfdl-io", features = ["std"] }
+dfdl-jit = { path = "../crates/dfdl-jit" }
 dfdl-kernel = { path = "../crates/dfdl-kernel", features = ["std"] }
 dfdl-layers = { path = "../crates/dfdl-layers", features = ["std"] }
 dfdl-parser = { path = "../crates/dfdl-parser", features = ["std"] }
@@ -60,6 +62,27 @@ bench = false
 [[bin]]
 name = "fuzz_differential_parity"
 path = "fuzz_targets/fuzz_differential_parity.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_jit"
+path = "fuzz_targets/fuzz_jit.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_expression"
+path = "fuzz_targets/fuzz_expression.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_unparser_arbitrary"
+path = "fuzz_targets/fuzz_unparser_arbitrary.rs"
 test = false
 doc = false
 bench = false

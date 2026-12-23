@@ -361,18 +361,17 @@ pub(super) fn compute_complex_element_bounds(
         return (BitLengthBounds::Exact(bits), None);
     }
 
-    // Inherit child's tight bit-length bounds only when framing is implicit/prefixed,
+    // Inherit child's tight bit-length bounds only when framing is implicit,
     // delimiter/skip-free, and alignment does not depend on the starting bit offset.
+    // `Prefixed` complex elements include a wire prefix header outside `child.bit_length` (`AUD-C04`).
     let bounds = if framing.has_no_delimiter_or_skip_framing()
         && framing.is_offset_invariant_aligned()
-        && matches!(
-            framing.content_boundary,
-            ContentBoundary::Implicit | ContentBoundary::Prefixed
-        ) {
+        && matches!(framing.content_boundary, ContentBoundary::Implicit)
+    {
         // Clean child boundary preserves exact/tight bounds directly.
         child.bit_length
     } else {
-        // Unknown padding, delimiters, skips, or dynamic alignment loosen the upper bound.
+        // Unknown padding, delimiters, skips, prefix headers, or dynamic alignment loosen the upper bound.
         BitLengthBounds::Range {
             min: child.bit_length.min_bits(),
             max: None,

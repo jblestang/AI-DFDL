@@ -1668,8 +1668,8 @@ fn test_eval_expr_ast_all_variants_and_depth_limit() {
     ctx.depth = MAX_EVAL_DEPTH;
     // Act: even a trivial literal fails when the depth ceiling is reached.
     let depth_err = eval_expr(&ExprAst::Literal(DfdlValue::Int(1)), &mut ctx).unwrap_err();
-    // Assert: error kind is `ExpressionError`.
-    assert_eq!(depth_err.kind, DFDLErrorKind::ExpressionError);
+    // Assert: error kind is fatal `ImplementationLimit` (`AUD-H06`).
+    assert_eq!(depth_err.kind, DFDLErrorKind::ImplementationLimit);
     // Verify error message explicitly identifies the recursion depth limit.
     assert!(depth_err.message.as_str().contains("depth limit"));
     // Reset recursion depth before continuing with AST variant checks.

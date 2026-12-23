@@ -361,7 +361,23 @@ impl<'a> HybridRuntime<'a> {
         let root_id = self.schema.root_element_id();
         // Fast path: root is JIT-compiled, flat-doc eligible, and wire input matches fixed record width.
         if let Some(Some(compiled)) = self.subtrees.get(root_id.0 as usize) {
-            if compiled.direct_doc_eligible && input.len() == compiled.decoder.min_wire_bytes() {
+            let max_occ_ok = self
+                .schema
+                .max_occurs_bounds()
+                .is_none_or(|cap| compiled.decoder.arrays().iter().all(|a| a.count <= cap));
+            let max_hex_ok =
+                self.schema
+                    .max_hex_binary_length_in_bytes()
+                    .is_none_or(|cap| {
+                        compiled.decoder.fields().iter().all(|f| {
+                            f.simple_type != DfdlSimpleType::HexBinary || f.dst_size <= cap
+                        })
+                    });
+            if compiled.direct_doc_eligible
+                && max_occ_ok
+                && max_hex_ok
+                && input.len() == compiled.decoder.min_wire_bytes()
+            {
                 if let Some(doc) =
                     try_jit_parse_flat_doc(self.schema, root_id, &compiled.decoder, input)?
                 {
@@ -450,6 +466,20 @@ fn is_direct_doc_eligible(
 ) -> bool {
     // Choice-based records carry a 4-byte discriminant header and branch variants, so they skip direct doc mode.
     if !layout.choice_branches.is_empty() {
+        return false;
+    }
+    // Require exact byte-aligned wire length so sub-byte leftover/zero-flush semantics stay exact (`AUD-H03`).
+    let total_bits = layout
+        .fields
+        .iter()
+        .map(|f| f.wire_bit_offset.saturating_add(f.wire_bit_length))
+        .chain(layout.arrays.iter().map(|a| {
+            a.wire_bit_offset
+                .saturating_add(a.count.saturating_mul(a.wire_bit_stride))
+        }))
+        .max()
+        .unwrap_or(0);
+    if !total_bits.is_multiple_of(8) {
         return false;
     }
     let Some(root_term) = schema.semantic_term(root_id) else {
@@ -915,7 +945,7 @@ fn try_jit_unparse_flat_doc(
     let root_term = schema.semantic_term(root_id)?;
     let seq_id = root_term.complex_child_id()?;
     let doc_root = doc.root.as_ref()?;
-    if doc_root.name.local_name != root_term.name.local_name {
+    if doc_root.name != root_term.name {
         return None;
     }
     let SemanticTermKind::Sequence(ref seq) = schema.semantic_term(seq_id)?.kind else {
@@ -949,7 +979,7 @@ fn try_jit_unparse_flat_doc(
             // Consume exactly `arr.count` consecutive child elements matching the array's local name.
             for idx in 0..arr.count {
                 let InfosetNode::Element(el) = children.get(cursor)?;
-                if el.name.local_name != mterm.name.local_name {
+                if el.name != mterm.name {
                     return None;
                 }
                 // Missing, nilled, or complex element states defer to the interpreter unparser.
@@ -971,7 +1001,7 @@ fn try_jit_unparse_flat_doc(
                 .filter(|f| f.name == mterm.name.local_name)?;
             // Consume a single scalar or `xs:hexBinary` child element matching the field's local name.
             let InfosetNode::Element(el) = children.get(cursor)?;
-            if el.name.local_name != mterm.name.local_name {
+            if el.name != mterm.name {
                 return None;
             }
             let ElementState::Value(ref val) = el.state else {

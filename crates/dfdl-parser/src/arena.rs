@@ -261,16 +261,31 @@ fn resolve_parent_sibling_occurs_count(
         ));
     }
     // Coerce the matched scalar `ArenaValue` to a non-negative `usize` count.
-    matched.and_then(arena_value_to_usize).ok_or_else(|| {
-        // Surface `Parse` error when the sibling exists but holds a negative or non-integral value.
-        DFDLError::new(
+    // Reject non-integer siblings with `Parse` and oversized `UnsignedLong` with `ImplementationLimit` (`AUD-M04`).
+    match matched {
+        Some(dfdl_core::infoset::ArenaValue::UnsignedLong(u)) => usize::try_from(u).map_err(|_| {
+            DFDLError::new_static(
+                DFDLErrorKind::ImplementationLimit,
+                "Implementation Limit: occursCount exceeds platform usize limit",
+            )
+        }),
+        Some(val) => arena_value_to_usize(val).ok_or_else(|| {
+            DFDLError::new(
+                DFDLErrorKind::Parse,
+                &alloc::format!(
+                    "Parse Error: Invalid negative/non-integer occursCount in '../{}'",
+                    local
+                ),
+            )
+        }),
+        None => Err(DFDLError::new(
             DFDLErrorKind::Parse,
             &alloc::format!(
                 "Parse Error: Invalid negative/non-integer occursCount in '../{}'",
                 local
             ),
-        )
-    })
+        )),
+    }
 }
 
 /// Mutable validation diagnostic collector borrowed when `ValidationMode != Off`.
@@ -880,8 +895,9 @@ impl<'a, 'v, B: ByteSource + ?Sized> DirectArenaParser<'a, 'v, B> {
                                 .position()
                                 .0
                                 .is_multiple_of(fb.required_alignment_bits)
+                            && self.arena_parse_fixed_binary_seq(fb, arena)?
                         {
-                            return self.arena_parse_fixed_binary_seq(fb, arena);
+                            return Ok(());
                         }
                     }
                 }
@@ -1614,8 +1630,19 @@ impl<'a, 'v, B: ByteSource + ?Sized> DirectArenaParser<'a, 'v, B> {
                 explicit_bits: Some(bits),
                 ..
             } => {
-                // Eligibility enforces `bits % 8 == 0 && bits > 0`; stream raw bytes into slab.
+                // Eligibility enforces `bits % 8 == 0 && bits > 0`; enforce hexBinary size limit (`AUD-H02`).
                 let nbytes = bits / 8;
+                if let Some(max_hex) = self.schema.max_hex_binary_length_in_bytes() {
+                    if nbytes > max_hex {
+                        return Err(DFDLError::new(
+                            DFDLErrorKind::Parse,
+                            &alloc::format!(
+                                "Parse Error: xs:hexBinary length ({}) exceeds maximum allowed length of {} bytes",
+                                nbytes, max_hex
+                            ),
+                        ));
+                    }
+                }
                 // Copy raw binary octets directly into `arena`'s byte slab without a `Vec<u8>`.
                 let span = self.arena_read_bytes_to_slab(nbytes, arena)?;
                 Ok((ArenaValue::HexBinary(span), bits))
@@ -1628,29 +1655,26 @@ impl<'a, 'v, B: ByteSource + ?Sized> DirectArenaParser<'a, 'v, B> {
                 // Eligibility enforces byte-multiple fixed ASCII length; resolve optional pad byte.
                 let nbytes = bits / 8;
                 let tf = term.text_format(self.schema);
-                // Extract single-byte pad char and string justification when `PadChar` trimming is active.
-                let (trim_pad_byte, justification) = match tf {
-                    Some(t) => (
-                        // Decode single-byte ASCII pad spec (literal, `%SP;`, `%#rXX;`) when trimming.
-                        if trim_kind == TextTrimKind::PadChar {
-                            decode_single_ascii_pad_byte(&t.text_pad_char)
-                        } else {
-                            // `TextTrimKind::None` preserves all wire bytes verbatim.
-                            None
-                        },
-                        // Apply schema `dfdl:textStringJustification` (`Left`, `Right`, `Center`).
-                        t.text_string_justification,
-                    ),
-                    // Fallback defaults when no `TextFormatPlan` is attached (`' '` / left-justified).
-                    None => (
-                        if trim_kind == TextTrimKind::PadChar {
-                            // Default DFDL pad character for strings when unspecified is ASCII space.
-                            Some(b' ')
-                        } else {
-                            None
-                        },
-                        TextJustification::Left,
-                    ),
+                // Resolve single-byte pad char and trim direction from the lowered `trim_kind`
+                // (`codec_from_text_simple_type` resolves `PadChar` into `Tail | Head | Both`).
+                // Skip `decode_single_ascii_pad_byte` entirely when `TextTrimKind::None`.
+                let (trim_pad_byte, justification) = if trim_kind == TextTrimKind::None {
+                    (None, TextJustification::None)
+                } else {
+                    let pad_byte = match tf {
+                        Some(t) => decode_single_ascii_pad_byte(&t.text_pad_char),
+                        None => Some(b' '),
+                    };
+                    let just = match trim_kind {
+                        TextTrimKind::None => TextJustification::None,
+                        TextTrimKind::Tail => TextJustification::Left,
+                        TextTrimKind::Head => TextJustification::Right,
+                        TextTrimKind::Both => TextJustification::Center,
+                        TextTrimKind::PadChar => {
+                            tf.map_or(TextJustification::Left, |t| t.text_string_justification)
+                        }
+                    };
+                    (pad_byte, just)
                 };
                 // Invert `encoding_error_policy_error` into `replace_invalid` (`true` -> U+FFFD).
                 let span = self.arena_read_ascii_to_slab(
@@ -1942,7 +1966,7 @@ impl<'a, 'v, B: ByteSource + ?Sized> DirectArenaParser<'a, 'v, B> {
         &mut self,
         fb: &FixedBinarySequencePlan,
         arena: &mut InfosetArena,
-    ) -> DFDLResult<()> {
+    ) -> DFDLResult<bool> {
         // Enforce `maxOccursBounds` and `max_array_occurrences` only when any step is an array.
         if fb.has_array_steps {
             for step in &fb.steps {
@@ -1966,16 +1990,10 @@ impl<'a, 'v, B: ByteSource + ?Sized> DirectArenaParser<'a, 'v, B> {
         }
         // Ensure active bitstream bitOrder matches the fused plan (checks byte boundary on change).
         self.ensure_bit_order(fb.bit_order)?;
-        // Fail fast before mutating `arena` if fewer than `fb.total_bits` remain in the stream/limit.
+        // When fewer than `fb.total_bits` remain, fall back to member-by-member parsing so
+        // `ImplementationLimit` vs `Parse` order and final cursor position match `ParserEngine` (`AUD-M04`).
         if self.reader.available_bits() < fb.total_bits {
-            return Err(DFDLError::new(
-                DFDLErrorKind::Parse,
-                &alloc::format!(
-                    "Parse Error: Insufficient bits in data. Needed {} bit(s) for fixed-binary sequence but only {} available",
-                    fb.total_bits,
-                    self.reader.available_bits()
-                ),
-            ));
+            return Ok(false);
         }
 
         // Record entry into the fused fixed-binary path for parity/benchmark telemetry.
@@ -2234,7 +2252,7 @@ impl<'a, 'v, B: ByteSource + ?Sized> DirectArenaParser<'a, 'v, B> {
                     if let Some(err) = slice_err {
                         return Err(err);
                     }
-                    return Ok(());
+                    return Ok(true);
                 }
             }
         }
@@ -2394,7 +2412,7 @@ impl<'a, 'v, B: ByteSource + ?Sized> DirectArenaParser<'a, 'v, B> {
                 )?;
             }
         }
-        Ok(())
+        Ok(true)
     }
 }
 

@@ -1244,7 +1244,9 @@ fn check_simple_codec(
         }
         // IEEE-754 single (`xs:float`, 32-bit) and double (`xs:double`, 64-bit) binary floats.
         PhysicalCodecPlan::BinaryFloat {
+            is_double,
             float_rep,
+            explicit_bits,
             dynamic_length,
             bit_order,
             byte_order,
@@ -1255,6 +1257,16 @@ fn check_simple_codec(
                 || *dynamic_length
                 || !byte_order.is_static()
             {
+                state.push_reason(
+                    term.id,
+                    label,
+                    UnsupportedReason::UnsupportedSimpleType(simple_type),
+                );
+                return false;
+            }
+            // Require exact IEEE bit width (32 for `xs:float`, 64 for `xs:double`) (`AUD-H04`).
+            let req_bits = if *is_double { 64 } else { 32 };
+            if explicit_bits.is_some_and(|b| b != req_bits) {
                 state.push_reason(
                     term.id,
                     label,
@@ -1403,8 +1415,13 @@ fn check_simple_codec(
                 );
                 return false;
             }
-            // Reject text-represented `repType` wrappers.
-            if framing.representation != Representation::Binary {
+            // Reject text-represented `repType` wrappers and non-integer wire codecs (`AUD-H04`).
+            if framing.representation != Representation::Binary
+                || !matches!(
+                    wire_plan.as_ref(),
+                    PhysicalCodecPlan::BinaryStandardInt { .. }
+                )
+            {
                 state.push_reason(term.id, label, UnsupportedReason::NonBinaryRepresentation);
                 return false;
             }
@@ -1501,8 +1518,11 @@ fn check_choice_dispatch_validator(
             if *is_constant_dispatch_key {
                 return false;
             }
-            // Validator compares dispatch tags as parsed `i128` integers; reject non-numeric keys.
-            if !exact_keys.keys().all(|k| k.trim().parse::<i128>().is_ok()) {
+            // Validator compares dispatch tags as canonical `i128` integers; reject non-canonical keys (`AUD-H04`).
+            if !exact_keys.keys().all(|k| {
+                let t = k.trim();
+                t.parse::<i128>().is_ok_and(|v| alloc::format!("{v}") == t)
+            }) {
                 return false;
             }
             // Fast lookahead dispatch needs no AST path traversal at runtime.
@@ -1510,8 +1530,7 @@ fn check_choice_dispatch_validator(
                 return true;
             }
             // Otherwise require a fully parsed `ChoiceDispatchKey` expression referencing exactly
-            // one previously parsed single-target infoset node (no forward/unknown/unparsed deps).
-            // Locate the lowered `ExprOrigin::ChoiceDispatchKey` entry for this choice term.
+            // one previously parsed single-target integer infoset node (`AUD-H04`).
             state
                 .schema
                 .expr_plan(term_id)
@@ -1521,8 +1540,24 @@ fn check_choice_dispatch_validator(
                 .find(|entry| entry.origin == ExprOrigin::ChoiceDispatchKey)
                 .is_some_and(|entry| {
                     let deps = &entry.deps;
+                    let target_is_int = deps
+                        .path_refs
+                        .first()
+                        .and_then(|pr| pr.target_nodes.first().copied())
+                        .and_then(|nid| state.schema.semantic_term(nid))
+                        .is_some_and(|t| match &t.kind {
+                            SemanticTermKind::SimpleElement { codec, .. } => match codec {
+                                PhysicalCodecPlan::BinaryStandardInt { .. } => true,
+                                PhysicalCodecPlan::RepType { wire_plan, .. } => matches!(
+                                    wire_plan.as_ref(),
+                                    PhysicalCodecPlan::BinaryStandardInt { .. }
+                                ),
+                                _ => false,
+                            },
+                            _ => false,
+                        });
                     // Verify static analyzability: parsed AST, backward-only dependency, zero
-                    // unknown/unparsed subexpressions, and unambiguous single-target path reference.
+                    // unknown/unparsed subexpressions, and unambiguous single-target integer reference.
                     entry.parsed
                         && !deps.has_forward_path_dep
                         && !deps.has_unknown_path_dep
@@ -1532,6 +1567,7 @@ fn check_choice_dispatch_validator(
                             .path_refs
                             .first()
                             .is_some_and(|pr| pr.target_nodes.len() == 1)
+                        && target_is_int
                         && entry.ast.as_ref().is_some_and(is_direct_dispatch_key_ast)
                 })
         }

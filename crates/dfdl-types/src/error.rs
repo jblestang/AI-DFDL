@@ -42,6 +42,7 @@ use crate::types::SourceLocation;
 ///
 /// Represented as `u8` for compact storage inside diagnostic structs and fast
 /// equality matching in expression, schema-compiler, and codec error handlers.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum DFDLErrorCode {
@@ -490,6 +491,7 @@ impl From<dfdl_xml::XmlError> for DFDLError {
             }
             dfdl_xml::XmlErrorKind::LimitExceeded => DFDLErrorKind::ImplementationLimit,
             dfdl_xml::XmlErrorKind::InternalInvariant => DFDLErrorKind::InternalInvariant,
+            _ => DFDLErrorKind::Parse,
         };
         // Preserve static vs heap-allocated message variants across the crate boundary.
         let message = match err.message {

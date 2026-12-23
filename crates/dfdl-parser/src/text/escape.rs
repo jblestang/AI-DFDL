@@ -1778,14 +1778,13 @@ impl<'a> ParserEngine<'a> {
                         // for UTF-8, consume a full variable-length scalar (`read_utf8_char_bytes`)
                         // rather than a single byte so multi-byte characters are not split.
                         if self.reader.available_bits() >= unit_bits {
-                            if is_utf8 {
-                                self.read_utf8_char_bytes(bytes, None)?;
-                            } else {
-                                for _ in 0..unit_bytes {
-                                    let b = self.reader.read_bits(8)? as u8;
-                                    try_push(bytes, b)?;
-                                }
-                            }
+                            self.read_one_delimited_char_unit(
+                                is_utf8,
+                                utf16_var,
+                                is_utf16_be,
+                                unit_bytes,
+                                bytes,
+                            )?;
                             continue;
                         } else {
                             // Dangling `ec` before EOF / incomplete unit: stop scanning.

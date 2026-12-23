@@ -700,7 +700,8 @@ fn test_choice_bounds_and_unknown_tag_codes_and_br_table() {
     // heterogeneous branch lengths (branch 0 = 2 bytes, branch 4 = 9 bytes).
     let xsd = r#"<?xml version="1.0" encoding="UTF-8"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
-           xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+           xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/"
+           xmlns:dfdlx="http://www.ogf.org/dfdl/dfdl-1.0/extensions">
     <dfdl:format byteOrder="bigEndian" alignment="1" representation="binary"
                  lengthUnits="bytes" encoding="UTF-8" lengthKind="explicit"/>
     <xs:element name="ChoiceMsg">
@@ -708,7 +709,7 @@ fn test_choice_bounds_and_unknown_tag_codes_and_br_table() {
             <xs:sequence>
                 <xs:element name="body">
                     <xs:complexType>
-                        <xs:choice>
+                        <xs:choice dfdl:choiceDispatchKey="{ xs:string(dfdlx:lookAhead(0, 8)) }">
                             <xs:element name="b0" dfdl:choiceBranchKey="0">
                                 <xs:complexType>
                                     <xs:sequence>
@@ -830,13 +831,14 @@ fn test_choice_bounds_and_unknown_tag_codes_and_br_table() {
     // Sparse keys (`10`, `20`) bypass `br_table` and emit sequential compare-and-branch checks.
     let xsd_nonzero = r#"<?xml version="1.0" encoding="UTF-8"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
-           xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+           xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/"
+           xmlns:dfdlx="http://www.ogf.org/dfdl/dfdl-1.0/extensions">
     <dfdl:format byteOrder="bigEndian" alignment="1" representation="binary"
                  lengthUnits="bytes" encoding="UTF-8" lengthKind="explicit"/>
     <xs:element name="TagCheck">
         <xs:complexType>
             <xs:sequence>
-                <xs:choice>
+                <xs:choice dfdl:choiceDispatchKey="{ xs:string(dfdlx:lookAhead(0, 8)) }">
                     <xs:element name="a" type="xs:unsignedShort" dfdl:length="2" dfdl:choiceBranchKey="10"/>
                     <xs:element name="b" type="xs:unsignedShort" dfdl:length="2" dfdl:choiceBranchKey="20"/>
                 </xs:choice>

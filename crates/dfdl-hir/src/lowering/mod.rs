@@ -994,6 +994,8 @@ fn tunables_from_hir(hir: &CompiledSchema) -> RuntimeTunables {
         disallow_expression_result_coercion: hir.disallow_expression_result_coercion(),
         // Preserve opt-in `xs:dateTime` millisecond truncation tunable.
         truncate_datetime_to_millis: hir.truncate_datetime_to_millis(),
+        // Preserve strict `dfdlx:*` / `daf:*` extension blocking toggle (`AUD-H05`).
+        disallow_extensions: hir.disallow_extensions(),
     }
 }
 
@@ -1026,9 +1028,9 @@ impl SemanticLowerer {
             hir.variable_map(),
             hir.unqualified_path_step_policy(),
         )?;
-        // Step 2: Verify HIR-to-SIR structural correspondence in debug/test builds, and
-        // always run SIR-level semantic validation. Release builds skip the redundant cross-IR
-        // walk once lowered plans have already been verified by debug/test/CI pipelines.
+        // Step 2: Verify self-invariants in all builds (`AUD-M13`), and full HIR-to-SIR
+        // correspondence in debug/test builds, followed by SIR-level semantic validation.
+        semantic.verify_self_invariants()?;
         #[cfg(any(debug_assertions, test))]
         verify_invariants(&semantic, hir.terms())?;
         crate::ir::validation::validate_sir_semantic_parts(&hir, &semantic)?;
@@ -1061,7 +1063,8 @@ impl SemanticLowerer {
             hir.variable_map(),
             hir.unqualified_path_step_policy(),
         )?;
-        // Step 2: Verify SIR invariants in debug/test builds and SIR semantic constraints always.
+        // Step 2: Verify self-invariants in all builds (`AUD-M13`), full cross-IR invariants in debug/test.
+        semantic.verify_self_invariants()?;
         #[cfg(any(debug_assertions, test))]
         verify_invariants(&semantic, hir.terms())?;
         crate::ir::validation::validate_sir_semantic_parts(hir, &semantic)?;
@@ -1107,7 +1110,10 @@ impl SemanticLowerer {
             Ok(s) => s,
             Err(err) => return Err((err, hir.into_warnings())),
         };
-        // Verify SIR structural invariants in debug/test builds before running semantic validation.
+        // Verify SIR self-invariants in all builds (`AUD-M13`) and cross-IR invariants in debug/test.
+        if let Err(err) = semantic.verify_self_invariants() {
+            return Err((err, hir.into_warnings()));
+        }
         #[cfg(any(debug_assertions, test))]
         if let Err(err) = verify_invariants(&semantic, hir.terms()) {
             return Err((err, hir.into_warnings()));

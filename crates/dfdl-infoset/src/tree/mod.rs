@@ -86,6 +86,13 @@ pub struct InfosetElement {
 }
 
 impl InfosetElement {
+    /// Returns `true` when this element carries `xsi:nil="true"` or `ElementState::Nil` (`AUD-M09`).
+    #[inline]
+    #[must_use]
+    pub const fn is_nil(&self) -> bool {
+        matches!(self.nil_attribute, Some(true)) || matches!(self.state, ElementState::Nil)
+    }
+
     /// Clones only this element's metadata and scalar state with an empty `children` vector.
     #[inline]
     fn clone_shallow(&self) -> Self {

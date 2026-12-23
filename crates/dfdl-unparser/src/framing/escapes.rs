@@ -90,33 +90,6 @@ impl<'a> UnparserEngine<'a> {
         Ok(decoded)
     }
 
-    /// Escapes `text` using `scheme` against all currently active enclosing delimiters.
-    ///
-    /// Convenience wrapper around `apply_escape_scheme_with_delims` with `use_active_delims = true`
-    /// and `encoding = None`.
-    ///
-    /// # Arguments
-    /// - `text`: Logical element text to escape.
-    /// - `scheme`: Compiled `dfdl:escapeScheme` definition.
-    ///
-    /// # Returns
-    /// Escaped wire text string ready for character encoding.
-    ///
-    /// # Errors
-    /// Propagates errors from evaluating escape character expressions or applying `scheme`.
-    ///
-    /// # Normative References
-    /// - [DFDL 1.0 §13.2.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570161) — Escape schemes
-    #[allow(dead_code)]
-    pub(crate) fn apply_escape_scheme(
-        &mut self,
-        text: &str,
-        scheme: &dfdl_sir::semantic::CompiledEscapeScheme,
-    ) -> DFDLResult<String> {
-        // Default to using all active enclosing delimiters without encoding-specific overrides.
-        self.apply_escape_scheme_with_delims(text, scheme, true, None)
-    }
-
     /// Evaluates dynamic escape-scheme characters and escapes `text` for unparsing.
     ///
     /// Resolves `escapeCharacter` and optional `escapeEscapeCharacter` (treating an empty dynamic

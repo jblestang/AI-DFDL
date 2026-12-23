@@ -2,6 +2,7 @@
 name = "dfdl-regex"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.98.1"
 publish = false
 authors = ["DFDL Engine Developers"]
 description = "DFDL 1.0 Section 19 regular expression engine (Java 7 ∩ ICU, UTS #18 Level 1)"

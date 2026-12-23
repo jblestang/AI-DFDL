@@ -321,6 +321,8 @@ pub struct RuntimeTunables {
     /// Defaults to `false` to preserve full XSD 1.0 / DFDL 1.0 sub-millisecond digits;
     /// enable when targeting Apache Daffodil / JVM `XMLGregorianCalendar` compatibility.
     pub truncate_datetime_to_millis: bool,
+    /// When `true`, rejects proprietary `dfdlx:*` / `daf:*` extension functions at runtime (`AUD-H05`).
+    pub disallow_extensions: bool,
 }
 
 impl Default for RuntimeTunables {
@@ -342,6 +344,8 @@ impl Default for RuntimeTunables {
             disallow_expression_result_coercion: false,
             // Preserve full sub-millisecond `xs:dateTime` precision by default.
             truncate_datetime_to_millis: false,
+            // Allow Daffodil-compatible extensions unless strict extension blocking is requested.
+            disallow_extensions: false,
         }
     }
 }

@@ -48,6 +48,7 @@
 
 use std::env;
 use std::fs::{self, File};
+use std::io::Read;
 use std::net::Ipv4Addr;
 use std::path::Path;
 use std::process::ExitCode;
@@ -348,6 +349,54 @@ fn next_arg_value(args: &mut impl Iterator<Item = String>, flag: &str) -> Result
     Ok(val)
 }
 
+/// Reads a schema file up to `max_bytes` to prevent unbounded memory allocation (`AUD-H20`).
+fn read_schema_file_bounded(path: &Path, max_bytes: usize) -> Result<String, String> {
+    let file = File::open(path)
+        .map_err(|e| format!("Error reading schema file '{}': {}", path.display(), e))?;
+    let cap = (max_bytes as u64).saturating_add(1);
+    let mut buf = Vec::new();
+    file.take(cap)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("Error reading schema file '{}': {}", path.display(), e))?;
+    if buf.len() > max_bytes {
+        return Err(format!(
+            "Error reading schema file '{}': exceeds maximum size of {} bytes",
+            path.display(),
+            max_bytes
+        ));
+    }
+    String::from_utf8(buf).map_err(|e| {
+        format!(
+            "Error decoding schema file '{}' as UTF-8: {}",
+            path.display(),
+            e
+        )
+    })
+}
+
+/// Resolves an `<xs:include>`/`<xs:import>` strictly inside `canonical_dir` with a bounded read (`AUD-H20`).
+fn resolve_schema_include_contained(
+    canonical_dir: Option<&Path>,
+    schema_dir: &Path,
+    loc: &str,
+    max_bytes: usize,
+) -> Option<String> {
+    let loc_path = Path::new(loc);
+    if loc_path.is_absolute()
+        || loc_path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return None;
+    }
+    let root = canonical_dir?;
+    let canonical = fs::canonicalize(schema_dir.join(loc_path)).ok()?;
+    if !canonical.starts_with(root) {
+        return None;
+    }
+    read_schema_file_bounded(&canonical, max_bytes).ok()
+}
+
 /// Entry point for the `dfdl-pcap-gen` CLI binary.
 ///
 /// Parses command-line options, compiles the target DFDL schema (or the built-in
@@ -575,26 +624,32 @@ fn main() -> ExitCode {
     // when omitted, compile the embedded STANAG 5602 SIMPLE schema defaulting to `SimplePacket`.
     let compiled_schema = if let Some(ref path) = schema_path {
         println!("[1/4] Loading DFDL schema from '{}'...", path);
-        // Load raw DFDL XSD source from disk; abort early on missing file or permission error.
-        let xml_content = match fs::read_to_string(Path::new(path)) {
+        let max_schema_bytes = dfdl_core::limits::ResourceLimits::default().max_schema_bytes;
+        // Load raw DFDL XSD source from disk with bounded read (`AUD-H20`).
+        let xml_content = match read_schema_file_bounded(Path::new(path), max_schema_bytes) {
             Ok(content) => content,
-            Err(e) => {
-                eprintln!("Error reading schema file '{}': {}", path, e);
+            Err(msg) => {
+                eprintln!("{}", msg);
                 return ExitCode::FAILURE;
             }
         };
         // Compile the schema XML into the semantic IR, resolving `<xs:include>`/`<xs:import>`
-        // relative to the schema file's parent directory (`AUD-017`).
+        // strictly inside the schema file's canonical parent directory (`AUD-017`, `AUD-H20`).
         let compiler = SchemaCompiler::new();
         let schema_dir = Path::new(path)
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
+        let canonical_dir = fs::canonicalize(schema_dir).ok();
         match compiler.compile_str_with_resolver_and_root(
             &xml_content,
             |loc: &str| {
-                let candidate = schema_dir.join(loc);
-                fs::read_to_string(&candidate).ok()
+                resolve_schema_include_contained(
+                    canonical_dir.as_deref(),
+                    schema_dir,
+                    loc,
+                    max_schema_bytes,
+                )
             },
             root_name.as_deref(),
         ) {
@@ -947,5 +1002,42 @@ mod tests {
         assert_eq!(parse_byte_size("infmb"), None);
         // Astronomical values exceeding `usize::MAX` after scaling must fail cleanly.
         assert_eq!(parse_byte_size("9999999999999999999gb"), None);
+    }
+
+    /// `AUD-H20`: Verifies `read_schema_file_bounded` and `resolve_schema_include_contained`
+    /// reject oversized files, parent traversal (`..`), and absolute paths.
+    #[test]
+    fn test_aud_h20_bounded_and_contained_schema_reads() {
+        let dir = std::env::temp_dir().join(format!("dfdl_pcap_gen_h20_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap_or_default();
+        let schema_path = dir.join("tiny.xsd");
+        std::fs::write(&schema_path, b"0123456789").unwrap_or_default();
+
+        assert!(super::read_schema_file_bounded(&schema_path, 16).is_ok());
+        assert!(super::read_schema_file_bounded(&schema_path, 4).is_err());
+
+        let canon = std::fs::canonicalize(&dir).ok();
+        assert!(super::resolve_schema_include_contained(
+            canon.as_deref(),
+            &dir,
+            "../etc/passwd",
+            64
+        )
+        .is_none());
+        assert!(
+            super::resolve_schema_include_contained(canon.as_deref(), &dir, "/etc/passwd", 64)
+                .is_none()
+        );
+        assert!(
+            super::resolve_schema_include_contained(canon.as_deref(), &dir, "tiny.xsd", 4)
+                .is_none()
+        );
+        assert!(
+            super::resolve_schema_include_contained(canon.as_deref(), &dir, "tiny.xsd", 64)
+                .is_some()
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

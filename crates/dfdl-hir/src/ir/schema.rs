@@ -194,6 +194,8 @@ pub struct CompiledSchema {
     disallow_expression_result_coercion: bool,
     /// Opt-in Daffodil/ICU compatibility tunable truncating `xs:dateTime` fractional seconds to millis.
     truncate_datetime_to_millis: bool,
+    /// When `true`, rejects proprietary `dfdlx:*` / `daf:*` extension functions at runtime (`AUD-H05`).
+    disallow_extensions: bool,
     /// Schema Definition Warnings (SDW) accumulated during HIR construction.
     warnings: Vec<alloc::string::String>,
     /// Optional source file path or model identifier associated with this compiled schema.
@@ -223,6 +225,8 @@ pub(crate) struct CompiledSchemaParts {
     pub disallow_expression_result_coercion: bool,
     /// When `true`, truncates parsed `xs:dateTime` fractional seconds to millisecond precision.
     pub truncate_datetime_to_millis: bool,
+    /// When `true`, rejects proprietary `dfdlx:*` / `daf:*` extension functions at runtime (`AUD-H05`).
+    pub disallow_extensions: bool,
     /// Accumulated Schema Definition Warnings emitted during schema construction.
     pub warnings: Vec<alloc::string::String>,
     /// Optional source file name or diagnostic identifier for this schema.
@@ -271,6 +275,7 @@ impl CompiledSchema {
             max_skip_length_in_bytes: parts.max_skip_length_in_bytes,
             disallow_expression_result_coercion: parts.disallow_expression_result_coercion,
             truncate_datetime_to_millis: parts.truncate_datetime_to_millis,
+            disallow_extensions: parts.disallow_extensions,
             warnings: parts.warnings,
             source_name: parts.source_name,
         })
@@ -297,6 +302,7 @@ impl CompiledSchema {
             max_skip_length_in_bytes: self.max_skip_length_in_bytes,
             disallow_expression_result_coercion: self.disallow_expression_result_coercion,
             truncate_datetime_to_millis: self.truncate_datetime_to_millis,
+            disallow_extensions: self.disallow_extensions,
             warnings: self.warnings,
             source_name: self.source_name,
         }
@@ -335,6 +341,7 @@ impl CompiledSchema {
             max_skip_length_in_bytes: dfdl_types::limits::DEFAULT_MAX_SKIP_LENGTH_IN_BYTES,
             disallow_expression_result_coercion: false,
             truncate_datetime_to_millis: false,
+            disallow_extensions: false,
             warnings: Vec::new(),
             source_name: None,
         }
@@ -474,6 +481,13 @@ impl CompiledSchema {
     #[must_use]
     pub const fn truncate_datetime_to_millis(&self) -> bool {
         self.truncate_datetime_to_millis
+    }
+
+    /// Returns `true` when proprietary `dfdlx:*` / `daf:*` extensions are disallowed (`AUD-H05`).
+    #[inline]
+    #[must_use]
+    pub const fn disallow_extensions(&self) -> bool {
+        self.disallow_extensions
     }
 
     /// Consumes this schema and returns it with diagnostic warnings filtered by `keep`.

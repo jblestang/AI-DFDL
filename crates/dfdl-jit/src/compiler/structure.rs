@@ -694,13 +694,6 @@ pub fn compile_encoder_with_options(
                     layout.fill_byte,
                 )?;
 
-                // Write the 1-byte wire choice discriminator tag at `dst[tag_bit_offset / 8]`.
-                let tag_offset = i32::try_from(branch.tag_bit_offset / 8)
-                    .map_err(|_| JitError::CompilationFailed("tag offset overflows i32".into()))?;
-                let tag_val = bcx.ins().iconst(types::I8, branch.tag_value as i64);
-                bcx.ins()
-                    .store(unaligned_mem_flags(), tag_val, dst, tag_offset);
-
                 // Build and lower the branch-specific encode plan into `dst`.
                 let plan = JitOptimizer::optimize_fields_and_arrays(
                     &branch.fields,
@@ -711,6 +704,27 @@ pub fn compile_encoder_with_options(
                 );
                 for op in &plan.ops {
                     emit_encode_op(&mut bcx, ptr_type, src, dst, op, branch.min_wire_bytes)?;
+                }
+                // Only write the static 1-byte initiator/tag when no branch field overlaps
+                // `tag_bit_offset` (`AUD-C05`): for `lookAhead(0, 8)` choices, the host field
+                // value at byte 0 is authoritative and must match `branch.tag_value`.
+                let tag_byte = branch.tag_bit_offset / 8;
+                let field_overlaps_tag = branch.fields.iter().any(|f| {
+                    let fs = f.wire_bit_offset / 8;
+                    let fe = f
+                        .wire_bit_offset
+                        .saturating_add(f.wire_bit_length)
+                        .saturating_add(7)
+                        / 8;
+                    tag_byte >= fs && tag_byte < fe
+                });
+                if !field_overlaps_tag {
+                    let tag_offset = i32::try_from(tag_byte).map_err(|_| {
+                        JitError::CompilationFailed("tag offset overflows i32".into())
+                    })?;
+                    let tag_val = bcx.ins().iconst(types::I8, branch.tag_value as i64);
+                    bcx.ins()
+                        .store(unaligned_mem_flags(), tag_val, dst, tag_offset);
                 }
                 // Return exact wire bytes serialized for this branch.
                 let branch_consumed = bcx.ins().iconst(types::I64, branch.min_wire_bytes as i64);

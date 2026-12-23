@@ -219,6 +219,12 @@ impl Layer for BoundaryMarkLayer {
         // Resolve delimiter bytes and reject payloads that already contain the boundary mark
         // (which would otherwise truncate prematurely on re-parse).
         let (mark_bytes, code_unit_bytes) = resolve_boundary_mark_bytes(ctx.variable_map, false)?;
+        if !buffer.len().is_multiple_of(code_unit_bytes) {
+            return Err(DFDLError::new_static(
+                DFDLErrorKind::Unparse,
+                "Unparse Error: boundaryMark payload length is not aligned to layerEncoding code unit width",
+            ));
+        }
         let mut offset = 0usize;
         while offset.saturating_add(mark_bytes.len()) <= buffer.len() {
             if buffer.get(offset..offset.saturating_add(mark_bytes.len()))

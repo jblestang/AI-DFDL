@@ -45,3 +45,4 @@ suite_test!(length_functions, "03_length_functions.tdml", strict: false);
 suite_test!(paths, "04_paths.tdml", strict: false);
 suite_test!(required_properties_matrix, "05_required_properties_matrix.tdml", strict: true);
 suite_test!(required_properties_to_verify, "06_required_properties_to_verify.tdml", strict: true);
+suite_test!(unparser_conformance, "07_unparser_conformance.tdml", strict: true);

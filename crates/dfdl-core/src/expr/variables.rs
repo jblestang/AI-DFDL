@@ -141,6 +141,12 @@ pub struct DfdlVariable {
     pub primitive_default: Option<DfdlValue>,
     /// Whether invocation parameters may override this variable via `set_external_variable`.
     pub external: bool,
+    /// Optional compiled `defaultValue` expression AST and namespace bindings retained for
+    /// lazy evaluation when external variables override or remain unset at compile time (`AUD-H07`).
+    pub default_expr: Option<(crate::expr::ExprAst, Vec<(String, String)>)>,
+    /// True when this variable's `default_expr` depends on an `external="true"` variable and must
+    /// be re-evaluated lazily if an external binding is set or overridden at runtime (`AUD-H07`).
+    pub default_depends_on_external: bool,
 }
 
 /// Reversible mutation record logged by `VariableMap` to support O(k) speculative parser
@@ -358,6 +364,8 @@ impl VariableMap {
                 instance_stack: alloc::vec![(init_val, Cell::new(init_state))],
                 primitive_default: v.primitive_default.clone(),
                 external: v.external,
+                default_expr: v.default_expr.clone(),
+                default_depends_on_external: v.default_depends_on_external,
             });
         }
         Self {
@@ -612,6 +620,8 @@ impl VariableMap {
                 instance_stack: alloc::vec![(current_value, Cell::new(init_state))],
                 primitive_default: prim_default,
                 external,
+                default_expr: None,
+                default_depends_on_external: false,
             });
         }
     }
@@ -1025,63 +1035,121 @@ impl VariableMap {
         let clean = name.trim_start_matches('$').trim();
         let qref = dfdl_types::types::QNameRef::parse(clean);
         let (clark_ns, prefix, local) = (qref.namespace, qref.prefix, qref.local);
-        if let Some(var) = self.variables.iter_mut().find(|v| {
-            let v_local = v
-                .name
+        // Match Clark `{ns}local`, prefixed (exact prefix first, then unambiguous unprefixed fallback
+        // for schemas storing `namespace: Some(uri), prefix: None`), or unprefixed variable name.
+        fn var_local(v: &DfdlVariable) -> &str {
+            v.name
                 .local_name
                 .split(':')
                 .next_back()
-                .unwrap_or(&v.name.local_name);
-            let local_match =
-                v_local == local || v.name.local_name == clean || v.name.local_name == name;
-            if let Some(ns_uri) = clark_ns {
-                // Clark `{ns}local` requires exact namespace URI equality (empty `{}` => None).
-                let expected_ns = (!ns_uri.is_empty()).then_some(ns_uri);
-                v_local == local && v.name.namespace.as_deref() == expected_ns
-            } else if let Some(p) = prefix {
-                // Prefixed external binding matches matching prefix or unprefixed schema entries.
-                local_match && (v.name.prefix.as_deref() == Some(p) || v.name.prefix.is_none())
-            } else {
-                // Unqualified name matches by local name.
-                local_match
-            }
-        }) {
-            // Reject external overrides on schema variables where external="false".
-            if !var.external {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
-                    &format!(
-                        "Schema Definition Error: External variable '{}' is not external (external='false')",
-                        name
-                    ),
-                ));
-            }
-            // Coerce string input to the declared simple type (e.g., Int, Boolean, String).
-            let string_val = DfdlValue::String(alloc::string::ToString::to_string(value));
-            let coerced = var.var_type.coerce_value(&string_val).ok_or_else(|| {
-                DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
-                    &format!(
-                        "Schema Definition Error: Cannot coerce external variable '{}' value '{}' to type '{}'",
-                        name,
-                        value,
-                        var.var_type.name()
-                    ),
-                )
-            })?;
-            // Override schema default_value and reset the root stack frame to Defined.
-            var.default_value = Some(coerced.clone());
-            var.current_value = Some(coerced.clone());
-            var.state.set(VariableState::Defined);
-            var.instance_stack = alloc::vec![(Some(coerced), Cell::new(VariableState::Defined))];
-            Ok(())
+                .unwrap_or(&v.name.local_name)
+        }
+        let var_matches_local = |v: &DfdlVariable| {
+            let vl = var_local(v);
+            vl == local || v.name.local_name == clean || v.name.local_name == name
+        };
+        let target_opt = if let Some(ns_uri) = clark_ns {
+            // Clark `{ns}local` requires exact namespace URI equality (empty `{}` => None).
+            let expected_ns = (!ns_uri.is_empty()).then_some(ns_uri);
+            self.variables
+                .iter()
+                .position(|v| var_local(v) == local && v.name.namespace.as_deref() == expected_ns)
+        } else if let Some(p) = prefix {
+            // Pass 1: exact prefix match (`AUD-M06`).
+            self.variables
+                .iter()
+                .position(|v| var_matches_local(v) && v.name.prefix.as_deref() == Some(p))
+                .or_else(|| {
+                    // Pass 2: strictly unambiguous fallback when the schema omitted the prefix.
+                    let mut matches = self
+                        .variables
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, v)| var_matches_local(v) && v.name.prefix.is_none());
+                    let first = matches.next().map(|(i, _)| i);
+                    if matches.next().is_none() {
+                        first
+                    } else {
+                        None
+                    }
+                })
         } else {
+            // Unqualified name prefers unnamespaced exact match (`AUD-M06`), with unambiguous
+            // backward-compatible fallback for single-namespace schemas.
+            self.variables
+                .iter()
+                .position(|v| var_matches_local(v) && v.name.namespace.is_none())
+                .or_else(|| {
+                    let mut matches = self
+                        .variables
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, v)| var_matches_local(v));
+                    let first = matches.next().map(|(i, _)| i);
+                    if matches.next().is_none() {
+                        first
+                    } else {
+                        None
+                    }
+                })
+        };
+        let Some(target_idx) = target_opt else {
             let msg = format!(
                 "Schema Definition Error: External variable '{}' is not defined in schema",
                 name
             );
-            Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg))
+            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+        };
+        let Some(var) = self.variables.get_mut(target_idx) else {
+            return Err(DFDLError::new_static(
+                DFDLErrorKind::InternalInvariant,
+                "External variable index out of bounds",
+            ));
+        };
+        // Reject external overrides on schema variables where external="false".
+        if !var.external {
+            return Err(DFDLError::new(
+                DFDLErrorKind::SchemaDefinition,
+                &format!(
+                    "Schema Definition Error: External variable '{}' is not external (external='false')",
+                    name
+                ),
+            ));
         }
+        // Coerce string input to the declared simple type (e.g., Int, Boolean, String).
+        let string_val = DfdlValue::String(alloc::string::ToString::to_string(value));
+        let coerced = var.var_type.coerce_value(&string_val).ok_or_else(|| {
+            DFDLError::new(
+                DFDLErrorKind::SchemaDefinition,
+                &format!(
+                    "Schema Definition Error: Cannot coerce external variable '{}' value '{}' to type '{}'",
+                    name,
+                    value,
+                    var.var_type.name()
+                ),
+            )
+        })?;
+        // Override schema default_value and reset the root stack frame to Defined.
+        var.default_value = Some(coerced.clone());
+        var.current_value = Some(coerced.clone());
+        var.state.set(VariableState::Defined);
+        var.instance_stack = alloc::vec![(Some(coerced), Cell::new(VariableState::Defined))];
+        // Invalidate any dependent variable's cached default so lazy evaluation recomputes it (`AUD-H07`).
+        for dep in &mut self.variables {
+            if dep.default_depends_on_external
+                && dep.default_expr.is_some()
+                && matches!(
+                    dep.state.get(),
+                    VariableState::Defined | VariableState::ReadDefault
+                )
+            {
+                dep.default_value = None;
+                dep.current_value = None;
+                dep.state.set(VariableState::Undefined);
+                dep.instance_stack = alloc::vec![(None, Cell::new(VariableState::Undefined))];
+            }
+        }
+        Ok(())
     }
 
     /// Pushes a new scoped variable instance onto `instance_stack` for `dfdl:newVariableInstance`.

@@ -1101,6 +1101,8 @@ fn measure_dynamic_element_length(
                 in_scope_namespaces: ctx.in_scope_namespaces,
                 function_registry: ctx.function_registry,
                 layer_registry: ctx.layer_registry,
+                limits: ctx.limits,
+                nesting_depth: ctx.nesting_depth,
             }) {
                 Ok(bits) => {
                     return Ok(Some(DfdlValue::Long(bits_to_requested_units(
@@ -1188,6 +1190,8 @@ fn measure_dynamic_element_length(
                     in_scope_namespaces: ctx.in_scope_namespaces,
                     function_registry: ctx.function_registry,
                     layer_registry: ctx.layer_registry,
+                    limits: ctx.limits,
+                    nesting_depth: ctx.nesting_depth,
                 };
                 // Decode rendered bytes for variable-width character counts; otherwise convert bit lengths.
                 let meas_res = if use_char_measure {

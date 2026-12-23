@@ -573,9 +573,9 @@ impl<'a> XmlReader<'a> {
                 }
             }
         }
-        // Append unshadowed ambient bindings.
+        // Append unshadowed ambient bindings (skipping `""`, already resolved by `resolve_default_ns`, `AUD-M02`).
         for &(p, u) in &self.initial_bindings {
-            if !res.iter().any(|(existing_p, _)| existing_p == p) {
+            if !p.is_empty() && !res.iter().any(|(existing_p, _)| existing_p == p) {
                 res.push((
                     alloc::string::ToString::to_string(p),
                     alloc::string::ToString::to_string(u),
@@ -609,9 +609,9 @@ impl<'a> XmlReader<'a> {
                 }
             }
         }
-        // Append unshadowed ambient bindings.
+        // Append unshadowed ambient bindings (skipping `""`, already resolved by `resolve_default_ns`, `AUD-M02`).
         for &(p, u) in &self.initial_bindings {
-            if !res.iter().any(|(existing_p, _)| *existing_p == p) {
+            if !p.is_empty() && !res.iter().any(|(existing_p, _)| *existing_p == p) {
                 res.push((p, u));
             }
         }
@@ -790,7 +790,15 @@ impl<'a> XmlReader<'a> {
     /// # Normative References
     ///
     /// - [XML 1.0 (Fifth Edition)](https://www.w3.org/TR/xml/) (Section 2.11, End-of-Line Handling)
-    fn normalize_xml_eol(slice: &str, out: &mut String, max_bytes: usize) -> XmlResult<()> {
+    fn normalize_xml_eol(slice: &str, out: &mut String, _max_bytes: usize) -> XmlResult<()> {
+        // EOL normalization (`\r\n` -> `\n`, `\r` -> `\n`) never expands length; do not charge
+        // `max_entity_expansion_bytes` (`AUD-M02`). Still reserve fallibly to prevent OOM panics.
+        out.try_reserve(slice.len()).map_err(|_| {
+            XmlError::new_static(
+                XmlErrorKind::LimitExceeded,
+                "Memory allocation failed normalizing XML line endings",
+            )
+        })?;
         let mut chars = slice.chars().peekable();
         while let Some(ch) = chars.next() {
             if ch == '\r' {
@@ -798,9 +806,9 @@ impl<'a> XmlReader<'a> {
                 if chars.peek() == Some(&'\n') {
                     let _ = chars.next();
                 }
-                Self::try_push_char_bounded(out, '\n', max_bytes)?;
+                out.push('\n');
             } else {
-                Self::try_push_char_bounded(out, ch, max_bytes)?;
+                out.push(ch);
             }
         }
         Ok(())
@@ -1352,6 +1360,17 @@ impl<'a> XmlReader<'a> {
                         return Err(XmlError::new(
                             XmlErrorKind::Parse,
                             &alloc::format!("Invalid XML version number '{}'", ver_str),
+                        )
+                        .with_location(loc));
+                    }
+                    // Reject XML 1.1 declarations in this XML 1.0 parser (`AUD-M02`).
+                    if ver_str != "1.0" {
+                        return Err(XmlError::new(
+                            XmlErrorKind::Parse,
+                            &alloc::format!(
+                                "Unsupported XML version '{}'; only XML 1.0 is supported",
+                                ver_str
+                            ),
                         )
                         .with_location(loc));
                     }

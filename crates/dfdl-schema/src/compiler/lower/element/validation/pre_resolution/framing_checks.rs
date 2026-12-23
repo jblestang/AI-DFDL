@@ -311,10 +311,10 @@ impl SchemaCompiler<'_> {
                     let max_l = effective_elem_props
                         .get_property("maxLength")
                         .and_then(|s| s.parse::<usize>().ok());
-                    // Prefer XSD `length` facet (`xsdLength`) or explicit `dfdl:length` before requiring min/max facets;
-                    // if either is a static unsigned integer, the element length is already fixed.
+                    // Check XSD `length` / `maxLength` facets (never `dfdl:length` property) for
+                    // `lengthKind="implicit"` (`AUD-H10`).
                     let explicit_l = effective_elem_props
-                        .get_property_or_alternative("xsdLength", PropertyKey::Length)
+                        .get_property("xsdLength")
                         .and_then(|s| s.parse::<usize>().ok());
                     // Only enforce `minLength == maxLength` when no explicit `xs:length`/`dfdl:length` exists.
                     if explicit_l.is_none() {

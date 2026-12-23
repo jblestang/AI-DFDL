@@ -2548,10 +2548,10 @@ fn build_builtin_prefix_length_descriptor(
     Ok(PrefixLengthDescriptor {
         // Unprefixed XSD built-in type name (e.g. `"unsignedShort"`).
         name: String::from(clean_plt),
-        // Inherited from `resolved_global_format` (defaults to `Text`).
+        // Inherit representation from `resolved_global_format` (defaults to `Text`).
         representation,
-        // Implicit fixed width scaled to `length_units`.
-        length: Some(len),
+        // Implicit fixed binary width applies only when representation is binary (`AUD-H11`).
+        length: (representation == Representation::Binary).then_some(len),
         // Inherited from `resolved_global_format` (defaults to `Bytes`).
         length_units,
         // Built-in types carry no XSD restriction facets.

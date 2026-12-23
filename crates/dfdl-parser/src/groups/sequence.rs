@@ -660,7 +660,12 @@ impl<'a> ParserEngine<'a> {
                         break;
                     }
                     // Consume the trailing separator and decrement the remaining empty-slot budget if bounded.
-                    let _ = self.match_literal_delimiter(sep);
+                    if let Err(e) = self.match_literal_delimiter(sep) {
+                        if e.is_fatal() {
+                            *inner_seq_res = Err(e);
+                            return;
+                        }
+                    }
                     if let Some(ref mut rem) = remaining_seps {
                         *rem = rem.saturating_sub(1);
                     }
@@ -1820,7 +1825,13 @@ impl<'a> ParserEngine<'a> {
                         let slice: &mut [u8] = if let Some(sub) = stack_buf.get_mut(..len_usize) {
                             sub
                         } else {
-                            // Larger fixed-length ASCII fields resize the heap scratch vector once.
+                            // Larger fixed-length ASCII fields reserve fallibly before zero-initializing (`AUD-H14`).
+                            heap_buf.try_reserve_exact(len_usize).map_err(|_| {
+                                DFDLError::new_static(
+                                    DFDLErrorKind::ImplementationLimit,
+                                    "Implementation Limit: Fixed ASCII field allocation failed",
+                                )
+                            })?;
                             heap_buf.resize(len_usize, 0);
                             heap_buf.as_mut_slice()
                         };

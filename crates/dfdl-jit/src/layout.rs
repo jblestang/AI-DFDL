@@ -851,6 +851,26 @@ impl JitRecordLayout {
                 arr.name
             )));
         }
+        // Reject `SimpleType` mismatches against destination stride on manually constructed layouts (`AUD-M13`).
+        let stride_ok = match arr.simple_type {
+            DfdlSimpleType::Boolean | DfdlSimpleType::Byte | DfdlSimpleType::UnsignedByte => {
+                arr.dst_elem_stride == 1
+            }
+            DfdlSimpleType::Short | DfdlSimpleType::UnsignedShort => arr.dst_elem_stride == 2,
+            DfdlSimpleType::Int | DfdlSimpleType::UnsignedInt | DfdlSimpleType::Float => {
+                arr.dst_elem_stride == 4
+            }
+            DfdlSimpleType::Long | DfdlSimpleType::UnsignedLong | DfdlSimpleType::Double => {
+                arr.dst_elem_stride == 8
+            }
+            _ => true,
+        };
+        if !stride_ok {
+            return Err(JitError::UnsupportedSchema(format!(
+                "JIT array '{}' dst_elem_stride {} incompatible with simple_type {:?}",
+                arr.name, arr.dst_elem_stride, arr.simple_type
+            )));
+        }
         // Protect the 4-byte discriminant header in choice layouts.
         if arr.dst_base_offset < min_dst_offset {
             return Err(JitError::UnsupportedSchema(format!(
@@ -2004,6 +2024,26 @@ impl JitRecordLayout {
                     let mut branch_wire_cursor = *wire_bit_cursor;
                     let mut branch_dst_cursor = *dst_byte_cursor;
 
+                    // Reject branch roots whose framing shifts or case-folds the 1-byte initiator (`AUD-C05`).
+                    if let Some(br_term) = schema.semantic_term(branch_plan.branch_id) {
+                        let bf = &br_term.framing;
+                        if matches!(
+                            choice_plan.parse_dispatch,
+                            dfdl_sir::semantic::ChoiceParseDispatch::Sequential { .. }
+                        ) && (bf.leading_skip_bits > 0
+                            || bf.alignment_bits > 8
+                            || bf.ignore_case
+                            || !matches!(
+                                bf.initiator,
+                                dfdl_sir::semantic::DelimiterKind::Static(_)
+                            ))
+                        {
+                            return Err(JitError::UnsupportedSchema(
+                                "sequential choice branch with skip/alignment/ignoreCase requires interpreter"
+                                    .to_string(),
+                            ));
+                        }
+                    }
                     // Lower the branch subtree; abort JIT compilation if any branch fails (`JIT-6`).
                     Self::flatten_term(
                         schema,

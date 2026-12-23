@@ -162,6 +162,7 @@ pub struct CliConfig {
 ///
 /// Keeps CLI syntax diagnostics, filesystem failures, and core DFDL schema or
 /// parse errors distinguishable for callers and exit-code mapping.
+#[non_exhaustive]
 #[derive(Debug)]
 pub enum DumpError {
     /// Invalid, missing, duplicated, or unrecognized command-line arguments.
@@ -384,6 +385,8 @@ struct FilesystemResolver {
     root_dir: Option<PathBuf>,
     /// Canonicalized `root_dir` used as a containment boundary against symlink escapes.
     canonical_root_dir: Option<PathBuf>,
+    /// Maximum byte size allowed per included/imported schema file (`AUD-H20`).
+    max_schema_bytes: usize,
 }
 
 impl FilesystemResolver {
@@ -411,6 +414,7 @@ impl FilesystemResolver {
         Self {
             root_dir,
             canonical_root_dir,
+            max_schema_bytes: dfdl_core::limits::ResourceLimits::default().max_schema_bytes,
         }
     }
 
@@ -418,13 +422,17 @@ impl FilesystemResolver {
     ///
     /// Returns `None` if `canonical_root_dir` is unset, `candidate` does not exist,
     /// canonicalization fails, the resolved path escapes `canonical_root_dir`
-    /// (for example via symlinks), or the file is not valid UTF-8.
+    /// (for example via symlinks), the file exceeds `max_schema_bytes`, or the file
+    /// is not valid UTF-8.
     fn read_if_contained(&self, candidate: &Path) -> Option<String> {
         let canonical_root = self.canonical_root_dir.as_ref()?;
         let canonical = fs::canonicalize(candidate).ok()?;
-        // Enforce containment after symlink resolution before reading file contents.
+        // Enforce containment after symlink resolution and bound allocation before reading (`AUD-H20`).
         if canonical.starts_with(canonical_root) {
-            fs::read_to_string(canonical).ok()
+            let bytes =
+                read_file_bounded(&canonical, self.max_schema_bytes, "Included schema file")
+                    .ok()?;
+            String::from_utf8(bytes).ok()
         } else {
             None
         }

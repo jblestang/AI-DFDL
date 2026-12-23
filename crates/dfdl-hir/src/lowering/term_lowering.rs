@@ -688,13 +688,17 @@ pub(super) fn lower_term_recursive(
                     _ => None,
                 };
 
-                // Preserve constant bit sum only when every member is a non-suspending
-                // `RequiredSingle` with offset-invariant alignment and no delimiters/skips.
+                // Preserve constant bit sum only when every member is a non-suspending,
+                // non-prefixed `RequiredSingle` with offset-invariant alignment and no delimiters/skips.
+                // `Prefixed` members store payload-only constant widths (excluding prefix headers) (`AUD-C04`).
+                let member_not_prefixed = member_framing
+                    .is_some_and(|mf| !matches!(mf.content_boundary, ContentBoundary::Prefixed));
                 const_sum = if let (Some(acc), Some(m_const), true) = (
                     const_sum,
                     member.constant_content_and_value_bits(),
                     member.presence == Presence::RequiredSingle
                         && member_offset_ok
+                        && member_not_prefixed
                         && !member.can_suspend,
                 ) {
                     acc.checked_add(m_const)

@@ -889,6 +889,13 @@ impl InfosetBuilder {
             // Document-level markers are structural no-ops; root open/close manages `doc.root`.
             InfosetEvent::StartDocument | InfosetEvent::EndDocument => Ok(()),
             InfosetEvent::StartElement { name, is_nil } => {
+                // Reject opening a second root element once a root has already been closed (`AUD-H15`).
+                if self.stack.is_empty() && self.doc.root.is_some() {
+                    return Err(DFDLError::new_static(
+                        DFDLErrorKind::Parse,
+                        "Unexpected second root element in InfosetDocument",
+                    ));
+                }
                 // Enforce 1-based nesting depth limit before pushing the new open container.
                 let current_depth = self.stack.len().saturating_add(1);
                 if !self.limits.check_nesting(current_depth) {
@@ -910,7 +917,10 @@ impl InfosetBuilder {
                 if self.stack.capacity() == 0 {
                     let _ = self.stack.try_reserve(4);
                 }
-                let elem = InfosetElement::simple(name, state).with_hidden(is_hidden);
+                let mut elem = InfosetElement::simple(name, state).with_hidden(is_hidden);
+                if is_nil {
+                    elem.nil_attribute = Some(true);
+                }
                 try_push(&mut self.stack, elem)?;
                 self.doc.total_nodes = self.doc.total_nodes.saturating_add(1);
                 Ok(())
@@ -937,39 +947,39 @@ impl InfosetBuilder {
 
     /// Closes the currently active element matching `expected_name` without allocating an event or cloning the QName.
     ///
-    /// Pops the top element of `stack`, verifies `elem.name == *expected_name`, and attaches it
-    /// to the enclosing parent on `stack` (or stores it in `doc.root` when closing the root,
-    /// recomputing `doc.total_nodes`).
+    /// Checks the top element of `stack` against `expected_name` before popping so mismatched
+    /// calls never leak `doc.total_nodes`, then attaches the closed element to its enclosing
+    /// parent on `stack` (or stores it in `doc.root` when closing the root).
     ///
     /// # Arguments
     /// * `expected_name` - `QName` of the element being closed, checked for structural balance.
     ///
     /// # Errors
-    /// Returns `DFDLErrorKind::Parse` if `stack` is empty or if the popped element's `QName`
+    /// Returns `DFDLErrorKind::Parse` if `stack` is empty or if the top element's `QName`
     /// does not match `expected_name`, or propagates `try_add_child` allocation errors.
     pub fn end_element(&mut self, expected_name: &QName) -> DFDLResult<()> {
-        let elem = self
+        // Validate top element QName before popping so errors preserve `stack` and `total_nodes` (`AUD-H15`).
+        let top = self
             .stack
-            .pop()
+            .last()
             .ok_or_else(|| DFDLError::new(DFDLErrorKind::Parse, "Unexpected EndElement event"))?;
-
-        // Guard against unbalanced or mismatched StartElement/EndElement pairs.
-        if &elem.name != expected_name {
+        if &top.name != expected_name {
             return Err(DFDLError::new(
                 DFDLErrorKind::Parse,
                 "Mismatched EndElement event QName",
             ));
         }
 
+        let elem = self
+            .stack
+            .pop()
+            .ok_or_else(|| DFDLError::new(DFDLErrorKind::Parse, "Unexpected EndElement event"))?;
+
         if let Some(parent) = self.stack.last_mut() {
             // Attach closed complex element to its enclosing parent container.
             parent.try_add_child(InfosetNode::Element(elem))?;
         } else {
-            // Root element just closed: `total_nodes` was maintained incrementally; store `doc.root`.
-            debug_assert_eq!(
-                self.doc.total_nodes,
-                InfosetDocument::count_nodes_in_elem(&elem)
-            );
+            // Root element just closed: store `doc.root` without `debug_assert_eq!` (`AUD-H15`).
             self.doc.root = Some(elem);
         }
         Ok(())

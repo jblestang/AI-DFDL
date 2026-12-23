@@ -1446,7 +1446,11 @@ impl<'a> ParserEngine<'a> {
                                 if sep_len == 0 || self.is_in_scope_terminator_longer(sep_len) {
                                     break;
                                 }
-                                let _ = self.match_literal_delimiter(sep);
+                                if let Err(e) = self.match_literal_delimiter(sep) {
+                                    if e.is_fatal() {
+                                        return Err(e);
+                                    }
+                                }
                                 state.slots_processed = state.slots_processed.saturating_add(1);
                             } else {
                                 break;
@@ -1979,7 +1983,11 @@ impl<'a> ParserEngine<'a> {
             if has_more_sep {
                 self.rollback_checkpoint(builder, cp, RollbackMode::KeepReaderPos)?;
                 state.slots_processed = state.slots_processed.saturating_add(1);
-                let _ = self.match_literal_delimiter(sep);
+                if let Err(e) = self.match_literal_delimiter(sep) {
+                    if e.is_fatal() {
+                        return Err(e);
+                    }
+                }
                 return Ok(Some(true));
             }
         }
@@ -2083,7 +2091,11 @@ impl<'a> ParserEngine<'a> {
                 RollbackMode::ToReaderPosResetBitOrder(attempt.pre_elem_cp),
             )?;
             if let Some(sep) = state.sep_ctx.sep_opt {
-                let _ = self.match_literal_delimiter(sep);
+                if let Err(e) = self.match_literal_delimiter(sep) {
+                    if e.is_fatal() {
+                        return Err(e);
+                    }
+                }
             }
             return Ok(Some(false));
         }

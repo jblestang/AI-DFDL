@@ -188,9 +188,19 @@ pub(super) fn eval_fn_call_with_resolved(
     // 4. Route built-in namespaces to their family evaluators; custom/unresolved fall through.
     let result = match ns {
         FnNamespace::Fn => xpath::eval(&call, args, ctx),
-        FnNamespace::Xsd => xsd::eval(&call, args),
+        FnNamespace::Xsd => xsd::eval(&call, args, ctx),
         FnNamespace::Dfdl => dfdl::eval(&call, args, ctx),
-        FnNamespace::Dfdlx => dfdlx::eval(&call, args, ctx),
+        FnNamespace::Dfdlx => {
+            if ctx.disallow_extensions {
+                let msg = alloc::format!(
+                    "Schema Definition Error: Extension function '{}' is disallowed when disallow_extensions is enabled",
+                    name.local_name
+                );
+                Some(Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg)))
+            } else {
+                dfdlx::eval(&call, args, ctx)
+            }
+        }
         FnNamespace::Math => math::eval(&call, args),
         FnNamespace::Custom(_) | FnNamespace::Unresolved => None,
     };

@@ -655,11 +655,8 @@ impl TdmlRunner {
             {
                 return true;
             }
-            // General numeric/length out-of-range diagnostics.
-            if (is_schema_def_kind
-                || is_runtime_kind
-                || err.kind == DFDLErrorKind::Validation
-                || err.kind == DFDLErrorKind::ImplementationLimit)
+            // General numeric/length out-of-range diagnostics (exclude `ImplementationLimit`, `AUD-H18`).
+            if (is_schema_def_kind || is_runtime_kind || err.kind == DFDLErrorKind::Validation)
                 && exp_lower.contains("out of range")
                 && (err_lower.contains("must be greater than 0")
                     || err_lower.contains("fits in")

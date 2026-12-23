@@ -698,6 +698,9 @@ pub fn resolve_unicode_property(
             cn
         } else if let Some(posix) = resolve_posix_class(after_is) {
             posix
+        } else if let Some(blk) = resolve_unicode_block(after_is) {
+            // Support `\p{Is<Block>}` syntax per XSD 1.0 Appendix F / Java regex (`AUD-H16`).
+            blk
         } else if let Some(resolved) = resolve_regex_syntax_class(&format!("\\p{{{after_is}}}")) {
             resolved
         } else {

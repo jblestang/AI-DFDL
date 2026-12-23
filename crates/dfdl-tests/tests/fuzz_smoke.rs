@@ -466,3 +466,101 @@ fn fuzz_smoke_differential_parity() {
         }
     }
 }
+
+/// Deterministic smoke tests mirroring `fuzz_jit`, `fuzz_expression`, and
+/// `fuzz_unparser_arbitrary` (`AUD-H21`).
+#[test]
+fn fuzz_smoke_jit_expression_and_unparser_arbitrary() {
+    use dfdl_core::expr::parse_expr;
+    use dfdl_core::infoset::state::ElementState;
+    use dfdl_core::infoset::tree::{InfosetDocument, InfosetElement, InfosetNode};
+    use dfdl_core::infoset::DfdlValue;
+    use dfdl_core::types::{InfosetPath, QName};
+    use dfdl_expression::{eval_expr, ExprContext};
+    use dfdl_jit::{HybridRuntime, JitCompiler};
+
+    let jit_xsd = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+        xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+      <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+        <dfdl:format representation="binary" byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+          alignment="1" alignmentUnits="bits" lengthKind="explicit" lengthUnits="bytes"
+          encoding="US-ASCII" encodingErrorPolicy="error" fillByte="%#r00;"
+          binaryNumberRep="binary" binaryNumberCheckPolicy="lax"
+          sequenceKind="ordered" initiatedContent="no" initiator="" terminator="" separator=""
+          floating="no" leadingSkip="0" trailingSkip="0"/>
+      </xs:appinfo></xs:annotation>
+      <xs:element name="pkt"><xs:complexType><xs:sequence>
+        <xs:element name="tag" type="xs:unsignedByte" dfdl:length="1"/>
+        <xs:element name="a" type="xs:unsignedShort" dfdl:length="2"/>
+        <xs:element name="b" type="xs:unsignedInt" dfdl:length="4"/>
+      </xs:sequence></xs:complexType></xs:element>
+    </xs:schema>"#;
+    let jit_schema = SchemaCompiler::compat().compile_str(jit_xsd).unwrap();
+    let dec = JitCompiler::compile(&jit_schema, None).unwrap();
+    let hybrid = HybridRuntime::new(&jit_schema);
+    let mut rng = SmokePrng(0xBAD5_EED1);
+    for i in 0..100 {
+        let data = rng.fill_bytes(i % 16);
+        let mut rec = vec![0u8; dec.record_size()];
+        let _ = dec.decode(&data, &mut rec);
+        if let Ok(doc) = hybrid.parse_document(&data) {
+            let _ = hybrid.unparse_document(&doc);
+        }
+    }
+
+    let root = InfosetPath::parse("/root");
+    for expr in [
+        "1 + 2 * 3",
+        "xs:decimal('1') div xs:decimal('3')",
+        "fn:concat('a', 'b', 'c')",
+        "-(xs:decimal(' 1.5 '))",
+        "xs:long('-9223372036854775808') idiv xs:long('-1')",
+        "parent::..",
+        "self::.",
+    ] {
+        if let Ok(ast) = parse_expr(expr) {
+            let mut ctx = ExprContext::new(None, &root, &[]).with_max_work(10_000);
+            let _ = eval_expr(&ast, &mut ctx);
+        }
+    }
+
+    let unp_xsd = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+        xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+      <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+        <dfdl:format representation="binary" byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+          alignment="1" alignmentUnits="bits" lengthKind="explicit" lengthUnits="bytes"
+          encoding="US-ASCII" encodingErrorPolicy="error" fillByte="%#r00;"
+          binaryNumberRep="binary" binaryNumberCheckPolicy="lax"
+          sequenceKind="ordered" initiatedContent="no" initiator="" terminator="" separator=""
+          floating="no" leadingSkip="0" trailingSkip="0"/>
+      </xs:appinfo></xs:annotation>
+      <xs:element name="r"><xs:complexType><xs:sequence>
+        <xs:element name="a" type="xs:unsignedByte" dfdl:length="1"/>
+        <xs:element name="b" type="xs:string" dfdl:representation="text" dfdl:alignment="8" dfdl:alignmentUnits="bits" dfdl:length="4" dfdl:textPadKind="padChar" dfdl:textStringPadCharacter="%SP;" dfdl:textStringJustification="left" dfdl:truncateSpecifiedLengthString="no"/>
+      </xs:sequence></xs:complexType></xs:element>
+    </xs:schema>"#;
+    let unp_schema = SchemaCompiler::compat().compile_str(unp_xsd).unwrap();
+    for i in 0..50 {
+        let mut r_el = InfosetElement::complex(QName::local("r"));
+        r_el.children
+            .push(InfosetNode::Element(InfosetElement::simple(
+                QName::local("a"),
+                ElementState::Value(DfdlValue::UnsignedByte((i & 0xff) as u8)),
+            )));
+        let s = if i % 2 == 0 { "hi" } else { "too_long_value" };
+        r_el.children
+            .push(InfosetNode::Element(InfosetElement::simple(
+                QName::local("b"),
+                ElementState::Value(DfdlValue::String(String::from(s))),
+            )));
+        let doc = InfosetDocument::with_root(r_el);
+        let mut w = BitWriter::new(
+            VecByteSink::with_max_bytes(4096),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        let _ = UnparserEngine::new(&unp_schema, &mut w)
+            .with_limits(ResourceLimits::default())
+            .unparse_document(&doc);
+    }
+}

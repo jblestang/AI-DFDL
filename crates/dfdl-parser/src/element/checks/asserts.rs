@@ -106,41 +106,48 @@ fn eval_statement_message(
     precompiled_ast: Option<&dfdl_core::expr::ExprAst>,
     ctx: &mut dfdl_expression::ExprContext,
     label: &str,
-) -> String {
+) -> DFDLResult<String> {
     // Fast path: evaluate the schema-precompiled AST directly when semantic lowering cached one.
-    // Precompiled ASTs skip runtime `{ ... }` tokenization and preserve compile-time namespace
-    // resolution. Message evaluation failures are captured into the returned string so the caller
-    // still reports the underlying assertion or discriminator parse/validation failure.
+    // Fatal errors (`ImplementationLimit`, `SchemaDefinition`, `InternalInvariant`) propagate
+    // instead of being swallowed into diagnostic text (`AUD-M05`).
     if let Some(ast) = precompiled_ast {
         return match dfdl_expression::eval_expr(ast, ctx) {
             // Format evaluated scalar via `DfdlValue`'s `Display` implementation.
-            Ok(v) => alloc::format!("{}", v),
-            // Surface runtime message evaluation errors inline without masking the main failure.
-            Err(e) => alloc::format!("{} message expression evaluation failed: {}", label, e),
+            Ok(v) => Ok(alloc::format!("{}", v)),
+            Err(e) if e.is_fatal() => Err(e),
+            // Surface non-fatal message evaluation errors inline without masking the main failure.
+            Err(e) => Ok(alloc::format!(
+                "{} message expression evaluation failed: {}",
+                label,
+                e
+            )),
         };
     }
     // Fallback path: distinguish `{ expr }`, plain literal, or unterminated `{` syntax at runtime
     // when no precompiled AST was provided (e.g., dynamically constructed or unlowered schemas).
     match dfdl_core::expr::PropertySyntax::parse(m_str) {
         dfdl_core::expr::PropertySyntax::Expression(inner) => {
-            // Parse and evaluate the inner expression; surface parse or evaluation errors inline.
+            // Parse and evaluate the inner expression; propagate fatal errors (`AUD-M05`).
             match dfdl_core::expr::parse_expr(inner)
                 .and_then(|a| dfdl_expression::eval_expr(&a, ctx))
             {
-                Ok(v) => alloc::format!("{}", v),
-                Err(e) => alloc::format!("{} message expression evaluation failed: {}", label, e),
+                Ok(v) => Ok(alloc::format!("{}", v)),
+                Err(e) if e.is_fatal() => Err(e),
+                Err(e) => Ok(alloc::format!(
+                    "{} message expression evaluation failed: {}",
+                    label,
+                    e
+                )),
             }
         }
         // Static string message: return verbatim without expression evaluation.
-        dfdl_core::expr::PropertySyntax::Literal(lit) => String::from(lit),
+        dfdl_core::expr::PropertySyntax::Literal(lit) => Ok(String::from(lit)),
         // Malformed `{ ...` without closing brace: report syntax error details in the message.
-        dfdl_core::expr::PropertySyntax::UnterminatedExpression(u) => {
-            alloc::format!(
-                "{} message expression evaluation failed: {}",
-                label,
-                dfdl_core::expr::PropertySyntax::unterminated_error(u)
-            )
-        }
+        dfdl_core::expr::PropertySyntax::UnterminatedExpression(u) => Ok(alloc::format!(
+            "{} message expression evaluation failed: {}",
+            label,
+            dfdl_core::expr::PropertySyntax::unterminated_error(u)
+        )),
     }
 }
 
@@ -768,13 +775,9 @@ impl<'a> ParserEngine<'a> {
             // Forwards `msg_ns_env` so prefixed QNames in pattern assert messages resolve (`AUD-F20`).
             let eval_pat_msg = |this: &mut Self, raw_m: &str| -> DFDLResult<String> {
                 let full_path = builder.try_current_path_for_element(elem_name)?;
-                Ok(this.with_expr_context(
-                    builder,
-                    &full_path,
-                    Some(term.id),
-                    msg_ns_env,
-                    |msg_ctx| eval_statement_message(raw_m, msg_ast, msg_ctx, "Assertion"),
-                ))
+                this.with_expr_context(builder, &full_path, Some(term.id), msg_ns_env, |msg_ctx| {
+                    eval_statement_message(raw_m, msg_ast, msg_ctx, "Assertion")
+                })
             };
             // Single-char non-line-terminator optimization for `.` and `^.`:
             // Both `.` and `^.` require at least one non-line-terminator character at the current
@@ -1194,7 +1197,7 @@ impl<'a> ParserEngine<'a> {
                         Some(term.id),
                         msg_entry.and_then(|e| e.ns_env.as_deref()),
                         |msg_ctx| eval_statement_message(m_str, msg_ast, msg_ctx, "Discriminator"),
-                    )
+                    )?
                 } else if let Some(ref cause) = eval_cause {
                     // Include collected path-value or evaluation-error details for top-level diagnostics.
                     alloc::format!("Discriminator failed for '{}' ({})", disc_expr, cause)
@@ -1341,9 +1344,11 @@ impl<'a> ParserEngine<'a> {
                             // If the assert failed, the path is full, and `ns_env` matches,
                             // evaluate the custom message immediately to avoid rebuilding `InfosetPath`.
                             let msg = if !b && ast.needs_full_current_path() && can_precompute_msg {
-                                assert_item.message.as_deref().map(|m_str| {
-                                    eval_statement_message(m_str, msg_ast, ctx, "Assertion")
-                                })
+                                if let Some(m_str) = assert_item.message.as_deref() {
+                                    Some(eval_statement_message(m_str, msg_ast, ctx, "Assertion")?)
+                                } else {
+                                    None
+                                }
                             } else {
                                 None
                             };
@@ -1390,7 +1395,7 @@ impl<'a> ParserEngine<'a> {
                         Some(term.id),
                         msg_ns_env,
                         |msg_ctx| eval_statement_message(m_str, msg_ast, msg_ctx, "Assertion"),
-                    )
+                    )?
                 } else {
                     // Surface the last parsed simple element value when available for clearer diagnostics;
                     // complex elements and model groups fall back to the generic failure message.

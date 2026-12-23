@@ -481,6 +481,8 @@ impl<'a> ParserEngine<'a> {
                 || (st != DfdlSimpleType::HexBinary
                     && term.framing.representation == Representation::Text)
         });
+        // Capture checkpoint before element-level MTA so empty EVDP bypass rolls back alignment (`AUD-H12`).
+        let pre_elem_mta_cp = self.reader.checkpoint();
         // Prefixed and `repType` elements defer alignment to their length-prefix / representation codec.
         if is_simple_eff_text && term.framing.length_kind != LengthKind::Prefixed && !has_rep_type {
             let enc = self.eff_encoding_sir(term);
@@ -593,6 +595,7 @@ impl<'a> ParserEngine<'a> {
                             || self.peek_any_in_scope_delimiter()
                             || is_zero_fixed_len(self)?)
                     {
+                        let _ = self.reader.rollback(pre_elem_mta_cp);
                         state.skipped_all_delims_for_empty = true;
                     // Under EVDP='terminator', only the initiator is omitted on empty simple content when
                     // the element's own terminator is next (or lawfully omitted at document EOF outside a PoU),
@@ -615,6 +618,7 @@ impl<'a> ParserEngine<'a> {
                     {
                         // Under emptyValueDelimiterPolicy='terminator', only the initiator is
                         // omitted on empty content when the element's own terminator follows.
+                        let _ = self.reader.rollback(pre_elem_mta_cp);
                         state.skipped_init_for_evdp_term = true;
                     } else {
                         // Capture a 1-byte lookahead preview for diagnostics on missing initiator.

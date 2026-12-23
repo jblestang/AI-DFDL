@@ -635,7 +635,9 @@ impl<'a> UnparserEngine<'a> {
         .with_content_length_measurer(&super::UNPARSER_CONTENT_MEASURER)
         .with_function_registry_opt(self.function_registry)
         .with_layer_registry_opt(self.layer_registry)
-        .with_max_work(self.limits.max_expression_work)
+        .with_limits_and_depth(self.limits, self.current_nesting_depth)
+        .with_disallow_extensions(self.schema.disallow_extensions())
+        .with_truncate_datetime_to_millis(self.schema.truncate_datetime_to_millis())
         .for_unparsing();
         // Attach the current schema term ID when evaluating inside a concrete term scope.
         if let Some(tid) = self.current_term_id {

@@ -187,6 +187,7 @@ pub struct SchemaBuilder {
     /// When `true`, implicit type coercion of DFDL expression evaluation results is rejected.
     disallow_expression_result_coercion: bool,
     truncate_datetime_to_millis: bool,
+    disallow_extensions: bool,
     /// Optional source file path or schema model identifier retained on the compiled schema for diagnostics.
     source_name: Option<alloc::string::String>,
     /// Non-fatal Schema Definition Warnings accumulated during schema construction and lowering.
@@ -222,6 +223,7 @@ impl SchemaBuilder {
             max_occurs_bounds: None,
             disallow_expression_result_coercion: false,
             truncate_datetime_to_millis: false,
+            disallow_extensions: false,
             source_name: None,
             warnings: Vec::new(),
         }
@@ -271,6 +273,12 @@ impl SchemaBuilder {
     #[inline]
     pub fn set_truncate_datetime_to_millis(&mut self, truncate: bool) {
         self.truncate_datetime_to_millis = truncate;
+    }
+
+    /// Configures whether proprietary `dfdlx:*` / `daf:*` extensions are disallowed at runtime (`AUD-H05`).
+    #[inline]
+    pub fn set_disallow_extensions(&mut self, disallow: bool) {
+        self.disallow_extensions = disallow;
     }
 
     /// Configures the optional source file or model identifier attached to the compiled schema.
@@ -1173,6 +1181,7 @@ impl SchemaBuilder {
             max_skip_length_in_bytes: self.max_skip_length_in_bytes,
             disallow_expression_result_coercion: self.disallow_expression_result_coercion,
             truncate_datetime_to_millis: self.truncate_datetime_to_millis,
+            disallow_extensions: self.disallow_extensions,
             warnings: self.warnings,
             source_name: self.source_name,
         })

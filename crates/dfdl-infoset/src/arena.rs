@@ -394,7 +394,7 @@ impl<'a> ArenaChildBatch<'a> {
 
     /// Appends a leaf simple-value element into the pre-reserved batch without per-node linking.
     ///
-    /// Each node's `next_sibling` is optimistically chained to `raw_id + 1`; [`Self::commit_inner`]
+    /// Each node's `next_sibling` is optimistically chained to `raw_id + 1`; `commit_inner`
     /// seals the final pushed node's `next_sibling` to `ARENA_NONE` and links the batch onto
     /// the parent container once.
     ///

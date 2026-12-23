@@ -112,13 +112,14 @@ fn test_jit_choice_active_discriminant_guards_field_access() {
     // In `b0`, `payload` is `u16` and `raw_data` starts after 4 bytes; in `b1`, `payload` is `u32`.
     let xsd = r#"<?xml version="1.0" encoding="UTF-8"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
-           xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+           xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/"
+           xmlns:dfdlx="http://www.ogf.org/dfdl/dfdl-1.0/extensions">
     <dfdl:format byteOrder="bigEndian" alignment="1" representation="binary"
                  lengthUnits="bytes" encoding="UTF-8" lengthKind="explicit"/>
     <xs:element name="ChoiceFrame">
         <xs:complexType>
             <xs:sequence>
-                <xs:choice>
+                <xs:choice dfdl:choiceDispatchKey="{ xs:string(dfdlx:lookAhead(0, 8)) }">
                     <xs:element name="b0" dfdl:choiceBranchKey="1">
                         <xs:complexType>
                             <xs:sequence>

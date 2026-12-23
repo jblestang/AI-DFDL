@@ -589,8 +589,12 @@ pub fn extract_dfdl_attributes_collecting(
                 }
             }
         } else {
-            // On DFDL annotation elements, foreign prefixes (other than `xml:`) are forbidden.
-            if !prefix.is_empty() && prefix != "xml" {
+            // On DFDL annotation elements, foreign prefixes (other than `xml:`) are forbidden,
+            // and standard `xml:*` attributes (`xml:lang`, `xml:space`) are ignored (`AUD-H10`).
+            if prefix == "xml" {
+                continue;
+            }
+            if !prefix.is_empty() {
                 let msg = alloc::format!(
                     "Schema Definition Error: Foreign-namespace attribute '{}:{}' is not allowed on DFDL annotation element",
                     prefix, local

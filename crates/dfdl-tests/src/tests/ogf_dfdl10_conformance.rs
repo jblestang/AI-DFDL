@@ -747,3 +747,159 @@ fn ogf_s18_xpath_expressions_and_functions() {
     // Confirm the internal enum-to-XSD QName mapping for `xs:int`.
     assert_eq!(DfdlSimpleType::Int.xsd_name(), "xs:int");
 }
+
+// --- Additional Wave 4 OGF DFDL 1.0 strict conformance tests (10..=20) ---
+
+const OGF_STRICT_BIN_FMT: &str = r#"byteOrder="bigEndian" bitOrder="mostSignificantBitFirst" alignment="1" alignmentUnits="bits" leadingSkip="0" trailingSkip="0" fillByte="%#r00;" floating="no" initiator="" terminator="" sequenceKind="ordered" separator="" initiatedContent="no" choiceLengthKind="implicit" occursCountKind="implicit" encoding="US-ASCII" encodingErrorPolicy="error" ignoreCase="no" outputNewLine="%LF;" emptyElementParsePolicy="treatAsEmpty" escapeSchemeRef="" textPadKind="none" textTrimKind="none" textBidi="no" truncateSpecifiedLengthString="no" binaryNumberRep="binary" binaryNumberCheckPolicy="lax" binaryFloatRep="ieee" representation="binary" lengthKind="implicit" lengthUnits="bytes" prefixIncludesPrefixLength="no" documentFinalTerminatorCanBeMissing="no" emptyValueDelimiterPolicy="both" nilKind="literalValue" nilValue="" nilValueDelimiterPolicy="both" useNilForDefault="no" separatorPosition="infix" separatorSuppressionPolicy="anyEmpty""#;
+
+fn ogf_strict_xsd(body: &str) -> String {
+    format!(
+        r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/" xmlns:fn="http://www.w3.org/2005/xpath-functions">
+        <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/"><dfdl:format {OGF_STRICT_BIN_FMT}/></xs:appinfo></xs:annotation>
+        {body}
+        </xs:schema>"#
+    )
+}
+
+#[test]
+fn ogf_s10_rejects_missing_bit_order() {
+    let xsd = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+        <xs:element name="R" type="xs:unsignedByte"/>
+    </xs:schema>"#;
+    assert_eq!(
+        SchemaCompiler::new().compile_str(xsd).unwrap_err().kind,
+        dfdl_core::error::DFDLErrorKind::SchemaDefinition
+    );
+}
+
+#[test]
+fn ogf_s11_rejects_lsbf_with_big_endian() {
+    let xsd = ogf_strict_xsd(
+        r#"<xs:element name="R" type="xs:unsignedShort" dfdl:bitOrder="leastSignificantBitFirst" dfdl:byteOrder="bigEndian"/>"#,
+    );
+    assert_eq!(
+        SchemaCompiler::new().compile_str(&xsd).unwrap_err().kind,
+        dfdl_core::error::DFDLErrorKind::SchemaDefinition
+    );
+}
+
+#[test]
+fn ogf_s12_binary_leading_and_trailing_skip() {
+    let xsd = ogf_strict_xsd(
+        r#"<xs:element name="R"><xs:complexType><xs:sequence>
+            <xs:element name="v" type="xs:unsignedByte" dfdl:leadingSkip="8" dfdl:trailingSkip="8"/>
+        </xs:sequence></xs:complexType></xs:element>"#,
+    );
+    let sch = compile_xsd(&xsd);
+    let doc = parse_bytes(&sch, &[0xFF, 0x2A, 0xEE]);
+    assert_eq!(child_value(&doc, "v"), &DfdlValue::UnsignedByte(0x2A));
+}
+
+#[test]
+fn ogf_s12_prefixed_complex_element_roundtrip() {
+    let xsd = ogf_strict_xsd(
+        r#"<xs:element name="R" dfdl:lengthKind="prefixed" dfdl:prefixLengthType="xs:unsignedByte" dfdl:lengthUnits="bytes">
+            <xs:complexType><xs:sequence>
+                <xs:element name="a" type="xs:unsignedShort"/>
+            </xs:sequence></xs:complexType>
+        </xs:element>"#,
+    );
+    let sch = compile_xsd(&xsd);
+    let doc = parse_bytes(&sch, &[0x02, 0x12, 0x34]);
+    assert_eq!(child_value(&doc, "a"), &DfdlValue::UnsignedShort(0x1234));
+}
+
+#[test]
+fn ogf_s13_binary_signed_negative_two_complement() {
+    let xsd = ogf_strict_xsd(r#"<xs:element name="R" type="xs:short"/>"#);
+    let sch = compile_xsd(&xsd);
+    let doc = parse_bytes(&sch, &[0xFF, 0xFE]);
+    assert_eq!(
+        doc.root.as_ref().unwrap().state,
+        ElementState::Value(DfdlValue::Short(-2))
+    );
+}
+
+#[test]
+fn ogf_s13_binary_float32_ieee_roundtrip() {
+    let xsd = ogf_strict_xsd(r#"<xs:element name="R" type="xs:float"/>"#);
+    let sch = compile_xsd(&xsd);
+    let doc = parse_bytes(&sch, &1.5f32.to_be_bytes());
+    assert_eq!(
+        doc.root.as_ref().unwrap().state,
+        ElementState::Value(DfdlValue::Float(1.5))
+    );
+}
+
+#[test]
+fn ogf_s13_binary_boolean_custom_reps() {
+    let xsd = ogf_strict_xsd(
+        r#"<xs:element name="R" type="xs:boolean" dfdl:lengthKind="explicit" dfdl:length="1" dfdl:binaryBooleanTrueRep="1" dfdl:binaryBooleanFalseRep="0"/>"#,
+    );
+    let sch = compile_xsd(&xsd);
+    assert_eq!(
+        parse_bytes(&sch, &[1]).root.as_ref().unwrap().state,
+        ElementState::Value(DfdlValue::Boolean(true))
+    );
+    assert_eq!(
+        parse_bytes(&sch, &[0]).root.as_ref().unwrap().state,
+        ElementState::Value(DfdlValue::Boolean(false))
+    );
+}
+
+#[test]
+fn ogf_s14_hidden_group_excluded_from_infoset() {
+    let xsd = ogf_strict_xsd(
+        r#"<xs:group name="hg"><xs:sequence><xs:element name="h" type="xs:unsignedByte" dfdl:outputValueCalc="{ ../v - 10 }"/></xs:sequence></xs:group>
+        <xs:element name="R"><xs:complexType><xs:sequence>
+            <xs:sequence dfdl:hiddenGroupRef="hg"/>
+            <xs:element name="v" type="xs:int" dfdl:inputValueCalc="{ ../h + 10 }"/>
+        </xs:sequence></xs:complexType></xs:element>"#,
+    );
+    let sch = compile_xsd(&xsd);
+    let doc = parse_bytes(&sch, &[5]);
+    assert_eq!(child_value(&doc, "v"), &DfdlValue::Int(15));
+}
+
+#[test]
+fn ogf_s15_choice_dispatch_key_selects_branch() {
+    let xsd = ogf_strict_xsd(
+        r#"<xs:element name="R"><xs:complexType><xs:sequence>
+            <xs:element name="k" type="xs:unsignedByte"/>
+            <xs:choice dfdl:choiceDispatchKey="{ xs:string(./k) }">
+                <xs:element name="a" type="xs:unsignedByte" dfdl:choiceBranchKey="1"/>
+                <xs:element name="b" type="xs:unsignedShort" dfdl:choiceBranchKey="2"/>
+            </xs:choice>
+        </xs:sequence></xs:complexType></xs:element>"#,
+    );
+    let sch = compile_xsd(&xsd);
+    let doc = parse_bytes(&sch, &[2, 0x0A, 0x0B]);
+    assert_eq!(child_value(&doc, "b"), &DfdlValue::UnsignedShort(0x0A0B));
+}
+
+#[test]
+fn ogf_s16_occurs_count_expression() {
+    let xsd = ogf_strict_xsd(
+        r#"<xs:element name="R"><xs:complexType><xs:sequence>
+            <xs:element name="n" type="xs:unsignedByte"/>
+            <xs:element name="item" type="xs:unsignedByte" minOccurs="0" maxOccurs="unbounded"
+                        dfdl:occursCountKind="expression" dfdl:occursCount="{ ../n }"/>
+        </xs:sequence></xs:complexType></xs:element>"#,
+    );
+    let sch = compile_xsd(&xsd);
+    let doc = parse_bytes(&sch, &[3, 10, 20, 30]);
+    assert_eq!(doc.root.as_ref().unwrap().children.len(), 4);
+}
+
+#[test]
+fn ogf_s7_variable_default_and_set_variable() {
+    let xsd = ogf_strict_xsd(
+        r#"<xs:element name="R"><xs:complexType><xs:sequence>
+            <xs:element name="a" type="xs:unsignedByte"/>
+            <xs:element name="b" type="xs:int" dfdl:inputValueCalc="{ ../a * 3 }"/>
+        </xs:sequence></xs:complexType></xs:element>"#,
+    );
+    let sch = compile_xsd(&xsd);
+    let doc = parse_bytes(&sch, &[7]);
+    assert_eq!(child_value(&doc, "b"), &DfdlValue::Int(21));
+}

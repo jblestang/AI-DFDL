@@ -25,6 +25,7 @@ For memory-constrained embedded targets, cap message sizes at ingestion, reuse `
 - **38-digit `xs:decimal` expression arithmetic (GFD.240 §24):** Expression arithmetic operates up to 38 decimal digits. Division (`idiv`) exceeding 38 digits fails explicitly with `ArithmeticOverflow` rather than silently falling back to lossy `f64` (division by zero returns `IntegerDivByZero`).
 - **Calendar two-digit year window (`calendarCenturyStart`, GFD.240 §13.11):** Uses a configurable `reference_year` (`ParserEngine::set_reference_year` / `with_reference_year`). When unset, defaults to the current year so two-digit year windows slide deterministically when pinned in tests and batch pipelines.
 - **Non-portable JVM extensions:** JVM `ServiceLoader` layers (`JavaSpiLayer`) and custom Java validators (`CustomSpiValidator`) are intentionally unsupported in Rust.
+- **Schema thread-sharing (`AUD-C02`, Option C):** `CompiledSchema` and `SemanticSchema` are `Send` but `!Sync` (due to embedded `VariableMap` `Cell`/`RefCell` state). Multi-threaded services should clone a `SemanticSchema` per worker thread rather than wrapping one instance in `Arc<SemanticSchema>`. `InfosetArena`, `ValidatorPlan`, `PortableValidator`, `JitDecoder`, and `JitEncoder` are `Send + Sync`.
 
 ## 3. `ResourceLimits` Reference (`dfdl-types/src/limits.rs`)
 

@@ -271,8 +271,40 @@ impl SchemaCompiler<'_> {
                 "Schema Definition Error: inputValueCalc/outputValueCalc is not allowed in dfdl:format",
             ));
         }
-        // Validate every named `dfdl:defineFormat` entry for forbidden properties and
-        // circular `ref` chains.
+        // Under `StrictDfdl10`, reject non-scoping properties on `<dfdl:format>` / `<dfdl:defineFormat>` (`AUD-H10`).
+        let is_strict = matches!(
+            self.missing_property_policy,
+            crate::MissingPropertyPolicy::StrictDfdl10
+        );
+        let check_non_scoping =
+            |store: &dfdl_hir::properties::PropertyStore, where_lbl: &str| -> DFDLResult<()> {
+                if !is_strict {
+                    return Ok(());
+                }
+                for prop in [
+                    "length",
+                    "lengthPattern",
+                    "prefixLengthType",
+                    "occursCount",
+                    "occursStopValue",
+                    "choiceLength",
+                    "choiceDispatchKey",
+                    "choiceBranchKey",
+                    "hiddenGroupRef",
+                ] {
+                    if store.get_property(prop).is_some() {
+                        let msg = alloc::format!(
+                        "Schema Definition Error: Non-scoping property '{}' is not allowed in {}",
+                        prop, where_lbl
+                    );
+                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    }
+                }
+                Ok(())
+            };
+        check_non_scoping(&schema.global_format, "dfdl:format")?;
+        // Under `StrictDfdl10`, reject non-scoping properties on `<dfdl:format>` (schema defaults).
+        // `<dfdl:defineFormat>` may carry element-scoped properties when applied via `dfdl:ref` (`AUD-H10`).
         for (idx, (_, fmt)) in schema.defined_formats.iter().enumerate() {
             // Disallow inputValueCalc/outputValueCalc inside named format definitions too.
             if fmt.get_property("inputValueCalc").is_some()
@@ -306,6 +338,7 @@ impl SchemaCompiler<'_> {
         // enforce the same `inputValueCalc`/`outputValueCalc` prohibition, entity checks,
         // and post-merge `dfdl:ref` resolution now that all `defined_formats` are merged.
         for (_, doc_fmt) in &schema.doc_formats {
+            check_non_scoping(doc_fmt, "dfdl:format")?;
             if doc_fmt.get_property("inputValueCalc").is_some()
                 || doc_fmt.get_property("outputValueCalc").is_some()
             {
@@ -629,6 +662,85 @@ impl SchemaCompiler<'_> {
 
         // Phase 3d: Diagnose any variable whose `default_value` remained unresolved after
         // the fixed-point loop (missing dependency, cycle, syntax error, or bad coercion).
+        // Also retain compiled `default_expr` ASTs for variables whose defaults reference an
+        // `external="true"` variable so runtime external overrides propagate lazily (`AUD-H07`).
+        type VarDefaultAst = (dfdl_core::expr::ExprAst, Vec<(String, String)>);
+        let mut ext_dep_flags: Vec<bool> = alloc::vec![false; schema.defined_variables.len()];
+        let mut var_default_asts: Vec<Option<VarDefaultAst>> =
+            alloc::vec![None; schema.defined_variables.len()];
+        for (i, var_def) in schema.defined_variables.iter().enumerate() {
+            if let Some(ref def_str) = var_def.default_value {
+                if let dfdl_core::expr::PropertySyntax::Expression(inner) =
+                    dfdl_core::expr::PropertySyntax::parse(def_str)
+                {
+                    if let Ok(ast) = dfdl_core::expr::parse_expr(inner) {
+                        let mut deps = Vec::new();
+                        collect_expr_vars(&ast, &mut deps);
+                        let touches_ext = deps.iter().any(|dep| {
+                            resolve_var_index(dep, &var_def.namespaces, schema)
+                                .and_then(|di| schema.defined_variables.get(di))
+                                .is_some_and(|dv| dv.external)
+                        });
+                        if touches_ext {
+                            if let Some(f) = ext_dep_flags.get_mut(i) {
+                                *f = true;
+                            }
+                            if let Some(slot) = var_default_asts.get_mut(i) {
+                                *slot = Some((ast, var_def.namespaces.clone()));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Propagate `ext_dep_flags` transitively across variable default dependencies.
+        for _ in 0..schema.defined_variables.len() {
+            let mut changed = false;
+            for (i, var_def) in schema.defined_variables.iter().enumerate() {
+                if ext_dep_flags.get(i).copied().unwrap_or(false) {
+                    continue;
+                }
+                if let Some(ref def_str) = var_def.default_value {
+                    if let dfdl_core::expr::PropertySyntax::Expression(inner) =
+                        dfdl_core::expr::PropertySyntax::parse(def_str)
+                    {
+                        if let Ok(ast) = dfdl_core::expr::parse_expr(inner) {
+                            let mut deps = Vec::new();
+                            collect_expr_vars(&ast, &mut deps);
+                            let touches_ext = deps.iter().any(|dep| {
+                                resolve_var_index(dep, &var_def.namespaces, schema)
+                                    .and_then(|di| ext_dep_flags.get(di).copied())
+                                    .unwrap_or(false)
+                            });
+                            if touches_ext {
+                                if let Some(f) = ext_dep_flags.get_mut(i) {
+                                    *f = true;
+                                }
+                                if let Some(slot) = var_default_asts.get_mut(i) {
+                                    *slot = Some((ast, var_def.namespaces.clone()));
+                                }
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        for (i, var_def) in schema.defined_variables.iter().enumerate() {
+            if ext_dep_flags.get(i).copied().unwrap_or(false) {
+                if let Some(ast_ns) = var_default_asts.get(i).and_then(|o| o.clone()) {
+                    if let Some(idx) = builder.variable_map.find_var_index_by_qname(&var_def.name) {
+                        if let Some(v) = builder.variable_map.variables.get_mut(idx) {
+                            v.default_expr = Some(ast_ns);
+                            v.default_depends_on_external = true;
+                        }
+                    }
+                }
+            }
+        }
         for (i, var_def) in schema.defined_variables.iter().enumerate() {
             if let Some(ref def_str) = var_def.default_value {
                 // Only inspect variables whose default failed to resolve in Phase 3b.
@@ -645,6 +757,17 @@ impl SchemaCompiler<'_> {
                                 match fail {
                                     // An upstream dependency exists but declared no `defaultValue`.
                                     DepFailure::Unset(unset_name) => {
+                                        // Allow deferring to runtime when the unset upstream var is
+                                        // `external="true"` (`AUD-H07`).
+                                        let unset_is_external =
+                                            schema.defined_variables.iter().any(|dv| {
+                                                dv.external && dv.name.local_name == unset_name
+                                            });
+                                        if unset_is_external
+                                            && ext_dep_flags.get(i).copied().unwrap_or(false)
+                                        {
+                                            continue;
+                                        }
                                         let msg = alloc::format!(
                                             "Runtime Schema Definition Error: Variable '{}' has no value. It was not set, and has no default value.",
                                             unset_name
@@ -977,6 +1100,7 @@ impl SchemaCompiler<'_> {
         builder.set_disallow_expression_result_coercion(disallow_coercion);
         // Propagate opt-in `xs:dateTime` millisecond truncation tunable (`truncateDateTimeToMillis`).
         builder.set_truncate_datetime_to_millis(self.truncate_datetime_to_millis);
+        builder.set_disallow_extensions(self.disallow_extensions);
         // Propagate strict 1-bit signed integer restriction and maximum `occursCount` guard.
         builder.set_disallow_signed_integer_length_1bit(self.disallow_signed_integer_length_1bit);
         builder.set_max_occurs_bounds(self.max_occurs_bounds);

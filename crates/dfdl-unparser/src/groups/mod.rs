@@ -398,6 +398,8 @@ pub(super) struct EvaluatedSegment {
     pub post_vm: Option<dfdl_core::expr::variables::VariableMap>,
     /// Post-evaluation `ContentLengthCache` produced by the isolated sub-engine.
     pub post_clen_cache: dfdl_expression::context::ContentLengthCache,
+    /// Remaining `suspension_replay_budget` after evaluating the isolated sub-engine (`AUD-H08`).
+    pub remaining_replay_budget: usize,
 }
 
 /// Replay mode differentiating ordered and unordered sequence suspension resolution.

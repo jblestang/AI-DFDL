@@ -849,19 +849,6 @@ fn lower_term(
         })?;
     let framing = &term.framing;
 
-    // Enforce GFD.240 §11.4: switching `dfdl:bitOrder` off a byte boundary is an SDE (`AUD-02`).
-    // Fail-closed here so `ParserEngine` raises the exact SchemaDefinition error.
-    if framing.bit_order != ctx.current_bit_order {
-        if !ctx.cursor.is_multiple_of(8) {
-            return Err(CapabilityDiagnostic {
-                term_id: node_id,
-                term_name: term.name.local_name.clone(),
-                reason: UnsupportedReason::UnsupportedByteOrBitOrder,
-            });
-        }
-        ctx.current_bit_order = framing.bit_order;
-    }
-
     // Resolve static occurrence count: only required singletons (1..=1) and fixed-count
     // arrays (min == max > 1 with Fixed or Implicit occursCountKind) are supported.
     let count_for_occ =
@@ -885,10 +872,26 @@ fn lower_term(
             }
         };
 
+    // Helper enforcing GFD.240 §11.4 byte-boundary check AFTER leadingSkip + alignment (`AUD-H04`).
+    let check_bit_order_switch = |ctx: &mut LowerCtx<'_>| -> Result<(), CapabilityDiagnostic> {
+        if framing.bit_order != ctx.current_bit_order {
+            if !ctx.cursor.is_multiple_of(8) {
+                return Err(CapabilityDiagnostic {
+                    term_id: node_id,
+                    term_name: term.name.local_name.clone(),
+                    reason: UnsupportedReason::UnsupportedByteOrBitOrder,
+                });
+            }
+            ctx.current_bit_order = framing.bit_order;
+        }
+        Ok(())
+    };
+
     match &term.kind {
         SemanticTermKind::Sequence(seq_plan) => {
-            // Apply sequence-level alignment before lowering members sequentially.
+            // Apply sequence-level alignment before checking bitOrder switch and lowering members.
             apply_alignment(&mut ctx.cursor, framing, node_id, &term.name.local_name)?;
+            check_bit_order_switch(ctx)?;
             let last_idx = seq_plan.members.len().saturating_sub(1);
             for (idx, mp) in seq_plan.members.iter().enumerate() {
                 let member_has_trailing = has_trailing_siblings || idx < last_idx;
@@ -907,6 +910,7 @@ fn lower_term(
             if !gref.is_transparent {
                 apply_alignment(&mut ctx.cursor, framing, node_id, &term.name.local_name)?;
             }
+            check_bit_order_switch(ctx)?;
             lower_term(ctx, target, has_trailing_siblings)
         }
         SemanticTermKind::ComplexElement {
@@ -935,6 +939,7 @@ fn lower_term(
                     ctx.cursor = ctx.cursor.saturating_add(framing.leading_skip_bits);
                 }
                 apply_alignment(&mut ctx.cursor, framing, node_id, &term.name.local_name)?;
+                check_bit_order_switch(ctx)?;
                 let occ_has_trailing = has_trailing_siblings || i.saturating_add(1) < count;
                 lower_term(ctx, *child_id, occ_has_trailing)?;
             }
@@ -957,11 +962,12 @@ fn lower_term(
                     reason: UnsupportedReason::UnalignedFramingOrSkip,
                 });
             }
-            // Apply leadingSkip and alignment before the first occurrence (occurrence 0).
+            // Apply leadingSkip and alignment before checking bitOrder switch and occurrence 0.
             if framing.leading_skip_bits > 0 {
                 ctx.cursor = ctx.cursor.saturating_add(framing.leading_skip_bits);
             }
             apply_alignment(&mut ctx.cursor, framing, node_id, &term.name.local_name)?;
+            check_bit_order_switch(ctx)?;
 
             // Enforce 8-bit Mandatory Text Alignment before ASCII strings (`AUD-02`).
             let is_ascii_codec = matches!(codec, PhysicalCodecPlan::TextString { .. })
@@ -1085,8 +1091,9 @@ fn lower_term(
             }
         }
         SemanticTermKind::Choice(choice_plan) => {
-            // Align the cursor before evaluating lookahead offsets or branch starts.
+            // Align the cursor before checking bitOrder switch, lookahead offsets, or branch starts.
             apply_alignment(&mut ctx.cursor, framing, node_id, &term.name.local_name)?;
+            check_bit_order_switch(ctx)?;
 
             // Resolve the integer discriminator source: either a bounded lookahead or a
             // previously retained scalar slot referenced by choiceDispatchKey.
@@ -1176,15 +1183,21 @@ fn lower_term(
                 let mut exact_keys = Vec::new();
                 for (k_str, &target_bid) in exact_key_map {
                     if target_bid == bp.branch_id {
-                        let parsed =
-                            k_str
-                                .trim()
-                                .parse::<i128>()
-                                .map_err(|_| CapabilityDiagnostic {
-                                    term_id: node_id,
-                                    term_name: term.name.local_name.clone(),
-                                    reason: UnsupportedReason::UnsupportedChoiceDispatch,
-                                })?;
+                        let trimmed = k_str.trim();
+                        let parsed = trimmed.parse::<i128>().map_err(|_| CapabilityDiagnostic {
+                            term_id: node_id,
+                            term_name: term.name.local_name.clone(),
+                            reason: UnsupportedReason::UnsupportedChoiceDispatch,
+                        })?;
+                        // Require canonical decimal string so `"01"` / `"+1"` are never conflated
+                        // with `"1"` during integer dispatch (`AUD-H04`).
+                        if trimmed != alloc::format!("{parsed}") {
+                            return Err(CapabilityDiagnostic {
+                                term_id: node_id,
+                                term_name: term.name.local_name.clone(),
+                                reason: UnsupportedReason::UnsupportedChoiceDispatch,
+                            });
+                        }
                         if !exact_keys.contains(&parsed) {
                             exact_keys.push(parsed);
                         }
@@ -1366,6 +1379,7 @@ fn build_scalar_op(
         }
         PhysicalCodecPlan::BinaryFloat {
             is_double,
+            explicit_bits,
             byte_order,
             bit_order,
             ..
@@ -1377,13 +1391,20 @@ fn build_scalar_op(
                     reason: UnsupportedReason::DynamicPropertyOrExpression("byteOrder"),
                 });
             };
-            // IEEE 754 binary64 uses 64 bits; binary32 uses 32 bits.
-            let (bits, wk) = if *is_double {
+            // IEEE 754 binary64 uses 64 bits; binary32 uses 32 bits. Reject mismatched explicit widths (`AUD-H04`).
+            let (expected_bits, wk) = if *is_double {
                 (64usize, WireKind::Float64)
             } else {
                 (32usize, WireKind::Float32)
             };
-            (bits, bo, *bit_order, wk)
+            if explicit_bits.is_some_and(|eb| eb != expected_bits) {
+                return Err(CapabilityDiagnostic {
+                    term_id: term.id,
+                    term_name: alloc::string::String::from(label),
+                    reason: UnsupportedReason::UnsupportedSimpleType(wire_st),
+                });
+            }
+            (expected_bits, bo, *bit_order, wk)
         }
         PhysicalCodecPlan::BinaryBoolean {
             true_rep,
@@ -1422,6 +1443,16 @@ fn build_scalar_op(
                 term_name: alloc::string::String::from(label),
                 reason: UnsupportedReason::UnsupportedLengthKind(framing.length_kind),
             })?;
+            // Reject widths exceeding configured `max_hex_binary_length_in_bytes` tunable (`AUD-H04`).
+            if let Some(max_bytes) = schema.max_hex_binary_length_in_bytes() {
+                if bits.div_ceil(8) > max_bytes {
+                    return Err(CapabilityDiagnostic {
+                        term_id: term.id,
+                        term_name: alloc::string::String::from(label),
+                        reason: UnsupportedReason::UnsupportedLengthKind(framing.length_kind),
+                    });
+                }
+            }
             let RuntimeValue::Static(bo) = *byte_order else {
                 return Err(CapabilityDiagnostic {
                     term_id: term.id,

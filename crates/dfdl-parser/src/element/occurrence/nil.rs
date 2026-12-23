@@ -1751,12 +1751,35 @@ impl<'a> ParserEngine<'a> {
                             // Save per-alternative checkpoint so partial match rolls back cleanly.
                             let alt_cp = self.reader.checkpoint();
                             let before_bits = self.reader.position().0;
-                            // Build `nil_str` repeated `rep_count` times and match as literal tokens.
-                            let mut expected_nil = String::new();
-                            for _ in 0..rep_count {
-                                expected_nil.push_str(nil_str);
+                            // Reject upfront when remaining input cannot hold even 1 bit per repeat
+                            // (prevents huge wire-driven lengths from spinning or allocating).
+                            let avail_bits = self.reader.available_bits();
+                            let bounded_ok = bounded_bits_opt.is_none_or(|b| b <= avail_bits);
+                            let mut all_matched = bounded_ok && avail_bits >= rep_count;
+                            if all_matched {
+                                // Match `nil_str` iteratively with zero heap allocation (`AUD-C01`).
+                                for _ in 0..rep_count {
+                                    let iter_before = self.reader.position().0;
+                                    match self.match_literal_delimiter(nil_str) {
+                                        Ok(()) => {
+                                            // Guarantee progress: a zero-bit match would loop uselessly.
+                                            if self.reader.position().0 == iter_before {
+                                                all_matched = false;
+                                                break;
+                                            }
+                                        }
+                                        Err(e) if e.is_fatal() => {
+                                            let _ = self.reader.rollback(alt_cp);
+                                            return Err(e);
+                                        }
+                                        Err(_) => {
+                                            all_matched = false;
+                                            break;
+                                        }
+                                    }
+                                }
                             }
-                            if self.match_literal_delimiter(&expected_nil).is_ok() {
+                            if all_matched {
                                 let consumed = self.reader.position().0.saturating_sub(before_bits);
                                 // Skip remaining sub-character slack bits when `consumed < exp_bits`.
                                 let trailing_ok = match bounded_bits_opt {
@@ -1843,7 +1866,15 @@ impl<'a> ParserEngine<'a> {
                         // exact bit-width equality (when bounded) or delimited boundary (when unbounded).
                         let alt_cp = self.reader.checkpoint();
                         let before_bits = alt_cp.bit_position.0;
-                        if self.match_literal_delimiter(nil_str).is_ok() {
+                        let matched_lit = match self.match_literal_delimiter(nil_str) {
+                            Ok(()) => true,
+                            Err(e) if e.is_fatal() => {
+                                let _ = self.reader.rollback(alt_cp);
+                                return Err(e);
+                            }
+                            Err(_) => false,
+                        };
+                        if matched_lit {
                             let consumed = self.reader.position().0.saturating_sub(before_bits);
                             // Unbounded delimited/complex binary elements must end on their own
                             // terminator (or document-final omission), EOF, or an enclosing delimiter.

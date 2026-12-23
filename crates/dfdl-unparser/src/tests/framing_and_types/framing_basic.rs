@@ -184,22 +184,30 @@ fn test_escape_scheme_unparsing() {
 
     // Plain text requires no escaping; delimiter and escape characters must each be prefixed by '/'.
     assert_eq!(
-        unparser.apply_escape_scheme("plain", &char_scheme).unwrap(),
+        unparser
+            .apply_escape_scheme_with_delims("plain", &char_scheme, true, None)
+            .unwrap(),
         "plain"
     );
     // Comma is an active delimiter in scope, so it becomes "/,".
     assert_eq!(
-        unparser.apply_escape_scheme("a,b", &char_scheme).unwrap(),
+        unparser
+            .apply_escape_scheme_with_delims("a,b", &char_scheme, true, None)
+            .unwrap(),
         "a/,b"
     );
     // Literal escapeCharacter '/' must be escaped by escapeEscapeCharacter '/' -> "//".
     assert_eq!(
-        unparser.apply_escape_scheme("a/b", &char_scheme).unwrap(),
+        unparser
+            .apply_escape_scheme_with_delims("a/b", &char_scheme, true, None)
+            .unwrap(),
         "a//b"
     );
     // Both '/' and ',' are escaped independently -> "a///,b".
     assert_eq!(
-        unparser.apply_escape_scheme("a/,b", &char_scheme).unwrap(),
+        unparser
+            .apply_escape_scheme_with_delims("a/,b", &char_scheme, true, None)
+            .unwrap(),
         "a///,b"
     );
 
@@ -219,23 +227,29 @@ fn test_escape_scheme_unparsing() {
     // Unescaped plain data does not trigger block quoting under WhenNeeded.
     assert_eq!(
         unparser
-            .apply_escape_scheme("plain", &block_scheme)
+            .apply_escape_scheme_with_delims("plain", &block_scheme, true, None)
             .unwrap(),
         "plain"
     );
     // Presence of active delimiter ',' triggers wrapping with '\'' ... '\'' without altering ','.
     assert_eq!(
-        unparser.apply_escape_scheme("a,b", &block_scheme).unwrap(),
+        unparser
+            .apply_escape_scheme_with_delims("a,b", &block_scheme, true, None)
+            .unwrap(),
         "'a,b'"
     );
     // Embedded block-end '\'' triggers block quoting and is escaped with '#' -> "'a#'b'".
     assert_eq!(
-        unparser.apply_escape_scheme("a'b", &block_scheme).unwrap(),
+        unparser
+            .apply_escape_scheme_with_delims("a'b", &block_scheme, true, None)
+            .unwrap(),
         "'a#'b'"
     );
     // Leading and interior block-end quotes inside the payload are both escaped by '#'.
     assert_eq!(
-        unparser.apply_escape_scheme("'a'b", &block_scheme).unwrap(),
+        unparser
+            .apply_escape_scheme_with_delims("'a'b", &block_scheme, true, None)
+            .unwrap(),
         "'#'a#'b'"
     );
 }

@@ -527,26 +527,6 @@ pub(crate) fn xpath_round_half_to_even_f32(num: f32, precision: i32) -> f32 {
     }
 }
 
-/// Exact base-10 half-to-even rounding for XPath `fn:round-half-to-even` on `xs:decimal` (`#![no_std]`).
-///
-/// Convenience wrapper around `round_decimal_str_half_to_even_ex` with `preserve_neg_zero = false`,
-/// matching `xs:decimal` semantics where zero has no sign (`"0"` rather than `"-0"`).
-///
-/// # Arguments
-/// - `raw`: Lexical decimal (or scientific-notation) string.
-/// - `precision`: Decimal places to keep (`0` for integer, negative for powers of 10).
-///
-/// # Returns
-/// Canonical decimal string without trailing fractional zeros or leading `+`.
-///
-/// # Normative References
-/// - [DFDL 1.0 §18.5.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570224)
-/// - [XPath 2.0 Functions and Operators](https://www.w3.org/TR/xpath-functions/)
-#[allow(dead_code)]
-pub(crate) fn round_decimal_str_half_to_even(raw: &str, precision: i32) -> alloc::string::String {
-    round_decimal_str_half_to_even_ex(raw, precision, false)
-}
-
 /// Exact base-10 half-to-even rounding with configurable negative-zero preservation (`#![no_std]`).
 ///
 /// Implements arbitrary-precision banker's rounding directly on base-10 ASCII digits, supporting

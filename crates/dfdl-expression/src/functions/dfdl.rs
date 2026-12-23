@@ -558,6 +558,8 @@ pub(super) fn eval(
             }
             // Escape control/special characters in a string using DFDL `%...;` entities.
             "encodeDFDLEntities" => {
+                /// Maximum encoded string output byte length (`AUD-H06`).
+                const MAX_ENCODED_ENTITY_BYTES: usize = 16 * 1024 * 1024;
                 let arg = get_checked(args, 0)?;
                 let DfdlValue::String(s) = arg else {
                     return Err(DFDLError::new_static(
@@ -565,6 +567,15 @@ pub(super) fn eval(
                         "Type Error: dfdl:encodeDFDLEntities argument must be xs:string",
                     ));
                 };
+                if s.len() > MAX_ENCODED_ENTITY_BYTES {
+                    return Err(DFDLError::new_static(
+                        DFDLErrorKind::ImplementationLimit,
+                        "Implementation Limit: dfdl:encodeDFDLEntities input exceeds 16 MiB",
+                    ));
+                }
+                if s.len() >= 1024 {
+                    ctx.charge_work_n(s.len() / 64)?;
+                }
                 Ok(DfdlValue::String(
                     dfdl_core::expr::properties::encode_dfdl_character_entities(s),
                 ))

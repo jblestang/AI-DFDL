@@ -754,11 +754,19 @@ impl SchemaCompiler<'_> {
                         return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
                     }
                     // OGF GFD.240 §6.2 Table 10: `<dfdl:setVariable>` and `<dfdl:newVariableInstance>`
-                    // are not permitted on `xs:complexType` or `xs:restriction` (`AUD-018`).
+                    // are forbidden on `xs:complexType`/`xs:restriction`; non-variable DFDL annotations on
+                    // `xs:restriction` are rejected under `StrictDfdl10` (`AUD-H10`, compat preserves legacy TDML).
                     if matches!(component_tag, Some("xs:complexType" | "xs:restriction"))
                         && (is_dfdl || is_any_dfdl)
                     {
-                        if matches!(local, "setVariable" | "newVariableInstance") {
+                        let strict_restriction = component_tag == Some("xs:restriction")
+                            && matches!(
+                                self.missing_property_policy,
+                                crate::MissingPropertyPolicy::StrictDfdl10
+                            );
+                        if strict_restriction
+                            || matches!(local, "setVariable" | "newVariableInstance")
+                        {
                             let msg = alloc::format!(
                                 "Schema Definition Error: <dfdl:{}> is not allowed on {}",
                                 local,

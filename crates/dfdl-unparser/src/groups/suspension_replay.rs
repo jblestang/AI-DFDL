@@ -661,6 +661,7 @@ impl<'a> UnparserEngine<'a> {
             sub.function_registry = self.function_registry;
             sub.layer_registry = self.layer_registry;
             sub.limits = self.limits;
+            sub.suspension_replay_budget = self.suspension_replay_budget;
             sub.current_nesting_depth = self.current_nesting_depth;
             sub.start_bit_base_offset = self.start_bit_base_offset;
             // Transfer content-length cache ownership into `sub` so inner `contentLength` queries
@@ -747,6 +748,7 @@ impl<'a> UnparserEngine<'a> {
             }
             self.active_delimiters = sub.active_delimiters;
             self.child_cursor = sub.child_cursor;
+            self.suspension_replay_budget = sub.suspension_replay_budget;
             *self.content_length_cache.borrow_mut() = sub.content_length_cache.into_inner();
             // Append speculative tail diagnostics; `resolve_suspensions` truncates on replay.
             self.diagnostics.errors.extend(sub.diagnostics.errors);
@@ -1088,6 +1090,7 @@ impl<'a> UnparserEngine<'a> {
             sub.function_registry = self.function_registry;
             sub.layer_registry = self.layer_registry;
             sub.limits = self.limits;
+            sub.suspension_replay_budget = self.suspension_replay_budget;
             sub.current_nesting_depth = self.current_nesting_depth;
             sub.start_bit_base_offset = self.start_bit_base_offset;
             // Transfer content-length cache ownership into `sub` and return it after capture.
@@ -1202,6 +1205,7 @@ impl<'a> UnparserEngine<'a> {
             }
             self.active_delimiters = sub.active_delimiters;
             self.child_cursor = sub.child_cursor;
+            self.suspension_replay_budget = sub.suspension_replay_budget;
             *self.content_length_cache.borrow_mut() = sub.content_length_cache.into_inner();
             // Append speculative tail diagnostics; `resolve_suspensions` trims on fixed-point replay.
             self.diagnostics.errors.extend(sub.diagnostics.errors);
@@ -1649,6 +1653,7 @@ impl<'a> UnparserEngine<'a> {
         sub.function_registry = self.function_registry;
         sub.layer_registry = self.layer_registry;
         sub.limits = self.limits;
+        sub.suspension_replay_budget = self.suspension_replay_budget;
         sub.current_nesting_depth = self.current_nesting_depth;
         sub.start_bit_base_offset = self.start_bit_base_offset;
         // Reuse cached content-length measurements when supplied (omitted during fixed-point
@@ -1754,6 +1759,7 @@ impl<'a> UnparserEngine<'a> {
         // Extract diagnostics, updated length cache, and exact net bit length written past `start_bit_pos`.
         let diags = (sub.diagnostics.errors, sub.diagnostics.warnings);
         let post_clen_cache = sub.content_length_cache.into_inner();
+        let remaining_replay_budget = sub.suspension_replay_budget;
         let bits = seg_writer.position().0.saturating_sub(ovc.start_bit_pos);
         let src_bit_order = seg_writer.bit_order();
         // Flush partial byte only when bits were written; zero-bit segments leave `vec![]`.
@@ -1777,6 +1783,7 @@ impl<'a> UnparserEngine<'a> {
             later_var_conflict,
             post_vm,
             post_clen_cache,
+            remaining_replay_budget,
         })
     }
 
@@ -1943,6 +1950,7 @@ impl<'a> UnparserEngine<'a> {
                         // segments evaluated in this pass and subsequent passes.
                         self.active_variable_map = ev.post_vm;
                         *self.content_length_cache.borrow_mut() = ev.post_clen_cache;
+                        self.suspension_replay_budget = ev.remaining_replay_budget;
                         // Store per-segment diagnostics and bit chunk in `segments` order for splice.
                         if let Some(slot) = resolved_diags.get_mut(idx) {
                             *slot = Some(ev.diags);
@@ -2236,6 +2244,7 @@ impl<'a> UnparserEngine<'a> {
                             allow_empty_parent_fallback,
                         },
                     )?;
+                    self.suspension_replay_budget = new_eval.remaining_replay_budget;
                     let cursor_unchanged = mode == ReplayMode::Unordered
                         || new_eval.replayed_group_cursor == resolved_seg0_group_cursor;
                     // Merge new OVC and start-bit deltas using bit-exact equality (`AUD-F14`).

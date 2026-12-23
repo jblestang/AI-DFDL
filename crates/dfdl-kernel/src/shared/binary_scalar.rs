@@ -1571,7 +1571,7 @@ pub fn encode_bcd_layout(
     encode_bcd_layout_parts(layout, parts, dst)
 }
 
-/// Encodes a compacted [`ArenaValue`](dfdl_infoset::ArenaValue) calendar directly into packed BCD bytes (`dst`).
+/// Encodes a compacted [`ArenaValue`] calendar directly into packed BCD bytes (`dst`).
 ///
 /// Mirrors [`encode_bcd_layout`] with zero heap allocation, resolving `DateRaw`/`TimeRaw`/
 /// `DateTimeRaw` spans against `bytes_slab`.

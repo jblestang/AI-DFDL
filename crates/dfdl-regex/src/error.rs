@@ -40,6 +40,7 @@ use core::fmt;
 ///
 /// - [DFDL 1.0 §19](https://daffodil.apache.org/docs/dfdl/#_Toc62570229) — Disallowed constructs (Table 68) and bounded lookbehind rules
 /// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/#regexs) — Character class and property syntax
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RegexErrorKind {
     /// Construct explicitly disallowed by DFDL 1.0 Section 19 Table 68.

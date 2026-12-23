@@ -64,13 +64,21 @@ jobs:
           tool: cargo-audit,cargo-deny,cargo-vet
 
       - name: Security advisories (cargo audit)
-        run: cargo audit
+        run: cargo audit --deny warnings
 
       - name: License, ban, and source policy (cargo deny)
         run: cargo deny check
 
       - name: Supply-chain vetting (cargo vet)
         run: cargo vet --locked
+
+      - name: Documentation warnings check (rustdoc)
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+        run: cargo doc --workspace --no-deps
+
+      - name: Fuzz targets compile check
+        run: cargo check --manifest-path fuzz/Cargo.toml
 
   test:
     name: Test & Conformance (ubuntu-latest)

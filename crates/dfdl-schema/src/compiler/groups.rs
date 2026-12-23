@@ -660,16 +660,17 @@ impl SchemaCompiler<'_> {
         // Enforce DFDL §14.5 restrictions on sequences with `dfdl:hiddenGroupRef` regardless of
         // whether it came from an attribute or annotation.
         if seq_props.get_property("hiddenGroupRef").is_some() {
-            // Hidden-group sequences cannot attach DFDL assertions or discriminators (checked via
-            // both structured `asserts()`/`discriminator_count` and raw property keys).
+            // Hidden-group sequences cannot attach DFDL assertions, discriminators, or variable statements (`AUD-H10`).
             if !seq_props.asserts().is_empty()
+                || !seq_props.set_variables().is_empty()
+                || !seq_props.new_variable_instances().is_empty()
                 || seq_props.discriminator_count > 0
                 || seq_props.get_property("discriminator").is_some()
                 || seq_props.get_property("dfdl:discriminator").is_some()
             {
                 return Err(DFDLError::new_static(
                     DFDLErrorKind::SchemaDefinition,
-                    "Schema Definition Error: A sequence with dfdl:hiddenGroupRef cannot have DFDL statements (assert/discriminator)",
+                    "Schema Definition Error: A sequence with dfdl:hiddenGroupRef cannot have DFDL statements (assert/discriminator/setVariable/newVariableInstance)",
                 ));
             }
             // DFDL-14-039R: all other DFDL format properties on an xs:sequence with

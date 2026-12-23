@@ -435,15 +435,25 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
         override_expected_xml: Some("<date01><string>1991-03-04</string><date>1991-03-04</date></date01>"),
         _rationale: "Functions.tdml date_constructor_02a uses the identical schema/root/input as passing date_constructor_02 yet appends a spurious +00:00",
     },
-    // Undelimited document preserves full input in `<string>` while `<dateTime>`
-    // truncates sub-millisecond fractional digits consistently with sibling tests.
+    // Undelimited document preserves full input in `<string>` and `<dateTime>` retains full
+    // XSD 1.0 sub-millisecond fractional digits (`AUD-H19`).
     UpstreamDefect {
         test_name: "xsDateTime_constructor_03",
         kind: UpstreamDefectKind::StaleExpectedInfoset,
         error_substring: "",
         required_error_kind: None,
-        override_expected_xml: Some("<dateTime04><string>1998-03-04T12:30:34.123456+00:00</string><dateTime>1998-03-04T12:30:34.123000+00:00</dateTime></dateTime04>"),
-        _rationale: "Document contains 1998-03-04T12:30:34.123456+00:00 without a delimiter; <string> retains the full input and <dateTime> truncates sub-ms digits like xsDateTime_constructor_06",
+        override_expected_xml: Some("<dateTime04><string>1998-03-04T12:30:34.123456+00:00</string><dateTime>1998-03-04T12:30:34.123456+00:00</dateTime></dateTime04>"),
+        _rationale: "Document contains 1998-03-04T12:30:34.123456+00:00 without a delimiter; full sub-ms precision is preserved per XSD 1.0",
+    },
+    // `xsDateTime_constructor_06` expects Apache Daffodil / JVM ICU4J millisecond truncation
+    // (`12:30:34.123000+00:00`) rather than full XSD sub-millisecond digits (`AUD-H19`).
+    UpstreamDefect {
+        test_name: "xsDateTime_constructor_06",
+        kind: UpstreamDefectKind::DaffodilMillisDateTimeFixture,
+        error_substring: "",
+        required_error_kind: None,
+        override_expected_xml: None,
+        _rationale: "Expects JVM/ICU4J 3-digit millisecond truncation of xs:dateTime('1998-03-04T12:30:34.123456+00:00')",
     },
     // Target element `exactly-one` has XSD type `xs:boolean`, so DFDL IVC
     // converts `fn:exactly-one` integer result `1` to canonical boolean `true`.

@@ -170,6 +170,7 @@ pub enum InvalidRestrictionPolicy {
 ///
 /// - [DFDL 1.0 §8.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570100) — Schema Definition Errors
 /// - [DFDL 1.0 §10](https://daffodil.apache.org/docs/dfdl/#_Toc62570132) — No built-in defaults for representation properties
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub enum MissingPropertyPolicy {
     /// Daffodil/legacy compatibility mode: relies on fallback defaults except for
@@ -1241,11 +1242,18 @@ impl<'a> SchemaCompiler<'a> {
                     Some(
                         "http://www.ogf.org/dfdl/dfdl-1.0/extensions"
                             | "urn:ogf:dfdl:2013:imp:daffodil.apache.org:2018:ext"
+                            | "urn:ogf:dfdl:2013:imp:daffodil.apache.org:2018:int"
                     )
                 )
         };
         let is_unprefixed_ext_attr = |elem_local: &str, attr_local: &str| -> bool {
             if elem_local == "defineVariable" && attr_local == "direction" {
+                return true;
+            }
+            if matches!(
+                dfdl_hir::properties::PropertyKey::parse(attr_local).map(|k| k.namespace()),
+                Some(dfdl_hir::properties::PropertyNamespace::Extension)
+            ) {
                 return true;
             }
             matches!(
@@ -1283,6 +1291,27 @@ impl<'a> SchemaCompiler<'a> {
                     );
                     return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
                 }
+                // Reject built-in extension/layer `<xs:import>` when `disallow_extensions` is enabled (`AUD-H05`).
+                if name.local_name == "import" {
+                    let imp_ns = attributes
+                        .iter()
+                        .find(|a| a.name.prefix.is_none() && a.name.local_name == "namespace")
+                        .map(|a| a.value.as_ref());
+                    let imp_loc = attributes
+                        .iter()
+                        .find(|a| a.name.prefix.is_none() && a.name.local_name == "schemaLocation")
+                        .map(|a| a.value.as_ref())
+                        .unwrap_or("");
+                    if imp_ns.is_some_and(|n| {
+                        n.starts_with("urn:org.apache.daffodil.layers.") || is_ext_ns(Some(n), None)
+                    }) || imp_loc.starts_with("/org/apache/daffodil/layers/xsd/")
+                    {
+                        return Err(DFDLError::new(
+                            DFDLErrorKind::SchemaDefinition,
+                            "Schema Definition Error: Extension/layer xs:import is disallowed when disallow_extensions is enabled",
+                        ));
+                    }
+                }
                 for attr in &attributes {
                     if is_ext_ns(attr.name.namespace.as_deref(), attr.name.prefix) {
                         let msg = alloc::format!(
@@ -1291,17 +1320,21 @@ impl<'a> SchemaCompiler<'a> {
                         );
                         return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
                     }
-                    // Reject `<dfdl:property name="dfdlx:...">` / `daf:...` long-form extensions.
+                    // Reject `<dfdl:property name="dfdlx:...">` / custom-prefixed extension URIs (`AUD-H05`).
                     if name.local_name == "property"
                         && attr.name.prefix.is_none()
                         && attr.name.local_name == "name"
-                        && (attr.value.starts_with("dfdlx:") || attr.value.starts_with("daf:"))
                     {
-                        let msg = alloc::format!(
-                            "Schema Definition Error: Extension property '{}' is disallowed when disallow_extensions is enabled",
-                            attr.value
-                        );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        if let Some((pfx, _)) = attr.value.split_once(':') {
+                            let resolved = ext_reader.resolve_prefix(pfx);
+                            if is_ext_ns(resolved, Some(pfx)) {
+                                let msg = alloc::format!(
+                                    "Schema Definition Error: Extension property '{}' is disallowed when disallow_extensions is enabled",
+                                    attr.value
+                                );
+                                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                            }
+                        }
                     }
                     // Reject unprefixed Daffodil extension attributes (e.g. `direction="parseOnly"`).
                     if attr.name.prefix.is_none()

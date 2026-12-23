@@ -250,8 +250,8 @@ pub(crate) fn normalize_infoset_path(
                 // Dynamic predicate expression: guard recursion depth before evaluating.
                 if ctx.depth >= super::context::MAX_EVAL_DEPTH {
                     return Err(DFDLError::new_static(
-                        DFDLErrorKind::ExpressionError,
-                        "Expression evaluation depth limit exceeded",
+                        DFDLErrorKind::ImplementationLimit,
+                        "Implementation Limit: expression evaluation depth limit exceeded",
                     ));
                 }
                 // Use pre-parsed predicate AST when cached on the step; otherwise parse on demand.

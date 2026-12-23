@@ -118,10 +118,16 @@ fn read_check_digit_length(
     match variable_map.read_variable_opt("length", is_parsing)? {
         None => Ok(10),
         Some(v) => parse_check_digit_length_val(&v).ok_or_else(|| {
+            let kind = if is_parsing {
+                DFDLErrorKind::Parse
+            } else {
+                DFDLErrorKind::Unparse
+            };
+            let phase = if is_parsing { "Parse" } else { "Unparse" };
             DFDLError::new(
-                DFDLErrorKind::Parse,
+                kind,
                 &alloc::format!(
-                    "Parse Error: Invalid checkDigit layer length '{v}' (must be a positive integer)"
+                    "{phase} Error: Invalid checkDigit layer length '{v}' (must be a positive integer)"
                 ),
             )
         }),

@@ -2,6 +2,7 @@
 name = "dfdl-sir"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.98.1"
 publish = false
 authors = ["DFDL Engine Developers"]
 description = "Compiled DFDL 1.0 Semantic Intermediate Representation (SIR), framing, codec, and validation plans"

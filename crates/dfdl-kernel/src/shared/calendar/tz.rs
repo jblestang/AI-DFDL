@@ -438,6 +438,10 @@ pub fn effective_tz_offset_minutes_at_hms(
                     } else {
                         i16::try_from(year).unwrap_or(2020)
                     };
+                    // Invalid civil dates (e.g. Feb 30 during lax validation) fall back safely (`AUD-M08`).
+                    if Date::new(y_std, m8, d8).is_err() {
+                        return Some(iana_standard_offset_minutes_at(&tz, y_std, 1, 15));
+                    }
                     return Some(iana_standard_offset_minutes_at(&tz, y_std, m8, d8));
                 }
                 // Guard `jiff`'s `-9999..=9999` year limit; out-of-range years use modern standard time.

@@ -123,7 +123,7 @@ impl<'a> Parser<'a> {
         let result = (|| -> Result<ClassUnicode, RegexError> {
             // In (?x) mode, whitespace/comments between '[' and '^' are ignored before checking negation.
             self.skip_comments(flags);
-            let negated = if self.peek_char() == Some('^') {
+            let mut negated = if self.peek_char() == Some('^') {
                 let _ = self.next_char();
                 true
             } else {
@@ -167,6 +167,7 @@ impl<'a> Parser<'a> {
                 }
 
                 // XML Schema character class subtraction `-[...]` (Appendix F).
+                // Per XSD 1.0 Appendix F, outer negation applies BEFORE `-[...]` subtraction (`AUD-H16`).
                 if ch == '-' && self.starts_with("-[") {
                     // Flush any buffered char preceding `-[...]` so it stays in the minuend class.
                     if let Some((start_ch, _)) = pending_range_start.take() {
@@ -174,6 +175,10 @@ impl<'a> Parser<'a> {
                     }
                     let _ = self.next_char(); // consume '-'
                     let sub_cls = self.parse_class_inner(flags)?;
+                    if negated && intersected.is_none() {
+                        current.negate();
+                        negated = false;
+                    }
                     current.difference(&sub_cls);
                     is_first_item = false;
                     continue;

@@ -168,8 +168,9 @@ pub(crate) fn eval_unary(op: UnaryOp, val: DfdlValue) -> DFDLResult<DfdlValue> {
             // Unsigned 16-bit and 8-bit values fit in signed `i32`, so negate in `Int`.
             DfdlValue::UnsignedShort(n) => Ok(DfdlValue::Int(i32::from(n).wrapping_neg())),
             DfdlValue::UnsignedByte(n) => Ok(DfdlValue::Int(i32::from(n).wrapping_neg())),
-            // Toggle the lexical sign prefix on `xs:decimal` strings without rounding.
+            // Toggle the lexical sign prefix on `xs:decimal` strings without rounding (`AUD-H09`: trim).
             DfdlValue::Decimal(s) => {
+                let s = s.trim();
                 // Canonicalize `-0` / `-0.0` to `"0"` per XSD 1.0 §3.2.3 (no negative zero in `xs:decimal`).
                 if s.bytes()
                     .all(|b| b == b'0' || b == b'.' || b == b'+' || b == b'-')
@@ -182,7 +183,7 @@ pub(crate) fn eval_unary(op: UnaryOp, val: DfdlValue) -> DFDLResult<DfdlValue> {
                     )))
                 } else {
                     // Strip any explicit leading `+` before prepending `-`.
-                    let clean = s.strip_prefix('+').unwrap_or(s.as_str());
+                    let clean = s.strip_prefix('+').unwrap_or(s);
                     Ok(DfdlValue::Decimal(alloc::format!("-{}", clean)))
                 }
             }
@@ -487,9 +488,19 @@ impl ExactDecimal {
         let mut sig_digits: u32 = 0;
         let max_div_digits = u32::try_from(Self::MAX_DIV_FRAC_DIGITS).unwrap_or(18);
         // Extract up to 18 fractional digits — and when `int_part == 0`, keep stepping past
-        // leading zeros until 18 *significant* digits are captured (capped at 34 total places
-        // so `10^frac_digits` stays inside `i128`) — preserving full `f64` accuracy on tiny quotients.
-        while frac_digits < 34 {
+        // leading zeros until 18 *significant* digits are captured (capped dynamically so
+        // `int_part * 10^frac_digits` stays inside 38 decimal digits / `i128`, `AUD-H09`).
+        let int_digits = {
+            let mut n = int_part;
+            let mut d = 0u32;
+            while n > 0 {
+                d = d.saturating_add(1);
+                n /= 10;
+            }
+            d
+        };
+        let max_total_frac = 38u32.saturating_sub(int_digits).min(34);
+        while frac_digits < max_total_frac {
             // Stop early when the decimal expansion terminates cleanly.
             if rem == 0 {
                 break;
@@ -1613,12 +1624,7 @@ pub(crate) fn eval_idiv_with_kind(
             return Ok(DfdlValue::Int(res_i32));
         }
     }
-    // Reject `i64::MIN idiv -1` (`2^63`) for `Long idiv Long` instead of promoting to `UnsignedLong`.
-    if matches!(left, DfdlValue::Long(_)) && matches!(right, DfdlValue::Long(_)) {
-        return i64::try_from(res)
-            .map(DfdlValue::Long)
-            .map_err(|_| DFDLError::arithmetic_overflow("Long idiv overflow"));
-    }
+    // Widen `Long(i64::MIN) idiv Long(-1)` (`2^63`) into `UnsignedLong` / exact integer (`AUD-H09`).
     // Map remaining mixed-sign or `UnsignedLong` quotients to `Long` or `UnsignedLong`.
     i128_to_int_result(res, "Integer idiv overflow")
 }

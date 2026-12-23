@@ -1834,7 +1834,9 @@ impl<'a> ParserEngine<'a> {
                 .with_lookahead(Some(&la_fn))
                 .with_enclosing_lengths(enclosing_lengths)
                 .with_function_registry_opt(function_registry)
-                .with_max_work(self.limits.max_expression_work);
+                .with_max_work(self.limits.max_expression_work)
+                .with_disallow_extensions(schema.disallow_extensions())
+                .with_truncate_datetime_to_millis(self.truncate_datetime_to_millis);
         if let Some(tid) = eff_term_id {
             ctx = ctx.with_current_term(tid);
         }

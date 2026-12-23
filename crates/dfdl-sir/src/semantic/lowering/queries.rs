@@ -244,6 +244,13 @@ impl SemanticSchema {
         self.tunables.truncate_datetime_to_millis
     }
 
+    /// Returns `true` when proprietary `dfdlx:*` / `daf:*` extensions are disallowed at runtime (`AUD-H05`).
+    #[inline]
+    #[must_use]
+    pub const fn disallow_extensions(&self) -> bool {
+        self.tunables.disallow_extensions
+    }
+
     /// Returns Schema Definition Warnings emitted during schema compilation.
     ///
     /// # Returns

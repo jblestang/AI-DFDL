@@ -220,7 +220,11 @@ fn normalize_xs_datetime_24h_date(date_part: &str, time_core: &str) -> String {
 /// - [DFDL 1.0 §18.5.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570226)
 /// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/)
 /// - [XPath 2.0](https://www.w3.org/TR/xpath20/)
-pub(super) fn eval(call: &FnCallCtx<'_>, args: &[DfdlValue]) -> Option<DFDLResult<DfdlValue>> {
+pub(super) fn eval(
+    call: &FnCallCtx<'_>,
+    args: &[DfdlValue],
+    ctx: &crate::context::ExprContext<'_>,
+) -> Option<DFDLResult<DfdlValue>> {
     let (name, proc_kind, proc_pfx) = (call.name, call.proc_kind, call.proc_pfx);
     // Wrap the match in an immediately-invoked closure returning `DFDLResult<Option<DfdlValue>>`
     // so `?` works ergonomically for errors while `_` returns `Ok(None)`, then `.transpose()`
@@ -883,20 +887,24 @@ pub(super) fn eval(call: &FnCallCtx<'_>, args: &[DfdlValue]) -> Option<DFDLResul
                 // Validate full XSD 1.0 dateTime lexical grammar, calendar bounds, and timezone.
                 if dfdl_infoset::value::is_valid_xsd_datetime(trimmed) {
                     // Decompose valid dateTime into date, core time, and optional timezone suffix.
-                    // Truncate sub-millisecond precision (> 3 fractional digits) with trailing zeros
-                    // for Apache Daffodil TDML compatibility (`Functions.tdml::xsDateTime_constructor_06`,
-                    // citing DFDL WG 2013-04/002434).
-                    let (d_part, t_tz) = trimmed.split_once('T').unwrap_or((trimmed, ""));
-                    let (t_core, tz) = dfdl_infoset::value::split_xsd_tz_suffix(t_tz);
-                    let normalized = if let Some((hms, frac)) = t_core.split_once('.') {
-                        if frac.len() > 3 {
-                            let ms = frac.get(..3).unwrap_or(frac);
-                            let mut padded = format!("{}T{}.{}", d_part, hms, ms);
-                            for _ in 0..frac.len().saturating_sub(3) {
-                                padded.push('0');
+                    // Only truncate sub-millisecond precision (> 3 fractional digits) when
+                    // `ctx.truncate_datetime_to_millis` is enabled (`AUD-H19`; Daffodil TDML compat
+                    // `Functions.tdml::xsDateTime_constructor_06`).
+                    let normalized = if ctx.truncate_datetime_to_millis {
+                        let (d_part, t_tz) = trimmed.split_once('T').unwrap_or((trimmed, ""));
+                        let (t_core, tz) = dfdl_infoset::value::split_xsd_tz_suffix(t_tz);
+                        if let Some((hms, frac)) = t_core.split_once('.') {
+                            if frac.len() > 3 {
+                                let ms = frac.get(..3).unwrap_or(frac);
+                                let mut padded = format!("{}T{}.{}", d_part, hms, ms);
+                                for _ in 0..frac.len().saturating_sub(3) {
+                                    padded.push('0');
+                                }
+                                padded.push_str(tz);
+                                padded
+                            } else {
+                                trimmed.to_string()
                             }
-                            padded.push_str(tz);
-                            padded
                         } else {
                             trimmed.to_string()
                         }

@@ -201,6 +201,8 @@ pub fn measure_element_content_bits_with_cache<S: AsRef<SemanticSchema> + ?Sized
         in_scope_namespaces: &[],
         function_registry: None,
         layer_registry: None,
+        limits: None,
+        nesting_depth: 0,
     })
 }
 
@@ -752,6 +754,8 @@ fn measure_element_content_core(
         in_scope_namespaces,
         function_registry,
         layer_registry,
+        limits,
+        nesting_depth,
     } = *req;
     // Resolve semantic term by canonical path first, falling back to element local name.
     let term = schema
@@ -777,6 +781,21 @@ fn measure_element_content_core(
         start_bit_offset,
     );
     let mut unparser = UnparserEngine::new(schema, &mut writer);
+    // Propagate caller `ResourceLimits` and nesting depth into measurement sub-engine (`AUD-H08`).
+    if let Some(lim) = limits {
+        unparser.limits = lim;
+        unparser.suspension_replay_budget = lim.max_suspension_replays;
+    }
+    unparser.current_nesting_depth = nesting_depth;
+    if !unparser
+        .limits
+        .check_nesting(unparser.current_nesting_depth.saturating_add(1))
+    {
+        return Err(DFDLError::new_static(
+            DFDLErrorKind::ImplementationLimit,
+            "Implementation Limit: nesting depth exceeded during content length measurement",
+        ));
+    }
     // Mark engine as speculative measurement so side effects (e.g., variable set) stay isolated.
     unparser.measuring_length = true;
     // Wire custom extension function and layer transform registries into the engine.
@@ -854,7 +873,9 @@ fn measure_element_content_core(
                     // array occurrence index, and recorded start-bit positions.
                     let mut meas_ctx = dfdl_expression::context::ExprContext::new(doc, path, &[])
                         .with_content_length_measurer(&UNPARSER_CONTENT_MEASURER)
-                        .with_max_work(unparser.limits.max_expression_work);
+                        .with_limits_and_depth(unparser.limits, unparser.current_nesting_depth)
+                        .with_disallow_extensions(schema.disallow_extensions())
+                        .with_truncate_datetime_to_millis(schema.truncate_datetime_to_millis());
                     // Provide compiled schema metadata for path resolution and type coercion.
                     meas_ctx.schema = Some(schema);
                     // Unparser-mode expressions allow forward-looking OVC dependencies and unparser functions.
@@ -1017,7 +1038,7 @@ fn measure_element_content_core(
                         Some(st),
                         true,
                     )?;
-                } else if matches!(elem.state, ElementState::Nil) {
+                } else if elem.is_nil() {
                     // Serialize the configured `nilValue` indicator when the element is nilled.
                     if let Some(nil_val) =
                         term.nil_plan(schema).and_then(|n| n.nil_value.as_deref())
@@ -1567,6 +1588,8 @@ mod tests {
             in_scope_namespaces: &[],
             function_registry: None,
             layer_registry: None,
+            limits: None,
+            nesting_depth: 0,
         };
         // Fast path and full speculative unparse must both yield exactly 4 bits.
         assert_eq!(measure_element_content_bits_ex(&req_ok).unwrap(), 4);

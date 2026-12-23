@@ -166,9 +166,10 @@ fuzz_target!(|data: &[u8]| {
         match (&gen_res, &fast_res) {
             (Ok(gen_doc), Ok(())) => {
                 assert_eq!(gen_bits, fast_bits);
-                if let Ok(fast_doc) = arena.to_document() {
-                    assert!(docs_bitwise_eq(gen_doc, &fast_doc));
-                }
+                let fast_doc = arena
+                    .to_document()
+                    .expect("arena.to_document must succeed after Ok parse");
+                assert!(docs_bitwise_eq(gen_doc, &fast_doc));
                 // Compare PortableValidator processing outcome when eligible.
                 if let Some(plan) = &entry.validator_plan {
                     let mut validator =

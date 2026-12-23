@@ -639,8 +639,11 @@ impl<'a> UnparserEngine<'a> {
         if !schema_supports_direct_arena_unparse(self.schema) {
             // Materialize full `InfosetDocument` tree only when direct arena unparsing is unsupported.
             let doc = arena.to_document()?;
-            // Stage sub-engine output in a temporary sink so `self.writer` is mutably free.
-            let mut buf_sink = dfdl_core::io::VecByteSink::new();
+            // Stage sub-engine output in a temporary sink preserving caller `max_bytes` cap (`AUD-M10`).
+            let mut buf_sink = match self.writer.sink().max_bytes() {
+                Some(cap) => dfdl_core::io::VecByteSink::with_max_bytes(cap),
+                None => dfdl_core::io::VecByteSink::new(),
+            };
             let bit_order = self.writer.bit_order();
             let byte_order = self.writer.byte_order();
             let (total_bits, end_bo, val_errs) = {
@@ -1124,7 +1127,16 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                 ),
             ));
         }
-        match &term.kind {
+        // Count the root element as depth 1 so `DirectArenaUnparser` matches `DirectArenaParser`.
+        let next_depth = self.current_nesting_depth.saturating_add(1);
+        if next_depth > self.max_nesting_depth {
+            return Err(DFDLError::new_static(
+                DFDLErrorKind::ImplementationLimit,
+                "Implementation Limit: Unparser nesting depth exceeded",
+            ));
+        }
+        self.current_nesting_depth = next_depth;
+        let res = match &term.kind {
             // Root element with a complex type (sequence or choice child model group).
             SemanticTermKind::ComplexElement { child_id, .. } => {
                 self.arena_unparse_one_complex(term, *child_id, arena, root_arena_id, root_node)
@@ -1138,7 +1150,9 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                 DFDLErrorKind::SchemaDefinition,
                 "Schema root term must be an element",
             )),
-        }
+        };
+        self.current_nesting_depth = self.current_nesting_depth.saturating_sub(1);
+        res
     }
 
     /// Dispatches one schema term inside `parent_id` while advancing `cursor`.
@@ -1187,124 +1201,136 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                 "Term NodeId missing from compiled schema",
             ));
         };
-
-        match &term.kind {
-            // Unparse scalar element (single, fixed array, expression array, or OVC).
-            SemanticTermKind::SimpleElement {
-                simple_type,
-                codec,
-                occurrence,
-                ..
-            } => self.arena_unparse_simple_member(
-                term,
-                ArenaSimpleMember {
-                    simple_type: *simple_type,
+        // Enforce `max_nesting_depth` uniformly on all terms, matching `DirectArenaParser` (`AUD-M10`).
+        let next_depth = self.current_nesting_depth.saturating_add(1);
+        if next_depth > self.max_nesting_depth {
+            return Err(DFDLError::new_static(
+                DFDLErrorKind::ImplementationLimit,
+                "Implementation Limit: Unparser nesting depth exceeded",
+            ));
+        }
+        self.current_nesting_depth = next_depth;
+        let res = (|| -> DFDLResult<()> {
+            match &term.kind {
+                // Unparse scalar element (single, fixed array, expression array, or OVC).
+                SemanticTermKind::SimpleElement {
+                    simple_type,
                     codec,
-                    occ: occurrence,
-                },
-                arena,
-                parent_id,
-                cursor,
-            ),
-            // Unparse complex element (single or array of nested elements).
-            SemanticTermKind::ComplexElement {
-                child_id,
-                occurrence,
-                ..
-            } => self.arena_unparse_complex_member(
-                term, *child_id, occurrence, arena, parent_id, cursor,
-            ),
-            SemanticTermKind::Sequence(seq) => {
-                // Apply the sequence's own left framing (alignment BEFORE bitOrder, §12.1 / `AUD-F02`).
-                self.arena_apply_left_framing(
-                    term.framing.alignment_bits,
-                    term.framing.fill_byte,
-                    term.framing.bit_order,
-                )?;
-                // Enter fused `FixedBinarySequencePlan` ONLY when the post-alignment cursor
-                // already satisfies the plan's child-LCM alignment (`AUD-F01`).
-                if !self.force_general_exec {
-                    if let Some(ref fb) = seq.fixed_binary {
-                        if self
-                            .writer
-                            .position()
-                            .0
-                            .is_multiple_of(fb.required_alignment_bits)
-                        {
-                            return self.arena_unparse_fixed_binary_seq(
-                                fb,
-                                term.framing.fill_byte,
-                                arena,
-                                cursor,
-                            );
+                    occurrence,
+                    ..
+                } => self.arena_unparse_simple_member(
+                    term,
+                    ArenaSimpleMember {
+                        simple_type: *simple_type,
+                        codec,
+                        occ: occurrence,
+                    },
+                    arena,
+                    parent_id,
+                    cursor,
+                ),
+                // Unparse complex element (single or array of nested elements).
+                SemanticTermKind::ComplexElement {
+                    child_id,
+                    occurrence,
+                    ..
+                } => self.arena_unparse_complex_member(
+                    term, *child_id, occurrence, arena, parent_id, cursor,
+                ),
+                SemanticTermKind::Sequence(seq) => {
+                    // Apply the sequence's own left framing (alignment BEFORE bitOrder, §12.1 / `AUD-F02`).
+                    self.arena_apply_left_framing(
+                        term.framing.alignment_bits,
+                        term.framing.fill_byte,
+                        term.framing.bit_order,
+                    )?;
+                    // Enter fused `FixedBinarySequencePlan` ONLY when the post-alignment cursor
+                    // already satisfies the plan's child-LCM alignment (`AUD-F01`).
+                    if !self.force_general_exec {
+                        if let Some(ref fb) = seq.fixed_binary {
+                            if self
+                                .writer
+                                .position()
+                                .0
+                                .is_multiple_of(fb.required_alignment_bits)
+                            {
+                                return self.arena_unparse_fixed_binary_seq(
+                                    fb,
+                                    term.framing.fill_byte,
+                                    arena,
+                                    cursor,
+                                );
+                            }
                         }
                     }
-                }
-                // General member-by-member traversal across the sequence's child terms.
-                for mp in &seq.members {
-                    self.arena_unparse_term(mp.member_id, arena, parent_id, cursor)?;
-                }
-                Ok(())
-            }
-            SemanticTermKind::Choice(ch) => {
-                // Apply choice-level framing (alignment BEFORE bitOrder), then dispatch branch.
-                self.arena_apply_left_framing(
-                    term.framing.alignment_bits,
-                    term.framing.fill_byte,
-                    term.framing.bit_order,
-                )?;
-                // Empty `<xs:choice/>` is a legal no-op matching `UnparserEngine::unparse_choice_term` (`AUD-F06`).
-                if ch.branches.is_empty() {
-                    return Ok(());
-                }
-                // Peek next child in `parent_id`; fall back to `default_empty_branch` when absent.
-                let Some((_, child)) = cursor.peek(arena) else {
-                    if let Some(empty_id) = ch.default_empty_branch {
-                        return self.arena_unparse_term(empty_id, arena, parent_id, cursor);
+                    // General member-by-member traversal across the sequence's child terms.
+                    for mp in &seq.members {
+                        self.arena_unparse_term(mp.member_id, arena, parent_id, cursor)?;
                     }
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::Unparse,
-                        "Unparse Error: Choice expected element occurrence in InfosetArena",
-                    ));
-                };
-                // Resolve branch by element `QName`; UPA ambiguity is a Schema Definition Error.
-                let branch_id = match ch.select_unparse_branch(&child.name) {
-                    Some(ChoiceUnparseMatch::Unique(id)) => id,
-                    Some(ChoiceUnparseMatch::Ambiguous { .. }) => {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::SchemaDefinition,
-                            &alloc::format!(
-                                "Schema Definition Error: Ambiguous choice branch match for element '{}'",
-                                child.name.local_name
-                            ),
-                        ));
+                    Ok(())
+                }
+                SemanticTermKind::Choice(ch) => {
+                    // Apply choice-level framing (alignment BEFORE bitOrder), then dispatch branch.
+                    self.arena_apply_left_framing(
+                        term.framing.alignment_bits,
+                        term.framing.fill_byte,
+                        term.framing.bit_order,
+                    )?;
+                    // Empty `<xs:choice/>` is a legal no-op matching `UnparserEngine::unparse_choice_term` (`AUD-F06`).
+                    if ch.branches.is_empty() {
+                        return Ok(());
                     }
-                    None => {
+                    // Peek next child in `parent_id`; fall back to `default_empty_branch` when absent.
+                    let Some((_, child)) = cursor.peek(arena) else {
                         if let Some(empty_id) = ch.default_empty_branch {
-                            empty_id
-                        } else {
+                            return self.arena_unparse_term(empty_id, arena, parent_id, cursor);
+                        }
+                        return Err(DFDLError::new_static(
+                            DFDLErrorKind::Unparse,
+                            "Unparse Error: Choice expected element occurrence in InfosetArena",
+                        ));
+                    };
+                    // Resolve branch by element `QName`; UPA ambiguity is a Schema Definition Error.
+                    let branch_id = match ch.select_unparse_branch(&child.name) {
+                        Some(ChoiceUnparseMatch::Unique(id)) => id,
+                        Some(ChoiceUnparseMatch::Ambiguous { .. }) => {
                             return Err(DFDLError::new(
-                                DFDLErrorKind::Unparse,
+                                DFDLErrorKind::SchemaDefinition,
                                 &alloc::format!(
-                                    "Unparse Error: Choice found unexpected element '{}'",
+                                    "Schema Definition Error: Ambiguous choice branch match for element '{}'",
                                     child.name.local_name
                                 ),
                             ));
                         }
-                    }
-                };
-                self.arena_unparse_term(branch_id, arena, parent_id, cursor)
+                        None => {
+                            if let Some(empty_id) = ch.default_empty_branch {
+                                empty_id
+                            } else {
+                                return Err(DFDLError::new(
+                                    DFDLErrorKind::Unparse,
+                                    &alloc::format!(
+                                        "Unparse Error: Choice found unexpected element '{}'",
+                                        child.name.local_name
+                                    ),
+                                ));
+                            }
+                        }
+                    };
+                    self.arena_unparse_term(branch_id, arena, parent_id, cursor)
+                }
+                SemanticTermKind::GroupRef(gr) => {
+                    // Apply group-reference framing (alignment BEFORE bitOrder) before delegating.
+                    self.arena_apply_left_framing(
+                        term.framing.alignment_bits,
+                        term.framing.fill_byte,
+                        term.framing.bit_order,
+                    )?;
+                    self.arena_unparse_term(gr.ultimate_target, arena, parent_id, cursor)
+                }
             }
-            SemanticTermKind::GroupRef(gr) => {
-                // Apply group-reference framing (alignment BEFORE bitOrder) before delegating.
-                self.arena_apply_left_framing(
-                    term.framing.alignment_bits,
-                    term.framing.fill_byte,
-                    term.framing.bit_order,
-                )?;
-                self.arena_unparse_term(gr.ultimate_target, arena, parent_id, cursor)
-            }
-        }
+        })();
+        self.current_nesting_depth = self.current_nesting_depth.saturating_sub(1);
+        res
     }
 
     /// Unparses one materialized complex element node (`elem_id`).
@@ -1366,21 +1392,11 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
         )?;
         self.arena_write_initiator(term)?;
 
-        // Enforce symmetric complex-element nesting depth cap matching `ParserEngine`.
-        let next_depth = self.current_nesting_depth.saturating_add(1);
-        if next_depth > self.max_nesting_depth {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::ImplementationLimit,
-                "Unparser nesting depth limit exceeded",
-            ));
-        }
-        self.current_nesting_depth = next_depth;
         // Track content start bit offset (excluding initiator) for `FixedBits` length enforcement.
+        // Nesting depth is already incremented once by `arena_unparse_root` / `arena_unparse_term`.
         let start_bit = self.writer.position().0;
         let mut inner_cursor = ArenaChildCursor::of_parent(arena, elem_id);
-        let inner_res = self.arena_unparse_term(child_id, arena, elem_id, &mut inner_cursor);
-        self.current_nesting_depth = self.current_nesting_depth.saturating_sub(1);
-        inner_res?;
+        self.arena_unparse_term(child_id, arena, elem_id, &mut inner_cursor)?;
 
         // Reject extra children not consumed by the complex type's model group.
         if inner_cursor.peek(arena).is_some() {
@@ -1773,6 +1789,25 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
         let av = match node.state {
             ArenaElementState::Value(av) => av,
             ArenaElementState::Empty => {
+                // Validate empty `xs:hexBinary` / `xs:string` scalars against facets/`@fixed` (`AUD-M10`).
+                if matches!(
+                    *codec,
+                    PhysicalCodecPlan::BinaryHex { .. } | PhysicalCodecPlan::TextString { .. }
+                ) {
+                    let empty_av = match *codec {
+                        PhysicalCodecPlan::BinaryHex { .. } => {
+                            ArenaValue::HexBinary(dfdl_core::infoset::ArenaBytesSpan {
+                                offset: 0,
+                                len: 0,
+                            })
+                        }
+                        _ => ArenaValue::String(dfdl_core::infoset::ArenaBytesSpan {
+                            offset: 0,
+                            len: 0,
+                        }),
+                    };
+                    self.validate_unparse_scalar(term, arena, &empty_av, &node.name)?;
+                }
                 return match *codec {
                     PhysicalCodecPlan::BinaryHex {
                         explicit_bits: Some(bits),

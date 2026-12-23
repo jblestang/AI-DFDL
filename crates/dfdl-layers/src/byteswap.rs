@@ -168,6 +168,7 @@ impl Layer for ByteSwapLayer {
             .variable_map
             .read_variable_opt("requireLengthInWholeWords", true)?
             .is_some_and(|v| match v {
+                dfdl_core::infoset::value::DfdlValue::Boolean(b) => b,
                 dfdl_core::infoset::value::DfdlValue::String(s) => {
                     s.eq_ignore_ascii_case("yes") || s.eq_ignore_ascii_case("true")
                 }
@@ -237,6 +238,7 @@ impl Layer for ByteSwapLayer {
             .variable_map
             .read_variable_opt("requireLengthInWholeWords", false)?
             .is_some_and(|v| match v {
+                dfdl_core::infoset::value::DfdlValue::Boolean(b) => b,
                 dfdl_core::infoset::value::DfdlValue::String(s) => {
                     s.eq_ignore_ascii_case("yes") || s.eq_ignore_ascii_case("true")
                 }

@@ -2,6 +2,7 @@
 name = "dfdl-benchmark"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.98.1"
 publish = false
 authors = ["DFDL Engine Developers"]
 description = "Benchmarking and validation harness for AI-DFDL using FakeTDL military messaging assets"

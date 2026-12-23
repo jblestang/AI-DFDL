@@ -137,3 +137,9 @@ graph TD
 2. **`no_std` Isolation**: All **16** core crates (`dfdl-encodings`, `dfdl-xml`, `dfdl-regex`, `dfdl-types`, `dfdl-io`, `dfdl-infoset`, `dfdl-core`, `dfdl-sir`, `dfdl-kernel`, `dfdl-expression`, `dfdl-hir`, `dfdl-parser`, `dfdl-unparser`, `dfdl-validator`, `dfdl-schema`, `dfdl-layers`) MUST check cleanly with `--no-default-features` both on the host and on bare-metal target `thumbv7m-none-eabi`. `dfdl-fallback-conformance` is an optional host/`std` crate.
 3. **Panic Freedom**: Workspace Clippy lints deny `unwrap_used`, `expect_used`, `panic`, `todo`, `unimplemented`, `unreachable`, `indexing_slicing`, and `arithmetic_side_effects` in production code. Core crates enforce `#![forbid(unsafe_code)]` and `#![warn(missing_docs)]`.
 4. **Allocation Boundaries**: Dynamic memory growth in core paths uses fallible `try_reserve` / `try_push` and `ResourceLimits` bounds rather than unchecked unbounded growth.
+5. **Concurrency & Threading Model (`AUD-C02`, Option C)**:
+   - `CompiledSchema` and `SemanticSchema` are `Send` but **`!Sync`** because they embed `VariableMap`, which uses single-threaded interior mutability (`Cell<VariableState>`, `RefCell<Vec<VariableUndo>>`) for read-state tracking and speculative backtracking.
+   - Multi-threaded callers MUST clone `SemanticSchema` once per worker thread rather than sharing `Arc<SemanticSchema>` across threads (or serialize access behind a `Mutex`).
+   - `ParserEngine<'a>` and `UnparserEngine<'a>` are single-invocation `!Send + !Sync` cursors intended to live on one thread per parse/unparse call.
+   - `InfosetArena`, `ValidatorPlan`, `PortableValidator`, `JitDecoder`, and `JitEncoder` are `Send + Sync` and safe to share across threads.
+   - Global layer and UDF registries (`GLOBAL_REGISTRY_STATE`, `GLOBAL_FN_REGISTRY_STATE`) are protected by poison-recovering `std::sync::Mutex` with lock-free `AtomicBool` fast paths.

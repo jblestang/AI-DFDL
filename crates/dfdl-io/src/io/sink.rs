@@ -153,6 +153,11 @@ impl<'a> ByteSink for FixedSliceByteSink<'a> {
             ))
         }
     }
+
+    #[inline]
+    fn max_bytes(&self) -> Option<usize> {
+        Some(self.buf.len())
+    }
 }
 
 /// Implements `ByteSink` writing to a dynamic `Vec<u8>` using fallible growth (`try_reserve`).
@@ -329,6 +334,11 @@ impl ByteSink for VecByteSink {
                 "Cannot extend vector sink via set_position",
             ))
         }
+    }
+
+    #[inline]
+    fn max_bytes(&self) -> Option<usize> {
+        self.max_bytes
     }
 }
 

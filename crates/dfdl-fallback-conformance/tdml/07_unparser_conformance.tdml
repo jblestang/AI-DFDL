@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<tdml:testSuite suiteName="UnparserFallbackConformance"
+  description="DFDL 1.0 unparser conformance and round-trip checks"
+  xmlns:tdml="http://www.ibm.com/xmlns/dfdl/testData"
+  xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/"
+  xmlns:xs="http://www.w3.org/2001/XMLSchema"
+  xmlns:ex="http://example.com"
+  defaultRoundTrip="onePass">
+
+  <tdml:defineSchema name="unparseBase">
+    <xs:annotation>
+      <xs:appinfo source="http://www.ogf.org/dfdl/">
+        <dfdl:format byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+          alignment="1" alignmentUnits="bits" leadingSkip="0" trailingSkip="0"
+          fillByte="%#r00;" floating="no" initiator="" terminator=""
+          sequenceKind="ordered" separator="" initiatedContent="no"
+          choiceLengthKind="implicit" occursCountKind="implicit"
+          encoding="US-ASCII" encodingErrorPolicy="error" ignoreCase="no"
+          outputNewLine="%LF;" emptyElementParsePolicy="treatAsEmpty"
+          escapeSchemeRef="" textPadKind="none" textTrimKind="none"
+          textBidi="no" truncateSpecifiedLengthString="no"
+          binaryNumberRep="binary" binaryNumberCheckPolicy="lax"
+          binaryFloatRep="ieee" representation="binary"
+          lengthKind="implicit" lengthUnits="bytes"
+          prefixIncludesPrefixLength="no" documentFinalTerminatorCanBeMissing="no"
+          emptyValueDelimiterPolicy="both" nilKind="literalValue" nilValue=""
+          nilValueDelimiterPolicy="both" useNilForDefault="no"
+          separatorPosition="infix" separatorSuppressionPolicy="anyEmpty"/>
+      </xs:appinfo>
+    </xs:annotation>
+    <xs:element name="u8Pair">
+      <xs:complexType>
+        <xs:sequence>
+          <xs:element name="a" type="xs:unsignedByte"/>
+          <xs:element name="b" type="xs:unsignedShort"/>
+        </xs:sequence>
+      </xs:complexType>
+    </xs:element>
+    <xs:element name="prefixed" dfdl:lengthKind="prefixed"
+      dfdl:prefixLengthType="xs:unsignedByte" dfdl:lengthUnits="bytes">
+      <xs:complexType>
+        <xs:sequence>
+          <xs:element name="v" type="xs:unsignedShort"/>
+        </xs:sequence>
+      </xs:complexType>
+    </xs:element>
+  </tdml:defineSchema>
+
+  <tdml:unparserTestCase name="unparse_u8_pair_01" root="u8Pair" model="unparseBase">
+    <tdml:infoset>
+      <tdml:dfdlInfoset>
+        <ex:u8Pair><ex:a>17</ex:a><ex:b>4660</ex:b></ex:u8Pair>
+      </tdml:dfdlInfoset>
+    </tdml:infoset>
+    <tdml:document>
+      <tdml:documentPart type="byte">111234</tdml:documentPart>
+    </tdml:document>
+  </tdml:unparserTestCase>
+
+  <tdml:unparserTestCase name="unparse_prefixed_01" root="prefixed" model="unparseBase">
+    <tdml:infoset>
+      <tdml:dfdlInfoset>
+        <ex:prefixed><ex:v>258</ex:v></ex:prefixed>
+      </tdml:dfdlInfoset>
+    </tdml:infoset>
+    <tdml:document>
+      <tdml:documentPart type="byte">020102</tdml:documentPart>
+    </tdml:document>
+  </tdml:unparserTestCase>
+</tdml:testSuite>

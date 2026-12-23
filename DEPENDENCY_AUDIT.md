@@ -9,7 +9,7 @@ To support `#![no_std]` + `alloc` targets, predictable allocation behavior, and 
 | Check | Command | Current Status (2026-12-22) |
 | :--- | :--- | :--- |
 | Supply-chain vetting | `cargo vet check --locked` | **PASS** (`29 fully audited, 82 exempted`) |
-| RustSec advisories | `cargo audit --deny warnings` | **PASS** (0 vulnerabilities across 132 workspace + third-party crates; 1,683 advisories loaded) |
+| RustSec advisories | `cargo audit --deny warnings` | **PASS** (0 vulnerabilities across 134 workspace + third-party crates; 1,683 advisories loaded) |
 | Licenses / bans / sources | `cargo deny check licenses bans sources` | **PASS** (`bans ok, licenses ok, sources ok`) |
 | `cargo-deny` advisories | `cargo deny check` | **PASS** (`advisories ok, bans ok, licenses ok, sources ok`; verified 2026-12-22) |
 

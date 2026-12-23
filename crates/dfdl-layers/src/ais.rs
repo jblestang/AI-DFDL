@@ -31,6 +31,9 @@ use alloc::vec::Vec;
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::kernel::layer::{Layer, LayerParseContext, LayerParseInput, LayerUnparseContext};
 
+/// Maximum AIS armored payload input size accepted before decoding (`AUD-H22`).
+const MAX_AIS_INPUT_BYTES: usize = 64 * 1024 * 1024;
+
 /// Decodes ITU-R M.1371 / NMEA 0183 6-bit ASCII payload armor into packed binary bytes
 /// and returns `(decoded_bytes, exact_bit_length)`.
 ///
@@ -58,6 +61,12 @@ use dfdl_core::kernel::layer::{Layer, LayerParseContext, LayerParseInput, LayerU
 /// - [DFDL 1.0 §13.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570162)
 /// - [Apache Daffodil Layers](https://daffodil.apache.org/layers/)
 pub fn dearmor_ais_payload_with_bits(raw_bytes: &[u8]) -> DFDLResult<(Vec<u8>, usize)> {
+    if raw_bytes.len() > MAX_AIS_INPUT_BYTES {
+        return Err(DFDLError::new_static(
+            DFDLErrorKind::ImplementationLimit,
+            "Implementation Limit: AIS armored payload exceeds maximum allowed size",
+        ));
+    }
     // Pre-compute exact packed byte count: ceil(raw_bytes.len() * 6 / 8).
     let out_cap = raw_bytes.len().saturating_mul(6).div_ceil(8);
     let mut out = Vec::new();
@@ -183,11 +192,19 @@ pub fn armor_ais_payload_bits(bytes: &[u8], bit_len: usize) -> DFDLResult<Vec<u8
     // Accumulator holds at most 5 leftover bits + 8 incoming bits = 13 bits, fitting in u16.
     let mut acc: u16 = 0;
     let mut bits_in_acc: u8 = 0;
-    for &b in bytes {
+    let last_valid_byte = valid_bits.saturating_sub(1) / 8;
+    let last_rem_bits = valid_bits % 8;
+    for (idx, &raw_b) in bytes.iter().enumerate() {
         // Stop once all target_chars derived from valid_bits have been emitted.
         if out.len() >= target_chars {
             break;
         }
+        // Mask unused LSB padding bits in the final partial byte (`AUD-H22`).
+        let b = if idx == last_valid_byte && last_rem_bits > 0 {
+            raw_b & (0xFFu8 << (8usize.saturating_sub(last_rem_bits)))
+        } else {
+            raw_b
+        };
         // Append the next 8 MSBF bits to the accumulator.
         acc = (acc << 8) | u16::from(b);
         bits_in_acc = bits_in_acc.saturating_add(8);

@@ -300,7 +300,15 @@ mod tests {
                 TermKind::Choice(CompiledChoice {
                     branches: alloc::vec![good_branch, bad_branch],
                 }),
-                bin_props.clone(),
+                ResolvedProperties {
+                    choice_dispatch_key: Some(String::from("{ xs:string(dfdlx:lookAhead(0, 8)) }")),
+                    choice_dispatch_key_ast: dfdl_core::expr::parse_expr(
+                        "xs:string(dfdlx:lookAhead(0, 8))",
+                    )
+                    .ok()
+                    .map(alloc::boxed::Box::new),
+                    ..bin_props.clone()
+                },
             )
             .unwrap();
         // Complex root wraps `pktChoice` directly.

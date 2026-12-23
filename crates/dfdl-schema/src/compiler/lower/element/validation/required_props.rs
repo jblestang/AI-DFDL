@@ -23,7 +23,7 @@ use dfdl_hir::ir::{CompiledType, ResolvedProperties};
 use dfdl_hir::properties::PropertyStore;
 use dfdl_sir::types::{
     BinaryCalendarRep, BinaryNumberRep, EscapeKind, LengthKind, NilKind, Representation,
-    SequenceKind, TextNumberRep, TextPadKind, TextTrimKind,
+    TextNumberRep, TextPadKind, TextTrimKind,
 };
 
 use crate::compiler::{MissingPropertyPolicy, SchemaCompiler};
@@ -612,9 +612,8 @@ impl SchemaCompiler<'_> {
             .is_some_and(|s| !s.is_empty());
         if has_sep {
             require(def, PropertyKey::SeparatorPosition, "sequence", "")?;
-            if resolved_props.sequence_kind == SequenceKind::Ordered {
-                require(def, PropertyKey::SeparatorSuppressionPolicy, "sequence", "")?;
-            }
+            // DFDL 1.0 §14.2: separatorSuppressionPolicy is required on separated sequences (`AUD-M03`).
+            require(def, PropertyKey::SeparatorSuppressionPolicy, "sequence", "")?;
         }
         if has_terminator {
             require(

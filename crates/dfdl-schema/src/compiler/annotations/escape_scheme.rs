@@ -161,8 +161,25 @@ impl SchemaCompiler<'_> {
                         // Short-form attributes on `<dfdl:escapeScheme>` must be unprefixed per DFDL §7.2.
                         Self::reject_dfdl_prefixed_attrs(sub_attrs, "dfdl:escapeScheme")?;
                         extract_dfdl_attributes(sub_attrs, &mut scheme_store)?;
-                        // Record keys populated from attributes so child `<dfdl:property>` duplicates are caught.
+                        // DFDL §13.2.1: `<dfdl:escapeScheme>` only permits its 8 escape-scheme properties (`AUD-H10`).
                         for b in scheme_store.bindings() {
+                            if !matches!(
+                                b.key.as_str(),
+                                "escapeKind"
+                                    | "escapeCharacter"
+                                    | "escapeBlockStart"
+                                    | "escapeBlockEnd"
+                                    | "escapeEscapeCharacter"
+                                    | "escapeCharacterPolicy"
+                                    | "extraEscapedCharacters"
+                                    | "generateEscapeBlock"
+                            ) {
+                                let msg = alloc::format!(
+                                    "Schema Definition Error: Property '{}' is not allowed on <dfdl:escapeScheme>",
+                                    b.key
+                                );
+                                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                            }
                             es_seen_keys.push(String::from(b.key.as_str()));
                         }
                     } else if sub_local == "property"
@@ -179,6 +196,12 @@ impl SchemaCompiler<'_> {
                             true,
                             None,
                         )?;
+                    } else {
+                        let msg = alloc::format!(
+                            "Schema Definition Error: Unexpected child element '{}' inside <dfdl:defineEscapeScheme>",
+                            sub_local
+                        );
+                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
                     }
                 }
                 XmlEvent::EndElement {

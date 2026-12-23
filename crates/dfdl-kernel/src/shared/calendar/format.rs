@@ -909,12 +909,18 @@ pub fn format_calendar_with_compiled_opts(
                                 result.push_str(zone_id.trim());
                             } else if total_mins == 0 {
                                 result.push_str("Etc/GMT");
-                            } else if total_mins % 60 == 0 {
+                            } else if total_mins % 60 == 0 && total_mins.abs() <= 12 * 60 {
                                 // POSIX `Etc/GMT` reverses sign: UTC+2 is `Etc/GMT-2`, UTC-5 is `Etc/GMT+5`.
+                                // `Etc/GMT±13`/`±14` are non-standard (`AUD-M08`); clamp to `GMT±HH:MM` outside ±12h.
                                 let inv_sign = if total_mins < 0 { '+' } else { '-' };
                                 let abs_hours = total_mins.abs() / 60;
                                 use core::fmt::Write;
                                 let _ = write!(result, "Etc/GMT{}{}", inv_sign, abs_hours);
+                            } else if total_mins % 60 == 0 {
+                                let sign = if total_mins < 0 { '-' } else { '+' };
+                                let abs_hours = total_mins.abs() / 60;
+                                use core::fmt::Write;
+                                let _ = write!(result, "GMT{}{:02}:00", sign, abs_hours);
                             } else {
                                 // Sub-hour offsets cannot be represented as `Etc/GMT±N`.
                                 result.push_str("Etc/Unknown");

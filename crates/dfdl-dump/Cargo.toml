@@ -2,6 +2,7 @@
 name = "dfdl-dump"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.98.1"
 publish = false
 authors = ["DFDL Engine Developers"]
 description = "CLI binary that parses a binary payload against a DFDL schema and dumps the XML Infoset"
