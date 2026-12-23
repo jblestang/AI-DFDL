@@ -73,7 +73,8 @@ use alloc::string::String;
 
 use super::iso::{parse_tz_offset_minutes, parse_xsd_date_str, parse_xsd_time_str};
 use super::locale::{
-    format_day_period, format_era_name, format_month_name, format_quarter_wide, format_weekday_name,
+    format_day_period, format_era_name, format_month_name, format_quarter_wide_for_lang,
+    format_weekday_name,
 };
 use super::tz::effective_tz_offset_minutes_at_hms;
 use crate::shared::iso_calendar::{days_to_ymd, ymd_to_days};
@@ -792,8 +793,8 @@ pub fn format_calendar_with_compiled_opts(
                             use core::fmt::Write;
                             let _ = write!(result, "Q{}", q);
                         } else {
-                            // `QQQQ+`/`qqqq+`: wide quarter label (`"1st quarter"`, etc.).
-                            result.push_str(format_quarter_wide(q));
+                            // `QQQQ+`/`qqqq+`: localized wide quarter label (English fallback) (`AUD-L03`).
+                            result.push_str(format_quarter_wide_for_lang(lang_opt, q));
                         }
                     }
                     // Milliseconds in day (`A`): `(h * 3_600_000 + min * 60_000 + sec * 1_000 + ms)`.

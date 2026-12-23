@@ -506,6 +506,12 @@ impl CompiledEscapeScheme {
                                 result.push(tc);
                                 t_rest = t_rest.get(tc.len_utf8()..).unwrap_or("");
                             }
+                            // Advance by `best_len` (not `first_ch.len_utf8()`): under `delimiters`
+                            // policy, the parser (`dfdl-parser/src/text/escape.rs`) only strips `ec`
+                            // when immediately followed by a complete active delimiter and consumes
+                            // the full delimiter width. Advancing by one char would emit `ec` before
+                            // an overlapping tail (e.g. `"/:/::"` for `":::"`), leaking a literal `ec`
+                            // because `":/"` is not an active delimiter (`AUD-H14`).
                             rest = rest.get(best_len..).unwrap_or("");
                             continue;
                         }

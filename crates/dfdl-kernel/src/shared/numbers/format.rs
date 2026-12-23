@@ -1058,11 +1058,14 @@ pub fn format_text_number_with_compiled(
                 rounding.mode,
                 is_negative,
             );
-            // Trim optional trailing zeros down to `min_digits`, or pad up to `min_digits`.
-            while s_frac.len() > min_digits && s_frac.ends_with('0') {
+            // Retain all `digit_slots` fractional places for leading-`P` patterns so direct
+            // kernel callers passing `PP00#`/`PP0##` preserve scale on parse round-trip (`AUD-H17`).
+            // For normative `P+0+` patterns `min_digits == digit_slots`, so output is identical.
+            let target_digits = digit_slots.max(min_digits);
+            while s_frac.len() > target_digits && s_frac.ends_with('0') {
                 s_frac.pop();
             }
-            while s_frac.len() < min_digits {
+            while s_frac.len() < target_digits {
                 s_frac.push('0');
             }
             // If rounding carried into `s_int` (non-zero integer overflow above P positions), prepend `s_int`.

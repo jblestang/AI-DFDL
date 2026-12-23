@@ -791,6 +791,99 @@ pub fn match_day_period(s: &str, lang_opt: Option<&str>) -> Option<(usize, bool)
 
 /// English wide quarter literals (`QQQQ` / `qqqq`), 0-indexed for quarters `1..=4`.
 const QUARTER_WIDE_EN: [&str; 4] = ["1st quarter", "2nd quarter", "3rd quarter", "4th quarter"];
+/// German wide quarter literals (`QQQQ` / `qqqq`).
+const QUARTER_WIDE_DE: [&str; 4] = ["1. Quartal", "2. Quartal", "3. Quartal", "4. Quartal"];
+/// French wide quarter literals (`QQQQ` / `qqqq`).
+const QUARTER_WIDE_FR: [&str; 4] = [
+    "1er trimestre",
+    "2e trimestre",
+    "3e trimestre",
+    "4e trimestre",
+];
+/// Spanish wide quarter literals (`QQQQ` / `qqqq`).
+const QUARTER_WIDE_ES: [&str; 4] = [
+    "1.er trimestre",
+    "2.º trimestre",
+    "3.er trimestre",
+    "4.º trimestre",
+];
+/// Russian wide quarter literals (`QQQQ` / `qqqq`).
+const QUARTER_WIDE_RU: [&str; 4] = ["1-й квартал", "2-й квартал", "3-й квартал", "4-й квартал"];
+/// Italian wide quarter literals (`QQQQ` / `qqqq`).
+const QUARTER_WIDE_IT: [&str; 4] = [
+    "1º trimestre",
+    "2º trimestre",
+    "3º trimestre",
+    "4º trimestre",
+];
+/// Portuguese wide quarter literals (`QQQQ` / `qqqq`).
+const QUARTER_WIDE_PT: [&str; 4] = [
+    "1º trimestre",
+    "2º trimestre",
+    "3º trimestre",
+    "4º trimestre",
+];
+/// Japanese wide quarter literals (`QQQQ` / `qqqq`).
+const QUARTER_WIDE_JA: [&str; 4] = ["第1四半期", "第2四半期", "第3四半期", "第4四半期"];
+/// Chinese wide quarter literals (`QQQQ` / `qqqq`).
+const QUARTER_WIDE_ZH: [&str; 4] = ["第一季度", "第二季度", "第三季度", "第四季度"];
+
+/// Resolves the wide-quarter table for a BCP-47 language tag (normalizing `_` to `-`).
+fn quarter_wide_table(lang: &str) -> Option<&'static [&'static str; 4]> {
+    let primary = lang.split(['-', '_']).next().unwrap_or(lang);
+    if primary.eq_ignore_ascii_case("en") {
+        Some(&QUARTER_WIDE_EN)
+    } else if primary.eq_ignore_ascii_case("de") {
+        Some(&QUARTER_WIDE_DE)
+    } else if primary.eq_ignore_ascii_case("fr") {
+        Some(&QUARTER_WIDE_FR)
+    } else if primary.eq_ignore_ascii_case("es") {
+        Some(&QUARTER_WIDE_ES)
+    } else if primary.eq_ignore_ascii_case("ru") {
+        Some(&QUARTER_WIDE_RU)
+    } else if primary.eq_ignore_ascii_case("it") {
+        Some(&QUARTER_WIDE_IT)
+    } else if primary.eq_ignore_ascii_case("pt") {
+        Some(&QUARTER_WIDE_PT)
+    } else if primary.eq_ignore_ascii_case("ja") {
+        Some(&QUARTER_WIDE_JA)
+    } else if primary.eq_ignore_ascii_case("zh") {
+        Some(&QUARTER_WIDE_ZH)
+    } else {
+        None
+    }
+}
+
+/// Formats localized wide quarter string (`QQQQ` / `qqqq`), falling back to English (`AUD-L03`).
+///
+/// # Arguments
+///
+/// * `lang_opt` - Optional BCP-47 `dfdl:calendarLanguage` tag (e.g. `Some("fr-FR")`).
+/// * `q` - 1-based calendar quarter (`1..=4`). Values `< 1` clamp to `1`, `> 4` clamp to `4`.
+///
+/// # Returns
+///
+/// Static wide quarter string for the requested locale, or English if unsupported/omitted.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §13.11](https://daffodil.apache.org/docs/dfdl/#_Toc62570173)
+/// - [Unicode LDML Dates](https://unicode.org/reports/tr35/tr35-dates.html) (Quarter `Q`/`q`)
+#[inline]
+pub fn format_quarter_wide_for_lang(lang_opt: Option<&str>, q: usize) -> &'static str {
+    let table = lang_opt
+        .and_then(|l| {
+            let trimmed = l.trim();
+            if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("root") {
+                None
+            } else {
+                quarter_wide_table(trimmed)
+            }
+        })
+        .unwrap_or(&QUARTER_WIDE_EN);
+    let idx = q.saturating_sub(1).min(3);
+    table.get(idx).copied().unwrap_or("4th quarter")
+}
 
 /// Formats English wide quarter string (`QQQQ` / `qqqq`).
 ///
@@ -809,12 +902,66 @@ const QUARTER_WIDE_EN: [&str; 4] = ["1st quarter", "2nd quarter", "3rd quarter",
 /// - [Unicode LDML Dates](https://unicode.org/reports/tr35/tr35-dates.html) (Quarter `Q`/`q`)
 #[inline]
 pub fn format_quarter_wide(q: usize) -> &'static str {
-    // Clamp 1-based quarter (1..=4) into the 0..=3 array bounds.
-    let idx = q.saturating_sub(1).min(3);
-    QUARTER_WIDE_EN.get(idx).copied().unwrap_or("4th quarter")
+    format_quarter_wide_for_lang(None, q)
 }
 
-/// Matches wide quarter string (`QQQQ` / `qqqq`), returning `(quarter 1..=4, consumed_bytes)`.
+/// Matches a wide quarter string against a single table, updating `best` on longer match.
+fn match_quarter_table(s: &str, table: &[&str; 4], best: &mut Option<(u32, usize)>) {
+    for (idx, &qname) in table.iter().enumerate() {
+        // Lowercase the candidate literal because `match_prefix_unicode_ci` expects lowercase `pattern`.
+        if let Some(len) = match_prefix_unicode_ci(s, &qname.to_lowercase()) {
+            if best.is_none_or(|(_, bl)| len > bl) {
+                // Convert 0-based table index back to 1-based quarter (1..=4).
+                *best = Some((u32::try_from(idx).unwrap_or(0).saturating_add(1), len));
+            }
+        }
+    }
+}
+
+/// Matches localized wide quarter string (`QQQQ` / `qqqq`), returning `(quarter 1..=4, consumed_bytes)`.
+///
+/// When `lang_opt` is `Some`, matches the requested locale with English fallback.
+/// When `lang_opt` is `None`, performs longest-match across the default multi-locale set
+/// (`en`, `de`, `fr`, `es`, `ru`) (`AUD-L03`).
+///
+/// # Arguments
+///
+/// * `lang_opt` - Optional BCP-47 `dfdl:calendarLanguage` tag.
+/// * `s` - Input slice at the current parse position.
+///
+/// # Returns
+///
+/// `Some((quarter, consumed_bytes))` where `quarter` is `1..=4`, or `None` if unmatched.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §13.11](https://daffodil.apache.org/docs/dfdl/#_Toc62570173)
+/// - [Unicode LDML Dates](https://unicode.org/reports/tr35/tr35-dates.html)
+pub fn match_quarter_wide_for_lang(lang_opt: Option<&str>, s: &str) -> Option<(u32, usize)> {
+    let mut best: Option<(u32, usize)> = None;
+    if let Some(raw) = lang_opt {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("root") {
+            if let Some(table) = quarter_wide_table(trimmed) {
+                match_quarter_table(s, table, &mut best);
+            }
+        }
+        match_quarter_table(s, &QUARTER_WIDE_EN, &mut best);
+    } else {
+        for table in [
+            &QUARTER_WIDE_EN,
+            &QUARTER_WIDE_DE,
+            &QUARTER_WIDE_FR,
+            &QUARTER_WIDE_ES,
+            &QUARTER_WIDE_RU,
+        ] {
+            match_quarter_table(s, table, &mut best);
+        }
+    }
+    best
+}
+
+/// Matches English wide quarter string (`QQQQ` / `qqqq`), returning `(quarter 1..=4, consumed_bytes)`.
 ///
 /// # Arguments
 ///
@@ -831,13 +978,9 @@ pub fn format_quarter_wide(q: usize) -> &'static str {
 /// - [DFDL 1.0 §13.11](https://daffodil.apache.org/docs/dfdl/#_Toc62570173)
 /// - [Unicode LDML Dates](https://unicode.org/reports/tr35/tr35-dates.html)
 pub fn match_quarter_wide(s: &str) -> Option<(u32, usize)> {
-    for (idx, &qname) in QUARTER_WIDE_EN.iter().enumerate() {
-        if let Some(len) = match_prefix_unicode_ci(s, qname) {
-            // Convert 0-based table index back to 1-based quarter (1..=4).
-            return Some((u32::try_from(idx).unwrap_or(0).saturating_add(1), len));
-        }
-    }
-    None
+    let mut best: Option<(u32, usize)> = None;
+    match_quarter_table(s, &QUARTER_WIDE_EN, &mut best);
+    best
 }
 
 /// Unit tests for BCP-47 tag normalization, CLDR formatting, and longest-match parsing.

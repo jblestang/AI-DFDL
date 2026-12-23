@@ -670,6 +670,27 @@ fn test_aud013_suspension_replay_budget_and_layer_alignment() {
         lerr.code,
         Some(dfdl_core::error::DFDLErrorCode::NotByteAligned)
     );
+    // Parser parity (`AUD-M12`): parsing an unaligned transformed layer fails with `NotByteAligned`.
+    // Use an isolated real `dfdl_layers` registry because `init_test_layers()` registers
+    // `MockTwoByteSwap` (`InPlace`), not the real `ByteSwapLayer` (`Transformed`).
+    let mut real_layers = dfdl_core::kernel::layer::LayerRegistry::new();
+    dfdl_layers::register_all(&mut real_layers);
+    let lbytes = [0xA0u8, 0x01, 0x02, 0x03, 0x04];
+    let mut lr = BitReader::new(
+        SliceByteSource::new(&lbytes),
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    let lp_err = ParserEngine::new(&sch_layer, &mut lr)
+        .with_layer_registry(&real_layers)
+        .parse_document()
+        .unwrap_err();
+    assert_eq!(lp_err.kind, DFDLErrorKind::Parse);
+    assert_eq!(
+        lp_err.code,
+        Some(dfdl_core::error::DFDLErrorCode::NotByteAligned),
+        "unexpected parse error: {lp_err:?}"
+    );
 
     // 3. Unordered sequence under `trailingEmpty`: a synthesized default member followed only by
     // an absent optional (`minOccurs="0"`) member must NOT emit a trailing separator.

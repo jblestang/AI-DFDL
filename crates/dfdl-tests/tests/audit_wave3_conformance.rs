@@ -343,3 +343,105 @@ fn test_aud_m02_h22_xml_and_layers() {
     let sch = SchemaCompiler::compat().compile_str(&xsd_ok).unwrap();
     assert!(ParserEngine::new(&sch, &mut r).parse_document().is_ok());
 }
+
+/// `AUD-H17` & `AUD-L03`: leading-`P` `#` schema rejection, `InfosetPath::try_parse`,
+/// sequential parenthesized `if` expressions vs nested `if`s, leading-dot decimal
+/// canonicalization, localized `QQQQ` wide quarters, and `BitReader::lookahead_bits`
+/// fatal error preservation.
+#[test]
+fn test_aud_h17_l03_wave5_cleanups() {
+    // 1. `AUD-H17`: normative GFD.240 §13.6 rejects `#` after leading `P` at schema compile time.
+    assert_eq!(
+        dfdl_sir::common::CompiledNumberPattern::compile_and_validate("PP00#", false, true, true)
+            .unwrap_err()
+            .kind,
+        DFDLErrorKind::SchemaDefinition
+    );
+    assert_eq!(
+        dfdl_sir::common::validate_zoned_pattern("+PP00#")
+            .unwrap_err()
+            .kind,
+        DFDLErrorKind::SchemaDefinition
+    );
+
+    // 2. `AUD-L03(1)`: `InfosetPath::try_parse` surfaces errors instead of silently returning empty.
+    assert!(dfdl_core::expr::path::InfosetPath::try_parse("/a/b[1]").is_ok());
+    assert!(dfdl_core::expr::path::InfosetPath::try_parse("/a/[invalid").is_err());
+
+    // 3. `AUD-L03(2)`: 140 sequential parenthesized `if`s pass `check_expr_input_limits` and
+    //    parse cleanly while 140 nested `if`s hit `ImplementationLimit`.
+    let seq_ifs = (0..140)
+        .map(|_| "(if (1) then 1 else 0)")
+        .collect::<Vec<_>>()
+        .join(" + ");
+    let seq_res = dfdl_core::expr::parse_expr(&seq_ifs);
+    assert!(seq_res.is_ok(), "seq_ifs failed: {:?}", seq_res);
+    let mut nested_if = String::from("1");
+    for _ in 0..140 {
+        nested_if = format!("if (1) then ({nested_if}) else 0");
+    }
+    assert_eq!(
+        dfdl_core::expr::parse_expr(&nested_if).unwrap_err().kind,
+        DFDLErrorKind::ImplementationLimit
+    );
+
+    // 4. `AUD-L03(3)`: leading-dot decimal strings canonicalize with an explicit leading `"0"`.
+    assert_eq!(
+        dfdl_core::infoset::DfdlSimpleType::Decimal.coerce_value(&DfdlValue::String(".5".into())),
+        Some(DfdlValue::Decimal("0.5".into()))
+    );
+    assert_eq!(
+        dfdl_core::infoset::DfdlSimpleType::Decimal.coerce_value(&DfdlValue::String("-.5".into())),
+        Some(DfdlValue::Decimal("-0.5".into()))
+    );
+
+    // 5. `AUD-L03(4)`: localized `QQQQ` wide quarter formatting and parsing round-trip.
+    let fr_q2 = dfdl_kernel::shared::calendar::locale::format_quarter_wide_for_lang(Some("fr"), 2);
+    assert_eq!(fr_q2, "2e trimestre");
+    assert_eq!(
+        dfdl_kernel::shared::calendar::locale::match_quarter_wide_for_lang(Some("fr"), fr_q2),
+        Some((2, fr_q2.len()))
+    );
+    let de_q3 =
+        dfdl_kernel::shared::calendar::locale::format_quarter_wide_for_lang(Some("de-DE"), 3);
+    assert_eq!(de_q3, "3. Quartal");
+    assert_eq!(
+        dfdl_kernel::shared::calendar::locale::match_quarter_wide_for_lang(None, de_q3),
+        Some((3, de_q3.len()))
+    );
+
+    // 6. `AUD-L03(6)`: `BitReader::lookahead_bits` preserves fatal errors without wrapping as `Parse`.
+    struct FatalSource;
+    impl dfdl_core::io::ByteSource for FatalSource {
+        fn read_byte(&mut self) -> dfdl_core::error::DFDLResult<u8> {
+            Err(dfdl_core::error::DFDLError::new_static(
+                DFDLErrorKind::InternalInvariant,
+                "Internal Invariant: simulated fatal source failure",
+            ))
+        }
+        fn read_bytes(&mut self, _buf: &mut [u8]) -> dfdl_core::error::DFDLResult<()> {
+            Err(dfdl_core::error::DFDLError::new_static(
+                DFDLErrorKind::InternalInvariant,
+                "Internal Invariant: simulated fatal source failure",
+            ))
+        }
+        fn position(&self) -> dfdl_core::BitOffset {
+            dfdl_core::BitOffset(0)
+        }
+        fn set_position(&mut self, _pos: dfdl_core::BitOffset) -> dfdl_core::error::DFDLResult<()> {
+            Ok(())
+        }
+        fn remaining_bytes(&self) -> usize {
+            16
+        }
+    }
+    let mut fr = BitReader::new(
+        FatalSource,
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    assert_eq!(
+        fr.lookahead_bits(0, 8).unwrap_err().kind,
+        DFDLErrorKind::InternalInvariant
+    );
+}

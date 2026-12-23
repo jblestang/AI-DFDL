@@ -174,6 +174,15 @@ fn test_binary_parser_comprehensive_coverage() {
     assert_eq!(ParserEngine::format_virtual_decimal(-12345, 2), "-123.45");
     // Preserve minus sign before leading zero padding on negative sub-unit values.
     assert_eq!(ParserEngine::format_virtual_decimal(-5, 3), "-0.005");
+    // Extreme `binaryDecimalVirtualPoint` scales must fail cleanly with `ImplementationLimit` (`AUD-M07`).
+    for extreme_scale in [i32::MAX, i32::MIN] {
+        assert_eq!(
+            ParserEngine::format_virtual_decimal_str("12", extreme_scale)
+                .unwrap_err()
+                .kind,
+            DFDLErrorKind::ImplementationLimit
+        );
+    }
 
     // Construct a shared minimal schema for direct `parse_binary_value` calls.
     let schema = dummy_schema();

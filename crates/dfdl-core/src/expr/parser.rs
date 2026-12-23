@@ -91,7 +91,12 @@ fn check_expr_input_limits(input: &str) -> DFDLResult<()> {
     let mut comment_depth: usize = 0;
     let mut delim_depth: usize = 0;
     let mut unary_run: usize = 0;
-    let mut if_count: usize = 0;
+    // Track `if` counts per delimiter nesting level so sequential parenthesized
+    // `(if (...) then ... else ...) + (if (...) then ... else ...)` expressions
+    // release their count at `)`/`]` while nested or unparenthesized chains remain
+    // bounded by `MAX_EXPR_AST_DEPTH` (`AUD-L03`).
+    let mut if_counts = [0usize; MAX_EXPR_AST_DEPTH + 1];
+    let mut active_if_depth: usize = 0;
     let mut active_quote: Option<u8> = None;
 
     while let Some(&b) = bytes.get(i) {
@@ -147,6 +152,11 @@ fn check_expr_input_limits(input: &str) -> DFDLResult<()> {
                 unary_run = 0;
             }
             b')' | b']' => {
+                // Release `if` keywords scoped to this closing delimiter level before stepping out.
+                if let Some(level_count) = if_counts.get_mut(delim_depth) {
+                    active_if_depth = active_if_depth.saturating_sub(*level_count);
+                    *level_count = 0;
+                }
                 delim_depth = delim_depth.saturating_sub(1);
                 unary_run = 0;
             }
@@ -173,8 +183,11 @@ fn check_expr_input_limits(input: &str) -> DFDLResult<()> {
                     .get(i.saturating_add(2))
                     .is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b':'));
                 if !prev_ident && !next_ident {
-                    if_count = if_count.saturating_add(1);
-                    if if_count > MAX_EXPR_AST_DEPTH {
+                    if let Some(level_count) = if_counts.get_mut(delim_depth) {
+                        *level_count = level_count.saturating_add(1);
+                    }
+                    active_if_depth = active_if_depth.saturating_add(1);
+                    if active_if_depth > MAX_EXPR_AST_DEPTH {
                         return Err(DFDLError::new_static(
                             DFDLErrorKind::ImplementationLimit,
                             "Implementation Limit: DFDL expression conditional nesting depth exceeded",

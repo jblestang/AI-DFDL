@@ -7,7 +7,8 @@ use super::pattern_resolve::resolve_calendar_fields_to_iso;
 use super::timezone::consume_calendar_tz_prefix;
 use super::{first_day_to_iso, CalendarParseOpts, DfdlSimpleType};
 use crate::calendar::locale::{
-    match_day_period, match_era_name, match_month_name, match_quarter_wide, match_weekday_name,
+    match_day_period, match_era_name, match_month_name, match_quarter_wide_for_lang,
+    match_weekday_name,
 };
 use dfdl_sir::semantic::{CalendarPatternToken, CompiledCalendarPattern};
 
@@ -533,8 +534,8 @@ fn scan_calendar_pattern_fields<'a>(
                 // width >= 4 matches wide phrase ("1st quarter"), width == 3 matches "Q1".."Q4"
                 // (case-insensitive in Lax), width 1..=2 parses numeric quarter.
                 if *count >= 4 {
-                    // Wide ordinal English quarter phrase (e.g., `"2nd quarter"`); returns consumed byte length.
-                    let (q_val, q_len) = match_quarter_wide(text)?;
+                    // Localized wide ordinal quarter phrase (e.g., `"2nd quarter"`, `"2e trimestre"`) (`AUD-L03`).
+                    let (q_val, q_len) = match_quarter_wide_for_lang(target_locale, text)?;
                     quarter = Some(q_val);
                     text = text.get(q_len..).unwrap_or("");
                 } else if *count == 3 {

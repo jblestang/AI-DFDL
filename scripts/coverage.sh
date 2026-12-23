@@ -1,16 +1,20 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Script de Calcul de Couverture de Code AI-DFDL (via cargo-llvm-cov)
+# AI-DFDL Code Coverage Script (via cargo-llvm-cov)
 #
 # Usage:
-#   ./scripts/coverage.sh unit         # Couverture tests unitaires uniquement
-#   ./scripts/coverage.sh conformance  # Couverture tests de conformance TDML uniquement
-#   ./scripts/coverage.sh all          # Couverture combinée (unitaires + conformance)
+#   ./scripts/coverage.sh unit         # Unit tests coverage only
+#   ./scripts/coverage.sh conformance  # TDML conformance suite coverage only
+#   ./scripts/coverage.sh all          # Combined coverage (unit + conformance)
 #
 # Options:
-#   --html                             # Génère un rapport HTML interactif
-#   --lcov                             # Génère un fichier lcov.info pour CI / Sonar
-#   --open                             # Ouvre automatiquement le rapport HTML
+#   --html                             # Generate an interactive HTML report
+#   --lcov                             # Generate an lcov.info file for CI / Sonar
+#   --json                             # Generate a JSON coverage report
+#   --open                             # Automatically open the HTML report
+#
+# Environment:
+#   AUTO_INSTALL=1                     # Opt in to installing cargo-llvm-cov if missing
 # ==============================================================================
 
 set -euo pipefail
@@ -51,7 +55,7 @@ while [[ $# -gt 0 ]]; do
             exit 0
             ;;
         *)
-            echo "Option inconnue: $1" >&2
+            echo "Unknown option: $1" >&2
             echo "Usage: $0 [unit|conformance|all] [--html] [--lcov] [--json] [--open]" >&2
             exit 1
             ;;
@@ -69,18 +73,25 @@ elif [[ " ${FORMAT_FLAGS[*]} " =~ " --json " ]]; then
     REPORT_KIND="json"
 fi
 
-# Vérification de l'installation de cargo-llvm-cov
+# Verify cargo-llvm-cov is installed without mutating the toolchain by default (`AUD-L02`).
 if ! command -v cargo-llvm-cov &>/dev/null; then
-    echo "cargo-llvm-cov n'est pas installé. Installation..."
-    cargo install cargo-llvm-cov --locked
+    if [[ "${AUTO_INSTALL:-0}" == "1" ]]; then
+        echo "cargo-llvm-cov not found. Installing because AUTO_INSTALL=1..."
+        cargo install cargo-llvm-cov --locked
+    else
+        echo "Error: cargo-llvm-cov is not installed." >&2
+        echo "Install it manually with: cargo install cargo-llvm-cov --locked" >&2
+        echo "Or rerun with AUTO_INSTALL=1 to install automatically." >&2
+        exit 1
+    fi
 fi
 
-# Exclusion des harnesses de test pour mesurer exclusivement le moteur de production
+# Exclude test harnesses so coverage measures production engine crates only.
 EXCLUDES=("--exclude-from-report" "dfdl-tests")
 
 echo "=============================================================================="
-echo "AI-DFDL — Calcul de Couverture de Code"
-echo "Mode sélectionné : ${MODE}"
+echo "AI-DFDL — Code Coverage"
+echo "Selected mode: ${MODE}"
 echo "=============================================================================="
 
 # Builds format-specific output path flags compatible with `cargo-llvm-cov` (`AUD-F19`).
@@ -107,7 +118,7 @@ case "${MODE}" in
         OUTPUT_DIR="target/llvm-cov/unit"
         mkdir -p "${OUTPUT_DIR}"
         build_output_flags "${OUTPUT_DIR}"
-        echo "Exécution des tests unitaires du workspace..."
+        echo "Running workspace unit tests..."
         cargo llvm-cov --workspace "${EXCLUDES[@]}" "${FORMAT_FLAGS[@]}" ${OUT_FLAGS[@]+"${OUT_FLAGS[@]}"} \
             -- --skip test_apache_daffodil_official_tdml_suite --skip test_dfdlschema_jpeg
         ;;
@@ -115,7 +126,7 @@ case "${MODE}" in
         OUTPUT_DIR="target/llvm-cov/conformance"
         mkdir -p "${OUTPUT_DIR}"
         build_output_flags "${OUTPUT_DIR}"
-        echo "Exécution de la suite officielle de conformance Apache Daffodil TDML (4 687 tests)..."
+        echo "Running official Apache Daffodil TDML conformance suite (4,687 tests)..."
         cargo llvm-cov clean --profraw-only
         cargo llvm-cov test -p dfdl-tests --lib tests::tdml_core::test_apache_daffodil_official_tdml_suite \
             --release \
@@ -131,7 +142,7 @@ case "${MODE}" in
         OUTPUT_DIR="target/llvm-cov/combined"
         mkdir -p "${OUTPUT_DIR}"
         build_output_flags "${OUTPUT_DIR}"
-        echo "Exécution combinée des tests unitaires et de la conformance TDML..."
+        echo "Running combined unit tests and TDML conformance suite..."
         cargo llvm-cov test \
             --workspace \
             --release \
@@ -143,8 +154,8 @@ case "${MODE}" in
 esac
 
 echo "=============================================================================="
-echo "Couverture terminée avec succès !"
+echo "Coverage completed successfully!"
 if [[ " ${FORMAT_FLAGS[*]} " =~ " --html " ]]; then
-    echo "Rapport HTML disponible dans : ${OUTPUT_DIR}/html/index.html"
+    echo "HTML report available at: ${OUTPUT_DIR}/html/index.html"
 fi
 echo "=============================================================================="

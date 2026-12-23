@@ -166,14 +166,14 @@ impl DfdlSimpleType {
             out.push('-');
         }
         if let Some((int_part, frac_part)) = body.split_once('.') {
-            if !int_part.is_empty() {
-                let trimmed_int = int_part.trim_start_matches('0');
-                out.push_str(if trimmed_int.is_empty() {
-                    "0"
-                } else {
-                    trimmed_int
-                });
-            }
+            // Always emit a leading `"0"` when `int_part` is empty so `".5"` -> `"0.5"`
+            // and `"-.5"` -> `"-0.5"` (`AUD-L03`).
+            let trimmed_int = int_part.trim_start_matches('0');
+            out.push_str(if trimmed_int.is_empty() {
+                "0"
+            } else {
+                trimmed_int
+            });
             out.push('.');
             out.push_str(frac_part);
         } else {

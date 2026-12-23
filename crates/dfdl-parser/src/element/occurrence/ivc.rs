@@ -140,9 +140,12 @@ impl<'a> ParserEngine<'a> {
                     } else {
                         dfdl_core::types::InfosetPath::root()
                     };
-                    // Evaluate the IVC expression with `term.id` active; `None` lets
-                    // `with_expr_context` resolve prefix bindings from `term_namespaces(term.id)`.
-                    self.with_expr_context(builder, &current_path, Some(term.id), None, |ctx| {
+                    // Evaluate the IVC expression with `term.id` active and its origin-specific
+                    // lexical namespace bindings (`AUD-L03`).
+                    let ns = self
+                        .schema
+                        .term_origin_namespaces(term.id, ExprOrigin::InputValueCalc);
+                    self.with_expr_context(builder, &current_path, Some(term.id), Some(ns), |ctx| {
                         dfdl_expression::eval_expr(&ast, ctx)
                     })
                 }

@@ -405,3 +405,57 @@ fn test_es_23_sde_invalid_escape_kind() {
     );
     assert_eq!(compile(&s).unwrap_err(), DFDLErrorKind::SchemaDefinition);
 }
+
+#[test]
+fn test_es_24_aud_h14_delimiters_policy_overlapping_multi_char_roundtrip() {
+    // 1. Overlapping terminator `"::"` with `escapeCharacterPolicy="delimiters"`:
+    //    `best_len` advancement ensures parser and unparser agree on `":::"` and `"::::"`.
+    let term_xsd = wrap_schema(
+        r#"<xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+                <dfdl:defineEscapeScheme name="es">
+                    <dfdl:escapeScheme escapeKind="escapeCharacter" escapeCharacter="\" escapeEscapeCharacter="\" extraEscapedCharacters="" generateEscapeBlock="whenNeeded" escapeCharacterPolicy="delimiters"/>
+                </dfdl:defineEscapeScheme>
+           </xs:appinfo></xs:annotation>
+           <xs:element name="r"><xs:complexType>
+               <xs:sequence>
+                   <xs:element name="f" type="xs:string" dfdl:lengthKind="delimited" dfdl:terminator="::" dfdl:escapeSchemeRef="es"/>
+               </xs:sequence>
+           </xs:complexType></xs:element>"#,
+    );
+    let term_sch = compile(&term_xsd).expect("compile term");
+    for (logical, expected_wire) in [
+        ("a:::b", br"a\:::b::".as_slice()),
+        ("a::::b", br"a\::\::b::".as_slice()),
+    ] {
+        let doc = make_row("r", "f", &[logical]);
+        let wire = unparse_doc(&term_sch, &doc).expect("unparse");
+        assert_eq!(wire, expected_wire);
+        assert_eq!(
+            child_strings(&parse_doc(&term_sch, &wire).expect("parse")),
+            vec![logical]
+        );
+    }
+
+    // 2. Overlapping distinct delimiters: separator `"ab"` and terminator `"bc"`.
+    let overlap_xsd = wrap_schema(
+        r#"<xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+                <dfdl:defineEscapeScheme name="es">
+                    <dfdl:escapeScheme escapeKind="escapeCharacter" escapeCharacter="\" escapeEscapeCharacter="\" extraEscapedCharacters="" generateEscapeBlock="whenNeeded" escapeCharacterPolicy="delimiters"/>
+                </dfdl:defineEscapeScheme>
+           </xs:appinfo></xs:annotation>
+           <xs:element name="r"><xs:complexType>
+               <xs:sequence dfdl:separator="ab" dfdl:terminator="bc">
+                   <xs:element name="f" type="xs:string" maxOccurs="unbounded" dfdl:escapeSchemeRef="es"/>
+               </xs:sequence>
+           </xs:complexType></xs:element>"#,
+    );
+    let overlap_sch = compile(&overlap_xsd).expect("compile overlap");
+    for vals in [vec!["abcd", "x"], vec!["abbc", "y"]] {
+        let doc = make_row("r", "f", &vals);
+        let wire = unparse_doc(&overlap_sch, &doc).expect("unparse overlap");
+        assert_eq!(
+            child_strings(&parse_doc(&overlap_sch, &wire).expect("parse overlap")),
+            vals
+        );
+    }
+}

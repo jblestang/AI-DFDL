@@ -13,8 +13,10 @@
 //!
 //! - Decoding ignores ASCII MIME whitespace (`' '`, `'\t'`, `'\r'`, `'\n'`) anywhere in the
 //!   stream, including between `'='` padding characters in a terminal `'=='` pair.
-//! - Decoding halts immediately after a valid padded quantum (`xxx=` or `xx==`), returning the
-//!   exact consumed byte offset so trailing delimiters or outer framing remain untouched.
+//! - Decoding halts immediately after a valid padded quantum (`xxx=` or `xx==`), or at EOF /
+//!   the enclosing layer boundary (`boundaryMark`, `fixedLength`, or `bit_limit`). Non-Base64
+//!   bytes are strictly rejected with `DFDLErrorKind::Parse` to avoid silently truncating
+//!   malformed payloads (`AUD-M12`).
 //! - Decoded output is bounded by `max_bytes` (default `MAX_BASE64_DECODED_BYTES` = 64 MiB) to
 //!   prevent unbounded memory allocation on malformed or adversarial inputs.
 //! - Encoding emits CRLF (`"\r\n"`) line breaks before any 4-character quantum that would
@@ -44,8 +46,9 @@ pub const MAX_BASE64_DECODED_BYTES: usize = 64 * 1024 * 1024;
 /// padding termination, output-size bounds, and consumed-byte tracking.
 ///
 /// Skips ASCII MIME whitespace (`' '`, `'\t'`, `'\r'`, `'\n'`) between Base64 symbols and stops
-/// cleanly at the end of the first valid padded quantum (`xxx=` or `xx==`), allowing outer
-/// DFDL framing (such as MIME boundaries) to resume immediately after the padding.
+/// cleanly at the end of the first valid padded quantum (`xxx=` or `xx==`), or at EOF / the
+/// enclosing layer boundary (`boundaryMark`, `fixedLength`, or `bit_limit`). Non-Base64 bytes
+/// are strictly rejected with `DFDLErrorKind::Parse` (`AUD-M12`).
 ///
 /// # Arguments
 ///
@@ -456,8 +459,9 @@ impl Layer for Base64MimeLayer {
     /// Decodes `raw_bytes` using `decode_base64_mime_checked` up to `MAX_BASE64_DECODED_BYTES`.
     ///
     /// Returns `LayerParseInput::Transformed` with `orig_consumed_bytes` set to `Some(consumed)`
-    /// so the outer reader advances exactly past the decoded Base64 payload (and its terminal
-    /// padding, if present) without consuming subsequent delimiter bytes.
+    /// so the outer reader advances exactly past the decoded Base64 payload (ending at valid
+    /// terminal padding or EOF / enclosing layer boundary) without consuming subsequent
+    /// delimiter bytes (`AUD-M12`).
     fn parse_wrap(
         &self,
         raw_bytes: &[u8],

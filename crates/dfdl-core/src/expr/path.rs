@@ -668,6 +668,8 @@ impl InfosetPath {
     /// into `PathStep::predicate_ast`. If parsing fails, falls back to an empty path while
     /// preserving whether `path_str` began with `'/'`.
     ///
+    /// Fallible callers should prefer [`InfosetPath::try_parse`] (`AUD-L03`).
+    ///
     /// # Arguments
     ///
     /// * `path_str` - Raw DFDL / XPath location path string.
@@ -676,8 +678,28 @@ impl InfosetPath {
     ///
     /// Parsed `InfosetPath`, or an empty fallback path preserving leading-slash absoluteness.
     pub fn parse(path_str: &str) -> Self {
-        crate::expr::parser::parse_path(path_str)
+        Self::try_parse(path_str)
             .unwrap_or_else(|_| Self::from_parts(Vec::new(), path_str.starts_with('/')))
+    }
+
+    /// Parses a DFDL / XPath location path string, returning any syntax or limit error.
+    ///
+    /// Prefer this over [`InfosetPath::parse`] in fallible contexts where malformed paths
+    /// must not silently collapse to an empty path (`AUD-L03`).
+    ///
+    /// # Arguments
+    ///
+    /// * `path_str` - Raw DFDL / XPath location path string.
+    ///
+    /// # Returns
+    ///
+    /// Parsed `InfosetPath`.
+    ///
+    /// # Errors
+    ///
+    /// Propagates errors from `crate::expr::parser::parse_path`.
+    pub fn try_parse(path_str: &str) -> DFDLResult<Self> {
+        crate::expr::parser::parse_path(path_str)
     }
 
     /// Returns `true` if this path is anchored at the Infoset root (`/`).

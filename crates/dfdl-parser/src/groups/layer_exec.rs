@@ -327,21 +327,32 @@ impl<'a> ParserEngine<'a> {
                 orig_byte_offsets,
                 orig_consumed_bytes,
                 data_bit_limit,
-            } => self.run_transformed_layer_sequence(
-                term,
-                seq,
-                builder,
-                layer.as_ref(),
-                TransformedLayerPayload {
-                    sep_opt,
-                    sep_pos,
-                    data: &data,
-                    orig_byte_offsets,
-                    orig_consumed_bytes,
-                    data_bit_limit,
-                    raw_len,
-                },
-            ),
+            } => {
+                // Enforce byte alignment for octet-oriented transformed layers to match
+                // `UnparserEngine::unparse_layered_sequence_term` (`AUD-M12`).
+                if !current_position.is_multiple_of(8) {
+                    return Err(DFDLError::new_static(
+                        DFDLErrorKind::Parse,
+                        "Parse Error: Layer input requires byte-aligned stream position",
+                    )
+                    .with_code(dfdl_core::error::DFDLErrorCode::NotByteAligned));
+                }
+                self.run_transformed_layer_sequence(
+                    term,
+                    seq,
+                    builder,
+                    layer.as_ref(),
+                    TransformedLayerPayload {
+                        sep_opt,
+                        sep_pos,
+                        data: &data,
+                        orig_byte_offsets,
+                        orig_consumed_bytes,
+                        data_bit_limit,
+                        raw_len,
+                    },
+                )
+            }
             dfdl_core::kernel::layer::LayerParseInput::InPlace {
                 bit_limit,
                 post_skip_bits,

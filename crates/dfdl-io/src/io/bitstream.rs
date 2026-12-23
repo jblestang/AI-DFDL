@@ -613,39 +613,54 @@ impl<S: ByteSource + ?Sized> BitReader<S> {
         }
 
         // Aligned whole-word fast-path when accumulator has no buffered partial bytes.
+        // Preserve fatal `ByteSource` errors verbatim instead of downgrading them to EOF (`AUD-L03`).
         if self.bits_in_buf == 0 && matches!(num_bits, 8 | 16 | 32 | 64) {
             if num_bits == 8 {
                 // Single-byte aligned read is identical for MSBF and LSBF.
-                return self
-                    .source
-                    .read_byte()
-                    .map(|b| b as u64)
-                    .map_err(|_| self.insufficient_bits_err(8));
+                return self.source.read_byte().map(|b| b as u64).map_err(|e| {
+                    if e.is_fatal() {
+                        e
+                    } else {
+                        self.insufficient_bits_err(8)
+                    }
+                });
             }
             match self.bit_order {
                 BitOrder::MostSignificantBitFirst => match num_bits {
                     16 => {
                         // Direct aligned 16-bit MSBF read (big-endian bit assembly).
                         let mut arr = [0u8; 2];
-                        self.source
-                            .read_bytes(&mut arr)
-                            .map_err(|_| self.insufficient_bits_err(16))?;
+                        self.source.read_bytes(&mut arr).map_err(|e| {
+                            if e.is_fatal() {
+                                e
+                            } else {
+                                self.insufficient_bits_err(16)
+                            }
+                        })?;
                         return Ok(u16::from_be_bytes(arr) as u64);
                     }
                     32 => {
                         // Direct aligned 32-bit MSBF read.
                         let mut arr = [0u8; 4];
-                        self.source
-                            .read_bytes(&mut arr)
-                            .map_err(|_| self.insufficient_bits_err(32))?;
+                        self.source.read_bytes(&mut arr).map_err(|e| {
+                            if e.is_fatal() {
+                                e
+                            } else {
+                                self.insufficient_bits_err(32)
+                            }
+                        })?;
                         return Ok(u32::from_be_bytes(arr) as u64);
                     }
                     64 => {
                         // Direct aligned 64-bit MSBF read.
                         let mut arr = [0u8; 8];
-                        self.source
-                            .read_bytes(&mut arr)
-                            .map_err(|_| self.insufficient_bits_err(64))?;
+                        self.source.read_bytes(&mut arr).map_err(|e| {
+                            if e.is_fatal() {
+                                e
+                            } else {
+                                self.insufficient_bits_err(64)
+                            }
+                        })?;
                         return Ok(u64::from_be_bytes(arr));
                     }
                     _ => {}
@@ -654,25 +669,37 @@ impl<S: ByteSource + ?Sized> BitReader<S> {
                     16 => {
                         // Direct aligned 16-bit LSBF read (little-endian bit assembly).
                         let mut arr = [0u8; 2];
-                        self.source
-                            .read_bytes(&mut arr)
-                            .map_err(|_| self.insufficient_bits_err(16))?;
+                        self.source.read_bytes(&mut arr).map_err(|e| {
+                            if e.is_fatal() {
+                                e
+                            } else {
+                                self.insufficient_bits_err(16)
+                            }
+                        })?;
                         return Ok(u16::from_le_bytes(arr) as u64);
                     }
                     32 => {
                         // Direct aligned 32-bit LSBF read.
                         let mut arr = [0u8; 4];
-                        self.source
-                            .read_bytes(&mut arr)
-                            .map_err(|_| self.insufficient_bits_err(32))?;
+                        self.source.read_bytes(&mut arr).map_err(|e| {
+                            if e.is_fatal() {
+                                e
+                            } else {
+                                self.insufficient_bits_err(32)
+                            }
+                        })?;
                         return Ok(u32::from_le_bytes(arr) as u64);
                     }
                     64 => {
                         // Direct aligned 64-bit LSBF read.
                         let mut arr = [0u8; 8];
-                        self.source
-                            .read_bytes(&mut arr)
-                            .map_err(|_| self.insufficient_bits_err(64))?;
+                        self.source.read_bytes(&mut arr).map_err(|e| {
+                            if e.is_fatal() {
+                                e
+                            } else {
+                                self.insufficient_bits_err(64)
+                            }
+                        })?;
                         return Ok(u64::from_le_bytes(arr));
                     }
                     _ => {}
@@ -1148,9 +1175,10 @@ impl<S: ByteSource + ?Sized> BitReader<S> {
             }
         })();
         let _ = self.rollback(cp);
-        // Preserve `ImplementationLimit` errors verbatim; wrap short-read errors with context.
+        // Preserve fatal errors verbatim (`ImplementationLimit`, `SchemaDefinition`, etc.);
+        // wrap non-fatal short-read errors with context (`AUD-L03`).
         res.map_err(|e| {
-            if e.kind == DFDLErrorKind::ImplementationLimit {
+            if e.is_fatal() {
                 e
             } else {
                 DFDLError::new(

@@ -276,7 +276,7 @@ impl<'a> ParserEngine<'a> {
     #[cfg(test)]
     pub(crate) fn format_virtual_decimal(val: i64, scale: i32) -> String {
         // Delegate to the arbitrary-precision string formatter.
-        Self::format_virtual_decimal_str(&alloc::format!("{}", val), scale)
+        Self::format_virtual_decimal_str(&alloc::format!("{}", val), scale).unwrap_or_default()
     }
 
     /// Applies a `dfdl:binaryDecimalVirtualPoint` scale exponent to an arbitrary-precision
@@ -309,10 +309,36 @@ impl<'a> ParserEngine<'a> {
     /// ("-000",   0) -> "0"
     /// ```
     ///
+    /// # Errors
+    ///
+    /// Returns `DFDLErrorKind::ImplementationLimit` if `|scale|` exceeds `MAX_VIRTUAL_DECIMAL_SCALE`
+    /// or if fallible string allocation fails (`AUD-M07`).
+    ///
     /// # Normative References
     ///
     /// * [DFDL 1.0 §13.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570168)
-    pub(crate) fn format_virtual_decimal_str(val_str: &str, scale: i32) -> String {
+    pub(crate) fn format_virtual_decimal_str(val_str: &str, scale: i32) -> DFDLResult<String> {
+        // Bound wire/schema-driven zero padding so extreme `binaryDecimalVirtualPoint` values
+        // cannot trigger multi-gigabyte allocations or OOM aborts (`AUD-M07`).
+        const MAX_VIRTUAL_DECIMAL_SCALE: usize = 1_048_576;
+        let abs_scale = scale.unsigned_abs() as usize;
+        if abs_scale > MAX_VIRTUAL_DECIMAL_SCALE {
+            return Err(DFDLError::new_static(
+                DFDLErrorKind::ImplementationLimit,
+                "Implementation Limit: binaryDecimalVirtualPoint magnitude exceeds maximum supported scale",
+            ));
+        }
+        // Helper to reserve exact string capacity fallibly without aborting on OOM.
+        let try_alloc_string = |cap: usize| -> DFDLResult<String> {
+            let mut out = String::new();
+            out.try_reserve_exact(cap).map_err(|_| {
+                DFDLError::new_static(
+                    DFDLErrorKind::ImplementationLimit,
+                    "Implementation Limit: Memory allocation failed formatting virtual decimal",
+                )
+            })?;
+            Ok(out)
+        };
         // Separate sign prefix and strip leading zeros from the digit magnitude.
         let is_neg = val_str.starts_with('-');
         let raw_digits = val_str.strip_prefix('-').unwrap_or(val_str);
@@ -323,60 +349,91 @@ impl<'a> ParserEngine<'a> {
         if digits == "0" {
             // Non-positive virtual point leaves zero as plain `"0"`.
             if scale <= 0 {
-                return String::from("0");
+                return Ok(String::from("0"));
             }
             // Positive virtual point requires `0.` followed by `scale` fractional zeros.
-            let scale_usize = scale as usize;
-            let mut out = String::with_capacity(scale_usize.saturating_add(2));
+            let mut out = try_alloc_string(abs_scale.saturating_add(2))?;
             out.push_str("0.");
-            out.extend(core::iter::repeat_n('0', scale_usize));
-            return out;
+            out.extend(core::iter::repeat_n('0', abs_scale));
+            return Ok(out);
         }
         // Identity scaling: return normalized signed integer digits.
         if scale == 0 {
-            return if is_neg {
-                alloc::format!("-{}", digits)
-            } else {
-                alloc::string::ToString::to_string(digits)
-            };
-        }
-        // Negative virtual point multiplies the magnitude by 10^|scale| by appending trailing zeros.
-        if scale < 0 {
-            let neg_scale = scale.unsigned_abs() as usize;
-            // Reserve capacity for optional `-`, existing digits, and `|scale|` trailing zeros.
-            let mut out =
-                String::with_capacity(digits.len().saturating_add(neg_scale).saturating_add(1));
+            let mut out = try_alloc_string(digits.len().saturating_add(usize::from(is_neg)))?;
             if is_neg {
                 out.push('-');
             }
             out.push_str(digits);
-            out.extend(core::iter::repeat_n('0', neg_scale));
-            return out;
+            return Ok(out);
+        }
+        // Negative virtual point multiplies the magnitude by 10^|scale| by appending trailing zeros.
+        if scale < 0 {
+            // Reserve capacity for optional `-`, existing digits, and `|scale|` trailing zeros.
+            let cap = digits
+                .len()
+                .checked_add(abs_scale)
+                .and_then(|n| n.checked_add(usize::from(is_neg)))
+                .ok_or_else(|| {
+                    DFDLError::new_static(
+                        DFDLErrorKind::ImplementationLimit,
+                        "Implementation Limit: Virtual decimal length overflow",
+                    )
+                })?;
+            let mut out = try_alloc_string(cap)?;
+            if is_neg {
+                out.push('-');
+            }
+            out.push_str(digits);
+            out.extend(core::iter::repeat_n('0', abs_scale));
+            return Ok(out);
         }
         // Positive virtual point divides by 10^scale by inserting a decimal point.
-        let scale_usize = scale as usize;
-        let formatted = if digits.len() <= scale_usize {
-            // Fewer digits than `scale`: emit `"0."` plus `(scale - digits.len())` leading zeros.
-            let mut out = String::with_capacity(scale_usize.saturating_add(2));
+        let sign_len = usize::from(is_neg);
+        if digits.len() <= abs_scale {
+            // Fewer digits than `scale`: emit optional `"-"`, `"0."`, and leading zeros.
+            let cap = abs_scale
+                .checked_add(2)
+                .and_then(|n| n.checked_add(sign_len))
+                .ok_or_else(|| {
+                    DFDLError::new_static(
+                        DFDLErrorKind::ImplementationLimit,
+                        "Implementation Limit: Virtual decimal length overflow",
+                    )
+                })?;
+            let mut out = try_alloc_string(cap)?;
+            if is_neg {
+                out.push('-');
+            }
             out.push_str("0.");
             out.extend(core::iter::repeat_n(
                 '0',
-                scale_usize.saturating_sub(digits.len()),
+                abs_scale.saturating_sub(digits.len()),
             ));
             out.push_str(digits);
-            out
+            Ok(out)
         } else {
             // Split digits into integer prefix and `scale`-digit fractional suffix.
-            let split_pos = digits.len().saturating_sub(scale_usize);
+            let split_pos = digits.len().saturating_sub(abs_scale);
             let head = digits.get(..split_pos).unwrap_or("");
             let tail = digits.get(split_pos..).unwrap_or("");
-            alloc::format!("{}.{}", head, tail)
-        };
-        // Re-apply leading minus sign after decimal point placement.
-        if is_neg {
-            alloc::format!("-{}", formatted)
-        } else {
-            formatted
+            let cap = digits
+                .len()
+                .checked_add(1)
+                .and_then(|n| n.checked_add(sign_len))
+                .ok_or_else(|| {
+                    DFDLError::new_static(
+                        DFDLErrorKind::ImplementationLimit,
+                        "Implementation Limit: Virtual decimal length overflow",
+                    )
+                })?;
+            let mut out = try_alloc_string(cap)?;
+            if is_neg {
+                out.push('-');
+            }
+            out.push_str(head);
+            out.push('.');
+            out.push_str(tail);
+            Ok(out)
         }
     }
 
@@ -604,7 +661,7 @@ impl<'a> ParserEngine<'a> {
                 | DfdlSimpleType::String
         ) {
             // Apply virtual decimal point shift (identity for `Integer` / `NonNegativeInteger` / `String`).
-            let formatted = Self::format_virtual_decimal_str(&signed_str, eff_vp);
+            let formatted = Self::format_virtual_decimal_str(&signed_str, eff_vp)?;
             // Enforce non-negativity invariant for `xs:nonNegativeInteger`.
             if simple_type == DfdlSimpleType::NonNegativeInteger && formatted.starts_with('-') {
                 return Err(DFDLError::new(
@@ -2216,7 +2273,7 @@ impl<'a> ParserEngine<'a> {
             if eff_vp == 0 {
                 val_str
             } else {
-                Self::format_virtual_decimal_str(&val_str, eff_vp)
+                Self::format_virtual_decimal_str(&val_str, eff_vp)?
             }
         } else {
             // Wide path (`> 64` bits): assemble big-endian magnitude bytes in `raw_bytes`.
@@ -2312,7 +2369,7 @@ impl<'a> ParserEngine<'a> {
             } else {
                 dec_str
             };
-            Self::format_virtual_decimal_str(&val_str, eff_vp)
+            Self::format_virtual_decimal_str(&val_str, eff_vp)?
         };
         // Reject negative values targeting `xs:nonNegativeInteger`.
         if simple_type == DfdlSimpleType::NonNegativeInteger && raw_dec.starts_with('-') {

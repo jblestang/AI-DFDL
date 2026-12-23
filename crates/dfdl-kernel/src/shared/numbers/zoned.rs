@@ -974,11 +974,14 @@ pub fn encode_zoned_number_with_compiled(
             rounding.mode,
             is_negative,
         );
-        // Trim excess trailing zeros beyond `req_digits`, then pad up to `req_digits`.
-        while s_frac.len() > req_digits && s_frac.ends_with('0') {
+        // Retain all `digit_slots` fractional places for leading-`P` patterns so direct
+        // kernel callers passing `+PP00#` preserve scale on parse round-trip (`AUD-H17`).
+        // For normative `P+0+` patterns `req_digits == digit_slots`, so output is identical.
+        let target_digits = digit_slots.max(req_digits);
+        while s_frac.len() > target_digits && s_frac.ends_with('0') {
             s_frac.pop();
         }
-        while s_frac.len() < req_digits {
+        while s_frac.len() < target_digits {
             s_frac.push('0');
         }
         // Prepend non-zero integer overflow digits if magnitude exceeds the `PP000` range.
@@ -1148,5 +1151,72 @@ mod tests {
                 "expected SchemaDefinition for {enc:?}, got {err:?}"
             );
         }
+    }
+
+    /// Regression test for `AUD-H17`: leading-`P` patterns with optional `#` preserve full
+    /// `digit_slots` precision on format/encode so `apply_virtual_decimal_and_scaling` round-trips
+    /// without 10x scale loss for direct kernel callers.
+    #[test]
+    fn test_aud_h17_leading_p_optional_hash_roundtrip() {
+        let cases = [
+            ("PP000", "0.0012", "120", "0.00120"),
+            ("PP00#", "0.0012", "120", "0.00120"),
+            ("PP00#", "0.00123", "123", "0.00123"),
+            ("PP0##", "0.001", "100", "0.00100"),
+            ("PP000", "1.23", "123000", "1.23000"),
+        ];
+        for (pat, input, expected_wire, expected_reparsed) in cases {
+            let val = dfdl_infoset::DfdlValue::Decimal(input.into());
+            let wire = crate::shared::numbers::format::format_text_number(
+                &val,
+                Some(pat),
+                ".",
+                ",",
+                None,
+                crate::shared::rounding::NumberRounding::default(),
+            );
+            assert_eq!(wire, expected_wire, "format mismatch for {pat} on {input}");
+            let reparsed =
+                crate::shared::numbers::pattern::apply_virtual_decimal_and_scaling(&wire, pat);
+            assert_eq!(
+                reparsed, expected_reparsed,
+                "reparse mismatch for {pat} on {input}"
+            );
+        }
+
+        // Zoned `+PP00#` is rejected directly by `encode_zoned_number` (`SchemaDefinition`),
+        // while valid `+PP000` encodes and round-trips `"0.0012"` cleanly.
+        let z_val = dfdl_infoset::DfdlValue::Decimal("0.0012".into());
+        assert!(matches!(
+            encode_zoned_number(
+                &z_val,
+                Some("+PP00#"),
+                TextZonedSignStyle::AsciiStandard,
+                false,
+                true,
+                crate::shared::rounding::NumberRounding::default(),
+            ),
+            Err(ref e) if e.kind == DFDLErrorKind::SchemaDefinition
+        ));
+        let z_wire = encode_zoned_number(
+            &z_val,
+            Some("+PP000"),
+            TextZonedSignStyle::AsciiStandard,
+            false,
+            true,
+            crate::shared::rounding::NumberRounding::default(),
+        )
+        .ok();
+        assert_eq!(z_wire.as_deref(), Some("120"));
+        let z_reparsed = parse_zoned_number(
+            "120",
+            Some("+PP000"),
+            TextZonedSignStyle::AsciiStandard,
+            false,
+            true,
+            dfdl_sir::types::TextNumberCheckPolicy::Lax,
+        )
+        .ok();
+        assert_eq!(z_reparsed.as_deref(), Some("0.00120"));
     }
 }

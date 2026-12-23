@@ -980,7 +980,12 @@ fn test_phase3_val1_to_val6_soundness_and_parity() {
     let mut bool_val = PortableValidator::new(bool_plan, ValidatorConfig::default());
     assert!(bool_val.validate(&[0x01]).is_valid);
     assert!(!bool_val.validate(&[0x00]).is_valid);
-    assert!(!bool_val.validate(&[0x02]).is_valid);
+    let invalid_bool = bool_val.validate(&[0x02]);
+    assert!(!invalid_bool.is_valid);
+    assert_eq!(
+        invalid_bool.processing_error.map(|f| f.kind),
+        Some(ProcessingFailureKind::InvalidBooleanRep)
+    );
 
     // VAL-6c: `stringAsXml="true"` must be rejected by validator plan compilation.
     let mut xml_props = base_bin_props();
