@@ -37,11 +37,13 @@
 //! # Value Equivalence Summary
 //! - `xs:float` / `xs:double`: Case-sensitive `NaN`/`INF`/`+INF`/`-INF`, signed
 //!   zero (unless `allow_unsigned_zero` is set), native precision equality, or
-//!   relative tolerance (`1e-6` for `f32`, `1e-14` for `f64`).
+//!   <= 4 IEEE-754 ULPs tolerance (`AUD-010`).
 //! - `xs:decimal` / `xs:integer` / `xs:nonNegativeInteger`: Canonicalized sign,
 //!   leading integer zeros, and trailing fractional zeros per XSD 1.0 §3.2.3.2.
-//! - `xs:dateTime`: `Z` normalized to `+00:00` and fractional seconds truncated
-//!   to 3 digits (milliseconds) per Apache Daffodil `DAFFODIL-3086`.
+//! - `xs:dateTime`: `Z` normalized to `+00:00` with full XSD 1.0 sub-millisecond
+//!   fractional precision preserved by default (trailing zeros trimmed). Optional
+//!   3-digit millisecond truncation applies only when explicitly enabled for
+//!   legacy Apache Daffodil `DAFFODIL-3086` compatibility.
 //! - `xs:date` / `xs:time`: `Z` normalized to `+00:00` with exact fractional
 //!   digits preserved (trailing fractional zeros stripped).
 //! - `xs:string`: Raw vs XML-escaped PUA mapping (`U+E000..=U+E01F`, `U+F0FE`,
@@ -952,11 +954,11 @@ impl TdmlRunner {
                     (Some(a_ns), Some(e_ns)) => a_ns == e_ns,
                     // Both elements are in no namespace.
                     (None, None) => true,
-                    // Actual has a namespace while expected omits one: permit unless the
-                    // expected root explicitly undeclared `xmlns=""` or expects a root NS.
+                    // Actual has a namespace while expected omits one: permit only when
+                    // the expected root neither declared a namespace nor explicitly
+                    // undeclared `xmlns=""` (`AUD-H09`).
                     (Some(_), None) => {
-                        !(is_root
-                            && (has_expected_root_ns || expected_root_has_explicit_empty_xmlns))
+                        !has_expected_root_ns && !expected_root_has_explicit_empty_xmlns
                     }
                     // Actual has no namespace while expected has one: allow only for
                     // unqualified local children inheriting the root's default namespace
@@ -1036,13 +1038,15 @@ impl TdmlRunner {
                             continue;
                         }
                         // For simple values, confirm the candidate's schema simple type
-                        // accepts the runtime `DfdlValue`; non-value states match structurally.
+                        // accepts the runtime `DfdlValue`. For nil elements, confirm the
+                        // schema candidate is nillable (`AUD-H09`).
                         let val_ok = match actual.state {
                             ElementState::Value(ref a_val) => {
                                 term.simple_type().is_some_and(|expected_st| {
                                     value_matches_expected_simple_type(a_val, expected_st)
                                 })
                             }
+                            ElementState::Nil => term.is_nillable(),
                             _ => true,
                         };
                         if val_ok {

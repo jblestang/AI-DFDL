@@ -147,6 +147,11 @@ pub struct DfdlVariable {
     /// True when this variable's `default_expr` depends on an `external="true"` variable and must
     /// be re-evaluated lazily if an external binding is set or overridden at runtime (`AUD-H07`).
     pub default_depends_on_external: bool,
+    /// Per-frame lazily evaluated dependent default values keyed by `frame_idx` (`AUD-C02`).
+    ///
+    /// Stored on `DfdlVariable` (heap-allocated inside `VariableMap::variables`) so `VariableMap`
+    /// and `SemanticSchema` keep their compact inline layout with zero allocation when unused.
+    lazy_values: core::cell::RefCell<Option<alloc::collections::BTreeMap<usize, DfdlValue>>>,
 }
 
 /// Reversible mutation record logged by `VariableMap` to support O(k) speculative parser
@@ -180,12 +185,14 @@ pub enum VariableUndo {
         prev_state: VariableState,
     },
     /// Reverts a `dfdl:newVariableInstance` pop by re-pushing the removed frame onto
-    /// `instance_stack` and restoring the cached value and state.
+    /// `instance_stack` and restoring the cached value, state, and any lazy default value.
     PopInstance {
         /// Zero-based index of the mutated variable in `VariableMap::variables`.
         var_idx: usize,
         /// Value of the instance frame that had been popped off `instance_stack`.
         popped_val: Option<DfdlValue>,
+        /// Optional lazily evaluated default cached for the popped frame (`AUD-C02`).
+        popped_lazy_val: Option<DfdlValue>,
         /// Lifecycle state of the instance frame that had been popped.
         popped_state: VariableState,
         /// Prior `current_value` active immediately before the pop (matches `popped_val`).
@@ -199,6 +206,17 @@ pub enum VariableUndo {
         /// Zero-based index of the mutated variable in `VariableMap::variables`.
         var_idx: usize,
         /// Prior `VariableState` before the read transition.
+        prev_state: VariableState,
+    },
+    /// Reverts a lazy default-value evaluation & read transition (`AUD-C02`).
+    LazyDefaultRead {
+        /// Zero-based index of the mutated variable in `VariableMap::variables`.
+        var_idx: usize,
+        /// Active `instance_stack` frame index whose lazy value and state were populated.
+        frame_idx: usize,
+        /// Prior lazy value cached at `(var_idx, frame_idx)`, if any.
+        prev_val: Option<DfdlValue>,
+        /// Prior `VariableState` before the lazy read transition.
         prev_state: VariableState,
     },
 }
@@ -366,6 +384,7 @@ impl VariableMap {
                 external: v.external,
                 default_expr: v.default_expr.clone(),
                 default_depends_on_external: v.default_depends_on_external,
+                lazy_values: core::cell::RefCell::new(None),
             });
         }
         Self {
@@ -448,16 +467,24 @@ impl VariableMap {
                     VariableUndo::PopInstance {
                         var_idx,
                         popped_val,
+                        popped_lazy_val,
                         popped_state,
                         prev_curr,
                         prev_state,
                     } => {
                         // Re-push the speculatively popped NVI frame and restore cached mirrors.
                         if let Some(var) = self.variables.get_mut(var_idx) {
+                            let frame_idx = var.instance_stack.len();
                             var.instance_stack
                                 .push((popped_val, Cell::new(popped_state)));
                             var.current_value = prev_curr;
                             var.state.set(prev_state);
+                            if let Some(lv) = popped_lazy_val {
+                                var.lazy_values
+                                    .borrow_mut()
+                                    .get_or_insert_with(alloc::collections::BTreeMap::new)
+                                    .insert(frame_idx, lv);
+                            }
                         }
                     }
                     VariableUndo::StateChange {
@@ -469,6 +496,35 @@ impl VariableMap {
                             var.state.set(prev_state);
                             if let Some((_, top_state)) = var.instance_stack.last() {
                                 top_state.set(prev_state);
+                            }
+                        }
+                    }
+                    VariableUndo::LazyDefaultRead {
+                        var_idx,
+                        frame_idx,
+                        prev_val,
+                        prev_state,
+                    } => {
+                        // Restore both cached lazy value and lifecycle state on backtrack (`AUD-C02`).
+                        if let Some(var) = self.variables.get(var_idx) {
+                            match prev_val {
+                                Some(v) => {
+                                    var.lazy_values
+                                        .borrow_mut()
+                                        .get_or_insert_with(alloc::collections::BTreeMap::new)
+                                        .insert(frame_idx, v);
+                                }
+                                None => {
+                                    if let Some(map) = var.lazy_values.borrow_mut().as_mut() {
+                                        map.remove(&frame_idx);
+                                    }
+                                }
+                            }
+                            if let Some((_, frame_state)) = var.instance_stack.get(frame_idx) {
+                                frame_state.set(prev_state);
+                            }
+                            if var.instance_stack.len().saturating_sub(1) == frame_idx {
+                                var.state.set(prev_state);
                             }
                         }
                     }
@@ -608,6 +664,7 @@ impl VariableMap {
             existing.instance_stack = alloc::vec![(current_value, Cell::new(init_state))];
             existing.primitive_default = prim_default;
             existing.external = external;
+            existing.lazy_values.get_mut().take();
         } else {
             // Append new variable entry; its vector index becomes its immutable VarSlot.
             self.variables.push(DfdlVariable {
@@ -622,6 +679,7 @@ impl VariableMap {
                 external,
                 default_expr: None,
                 default_depends_on_external: false,
+                lazy_values: core::cell::RefCell::new(None),
             });
         }
     }
@@ -1147,6 +1205,7 @@ impl VariableMap {
                 dep.current_value = None;
                 dep.state.set(VariableState::Undefined);
                 dep.instance_stack = alloc::vec![(None, Cell::new(VariableState::Undefined))];
+                dep.lazy_values.get_mut().take();
             }
         }
         Ok(())
@@ -1327,12 +1386,19 @@ impl VariableMap {
             // Never pop the root definition frame at index 0.
             if var.instance_stack.len() > 1 {
                 if let Some((popped_val, popped_state_cell)) = var.instance_stack.pop() {
+                    let popped_frame_idx = var.instance_stack.len();
+                    let popped_lazy_val = var
+                        .lazy_values
+                        .borrow_mut()
+                        .as_mut()
+                        .and_then(|map| map.remove(&popped_frame_idx));
                     // Snapshot pre-pop mirrors and popped frame so backtracking can re-push it.
                     let prev_curr = var.current_value.clone();
                     let prev_state = var.state.get();
                     self.undo_log.borrow_mut().push(VariableUndo::PopInstance {
                         var_idx,
                         popped_val,
+                        popped_lazy_val,
                         popped_state: popped_state_cell.get(),
                         prev_curr,
                         prev_state,
@@ -1556,6 +1622,159 @@ impl VariableMap {
     /// - [DFDL 1.0 §7.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570088) — Direction checks on variable read
     /// - [DFDL 1.0 §7.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570090) — Variable read state transitions
     /// - [DFDL 1.0 Appendix B](https://daffodil.apache.org/docs/dfdl/#_Toc62570247) — Variable state machine
+    pub fn check_read_direction_at(&self, var_idx: usize, is_parsing: bool) -> DFDLResult<()> {
+        let Some(var) = self.variables.get(var_idx) else {
+            return Ok(());
+        };
+        let local = var.name.local_name.as_str();
+        if is_parsing && var.direction == VariableDirection::UnparseOnly {
+            let msg = format!(
+                "Attempting to read variable '${}' marked as unparseOnly during parsing",
+                local
+            );
+            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+        }
+        if !is_parsing && var.direction == VariableDirection::ParseOnly {
+            let msg = format!(
+                "Attempting to read variable '${}' marked as parseOnly during unparsing",
+                local
+            );
+            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+        }
+        Ok(())
+    }
+
+    /// Resolves the active non-`dfdl` variable index by bare local name (without mutating state).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn find_var_index_by_non_dfdl_local(&self, local: &str) -> Option<usize> {
+        const DFDL_NS: &str = "http://www.ogf.org/dfdl/dfdl-1.0/";
+        let clean_local = local
+            .trim_start_matches('$')
+            .split(':')
+            .next_back()
+            .unwrap_or(local);
+        self.variables.iter().position(|v| {
+            v.name.namespace.as_deref() != Some(DFDL_NS) && {
+                let v_local = v
+                    .name
+                    .local_name
+                    .split(':')
+                    .next_back()
+                    .unwrap_or(&v.name.local_name);
+                v_local == clean_local
+            }
+        })
+    }
+
+    /// Begins lazy evaluation of a dependent `default_expr` on the active instance frame of
+    /// `var_idx` (`AUD-C02`), enforcing §7.6 direction rules and circular-definition detection.
+    ///
+    /// Returns `Ok(Some((ast, ns)))` after transitioning the active frame to `Evaluating`.
+    /// Callers must finalize with [`Self::commit_lazy_default_read`] or [`Self::abort_lazy_default_eval`].
+    #[allow(clippy::type_complexity)]
+    pub fn begin_lazy_default_eval(
+        &self,
+        var_idx: usize,
+        is_parsing: bool,
+    ) -> DFDLResult<Option<(&crate::expr::ExprAst, &[(String, String)])>> {
+        let Some(var) = self.variables.get(var_idx) else {
+            return Ok(None);
+        };
+        if var.state.get() == VariableState::Evaluating {
+            let msg = format!(
+                "Runtime Schema Definition Error: Variable ${} is part of a circular definition.",
+                var.name.local_name
+            );
+            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+        }
+        if var.state.get() != VariableState::Undefined || var.current_value.is_some() {
+            return Ok(None);
+        }
+        let Some((ref ast, ref ns)) = var.default_expr else {
+            return Ok(None);
+        };
+        self.check_read_direction_at(var_idx, is_parsing)?;
+        var.state.set(VariableState::Evaluating);
+        if let Some((_, top_state)) = var.instance_stack.last() {
+            top_state.set(VariableState::Evaluating);
+        }
+        Ok(Some((ast, ns.as_slice())))
+    }
+
+    /// Restores `var_idx`'s active frame from `Evaluating` back to `Undefined` after a failed
+    /// lazy default expression evaluation (`AUD-C02`).
+    pub fn abort_lazy_default_eval(&self, var_idx: usize) {
+        if let Some(var) = self.variables.get(var_idx) {
+            if var.state.get() == VariableState::Evaluating {
+                var.state.set(VariableState::Undefined);
+                if let Some((_, top_state)) = var.instance_stack.last() {
+                    top_state.set(VariableState::Undefined);
+                }
+            }
+        }
+    }
+
+    /// Coerces, caches, logs undo history for, and marks `Read` a lazily evaluated dependent
+    /// default value on the active frame of `var_idx` (`AUD-C02`).
+    pub fn commit_lazy_default_read(
+        &self,
+        var_idx: usize,
+        raw_val: DfdlValue,
+    ) -> DFDLResult<DfdlValue> {
+        let Some(var) = self.variables.get(var_idx) else {
+            return Err(DFDLError::new_static(
+                DFDLErrorKind::InternalInvariant,
+                "Invalid variable slot in commit_lazy_default_read",
+            ));
+        };
+        let coerced = match var.var_type.coerce_value(&raw_val) {
+            Some(v) => v,
+            None => {
+                self.abort_lazy_default_eval(var_idx);
+                let msg = format!(
+                    "Schema Definition Error: Unable to convert lazy variable default '{}' to type {:?}",
+                    raw_val,
+                    var.var_type
+                );
+                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            }
+        };
+        let frame_idx = var.instance_stack.len().saturating_sub(1);
+        let prev_val = var
+            .lazy_values
+            .borrow_mut()
+            .get_or_insert_with(alloc::collections::BTreeMap::new)
+            .insert(frame_idx, coerced.clone());
+        self.undo_log
+            .borrow_mut()
+            .push(VariableUndo::LazyDefaultRead {
+                var_idx,
+                frame_idx,
+                prev_val,
+                prev_state: VariableState::Undefined,
+            });
+        var.state.set(VariableState::Read);
+        if let Some((_, top_state)) = var.instance_stack.last() {
+            top_state.set(VariableState::Read);
+        }
+        Ok(coerced)
+    }
+
+    /// Reads and validates a variable directly by table index `var_idx` (DFDL §7.6 / §7.7).
+    #[doc(hidden)]
+    pub fn get_variable_validated_at(
+        &self,
+        var_idx: usize,
+        is_parsing: bool,
+    ) -> DFDLResult<DfdlValue> {
+        let local = self
+            .variables
+            .get(var_idx)
+            .map_or("", |v| v.name.local_name.as_str());
+        self.validate_var_at(var_idx, local, is_parsing)
+    }
+
     fn validate_var_at(
         &self,
         var_idx: usize,
@@ -1571,20 +1790,7 @@ impl VariableMap {
             .with_code(crate::error::DFDLErrorCode::UndefinedVariable)
         })?;
         // Enforce parseOnly / unparseOnly read access constraints.
-        if is_parsing && var.direction == VariableDirection::UnparseOnly {
-            let msg = format!(
-                "Attempting to read variable '${}' marked as unparseOnly during parsing",
-                local
-            );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
-        }
-        if !is_parsing && var.direction == VariableDirection::ParseOnly {
-            let msg = format!(
-                "Attempting to read variable '${}' marked as parseOnly during unparsing",
-                local
-            );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
-        }
+        self.check_read_direction_at(var_idx, is_parsing)?;
 
         let state = var.state.get();
         match state {
@@ -1631,6 +1837,15 @@ impl VariableMap {
             VariableState::Read => {
                 // Subsequent reads remain in Read without emitting redundant StateChange undo entries.
                 if let Some(val) = var.current_value.as_ref().or(var.default_value.as_ref()) {
+                    return Ok(val.clone());
+                }
+                let frame_idx = var.instance_stack.len().saturating_sub(1);
+                if let Some(val) = var
+                    .lazy_values
+                    .borrow()
+                    .as_ref()
+                    .and_then(|map| map.get(&frame_idx))
+                {
                     return Ok(val.clone());
                 }
                 // Defensive fallback if a Read variable unexpectedly holds no value.

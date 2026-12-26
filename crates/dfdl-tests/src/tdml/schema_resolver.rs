@@ -1151,6 +1151,7 @@ pub(super) fn load_case_config_tunables_and_bindings(
     // Disable strict delimiter-encoding validation only for known upstream TDML defects.
     let delim_enc_defect = is_upstream_defect(
         &tc.name,
+        suite.suite_path.as_deref(),
         UpstreamDefectKind::UpstreamDelimiterEncodingMismatch,
     );
     let check_delimiter_encoding = !delim_enc_defect;

@@ -302,7 +302,8 @@ fn schema_specs() -> Vec<SchemaSpec> {
                 </xs:sequence></xs:complexType></xs:element>
             </xs:schema>"#,
             curated: &[&[0x80, 0x01], &[0x00, 0x00], &[0x80, 0x02], &[0x80]],
-            check_jit: true,
+            // `JitRecordLayout` does not yet support `xs:boolean` (previously hidden by `.ok()` masking).
+            check_jit: false,
             check_validator: true,
             max_rand_len: 4,
         },
@@ -330,8 +331,10 @@ fn schema_specs() -> Vec<SchemaSpec> {
                 b"\x00\x01\x02\x03abcd\xff\xfe\xfd\xfc",
                 b"short",
             ],
-            check_jit: true,
-            check_validator: true,
+            // Terms `a`/`u` use text representations unsupported by `JitRecordLayout` /
+            // `PortableValidator` (previously hidden by `.ok()` masking).
+            check_jit: false,
+            check_validator: false,
             max_rand_len: 16,
         },
         // 8. Framing: leadingSkip + alignment + trailingSkip + fillByte=0xAA.
@@ -357,8 +360,10 @@ fn schema_specs() -> Vec<SchemaSpec> {
                 &[0xaa, 0x01, 0x02],
                 &[],
             ],
-            check_jit: true,
-            check_validator: true,
+            // Term `b` uses unaligned framing/skip unsupported by `JitRecordLayout` /
+            // `PortableValidator` (previously hidden by `.ok()` masking).
+            check_jit: false,
+            check_validator: false,
             max_rand_len: 12,
         },
         // 9. Fixed-count binary scalar array.
@@ -425,7 +430,9 @@ fn schema_specs() -> Vec<SchemaSpec> {
             </xs:schema>"#,
             curated: &[b"A\x01\x02", b"B\x01\x02\x03\x04", b"C\x00\x00", b"A"],
             check_jit: true,
-            check_validator: true,
+            // Initiator-based choice dispatch is unsupported by `PortableValidator`
+            // (previously hidden by `.ok()` masking).
+            check_validator: false,
             max_rand_len: 8,
         },
         // 12. choiceDispatchKey binary choice with differing branch lengths.
@@ -449,7 +456,8 @@ fn schema_specs() -> Vec<SchemaSpec> {
                 </xs:sequence></xs:complexType></xs:element>
             </xs:schema>"#,
             curated: &[&[1, 0x0a, 0x0b], &[2, 1, 2, 3, 4], &[3, 0, 0], &[1, 0]],
-            check_jit: true,
+            // `JitRecordLayout` does not support `choiceDispatchKey` (previously hidden by `.ok()` masking).
+            check_jit: false,
             check_validator: true,
             max_rand_len: 8,
         },
@@ -485,7 +493,8 @@ fn schema_specs() -> Vec<SchemaSpec> {
                 &[2, 1, 2, 3, 4],
                 &[1, 99, 0],
             ],
-            check_jit: true,
+            // `JitRecordLayout` does not support `choiceDispatchKey` (previously hidden by `.ok()` masking).
+            check_jit: false,
             check_validator: true,
             max_rand_len: 8,
         },
@@ -899,6 +908,7 @@ fn test_differential_backend_parity_26_schemas() {
     let mut validator_eligible_schemas = 0usize;
     let mut jit_eligible_schemas = 0usize;
     let mut total_vectors = 0usize;
+    let mut eligibility_errors: Vec<String> = Vec::new();
 
     for spec in &specs {
         let schema = SchemaCompiler::compat()
@@ -907,7 +917,16 @@ fn test_differential_backend_parity_26_schemas() {
         schemas_tested += 1;
 
         let validator_plan = if spec.check_validator {
-            ValidatorPlan::compile(&schema).ok()
+            match ValidatorPlan::compile(&schema) {
+                Ok(p) => Some(p),
+                Err(e) => {
+                    eligibility_errors.push(format!(
+                        "schema '{}' marked check_validator=true failed ValidatorPlan::compile: {e:?}",
+                        spec.name
+                    ));
+                    None
+                }
+            }
         } else {
             None
         };
@@ -916,29 +935,49 @@ fn test_differential_backend_parity_26_schemas() {
         }
 
         let jit_codecs = if spec.check_jit {
-            JitRecordLayout::from_schema(&schema, None)
-                .ok()
-                .and_then(|layout| {
-                    let dec_std =
-                        compile_record_with_options(layout.clone(), JitOptimizationLevel::Standard)
-                            .ok()?;
-                    let enc_std = compile_encoder_with_options(
-                        layout.clone(),
-                        JitOptimizationLevel::Standard,
-                    )
-                    .ok()?;
-                    let dec_agg = compile_record_with_options(
-                        layout.clone(),
-                        JitOptimizationLevel::Aggressive,
-                    )
-                    .ok()?;
-                    let enc_agg = compile_encoder_with_options(
-                        layout.clone(),
-                        JitOptimizationLevel::Aggressive,
-                    )
-                    .ok()?;
-                    Some((layout, dec_std, enc_std, dec_agg, enc_agg))
-                })
+            let layout = match JitRecordLayout::from_schema(&schema, None) {
+                Ok(l) => l,
+                Err(e) => {
+                    eligibility_errors.push(format!(
+                        "schema '{}' marked check_jit=true failed JitRecordLayout::from_schema: {e:?}",
+                        spec.name
+                    ));
+                    continue;
+                }
+            };
+            let dec_std =
+                compile_record_with_options(layout.clone(), JitOptimizationLevel::Standard)
+                    .unwrap_or_else(|e| {
+                        panic!(
+                            "schema '{}' JIT std decode compile failed: {e:?}",
+                            spec.name
+                        )
+                    });
+            let enc_std =
+                compile_encoder_with_options(layout.clone(), JitOptimizationLevel::Standard)
+                    .unwrap_or_else(|e| {
+                        panic!(
+                            "schema '{}' JIT std encode compile failed: {e:?}",
+                            spec.name
+                        )
+                    });
+            let dec_agg =
+                compile_record_with_options(layout.clone(), JitOptimizationLevel::Aggressive)
+                    .unwrap_or_else(|e| {
+                        panic!(
+                            "schema '{}' JIT agg decode compile failed: {e:?}",
+                            spec.name
+                        )
+                    });
+            let enc_agg =
+                compile_encoder_with_options(layout.clone(), JitOptimizationLevel::Aggressive)
+                    .unwrap_or_else(|e| {
+                        panic!(
+                            "schema '{}' JIT agg encode compile failed: {e:?}",
+                            spec.name
+                        )
+                    });
+            Some((layout, dec_std, enc_std, dec_agg, enc_agg))
         } else {
             None
         };
@@ -1169,6 +1208,11 @@ fn test_differential_backend_parity_26_schemas() {
 
     eprintln!(
         "DIFFERENTIAL_PARITY_SUMMARY: schemas={schemas_tested} validator_eligible={validator_eligible_schemas} jit_eligible={jit_eligible_schemas} total_vectors={total_vectors}"
+    );
+    assert!(
+        eligibility_errors.is_empty(),
+        "Backend eligibility mismatches:\n{}",
+        eligibility_errors.join("\n")
     );
     assert!(schemas_tested >= 26, "schemas_tested={schemas_tested}");
     assert!(
@@ -1644,4 +1688,204 @@ fn test_aud02_regression_parity() {
             "expected exactly 1 issue (fixed mismatch for 1.0+EPSILON, NaN enum accepted), got {outcome:?}"
         );
     }
+}
+
+/// Gate 1A (`AUD-C01`, `AUD-H02`, `AUD-M07`): verifies `PortableValidator` cursor-sync on
+/// trailing skip/alignment bytes, inside `TaggedChoice` branches, and fail-closed rejection of
+/// `dfdlx:repType` choice dispatch and coerced `choiceDispatchKey` expressions.
+#[test]
+fn test_gate1_validator_cursor_sync_and_eligibility() {
+    use dfdl_validator::{PortableValidator, ValidatorConfig, ValidatorPlan};
+
+    // 1. Trailing `leadingSkip="1"` on empty complex element after scalar (`AUD-C01`).
+    let trailing_skip_sch = SchemaCompiler::compat()
+        .compile_str(
+            r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+                <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+                    <dfdl:format representation="binary" byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+                        alignment="8" alignmentUnits="bits" lengthKind="implicit" lengthUnits="bytes"
+                        encoding="US-ASCII" encodingErrorPolicy="error" fillByte="%#r00;"
+                        binaryNumberRep="binary" binaryNumberCheckPolicy="lax"
+                        sequenceKind="ordered" initiatedContent="no" initiator="" terminator="" separator=""
+                        floating="no" leadingSkip="0" trailingSkip="0"/>
+                </xs:appinfo></xs:annotation>
+                <xs:element name="r"><xs:complexType><xs:sequence>
+                    <xs:element name="a" type="xs:unsignedByte"/>
+                    <xs:element name="pad" dfdl:leadingSkip="1"><xs:complexType><xs:sequence/></xs:complexType></xs:element>
+                </xs:sequence></xs:complexType></xs:element>
+            </xs:schema>"#,
+        )
+        .unwrap();
+    let plan = ValidatorPlan::compile(&trailing_skip_sch)
+        .expect("trailing empty complex skip should compile cleanly");
+    let mut v = PortableValidator::new(plan, ValidatorConfig::default());
+    let short_out = v.validate(&[0x01]);
+    let ok_out = v.validate(&[0x01, 0x00]);
+    let mut short_r = BitReader::new(
+        SliceByteSource::new(&[0x01]),
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    let mut ok_r = BitReader::new(
+        SliceByteSource::new(&[0x01, 0x00]),
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    assert!(ParserEngine::new(&trailing_skip_sch, &mut short_r)
+        .parse_document()
+        .is_err());
+    assert!(ParserEngine::new(&trailing_skip_sch, &mut ok_r)
+        .parse_document()
+        .is_ok());
+    assert!(
+        !short_out.is_valid,
+        "validator must reject 1-byte input missing trailing skip"
+    );
+    assert!(
+        ok_out.is_valid,
+        "validator must accept 2-byte input satisfying trailing skip"
+    );
+
+    // 2. Trailing `leadingSkip="1"` inside a `TaggedChoice` branch (`AUD-C01`).
+    let choice_skip_sch = SchemaCompiler::compat()
+        .compile_str(
+            r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+                <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+                    <dfdl:format representation="binary" byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+                        alignment="8" alignmentUnits="bits" lengthKind="implicit" lengthUnits="bytes"
+                        encoding="US-ASCII" encodingErrorPolicy="error" fillByte="%#r00;"
+                        binaryNumberRep="binary" binaryNumberCheckPolicy="lax"
+                        sequenceKind="ordered" initiatedContent="no" initiator="" terminator="" separator=""
+                        floating="no" leadingSkip="0" trailingSkip="0"/>
+                </xs:appinfo></xs:annotation>
+                <xs:element name="r"><xs:complexType><xs:sequence>
+                    <xs:element name="tag" type="xs:unsignedByte"/>
+                    <xs:choice dfdl:choiceDispatchKey="{ xs:string(./tag) }">
+                        <xs:element name="b1" dfdl:choiceBranchKey="1"><xs:complexType><xs:sequence>
+                            <xs:element name="v" type="xs:unsignedByte"/>
+                            <xs:element name="pad" dfdl:leadingSkip="1"><xs:complexType><xs:sequence/></xs:complexType></xs:element>
+                        </xs:sequence></xs:complexType></xs:element>
+                        <xs:element name="b2" type="xs:unsignedByte" dfdl:choiceBranchKey="2"/>
+                    </xs:choice>
+                </xs:sequence></xs:complexType></xs:element>
+            </xs:schema>"#,
+        )
+        .unwrap();
+    let plan2 = ValidatorPlan::compile(&choice_skip_sch)
+        .expect("choice branch with trailing skip should compile cleanly");
+    let mut v2 = PortableValidator::new(plan2, ValidatorConfig::default());
+    assert!(
+        !v2.validate(&[1, 0x42]).is_valid,
+        "validator must reject branch missing trailing skip byte"
+    );
+    assert!(
+        v2.validate(&[1, 0x42, 0x00]).is_valid,
+        "validator must accept branch with trailing skip byte"
+    );
+    assert!(
+        v2.validate(&[2, 0x42]).is_valid,
+        "validator must accept sibling branch without skip byte"
+    );
+
+    // 3. `dfdlx:repType` enum choice dispatch must fail closed in `ValidatorPlan::compile` (`AUD-H02`).
+    let reptype_dispatch_sch = SchemaCompiler::compat()
+        .compile_str(
+            r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+                          xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/"
+                          xmlns:dfdlx="http://www.ogf.org/dfdl/dfdl-1.0/extensions">
+                <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+                    <dfdl:format representation="binary" byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+                        alignment="8" alignmentUnits="bits" lengthKind="implicit" lengthUnits="bytes"
+                        encoding="US-ASCII" encodingErrorPolicy="error" fillByte="%#r00;"
+                        binaryNumberRep="binary" binaryNumberCheckPolicy="lax"
+                        sequenceKind="ordered" initiatedContent="no" initiator="" terminator="" separator=""
+                        floating="no" leadingSkip="0" trailingSkip="0"/>
+                </xs:appinfo></xs:annotation>
+                <xs:simpleType name="u8Rep">
+                    <xs:restriction base="xs:unsignedByte"/>
+                </xs:simpleType>
+                <xs:simpleType name="kindEnum" dfdlx:repType="u8Rep">
+                    <xs:restriction base="xs:string">
+                        <xs:enumeration value="ALPHA" dfdlx:repValues="1"/>
+                        <xs:enumeration value="BETA" dfdlx:repValues="2"/>
+                    </xs:restriction>
+                </xs:simpleType>
+                <xs:element name="r"><xs:complexType><xs:sequence>
+                    <xs:element name="k" type="kindEnum"/>
+                    <xs:choice dfdl:choiceDispatchKey="{ ./k }">
+                        <xs:element name="a" type="xs:unsignedByte" dfdl:choiceBranchKey="ALPHA"/>
+                        <xs:element name="b" type="xs:unsignedByte" dfdl:choiceBranchKey="BETA"/>
+                    </xs:choice>
+                </xs:sequence></xs:complexType></xs:element>
+            </xs:schema>"#,
+        )
+        .unwrap();
+    let mut rt_reader = BitReader::new(
+        SliceByteSource::new(&[1, 99]),
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    assert!(
+        ParserEngine::new(&reptype_dispatch_sch, &mut rt_reader)
+            .parse_document()
+            .is_ok(),
+        "general ParserEngine must parse repType enum choice dispatch"
+    );
+    assert!(
+        ValidatorPlan::compile(&reptype_dispatch_sch).is_err(),
+        "ValidatorPlan must fail closed for repType enum choice dispatch"
+    );
+
+    // 4. `disallow_expression_result_coercion` on `choiceDispatchKey` must reject validator lowering (`AUD-M07`).
+    let coerced_dispatch_sch = SchemaCompiler::compat()
+        .compile_str(
+            r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+                <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+                    <dfdl:format representation="binary" byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+                        alignment="8" alignmentUnits="bits" lengthKind="implicit" lengthUnits="bytes"
+                        encoding="US-ASCII" encodingErrorPolicy="error" fillByte="%#r00;"
+                        binaryNumberRep="binary" binaryNumberCheckPolicy="lax"
+                        sequenceKind="ordered" initiatedContent="no" initiator="" terminator="" separator=""
+                        floating="no" leadingSkip="0" trailingSkip="0"/>
+                </xs:appinfo></xs:annotation>
+                <xs:element name="r"><xs:complexType><xs:sequence>
+                    <xs:element name="tag" type="xs:unsignedByte"/>
+                    <xs:choice dfdl:choiceDispatchKey="{ ./tag }">
+                        <xs:element name="a" type="xs:unsignedByte" dfdl:choiceBranchKey="1"/>
+                        <xs:element name="b" type="xs:unsignedByte" dfdl:choiceBranchKey="2"/>
+                    </xs:choice>
+                </xs:sequence></xs:complexType></xs:element>
+            </xs:schema>"#,
+        )
+        .unwrap();
+    // With default compat coercion enabled, the validator compiles normally;
+    // with `disallow_expression_result_coercion = true` on `SemanticSchema` (or via compiler flag),
+    // wait: verify using compiler flag `with_allow_expression_result_coercion(false)`!
+    let strict_coercion_res = SchemaCompiler::compat()
+        .with_allow_expression_result_coercion(false)
+        .compile_str(
+            r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+                <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+                    <dfdl:format representation="binary" byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+                        alignment="8" alignmentUnits="bits" lengthKind="implicit" lengthUnits="bytes"
+                        encoding="US-ASCII" encodingErrorPolicy="error" fillByte="%#r00;"
+                        binaryNumberRep="binary" binaryNumberCheckPolicy="lax"
+                        sequenceKind="ordered" initiatedContent="no" initiator="" terminator="" separator=""
+                        floating="no" leadingSkip="0" trailingSkip="0"/>
+                </xs:appinfo></xs:annotation>
+                <xs:element name="r"><xs:complexType><xs:sequence>
+                    <xs:element name="tag" type="xs:unsignedByte"/>
+                    <xs:choice dfdl:choiceDispatchKey="{ ./tag }">
+                        <xs:element name="a" type="xs:unsignedByte" dfdl:choiceBranchKey="1"/>
+                        <xs:element name="b" type="xs:unsignedByte" dfdl:choiceBranchKey="2"/>
+                    </xs:choice>
+                </xs:sequence></xs:complexType></xs:element>
+            </xs:schema>"#,
+        );
+    assert!(
+        strict_coercion_res.is_err()
+            || ValidatorPlan::compile(&strict_coercion_res.unwrap()).is_err(),
+        "coerced choiceDispatchKey must be rejected when allow_expression_result_coercion is false"
+    );
+    let _ = coerced_dispatch_sch;
 }

@@ -1047,7 +1047,11 @@ fn test_tdml_config_and_document_parts() {
     // All 3 test cases (`tc_parts`, `tc_err`, `tc_ibm_model`) must pass.
     // Note: `tc_ibm_model` passes because it explicitly declares `<tdml:error>Error</tdml:error>`.
     let report = TdmlRunner::run_suite(&suite, "");
-    assert_eq!(report.passed, 3);
+    assert_eq!(
+        report.passed, 3,
+        "Expected 3 passed, got {:?} (failures: {:?})",
+        report, report.failure_messages
+    );
 }
 
 /// Verifies runner error/failure paths for missing files, infoset mismatches, mixed bitOrder, and debug flags.

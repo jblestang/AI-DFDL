@@ -113,8 +113,17 @@ impl<'a> ParserEngine<'a> {
                 .schema
                 .delimiter_static(term.framing.initiator)
             {
-                // Whitespace-only static delimiter acts as absent, though marked empty-only.
-                Some(sd) if sd.is_whitespace_only => (None, true),
+                // Whitespace-only static delimiter acts as absent, though marked empty-only;
+                // under `initiatedContent="yes"`, reject it with Runtime SDE (`AUD-M04`).
+                Some(sd) if sd.is_whitespace_only => {
+                    if parent_initiated_content {
+                        return Err(DFDLError::new_static(
+                            DFDLErrorKind::SchemaDefinition,
+                            "Runtime Schema Definition Error: GroupRef initiator evaluated to empty under dfdl:initiatedContent='yes'",
+                        ));
+                    }
+                    (None, true)
+                }
                 Some(sd) => {
                     // DFDL §14.3: Under `initiatedContent="yes"`, an initiator must not match empty.
                     if parent_initiated_content && sd.can_match_empty {

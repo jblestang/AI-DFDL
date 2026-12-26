@@ -565,11 +565,16 @@ fn run_apache_daffodil_official_tdml_suite_impl(override_file_filter: Option<&st
                 if path.is_dir() {
                     // Recurse into nested section/topic directories.
                     collect_tdml_files(&path, files);
-                } else if path.extension().and_then(|s| s.to_str()) == Some("tdml")
-                    && path.file_name().and_then(|s| s.to_str())
-                        != Some("conformance_reporter_test.tdml")
+                } else if path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|name| {
+                        name != "conformance_reporter_test.tdml"
+                            && (name.ends_with(".tdml") || name.ends_with(".tdml.xml"))
+                    })
                 {
-                    // Exclude the synthetic failure-reporter fixture from normal corpus discovery.
+                    // Discover both `.tdml` and `.tdml.xml` suites while excluding the
+                    // synthetic failure-reporter fixture from normal corpus discovery (`AUD-H09`).
                     files.push(path);
                 }
             }

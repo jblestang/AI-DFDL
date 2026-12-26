@@ -398,6 +398,9 @@ fn test_input_value_calc_negative() {
     // Parse inputValueCalc.tdml and filter to circular-ref and global-element negative cases.
     let content = std::fs::read_to_string(path).expect("Failed to read inputValueCalc.tdml");
     let mut suite = crate::tdml::TdmlTestSuite::parse_xml(&content).expect("Failed to parse TDML");
+    suite.suite_path = Some(String::from(
+        "org/apache/daffodil/section17/calc_value_properties/inputValueCalc.tdml",
+    ));
     suite.test_cases.retain(|tc| {
         tc.name == "InputValueCalc_circular_ref" || tc.name == "InputValueCalc_global_elem"
     });
@@ -965,7 +968,11 @@ fn test_prefixed_tests_suite() {
     };
     // Read, parse, and execute all 143 prefixed-length test cases.
     let tdml_content = std::fs::read_to_string(path).expect("Failed to read PrefixedTests.tdml");
-    let suite = crate::tdml::TdmlTestSuite::parse_xml(&tdml_content).expect("Failed to parse TDML");
+    let mut suite =
+        crate::tdml::TdmlTestSuite::parse_xml(&tdml_content).expect("Failed to parse TDML");
+    suite.suite_path = Some(String::from(
+        "org/apache/daffodil/section12/lengthKind/PrefixedTests.tdml",
+    ));
     let report = crate::tdml::TdmlRunner::run_suite_with_base_dir(&suite, "", path.parent());
     // Log any failures and summary totals before asserting zero failures.
     for msg in &report.failure_messages {
@@ -1099,6 +1106,9 @@ fn test_delims_ignorecase_02() {
         std::fs::read_to_string(path).expect("Failed to read DelimiterProperties.tdml");
     let mut suite =
         crate::tdml::TdmlTestSuite::parse_xml(&tdml_content).expect("Failed to parse TDML");
+    suite.suite_path = Some(String::from(
+        "org/apache/daffodil/section12/delimiter_properties/DelimiterProperties.tdml",
+    ));
     // Retain only delims_ignorecase_02
     suite
         .test_cases

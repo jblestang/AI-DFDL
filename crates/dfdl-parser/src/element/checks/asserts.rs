@@ -288,14 +288,17 @@ impl<'a> ParserEngine<'a> {
                     Err(_) => break,
                 }
             }
+            // Capture EOF status before rolling back so we can detect truncated lookahead windows (`AUD-M05`).
+            let at_eof = self.reader.available_bits() < cb;
             // Restore reader position and original bit order before running the regex VM.
             let _ = self.reader.rollback(reader_cp);
             if switched_bo {
                 self.reader.set_bit_order(prev_bo);
             }
-            // Run anchored prefix match at offset 0 with runtime `max_regex_steps` budget (`AUD-F09`).
-            let match_opt = re
-                .try_match_prefix_len_with_scratch_and_steps(
+            // Run anchored prefix match at offset 0 with runtime `max_regex_steps` budget (`AUD-F09`)
+            // and EOF probe so non-matches touching the 65,536-char ceiling raise `ImplementationLimit`.
+            let (match_opt, touched_end) = re
+                .try_match_prefix_len_with_scratch_steps_and_eof_probe(
                     &sub_byte_text,
                     &mut self.regex_scratch,
                     self.limits.max_regex_steps,
@@ -309,8 +312,8 @@ impl<'a> ParserEngine<'a> {
                         ),
                     )
                 })?;
-            // Reject truncated lookahead matches that reached `MAX_PEEK` (`AUD-F20`).
-            if sub_byte_char_count >= MAX_PEEK && match_opt == Some(sub_byte_text.len()) {
+            // Reject truncated lookahead matches/non-matches that hit `MAX_PEEK` before EOF (`AUD-M05`).
+            if !at_eof && sub_byte_char_count >= MAX_PEEK && touched_end {
                 return Err(DFDLError::new_static(
                     DFDLErrorKind::ImplementationLimit,
                     "Implementation Limit: Pattern statement lookahead exceeded maximum buffer window (65536 chars)",

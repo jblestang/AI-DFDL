@@ -1,17 +1,17 @@
 //! Runs each fallback-conformance TDML suite against `dfdl-core` / `dfdl-schema`.
 //!
-//! Suites `01`, `05`, and `06` enforce DFDL 1.0 §10 strict missing-property checking via
+//! Suites `01`, `05`, `06`, and `07` enforce DFDL 1.0 §10 strict missing-property checking via
 //! `TdmlRunner::run_suite_strict`, while suites `02`, `03`, and `04` run under standard mode.
 
 use dfdl_tests::tdml::{TdmlRunner, TdmlTestSuite};
 
-/// Parses and runs one suite, printing every failure; returns the failure count.
-fn run(name: &str, xml: &str, strict: bool) -> usize {
+/// Parses and runs one suite, printing every failure; returns `(total, xfailed, failed)`.
+fn run(name: &str, xml: &str, strict: bool) -> (usize, usize, usize) {
     let suite = match TdmlTestSuite::parse_xml(xml) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("[PARSE ERROR] {name}: {e:?}");
-            return usize::MAX;
+            return (0, 0, usize::MAX);
         }
     };
     let report = if strict {
@@ -26,14 +26,21 @@ fn run(name: &str, xml: &str, strict: bool) -> usize {
     for m in &report.failure_messages {
         eprintln!("[NON-CONFORMANT] {m}");
     }
-    report.failed
+    (report.total, report.xfailed, report.failed)
 }
 
 macro_rules! suite_test {
     ($fn_name:ident, $file:literal, strict: $strict:literal) => {
         #[test]
         fn $fn_name() {
-            let failed = run($file, include_str!(concat!("../tdml/", $file)), $strict);
+            let (total, xfailed, failed) =
+                run($file, include_str!(concat!("../tdml/", $file)), $strict);
+            assert!(total > 0, "Suite {} executed 0 test cases", $file);
+            assert_eq!(
+                xfailed, 0,
+                "{} case(s) unexpectedly xfailed in {}",
+                xfailed, $file
+            );
             assert_eq!(failed, 0, "{} case(s) non-conformant in {}", failed, $file);
         }
     };

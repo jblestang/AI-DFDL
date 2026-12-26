@@ -625,12 +625,20 @@ impl<'a> ParserEngine<'a> {
         if separator_policy == SeparatorSuppressionPolicy::TrailingEmptyStrict
             && !outer_shares_sep
             && inner_seq_res.is_ok()
-            && self.peek_one_or_more_separators_to_group_end(sep)
         {
-            *inner_seq_res = Err(DFDLError::new_static(
-                DFDLErrorKind::Parse,
-                "Parse Error: Trailing separators found with trailingEmptyStrict separatorSuppressionPolicy",
-            ));
+            match self.peek_one_or_more_separators_to_group_end(sep) {
+                Ok(true) => {
+                    *inner_seq_res = Err(DFDLError::new_static(
+                        DFDLErrorKind::Parse,
+                        "Parse Error: Trailing separators found with trailingEmptyStrict separatorSuppressionPolicy",
+                    ));
+                }
+                Ok(false) => {}
+                Err(e) => {
+                    *inner_seq_res = Err(e);
+                    return;
+                }
+            }
         }
         // Under trailingEmpty, greedily consume trailing separators up to the bounded empty-slot budget
         // (`None` permits unbounded trailing separators from an unbounded optional array or empty group).
@@ -638,8 +646,17 @@ impl<'a> ParserEngine<'a> {
             && separator_policy == SeparatorSuppressionPolicy::TrailingEmpty
             && !outer_shares_sep
             && inner_seq_res.is_ok()
-            && self.peek_one_or_more_separators_to_group_end(sep)
         {
+            let has_trailing = match self.peek_one_or_more_separators_to_group_end(sep) {
+                Ok(b) => b,
+                Err(e) => {
+                    *inner_seq_res = Err(e);
+                    return;
+                }
+            };
+            if !has_trailing {
+                return;
+            }
             // Extract `Option<usize>` budget without altering `inner_seq_res` (`Ok(Some(n))` or `Ok(None)`).
             let mut remaining_seps = inner_seq_res.as_ref().ok().copied().flatten();
             while !self.reader.is_eof() {
@@ -665,6 +682,8 @@ impl<'a> ParserEngine<'a> {
                             *inner_seq_res = Err(e);
                             return;
                         }
+                        // Break on non-fatal mismatch to prevent infinite loop when cursor stalls (`AUD-M04`).
+                        break;
                     }
                     if let Some(ref mut rem) = remaining_seps {
                         *rem = rem.saturating_sub(1);
@@ -1208,9 +1227,10 @@ impl<'a> ParserEngine<'a> {
             && builder.checkpoint() == pre_cp.builder_cp
             && sep_ctx.sep_policy == SeparatorSuppressionPolicy::TrailingEmptyStrict
             && (self.reader.is_eof()
-                || sep_ctx
-                    .sep_opt
-                    .is_some_and(|s| self.peek_only_separators_to_group_end(s)))
+                || match sep_ctx.sep_opt {
+                    Some(s) => self.peek_only_separators_to_group_end(s)?,
+                    None => false,
+                })
         {
             // Roll back the matched separator and any scope changes before reporting the strict parse error.
             self.rollback_state(builder, &pre_cp)?;
@@ -1254,14 +1274,14 @@ impl<'a> ParserEngine<'a> {
                         SeparatorSuppressionPolicy::TrailingEmpty
                             | SeparatorSuppressionPolicy::TrailingEmptyStrict
                     ) && !(self.reader.is_eof()
-                        || self.peek_only_separators_to_group_end(sep)));
+                        || self.peek_only_separators_to_group_end(sep)?));
                 // Enter postfix matching only for non-empty-only separators when mandatory or optionally present.
                 if sep_ctx.sep_pos == SeparatorPosition::Postfix
                     && !Self::is_empty_only_delimiter(sep)
                     && (must_have_postfix_sep
                         || (!(sep_ctx.sep_policy
                             == SeparatorSuppressionPolicy::TrailingEmptyStrict
-                            && self.peek_one_or_more_separators_to_group_end(sep))
+                            && self.peek_one_or_more_separators_to_group_end(sep)?)
                             && {
                                 // Optionally consume a postfix separator on an empty member when present and allowed;
                                 // skip under `trailingEmptyStrict` when trailing separators run to group end so the

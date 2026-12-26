@@ -564,6 +564,15 @@ impl SchemaCompiler<'_> {
                     .defined_variables
                     .iter()
                     .position(|v| v.name.local_name == q.local_name && v.name.namespace.is_none())
+                    .or_else(|| {
+                        // Match `dfdl-expression::lookup_variable` fallback: when no default xmlns
+                        // is declared, unprefixed variable references fall back to schema tns (`AUD-C02`).
+                        let tns = schema.target_namespace.as_deref()?;
+                        schema.defined_variables.iter().position(|v| {
+                            v.name.local_name == q.local_name
+                                && v.name.namespace.as_deref() == Some(tns)
+                        })
+                    })
             }
         }
         /// Failure mode discovered while walking `dfdl:defineVariable` default dependencies.
@@ -985,7 +994,7 @@ impl SchemaCompiler<'_> {
                 // or no `target_root` was provided.
                 return Err(DFDLError::new_static(
                     DFDLErrorKind::SchemaDefinition,
-                    "No top-level element found in XSD schema",
+                    "Schema Definition Error: No top-level element found in XSD schema",
                 ));
             }
         };

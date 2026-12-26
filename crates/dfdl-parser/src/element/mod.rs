@@ -1054,9 +1054,13 @@ impl<'a> ParserEngine<'a> {
                     count = count.saturating_add(1);
                 }
                 Err(e) => {
+                    // Check fatal errors before full rollback so backtrack limits never mask SDE/invariant errors (`AUD-M05`).
+                    if e.is_fatal() {
+                        return Err(e);
+                    }
                     // Restore checkpoint; break cleanly on undiscriminated non-fatal optional failure.
                     self.rollback_checkpoint(builder, &cp, RollbackMode::Full)?;
-                    if is_occurrence_pou && !discriminated && !e.is_fatal() {
+                    if is_occurrence_pou && !discriminated {
                         break;
                     }
                     return Err(e);
@@ -1450,6 +1454,8 @@ impl<'a> ParserEngine<'a> {
                                     if e.is_fatal() {
                                         return Err(e);
                                     }
+                                    // Avoid phantom `slots_processed` increment or stall when cursor did not advance (`AUD-M04`).
+                                    break;
                                 }
                                 state.slots_processed = state.slots_processed.saturating_add(1);
                             } else {
@@ -1629,10 +1635,10 @@ impl<'a> ParserEngine<'a> {
             && state.sep_ctx.sep_policy == SeparatorSuppressionPolicy::TrailingEmptyStrict
             && (attempt.sep_consumed || state.sep_ctx.sep_pos == SeparatorPosition::Postfix)
             && (self.reader.is_eof()
-                || state
-                    .sep_ctx
-                    .sep_opt
-                    .is_some_and(|sep| self.peek_only_separators_to_group_end(sep)))
+                || match state.sep_ctx.sep_opt {
+                    Some(sep) => self.peek_only_separators_to_group_end(sep)?,
+                    None => false,
+                })
         {
             // Preserve diagnostics accumulated before raising the strict trailing-empty error.
             self.rollback_checkpoint(builder, cp, RollbackMode::FatalPreserveDiagnostics)?;
@@ -1805,7 +1811,7 @@ impl<'a> ParserEngine<'a> {
         }
         // 3. Infix/consumed separator empty slot or leading absent infix member.
         if let Some(cont) =
-            self.handle_infix_or_consumed_sep_empty_err(state, builder, cp, attempt)?
+            self.handle_infix_or_consumed_sep_empty_err(state, builder, cp, attempt, &e)?
         {
             return Ok(cont);
         }
@@ -1863,10 +1869,10 @@ impl<'a> ParserEngine<'a> {
         }
         // A slot is "trailing" if no non-separator content remains before EOF or the enclosing terminator.
         let is_trailing = self.reader.is_eof()
-            || state
-                .sep_ctx
-                .sep_opt
-                .is_some_and(|sep| self.peek_only_separators_to_group_end(sep));
+            || match state.sep_ctx.sep_opt {
+                Some(sep) => self.peek_only_separators_to_group_end(sep)?,
+                None => false,
+            };
         // `trailingEmptyStrict` forbids an empty trailing prefix-separated optional element.
         if state.sep_ctx.sep_policy == SeparatorSuppressionPolicy::TrailingEmptyStrict
             && is_trailing
@@ -1982,12 +1988,13 @@ impl<'a> ParserEngine<'a> {
             // Prefix/postfix array slot: consume the trailing/next separator if present and continue.
             if has_more_sep {
                 self.rollback_checkpoint(builder, cp, RollbackMode::KeepReaderPos)?;
-                state.slots_processed = state.slots_processed.saturating_add(1);
                 if let Err(e) = self.match_literal_delimiter(sep) {
                     if e.is_fatal() {
                         return Err(e);
                     }
+                    return Ok(Some(false));
                 }
+                state.slots_processed = state.slots_processed.saturating_add(1);
                 return Ok(Some(true));
             }
         }
@@ -2040,6 +2047,7 @@ impl<'a> ParserEngine<'a> {
         builder: &mut InfosetBuilder,
         cp: &crate::ParserCheckpoint,
         attempt: &SeparatedAttemptOutcome,
+        e: &DFDLError,
     ) -> DFDLResult<Option<bool>> {
         // Detect an absent leading element in an infix sequence when a non-empty separator sits right ahead.
         let leading_infix_empty = !attempt.sep_consumed
@@ -2062,10 +2070,10 @@ impl<'a> ParserEngine<'a> {
         }
         // Check if nothing other than separators remains between here and the enclosing group end.
         let is_trailing = self.reader.is_eof()
-            || state
-                .sep_ctx
-                .sep_opt
-                .is_some_and(|sep| self.peek_only_separators_to_group_end(sep));
+            || match state.sep_ctx.sep_opt {
+                Some(sep) => self.peek_only_separators_to_group_end(sep)?,
+                None => false,
+            };
         // Reject trailing empty optional slots when `trailingEmptyStrict` is active.
         if state.sep_ctx.sep_policy == SeparatorSuppressionPolicy::TrailingEmptyStrict
             && is_trailing
@@ -2125,6 +2133,42 @@ impl<'a> ParserEngine<'a> {
             )?;
             state.slots_processed = state.slots_processed.saturating_add(1);
             return Ok(Some(true));
+        }
+        // Under `separatorSuppressionPolicy="never"`, an absent positional optional slot after a
+        // consumed separator is only valid when the stream sits at EOF, an enclosing delimiter, or
+        // the next separator. If unparsed bytes remain (e.g. a mismatched initiator like `it03`),
+        // fail immediately naming the element, separator, and underlying error.
+        if state.count == 0
+            && state.sep_ctx.sep_policy == SeparatorSuppressionPolicy::Never
+            && attempt.sep_consumed
+        {
+            if let Some(sep) = state
+                .sep_ctx
+                .sep_opt
+                .filter(|s| !Self::is_empty_only_delimiter(s))
+            {
+                self.rollback_checkpoint(
+                    builder,
+                    cp,
+                    RollbackMode::ToReaderPosResetBitOrder(attempt.pre_elem_cp),
+                )?;
+                let at_slot_end = self.reader.is_eof()
+                    || self.peek_any_in_scope_delimiter()
+                    || self.peek_literal_delimiter(sep);
+                if !at_slot_end {
+                    self.rollback_checkpoint(builder, cp, RollbackMode::FatalPreserveDiagnostics)?;
+                    let qname = self
+                        .schema
+                        .format_element_qname(state.term, &state.term.name);
+                    let msg = alloc::format!(
+                        "Parse Error: Failed to parse optional element '{}' with separatorSuppressionPolicy='never' (expected separator '{}' or element content): {}",
+                        qname,
+                        sep,
+                        e
+                    );
+                    return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
+                }
+            }
         }
         // Preserve `pre_elem_cp` (consumed separator) for first-slot `Never` or interior
         // `TrailingEmpty`/`TrailingEmptyStrict`; otherwise roll back to `cp.reader_cp` (before separator).
@@ -2210,10 +2254,15 @@ impl<'a> ParserEngine<'a> {
             //   is not the trailing infix member, verify the separator literal sits ahead.
             if state.count == 0 && state.term.min_occurs() == 0 && !state.occ.is_array {
                 if self.slot_requires_sep(state) && !attempt.sep_consumed {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::Parse,
-                        "Parse Error: Missing required separator for optional element with separatorSuppressionPolicy='never'",
-                    ));
+                    let qname = self
+                        .schema
+                        .format_element_qname(state.term, &state.term.name);
+                    let msg = alloc::format!(
+                        "Parse Error: Missing required separator for optional element '{}' with separatorSuppressionPolicy='never' (detail: {})",
+                        qname,
+                        e
+                    );
+                    return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
                 }
                 if let Some(sep) = state.sep_ctx.sep_opt {
                     if !sep.is_empty()
@@ -2223,10 +2272,15 @@ impl<'a> ParserEngine<'a> {
                             && state.sep_ctx.sep_pos == SeparatorPosition::Infix)
                         && !self.peek_literal_delimiter(sep)
                     {
-                        return Err(DFDLError::new_static(
-                            DFDLErrorKind::Parse,
-                            "Parse Error: Missing required separator for optional element with separatorSuppressionPolicy='never'",
-                        ));
+                        let qname = self
+                            .schema
+                            .format_element_qname(state.term, &state.term.name);
+                        let msg = alloc::format!(
+                            "Parse Error: Missing required separator for optional element '{}' with separatorSuppressionPolicy='never' (detail: {})",
+                            qname,
+                            e
+                        );
+                        return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
                     }
                 }
             }

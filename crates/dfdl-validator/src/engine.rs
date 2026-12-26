@@ -465,25 +465,9 @@ impl PortableValidator {
             };
         }
 
-        // Enforce minimum wire bit length even when an empty root sequence emits zero ops (`AUD-M11`).
-        let min_bits = self.plan.min_wire_bits();
-        if self.plan.ops().is_empty() && min_bits > 0 {
-            if total_bits < min_bits {
-                return ValidationOutcome {
-                    is_valid: false,
-                    consumed_bits: 0,
-                    processing_error: Some(ProcessingFailure {
-                        term_id: self.plan.root_term_id(),
-                        bit_offset: 0,
-                        kind: ProcessingFailureKind::Truncated,
-                    }),
-                    issues_count: self.runtime.issues.len(),
-                    issues_dropped: self.runtime.issues_dropped,
-                };
-            }
-            consumed_bits = min_bits;
-        }
-
+        // Validation succeeds only when all emitted ops (including framing/skip ops covering
+        // every bit up to the exit cursor, `AUD-C01`) succeed and zero error-severity XSD
+        // diagnostics were raised.
         // Enforce complete input consumption unless trailing bytes are explicitly allowed.
         if !self.config.allow_trailing_data && total_bits > consumed_bits {
             // Report leftover unconsumed data anchored at `root_term_id` and `consumed_bits`.

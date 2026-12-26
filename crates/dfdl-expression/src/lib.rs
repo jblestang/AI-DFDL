@@ -404,13 +404,8 @@ pub fn eval_compiled_expr(
                     // to `lookup_variable`, which prioritizes `ctx.variables` over `variable_map`.
                     if ctx.variables.is_empty() {
                         if let Some(vmap) = ctx.variable_map {
-                            // Lazy evaluation for defaults invalidated by external overrides (`AUD-H07`).
-                            if let Some(val) =
-                                try_eval_lazy_var_default_slot(vmap, slot.0 as usize, ctx)?
-                            {
-                                return Ok(val);
-                            }
-                            match vmap.get_variable_validated_slot(*slot, ctx.is_parsing) {
+                            // Unified VariableMap lifecycle + lazy default evaluation (`AUD-C02`).
+                            match lookup_vmap_slot(vmap, slot.0 as usize, ctx) {
                                 Ok(val) => return Ok(val),
                                 // Propagate access/cycle errors immediately; fall back on UndefinedVariable
                                 // so `lookup_variable` can still check pre-defined `dfdl:*` defaults.
@@ -1665,41 +1660,30 @@ pub fn eval_property_or_literal(text: &str, ctx: &mut ExprContext) -> alloc::str
     }
 }
 
-/// Lazily evaluates a variable's retained `default_expr` when its root instance is `Undefined`
-/// (e.g., invalidated after `set_external_variable` or deferred for an un-defaulted external var) (`AUD-H07`).
-fn try_eval_lazy_var_default_slot(
+/// Lazily evaluates a variable's retained `default_expr` when its active instance frame is
+/// `Undefined` (e.g., invalidated after `set_external_variable` or inside an un-defaulted
+/// `dfdl:newVariableInstance`), delegating direction enforcement, cycle detection, caching,
+/// `VariableState::Read` transition, and undo logging to [`VariableMap`] (`AUD-C02`).
+fn lookup_vmap_slot(
     vmap: &dfdl_core::expr::variables::VariableMap,
     slot: usize,
     ctx: &mut ExprContext,
-) -> DFDLResult<Option<DfdlValue>> {
-    use dfdl_core::expr::variables::VariableState;
-    let Some(var) = vmap.variables.get(slot) else {
-        return Ok(None);
-    };
-    if var.state.get() != VariableState::Undefined || var.instance_stack.len() != 1 {
-        return Ok(None);
+) -> DFDLResult<DfdlValue> {
+    if let Some((ast, ns)) = vmap.begin_lazy_default_eval(slot, ctx.is_parsing)? {
+        let mut sub_ctx = ctx.derive_for_path(ctx.current_path);
+        if !ns.is_empty() {
+            sub_ctx.in_scope_namespaces = ns;
+        }
+        let val = match eval_expr(ast, &mut sub_ctx) {
+            Ok(v) => v,
+            Err(e) => {
+                vmap.abort_lazy_default_eval(slot);
+                return Err(e);
+            }
+        };
+        return vmap.commit_lazy_default_read(slot, val);
     }
-    let Some((ref ast, ref ns)) = var.default_expr else {
-        return Ok(None);
-    };
-    // Guard against circular lazy defaults using `VariableState::Evaluating`.
-    var.state.set(VariableState::Evaluating);
-    let mut sub_ctx = ctx.derive_for_path(ctx.current_path);
-    if !ns.is_empty() {
-        sub_ctx.in_scope_namespaces = ns;
-    }
-    let eval_res = eval_expr(ast, &mut sub_ctx);
-    var.state.set(VariableState::Undefined);
-    let val = eval_res?;
-    let coerced = var.var_type.coerce_value(&val).ok_or_else(|| {
-        let msg = alloc::format!(
-            "Schema Definition Error: Unable to convert lazy variable default '{}' to type {:?}",
-            val,
-            var.var_type
-        );
-        DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg)
-    })?;
-    Ok(Some(coerced))
+    vmap.get_variable_validated_at(slot, ctx.is_parsing)
 }
 
 /// Resolves and reads a DFDL variable reference (`$var` or `$prefix:var`) from `ctx`.
@@ -1707,12 +1691,12 @@ fn try_eval_lazy_var_default_slot(
 /// Lookup precedence:
 /// 1. Resolve `name` against `ctx.in_scope_namespaces` via `resolve_var_qname_in_scope`.
 /// 2. For unprefixed/no-namespace references, check the flat `ctx.variables` override slice first.
-/// 3. Query `ctx.variable_map` by `resolved_qname` (`get_variable_validated_qname`); any error other
-///    than `UndefinedVariable` (such as read-before-write or circular dependency) is returned
-///    immediately.
+/// 3. Query `ctx.variable_map` by `resolved_qname` via `lookup_vmap_slot`; any error other than
+///    `UndefinedVariable` (such as read-before-write or circular dependency) is returned immediately.
 /// 4. If no explicit/default namespace was matched (`!has_explicit_ns_or_default`), try fallback
 ///    lookup in `variable_map` via non-DFDL local name (for prefixed context-free calls),
-///    `schema_target_namespace`, or bare local lookup when no namespaces/schema/path are active.
+///    `schema_target_namespace`, or bare local lookup when no namespaces/schema/path are active —
+///    using the exact same `lookup_vmap_slot` lifecycle path (`AUD-C02`).
 /// 5. Check DFDL 1.0 §7.4 pre-defined standard variables (`dfdl:encoding`, `dfdl:byteOrder`,
 ///    `dfdl:binaryFloatRep`, `dfdl:outputNewLine`) returning their default values when not
 ///    overridden in `variable_map`.
@@ -1750,52 +1734,31 @@ fn lookup_variable(name: &QName, ctx: &mut ExprContext) -> DFDLResult<DfdlValue>
     }
     // Consult the schema's `VariableMap` if one is attached to the evaluation context.
     if let Some(vmap) = ctx.variable_map {
-        // Lazy evaluation for defaults invalidated by external overrides (`AUD-H07`).
+        // Primary QName lookup through the unified slot lifecycle path (`AUD-C02`).
         if let Some(slot) = vmap.find_var_index_by_qname(&resolved_qname) {
-            if let Some(val) = try_eval_lazy_var_default_slot(vmap, slot, ctx)? {
-                return Ok(val);
-            }
-        }
-        // Primary QName lookup against the schema's `VariableMap`.
-        match vmap.get_variable_validated_qname(&resolved_qname, ctx.is_parsing) {
-            Ok(val) => return Ok(val),
-            // Non-`UndefinedVariable` failures (e.g., circular dependency or read-before-write)
-            // must be propagated immediately instead of falling through to weaker matches.
-            Err(e) if e.code != Some(dfdl_types::error::DFDLErrorCode::UndefinedVariable) => {
-                return Err(e);
-            }
-            _ => {}
+            return lookup_vmap_slot(vmap, slot, ctx);
         }
         // Fallback lookups only apply when no explicit namespace or default namespace was resolved.
         if !has_explicit_ns_or_default {
-            let fallback_res = if name.prefix.is_some() {
+            let fallback_slot = if name.prefix.is_some() {
                 // Context-free prefixed lookup (only reached when `in_scope_namespaces` was empty).
-                Some(vmap.get_variable_validated_non_dfdl_local(&name.local_name, ctx.is_parsing))
+                vmap.find_var_index_by_non_dfdl_local(&name.local_name)
             } else if let Some(tns) = schema_target_namespace(ctx.in_scope_namespaces, ctx.schema) {
                 // Unprefixed schema variable: qualify against the enclosing schema `targetNamespace`.
                 let tns_qn = QName::with_namespace(tns, name.local_name.as_str(), None);
-                Some(vmap.get_variable_validated_qname(&tns_qn, ctx.is_parsing))
+                vmap.find_var_index_by_qname(&tns_qn)
             } else if ctx.in_scope_namespaces.is_empty()
                 && ctx.schema.is_none()
                 && ctx.current_path.steps().is_empty()
             {
                 // Standalone test context with no schema/namespaces/path: allow bare local lookup.
-                Some(vmap.get_variable_validated_non_dfdl_local(&name.local_name, ctx.is_parsing))
+                vmap.find_var_index_by_non_dfdl_local(&name.local_name)
             } else {
                 // Schema or path context without `tns`: do not match across unrelated namespaces.
                 None
             };
-            if let Some(res) = fallback_res {
-                match res {
-                    Ok(val) => return Ok(val),
-                    // Preserve variable-state/access errors rather than masking them as undefined.
-                    Err(e)
-                        if e.code != Some(dfdl_types::error::DFDLErrorCode::UndefinedVariable) =>
-                    {
-                        return Err(e);
-                    }
-                    _ => {}
-                }
+            if let Some(slot) = fallback_slot {
+                return lookup_vmap_slot(vmap, slot, ctx);
             }
         }
     }

@@ -478,6 +478,9 @@ impl ValidatorPlan {
             schema,
             live_slots: &live_slots,
             cursor,
+            // Start with 0 verified bits so root-level leadingSkip/alignment are emitted as
+            // checked skip ops by `sync_trailing_cursor` (`AUD-C01`).
+            verified_cursor: 0,
             current_bit_order: root_term.framing.bit_order,
             out_ops: ops,
             skipped_count: skipped_field_count,
@@ -491,6 +494,9 @@ impl ValidatorPlan {
             guards: alloc::vec::Vec::new(),
             reasons: alloc::vec![diag],
         })?;
+        // Guarantee ops cover every bit from 0 through the final exit cursor (including trailing
+        // `leadingSkip` / alignment on empty complex elements or root-level framing, `AUD-C01`).
+        lower_ctx.sync_trailing_cursor(root_id);
         cursor = lower_ctx.cursor;
         ops = lower_ctx.out_ops;
         skipped_field_count = lower_ctx.skipped_count;
@@ -793,6 +799,8 @@ struct LowerCtx<'a> {
     live_slots: &'a BTreeMap<u32, ValueSlotId>,
     /// Current static bit offset within the input stream.
     cursor: usize,
+    /// Furthest bit offset covered by emitted `ValidatorOp` instructions on the active path (`AUD-C01`).
+    verified_cursor: usize,
     /// Active `dfdl:bitOrder` for GFD.240 §11.4 byte-boundary change validation (`AUD-02`).
     current_bit_order: BitOrder,
     /// Accumulated `ValidatorOp` instruction sequence.
@@ -801,6 +809,23 @@ struct LowerCtx<'a> {
     skipped_count: usize,
     /// Count of fields/arrays lowered to `CheckScalar` or `FixedArrayLoop`.
     checked_count: usize,
+}
+
+impl LowerCtx<'_> {
+    /// Emits a `SkipCheckedBits` op covering any unverified framing/skip/alignment gap between
+    /// `self.verified_cursor` and `self.cursor` so every execution path verifies every bit (`AUD-C01`).
+    fn sync_trailing_cursor(&mut self, term_id: NodeId) {
+        if self.cursor > self.verified_cursor {
+            let bit_length = self.cursor.saturating_sub(self.verified_cursor);
+            self.out_ops.push(ValidatorOp::SkipCheckedBits {
+                term_id,
+                bit_offset: self.verified_cursor,
+                bit_length,
+            });
+            self.skipped_count = self.skipped_count.saturating_add(1);
+            self.verified_cursor = self.cursor;
+        }
+    }
 }
 
 /// Recursively lowers a semantic term (`Sequence`, `GroupRef`, `ComplexElement`,
@@ -1040,6 +1065,7 @@ fn lower_term(
                     ctx.checked_count = ctx.checked_count.saturating_add(1);
                 }
                 ctx.cursor = ctx.cursor.saturating_add(bit_len);
+                ctx.verified_cursor = ctx.verified_cursor.max(ctx.cursor);
                 Ok(())
             } else if can_skip && framing.is_aligned(ctx.cursor.saturating_add(bit_len)) {
                 // Fixed array where every element is skip-eligible and has zero inter-element
@@ -1052,6 +1078,7 @@ fn lower_term(
                 });
                 ctx.skipped_count = ctx.skipped_count.saturating_add(1);
                 ctx.cursor = ctx.cursor.saturating_add(total_bits);
+                ctx.verified_cursor = ctx.verified_cursor.max(ctx.cursor);
                 Ok(())
             } else {
                 // Fixed array requiring per-element checks or inter-element alignment padding.
@@ -1087,6 +1114,7 @@ fn lower_term(
                     .cursor
                     .saturating_add(elem_stride.saturating_mul(count.saturating_sub(1)))
                     .saturating_add(bit_len);
+                ctx.verified_cursor = ctx.verified_cursor.max(ctx.cursor);
                 Ok(())
             }
         }
@@ -1095,18 +1123,28 @@ fn lower_term(
             apply_alignment(&mut ctx.cursor, framing, node_id, &term.name.local_name)?;
             check_bit_order_switch(ctx)?;
 
+            let disallow_coercion = schema.tunables().disallow_expression_result_coercion;
             // Resolve the integer discriminator source: either a bounded lookahead or a
             // previously retained scalar slot referenced by choiceDispatchKey.
             let tag_source = match &choice_plan.parse_dispatch {
                 ChoiceParseDispatch::Direct {
                     lookahead: Some(la),
                     ..
-                } => ChoiceTagSource::LookAheadBits {
-                    bit_offset: ctx.cursor.saturating_add(la.offset_bits),
-                    bit_count: la.bit_count,
-                    bit_order: la.bit_order,
-                    byte_order: la.byte_order,
-                },
+                } => {
+                    if disallow_coercion && !la.cast_to_string {
+                        return Err(CapabilityDiagnostic {
+                            term_id: node_id,
+                            term_name: term.name.local_name.clone(),
+                            reason: UnsupportedReason::UnsupportedChoiceDispatch,
+                        });
+                    }
+                    ChoiceTagSource::LookAheadBits {
+                        bit_offset: ctx.cursor.saturating_add(la.offset_bits),
+                        bit_count: la.bit_count,
+                        bit_order: la.bit_order,
+                        byte_order: la.byte_order,
+                    }
+                }
                 ChoiceParseDispatch::Direct { .. } => {
                     // Locate the parsed ChoiceDispatchKey entry and ensure its AST is a direct
                     // path or `xs:string(<path>)` with no arithmetic/operator wrapper (`VAL-2`).
@@ -1121,10 +1159,13 @@ fn lower_term(
                             term_name: term.name.local_name.clone(),
                             reason: UnsupportedReason::UnsupportedChoiceDispatch,
                         })?;
-                    let is_direct_ast = entry
-                        .ast
-                        .as_ref()
-                        .is_some_and(dfdl_sir::semantic::capability::is_direct_dispatch_key_ast);
+                    let is_direct_ast = entry.ast.as_ref().is_some_and(|ast| {
+                        if disallow_coercion {
+                            dfdl_sir::semantic::capability::is_string_wrapped_dispatch_key_ast(ast)
+                        } else {
+                            dfdl_sir::semantic::capability::is_direct_dispatch_key_ast(ast)
+                        }
+                    });
                     if !is_direct_ast {
                         return Err(CapabilityDiagnostic {
                             term_id: node_id,
@@ -1142,6 +1183,24 @@ fn lower_term(
                             term_name: term.name.local_name.clone(),
                             reason: UnsupportedReason::UnsupportedChoiceDispatch,
                         })?;
+                    // Fail closed on `dfdlx:repType` dispatch targets: validator retains raw wire
+                    // codes rather than mapped logical enum values (`AUD-H02`).
+                    let target_is_direct_int = schema.semantic_term(target_id).is_some_and(|t| {
+                        matches!(
+                            &t.kind,
+                            SemanticTermKind::SimpleElement {
+                                codec: PhysicalCodecPlan::BinaryStandardInt { .. },
+                                ..
+                            }
+                        )
+                    });
+                    if !target_is_direct_int {
+                        return Err(CapabilityDiagnostic {
+                            term_id: node_id,
+                            term_name: term.name.local_name.clone(),
+                            reason: UnsupportedReason::UnsupportedChoiceDispatch,
+                        });
+                    }
                     let slot = ctx.live_slots.get(&target_id.0).copied().ok_or_else(|| {
                         CapabilityDiagnostic {
                             term_id: node_id,
@@ -1223,12 +1282,15 @@ fn lower_term(
                     schema,
                     live_slots: ctx.live_slots,
                     cursor: ctx.cursor,
+                    verified_cursor: ctx.verified_cursor,
                     current_bit_order: ctx.current_bit_order,
                     out_ops: Vec::new(),
                     skipped_count: ctx.skipped_count,
                     checked_count: ctx.checked_count,
                 };
                 lower_term(&mut branch_ctx, bp.branch_id, has_trailing_siblings)?;
+                // Verify any trailing skip/alignment bits at the end of this branch (`AUD-C01`).
+                branch_ctx.sync_trailing_cursor(bp.branch_id);
                 if has_trailing_siblings && branch_ctx.current_bit_order != ctx.current_bit_order {
                     return Err(CapabilityDiagnostic {
                         term_id: node_id,
@@ -1271,6 +1333,7 @@ fn lower_term(
                 });
             }
             ctx.cursor = min_end;
+            ctx.verified_cursor = min_end;
             ctx.out_ops.push(ValidatorOp::TaggedChoice {
                 choice_term_id: node_id,
                 tag_source,
@@ -1508,6 +1571,18 @@ fn build_scalar_op(
             });
         }
     };
+
+    // DFDL §11.4: bigEndian + leastSignificantBitFirst is invalid for binary primitives (`AUD-M07`).
+    if !matches!(wire_kind, WireKind::AsciiString)
+        && byte_order == ByteOrder::BigEndian
+        && bit_order == BitOrder::LeastSignificantBitFirst
+    {
+        return Err(CapabilityDiagnostic {
+            term_id: term.id,
+            term_name: alloc::string::String::from(label),
+            reason: UnsupportedReason::UnsupportedByteOrBitOrder,
+        });
+    }
 
     let constraints = vplan.constraints.as_deref();
     // Fail-closed for `dfdlx:repType` elements that carry logical `@fixed`, numeric ranges, or a

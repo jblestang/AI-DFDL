@@ -735,8 +735,14 @@ fn test_evaluate_property_str_at_expressions_and_literals() {
     );
     let mut eng_seps = ParserEngine::new(&schema, &mut r_seps);
     // Empty separator string always returns `false`; `",,,"` to EOF with `","` returns `true`.
-    assert!(!eng_seps.peek_one_or_more_separators_to_group_end(""));
-    assert!(eng_seps.peek_one_or_more_separators_to_group_end(","));
+    assert_eq!(
+        eng_seps.peek_one_or_more_separators_to_group_end(""),
+        Ok(false)
+    );
+    assert_eq!(
+        eng_seps.peek_one_or_more_separators_to_group_end(","),
+        Ok(true)
+    );
     // Trailing non-separator `'X'` after `",,"` causes the probe to roll back and return `false`.
     let src_bad = SliceByteSource::new(b",,X");
     let mut r_bad = BitReader::new(
@@ -745,7 +751,10 @@ fn test_evaluate_property_str_at_expressions_and_literals() {
         ByteOrder::BigEndian,
     );
     let mut eng_bad = ParserEngine::new(&schema, &mut r_bad);
-    assert!(!eng_bad.peek_one_or_more_separators_to_group_end(","));
+    assert_eq!(
+        eng_bad.peek_one_or_more_separators_to_group_end(","),
+        Ok(false)
+    );
 
     // Confirm `peek_any_in_scope_delimiter` detects `"LONG"` at the start of `"LONGTERMINATOR"`.
     assert!(eng_long.peek_any_in_scope_delimiter());
@@ -1105,7 +1114,7 @@ fn test_wave8_unmirrored_terminator_and_ucs2() {
         compiled: None,
         mirrored_in_delimiters: false,
     });
-    assert!(eng.peek_only_separators_to_group_end(","));
+    assert_eq!(eng.peek_only_separators_to_group_end(","), Ok(true));
     // Pure lookahead: reader cursor must stay at bit 0.
     assert_eq!(eng.reader.position().0, 0);
 

@@ -228,11 +228,17 @@ impl TdmlRunner {
     ///
     /// - [DFDL 1.0 §3.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570048)
     /// - [Apache Daffodil TDML](https://daffodil.apache.org/tdml/)
-    fn record_fixture_load_error(report: &mut TdmlReport, tc: &TdmlTestCase, msg: &str) {
+    fn record_fixture_load_error(
+        report: &mut TdmlReport,
+        tc: &TdmlTestCase,
+        suite_path: Option<&str>,
+        msg: &str,
+    ) {
         // Positive cases never expect a load error unless cataloged as an upstream missing fixture.
         if tc.expected_errors.is_empty() {
             if matches_upstream_defect(
                 &tc.name,
+                suite_path,
                 UpstreamDefectKind::MissingFixture,
                 &DFDLError::new(DFDLErrorKind::SchemaDefinition, msg),
             ) {
@@ -245,6 +251,7 @@ impl TdmlRunner {
             // Pass ValidationMode::Off because no schema or runtime execution occurred.
             Self::finalize_diagnostic_outcome(
                 tc,
+                suite_path,
                 DiagnosticOutcomeInputs {
                     schema_warnings: &[],
                     runtime_warnings: &[],
@@ -303,6 +310,7 @@ impl TdmlRunner {
     /// - [Apache Daffodil TDML](https://daffodil.apache.org/tdml/)
     fn finalize_diagnostic_outcome(
         tc: &TdmlTestCase,
+        suite_path: Option<&str>,
         inputs: DiagnosticOutcomeInputs<'_>,
     ) -> CaseOutcome {
         let DiagnosticOutcomeInputs {
@@ -319,6 +327,7 @@ impl TdmlRunner {
         if err_fail.is_none() {
             let (val_fail, val_xf) = Self::check_test_validation_errors(
                 tc,
+                suite_path,
                 val_errs,
                 val_mode,
                 allow_unexpected_val_errs,
@@ -332,6 +341,7 @@ impl TdmlRunner {
         if err_fail.is_none() {
             let (warn_fail, warn_xf) = Self::check_test_warnings(
                 tc,
+                suite_path,
                 schema_warnings,
                 runtime_warnings,
                 suppressed_warnings,
@@ -378,6 +388,7 @@ impl TdmlRunner {
     /// - [Apache Daffodil TDML](https://daffodil.apache.org/tdml/)
     pub(super) fn check_test_warnings(
         tc: &TdmlTestCase,
+        suite_path: Option<&str>,
         schema_warnings: &[String],
         runtime_warnings: &[String],
         suppressed_warnings: &[String],
@@ -413,12 +424,16 @@ impl TdmlRunner {
                 // Allow Daffodil-only unimplemented-feature warning expectations to xfail
                 // when AI-DFDL implements the feature normatively with zero warnings (`AUD-F07`).
                 if all_warnings.is_empty()
-                    && is_upstream_defect(&tc.name, UpstreamDefectKind::DaffodilLimitationWarning)
+                    && is_upstream_defect(
+                        &tc.name,
+                        suite_path,
+                        UpstreamDefectKind::DaffodilLimitationWarning,
+                    )
                 {
                     return (None, true);
                 }
                 // Allow known upstream Daffodil warning-text typos to xfail cleanly.
-                if is_upstream_defect(&tc.name, UpstreamDefectKind::UpstreamTypo)
+                if is_upstream_defect(&tc.name, suite_path, UpstreamDefectKind::UpstreamTypo)
                     && all_warnings
                         .iter()
                         .any(|w| w.contains("Schema Definition Warning"))
@@ -482,6 +497,7 @@ impl TdmlRunner {
     /// - [Apache Daffodil TDML](https://daffodil.apache.org/tdml/)
     pub(super) fn check_test_validation_errors(
         tc: &TdmlTestCase,
+        suite_path: Option<&str>,
         val_errs: &[DFDLError],
         val_mode: ValidationMode,
         allow_unexpected_when_error_expected: bool,
@@ -489,7 +505,7 @@ impl TdmlRunner {
         // Never silently downgrade unknown `validation="..."` attributes to `Off` (`AUD-010`).
         // Registered JVM custom SPI validators are accounted under `xfailed`; unknown ones fail.
         if let Some(custom_name) = CaseConfig::custom_validator_name(tc) {
-            if is_upstream_defect(&tc.name, UpstreamDefectKind::CustomSpiValidator) {
+            if is_upstream_defect(&tc.name, suite_path, UpstreamDefectKind::CustomSpiValidator) {
                 return (None, true);
             }
             return (
@@ -502,7 +518,7 @@ impl TdmlRunner {
         }
         if !tc.expected_validation_errors.is_empty() {
             // Custom Java SPI validators (e.g., Xerces/Schematron plugins) are not supported in Rust.
-            if is_upstream_defect(&tc.name, UpstreamDefectKind::CustomSpiValidator) {
+            if is_upstream_defect(&tc.name, suite_path, UpstreamDefectKind::CustomSpiValidator) {
                 return (None, true);
             }
             if !Self::matches_expected_diagnostics_with_options(
@@ -512,7 +528,8 @@ impl TdmlRunner {
                 tc.ignore_case,
             ) {
                 // TDML runner negative self-tests intentionally assert synthetic validation mismatches.
-                if is_runner_self_test_failure(&tc.name, &tc.expected_validation_errors) {
+                if is_runner_self_test_failure(&tc.name, suite_path, &tc.expected_validation_errors)
+                {
                     return (None, true);
                 }
                 return (
@@ -819,6 +836,7 @@ impl TdmlRunner {
     /// - [Apache Daffodil TDML](https://daffodil.apache.org/tdml/)
     fn handle_schema_compile_error(
         tc: &TdmlTestCase,
+        suite_path: Option<&str>,
         loaded_schema_xml: Option<&str>,
         suppressed_warnings: &[String],
         e: DFDLError,
@@ -846,11 +864,27 @@ impl TdmlRunner {
             ) {
                 // Direct expected error match; proceed to warning verification without xfail.
                 (None, false)
-            } else if matches_upstream_defect(&tc.name, UpstreamDefectKind::ExpectedSchemaError, &e)
-                || matches_upstream_defect(&tc.name, UpstreamDefectKind::MissingRootElement, &e)
-                || matches_upstream_defect(&tc.name, UpstreamDefectKind::JavaSpiLayer, &e)
-                || matches_upstream_defect(&tc.name, UpstreamDefectKind::UpstreamTypo, &e)
-            {
+            } else if matches_upstream_defect(
+                &tc.name,
+                suite_path,
+                UpstreamDefectKind::ExpectedSchemaError,
+                &e,
+            ) || matches_upstream_defect(
+                &tc.name,
+                suite_path,
+                UpstreamDefectKind::MissingRootElement,
+                &e,
+            ) || matches_upstream_defect(
+                &tc.name,
+                suite_path,
+                UpstreamDefectKind::JavaSpiLayer,
+                &e,
+            ) || matches_upstream_defect(
+                &tc.name,
+                suite_path,
+                UpstreamDefectKind::UpstreamTypo,
+                &e,
+            ) {
                 // Upstream defect override matched; mark xfail pending warning verification.
                 (None, true)
             } else {
@@ -867,6 +901,7 @@ impl TdmlRunner {
             // ValidationMode::Off and allow_unexpected_val_errs=true apply since execution never ran.
             Self::finalize_diagnostic_outcome(
                 tc,
+                suite_path,
                 DiagnosticOutcomeInputs {
                     schema_warnings: &compile_warnings,
                     runtime_warnings: &[],
@@ -877,7 +912,12 @@ impl TdmlRunner {
                     initial,
                 },
             )
-        } else if matches_upstream_defect(&tc.name, UpstreamDefectKind::ExpectedSchemaError, &e) {
+        } else if matches_upstream_defect(
+            &tc.name,
+            suite_path,
+            UpstreamDefectKind::ExpectedSchemaError,
+            &e,
+        ) {
             // Positive test whose upstream fixture erroneously expects success despite an invalid schema.
             CaseOutcome::Xfailed
         } else {
@@ -948,7 +988,7 @@ impl TdmlRunner {
                 "Schema Definition Error: Schema file '{}' was not found",
                 model_name
             );
-            Self::record_fixture_load_error(report, tc, &msg);
+            Self::record_fixture_load_error(report, tc, suite.suite_path.as_deref(), &msg);
             return;
         };
 
@@ -957,7 +997,7 @@ impl TdmlRunner {
             Ok(pair) => pair,
             Err(msg) => {
                 // Record missing or unreadable infoset XML (or DOCTYPE security rejection).
-                Self::record_fixture_load_error(report, tc, &msg);
+                Self::record_fixture_load_error(report, tc, suite.suite_path.as_deref(), &msg);
                 return;
             }
         };
@@ -966,7 +1006,7 @@ impl TdmlRunner {
         let mut cfg = match load_case_config_tunables_and_bindings(suite, tc, base_dir) {
             Ok(c) => c,
             Err(msg) => {
-                Self::record_fixture_load_error(report, tc, &msg);
+                Self::record_fixture_load_error(report, tc, suite.suite_path.as_deref(), &msg);
                 return;
             }
         };
@@ -989,6 +1029,7 @@ impl TdmlRunner {
                 // Reconcile schema compilation failure against expected errors, warnings, and upstream quirks.
                 Self::handle_schema_compile_error(
                     tc,
+                    suite.suite_path.as_deref(),
                     res.loaded_schema_xml.as_deref(),
                     &cfg.suppressed_warnings,
                     e,
@@ -1077,6 +1118,7 @@ impl TdmlRunner {
     /// - [Apache Daffodil TDML](https://daffodil.apache.org/tdml/)
     fn handle_document_load_error(
         tc: &TdmlTestCase,
+        suite_path: Option<&str>,
         schema: &SemanticSchema,
         suppressed_warnings: &[String],
         e: DFDLError,
@@ -1084,7 +1126,7 @@ impl TdmlRunner {
     ) -> CaseOutcome {
         // Parser tests with omitted external data fixtures in the upstream repo xfail cleanly.
         if allow_missing_fixture_xfail
-            && matches_upstream_defect(&tc.name, UpstreamDefectKind::MissingFixture, &e)
+            && matches_upstream_defect(&tc.name, suite_path, UpstreamDefectKind::MissingFixture, &e)
         {
             return CaseOutcome::Xfailed;
         }
@@ -1104,6 +1146,7 @@ impl TdmlRunner {
         ) {
             Self::finalize_diagnostic_outcome(
                 tc,
+                suite_path,
                 DiagnosticOutcomeInputs {
                     schema_warnings: schema.warnings(),
                     runtime_warnings: &[],
@@ -1183,6 +1226,7 @@ impl TdmlRunner {
             Err(e) => {
                 return Self::handle_document_load_error(
                     tc,
+                    suite.suite_path.as_deref(),
                     schema,
                     &cfg.suppressed_warnings,
                     e,
@@ -1215,7 +1259,11 @@ impl TdmlRunner {
         // Enable the opt-in millisecond truncation tunable for cataloged upstream ICU4J fixtures
         // and mark those runs transparently under `xfailed`.
         let auto_millis_defect = !cfg.truncate_datetime_to_millis
-            && is_upstream_defect(&tc.name, UpstreamDefectKind::DaffodilMillisDateTimeFixture);
+            && is_upstream_defect(
+                &tc.name,
+                suite.suite_path.as_deref(),
+                UpstreamDefectKind::DaffodilMillisDateTimeFixture,
+            );
         let eff_truncate_millis = cfg.truncate_datetime_to_millis || auto_millis_defect;
         let val_mode = CaseConfig::validation_mode(tc);
         parser.set_validation_mode(val_mode);
@@ -1257,12 +1305,16 @@ impl TdmlRunner {
                     // Strip DFDL hidden groups before validation/infoset comparison/roundtrip.
                     // Hidden sequences exist only to drive physical framing/length expressions.
                     let public_doc = doc.strip_hidden();
+                    let suite_path = suite.suite_path.as_deref();
                     let (mut outcome_failure, mut used_xfailed) =
-                        Self::check_test_validation_errors(tc, &val_errs, val_mode, false);
+                        Self::check_test_validation_errors(
+                            tc, suite_path, &val_errs, val_mode, false,
+                        );
                     // Check compile + runtime warnings only if validation checks succeeded.
                     if outcome_failure.is_none() {
                         let (warn_fail, warn_xf) = Self::check_test_warnings(
                             tc,
+                            suite_path,
                             schema.warnings(),
                             parser.warnings(),
                             &cfg.suppressed_warnings,
@@ -1278,6 +1330,7 @@ impl TdmlRunner {
                             // Snapshot immutable context needed for 1/2/3-pass unparse/reparse checks.
                             let ctx = RoundtripContext {
                                 tc,
+                                suite_path,
                                 schema,
                                 ext_bindings,
                                 suppressed_warnings: &cfg.suppressed_warnings,
@@ -1326,6 +1379,7 @@ impl TdmlRunner {
                             // Validation abort matched; still verify any schema/parser warnings.
                             CaseOutcome::from_pair(Self::check_test_warnings(
                                 tc,
+                                suite.suite_path.as_deref(),
                                 schema.warnings(),
                                 parser.warnings(),
                                 &cfg.suppressed_warnings,
@@ -1338,14 +1392,17 @@ impl TdmlRunner {
                         }
                     } else if matches_upstream_defect(
                         &tc.name,
+                        suite.suite_path.as_deref(),
                         UpstreamDefectKind::InvalidExpectedInfoset,
                         &e,
                     ) || matches_upstream_defect(
                         &tc.name,
+                        suite.suite_path.as_deref(),
                         UpstreamDefectKind::TruncatedTestInput,
                         &e,
                     ) || matches_upstream_defect(
                         &tc.name,
+                        suite.suite_path.as_deref(),
                         UpstreamDefectKind::ExpectedSchemaError,
                         &e,
                     ) {
@@ -1366,14 +1423,16 @@ impl TdmlRunner {
                     // Strip hidden groups before checking upstream positive-override infoset equivalence.
                     let public_doc = doc.strip_hidden();
                     // Check if an upstream positive-override fixture allows xfailing an erroneous negative test.
-                    if find_upstream_positive_override(&tc.name).is_some_and(|ovr| {
-                        Self::verify_infoset_with_schema(
-                            &public_doc,
-                            ovr,
-                            schema,
-                            tc.root_ns.as_deref(),
-                        )
-                    }) {
+                    if find_upstream_positive_override(&tc.name, suite.suite_path.as_deref())
+                        .is_some_and(|ovr| {
+                            Self::verify_infoset_with_schema(
+                                &public_doc,
+                                ovr,
+                                schema,
+                                tc.root_ns.as_deref(),
+                            )
+                        })
+                    {
                         CaseOutcome::Xfailed
                     } else {
                         CaseOutcome::Failed(format!(
@@ -1394,10 +1453,12 @@ impl TdmlRunner {
                         (None, false)
                     } else if matches_upstream_defect(
                         &tc.name,
+                        suite.suite_path.as_deref(),
                         UpstreamDefectKind::ExpectedParseError,
                         &e,
                     ) || matches_upstream_defect(
                         &tc.name,
+                        suite.suite_path.as_deref(),
                         UpstreamDefectKind::ExpectedSchemaError,
                         &e,
                     ) {
@@ -1417,6 +1478,7 @@ impl TdmlRunner {
                     // ValidationMode is passed as configured, with allow_unexpected_val_errs=true.
                     Self::finalize_diagnostic_outcome(
                         tc,
+                        suite.suite_path.as_deref(),
                         DiagnosticOutcomeInputs {
                             schema_warnings: schema.warnings(),
                             runtime_warnings: parser.warnings(),
@@ -1489,6 +1551,7 @@ impl TdmlRunner {
             Err(e) => {
                 return Self::handle_document_load_error(
                     tc,
+                    suite.suite_path.as_deref(),
                     schema,
                     &cfg.suppressed_warnings,
                     e,
@@ -1532,6 +1595,7 @@ impl TdmlRunner {
                     // Negative infoset-parse test matched; check schema warnings before finalizing.
                     return Self::finalize_diagnostic_outcome(
                         tc,
+                        suite.suite_path.as_deref(),
                         DiagnosticOutcomeInputs {
                             schema_warnings: schema.warnings(),
                             runtime_warnings: &[],
@@ -1610,12 +1674,15 @@ impl TdmlRunner {
                     // Extract emitted warnings and raw output bytes before dropping unparser/writer.
                     let unparser_warnings = unparser.warnings().to_vec();
                     let output_bytes = writer.into_sink().into_vec();
-                    let (mut unp_failure, mut unp_xfailed) =
-                        Self::check_test_validation_errors(tc, &val_errs, val_mode, false);
+                    let suite_path = suite.suite_path.as_deref();
+                    let (mut unp_failure, mut unp_xfailed) = Self::check_test_validation_errors(
+                        tc, suite_path, &val_errs, val_mode, false,
+                    );
                     // Verify compile + unparse warnings before comparing output bits/roundtrip.
                     if unp_failure.is_none() {
                         let (warn_fail, warn_xf) = Self::check_test_warnings(
                             tc,
+                            suite_path,
                             schema.warnings(),
                             &unparser_warnings,
                             &cfg.suppressed_warnings,
@@ -1633,6 +1700,7 @@ impl TdmlRunner {
                     // Snapshot RoundtripContext with doc_is_lsbf and cfg.delim_enc_defect flags.
                     let ctx = RoundtripContext {
                         tc,
+                        suite_path,
                         schema,
                         ext_bindings,
                         suppressed_warnings: &cfg.suppressed_warnings,
@@ -1681,6 +1749,7 @@ impl TdmlRunner {
             // Reconcile any schema/unparser warnings and validation errors collected before abort.
             Self::finalize_diagnostic_outcome(
                 tc,
+                suite.suite_path.as_deref(),
                 DiagnosticOutcomeInputs {
                     schema_warnings: schema.warnings(),
                     runtime_warnings: unparser.warnings(),
@@ -1728,6 +1797,7 @@ impl TdmlRunner {
                     // Output mismatch satisfied the TDML error expectation; verify warnings/validation too.
                     return Self::finalize_diagnostic_outcome(
                         tc,
+                        suite.suite_path.as_deref(),
                         DiagnosticOutcomeInputs {
                             schema_warnings: schema.warnings(),
                             runtime_warnings: &unparser_warnings,

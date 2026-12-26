@@ -599,16 +599,20 @@ impl<'a> ParserEngine<'a> {
                             // bit order and skip trailing unused padding bits up to `target_bit`.
                             self.ensure_bit_order(term.framing.bit_order)?;
                             let to_skip = target_bit.saturating_sub(current_bit);
-                            if self.reader.skip_bits(to_skip).is_err() {
+                            if let Err(skip_err) = self.reader.skip_bits(to_skip) {
+                                // Preserve fatal errors (ImplementationLimit / InternalInvariant, `AUD-M05`).
+                                if skip_err.is_fatal() {
+                                    return Err(skip_err);
+                                }
                                 // Input ended before reaching `target_bit`; report total bits
                                 // actually available from `start_bit` alongside `exp_bits`.
                                 let avail = self.reader.available_bits();
                                 let msg = alloc::format!(
-                                "Parse Error: Insufficient bits in data. Needed {} bit(s) but found only {} available for complex element '{}'",
-                                exp_bits,
-                                current_bit.saturating_sub(start_bit).saturating_add(avail),
-                                term.name.local_name
-                            );
+                                    "Parse Error: Insufficient bits in data. Needed {} bit(s) but found only {} available for complex element '{}'",
+                                    exp_bits,
+                                    current_bit.saturating_sub(start_bit).saturating_add(avail),
+                                    term.name.local_name
+                                );
                                 return Err(DFDLError::new(DFDLErrorKind::Parse, &msg)
                                     .with_shortage_bits(exp_bits));
                             }

@@ -1045,6 +1045,9 @@ fn test_nested_prefixed_length() {
     let tdml_content = std::fs::read_to_string(path).expect("Failed to read PrefixedTests.tdml");
     let mut suite =
         crate::tdml::TdmlTestSuite::parse_xml(&tdml_content).expect("Failed to parse TDML");
+    suite.suite_path = Some(String::from(
+        "org/apache/daffodil/section12/lengthKind/PrefixedTests.tdml",
+    ));
     suite
         .test_cases
         .retain(|tc| tc.name == "pl_text_string_pl_txt_bytes");

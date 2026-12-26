@@ -2133,39 +2133,34 @@ impl<'a> ParserEngine<'a> {
         })
     }
 
-    /// Returns `true` when zero or more occurrences of `delimiter` lead directly to EOF or an
-    /// outer enclosing delimiter (other than `delimiter`), used for `trailingEmptyStrict` checks.
+    /// Unified trailing-separator lookahead checking whether at least `min_matches` occurrences of
+    /// `delimiter` lead directly to EOF or a distinct non-empty/`%ES;` enclosing delimiter.
     ///
-    /// Non-destructively checkpoints `self.reader` at entry and always rolls back before returning.
-    /// Guards against infinite loops on zero-width matches (such as `%ES;` or `%WSP*;` at EOF)
-    /// by breaking if `match_literal_delimiter` advances zero bits.
-    ///
-    /// # Arguments
-    ///
-    /// - `delimiter`: Sequence `separator` specification being checked for trailing suppression.
-    ///
-    /// # Returns
-    ///
-    /// `true` when the remaining input up to EOF or a distinct non-empty/`%ES;` in-scope
-    /// delimiter consists solely of zero or more `delimiter` occurrences; `false` if `delimiter`
-    /// is empty or non-separator content is encountered.
-    ///
-    /// # Normative References
-    ///
-    /// - [DFDL 1.0 §14.2.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570185)
-    pub(crate) fn peek_only_separators_to_group_end(&mut self, delimiter: &str) -> bool {
-        // Wait-free check: an empty delimiter string cannot match as a separator.
+    /// Always restores `self.reader` to entry position before returning. Enforces
+    /// `self.limits.max_backtrack_bytes` as a fatal `ImplementationLimit` error (`AUD-H03`) and
+    /// propagates any fatal `DFDLError` from `match_literal_delimiter` rather than swallowing it
+    /// as `false`.
+    pub(crate) fn peek_separators_to_group_end(
+        &mut self,
+        delimiter: &str,
+        min_matches: usize,
+    ) -> DFDLResult<bool> {
+        // An empty delimiter cannot match as a physical separator.
         if delimiter.is_empty() {
-            return false;
+            return Ok(false);
         }
-        // Save entry position and enforce `max_backtrack_bytes` (`AUD-H13`).
+        // Save entry position and enforce `max_backtrack_bytes` (`AUD-H03`).
         let cp = self.reader.checkpoint();
         let start_bit = self.reader.position().0;
         let max_bits = self.limits.max_backtrack_bytes.saturating_mul(8);
+        let mut count: usize = 0;
         while !self.reader.is_eof() {
             if self.reader.position().0.saturating_sub(start_bit) > max_bits {
                 let _ = self.reader.rollback(cp);
-                return false;
+                return Err(DFDLError::new_static(
+                    DFDLErrorKind::ImplementationLimit,
+                    "Implementation Limit: Backtrack window exceeded while scanning trailing separators",
+                ));
             }
             // Stop successfully once an enclosing delimiter or unmirrored terminator distinct
             // from `delimiter` is reached; ignore empty or `%ES;` entries.
@@ -2186,7 +2181,6 @@ impl<'a> ParserEngine<'a> {
                         && d.text != "%ES;"
                         && d.text != delimiter
                         && match d.compiled {
-                            // Use pre-compiled delimiter when present for faster lookahead.
                             Some(ref compiled) => Self::peek_compiled_delimiter_bits_on(
                                 self.reader,
                                 &d.encoding,
@@ -2194,7 +2188,6 @@ impl<'a> ParserEngine<'a> {
                                 compiled,
                             )
                             .is_some(),
-                            // Fall back to raw delimiter text probing when uncompiled.
                             None => Self::peek_literal_delimiter_bits_on(
                                 self.reader,
                                 &d.encoding,
@@ -2209,110 +2202,43 @@ impl<'a> ParserEngine<'a> {
             }
             // Record pre-match bit offset to detect zero-width separator matches.
             let pre_sep_bit = self.reader.position().0;
-            // Non-separator data encountered before group end: restore cursor and return `false`.
-            if self.match_literal_delimiter(delimiter).is_err() {
+            // Propagate fatal errors immediately; non-fatal mismatch disqualifies trailing run.
+            if let Err(e) = self.match_literal_delimiter(delimiter) {
                 let _ = self.reader.rollback(cp);
-                return false;
+                if e.is_fatal() {
+                    return Err(e);
+                }
+                return Ok(false);
             }
-            // Prevent infinite looping if `delimiter` matched zero bits (e.g., `%ES;` or empty `%WSP*;`).
-            if self.reader.position().0 == pre_sep_bit {
-                break;
-            }
-        }
-        // Always restore entry position; this is a pure lookahead predicate.
-        let _ = self.reader.rollback(cp);
-        true
-    }
-
-    /// Returns `true` when ONE or more occurrences of `delimiter` lead directly to EOF or an
-    /// outer enclosing delimiter (other than `delimiter`), used for `trailingEmpty`/`trailingEmptyStrict`.
-    ///
-    /// Like `peek_only_separators_to_group_end`, checkpoints and restores `self.reader` on all
-    /// exit paths, breaks on zero-bit delimiter matches to avoid non-termination, and requires
-    /// `count > 0` matched separators before reaching EOF or the outer group boundary.
-    ///
-    /// # Arguments
-    ///
-    /// - `delimiter`: Sequence `separator` specification being probed for trailing suppression.
-    ///
-    /// # Returns
-    ///
-    /// `true` if at least one `delimiter` is consumed and only `delimiter`s precede EOF or a
-    /// distinct in-scope enclosing delimiter; `false` otherwise.
-    ///
-    /// # Normative References
-    ///
-    /// - [DFDL 1.0 §14.2.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570185)
-    pub(crate) fn peek_one_or_more_separators_to_group_end(&mut self, delimiter: &str) -> bool {
-        // An empty separator cannot consume one or more physical separators.
-        if delimiter.is_empty() {
-            return false;
-        }
-        // Save entry position and enforce `max_backtrack_bytes` (`AUD-H13`).
-        let cp = self.reader.checkpoint();
-        let start_bit = self.reader.position().0;
-        let max_bits = self.limits.max_backtrack_bytes.saturating_mul(8);
-        let mut count: usize = 0;
-        while !self.reader.is_eof() {
-            if self.reader.position().0.saturating_sub(start_bit) > max_bits {
-                let _ = self.reader.rollback(cp);
-                return false;
-            }
-            // Stop once a distinct non-empty / non-`%ES;` enclosing delimiter or unmirrored terminator is reached.
-            let at_outer_delim = self
-                .delim_scope
-                .in_scope_delimiters
-                .iter()
-                .rev()
-                .chain(
-                    self.delim_scope
-                        .in_scope_terminators
-                        .iter()
-                        .rev()
-                        .filter(|d| !d.mirrored_in_delimiters),
-                )
-                .any(|d| {
-                    !d.text.is_empty()
-                        && d.text != "%ES;"
-                        && d.text != delimiter
-                        && match d.compiled {
-                            // Fast probe using pre-compiled delimiter when available.
-                            Some(ref compiled) => Self::peek_compiled_delimiter_bits_on(
-                                self.reader,
-                                &d.encoding,
-                                d.ignore_case,
-                                compiled,
-                            )
-                            .is_some(),
-                            // Fallback probe against raw delimiter string.
-                            None => Self::peek_literal_delimiter_bits_on(
-                                self.reader,
-                                &d.encoding,
-                                d.ignore_case,
-                                &d.text,
-                            )
-                            .is_some(),
-                        }
-                });
-            if at_outer_delim {
-                break;
-            }
-            // Capture bit position before matching to guard against zero-bit separator loops.
-            let pre_sep_bit = self.reader.position().0;
-            // Any non-separator byte/bit before EOF or outer delimiter disqualifies trailing suppression.
-            if self.match_literal_delimiter(delimiter).is_err() {
-                let _ = self.reader.rollback(cp);
-                return false;
-            }
-            // Only count non-empty physical separators (`AUD-H13`).
+            // Only count non-empty physical separators; break on zero-width matches to avoid loops.
             if self.reader.position().0 > pre_sep_bit {
                 count = count.saturating_add(1);
             } else {
                 break;
             }
         }
-        // Always restore entry position and require at least one separator matched (`count > 0`).
+        // Always restore entry position; this is a pure lookahead predicate.
         let _ = self.reader.rollback(cp);
-        count > 0
+        Ok(count >= min_matches)
+    }
+
+    /// Returns `Ok(true)` when zero or more occurrences of `delimiter` lead directly to EOF or an
+    /// outer enclosing delimiter (other than `delimiter`), used for `trailingEmptyStrict` checks.
+    #[inline]
+    pub(crate) fn peek_only_separators_to_group_end(
+        &mut self,
+        delimiter: &str,
+    ) -> DFDLResult<bool> {
+        self.peek_separators_to_group_end(delimiter, 0)
+    }
+
+    /// Returns `Ok(true)` when ONE or more occurrences of `delimiter` lead directly to EOF or an
+    /// outer enclosing delimiter (other than `delimiter`), used for `trailingEmpty`/`trailingEmptyStrict`.
+    #[inline]
+    pub(crate) fn peek_one_or_more_separators_to_group_end(
+        &mut self,
+        delimiter: &str,
+    ) -> DFDLResult<bool> {
+        self.peek_separators_to_group_end(delimiter, 1)
     }
 }

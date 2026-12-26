@@ -85,8 +85,10 @@ fn run_external_suite(name: &str, rel_path: &str) {
     );
     let content = fs::read_to_string(&path)
         .unwrap_or_else(|e| panic!("[DFDLSchemas] Suite {} read error: {:?}", name, e));
-    let suite = TdmlTestSuite::parse_xml(&content)
+    let mut suite = TdmlTestSuite::parse_xml(&content)
         .unwrap_or_else(|e| panic!("[DFDLSchemas] Suite {} parse XML error: {:?}", name, e));
+    // Record relative suite path so upstream-defect scoping matches only this suite (`AUD-H09`).
+    suite.suite_path = Some(String::from(rel_path));
 
     // Execute all cases (empty filter) using the `.tdml` parent directory for relative imports/files.
     let report = TdmlRunner::run_suite_with_base_dir(&suite, "", path.parent());

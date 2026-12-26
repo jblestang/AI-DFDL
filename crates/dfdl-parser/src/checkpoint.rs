@@ -408,6 +408,34 @@ impl<'a> ParserEngine<'a> {
         Ok(())
     }
 
+    /// Rewinds `self.reader` to `cp` while enforcing `self.limits.max_backtrack_bytes` (`AUD-M05`).
+    ///
+    /// Always restores `self.reader` to `cp` before surfacing `ImplementationLimit` so parser
+    /// cursor state remains consistent on limit exhaustion.
+    #[inline]
+    pub(crate) fn rollback_reader_bounded(
+        &mut self,
+        cp: dfdl_core::io::traits::Checkpoint,
+    ) -> DFDLResult<()> {
+        let cur_bit = self.reader.position().0;
+        let target_bit = cp.bit_position.0;
+        let rewind_bytes = if cur_bit > target_bit {
+            cur_bit.saturating_sub(target_bit).div_ceil(8)
+        } else {
+            0
+        };
+        let _ = self.reader.rollback(cp);
+        if rewind_bytes > self.limits.max_backtrack_bytes {
+            let msg = alloc::format!(
+                "Implementation Limit: speculative lookahead rollback of {} bytes exceeds max_backtrack_bytes ({})",
+                rewind_bytes,
+                self.limits.max_backtrack_bytes
+            );
+            return Err(DFDLError::new(DFDLErrorKind::ImplementationLimit, &msg));
+        }
+        Ok(())
+    }
+
     /// Truncates validation diagnostics, dropped-error count, and runtime warnings back to `cp`.
     ///
     /// Restores `validation_errors_dropped` alongside `validation_errors.len()` so overflow

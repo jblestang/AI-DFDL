@@ -279,6 +279,8 @@ pub(super) enum UpstreamDefectKind {
 struct UpstreamDefect {
     /// Exact `name` attribute of the `<tdml:parserTestCase>` or `<tdml:unparserTestCase>`.
     test_name: &'static str,
+    /// Relative TDML suite path suffix required to match this upstream defect entry (`AUD-H09`).
+    suite_suffix: &'static str,
     /// Defect category governing which runner or round-trip branch handles the entry.
     kind: UpstreamDefectKind,
     /// Required diagnostic substring when matching an emitted `DFDLError` or
@@ -327,6 +329,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // verified by exact missing-schema substring to prevent masking real load bugs.
     UpstreamDefect {
         test_name: "indexLimit",
+        suite_suffix: "section23/dfdl_expressions/expressions.tdml",
         kind: UpstreamDefectKind::MissingFixture,
         error_substring: "Schema file 'csv_mod_hidden.dfdl.xsd' was not found",
         required_error_kind: None,
@@ -338,6 +341,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // predicate_03 asserts SDE while predicate_02 carries a copy-pasted infoset.
     UpstreamDefect {
         test_name: "predicate_02",
+        suite_suffix: "section23/dfdl_expressions/expressions.tdml",
         kind: UpstreamDefectKind::ExpectedSchemaError,
         error_substring: "General comparison operator '=' is not supported",
         required_error_kind: Some(DFDLErrorKind::SchemaDefinition),
@@ -348,6 +352,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // TDML fixture; guard checks exact bit consumption before leftover-data abort.
     UpstreamDefect {
         test_name: "alignmentPacked7BitASCII_02",
+        suite_suffix: "section11/content_framing_properties/ContentFramingProps.tdml",
         kind: UpstreamDefectKind::TruncatedTestInput,
         error_substring: "Consumed 13 bit(s)",
         required_error_kind: None,
@@ -358,6 +363,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // round-trip relaxes byte equality and requires identical re-parsed infoset.
     UpstreamDefect {
         test_name: "base64GzipLayers1",
+        suite_suffix: "layers/TestGzipFoldB64.tdml",
         kind: UpstreamDefectKind::NonDeterministicCodecOutput,
         error_substring: "",
         required_error_kind: None,
@@ -368,6 +374,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // instead of declaring `<tdml:errors>`, so DOCTYPE rejection is matched directly.
     UpstreamDefect {
         test_name: "infosetFileMustNotHaveDocType",
+        suite_suffix: "section00/general/disallowDocTypes.tdml",
         kind: UpstreamDefectKind::ExpectedInfosetXmlError,
         error_substring: "DOCTYPE",
         required_error_kind: None,
@@ -379,6 +386,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // the stale `+00:00` suffix to match sibling tests dateTime01..dateTime09.
     UpstreamDefect {
         test_name: "dateTimePattern02",
+        suite_suffix: "section05/simple_types/SimpleTypes.tdml",
         kind: UpstreamDefectKind::StaleExpectedInfoset,
         error_substring: "",
         required_error_kind: None,
@@ -389,6 +397,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // schema `noBitOrder` parses with inherited `mostSignificantBitFirst`.
     UpstreamDefect {
         test_name: "bitOrderDocument",
+        suite_suffix: "section05/simple_types/BitOrder.tdml",
         kind: UpstreamDefectKind::StaleExpectedInfoset,
         error_substring: "",
         required_error_kind: None,
@@ -399,6 +408,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // so MSB-first field extraction yields `<C>21</C><D>0</D>`.
     UpstreamDefect {
         test_name: "bitOrderChange",
+        suite_suffix: "section05/simple_types/BitOrder.tdml",
         kind: UpstreamDefectKind::StaleExpectedInfoset,
         error_substring: "",
         required_error_kind: None,
@@ -409,6 +419,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // `mostSignificantBitFirst` order rather than TDML document-level bitOrder.
     UpstreamDefect {
         test_name: "bitOrderTypeByte",
+        suite_suffix: "section05/simple_types/BitOrder.tdml",
         kind: UpstreamDefectKind::StaleExpectedInfoset,
         error_substring: "",
         required_error_kind: None,
@@ -419,6 +430,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // against UTC-zoned `dateTime2` with UTC implicit timezone evaluates to `false`.
     UpstreamDefect {
         test_name: "comparison_operators_46a",
+        suite_suffix: "section23/dfdl_expressions/expressions.tdml",
         kind: UpstreamDefectKind::StaleExpectedInfoset,
         error_substring: "",
         required_error_kind: None,
@@ -429,6 +441,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // by removing the spurious `+00:00` timezone on zoneless `xs:date`.
     UpstreamDefect {
         test_name: "date_constructor_02a",
+        suite_suffix: "section23/dfdl_functions/Functions.tdml",
         kind: UpstreamDefectKind::StaleExpectedInfoset,
         error_substring: "",
         required_error_kind: None,
@@ -439,6 +452,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // XSD 1.0 sub-millisecond fractional digits (`AUD-H19`).
     UpstreamDefect {
         test_name: "xsDateTime_constructor_03",
+        suite_suffix: "section23/dfdl_functions/Functions.tdml",
         kind: UpstreamDefectKind::StaleExpectedInfoset,
         error_substring: "",
         required_error_kind: None,
@@ -449,6 +463,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // (`12:30:34.123000+00:00`) rather than full XSD sub-millisecond digits (`AUD-H19`).
     UpstreamDefect {
         test_name: "xsDateTime_constructor_06",
+        suite_suffix: "section23/dfdl_functions/Functions.tdml",
         kind: UpstreamDefectKind::DaffodilMillisDateTimeFixture,
         error_substring: "",
         required_error_kind: None,
@@ -459,6 +474,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // converts `fn:exactly-one` integer result `1` to canonical boolean `true`.
     UpstreamDefect {
         test_name: "exactly_one_01",
+        suite_suffix: "section23/dfdl_functions/Functions.tdml",
         kind: UpstreamDefectKind::StaleExpectedInfoset,
         error_substring: "",
         required_error_kind: None,
@@ -469,6 +485,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // `-50 + 60 = 10` identical to passing `nonNeg_constructor_02`.
     UpstreamDefect {
         test_name: "nonNeg_constructor_02a",
+        suite_suffix: "section23/dfdl_functions/Functions.tdml",
         kind: UpstreamDefectKind::UpstreamDisabledPositive,
         error_substring: "",
         required_error_kind: None,
@@ -480,6 +497,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // triggers compile-time SDE rather than runtime count `3`.
     UpstreamDefect {
         test_name: "more_count_0",
+        suite_suffix: "section23/dfdl_functions/Functions.tdml",
         kind: UpstreamDefectKind::ExpectedSchemaError,
         error_substring: "fn:count must be an array",
         required_error_kind: Some(DFDLErrorKind::SchemaDefinition),
@@ -490,6 +508,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // rule and must fail schema compilation with SDE.
     UpstreamDefect {
         test_name: "more_count_1",
+        suite_suffix: "section23/dfdl_functions/Functions.tdml",
         kind: UpstreamDefectKind::ExpectedSchemaError,
         error_substring: "fn:count must be an array",
         required_error_kind: Some(DFDLErrorKind::SchemaDefinition),
@@ -500,6 +519,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // schema compilation rejects scalar `fn:count` before runtime assertion runs.
     UpstreamDefect {
         test_name: "more_count_1b_2",
+        suite_suffix: "section23/dfdl_functions/Functions.tdml",
         kind: UpstreamDefectKind::ExpectedSchemaError,
         error_substring: "fn:count must be an array",
         required_error_kind: Some(DFDLErrorKind::SchemaDefinition),
@@ -510,6 +530,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // with SDE consistent with `count_03`.
     UpstreamDefect {
         test_name: "more_count_2",
+        suite_suffix: "section23/dfdl_functions/Functions.tdml",
         kind: UpstreamDefectKind::ExpectedSchemaError,
         error_substring: "fn:count must be an array",
         required_error_kind: Some(DFDLErrorKind::SchemaDefinition),
@@ -520,6 +541,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // branch element; compiler emits SDE as verified by `choice_with_inputvaluecalc`.
     UpstreamDefect {
         test_name: "exactly_one_05",
+        suite_suffix: "section23/dfdl_functions/Functions.tdml",
         kind: UpstreamDefectKind::ExpectedSchemaError,
         error_substring: "cannot have the dfdl:inputValueCalc property",
         required_error_kind: Some(DFDLErrorKind::SchemaDefinition),
@@ -530,6 +552,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // the exact `SchemaDefinition` diagnostic.
     UpstreamDefect {
         test_name: "exactly_one_06",
+        suite_suffix: "section23/dfdl_functions/Functions.tdml",
         kind: UpstreamDefectKind::ExpectedSchemaError,
         error_substring: "cannot have the dfdl:inputValueCalc property",
         required_error_kind: Some(DFDLErrorKind::SchemaDefinition),
@@ -540,6 +563,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // requires SDE per passing `ComplexTypeWithHiddenGroupRefSequence1`.
     UpstreamDefect {
         test_name: "local_name_07",
+        suite_suffix: "section23/dfdl_functions/Functions.tdml",
         kind: UpstreamDefectKind::ExpectedSchemaError,
         error_substring: "hiddenGroupRef as its model group",
         required_error_kind: Some(DFDLErrorKind::SchemaDefinition),
@@ -550,6 +574,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // and copy-pastes `<exactly-one03>` instead of expecting the simple-value SDE.
     UpstreamDefect {
         test_name: "exactly_one_07",
+        suite_suffix: "section23/dfdl_functions/Functions.tdml",
         kind: UpstreamDefectKind::InvalidExpectedInfoset,
         error_substring: "does not have a simple value",
         required_error_kind: Some(DFDLErrorKind::SchemaDefinition),
@@ -561,6 +586,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // match exact missing-root SDE so real compilation errors are not masked.
     UpstreamDefect {
         test_name: "substringbefore_09",
+        suite_suffix: "section23/dfdl_functions/Functions.tdml",
         kind: UpstreamDefectKind::MissingRootElement,
         error_substring: "No global element found matching root 'e_substringbefore8'",
         required_error_kind: Some(DFDLErrorKind::SchemaDefinition),
@@ -571,6 +597,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // the exact missing-root SDE before marking `Xfailed`.
     UpstreamDefect {
         test_name: "textNumberPattern_negativeIgnored01b",
+        suite_suffix: "section13/text_number_props/TextNumberProps.tdml",
         kind: UpstreamDefectKind::MissingRootElement,
         error_substring: "No global element found matching root 'tnp04b'",
         required_error_kind: Some(DFDLErrorKind::SchemaDefinition),
@@ -581,6 +608,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // leaving no expected XML tree to compare against after parsing.
     UpstreamDefect {
         test_name: "multifile_choice_02b",
+        suite_suffix: "section06/namespaces/namespaces.tdml",
         kind: UpstreamDefectKind::EmptyExpectedInfoset,
         error_substring: "",
         required_error_kind: None,
@@ -591,6 +619,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // External Java layer SPI negative test verifying JVM reflection type checks.
     UpstreamDefect {
         test_name: "testBadTypeInLayerCode1",
+        suite_suffix: "layers/TestLayers.tdml",
         kind: UpstreamDefectKind::JavaSpiLayer,
         error_substring: "Unsupported layer transform 'tl:stlBadTypeInLayerCode1'",
         required_error_kind: Some(DFDLErrorKind::SchemaDefinition),
@@ -600,6 +629,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // External Java layer SPI negative test verifying second reflection type-mismatch path.
     UpstreamDefect {
         test_name: "testBadTypeInLayerCode2",
+        suite_suffix: "layers/TestLayers.tdml",
         kind: UpstreamDefectKind::JavaSpiLayer,
         error_substring: "Unsupported layer transform 'tl:stlBadTypeInLayerCode2'",
         required_error_kind: Some(DFDLErrorKind::SchemaDefinition),
@@ -609,6 +639,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // External Java layer SPI negative test for missing `META-INF/services` entry.
     UpstreamDefect {
         test_name: "testBadNotInMETAINFServices",
+        suite_suffix: "layers/TestLayers.tdml",
         kind: UpstreamDefectKind::JavaSpiLayer,
         error_substring: "Unsupported layer transform 'tl:stlBadNotInMETAINFServices'",
         required_error_kind: Some(DFDLErrorKind::SchemaDefinition),
@@ -618,6 +649,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // External Java layer SPI negative test for missing setter method on layer class.
     UpstreamDefect {
         test_name: "testBadMissingSetter",
+        suite_suffix: "layers/TestLayers.tdml",
         kind: UpstreamDefectKind::JavaSpiLayer,
         error_substring: "Unsupported layer transform 'tl:stlBadMissingSetter'",
         required_error_kind: Some(DFDLErrorKind::SchemaDefinition),
@@ -627,6 +659,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // External Java layer SPI negative test for invalid setter parameter signature.
     UpstreamDefect {
         test_name: "testBadMissingSetterArg",
+        suite_suffix: "layers/TestLayers.tdml",
         kind: UpstreamDefectKind::JavaSpiLayer,
         error_substring: "Unsupported layer transform 'tl:stlBadMissingSetterArg'",
         required_error_kind: Some(DFDLErrorKind::SchemaDefinition),
@@ -636,6 +669,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // External Java layer SPI negative test for missing getter method on layer class.
     UpstreamDefect {
         test_name: "testBadMissingGetter",
+        suite_suffix: "layers/TestLayers.tdml",
         kind: UpstreamDefectKind::JavaSpiLayer,
         error_substring: "Unsupported layer transform 'tl:stlBadMissingGetter'",
         required_error_kind: Some(DFDLErrorKind::SchemaDefinition),
@@ -645,6 +679,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // External Java layer SPI negative test for missing setter layer variable.
     UpstreamDefect {
         test_name: "testBadMissingSetterVar",
+        suite_suffix: "layers/TestLayers.tdml",
         kind: UpstreamDefectKind::JavaSpiLayer,
         error_substring: "Unsupported layer transform 'tl1:stlBadMissingSetterVar'",
         required_error_kind: Some(DFDLErrorKind::SchemaDefinition),
@@ -654,6 +689,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // External Java layer SPI negative test for missing getter layer variable.
     UpstreamDefect {
         test_name: "testBadMissingGetterVar",
+        suite_suffix: "layers/TestLayers.tdml",
         kind: UpstreamDefectKind::JavaSpiLayer,
         error_substring: "Unsupported layer transform 'tl2:stlBadMissingGetterVar'",
         required_error_kind: Some(DFDLErrorKind::SchemaDefinition),
@@ -663,6 +699,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // External Java layer SPI negative test for missing zero-arg Java constructor.
     UpstreamDefect {
         test_name: "testBadMissingDefaultConstructor",
+        suite_suffix: "layers/TestLayers.tdml",
         kind: UpstreamDefectKind::JavaSpiLayer,
         error_substring: "Unsupported layer transform 'tl:stlBadMissingDefaultConstructor'",
         required_error_kind: Some(DFDLErrorKind::SchemaDefinition),
@@ -672,6 +709,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // External Java layer SPI negative test when class does not extend `Layer`.
     UpstreamDefect {
         test_name: "testBadNotALayer",
+        suite_suffix: "layers/TestLayers.tdml",
         kind: UpstreamDefectKind::JavaSpiLayer,
         error_substring: "Unsupported layer transform 'tl:stlBadNotALayer'",
         required_error_kind: Some(DFDLErrorKind::SchemaDefinition),
@@ -682,6 +720,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // parsed infoset still undergoes full structural comparison.
     UpstreamDefect {
         test_name: "stringAsXml_01_a",
+        suite_suffix: "infoset/stringAsXML.tdml",
         kind: UpstreamDefectKind::CustomSpiValidator,
         error_substring: "",
         required_error_kind: None,
@@ -690,6 +729,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     },
     UpstreamDefect {
         test_name: "stringAsXml_10",
+        suite_suffix: "infoset/stringAsXML.tdml",
         kind: UpstreamDefectKind::CustomSpiValidator,
         error_substring: "",
         required_error_kind: None,
@@ -698,6 +738,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     },
     UpstreamDefect {
         test_name: "stringAsXml_11",
+        suite_suffix: "infoset/stringAsXML.tdml",
         kind: UpstreamDefectKind::CustomSpiValidator,
         error_substring: "",
         required_error_kind: None,
@@ -707,6 +748,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // Daffodil/ICU `XMLGregorianCalendar` drops sub-millisecond digits (DAFFODIL-3086).
     UpstreamDefect {
         test_name: "datetimemicroseconds_01",
+        suite_suffix: "section23/dfdl_functions/Functions.tdml",
         kind: UpstreamDefectKind::DaffodilMillisDateTimeFixture,
         error_substring: "",
         required_error_kind: None,
@@ -715,6 +757,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     },
     UpstreamDefect {
         test_name: "datetimemicroseconds_02",
+        suite_suffix: "section23/dfdl_functions/Functions.tdml",
         kind: UpstreamDefectKind::DaffodilMillisDateTimeFixture,
         error_substring: "",
         required_error_kind: None,
@@ -723,6 +766,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     },
     UpstreamDefect {
         test_name: "timeBinBCD2",
+        suite_suffix: "section05/simple_types/SimpleTypes.tdml",
         kind: UpstreamDefectKind::DaffodilMillisDateTimeFixture,
         error_substring: "",
         required_error_kind: None,
@@ -731,6 +775,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     },
     UpstreamDefect {
         test_name: "timeFractionalSeconds01",
+        suite_suffix: "section05/simple_types/SimpleTypes.tdml",
         kind: UpstreamDefectKind::DaffodilMillisDateTimeFixture,
         error_substring: "",
         required_error_kind: None,
@@ -739,6 +784,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     },
     UpstreamDefect {
         test_name: "millisecondAccuracy2",
+        suite_suffix: "section05/simple_types/SimpleTypes.tdml",
         kind: UpstreamDefectKind::DaffodilMillisDateTimeFixture,
         error_substring: "",
         required_error_kind: None,
@@ -747,6 +793,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     },
     UpstreamDefect {
         test_name: "millisecondAccuracy5",
+        suite_suffix: "section05/simple_types/SimpleTypes.tdml",
         kind: UpstreamDefectKind::DaffodilMillisDateTimeFixture,
         error_substring: "",
         required_error_kind: None,
@@ -755,16 +802,27 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     },
     UpstreamDefect {
         test_name: "syslog_5424_example_02",
+        suite_suffix: "Syslog/src/test/resources/com/owlcyberdefense/syslog/testsSolarwinds.tdml",
         kind: UpstreamDefectKind::DaffodilMillisDateTimeFixture,
         error_substring: "",
         required_error_kind: None,
         override_expected_xml: None,
         _rationale: "Upstream Syslog-Solarwinds twoPass fixture uses '.SSS' pattern expecting DAFFODIL-3086 millisecond truncation of '.000003'",
     },
+    UpstreamDefect {
+        test_name: "syslog_5424_example_02",
+        suite_suffix: "Syslog/src/test/resources/com/owlcyberdefense/syslog/testsSyslog.tdml",
+        kind: UpstreamDefectKind::DaffodilMillisDateTimeFixture,
+        error_substring: "",
+        required_error_kind: None,
+        override_expected_xml: None,
+        _rationale: "Upstream Syslog twoPass fixture uses '.SSS' pattern expecting DAFFODIL-3086 millisecond truncation of '.000003'",
+    },
     // --- Upstream Diagnostic Typos & Truncated Expectation Strings ---
     // Expects correct calendar-pattern SDE while bypassing upstream `'calendarPatttern'` typo.
     UpstreamDefect {
         test_name: "dateEpochFillIn2",
+        suite_suffix: "section05/simple_types/SimpleTypes.tdml",
         kind: UpstreamDefectKind::UpstreamTypo,
         error_substring: "dfdl:calendarPattern contains no pattern letters",
         required_error_kind: Some(DFDLErrorKind::SchemaDefinition),
@@ -774,6 +832,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // Expects correct calendar-pattern SDE while bypassing upstream `'calendarPatttern'` typo.
     UpstreamDefect {
         test_name: "epochFillIn2",
+        suite_suffix: "section05/simple_types/SimpleTypes.tdml",
         kind: UpstreamDefectKind::UpstreamTypo,
         error_substring: "dfdl:calendarPattern contains no pattern letters",
         required_error_kind: Some(DFDLErrorKind::SchemaDefinition),
@@ -783,6 +842,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // Expects correct calendar-pattern SDE while bypassing upstream `'calendarPatttern'` typo.
     UpstreamDefect {
         test_name: "epochFillIn3",
+        suite_suffix: "section05/simple_types/SimpleTypes.tdml",
         kind: UpstreamDefectKind::UpstreamTypo,
         error_substring: "dfdl:calendarPattern contains no pattern letters",
         required_error_kind: Some(DFDLErrorKind::SchemaDefinition),
@@ -793,6 +853,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // than upstream's truncated `'FFFFFFG'` substring.
     UpstreamDefect {
         test_name: "dfdlULong_constructor_11",
+        suite_suffix: "section23/dfdl_functions/Functions.tdml",
         kind: UpstreamDefectKind::UpstreamTypo,
         error_substring: "Cannot convert to type unsignedLong: For input string: \"FFFFFFFFFFFFFFFG\"",
         required_error_kind: Some(DFDLErrorKind::SchemaDefinition),
@@ -803,6 +864,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // SDE instead of reaching the intended delimited-element parse test.
     UpstreamDefect {
         test_name: "indexOutOfBounds_01",
+        suite_suffix: "section06/namespaces/namespaces.tdml",
         kind: UpstreamDefectKind::ExpectedSchemaError,
         error_substring: "terminating delimiter does not have the same encoding as the content preceding it",
         required_error_kind: Some(DFDLErrorKind::SchemaDefinition),
@@ -813,6 +875,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // literal placeholder typo `'Schema Definition Warning Palceholder'`.
     UpstreamDefect {
         test_name: "alignmentOptionalElem03",
+        suite_suffix: "section12/aligned_data/Aligned_Data.tdml",
         kind: UpstreamDefectKind::UpstreamTypo,
         error_substring: "Schema Definition Warning",
         required_error_kind: None,
@@ -824,6 +887,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // consistent with all 5 sibling `whiteSpaceDuringLengthExceeded*` tests.
     UpstreamDefect {
         test_name: "whiteSpaceDuringLengthExceededShort",
+        suite_suffix: "section05/simple_types/SimpleTypes.tdml",
         kind: UpstreamDefectKind::ExpectedParseError,
         error_substring: "Unable to parse xs:short from text: 11 11",
         required_error_kind: Some(DFDLErrorKind::Parse),
@@ -834,6 +898,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // (`Parse`) so enclosing Points of Uncertainty can backtrack, not a Runtime SDE.
     UpstreamDefect {
         test_name: "pl_check_prefix_facets_before_use5",
+        suite_suffix: "section12/lengthKind/PrefixedTests.tdml",
         kind: UpstreamDefectKind::ExpectedParseError,
         error_substring: "after dfdl:prefixIncludesPrefixLength adjustment is negative (-1), must be non-negative",
         required_error_kind: Some(DFDLErrorKind::Parse),
@@ -844,6 +909,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // round-trip verifies gzip layer decompresses back to identical infoset.
     UpstreamDefect {
         test_name: "gzipLayer1",
+        suite_suffix: "layers/TestGzipFoldB64.tdml",
         kind: UpstreamDefectKind::NonDeterministicCodecOutput,
         error_substring: "",
         required_error_kind: None,
@@ -854,6 +920,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // width (`p00000099`), requiring `twoPass` round-trip on 3-char input `'y99'`.
     UpstreamDefect {
         test_name: "zoned_vpattern_04",
+        suite_suffix: "section13/zoned/pv.tdml",
         kind: UpstreamDefectKind::RequiresTwoPassRoundTrip,
         error_substring: "",
         required_error_kind: None,
@@ -864,6 +931,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // unparses to canonical 9-char zoned width under DFDL §13.6.
     UpstreamDefect {
         test_name: "zoned_vpattern_05",
+        suite_suffix: "section13/zoned/pv.tdml",
         kind: UpstreamDefectKind::RequiresTwoPassRoundTrip,
         error_substring: "",
         required_error_kind: None,
@@ -874,6 +942,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // does not lexically scope onto child simple elements, so `'Infinity'` fails.
     UpstreamDefect {
         test_name: "infnanCaseInsensitive",
+        suite_suffix: "section13/text_number_props/TextNumberProps.tdml",
         kind: UpstreamDefectKind::InvalidExpectedInfoset,
         error_substring: "Unable to parse xs:double from text: 'Infinity'",
         required_error_kind: Some(DFDLErrorKind::Parse),
@@ -884,6 +953,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // for lowercase input parsed under `ignoreCase='yes'`, requiring `twoPass`.
     UpstreamDefect {
         test_name: "delims_ignorecase_02",
+        suite_suffix: "section12/delimiter_properties/DelimiterProperties.tdml",
         kind: UpstreamDefectKind::RequiresTwoPassRoundTrip,
         error_substring: "",
         required_error_kind: None,
@@ -894,6 +964,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // `%NL;` on `'1,2,3,4,5,6'`; match exact missing-delimiter parse failure.
     UpstreamDefect {
         test_name: "NumSeq_10",
+        suite_suffix: "section12/lengthKind/DelimitedTests.tdml",
         kind: UpstreamDefectKind::TruncatedTestInput,
         error_substring: "Delimiter not found! Was looking for (%NL;) but found \"end of input\"",
         required_error_kind: Some(DFDLErrorKind::Parse),
@@ -904,6 +975,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // Daffodil's non-conformant `Double` (DAFFODIL-2192); requires explicit cast.
     UpstreamDefect {
         test_name: "div24",
+        suite_suffix: "section23/dfdl_expressions/expressions.tdml",
         kind: UpstreamDefectKind::ExpectedSchemaError,
         error_substring: "The expression result type 'Decimal' must be manually cast to 'Float'",
         required_error_kind: Some(DFDLErrorKind::SchemaDefinition),
@@ -914,6 +986,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // `xs:decimal`, conflicting with the other `if` branch's `xs:string` type.
     UpstreamDefect {
         test_name: "if_expression_type_06",
+        suite_suffix: "section23/dfdl_expressions/expressions2.tdml",
         kind: UpstreamDefectKind::ExpectedSchemaError,
         error_substring: "If-expression branches must have similar types: Decimal vs String",
         required_error_kind: Some(DFDLErrorKind::SchemaDefinition),
@@ -924,6 +997,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // producing canonical text that matches via `twoPass` round-trip.
     UpstreamDefect {
         test_name: "pl_text_string_pl_txt_bytes",
+        suite_suffix: "section12/lengthKind/PrefixedTests.tdml",
         kind: UpstreamDefectKind::RequiresTwoPassRoundTrip,
         error_substring: "",
         required_error_kind: None,
@@ -934,6 +1008,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // unparse succeeds as hex `'7fffffffffffffff'`, while re-parse fails range check.
     UpstreamDefect {
         test_name: "non_base_10_unparse_out_of_range",
+        suite_suffix: "section13/text_number_props/TextStandardBase.tdml",
         kind: UpstreamDefectKind::UnparsableOutOfRangeFixture,
         error_substring: "",
         required_error_kind: None,
@@ -944,6 +1019,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // `<tdml:validationErrors>` to verify Scala `intercept[TDMLException]`.
     UpstreamDefect {
         test_name: "choice_errorNotSuppressed_validationErrorCheck",
+        suite_suffix: "section02/validation_errors/Validation.tdml",
         kind: UpstreamDefectKind::ExpectedRunnerSelfTestFailure,
         error_substring: "DUMMYERROR",
         required_error_kind: None,
@@ -954,6 +1030,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // round-trip bypasses strict namespace comparison as upstream `checkNamespaces=false` does.
     UpstreamDefect {
         test_name: "importWithOverlappingNSPrefixes2",
+        suite_suffix: "section06/namespaces/multiFile.tdml",
         kind: UpstreamDefectKind::UpstreamFixtureNamespaceMismatch,
         error_substring: "",
         required_error_kind: None,
@@ -964,6 +1041,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // sibling `d1`, so static path validation rightly emits an SDE.
     UpstreamDefect {
         test_name: "multiple_axis_01",
+        suite_suffix: "section23/dfdl_expressions/expressions.tdml",
         kind: UpstreamDefectKind::ExpectedSchemaError,
         error_substring: "parent::ex:d1 does not match parent element 'c2'",
         required_error_kind: Some(DFDLErrorKind::SchemaDefinition),
@@ -974,6 +1052,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // upstream TDML expects unsigned `0.0`.
     UpstreamDefect {
         test_name: "xPathFunc_round_14",
+        suite_suffix: "section23/dfdl_functions/Functions.tdml",
         kind: UpstreamDefectKind::UpstreamNegativeZeroRoundFixture,
         error_substring: "",
         required_error_kind: None,
@@ -983,6 +1062,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // XPath 2.0 `fn:round(-0.0)` preserves `-0.0`, whereas upstream TDML asserts `0.0`.
     UpstreamDefect {
         test_name: "xPathFunc_round_15",
+        suite_suffix: "section23/dfdl_functions/Functions.tdml",
         kind: UpstreamDefectKind::UpstreamNegativeZeroRoundFixture,
         error_substring: "",
         required_error_kind: None,
@@ -993,6 +1073,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // violating DFDL 1.0 §12.3.1 delimiter-encoding consistency.
     UpstreamDefect {
         test_name: "unparseRuntimeCalendarLanguageOVCCacheCheck",
+        suite_suffix: "section05/simple_types/RuntimeCalendarLanguage.tdml",
         kind: UpstreamDefectKind::UpstreamDelimiterEncodingMismatch,
         error_substring: "",
         required_error_kind: None,
@@ -1003,6 +1084,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // initiators/terminators during unparse (`John,,Doe`), verified via `twoPass`.
     UpstreamDefect {
         test_name: "test_sep_evdp_1",
+        suite_suffix: "usertests/SepTests.tdml",
         kind: UpstreamDefectKind::RequiresTwoPassRoundTrip,
         error_substring: "",
         required_error_kind: None,
@@ -1013,6 +1095,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // Daffodil's false `emptyValueDelimiterPolicyWarning` (`AUD-F07`).
     UpstreamDefect {
         test_name: "test_sep_evdp_1",
+        suite_suffix: "usertests/SepTests.tdml",
         kind: UpstreamDefectKind::DaffodilLimitationWarning,
         error_substring: "",
         required_error_kind: None,
@@ -1023,6 +1106,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // in 2026 the sliding 100-year window is 2020..=2119, so `45` resolves to `2045-03-22` (`AUD-F10b`).
     UpstreamDefect {
         test_name: "dateCalendarCenturyStart",
+        suite_suffix: "section05/simple_types/SimpleTypes.tdml",
         kind: UpstreamDefectKind::StaleExpectedInfoset,
         error_substring: "",
         required_error_kind: None,
@@ -1034,6 +1118,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // expects its own NYI message ("not implemented").
     UpstreamDefect {
         test_name: "TestEndOfParentNYIComplexTypes",
+        suite_suffix: "section12/lengthKind/EndOfParentTests.tdml",
         kind: UpstreamDefectKind::ExpectedSchemaError,
         error_substring: "endOfParent",
         required_error_kind: Some(DFDLErrorKind::SchemaDefinition),
@@ -1042,6 +1127,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     },
     UpstreamDefect {
         test_name: "TestEndOfParentNYISimpleTypes",
+        suite_suffix: "section12/lengthKind/EndOfParentTests.tdml",
         kind: UpstreamDefectKind::ExpectedSchemaError,
         error_substring: "endOfParent",
         required_error_kind: Some(DFDLErrorKind::SchemaDefinition),
@@ -1052,6 +1138,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // byte `0x80` instead of substituting U+FFFD as unimplemented Daffodil does.
     UpstreamDefect {
         test_name: "encodingErrorPolicyError",
+        suite_suffix: "section00/general/tunables.tdml",
         kind: UpstreamDefectKind::InvalidExpectedInfoset,
         error_substring: "Left over data. Consumed 32 bit(s) with 8 bit(s) remaining",
         required_error_kind: Some(DFDLErrorKind::Parse),
@@ -1062,6 +1149,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // with `escapeEscapeCharacter` (`$`).
     UpstreamDefect {
         test_name: "scenario2_11_req_term",
+        suite_suffix: "section07/escapeScheme/escapeScenarios.tdml",
         kind: UpstreamDefectKind::ExpectedSchemaError,
         error_substring: "dfdl:terminator and dfdl:separator may not begin with",
         required_error_kind: Some(DFDLErrorKind::SchemaDefinition),
@@ -1071,6 +1159,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // Companion test on `es2-2` sharing the invalid `terminator='$;'` / `escapeEscapeCharacter='$'` pair.
     UpstreamDefect {
         test_name: "scenario2_14_req_term",
+        suite_suffix: "section07/escapeScheme/escapeScenarios.tdml",
         kind: UpstreamDefectKind::ExpectedSchemaError,
         error_substring: "dfdl:terminator and dfdl:separator may not begin with",
         required_error_kind: Some(DFDLErrorKind::SchemaDefinition),
@@ -1081,6 +1170,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // with `escapeCharacter` (`/`).
     UpstreamDefect {
         test_name: "scenario4_7_req_term",
+        suite_suffix: "section07/escapeScheme/escapeScenarios.tdml",
         kind: UpstreamDefectKind::ExpectedSchemaError,
         error_substring: "dfdl:terminator and dfdl:separator may not begin with",
         required_error_kind: Some(DFDLErrorKind::SchemaDefinition),
@@ -1090,6 +1180,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // Companion test on `es4-2` sharing `terminator='/;'` starting with `escapeCharacter='/'`.
     UpstreamDefect {
         test_name: "scenario4_9_req_term",
+        suite_suffix: "section07/escapeScheme/escapeScenarios.tdml",
         kind: UpstreamDefectKind::ExpectedSchemaError,
         error_substring: "dfdl:terminator and dfdl:separator may not begin with",
         required_error_kind: Some(DFDLErrorKind::SchemaDefinition),
@@ -1099,6 +1190,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // Companion test on `es4-2` sharing `terminator='/;'` starting with `escapeCharacter='/'`.
     UpstreamDefect {
         test_name: "scenario4_10_req_term",
+        suite_suffix: "section07/escapeScheme/escapeScenarios.tdml",
         kind: UpstreamDefectKind::ExpectedSchemaError,
         error_substring: "dfdl:terminator and dfdl:separator may not begin with",
         required_error_kind: Some(DFDLErrorKind::SchemaDefinition),
@@ -1108,6 +1200,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // Companion test on `es4-2` sharing `terminator='/;'` starting with `escapeCharacter='/'`.
     UpstreamDefect {
         test_name: "scenario4_12_req_term",
+        suite_suffix: "section07/escapeScheme/escapeScenarios.tdml",
         kind: UpstreamDefectKind::ExpectedSchemaError,
         error_substring: "dfdl:terminator and dfdl:separator may not begin with",
         required_error_kind: Some(DFDLErrorKind::SchemaDefinition),
@@ -1118,6 +1211,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     // error; verified strictly against computed `<ivc_26>5.0</ivc_26>`.
     UpstreamDefect {
         test_name: "InputValueCalc_global_elem",
+        suite_suffix: "section17/calc_value_properties/inputValueCalc.tdml",
         kind: UpstreamDefectKind::UpstreamDisabledPositive,
         error_substring: "",
         required_error_kind: None,
@@ -1126,16 +1220,35 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
     },
 ];
 
+/// Returns `true` when `suite_path` ends with `entry_suffix` (normalizing `\` to `/`).
+///
+/// Requires `Some(...)` so custom/standalone test suites with colliding `test_name`
+/// values can never inherit upstream Apache Daffodil XFail rules (`AUD-H09`).
+fn suite_matches(entry_suffix: &str, suite_path: Option<&str>) -> bool {
+    let Some(path) = suite_path else {
+        return false;
+    };
+    if path.ends_with(entry_suffix) {
+        return true;
+    }
+    if path.contains('\\') {
+        let normalized = path.replace('\\', "/");
+        return normalized.ends_with(entry_suffix);
+    }
+    false
+}
+
 /// Looks up a replacement expected infoset for a test disabled or given a
 /// placeholder error upstream despite being valid under DFDL 1.0.
 ///
 /// # Arguments
 ///
 /// * `test_name` - Name of the TDML test case being executed.
+/// * `suite_path` - Suite path used to scope upstream defect entries (`AUD-H09`).
 ///
 /// # Returns
 ///
-/// `Some(xml)` if `test_name` is registered with
+/// `Some(xml)` if `test_name` in `suite_path` is registered with
 /// `UpstreamDefectKind::UpstreamDisabledPositive` and carries an
 /// `override_expected_xml`; otherwise `None`.
 ///
@@ -1143,11 +1256,15 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
 ///
 /// - [DFDL 1.0 §22](https://daffodil.apache.org/docs/dfdl/#_Toc62570232)
 /// - [Apache Daffodil TDML](https://daffodil.apache.org/tdml/)
-pub(super) fn find_upstream_positive_override(test_name: &str) -> Option<&'static str> {
+pub(super) fn find_upstream_positive_override(
+    test_name: &str,
+    suite_path: Option<&str>,
+) -> Option<&'static str> {
     // Scan the declarative registry for a matching disabled-positive override.
     UPSTREAM_TDML_DEFECTS.iter().find_map(|entry| {
-        // Only entries marked `UpstreamDisabledPositive` supply replacement positive XML.
+        // Only entries marked `UpstreamDisabledPositive` in the matching suite apply.
         if entry.test_name == test_name
+            && suite_matches(entry.suite_suffix, suite_path)
             && entry.kind == UpstreamDefectKind::UpstreamDisabledPositive
         {
             entry.override_expected_xml
@@ -1163,10 +1280,11 @@ pub(super) fn find_upstream_positive_override(test_name: &str) -> Option<&'stati
 /// # Arguments
 ///
 /// * `test_name` - Name of the TDML test case being verified.
+/// * `suite_path` - Suite path used to scope upstream defect entries (`AUD-H09`).
 ///
 /// # Returns
 ///
-/// `Some(xml)` if `test_name` is registered with
+/// `Some(xml)` if `test_name` in `suite_path` is registered with
 /// `UpstreamDefectKind::StaleExpectedInfoset` and carries an
 /// `override_expected_xml`; otherwise `None`.
 ///
@@ -1174,11 +1292,17 @@ pub(super) fn find_upstream_positive_override(test_name: &str) -> Option<&'stati
 ///
 /// - [DFDL 1.0 §22](https://daffodil.apache.org/docs/dfdl/#_Toc62570232)
 /// - [Apache Daffodil TDML](https://daffodil.apache.org/tdml/)
-pub(super) fn find_stale_expected_infoset(test_name: &str) -> Option<&'static str> {
+pub(super) fn find_stale_expected_infoset(
+    test_name: &str,
+    suite_path: Option<&str>,
+) -> Option<&'static str> {
     // Scan the declarative registry for a stale-infoset replacement string.
     UPSTREAM_TDML_DEFECTS.iter().find_map(|entry| {
-        // Return the spec-compliant infoset XML only for `StaleExpectedInfoset` entries.
-        if entry.test_name == test_name && entry.kind == UpstreamDefectKind::StaleExpectedInfoset {
+        // Return the spec-compliant infoset XML only for matching suite + `StaleExpectedInfoset`.
+        if entry.test_name == test_name
+            && suite_matches(entry.suite_suffix, suite_path)
+            && entry.kind == UpstreamDefectKind::StaleExpectedInfoset
+        {
             entry.override_expected_xml
         } else {
             None
@@ -1186,7 +1310,7 @@ pub(super) fn find_stale_expected_infoset(test_name: &str) -> Option<&'static st
     })
 }
 
-/// Returns `true` if `test_name` is registered under the specified `defect_kind`.
+/// Returns `true` if `test_name` in `suite_path` is registered under `defect_kind`.
 ///
 /// Used when no `DFDLError` instance is involved (for example, round-trip mode
 /// downgrades, namespace-check bypasses, or expected warning typo checks).
@@ -1194,34 +1318,41 @@ pub(super) fn find_stale_expected_infoset(test_name: &str) -> Option<&'static st
 /// # Arguments
 ///
 /// * `test_name` - Name of the TDML test case.
+/// * `suite_path` - Suite path used to scope upstream defect entries (`AUD-H09`).
 /// * `defect_kind` - Defect classification to query.
 ///
 /// # Returns
 ///
-/// `true` if any entry in `UPSTREAM_TDML_DEFECTS` matches both `test_name` and
-/// `defect_kind`.
+/// `true` if any entry in `UPSTREAM_TDML_DEFECTS` matches `test_name`,
+/// `suite_path`, and `defect_kind`.
 ///
 /// # Normative References
 ///
 /// - [DFDL 1.0 §22](https://daffodil.apache.org/docs/dfdl/#_Toc62570232)
 /// - [Apache Daffodil TDML](https://daffodil.apache.org/tdml/)
-pub(super) fn is_upstream_defect(test_name: &str, defect_kind: UpstreamDefectKind) -> bool {
-    // Check whether any registry record pairs this test name with `defect_kind`.
-    UPSTREAM_TDML_DEFECTS
-        .iter()
-        .any(|entry| entry.test_name == test_name && entry.kind == defect_kind)
+pub(super) fn is_upstream_defect(
+    test_name: &str,
+    suite_path: Option<&str>,
+    defect_kind: UpstreamDefectKind,
+) -> bool {
+    // Check whether any registry record pairs this suite + test name with `defect_kind`.
+    UPSTREAM_TDML_DEFECTS.iter().any(|entry| {
+        entry.test_name == test_name
+            && suite_matches(entry.suite_suffix, suite_path)
+            && entry.kind == defect_kind
+    })
 }
 
 /// Checks whether a concrete `DFDLError` matches a registered upstream defect
-/// of the given `defect_kind` for `test_name`.
+/// of the given `defect_kind` for `test_name` inside `suite_path`.
 ///
-/// Enforces both the optional `required_error_kind` guard and the
-/// `error_substring` check so an `Xfailed` entry only accepts the exact
-/// expected failure and never masks an unrelated bug.
+/// Enforces suite scoping, optional `required_error_kind`, and `error_substring`
+/// so an `Xfailed` entry only accepts the exact expected failure in its own suite.
 ///
 /// # Arguments
 ///
 /// * `test_name` - Name of the TDML test case.
+/// * `suite_path` - Suite path used to scope upstream defect entries (`AUD-H09`).
 /// * `defect_kind` - Expected defect category for this execution phase.
 /// * `err` - Concrete `DFDLError` returned by compilation, parsing, or unparsing.
 ///
@@ -1237,13 +1368,17 @@ pub(super) fn is_upstream_defect(test_name: &str, defect_kind: UpstreamDefectKin
 /// - [Apache Daffodil TDML](https://daffodil.apache.org/tdml/)
 pub(super) fn matches_upstream_defect(
     test_name: &str,
+    suite_path: Option<&str>,
     defect_kind: UpstreamDefectKind,
     err: &DFDLError,
 ) -> bool {
-    // Verify each candidate entry matching `test_name` and `defect_kind`.
+    // Verify each candidate entry matching `test_name`, `suite_path`, and `defect_kind`.
     UPSTREAM_TDML_DEFECTS.iter().any(|entry| {
-        // Fast-skip entries for other test cases or defect classifications.
-        if entry.test_name != test_name || entry.kind != defect_kind {
+        // Fast-skip entries for other test cases, suites, or defect classifications.
+        if entry.test_name != test_name
+            || !suite_matches(entry.suite_suffix, suite_path)
+            || entry.kind != defect_kind
+        {
             return false;
         }
         // Reject the match if the entry requires a stricter `DFDLErrorKind`.
@@ -1266,12 +1401,13 @@ pub(super) fn matches_upstream_defect(
 /// # Arguments
 ///
 /// * `test_name` - Name of the TDML test case.
+/// * `suite_path` - Suite path used to scope upstream defect entries (`AUD-H09`).
 /// * `expected_validation_errors` - Substrings extracted from `<tdml:validationErrors>`.
 ///
 /// # Returns
 ///
 /// `true` if at least one entry in `expected_validation_errors` contains the
-/// registered sentinel `error_substring` for `test_name`.
+/// registered sentinel `error_substring` for `test_name` in `suite_path`.
 ///
 /// # Normative References
 ///
@@ -1279,16 +1415,72 @@ pub(super) fn matches_upstream_defect(
 /// - [Apache Daffodil TDML](https://daffodil.apache.org/tdml/)
 pub(super) fn is_runner_self_test_failure(
     test_name: &str,
+    suite_path: Option<&str>,
     expected_validation_errors: &[String],
 ) -> bool {
     // Match any declared validation error expectation against registered self-test sentinels.
     expected_validation_errors.iter().any(|e| {
-        // Require both matching `test_name` / `ExpectedRunnerSelfTestFailure` kind
+        // Require matching `test_name`, `suite_path`, `ExpectedRunnerSelfTestFailure` kind,
         // and containment of the sentinel error token.
         UPSTREAM_TDML_DEFECTS.iter().any(|d| {
             d.test_name == test_name
+                && suite_matches(d.suite_suffix, suite_path)
                 && d.kind == UpstreamDefectKind::ExpectedRunnerSelfTestFailure
                 && e.contains(d.error_substring)
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn upstream_defects_require_matching_suite_path() {
+        let sde = DFDLError::new_static(
+            DFDLErrorKind::SchemaDefinition,
+            "General comparison operator '=' is not supported",
+        );
+        // Same test_name without suite_path or with an unrelated suite must NOT inherit XFail.
+        assert!(!matches_upstream_defect(
+            "predicate_02",
+            None,
+            UpstreamDefectKind::ExpectedSchemaError,
+            &sde,
+        ));
+        assert!(!matches_upstream_defect(
+            "predicate_02",
+            Some("custom/my_suite.tdml"),
+            UpstreamDefectKind::ExpectedSchemaError,
+            &sde,
+        ));
+        assert!(!is_upstream_defect(
+            "indexLimit",
+            Some("custom/my_suite.tdml"),
+            UpstreamDefectKind::MissingFixture,
+        ));
+        // Exact upstream suite path MUST match.
+        assert!(matches_upstream_defect(
+            "predicate_02",
+            Some("org/apache/daffodil/section23/dfdl_expressions/expressions.tdml"),
+            UpstreamDefectKind::ExpectedSchemaError,
+            &sde,
+        ));
+        // Both Syslog suites carry an explicit entry for syslog_5424_example_02.
+        assert!(is_upstream_defect(
+            "syslog_5424_example_02",
+            Some("Syslog/src/test/resources/com/owlcyberdefense/syslog/testsSolarwinds.tdml"),
+            UpstreamDefectKind::DaffodilMillisDateTimeFixture,
+        ));
+        assert!(is_upstream_defect(
+            "syslog_5424_example_02",
+            Some("Syslog/src/test/resources/com/owlcyberdefense/syslog/testsSyslog.tdml"),
+            UpstreamDefectKind::DaffodilMillisDateTimeFixture,
+        ));
+        assert!(!is_upstream_defect(
+            "syslog_5424_example_02",
+            Some("Syslog/src/test/resources/com/owlcyberdefense/syslog/other.tdml"),
+            UpstreamDefectKind::DaffodilMillisDateTimeFixture,
+        ));
+    }
 }

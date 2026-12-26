@@ -141,6 +141,8 @@ impl RoundTripMode {
 pub(super) struct RoundtripContext<'a> {
     /// Parsed TDML test case metadata (name, `roundTrip`, `rootNS`, warning/error expectations).
     pub(super) tc: &'a TdmlTestCase,
+    /// Relative suite path used to scope upstream defect overrides (`AUD-H09`).
+    pub(super) suite_path: Option<&'a str>,
     /// Compiled DFDL schema used to instantiate round-trip engines and schema-aware XML checks.
     pub(super) schema: &'a SemanticSchema,
     /// External DFDL variable `(name, value)` bindings applied to every round-trip pass.
@@ -369,6 +371,7 @@ impl TdmlRunner {
     /// being flagged a second time after Pass 1 already verified them.
     pub(super) fn check_roundtrip_warnings(
         tc: &TdmlTestCase,
+        suite_path: Option<&str>,
         schema_warnings: &[String],
         rt_warnings: &[String],
         suppressed_warnings: &[String],
@@ -381,7 +384,14 @@ impl TdmlRunner {
             && !rt_warnings.is_empty()
         {
             // Discard the `used_xfailed` tuple element (.1), keeping only any failure message.
-            Self::check_test_warnings(tc, schema_warnings, rt_warnings, suppressed_warnings).0
+            Self::check_test_warnings(
+                tc,
+                suite_path,
+                schema_warnings,
+                rt_warnings,
+                suppressed_warnings,
+            )
+            .0
         } else {
             None
         }
@@ -655,6 +665,7 @@ impl TdmlRunner {
             if outcome_failure.is_none() {
                 outcome_failure = Self::check_roundtrip_warnings(
                     tc,
+                    ctx.suite_path,
                     schema.warnings(),
                     &rt_warnings,
                     ctx.suppressed_warnings,
@@ -690,24 +701,31 @@ impl TdmlRunner {
         };
         if pass1_ok {
             // Pass 1 infoset verified.
-        } else if is_upstream_defect(&tc.name, UpstreamDefectKind::DaffodilMillisDateTimeFixture)
-            && Self::verify_infoset_with_schema_truncating_datetime_millis(
-                public_doc,
-                expected_xml,
-                schema,
-                tc.root_ns.as_deref(),
-            )
-        {
+        } else if is_upstream_defect(
+            &tc.name,
+            ctx.suite_path,
+            UpstreamDefectKind::DaffodilMillisDateTimeFixture,
+        ) && Self::verify_infoset_with_schema_truncating_datetime_millis(
+            public_doc,
+            expected_xml,
+            schema,
+            tc.root_ns.as_deref(),
+        ) {
             // Cataloged upstream DAFFODIL-3086 fixture expecting JVM millisecond truncation.
             used_xfailed = true;
             used_datetime_millis = true;
         } else if (expected_xml.trim().is_empty()
-            && is_upstream_defect(&tc.name, UpstreamDefectKind::EmptyExpectedInfoset))
+            && is_upstream_defect(
+                &tc.name,
+                ctx.suite_path,
+                UpstreamDefectKind::EmptyExpectedInfoset,
+            ))
             || Self::parse_infoset_xml(expected_xml)
                 .err()
                 .filter(|e| {
                     matches_upstream_defect(
                         &tc.name,
+                        ctx.suite_path,
                         UpstreamDefectKind::ExpectedInfosetXmlError,
                         e,
                     )
@@ -718,16 +736,19 @@ impl TdmlRunner {
             // DOCTYPE rejection test); mark xfailed and skip subsequent round-trip passes.
             used_xfailed = true;
             skip_roundtrip = true;
-        } else if let Some(ovr) = find_stale_expected_infoset(&tc.name).filter(|ovr| {
-            // Ensure the parsed infoset actually matches the cataloged replacement XML.
-            Self::verify_infoset_with_schema(public_doc, ovr, schema, tc.root_ns.as_deref())
-        }) {
+        } else if let Some(ovr) =
+            find_stale_expected_infoset(&tc.name, ctx.suite_path).filter(|ovr| {
+                // Ensure the parsed infoset actually matches the cataloged replacement XML.
+                Self::verify_infoset_with_schema(public_doc, ovr, schema, tc.root_ns.as_deref())
+            })
+        {
             // Upstream fixture carries an outdated expected XML; substitute the cataloged override
             // so TwoPass validates Pass 2 against the corrected expectation.
             effective_expected_xml = ovr;
             used_xfailed = true;
         } else if is_upstream_defect(
             &tc.name,
+            ctx.suite_path,
             UpstreamDefectKind::UpstreamFixtureNamespaceMismatch,
         ) && Self::verify_infoset_with_schema_ignoring_root_ns(
             public_doc,
@@ -740,6 +761,7 @@ impl TdmlRunner {
             used_ns_mismatch = true;
         } else if is_upstream_defect(
             &tc.name,
+            ctx.suite_path,
             UpstreamDefectKind::UpstreamNegativeZeroRoundFixture,
         ) && Self::verify_infoset_with_schema_allowing_unsigned_zero(
             public_doc,
@@ -764,11 +786,15 @@ impl TdmlRunner {
             // Tests whose upstream fixtures use non-canonical encoding or non-deterministic codecs
             // (e.g., DEFLATE/gzip) cannot match input bytes verbatim on OnePass; downgrade to TwoPass.
             let rt_defect_downgraded = matches!(rt_mode, RoundTripMode::OnePass)
-                && (is_upstream_defect(&tc.name, UpstreamDefectKind::RequiresTwoPassRoundTrip)
-                    || is_upstream_defect(
-                        &tc.name,
-                        UpstreamDefectKind::NonDeterministicCodecOutput,
-                    ));
+                && (is_upstream_defect(
+                    &tc.name,
+                    ctx.suite_path,
+                    UpstreamDefectKind::RequiresTwoPassRoundTrip,
+                ) || is_upstream_defect(
+                    &tc.name,
+                    ctx.suite_path,
+                    UpstreamDefectKind::NonDeterministicCodecOutput,
+                ));
             // Apply downgraded mode only for this verification; `rt_defect_downgraded` tracks xfail.
             let effective_rt = if rt_defect_downgraded {
                 RoundTripMode::TwoPass
@@ -902,6 +928,7 @@ impl TdmlRunner {
             if outcome_failure.is_none() {
                 outcome_failure = Self::check_roundtrip_warnings(
                     tc,
+                    ctx.suite_path,
                     schema.warnings(),
                     &rt_warnings,
                     ctx.suppressed_warnings,
@@ -967,8 +994,11 @@ impl TdmlRunner {
         let tc = ctx.tc;
         let schema = ctx.schema;
         let rt_mode = RoundTripMode::from_attr(tc.round_trip.as_deref());
-        let is_nondet_defect =
-            is_upstream_defect(&tc.name, UpstreamDefectKind::NonDeterministicCodecOutput);
+        let is_nondet_defect = is_upstream_defect(
+            &tc.name,
+            ctx.suite_path,
+            UpstreamDefectKind::NonDeterministicCodecOutput,
+        );
 
         // Compare Pass 1 unparse output against the expected TDML <document> bitstream.
         let pass1_matched = Self::bitstreams_equal_with_byte_pad(
@@ -992,7 +1022,11 @@ impl TdmlRunner {
             // Some upstream fixtures have out-of-range values that unparse to valid Pass 1 bytes
             // but cannot be re-parsed cleanly; mark xfailed and skip re-parsing.
             if !unp_xfailed
-                && is_upstream_defect(&tc.name, UpstreamDefectKind::UnparsableOutOfRangeFixture)
+                && is_upstream_defect(
+                    &tc.name,
+                    ctx.suite_path,
+                    UpstreamDefectKind::UnparsableOutOfRangeFixture,
+                )
             {
                 unp_xfailed = true;
             }
@@ -1190,6 +1224,7 @@ impl TdmlRunner {
                 if rt_failure.is_none() {
                     rt_failure = Self::check_roundtrip_warnings(
                         tc,
+                        ctx.suite_path,
                         schema.warnings(),
                         &rt_warnings,
                         ctx.suppressed_warnings,
@@ -1214,6 +1249,7 @@ impl TdmlRunner {
             .is_ok_and(|(public_rt_doc, rt_warnings)| {
                 Self::check_roundtrip_warnings(
                     tc,
+                    ctx.suite_path,
                     schema.warnings(),
                     &rt_warnings,
                     ctx.suppressed_warnings,

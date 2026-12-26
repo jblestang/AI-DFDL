@@ -935,6 +935,9 @@ fn test_clusters_1_2_3_conformance_fixes() {
     let rcl_content =
         std::fs::read_to_string(&rcl_path).expect("Read RuntimeCalendarLanguage.tdml");
     let mut rcl_suite = crate::tdml::TdmlTestSuite::parse_xml(&rcl_content).expect("Parse TDML");
+    rcl_suite.suite_path = Some(String::from(
+        "org/apache/daffodil/section05/simple_types/RuntimeCalendarLanguage.tdml",
+    ));
     // Retain both runtime calendarLanguage OVC tests.
     rcl_suite.test_cases.retain(|tc| {
         tc.name == "unparseRuntimeCalendarLanguageOVC"
@@ -1014,6 +1017,9 @@ fn test_clusters_1_2_3_conformance_fixes() {
 
     // Next run infnanCaseInsensitive where dfdl:ignoreCase="yes" is only on the enclosing parent.
     let mut tnp_suite = crate::tdml::TdmlTestSuite::parse_xml(&tnp_content).expect("Parse TDML");
+    tnp_suite.suite_path = Some(String::from(
+        "org/apache/daffodil/section13/text_number_props/TextNumberProps.tdml",
+    ));
     tnp_suite
         .test_cases
         .retain(|tc| tc.name == "infnanCaseInsensitive");

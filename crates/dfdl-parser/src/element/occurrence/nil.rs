@@ -606,7 +606,7 @@ impl<'a> ParserEngine<'a> {
         // Insufficient bits for the bounded nil length means this occurrence cannot be nil;
         // roll back to `text_start_cp` and let normal parsing fail or recover.
         if nil_truncated {
-            let _ = self.reader.rollback(text_start_cp);
+            self.rollback_reader_bounded(text_start_cp)?;
             return Ok(false);
         }
 
@@ -635,7 +635,7 @@ impl<'a> ParserEngine<'a> {
         // Roll back the consumed payload if no alternative matched; keep cursor at end of
         // nil content on match so `try_parse_nil` can proceed to terminator consumption.
         if !nil_matched {
-            let _ = self.reader.rollback(text_start_cp);
+            self.rollback_reader_bounded(text_start_cp)?;
         }
 
         Ok(nil_matched)
@@ -1795,7 +1795,7 @@ impl<'a> ParserEngine<'a> {
                                 }
                             }
                             // Restore bit cursor before trying the next `nilValue` alternative.
-                            let _ = self.reader.rollback(alt_cp);
+                            self.rollback_reader_bounded(alt_cp)?;
                         }
                     }
                 }
@@ -1895,7 +1895,7 @@ impl<'a> ParserEngine<'a> {
                             }
                         }
                         // Roll back failed literal probe before testing subsequent alternatives.
-                        let _ = self.reader.rollback(alt_cp);
+                        self.rollback_reader_bounded(alt_cp)?;
                     }
                 }
             }
@@ -2194,7 +2194,7 @@ impl<'a> ParserEngine<'a> {
             return Ok(true);
         }
         // Nil probe did not match: restore entry stream position before returning `Ok(false)`.
-        let _ = self.reader.rollback(nil_reader_cp);
+        self.rollback_reader_bounded(nil_reader_cp)?;
         Ok(false)
     }
 }

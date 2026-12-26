@@ -65,7 +65,7 @@ use crate::types::{
     Representation, SequenceKind,
 };
 use dfdl_core::encoding::EncodingKind;
-use dfdl_core::io::traits::BitOrder;
+use dfdl_core::io::traits::{BitOrder, ByteOrder};
 use dfdl_infoset::DfdlSimpleType;
 use dfdl_types::limits::MAX_COMPILE_GRAPH_DEPTH;
 
@@ -1197,6 +1197,13 @@ fn check_simple_codec(
                 );
                 return false;
             }
+            // DFDL §11.4: bigEndian + leastSignificantBitFirst is invalid for binary integers.
+            if matches!(byte_order, RuntimeValue::Static(ByteOrder::BigEndian))
+                && *bit_order == BitOrder::LeastSignificantBitFirst
+            {
+                state.push_reason(term.id, label, UnsupportedReason::UnsupportedByteOrBitOrder);
+                return false;
+            }
             // JIT only supports big-endian bit numbering inside sub-byte/word fields.
             if is_jit && *bit_order != BitOrder::MostSignificantBitFirst {
                 state.push_reason(term.id, label, UnsupportedReason::UnsupportedByteOrBitOrder);
@@ -1274,6 +1281,13 @@ fn check_simple_codec(
                 );
                 return false;
             }
+            // DFDL §11.4: bigEndian + leastSignificantBitFirst is invalid for binary floats.
+            if matches!(byte_order, RuntimeValue::Static(ByteOrder::BigEndian))
+                && *bit_order == BitOrder::LeastSignificantBitFirst
+            {
+                state.push_reason(term.id, label, UnsupportedReason::UnsupportedByteOrBitOrder);
+                return false;
+            }
             // JIT requires MSB-first bit ordering for floating-point bit extraction.
             if is_jit && *bit_order != BitOrder::MostSignificantBitFirst {
                 state.push_reason(term.id, label, UnsupportedReason::UnsupportedByteOrBitOrder);
@@ -1312,6 +1326,13 @@ fn check_simple_codec(
                     label,
                     UnsupportedReason::DynamicPropertyOrExpression("length/byteOrder"),
                 );
+                return false;
+            }
+            // DFDL §11.4: bigEndian + leastSignificantBitFirst is invalid for binary booleans.
+            if matches!(byte_order, RuntimeValue::Static(ByteOrder::BigEndian))
+                && *bit_order == BitOrder::LeastSignificantBitFirst
+            {
+                state.push_reason(term.id, label, UnsupportedReason::UnsupportedByteOrBitOrder);
                 return false;
             }
             if is_jit && *bit_order != BitOrder::MostSignificantBitFirst {
@@ -1476,16 +1497,12 @@ fn check_simple_codec(
 ///
 /// - [DFDL 1.0 §15.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570194) (Choice Properties)
 /// - [DFDL 1.0 §18](https://daffodil.apache.org/docs/dfdl/#_Toc62570215) (DFDL Expression Language)
-/// Returns `true` when `ast` is a direct path expression or `xs:string(<path>)` / `fn:string(<path>)`
-/// with zero arithmetic, operators, or nested transformations.
-///
-/// Shared between `PortableBinaryValidator` capability gating and `ValidatorPlan` lowering so
-/// expressions such as `{ xs:string(../tag + 1) }` are never silently replaced by the raw slot.
+/// Returns `true` when `ast` explicitly wraps a direct path expression in `xs:string(...)` or
+/// `fn:string(...)`, satisfying `allowExpressionResultCoercion = false` for integer dispatch tags.
 #[doc(hidden)]
-pub fn is_direct_dispatch_key_ast(ast: &dfdl_core::expr::ast::ExprAst) -> bool {
+pub fn is_string_wrapped_dispatch_key_ast(ast: &dfdl_core::expr::ast::ExprAst) -> bool {
     use dfdl_core::expr::ast::ExprAst;
     match ast {
-        ExprAst::Path(_) => true,
         ExprAst::FnCall { name, args } if args.len() == 1 && name.local_name == "string" => {
             let valid_ns = match name.namespace.as_deref() {
                 Some("http://www.w3.org/2001/XMLSchema")
@@ -1502,11 +1519,23 @@ pub fn is_direct_dispatch_key_ast(ast: &dfdl_core::expr::ast::ExprAst) -> bool {
     }
 }
 
+/// Returns `true` when `ast` is a direct path expression or `xs:string(<path>)` / `fn:string(<path>)`
+/// with zero arithmetic, operators, or nested transformations.
+///
+/// Shared between `PortableBinaryValidator` capability gating and `ValidatorPlan` lowering so
+/// expressions such as `{ xs:string(../tag + 1) }` are never silently replaced by the raw slot.
+#[doc(hidden)]
+pub fn is_direct_dispatch_key_ast(ast: &dfdl_core::expr::ast::ExprAst) -> bool {
+    use dfdl_core::expr::ast::ExprAst;
+    matches!(ast, ExprAst::Path(_)) || is_string_wrapped_dispatch_key_ast(ast)
+}
+
 fn check_choice_dispatch_validator(
     term_id: NodeId,
     choice_plan: &ChoicePlan,
     state: &mut WalkState<'_>,
 ) -> bool {
+    let disallow_coercion = state.schema.tunables().disallow_expression_result_coercion;
     match &choice_plan.parse_dispatch {
         ChoiceParseDispatch::Direct {
             exact_keys,
@@ -1525,9 +1554,10 @@ fn check_choice_dispatch_validator(
             }) {
                 return false;
             }
-            // Fast lookahead dispatch needs no AST path traversal at runtime.
-            if lookahead.is_some() {
-                return true;
+            // Fast lookahead dispatch needs no AST path traversal at runtime, but must respect
+            // `disallow_expression_result_coercion` (`AUD-M07`).
+            if let Some(la) = lookahead {
+                return !disallow_coercion || la.cast_to_string;
             }
             // Otherwise require a fully parsed `ChoiceDispatchKey` expression referencing exactly
             // one previously parsed single-target integer infoset node (`AUD-H04`).
@@ -1540,22 +1570,29 @@ fn check_choice_dispatch_validator(
                 .find(|entry| entry.origin == ExprOrigin::ChoiceDispatchKey)
                 .is_some_and(|entry| {
                     let deps = &entry.deps;
+                    // Reject `dfdlx:repType` dispatch targets because `PortableValidator` retains
+                    // raw physical wire codes rather than mapped logical enum labels (`AUD-H02`).
                     let target_is_int = deps
                         .path_refs
                         .first()
                         .and_then(|pr| pr.target_nodes.first().copied())
                         .and_then(|nid| state.schema.semantic_term(nid))
-                        .is_some_and(|t| match &t.kind {
-                            SemanticTermKind::SimpleElement { codec, .. } => match codec {
-                                PhysicalCodecPlan::BinaryStandardInt { .. } => true,
-                                PhysicalCodecPlan::RepType { wire_plan, .. } => matches!(
-                                    wire_plan.as_ref(),
-                                    PhysicalCodecPlan::BinaryStandardInt { .. }
-                                ),
-                                _ => false,
-                            },
-                            _ => false,
+                        .is_some_and(|t| {
+                            matches!(
+                                &t.kind,
+                                SemanticTermKind::SimpleElement {
+                                    codec: PhysicalCodecPlan::BinaryStandardInt { .. },
+                                    ..
+                                }
+                            )
                         });
+                    let ast_ok = entry.ast.as_ref().is_some_and(|ast| {
+                        if disallow_coercion {
+                            is_string_wrapped_dispatch_key_ast(ast)
+                        } else {
+                            is_direct_dispatch_key_ast(ast)
+                        }
+                    });
                     // Verify static analyzability: parsed AST, backward-only dependency, zero
                     // unknown/unparsed subexpressions, and unambiguous single-target integer reference.
                     entry.parsed
@@ -1568,7 +1605,7 @@ fn check_choice_dispatch_validator(
                             .first()
                             .is_some_and(|pr| pr.target_nodes.len() == 1)
                         && target_is_int
-                        && entry.ast.as_ref().is_some_and(is_direct_dispatch_key_ast)
+                        && ast_ok
                 })
         }
         // Sequential speculative branch parsing is unsupported on PortableBinaryValidator.
