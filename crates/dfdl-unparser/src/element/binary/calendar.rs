@@ -4,10 +4,10 @@ extern crate alloc;
 use alloc::vec::Vec;
 
 use crate::UnparserEngine;
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::infoset::value::DfdlValue;
 use dfdl_core::io::traits::ByteOrder;
-use dfdl_sir::semantic::{ExprOrigin, SemanticTerm};
+use dfdl_sir::semantic::SemanticTerm;
 use dfdl_sir::types::{BinaryCalendarRep, LengthKind, LengthUnits};
 
 impl<'a> UnparserEngine<'a> {
@@ -506,21 +506,7 @@ impl<'a> UnparserEngine<'a> {
         let cal_rep = cal_opt.map(|c| c.binary_rep).unwrap_or_default();
         let explicit_len_opt = self.resolve_explicit_length(term)?;
         // Classify length-expression or prefixed errors as runtime Unparse Errors.
-        let runtime_or_prefixed_len = eff_len_kind == LengthKind::Prefixed
-            || self
-                .schema
-                .term_expr_ast(term.id, ExprOrigin::Length)
-                .is_some();
-        let rt_len_err_kind = if runtime_or_prefixed_len {
-            DFDLErrorKind::Unparse
-        } else {
-            DFDLErrorKind::SchemaDefinition
-        };
-        let rt_len_prefix = if runtime_or_prefixed_len {
-            "Unparse Error"
-        } else {
-            "Schema Definition Error"
-        };
+        let (rt_len_err_kind, rt_len_prefix) = self.binary_length_error_context(term, eff_len_kind);
         // lengthKind="pattern" is disallowed for binary calendar representations.
         if eff_len_kind == LengthKind::Pattern {
             return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidCalendarConfig,

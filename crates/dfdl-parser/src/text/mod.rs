@@ -32,6 +32,8 @@ mod parse_scalar;
 mod read_payload;
 mod zoned;
 
+pub(crate) use parse_scalar::parse_unsigned_as_i64;
+
 extern crate alloc;
 use alloc::string::String;
 use alloc::vec::Vec;

@@ -43,7 +43,7 @@ use super::super::ParserEngine;
 use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::infoset::InfosetBuilder;
 use dfdl_sir::semantic::SemanticTerm;
-use dfdl_sir::types::{AlignmentKind, NodeId};
+use dfdl_sir::types::NodeId;
 
 impl<'a> ParserEngine<'a> {
     /// Parses a `GroupRef` term referencing `target_id`, enforcing reference-level framing,
@@ -220,30 +220,7 @@ impl<'a> ParserEngine<'a> {
                 let _ = self.delim_scope.in_scope_delimiters.pop();
                 // Match the terminator only if the body succeeded and EOF omission does not apply.
                 if inner_g_res.is_ok() && !self.can_omit_document_final_terminator_sir(term) {
-                    let term_res = (|| -> DFDLResult<()> {
-                        let term_is_empty = Self::is_empty_only_delimiter(t);
-                        let pre_mta_cp = self.reader.checkpoint();
-                        if !term_is_empty {
-                            let enc = self.eff_encoding_sir(term);
-                            // Automatic alignment aligns to encoding unit before bit-order checks;
-                            // manual alignment verifies the reader is already aligned afterward.
-                            if term.framing.alignment_kind == AlignmentKind::Automatic {
-                                self.align_mandatory_text(&enc)?;
-                            }
-                            self.ensure_bit_order(term.framing.bit_order)?;
-                            if term.framing.alignment_kind == AlignmentKind::Manual {
-                                self.check_mandatory_alignment(&enc)?;
-                            }
-                        }
-                        let post_mta_pos = self.reader.position().0;
-                        self.match_own_terminator(t)?;
-                        // Undo MTA if the matched terminator alternative consumed zero bits.
-                        if !term_is_empty && self.reader.position().0 == post_mta_pos {
-                            let _ = self.reader.rollback(pre_mta_cp);
-                        }
-                        Ok(())
-                    })();
-                    if let Err(e) = term_res {
+                    if let Err(e) = self.match_group_terminator_with_mta(term, t) {
                         inner_g_res = Err(e);
                     }
                 }

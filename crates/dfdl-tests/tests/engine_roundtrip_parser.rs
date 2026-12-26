@@ -1177,8 +1177,8 @@ fn test_wave_pu16_binary_numbers_and_calendars() {
 #[test]
 #[allow(clippy::unwrap_used, clippy::panic)]
 fn test_wave_pu22_domain5_binary() {
-    use dfdl_hir::properties::resolution::calendar::validate_binary_calendar_pattern;
     use dfdl_hir::properties::PropertyStore;
+    use dfdl_sir::common::validate_binary_calendar_pattern;
     use dfdl_sir::types::{BinaryBooleanRep, BinaryCalendarRep, BinaryNumberRep, DfdlProp};
     use dfdl_unparser::UnparserEngine;
 

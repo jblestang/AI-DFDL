@@ -29,20 +29,8 @@
 extern crate alloc;
 use alloc::string::String;
 
-use dfdl_types::error::{DFDLError, DFDLResult};
-
-/// Appends `ch` to `out` using fallible `try_reserve` to guarantee panic-free growth.
-#[inline]
-fn try_push_char(out: &mut String, ch: char) -> DFDLResult<()> {
-    out.try_reserve(ch.len_utf8()).map_err(|_| {
-        DFDLError::limit_static(
-            dfdl_types::LimitKind::OutOfMemory,
-            "Out of memory during PUA character remapping",
-        )
-    })?;
-    out.push(ch);
-    Ok(())
-}
+use dfdl_types::error::DFDLResult;
+use dfdl_types::util::try_push_char;
 
 /// Fallibly remaps characters disallowed in XML 1.0 Infosets to Unicode PUA code points.
 ///

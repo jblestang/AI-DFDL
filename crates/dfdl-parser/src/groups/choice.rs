@@ -110,7 +110,7 @@ use crate::element;
 use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::infoset::{DfdlValue, InfosetBuilder};
 use dfdl_sir::semantic::{ChoicePlan, EffectFlags, SemanticTerm};
-use dfdl_sir::types::{AlignmentKind, LengthKind};
+use dfdl_sir::types::LengthKind;
 
 impl<'a> ParserEngine<'a> {
     /// Parses a `SemanticTermKind::Choice` model group via `dfdl:choiceDispatchKey` dispatch or
@@ -862,37 +862,7 @@ impl<'a> ParserEngine<'a> {
                 // Only match the choice's own terminator when branch parsing succeeded and document-final
                 // EOF omission (`dfdl:documentFinalTerminatorCanBeMissing`) does not exempt it.
                 if inner_choice_res.is_ok() && !self.can_omit_document_final_terminator_sir(term) {
-                    // Evaluate terminator matching in a local closure so any error updates
-                    // `inner_choice_res` uniformly before trailing-skip execution.
-                    let term_res = (|| -> DFDLResult<()> {
-                        // Skip alignment/bit-order checks when the terminator only contains empty tokens.
-                        let term_is_empty = Self::is_empty_only_delimiter(t);
-                        // Checkpoint prior to MTA so zero-bit matches undo any alignment skip.
-                        let pre_mta_cp = self.reader.checkpoint();
-                        if !term_is_empty {
-                            let enc = self.eff_encoding_sir(term);
-                            // Apply automatic MTA before switching `bitOrder`, or check manual alignment
-                            // after switching `bitOrder`, matching DFDL §12.1.3 / §12.2 framing order.
-                            if term.framing.alignment_kind == AlignmentKind::Automatic {
-                                self.align_mandatory_text(&enc)?;
-                            }
-                            self.ensure_bit_order(term.framing.bit_order)?;
-                            if term.framing.alignment_kind == AlignmentKind::Manual {
-                                self.check_mandatory_alignment(&enc)?;
-                            }
-                        }
-                        // Record post-MTA position to detect whether `match_own_terminator` consumed bits.
-                        let post_mta_pos = self.reader.position().0;
-                        self.match_own_terminator(t)?;
-                        // Roll back MTA padding if a non-empty-only terminator list matched an empty
-                        // token (e.g., `%ES;`) without advancing the stream cursor.
-                        if !term_is_empty && self.reader.position().0 == post_mta_pos {
-                            let _ = self.reader.rollback(pre_mta_cp);
-                        }
-                        Ok(())
-                    })();
-                    // Propagate terminator matching failure as the choice's result.
-                    if let Err(e) = term_res {
+                    if let Err(e) = self.match_group_terminator_with_mta(term, t) {
                         inner_choice_res = Err(e);
                     }
                 }

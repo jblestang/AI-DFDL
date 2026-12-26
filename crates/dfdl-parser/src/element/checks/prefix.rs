@@ -714,25 +714,7 @@ impl<'a> ParserEngine<'a> {
                         } else {
                             norm.as_str()
                         };
-                        // Parse unsigned magnitude first so `i64::MIN` (`2^63`) does not fail `parse::<i64>()`.
-                        let abs_val = int_str.parse::<u64>().ok()?;
-                        // Convert magnitude and sign into `i64`, handling `i64::MIN` (`|i64::MIN| = i64::MAX + 1`).
-                        if is_neg {
-                            let max_neg = (i64::MAX as u64).saturating_add(1);
-                            if abs_val > max_neg {
-                                None
-                            } else if abs_val == max_neg {
-                                Some(i64::MIN)
-                            } else {
-                                // Safe: `abs_val < 2^63`, so `abs_val as i64` is positive and `checked_neg` succeeds.
-                                (abs_val as i64).checked_neg()
-                            }
-                        } else if abs_val > i64::MAX as u64 {
-                            // Positive magnitude overflows `i64::MAX`.
-                            None
-                        } else {
-                            Some(abs_val as i64)
-                        }
+                        crate::text::parse_unsigned_as_i64(is_neg, int_str)
                     })
                 }
             } else {

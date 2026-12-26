@@ -334,7 +334,7 @@ fn trim_scalar_text<'a>(
 ///
 /// * `-0` (`is_neg == true`, `int_str == "0"`) evaluates to `Some(0)` via `checked_neg()`.
 /// * Values strictly between `i64::MAX` and `i64::MAX + 1` with `is_neg == false` return `None`.
-fn parse_unsigned_as_i64(is_neg: bool, int_str: &str) -> Option<i64> {
+pub(crate) fn parse_unsigned_as_i64(is_neg: bool, int_str: &str) -> Option<i64> {
     // Parse magnitude first as `u64` so `|i64::MIN|` (`2^63`) does not overflow prematurely.
     let abs_val = int_str.parse::<u64>().ok()?;
     if is_neg {

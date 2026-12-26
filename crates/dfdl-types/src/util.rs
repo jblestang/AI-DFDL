@@ -196,6 +196,25 @@ pub fn try_extend_from_slice<T: Clone>(vec: &mut Vec<T>, items: &[T]) -> DFDLRes
     Ok(())
 }
 
+/// Appends a single Unicode scalar `ch` to `out` using fallible `try_reserve`.
+///
+/// Guarantees panic-free growth under memory-constrained `#![no_std]` builds.
+///
+/// # Errors
+///
+/// Returns `DFDLErrorKind::ImplementationLimit` (`LimitKind::OutOfMemory`) if reservation fails.
+#[inline]
+pub fn try_push_char(out: &mut alloc::string::String, ch: char) -> DFDLResult<()> {
+    out.try_reserve(ch.len_utf8()).map_err(|_| {
+        DFDLError::limit_static(
+            crate::LimitKind::OutOfMemory,
+            "Allocation failure pushing character into string",
+        )
+    })?;
+    out.push(ch);
+    Ok(())
+}
+
 /// Checked integer addition helper returning a typed `DFDLError` on overflow.
 ///
 /// Usable in `const` contexts as well as runtime bit-offset and byte-length arithmetic
@@ -437,6 +456,15 @@ mod tests {
         try_push(&mut v, 200).unwrap();
         // Assert: vector contents match insertion order.
         assert_eq!(v, [100, 200]);
+    }
+
+    /// Verifies `try_push_char` appends ASCII and multibyte characters cleanly.
+    #[test]
+    fn test_try_push_char() {
+        let mut s = alloc::string::String::new();
+        try_push_char(&mut s, 'a').unwrap();
+        try_push_char(&mut s, '\u{E000}').unwrap();
+        assert_eq!(s, "a\u{E000}");
     }
 
     /// Verifies `checked_add_usize` and `checked_div_usize` succeed normally and reject overflow or zero divisors.

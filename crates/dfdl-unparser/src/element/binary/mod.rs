@@ -130,6 +130,26 @@ pub(super) struct BinaryDecimalSpec {
 pub(crate) use crate::framing::NibblePackedSpec;
 
 impl<'a> UnparserEngine<'a> {
+    /// Classifies binary length failures as runtime `Unparse` errors for prefixed or
+    /// expression-driven lengths and static `SchemaDefinition` errors otherwise.
+    #[inline]
+    pub(super) fn binary_length_error_context(
+        &self,
+        term: &SemanticTerm,
+        eff_len_kind: LengthKind,
+    ) -> (DFDLErrorKind, &'static str) {
+        let runtime_or_prefixed_len = eff_len_kind == LengthKind::Prefixed
+            || self
+                .schema
+                .term_expr_ast(term.id, ExprOrigin::Length)
+                .is_some();
+        if runtime_or_prefixed_len {
+            (DFDLErrorKind::Unparse, "Unparse Error")
+        } else {
+            (DFDLErrorKind::SchemaDefinition, "Schema Definition Error")
+        }
+    }
+
     /// Resolves the effective `dfdl:binaryFloatRep` for `term`, evaluating dynamic DFDL
     /// expressions when present or falling back to the static schema property.
     ///
@@ -301,22 +321,7 @@ impl<'a> UnparserEngine<'a> {
         };
         // Dynamic length expressions and prefixed lengths defer length errors to Unparse time
         // rather than reporting static Schema Definition Errors.
-        let runtime_or_prefixed_len = eff_len_kind == LengthKind::Prefixed
-            || self
-                .schema
-                .term_expr_ast(term.id, ExprOrigin::Length)
-                .is_some();
-        // Select error kind and diagnostic message prefix consistently across all downstream checks.
-        let rt_len_err_kind = if runtime_or_prefixed_len {
-            DFDLErrorKind::Unparse
-        } else {
-            DFDLErrorKind::SchemaDefinition
-        };
-        let rt_len_prefix = if runtime_or_prefixed_len {
-            "Unparse Error"
-        } else {
-            "Schema Definition Error"
-        };
+        let (rt_len_err_kind, rt_len_prefix) = self.binary_length_error_context(term, eff_len_kind);
 
         // Run upfront framing, length-unit, and integer bit-range checks before emitting any bits.
         self.validate_binary_value_constraints(

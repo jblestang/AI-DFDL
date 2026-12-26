@@ -2559,7 +2559,7 @@ fn test_wave_pu34_domain5_calendars() {
 
     // P2-17: `validate_binary_calendar_pattern` rejects `'r'` (related Gregorian year),
     // rejects time symbol `'H'` in `DfdlSimpleType::Date`, and accepts compact `"yyyyMMdd"` for `bcd`.
-    use dfdl_hir::properties::resolution::calendar::validate_binary_calendar_pattern;
+    use dfdl_sir::common::validate_binary_calendar_pattern;
     // Related year `'r'` is unsupported in binary calendar patterns -> SchemaDefinition:
     // DFDL §13.13 excludes ICU `'r'` from valid binary calendar pattern symbols.
     assert_eq!(
