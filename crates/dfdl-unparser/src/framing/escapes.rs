@@ -6,6 +6,7 @@ use alloc::vec::Vec;
 
 use crate::UnparserEngine;
 use dfdl_core::error::DFDLResult;
+use dfdl_kernel::shared::CompiledEscapeSchemeExt;
 
 impl<'a> UnparserEngine<'a> {
     /// Evaluates, entity-validates, decodes, and checks character length for an escape character

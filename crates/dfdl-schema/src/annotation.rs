@@ -44,7 +44,7 @@
 extern crate alloc;
 
 use dfdl_core::error::{DFDLError, DFDLResult};
-use dfdl_core::expr::properties::{PropertyKey, PropertyNamespace};
+use dfdl_core::properties::{PropertyKey, PropertyNamespace};
 use dfdl_hir::properties::PropertyStore;
 use dfdl_xml::Attribute;
 

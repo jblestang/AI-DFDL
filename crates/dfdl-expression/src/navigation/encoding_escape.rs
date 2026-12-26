@@ -9,6 +9,7 @@ use dfdl_infoset::DfdlValue;
 use crate::context::ExprContext;
 use crate::eval_expr;
 use crate::eval_prop_str_with_ctx;
+use dfdl_kernel::shared::CompiledEscapeSchemeExt;
 
 /// Resolves the effective character encoding for `term` under `ctx` and `current_path`.
 ///
@@ -209,10 +210,8 @@ pub fn eval_escape_char_property<'a>(
         alloc::format!("{}", val)
     };
     // Validate and decode any DFDL character entities produced by the evaluated expression.
-    dfdl_core::expr::properties::entities::validate_dfdl_property_entities_evaluated(
-        key, &evaluated,
-    )?;
-    let decoded = dfdl_core::expr::properties::decode_dfdl_character_entities(&evaluated);
+    dfdl_core::properties::entities::validate_dfdl_property_entities_evaluated(key, &evaluated)?;
+    let decoded = dfdl_core::properties::decode_dfdl_character_entities(&evaluated);
     // DFDL §13.2.1 requires `escapeCharacter` to be exactly 1 char and `escapeEscapeCharacter` <= 1 char.
     let char_len = decoded.chars().count();
     if (!allow_empty && char_len != 1) || (allow_empty && char_len > 1) {
@@ -308,9 +307,7 @@ pub fn apply_escape_scheme_for_elem(
         if dfdl_core::expr::is_expression(raw) {
             let v =
                 eval_prop_str_with_ctx(raw, ctx, current_path).unwrap_or_else(|| raw.to_string());
-            Some(dfdl_core::expr::properties::decode_dfdl_character_entities(
-                &v,
-            ))
+            Some(dfdl_core::properties::decode_dfdl_character_entities(&v))
         } else {
             Some(raw.to_string())
         }

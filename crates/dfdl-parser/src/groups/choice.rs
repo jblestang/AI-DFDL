@@ -108,7 +108,7 @@ use alloc::vec::Vec;
 use super::super::{ParserEngine, PouKind};
 use crate::element;
 use dfdl_core::error::{DFDLError, DFDLResult};
-use dfdl_core::infoset::{DfdlValue, InfosetBuilder};
+use dfdl_core::infoset::{DfdlValue, InfosetBuilder, InfosetBuilderQueryExt};
 use dfdl_sir::semantic::{ChoicePlan, EffectFlags, SemanticTerm};
 use dfdl_sir::types::LengthKind;
 

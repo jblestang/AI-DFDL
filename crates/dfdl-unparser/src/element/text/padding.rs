@@ -133,7 +133,7 @@ impl<'a> UnparserEngine<'a> {
 
         // Resolve pad specification: either a raw byte entity (`%#rXX;`) or a Unicode character.
         let pad_str = pad_char_for_value(self.schema, term, val);
-        let pad_raw_byte = dfdl_core::expr::properties::parse_raw_byte_entity(pad_str);
+        let pad_raw_byte = dfdl_core::properties::parse_raw_byte_entity(pad_str);
         // Use NUL as a dummy `char` when `pad_raw_byte` is `Some` so `pad_char_str` stays initialized;
         // raw-byte branches never read `pad_ch` or `pad_char_str`.
         let pad_ch = if pad_raw_byte.is_some() {

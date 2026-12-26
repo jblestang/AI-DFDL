@@ -4,7 +4,7 @@
 //! Implements local annotation overriding, schema format defaults, and inheritance rules.
 //!
 //! The pure property vocabulary (`PropertyKey`, `DefinedProperties`, entity codecs, and
-//! dynamic property string parsers) lives in `dfdl_core::expr::properties` and is re-exported
+//! dynamic property string parsers) lives in `dfdl_core::properties` and is re-exported
 //! here for ergonomic access.
 
 pub mod meta;
@@ -15,7 +15,7 @@ pub mod store;
 #[cfg(test)]
 mod tests;
 
-pub use dfdl_core::expr::properties::{
+pub use dfdl_core::properties::{
     decode_dfdl_character_entities, decode_pad_character, decode_tdml_dfdl_entities,
     encode_dfdl_character_entities, entities, entity_parser, has_dfdl_entities, keys,
     parse_byte_order, parse_raw_byte_entity, parsers, validate_decode_dfdl_entities,

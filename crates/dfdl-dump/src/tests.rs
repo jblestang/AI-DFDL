@@ -60,6 +60,7 @@
 
 use super::*;
 use dfdl_core::error::DFDLErrorKind;
+use dfdl_core::infoset::InfosetBuilderQueryExt;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Creates a unique temporary directory under the system temp root for an isolated test run.

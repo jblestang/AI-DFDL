@@ -701,7 +701,7 @@ pub(crate) fn encode_pad_bytes_for_unparse(
     encoding_error_policy_error: bool,
 ) -> DFDLResult<Vec<u8>> {
     // Raw byte entities bypass character encoding, provided the encoding's code unit is <= 8 bits.
-    if let Some(rb) = dfdl_core::expr::properties::parse_raw_byte_entity(pad_str) {
+    if let Some(rb) = dfdl_core::properties::parse_raw_byte_entity(pad_str) {
         dfdl_kernel::shared::framing::check_raw_byte_pad_encoding(rb, eff_enc)?;
         return Ok(alloc::vec![rb]);
     }
@@ -757,7 +757,7 @@ pub(super) fn sub_byte_pad_code(
 ) -> DFDLResult<u64> {
     // Mask `%#rXX;` raw byte pad entities to the low `cb` bits of the character width
     // so the entity value fits inside a single `cb`-bit sub-byte code slot.
-    if let Some(rb) = dfdl_core::expr::properties::parse_raw_byte_entity(pad_str) {
+    if let Some(rb) = dfdl_core::properties::parse_raw_byte_entity(pad_str) {
         return Ok(u64::from(rb) & (1u64 << cb).saturating_sub(1));
     }
     // Default to ASCII space when `pad_str` is empty, mirroring byte-oriented pad resolution.

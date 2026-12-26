@@ -456,11 +456,14 @@ impl InfosetDocument {
     }
 }
 
+// Streaming Infoset builder and checkpoint/rollback support for speculative parsing.
+mod builder;
 // Event-source adapter for serializing an owned InfosetDocument.
 mod serializer;
 // Subtree node counting and hidden-group stripping traversals.
 mod walk;
 
+pub use builder::{bare_local_name, InfosetBuilder, InfosetCheckpoint};
 pub use serializer::InfosetTreeSource;
 
 #[cfg(test)]

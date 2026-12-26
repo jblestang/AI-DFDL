@@ -415,7 +415,7 @@ pub(super) fn compile_calc_and_statements(
     // Helper choosing the binding's own lexical namespace environment (e.g. from a referenced
     // `dfdl:defineFormat`) when present, otherwise falling back to the component's `effective_ns`.
     let binding_ns_for =
-        |pk_name: dfdl_core::expr::properties::keys::PropertyKeyName| -> &[(String, String)] {
+        |pk_name: dfdl_core::properties::keys::PropertyKeyName| -> &[(String, String)] {
             let ns = store.binding_namespaces(pk_name);
             if ns.is_empty() {
                 effective_ns
@@ -428,43 +428,38 @@ pub(super) fn compile_calc_and_statements(
     if !effective_ns.is_empty() {
         // Calculated-value properties (§17).
         if let Some(ref expr) = input_value_calc {
-            let ns = binding_ns_for(
-                dfdl_core::expr::properties::keys::PropertyKey::InputValueCalc.into(),
-            );
+            let ns =
+                binding_ns_for(dfdl_core::properties::keys::PropertyKey::InputValueCalc.into());
             dfdl_core::expr::validate_expression_namespaces(expr, ns)?;
         }
         if let Some(ref expr) = output_value_calc {
-            let ns = binding_ns_for(
-                dfdl_core::expr::properties::keys::PropertyKey::OutputValueCalc.into(),
-            );
+            let ns =
+                binding_ns_for(dfdl_core::properties::keys::PropertyKey::OutputValueCalc.into());
             dfdl_core::expr::validate_expression_namespaces(expr, ns)?;
         }
         // Discriminator expression (§7.6).
         if let Some(ref expr) = discriminator {
-            let ns = binding_ns_for(dfdl_core::expr::properties::keys::PropertyKeyName::from(
+            let ns = binding_ns_for(dfdl_core::properties::keys::PropertyKeyName::from(
                 "discriminator",
             ));
             dfdl_core::expr::validate_expression_namespaces(expr, ns)?;
         }
         // External category expressions forwarded from `length`, `groups`, and `framing`.
         if let Some(expr) = ext_exprs.length_expr {
-            let ns = binding_ns_for(dfdl_core::expr::properties::keys::PropertyKey::Length.into());
+            let ns = binding_ns_for(dfdl_core::properties::keys::PropertyKey::Length.into());
             dfdl_core::expr::validate_expression_namespaces(expr, ns)?;
         }
         if let Some(expr) = ext_exprs.occurs_count_expr {
-            let ns =
-                binding_ns_for(dfdl_core::expr::properties::keys::PropertyKey::OccursCount.into());
+            let ns = binding_ns_for(dfdl_core::properties::keys::PropertyKey::OccursCount.into());
             dfdl_core::expr::validate_expression_namespaces(expr, ns)?;
         }
         if let Some(expr) = ext_exprs.byte_order_expr {
-            let ns =
-                binding_ns_for(dfdl_core::expr::properties::keys::PropertyKey::ByteOrder.into());
+            let ns = binding_ns_for(dfdl_core::properties::keys::PropertyKey::ByteOrder.into());
             dfdl_core::expr::validate_expression_namespaces(expr, ns)?;
         }
         if let Some(expr) = ext_exprs.choice_dispatch_key {
-            let ns = binding_ns_for(
-                dfdl_core::expr::properties::keys::PropertyKey::ChoiceDispatchKey.into(),
-            );
+            let ns =
+                binding_ns_for(dfdl_core::properties::keys::PropertyKey::ChoiceDispatchKey.into());
             dfdl_core::expr::validate_expression_namespaces(expr, ns)?;
         }
         // Local statement expressions (`assert`, `setVariable`, `newVariableInstance`) use `effective_ns`.
@@ -482,7 +477,7 @@ pub(super) fn compile_calc_and_statements(
         // Sweep any remaining expression-capable property bindings in `store.bindings`
         // (e.g. delimiters, separators, text booleans, escape chars) using their own namespace scope.
         for binding in &store.bindings {
-            if let dfdl_core::expr::properties::keys::PropertyKeyName::Known(pk) = binding.key {
+            if let dfdl_core::properties::keys::PropertyKeyName::Known(pk) = binding.key {
                 if pk.allows_expression() {
                     let ns = binding_ns_for(pk.into());
                     dfdl_core::expr::validate_expression_namespaces(&binding.value, ns)?;

@@ -167,7 +167,7 @@ pub(super) fn parse_length_units(units: &str) -> DFDLResult<&'static str> {
 /// - [DFDL 1.0 §18.5.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570225)
 #[inline]
 fn contains_dfdl_entities_str(s: &str) -> bool {
-    dfdl_core::expr::properties::has_dfdl_entities(s)
+    dfdl_core::properties::has_dfdl_entities(s)
 }
 
 /// Evaluates `dfdl:property($propertyName)` against the current schema component.
@@ -555,10 +555,10 @@ pub(super) fn eval(
                     ));
                 };
                 // Reject malformed, unknown, or raw-delimiter entity syntax before decoding.
-                dfdl_core::expr::properties::validate_decode_dfdl_entities(s)?;
+                dfdl_core::properties::validate_decode_dfdl_entities(s)?;
                 // Replace valid DFDL character entities (`%NL;`, `%SP;`, `%#...;`, `%%`) with chars.
                 Ok(DfdlValue::String(
-                    dfdl_core::expr::properties::decode_dfdl_character_entities(s),
+                    dfdl_core::properties::decode_dfdl_character_entities(s),
                 ))
             }
             // Escape control/special characters in a string using DFDL `%...;` entities.
@@ -582,7 +582,7 @@ pub(super) fn eval(
                     ctx.charge_work_n(s.len() / 64)?;
                 }
                 Ok(DfdlValue::String(
-                    dfdl_core::expr::properties::encode_dfdl_character_entities(s),
+                    dfdl_core::properties::encode_dfdl_character_entities(s),
                 ))
             }
             // Check XSD facets, `fixed`, and primitive numeric bounds for a node or value.

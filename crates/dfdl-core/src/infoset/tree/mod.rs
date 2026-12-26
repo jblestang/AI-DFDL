@@ -3,14 +3,11 @@
 
 pub use dfdl_infoset::tree::*;
 
-// Streaming Infoset builder and checkpoint/rollback support for speculative parsing.
-mod builder;
 // XPath/DFDL path evaluation against completed trees and active builder stacks.
 #[doc(hidden)]
 pub mod query;
 
-pub use builder::{InfosetBuilder, InfosetCheckpoint};
-pub use query::InfosetDocumentQueryExt;
+pub use query::{InfosetBuilderQueryExt, InfosetDocumentQueryExt};
 
 #[cfg(test)]
 // Unit tests for tree construction, queries, checkpoints, serialization, and hidden stripping.

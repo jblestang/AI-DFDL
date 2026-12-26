@@ -348,7 +348,7 @@ fn test_wave_pu12_domain1_parser() {
         byte_order: ByteOrder::LittleEndian,
         byte_order_prop: dfdl_sir::types::DfdlProp::parse_with(
             "{ 'littleEndian' }",
-            dfdl_core::expr::properties::parse_byte_order,
+            dfdl_core::properties::parse_byte_order,
         )
         .unwrap(),
         length_kind: LengthKind::Explicit,
@@ -761,7 +761,7 @@ fn test_wave_pu12_domain1_parser() {
                 representation: Representation::Text,
                 byte_order_prop: dfdl_sir::types::DfdlProp::parse_with(
                     "{ ../bo }",
-                    dfdl_core::expr::properties::parse_byte_order,
+                    dfdl_core::properties::parse_byte_order,
                 )
                 .unwrap(),
                 // Prefix-framed string length in bytes.

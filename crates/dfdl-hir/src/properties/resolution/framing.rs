@@ -423,21 +423,20 @@ pub(super) fn resolve_framing(
         let prop = DfdlProp::parse_str(onl)?;
         // Validate literal outputNewLine values statically; expressions are checked at runtime.
         if let DfdlProp::Constant(ref lit) = prop {
-            let tokens = dfdl_core::expr::properties::entity_parser::parse_entity_tokens(lit);
+            let tokens = dfdl_core::properties::entity_parser::parse_entity_tokens(lit);
             // DFDL §11.3 forbids raw byte entities (%#rXX;), %NL;, and %ES; inside outputNewLine.
             let has_disallowed_entity = tokens.iter().any(|tok| match tok {
                 // Disallow raw byte entities directly parsed as RawByte tokens.
-                dfdl_core::expr::properties::entity_parser::RawEntityToken::RawByte { .. } => true,
+                dfdl_core::properties::entity_parser::RawEntityToken::RawByte { .. } => true,
                 // Disallow %NL;, %ES;, and any `#r...` named raw-byte entity variants.
-                dfdl_core::expr::properties::entity_parser::RawEntityToken::Named(name) => {
+                dfdl_core::properties::entity_parser::RawEntityToken::Named(name) => {
                     matches!(*name, "NL" | "ES") || name.starts_with("#r")
                 }
                 _ => false,
             });
             // Decode permitted character entities and verify the result is one of the 5 DFDL newlines:
             // CR (\r), LF (\n), CRLF (\r\n), NEL (\u{0085}), or LS (\u{2028}).
-            let decoded =
-                dfdl_core::expr::properties::entities::decode_dfdl_character_entities(lit);
+            let decoded = dfdl_core::properties::entities::decode_dfdl_character_entities(lit);
             let is_valid = !has_disallowed_entity
                 && matches!(
                     decoded.as_str(),
@@ -659,17 +658,16 @@ pub(super) fn resolve_framing(
             ));
         }
         // Validate DFDL entity syntax before splitting into raw byte vs character tokens.
-        dfdl_core::expr::properties::entities::validate_dfdl_property_entities("fillByte", fb)?;
-        let tokens = dfdl_core::expr::properties::entity_parser::parse_entity_tokens(fb);
+        dfdl_core::properties::entities::validate_dfdl_property_entities("fillByte", fb)?;
+        let tokens = dfdl_core::properties::entity_parser::parse_entity_tokens(fb);
         // Fast path: a single raw byte entity such as `%#r00;` specifies the byte value directly.
-        if let [dfdl_core::expr::properties::entity_parser::RawEntityToken::RawByte {
-            byte, ..
-        }] = tokens.as_slice()
+        if let [dfdl_core::properties::entity_parser::RawEntityToken::RawByte { byte, .. }] =
+            tokens.as_slice()
         {
             *byte
         } else {
             // Character path: must decode to exactly one Unicode scalar value.
-            let decoded = dfdl_core::expr::properties::entities::decode_dfdl_character_entities(fb);
+            let decoded = dfdl_core::properties::entities::decode_dfdl_character_entities(fb);
             if decoded.chars().count() != 1 {
                 return Err(DFDLError::sde(
                     dfdl_types::SdeKind::InvalidPropertyValue,

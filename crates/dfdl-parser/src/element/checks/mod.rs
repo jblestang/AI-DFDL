@@ -507,7 +507,7 @@ impl<'a> ParserEngine<'a> {
             if let Some(ast) = bo_ast {
                 let ns = self.schema.term_origin_namespaces(term.id, bo_origin);
                 let bo = self.evaluate_ast_at(ast, builder, elem_name, Some(ns))?;
-                let parsed_bo = dfdl_core::expr::properties::parse_byte_order(&bo)?;
+                let parsed_bo = dfdl_core::properties::parse_byte_order(&bo)?;
                 if term.framing.bit_order
                     == dfdl_core::io::traits::BitOrder::LeastSignificantBitFirst
                     && parsed_bo == ByteOrder::BigEndian
@@ -575,7 +575,7 @@ impl<'a> ParserEngine<'a> {
                 .encoding
                 .as_ref()
                 .unwrap_or_else(|| self.schema.encoding(term.framing.encoding_id));
-            let _ = dfdl_core::expr::properties::entities::validate_and_decode_text_boolean_reps(
+            let _ = dfdl_core::properties::entities::validate_and_decode_text_boolean_reps(
                 tr,
                 fr,
                 term.framing.ignore_case,
@@ -590,7 +590,7 @@ impl<'a> ParserEngine<'a> {
                 let ns = self.schema.term_origin_namespaces(term.id, exp_origin);
                 let s = self.evaluate_ast_at(ast, builder, elem_name, Some(ns))?;
                 let decoded =
-                    dfdl_core::expr::properties::entities::decode_and_validate_runtime_number_prop(
+                    dfdl_core::properties::entities::decode_and_validate_runtime_number_prop(
                         "textStandardExponentRep",
                         &s,
                         false,

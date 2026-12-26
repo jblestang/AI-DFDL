@@ -17,7 +17,7 @@ pub use events::{InfosetEvent, InfosetEventSink, InfosetSource};
 pub use pua::{remap_pua_to_raw_chars, remap_pua_to_raw_chars_legacy, remap_raw_chars_to_pua};
 pub use state::ElementState;
 pub use tree::{
-    InfosetBuilder, InfosetCheckpoint, InfosetDocument, InfosetDocumentQueryExt, InfosetElement,
-    InfosetNode, InfosetTreeSource,
+    InfosetBuilder, InfosetBuilderQueryExt, InfosetCheckpoint, InfosetDocument,
+    InfosetDocumentQueryExt, InfosetElement, InfosetNode, InfosetTreeSource,
 };
 pub use value::{DfdlSimpleType, DfdlValue};

@@ -49,69 +49,8 @@ pub use dfdl_infoset::value::{
     effective_binary_signed, effective_virtual_point, is_binary_number_type,
 };
 
-/// Decodes a binary `xs:boolean` from raw bits against pre-validated `true_rep` and `false_rep`.
-///
-/// Applies `dfdl:byteOrder` reordering first via `order_integer_bytes`, then compares the
-/// unsigned integer value against the four combinations of `(true_rep, false_rep)`:
-/// - Both specified: must equal `true_rep` or `false_rep`, otherwise raises a Parse Error.
-/// - Only `true_rep`: `true` iff equal to `true_rep`.
-/// - Only `false_rep`: `true` iff not equal to `false_rep`.
-/// - Neither specified: `true` iff non-zero (`ordered != 0`).
-///
-/// # Arguments
-///
-/// - `raw_u64`: Raw bit pattern read from `BitReader::read_bits(bits)`.
-/// - `bits`: Field width in bits (`1..=64`).
-/// - `int_byte_order`: Effective byte order normalized via `effective_int_byte_order_parse`.
-/// - `true_rep`: Optional validated `dfdl:binaryBooleanTrueRep` value.
-/// - `false_rep`: Optional validated `dfdl:binaryBooleanFalseRep` value.
-///
-/// # Returns
-///
-/// Decoded `bool` value on match.
-///
-/// # Errors
-///
-/// Returns `crate::error::DFDLErrorKind::Parse` when both `true_rep` and `false_rep` are specified and the
-/// wire integer matches neither.
-///
-/// # Normative References
-///
-/// - [DFDL 1.0 §13.10](https://daffodil.apache.org/docs/dfdl/#_Toc62570172) (Binary Boolean Properties)
-#[inline]
-pub fn decode_binary_boolean_bits(
-    raw_u64: u64,
-    bits: usize,
-    int_byte_order: crate::io::ByteOrder,
-    true_rep: Option<u64>,
-    false_rep: Option<u64>,
-) -> crate::error::DFDLResult<bool> {
-    // Reorder multi-byte binary boolean values according to effective byte order.
-    let ordered = order_integer_bytes(raw_u64, bits, int_byte_order);
-    match (true_rep, false_rep) {
-        // Both reps configured: require exact match against one of the two values.
-        (Some(t), Some(f)) => {
-            if ordered == t {
-                Ok(true)
-            } else if ordered == f {
-                Ok(false)
-            } else {
-                Err(crate::error::DFDLError::from_class(crate::ErrorClass::default_for(crate::error::DFDLErrorKind::Parse),
-                    &alloc::format!(
-                        "Parse Error: Unable to parse xs:boolean: Binary boolean value {} matches neither binaryBooleanTrueRep ({}) nor binaryBooleanFalseRep ({})",
-                        ordered, t, f
-                    ),
-                ))
-            }
-        }
-        // Only true_rep configured: any other bit pattern evaluates to false.
-        (Some(t), None) => Ok(ordered == t),
-        // Only false_rep configured: any other bit pattern evaluates to true.
-        (None, Some(f)) => Ok(ordered != f),
-        // Neither rep configured: standard C-style non-zero truthiness.
-        (None, None) => Ok(ordered != 0),
-    }
-}
+/// Re-export binary boolean bit decoding from `dfdl-io::codec` (§13.10).
+pub use dfdl_io::codec::decode_binary_boolean_bits;
 
 /// Unit test suite for panic-free utilities, stack formatters, and re-exported DFDL codecs.
 ///

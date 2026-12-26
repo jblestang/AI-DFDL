@@ -30,7 +30,7 @@ extern crate alloc;
 use alloc::string::String;
 
 use dfdl_core::error::DFDLResult;
-use dfdl_core::infoset::{DfdlValue, InfosetBuilder};
+use dfdl_core::infoset::{DfdlValue, InfosetBuilder, InfosetBuilderQueryExt};
 
 use super::ParserEngine;
 /// Re-exports direction-agnostic delimiter tokenization, character-entity matching,
@@ -112,7 +112,7 @@ impl<'a> ParserEngine<'a> {
             let val = self.evaluate_ast_at(ast, builder, None, Some(ns))?;
             // Validate DFDL character entities and property-specific constraints at runtime
             // because dynamic expressions bypass static schema-compile literal validation.
-            dfdl_core::expr::properties::entities::validate_dfdl_property_entities_evaluated(
+            dfdl_core::properties::entities::validate_dfdl_property_entities_evaluated(
                 prop_name, &val,
             )?;
             return Ok(alloc::borrow::Cow::Owned(val));

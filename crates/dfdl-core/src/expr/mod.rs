@@ -46,15 +46,16 @@ pub mod ast;
 pub mod fn_signatures;
 pub mod parser;
 pub mod path;
-pub mod properties;
 pub mod variables;
 
 use crate::error::{DFDLError, DFDLResult};
 
+pub use crate::properties::{
+    DefinedProperties, NsEnvId, PropertyBinding, PropertyKey, PropertyKeyName,
+};
 pub use ast::{BinaryOp, ExprAst, UnaryOp};
 pub use fn_signatures::FnNamespace;
 pub use parser::parse_expr;
-pub use properties::{DefinedProperties, NsEnvId, PropertyBinding, PropertyKey, PropertyKeyName};
 pub use variables::{
     DfdlVariable, VariableCheckpoint, VariableDefinition, VariableDefinitions, VariableMap,
 };

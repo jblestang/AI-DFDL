@@ -199,7 +199,7 @@ impl<'a> ParserEngine<'a> {
             let ns = self.schema.term_origin_namespaces(term.id, origin);
             let evaluated = self.evaluate_ast_at(ast, builder, elem_name, Some(ns))?;
             // Validate DFDL entity escapes (e.g., `%NL;`, `%WSP*;`, `%%`) on runtime-evaluated values.
-            dfdl_core::expr::properties::entities::validate_dfdl_property_entities_evaluated(
+            dfdl_core::properties::entities::validate_dfdl_property_entities_evaluated(
                 prop_name, &evaluated,
             )?;
             // Treat an empty runtime evaluation result identically to an absent delimiter.

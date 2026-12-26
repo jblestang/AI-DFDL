@@ -888,8 +888,7 @@ fn validate_occurs_stop_value(term: &CompiledTerm, elem: &CompiledElement) -> DF
                         }
                         // Decode DFDL character entities (e.g. `%SP;`, `%NUL;`) before parsing into `st`.
                         // Checking `facets.min_exclusive == Some("0")` handles derived `xs:positiveInteger` (`> 0`).
-                        let decoded =
-                            dfdl_core::expr::properties::decode_dfdl_character_entities(tok);
+                        let decoded = dfdl_core::properties::decode_dfdl_character_entities(tok);
                         if dfdl_sir::common::coercion::parse_typed_literal_token_with_positive(
                             &decoded,
                             st,
@@ -1342,7 +1341,7 @@ fn validate_choice_branch_keys(
     for tok in key_str.split_whitespace() {
         any_tok = true;
         // Expand DFDL character entities (e.g. %SP;, %NL;, %ES;) before key comparison.
-        let decoded = dfdl_core::expr::properties::decode_dfdl_character_entities(tok);
+        let decoded = dfdl_core::properties::decode_dfdl_character_entities(tok);
         // Reject `%ES;` or any entity expansion producing a zero-length dispatch key, which DFDL forbids.
         if decoded.is_empty() {
             return Err(DFDLError::sde(

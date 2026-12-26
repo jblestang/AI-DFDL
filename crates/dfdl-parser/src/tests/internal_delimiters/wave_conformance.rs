@@ -430,7 +430,7 @@ fn test_wave_pu14_delimiters_escapes_nils_parser() {
     // Act & Assert: evaluated `separator="%WSP*;"` can match zero characters and is
     // rejected as a Schema Definition Error per DFDL 1.0 §6.3.2 / §12.2.
     assert_eq!(
-        dfdl_core::expr::properties::entities::validate_dfdl_property_entities_evaluated(
+        dfdl_core::properties::entities::validate_dfdl_property_entities_evaluated(
             "separator",
             "%WSP*;"
         )
@@ -1244,9 +1244,9 @@ fn test_wave_pu20_domain3_parser() {
 #[test]
 fn test_wave_pu32_domain3_parser() {
     use dfdl_core::encoding::EncodingKind;
-    use dfdl_core::expr::properties::entities::validate_dfdl_property_entities;
     use dfdl_core::infoset::tree::InfosetNode;
     use dfdl_core::infoset::ElementState;
+    use dfdl_core::properties::entities::validate_dfdl_property_entities;
     use dfdl_sir::common::CompiledEscapeScheme;
     use dfdl_sir::types::{
         EmptyValueDelimiterPolicy, EscapeCharacterPolicy, EscapeKind, NilKind,

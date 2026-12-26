@@ -43,6 +43,7 @@ use crate::{ParserEngine, ValidationMode};
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::infoset::events::InfosetEvent;
 use dfdl_core::infoset::InfosetBuilder;
+use dfdl_core::infoset::InfosetBuilderQueryExt;
 use dfdl_sir::semantic::{ExprOrigin, SemanticTerm, SemanticTermKind};
 
 impl<'a> ParserEngine<'a> {

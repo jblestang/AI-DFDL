@@ -47,9 +47,7 @@
 //! - [DFDL 1.0 §13.6.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570166) (The `textNumberPattern` Property)
 //! - [DFDL 1.0 §13.6.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570167) (Properties for `textNumberRep` = `'standard'`)
 
-pub use dfdl_core::expr::properties::{
-    validate_text_standard_distinctness, TextStandardDistinctness,
-};
+pub use dfdl_core::properties::{validate_text_standard_distinctness, TextStandardDistinctness};
 pub use dfdl_sir::semantic::validate_runtime_text_standard_distinctness_for_term;
 
 use alloc::string::{String, ToString};

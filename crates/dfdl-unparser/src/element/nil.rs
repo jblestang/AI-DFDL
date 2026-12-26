@@ -190,7 +190,7 @@ impl<'a> UnparserEngine<'a> {
         match nil_kind {
             NilKind::LiteralCharacter => {
                 // DFDL §13.15: `literalCharacter` requires single-character tokens and disallows `%ES;`.
-                dfdl_core::expr::properties::validate_literal_character_nil_value(nil_val)?;
+                dfdl_core::properties::validate_literal_character_nil_value(nil_val)?;
                 // `xs:string` forces text nil representation and `xs:hexBinary` forces binary.
                 let eff_rep = dfdl_kernel::shared::coercion::effective_nil_representation_term(
                     simple_type_opt,
@@ -286,15 +286,14 @@ impl<'a> UnparserEngine<'a> {
                 // alternative as a typed value using the element's normal physical
                 // representation (valid for simple elements only).
                 // Reject physical-only entities (`%WSP;`, `%NL;`, `%#rXX;`) and empty literals.
-                dfdl_core::expr::properties::validate_logical_value_nil_value(nil_val)?;
+                dfdl_core::properties::validate_logical_value_nil_value(nil_val)?;
                 // Split whitespace-delimited `nilValue` alternatives and select the first
                 // entry for unparsing, decoding any DFDL character entities (e.g. `%ES;`).
                 let alts = dfdl_kernel::shared::delimiters::split_delimiter_alternatives(nil_val);
                 let first_alt = alts.first().map(String::as_str).unwrap_or(nil_val);
                 // Decode character entities (`%ES;` -> `""`, `%SP;` -> `" "`, etc.) before
                 // lexical-to-typed coercion into `DfdlValue`.
-                let decoded =
-                    dfdl_core::expr::properties::decode_dfdl_character_entities(first_alt);
+                let decoded = dfdl_core::properties::decode_dfdl_character_entities(first_alt);
                 // Reject complex elements: `logicalValue` compares against a typed scalar.
                 if is_complex {
                     return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidAnnotationPlacement,

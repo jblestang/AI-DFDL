@@ -337,21 +337,17 @@ impl SchemaCompiler<'_> {
                                 // Split each property as a DFDL list of space-separated tokens and expand `%...;` entities.
                                 let tr_tokens: Vec<alloc::string::String> = tr_lit
                                     .split_whitespace()
-                                    .map(
-                                        dfdl_core::expr::properties::decode_dfdl_character_entities,
-                                    )
+                                    .map(dfdl_core::properties::decode_dfdl_character_entities)
                                     .collect();
                                 let fr_tokens: Vec<alloc::string::String> = fr_lit
                                     .split_whitespace()
-                                    .map(
-                                        dfdl_core::expr::properties::decode_dfdl_character_entities,
-                                    )
+                                    .map(dfdl_core::properties::decode_dfdl_character_entities)
                                     .collect();
                                 // Reject any overlapping token between true and false lists (case-insensitive if `ignoreCase="yes"`).
                                 for t_tok in &tr_tokens {
                                     for f_tok in &fr_tokens {
                                         let overlap = if resolved_props.ignore_case {
-                                            dfdl_core::expr::properties::entities::eq_ignore_case(
+                                            dfdl_core::properties::entities::eq_ignore_case(
                                                 t_tok, f_tok,
                                             )
                                         } else {

@@ -73,7 +73,7 @@ use alloc::vec::Vec;
 // Kernel parser engine, error/result types, infoset value/builder APIs, and lowered schema IR.
 use super::super::super::ParserEngine;
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
-use dfdl_core::infoset::{DfdlSimpleType, InfosetBuilder};
+use dfdl_core::infoset::{DfdlSimpleType, InfosetBuilder, InfosetBuilderQueryExt};
 use dfdl_sir::semantic::SemanticTerm;
 use dfdl_sir::types::{FailureType, TestKind};
 

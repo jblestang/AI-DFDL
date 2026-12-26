@@ -38,8 +38,6 @@ pub mod calendar_props;
 pub mod coercion;
 // Delimiter tokenization, entity resolution, and pre-encoded match tables.
 mod delimiter;
-// Pure delimiter matching, case folding, whitespace, and unparse piece decoding.
-mod delimiter_match;
 // Shared DFDL property enums, in-scope delimiter entries, assertions, and descriptors.
 mod enums;
 // Compiled `dfdl:escapeScheme` definitions and unparse text-escaping helpers.
@@ -58,7 +56,6 @@ pub use calendar_props::{
     validate_calendar_time_zone,
 };
 pub use delimiter::*;
-pub use delimiter_match::*;
 pub use enums::*;
 pub use escape::*;
 pub use facets::*;

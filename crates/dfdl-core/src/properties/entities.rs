@@ -126,9 +126,9 @@ pub(crate) fn is_string_literal_property(key: &str) -> bool {
 #[doc(hidden)]
 pub fn property_allows_expressions(key: &str) -> bool {
     // Strip property namespace prefix consistently with the property key registry.
-    let norm_key = crate::expr::properties::keys::strip_property_prefix(key);
+    let norm_key = crate::properties::keys::strip_property_prefix(key);
     norm_key == "delimiter"
-        || crate::expr::properties::keys::PropertyKey::parse(norm_key)
+        || crate::properties::keys::PropertyKey::parse(norm_key)
             .is_some_and(|pk| pk.allows_expression())
 }
 

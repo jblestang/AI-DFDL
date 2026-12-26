@@ -107,7 +107,7 @@ use crate::types::{
     TextJustification, TextNumberCheckPolicy, TextNumberRep, TextNumberRoundingMode,
     TextZonedSignStyle,
 };
-use dfdl_core::expr::properties::keys::PropertyKey;
+use dfdl_core::properties::keys::PropertyKey;
 use dfdl_types::error::{DFDLError, DFDLResult};
 
 use super::expr_plan::ExprOrigin;

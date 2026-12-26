@@ -41,7 +41,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, Ordering};
 
-use crate::infoset::{DfdlValue, ElementState, InfosetBuilder};
+use crate::infoset::{DfdlValue, ElementState, InfosetBuilder, InfosetBuilderQueryExt};
 use crate::types::{InfosetPath, UnqualifiedPathStepPolicy};
 
 /// Monotonic process-wide counter used to assign distinct non-zero `store_id` tags

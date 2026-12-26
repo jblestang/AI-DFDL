@@ -51,6 +51,8 @@ pub mod kernel;
 pub use dfdl_types::limits;
 // DFDL 1.0 Section 19 regular-expression engine re-exports and regression tests.
 pub mod pattern;
+// DFDL schema property keys, string-literal entity decoders, and parsers.
+pub mod properties;
 // Normative DFDL 1.0 baseline metadata, conformance levels, and feature profiles.
 pub mod spec;
 // Core domain types (`BitOffset`, `ByteOffset`, `QName`, `Namespace`, `InfosetPath`).

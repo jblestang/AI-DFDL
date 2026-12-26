@@ -1211,7 +1211,7 @@ pub fn dfdl_values_logically_equal(
                 other => alloc::borrow::Cow::Owned(alloc::format!("{}", other)),
             };
             if ignore_case {
-                super::delimiter_match::eq_unicode_ignore_case(ls.as_ref(), rs.as_ref())
+                super::delimiter::eq_unicode_ignore_case(ls.as_ref(), rs.as_ref())
             } else {
                 ls.as_ref() == rs.as_ref()
             }

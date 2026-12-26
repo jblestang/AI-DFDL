@@ -282,7 +282,7 @@ impl<'a> UnparserEngine<'a> {
                 // Equal-length enforcement triggers when fixed-length/unpadded framing requires
                 // `true` and `false` representations to share identical widths in `lengthUnits`.
                 let (true_tokens, false_tokens) =
-                    dfdl_core::expr::properties::entities::validate_and_decode_text_boolean_reps(
+                    dfdl_core::properties::entities::validate_and_decode_text_boolean_reps(
                         true_raw.as_deref(),
                         false_raw.as_deref(),
                         term.framing.ignore_case,
@@ -596,7 +596,7 @@ impl<'a> UnparserEngine<'a> {
                             .map(alloc::borrow::Cow::into_owned)
                             .unwrap_or_default();
                         // Decode DFDL entities and verify each whitespace-separated entry is 1 char.
-                        dfdl_core::expr::properties::entities::decode_and_validate_runtime_number_prop(
+                        dfdl_core::properties::entities::decode_and_validate_runtime_number_prop(
                             "textStandardDecimalSeparator",
                             &raw,
                             true,
@@ -614,7 +614,7 @@ impl<'a> UnparserEngine<'a> {
                             .map(alloc::borrow::Cow::into_owned)
                             .unwrap_or_default();
                         // Decode DFDL entities and verify single-character grouping separator syntax.
-                        dfdl_core::expr::properties::entities::decode_and_validate_runtime_number_prop(
+                        dfdl_core::properties::entities::decode_and_validate_runtime_number_prop(
                             "textStandardGroupingSeparator",
                             &raw,
                             true,
@@ -633,7 +633,7 @@ impl<'a> UnparserEngine<'a> {
                             .unwrap_or_default();
                         // Decode DFDL entities; exponent rep allows multi-character strings (`is_char_list = false`).
                         Some(
-                            dfdl_core::expr::properties::entities::decode_and_validate_runtime_number_prop(
+                            dfdl_core::properties::entities::decode_and_validate_runtime_number_prop(
                                 "textStandardExponentRep",
                                 &raw,
                                 false,

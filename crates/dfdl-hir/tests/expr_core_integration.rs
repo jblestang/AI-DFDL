@@ -57,7 +57,7 @@ use alloc::string::{String, ToString};
 use dfdl_core::error::DFDLErrorKind;
 use dfdl_core::expr::*;
 use dfdl_core::infoset::events::{InfosetEvent, InfosetEventSink};
-use dfdl_core::infoset::tree::InfosetBuilder;
+use dfdl_core::infoset::tree::{InfosetBuilder, InfosetBuilderQueryExt};
 use dfdl_core::infoset::value::DfdlValue;
 use dfdl_core::types::{InfosetPath, QName};
 use dfdl_expression::*;

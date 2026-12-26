@@ -128,8 +128,7 @@ pub(crate) fn fill_byte_value_core(
                 raw.starts_with("%#r") && raw.ends_with(';') && raw.matches(';').count() == 1;
             if !is_raw && !has_dynamic_encoding {
                 // Decode character entities (e.g., `%SP;`, `%#x20;`) before checking representability.
-                let decoded =
-                    dfdl_core::expr::properties::entities::decode_dfdl_character_entities(raw);
+                let decoded = dfdl_core::properties::entities::decode_dfdl_character_entities(raw);
                 // Any unrepresentable character in `decoded` is a Schema Definition Error.
                 if let Some(unmapped) =
                     dfdl_core::encoding::find_unmappable_char(&decoded, encoding)

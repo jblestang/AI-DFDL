@@ -52,7 +52,7 @@ use alloc::vec::Vec;
 
 use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::infoset::events::{InfosetEvent, InfosetEventSink};
-use dfdl_core::infoset::{DfdlValue, InfosetBuilder, InfosetDocument};
+use dfdl_core::infoset::{DfdlValue, InfosetBuilder, InfosetBuilderQueryExt, InfosetDocument};
 use dfdl_core::io::bitstream::BitReader;
 use dfdl_core::io::traits::ByteSource;
 use dfdl_sir::semantic::{SemanticSchema, SemanticTerm, SemanticTermKind};
@@ -1541,7 +1541,7 @@ impl<'a> ParserEngine<'a> {
             if let Some(ast) = bo_ast {
                 let ns = self.schema.term_origin_namespaces(term.id, bo_origin);
                 let bo = self.evaluate_ast_at(ast, builder, elem_name, Some(ns))?;
-                let parsed_bo = dfdl_core::expr::properties::parse_byte_order(&bo)?;
+                let parsed_bo = dfdl_core::properties::parse_byte_order(&bo)?;
                 // DFDL §11.3: bigEndian is forbidden when bitOrder is leastSignificantBitFirst.
                 if term.framing.bit_order
                     == dfdl_core::io::traits::BitOrder::LeastSignificantBitFirst

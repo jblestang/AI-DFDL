@@ -245,11 +245,11 @@ pub fn decode_single_ascii_pad_byte(raw: &str) -> Option<u8> {
         _ => {}
     }
     // Fast-path raw byte entities (`%#rXX;`), keeping only 7-bit ASCII values (`<= 0x7F`).
-    if let Some(rb) = dfdl_core::expr::properties::parse_raw_byte_entity(raw) {
+    if let Some(rb) = dfdl_core::properties::parse_raw_byte_entity(raw) {
         return (rb <= 0x7F).then_some(rb);
     }
     // Otherwise expand named/numeric DFDL entities (e.g., `%#x20;`) and verify 1-byte ASCII.
-    let decoded = dfdl_core::expr::properties::decode_dfdl_character_entities(raw);
+    let decoded = dfdl_core::properties::decode_dfdl_character_entities(raw);
     if decoded.len() == 1 && decoded.is_ascii() {
         decoded.as_bytes().first().copied()
     } else {

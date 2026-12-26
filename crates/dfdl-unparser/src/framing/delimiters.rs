@@ -154,7 +154,7 @@ impl<'a> UnparserEngine<'a> {
                 let val = dfdl_expression::eval_expr(&parsed, &mut ctx)?;
                 let s = value_into_string(val);
                 // Runtime-evaluated delimiter strings must still satisfy DFDL entity syntax rules.
-                dfdl_core::expr::properties::entities::validate_dfdl_property_entities_evaluated(
+                dfdl_core::properties::entities::validate_dfdl_property_entities_evaluated(
                     prop_name, &s,
                 )?;
                 return Ok((Cow::Owned(s), prop_name));
@@ -200,7 +200,7 @@ impl<'a> UnparserEngine<'a> {
         };
         // Validate any DFDL entities produced dynamically by an expression.
         if was_expr {
-            dfdl_core::expr::properties::entities::validate_dfdl_property_entities_evaluated(
+            dfdl_core::properties::entities::validate_dfdl_property_entities_evaluated(
                 prop_name,
                 eval_str.as_ref(),
             )?;
@@ -444,8 +444,7 @@ impl<'a> UnparserEngine<'a> {
             return Ok(String::from("\n"));
         };
 
-        let decoded =
-            dfdl_core::expr::properties::decode_dfdl_character_entities(eval_str.as_ref());
+        let decoded = dfdl_core::properties::decode_dfdl_character_entities(eval_str.as_ref());
         // DFDL forbids recursive `%NL;`, empty `%ES;`, and raw-byte `%#rXX;` entities in `outputNewLine`.
         let has_disallowed =
             eval_str.contains("%NL;") || eval_str.contains("%ES;") || eval_str.contains("%#r");
@@ -830,7 +829,7 @@ impl<'a> UnparserEngine<'a> {
                     let val = dfdl_expression::eval_expr(ast, &mut ctx)?;
                     let s = value_into_string(val);
                     // Validate DFDL entity syntax on the dynamically evaluated delimiter string.
-                    dfdl_core::expr::properties::entities::validate_dfdl_property_entities_evaluated(
+                    dfdl_core::properties::entities::validate_dfdl_property_entities_evaluated(
                         prop_name, &s,
                     )?;
                     s

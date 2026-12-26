@@ -47,7 +47,7 @@ use super::{TdmlDocumentPart, TdmlRunner};
 impl TdmlRunner {
     /// Expands TDML DFDL character entities inside a text payload.
     ///
-    /// Delegates to `dfdl_core::expr::properties::decode_tdml_dfdl_entities` to resolve
+    /// Delegates to `dfdl_core::properties::decode_tdml_dfdl_entities` to resolve
     /// named DFDL entities (such as `%NL;`, `%ES;`, `%SP;`, `%HT;`) and numeric Unicode
     /// character references (`%#x...;` and `%#...;`), while leaving literal text and
     /// escaped `%%` sequences intact.
@@ -71,7 +71,7 @@ impl TdmlRunner {
     /// - [DFDL 1.0 §6.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570071) (DFDL string literals and entity syntax).
     /// - [Apache Daffodil TDML](https://daffodil.apache.org/tdml/) (`replaceDFDLEntities` attribute on text parts).
     pub(super) fn replace_dfdl_entities_in_text(text: &str) -> DFDLResult<String> {
-        dfdl_core::expr::properties::decode_tdml_dfdl_entities(text)
+        dfdl_core::properties::decode_tdml_dfdl_entities(text)
     }
 
     /// Encodes a byte-aligned TDML `"text"` document part into raw bytes.

@@ -172,8 +172,7 @@ pub fn framing_plan_from_properties(props: &ResolvedProperties, is_choice: bool)
                 // Raw byte entities specify an exact byte value directly without character encoding.
                 None
             } else {
-                let decoded =
-                    dfdl_core::expr::properties::entities::decode_dfdl_character_entities(raw);
+                let decoded = dfdl_core::properties::entities::decode_dfdl_character_entities(raw);
                 dfdl_core::encoding::find_unmappable_char(&decoded, props.encoding)
             }
         })

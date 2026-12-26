@@ -106,8 +106,7 @@ pub fn lower_choice_plan(
                 // entities such as `%SP;`) and keep only the first branch per distinct key.
                 if let Some(ref bk) = b_term.properties.choice_branch_key {
                     for k in bk.split_whitespace() {
-                        let decoded =
-                            dfdl_core::expr::properties::decode_dfdl_character_entities(k);
+                        let decoded = dfdl_core::properties::decode_dfdl_character_entities(k);
                         exact_keys.entry(decoded).or_insert(branch_id);
                     }
                 }

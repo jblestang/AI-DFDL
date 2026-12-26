@@ -223,6 +223,7 @@ fn test_wave_pu3_delimiters_escapes_pattern_and_nils() {
     // Infoset element states (`Value` vs `Nil`) verified after parse/unparse cycles.
     use dfdl_core::infoset::ElementState;
     // Schema IR descriptors for escape schemes, lengths, prefix descriptors, and nil policies.
+    use dfdl_kernel::shared::CompiledEscapeSchemeExt;
     use dfdl_sir::common::{CompiledEscapeScheme, PrefixLengthDescriptor, SimpleTypeFacets};
     use dfdl_sir::types::{
         DfdlProp, EscapeKind, GenerateEscapeBlock, LengthUnits, NilValueDelimiterPolicy,
@@ -1549,7 +1550,7 @@ fn test_wave_pu8_delimiters_escapes_nils_and_hexbinary() {
     // P1-33 & P2-18: Dynamic separator %ES; rejected as SDE; %#r41; rejected in padChar.
     // Evaluated delimiter expressions cannot resolve to empty string (%ES;).
     assert!(
-        dfdl_core::expr::properties::entities::validate_dfdl_property_entities_evaluated(
+        dfdl_core::properties::entities::validate_dfdl_property_entities_evaluated(
             // Property name `"separator"` rejects evaluated `"%ES;"` per DFDL §12.2.
             "separator",
             "%ES;"
@@ -1559,7 +1560,7 @@ fn test_wave_pu8_delimiters_escapes_nils_and_hexbinary() {
     // Raw byte entities (%#rNN;) are permitted in pad characters (`textStringPadCharacter`)
     // per DFDL §6.3.3 / §13.4, but forbidden in `escapeCharacter`.
     assert!(
-        dfdl_core::expr::properties::entities::validate_dfdl_property_entities(
+        dfdl_core::properties::entities::validate_dfdl_property_entities(
             // Byte `0x41` ('A') is a valid single-byte pad character specification.
             "textStringPadCharacter",
             "%#r41;"
@@ -1568,7 +1569,7 @@ fn test_wave_pu8_delimiters_escapes_nils_and_hexbinary() {
     );
     // `escapeCharacter` requires a character (or non-raw-byte character entity), not `%#r41;`.
     assert!(
-        dfdl_core::expr::properties::entities::validate_dfdl_property_entities(
+        dfdl_core::properties::entities::validate_dfdl_property_entities(
             // `%#r41;` is rejected for `escapeCharacter` because raw bytes are disallowed there.
             "escapeCharacter",
             "%#r41;"

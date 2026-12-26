@@ -144,7 +144,7 @@ use checks::validate_string_as_xml;
 
 use super::{ParserEngine, PouKind, PouToken, RollbackMode, ValidationMode};
 use dfdl_core::error::{DFDLError, DFDLResult};
-use dfdl_core::infoset::{DfdlValue, InfosetBuilder};
+use dfdl_core::infoset::{DfdlValue, InfosetBuilder, InfosetBuilderQueryExt};
 use dfdl_sir::semantic::{OccurrencePlan, SemanticSchema, SemanticTerm, SemanticTermKind};
 use dfdl_sir::types::{
     AlignmentKind, EmptyElementParsePolicy, NodeId, OccursCountKind, ParseUnparsePolicy,
@@ -2627,7 +2627,7 @@ pub(crate) fn stop_value_allows_es(raw_stop_opt: Option<&str>) -> bool {
     };
     // Any token decoding to "" (including explicit `%ES;` or e.g. `%WSP*;`) allows EOF empty stop.
     raw_stop.split_whitespace().any(|tok| {
-        tok == "%ES;" || dfdl_core::expr::properties::decode_dfdl_character_entities(tok).is_empty()
+        tok == "%ES;" || dfdl_core::properties::decode_dfdl_character_entities(tok).is_empty()
     })
 }
 
@@ -2673,7 +2673,7 @@ pub(crate) fn stop_value_matches(
         let decoded = if is_es {
             alloc::string::String::new()
         } else {
-            dfdl_core::expr::properties::decode_dfdl_character_entities(tok)
+            dfdl_core::properties::decode_dfdl_character_entities(tok)
         };
         match &elem.state {
             dfdl_core::infoset::state::ElementState::Empty => {

@@ -999,9 +999,7 @@ fn classify_scalar_codec(
             || props.text_pad_kind == TextPadKind::PadChar;
         // Resolve `textPadChar` to a single 7-bit ASCII byte (either raw byte entity or 1-char text).
         let resolved_pad_byte = if uses_pad_char {
-            if let Some(rb) =
-                dfdl_core::expr::properties::parse_raw_byte_entity(&props.text_pad_char)
-            {
+            if let Some(rb) = dfdl_core::properties::parse_raw_byte_entity(&props.text_pad_char) {
                 // Raw byte entities above 0x7F are outside 7-bit ASCII.
                 if rb > 0x7F {
                     return None;
@@ -1009,9 +1007,8 @@ fn classify_scalar_codec(
                 Some(rb)
             } else {
                 // Decode DFDL character entities (e.g., `%SP;`, `%NUL;`) and require 1 ASCII byte.
-                let decoded = dfdl_core::expr::properties::decode_dfdl_character_entities(
-                    &props.text_pad_char,
-                );
+                let decoded =
+                    dfdl_core::properties::decode_dfdl_character_entities(&props.text_pad_char);
                 if decoded.len() == 1 && decoded.is_ascii() {
                     decoded.as_bytes().first().copied()
                 } else {

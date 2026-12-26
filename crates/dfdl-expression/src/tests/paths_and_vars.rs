@@ -89,6 +89,7 @@
 //! - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/) — Built-in simple datatypes
 
 use super::*;
+use dfdl_core::infoset::InfosetBuilderQueryExt;
 
 /// Verifies `resolve_path` behavior across all infoset element states and error paths.
 ///

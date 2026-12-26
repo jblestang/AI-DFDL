@@ -584,10 +584,10 @@ impl<'a> ParserEngine<'a> {
         };
         // Validate DFDL entity syntax produced by the expression and decode character entities
         // (e.g., `%SP;`, `%NL;`, `%#x0A;`) before checking character count.
-        dfdl_core::expr::properties::entities::validate_dfdl_property_entities_evaluated(
+        dfdl_core::properties::entities::validate_dfdl_property_entities_evaluated(
             key, &evaluated,
         )?;
-        let decoded = dfdl_core::expr::properties::decode_dfdl_character_entities(&evaluated);
+        let decoded = dfdl_core::properties::decode_dfdl_character_entities(&evaluated);
         // Enforce DFDL §13.2.1 length: exactly 1 char for escapeCharacter, 0 or 1 for escapeEscapeCharacter.
         let char_len = decoded.chars().count();
         if (!allow_empty && char_len != 1) || (allow_empty && char_len > 1) {

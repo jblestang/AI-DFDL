@@ -133,9 +133,7 @@ pub fn first_decimal_sep(decimal_sep: &str) -> alloc::borrow::Cow<'_, str> {
         // Multi-alternative list: take the first whitespace-delimited token and expand DFDL entities.
         let first = decimal_sep.split_whitespace().next().unwrap_or("");
         // Allocate an owned String because entity expansion (e.g. `%SP;` -> `" "`) may rewrite bytes.
-        alloc::borrow::Cow::Owned(dfdl_core::expr::properties::decode_dfdl_character_entities(
-            first,
-        ))
+        alloc::borrow::Cow::Owned(dfdl_core::properties::decode_dfdl_character_entities(first))
     }
 }
 
@@ -181,7 +179,7 @@ pub fn find_decimal_sep_in(haystack: &str, decimal_sep: &str) -> Option<(usize, 
     // Multi-token path: decode each whitespace-separated alternative and keep the leftmost match.
     let mut best: Option<(usize, usize)> = None;
     for tok in decimal_sep.split_whitespace() {
-        let dec = dfdl_core::expr::properties::decode_dfdl_character_entities(tok);
+        let dec = dfdl_core::properties::decode_dfdl_character_entities(tok);
         // Skip tokens that decode to empty (e.g. `%ES;`) so they do not spuriously match at offset 0.
         if !dec.is_empty() {
             if let Some(idx) = haystack.find(dec.as_str()) {
@@ -232,7 +230,7 @@ pub fn decimal_sep_contains(decimal_sep: &str, needle: &str) -> bool {
     // Multi-token list: decode DFDL character entities on each alternative before comparing.
     decimal_sep
         .split_whitespace()
-        .any(|tok| dfdl_core::expr::properties::decode_dfdl_character_entities(tok) == needle)
+        .any(|tok| dfdl_core::properties::decode_dfdl_character_entities(tok) == needle)
 }
 
 /// Returns `true` if a numeric `DfdlValue` represents exact zero without `f64` underflow.

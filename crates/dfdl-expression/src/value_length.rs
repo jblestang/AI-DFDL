@@ -962,7 +962,7 @@ fn measure_var_width_scalar_chars(
             .and_then(|n| n.nil_value.as_deref())
             .and_then(|raw| raw.split_whitespace().next())
             .map(|tok| {
-                dfdl_core::expr::properties::decode_dfdl_character_entities(tok)
+                dfdl_core::properties::decode_dfdl_character_entities(tok)
                     .chars()
                     .count()
             })

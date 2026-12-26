@@ -243,7 +243,7 @@ impl<'a> UnparserEngine<'a> {
                 // Coerce scalar result to string before validating entity escapes (e.g., `%NL;`).
                 let evaluated = crate::value_into_string(val);
                 // Validate DFDL character entities produced by the dynamic expression (DFDL §6.3).
-                dfdl_core::expr::properties::entities::validate_dfdl_property_entities_evaluated(
+                dfdl_core::properties::entities::validate_dfdl_property_entities_evaluated(
                     "separator",
                     &evaluated,
                 )?;

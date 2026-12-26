@@ -1382,7 +1382,7 @@ impl<'a> UnparserEngine<'a> {
                 ctx.in_scope_namespaces = schema.term_origin_namespaces(term.id, bo_origin);
                 let val = dfdl_expression::eval_expr(ast, &mut ctx)?;
                 // Parse `"bigEndian"` or `"littleEndian"` from evaluated expression result.
-                let bo = dfdl_core::expr::properties::parse_byte_order(&alloc::format!("{}", val))?;
+                let bo = dfdl_core::properties::parse_byte_order(&alloc::format!("{}", val))?;
                 // DFDL §11.3: `bitOrder="leastSignificantBitFirst"` forbids `byteOrder="bigEndian"`.
                 if term.framing.bit_order
                     == dfdl_core::io::traits::BitOrder::LeastSignificantBitFirst
@@ -1426,7 +1426,7 @@ impl<'a> UnparserEngine<'a> {
                     fb.starts_with("%#r") && fb.ends_with(';') && fb.matches(';').count() == 1;
                 if !is_raw {
                     let decoded =
-                        dfdl_core::expr::properties::entities::decode_dfdl_character_entities(fb);
+                        dfdl_core::properties::entities::decode_dfdl_character_entities(fb);
                     // Only single-character `fillByte` literals require encoding validation/re-encoding.
                     if decoded.chars().count() == 1 {
                         // Ensure the character exists in the target encoding's repertoire.

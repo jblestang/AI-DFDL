@@ -1331,7 +1331,7 @@ impl SchemaCompiler<'_> {
                 // Whitespace-separated list of tokens; decode DFDL entities
                 // (e.g. `%SP;`) before checking uniqueness and range conflicts.
                 for raw_k in key_str.split_whitespace() {
-                    let k = dfdl_core::expr::properties::decode_dfdl_character_entities(raw_k);
+                    let k = dfdl_core::properties::decode_dfdl_character_entities(raw_k);
                     // Guard against entity sequences that decode to empty text.
                     if k.is_empty() {
                         return Err(DFDLError::sde(dfdl_core::SdeKind::EmptyNonEmptyStringLiteral,

@@ -1237,7 +1237,7 @@ pub(crate) fn match_special_inf_nan(
         if !eff_nan.is_empty()
             && (candidate == eff_nan
                 || (ignore_case
-                    && dfdl_core::expr::properties::entities::eq_ignore_case(candidate, eff_nan)))
+                    && dfdl_core::properties::entities::eq_ignore_case(candidate, eff_nan)))
         {
             return Some(ParsedFloat::NaN);
         }
@@ -1247,8 +1247,7 @@ pub(crate) fn match_special_inf_nan(
         let eff_inf = inf_rep.unwrap_or("Infinity");
         if !eff_inf.is_empty() {
             let eq_inf = |a: &str, b: &str| {
-                a == b
-                    || (ignore_case && dfdl_core::expr::properties::entities::eq_ignore_case(a, b))
+                a == b || (ignore_case && dfdl_core::properties::entities::eq_ignore_case(a, b))
             };
             // Match unsigned or `+`-prefixed positive infinity representations.
             let matches_pos_custom = eq_inf(candidate, eff_inf)

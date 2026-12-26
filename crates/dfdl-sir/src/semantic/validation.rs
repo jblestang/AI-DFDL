@@ -995,14 +995,14 @@ pub fn validate_runtime_text_standard_distinctness_for_term(
         .as_deref()
         .map(|r| {
             r.split_whitespace()
-                .map(dfdl_core::expr::properties::decode_dfdl_character_entities)
+                .map(dfdl_core::properties::decode_dfdl_character_entities)
                 .filter(|s| !s.is_empty())
                 .collect()
         })
         .unwrap_or_default();
     let eff_exp = exp_rep.unwrap_or("E");
-    dfdl_core::expr::properties::validate_text_standard_distinctness(
-        &dfdl_core::expr::properties::TextStandardDistinctness {
+    dfdl_core::properties::validate_text_standard_distinctness(
+        &dfdl_core::properties::TextStandardDistinctness {
             dec_sep,
             grp_sep,
             exp_rep: Some((eff_exp, tf.text_standard_exponent_rep.is_some())),

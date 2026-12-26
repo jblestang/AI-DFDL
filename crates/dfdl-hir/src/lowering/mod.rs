@@ -26,8 +26,8 @@ use crate::ir::{CompiledSchema, CompiledTerm, CompiledType, ResolvedProperties, 
 use alloc::vec;
 use alloc::vec::Vec;
 use dfdl_core::encoding::EncodingKind;
-use dfdl_core::expr::properties::PropertyKeyName;
 use dfdl_core::expr::variables::VariableMap;
+use dfdl_core::properties::PropertyKeyName;
 use dfdl_sir::common::CompiledEscapeScheme;
 use dfdl_sir::semantic::lowering::{
     codec_matches_simple_type, expr_ast_references_variable, expr_ast_uses_length_fn,

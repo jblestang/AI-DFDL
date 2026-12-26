@@ -436,13 +436,13 @@ impl<'a> ParserEngine<'a> {
         // `textBooleanPadCharacter`, or `textPadChar`) and check whether it is a `%#rXX;` raw byte.
         let esc_scheme = term.escape_scheme(self.schema);
         let pad_raw_str = super::pad_char_for_type(simple_type, self.schema, term);
-        let pad_raw_byte = dfdl_core::expr::properties::parse_raw_byte_entity(pad_raw_str);
+        let pad_raw_byte = dfdl_core::properties::parse_raw_byte_entity(pad_raw_str);
         // Decoded pad string is only needed when an escape scheme performs character-level trimming
         // (raw-byte pads trim before decoding; plain reads without escape schemes trim in `parse_scalar`).
         let pad_decoded = if pad_raw_byte.is_some() || esc_scheme.is_none() {
             String::new()
         } else {
-            dfdl_core::expr::properties::decode_dfdl_character_entities(pad_raw_str)
+            dfdl_core::properties::decode_dfdl_character_entities(pad_raw_str)
         };
         // Bundle derived encoding flags, unit sizes, and padding/trim settings for helper methods.
         let layout = TextReadLayout {

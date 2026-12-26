@@ -258,7 +258,7 @@ fn test_wave_pu12_domain1_unparser() {
                 // `parse_byte_order` wraps `{ ../bo }` into a runtime `DfdlProp::Expr`.
                 byte_order_prop: dfdl_sir::types::DfdlProp::parse_with(
                     "{ ../bo }",
-                    dfdl_core::expr::properties::parse_byte_order,
+                    dfdl_core::properties::parse_byte_order,
                 )
                 .unwrap(),
                 // Measure payload in bytes and prepend the 2-byte inheriting prefix.
@@ -294,7 +294,7 @@ fn test_wave_pu12_domain1_unparser() {
                 // Evaluate `{ ../bo }` on `hb` so `eff_byte_order(hb)` returns `LittleEndian`.
                 byte_order_prop: dfdl_sir::types::DfdlProp::parse_with(
                     "{ ../bo }",
-                    dfdl_core::expr::properties::parse_byte_order,
+                    dfdl_core::properties::parse_byte_order,
                 )
                 .unwrap(),
                 // Prefix encodes byte count of the raw hexBinary octets (`0xAB 0xCD` -> 2).
@@ -364,7 +364,7 @@ fn test_wave_pu12_domain1_unparser() {
                 // Complex element evaluates `{ ../bo }` on its own path and passes it to prefix.
                 byte_order_prop: dfdl_sir::types::DfdlProp::parse_with(
                     "{ ../bo }",
-                    dfdl_core::expr::properties::parse_byte_order,
+                    dfdl_core::properties::parse_byte_order,
                 )
                 .unwrap(),
                 // Complex element prefix measures `cx_seq`'s serialized payload in bytes (`2`).

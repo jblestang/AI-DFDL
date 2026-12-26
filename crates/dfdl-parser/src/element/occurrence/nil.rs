@@ -251,7 +251,7 @@ impl<'a> ParserEngine<'a> {
         // represent a single character or raw-byte entity (no multi-char tokens or `%ES;`).
         if nil_plan.nil_kind == NilKind::LiteralCharacter {
             if let Some(nil_raw) = nil_plan.nil_value.as_deref() {
-                dfdl_core::expr::properties::validate_literal_character_nil_value(nil_raw)?;
+                dfdl_core::properties::validate_literal_character_nil_value(nil_raw)?;
             }
         }
         Ok(())
@@ -318,7 +318,7 @@ impl<'a> ParserEngine<'a> {
         } = spec;
         let mut nil_matched = false;
         // Reject physical-only entities (`%WSP;`, `%NL;`, `%#rXX;`) disallowed in logicalValue.
-        dfdl_core::expr::properties::validate_logical_value_nil_value(nil_raw)?;
+        dfdl_core::properties::validate_logical_value_nil_value(nil_raw)?;
         // Logical nil comparison requires an XSD simple type; complex types have no typed value.
         let Some(st) = term.simple_type() else {
             return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidAnnotationPlacement,
@@ -353,7 +353,7 @@ impl<'a> ParserEngine<'a> {
                 }
             } else {
                 // Decode DFDL character entities (e.g., `%SP;`, `%#x00;`) then coerce to `st`.
-                let decoded = dfdl_core::expr::properties::decode_dfdl_character_entities(nil_str);
+                let decoded = dfdl_core::properties::decode_dfdl_character_entities(nil_str);
                 // Preserve `xs:positiveInteger` distinction (`minExclusive="0"`) during coercion
                 // so invalid `0` nil targets are rejected against `positiveInteger` bounds.
                 let positive_int = term
@@ -1233,7 +1233,7 @@ impl<'a> ParserEngine<'a> {
         // Convert the active pad character (raw-byte entity or text character) to bytes
         // in `raw_eff_enc` so `LiteralValue` trimming operates consistently at byte level.
         let raw_pad_bytes =
-            if let Some(rb) = dfdl_core::expr::properties::parse_raw_byte_entity(raw_pad_str) {
+            if let Some(rb) = dfdl_core::properties::parse_raw_byte_entity(raw_pad_str) {
                 alloc::vec![rb]
             } else {
                 dfdl_core::encoding::encode_text_string(raw_pad_str, raw_eff_enc)
@@ -1367,7 +1367,7 @@ impl<'a> ParserEngine<'a> {
             sub_byte_malformed,
         } = opts;
         let (pad_char_str, eff_nil_trim) = self.nil_pad_char_and_trim(term);
-        let pad_raw_byte = dfdl_core::expr::properties::parse_raw_byte_entity(pad_char_str);
+        let pad_raw_byte = dfdl_core::properties::parse_raw_byte_entity(pad_char_str);
         // Sub-byte encodings were already decoded to UTF-8 in `read_nil_text_sub_byte`.
         let (raw_dec_res, raw_malformed) = if self.eff_encoding_char_bits_sir(term).is_some() {
             (
@@ -1537,8 +1537,7 @@ impl<'a> ParserEngine<'a> {
                     }
                 }
                 _ => {
-                    let unescaped =
-                        dfdl_core::expr::properties::decode_dfdl_character_entities(nil_str);
+                    let unescaped = dfdl_core::properties::decode_dfdl_character_entities(nil_str);
                     if nil_kind == NilKind::LiteralCharacter {
                         // DFDL §13.15: literalCharacter applies before padding removal so
                         // space nil characters are not stripped by text pad trimming.

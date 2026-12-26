@@ -110,7 +110,6 @@ where
 }
 
 use dfdl_core::error::DFDLResult;
-use dfdl_core::expr::properties::PropertyBinding;
 use dfdl_core::infoset::tree::InfosetDocument;
 use dfdl_core::infoset::{ArenaNode, ArenaValue, InfosetArena};
 use dfdl_core::io::bitstream::{BitReader, BitWriter};
@@ -118,6 +117,7 @@ use dfdl_core::io::sink::VecByteSink;
 use dfdl_core::io::source::SliceByteSource;
 use dfdl_core::io::traits::{BitOrder, ByteOrder};
 use dfdl_core::kernel::IndexedValueStore;
+use dfdl_core::properties::PropertyBinding;
 use dfdl_hir::ir::ResolvedProperties;
 use dfdl_hir::properties::PropertyStore;
 use dfdl_parser::ParserEngine;

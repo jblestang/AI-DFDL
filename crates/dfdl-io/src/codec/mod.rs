@@ -11,3 +11,44 @@ pub mod decimal;
 pub mod ibm390;
 /// IBM/mainframe packed decimal, BCD, and zoned decimal nibble/digit codecs.
 pub mod packed;
+
+/// Decodes a raw binary integer value as an `xs:boolean` per DFDL 1.0 §13.10.
+///
+/// Reorders bytes according to `int_byte_order` and compares against optional
+/// `binaryBooleanTrueRep` / `binaryBooleanFalseRep` values. When neither rep is
+/// configured, non-zero evaluates to `true`.
+///
+/// # Errors
+///
+/// Returns `DFDLErrorKind::Parse` (`ParseKind::ConversionFailed`) when both reps are
+/// specified and the wire integer matches neither.
+#[inline]
+pub fn decode_binary_boolean_bits(
+    raw_u64: u64,
+    bits: usize,
+    int_byte_order: crate::io::ByteOrder,
+    true_rep: Option<u64>,
+    false_rep: Option<u64>,
+) -> dfdl_types::error::DFDLResult<bool> {
+    let ordered = crate::io::byte_order::order_integer_bytes(raw_u64, bits, int_byte_order);
+    match (true_rep, false_rep) {
+        (Some(t), Some(f)) => {
+            if ordered == t {
+                Ok(true)
+            } else if ordered == f {
+                Ok(false)
+            } else {
+                Err(dfdl_types::error::DFDLError::parse(
+                    dfdl_types::ParseKind::ConversionFailed,
+                    &alloc::format!(
+                        "Parse Error: Unable to parse xs:boolean: Binary boolean value {} matches neither binaryBooleanTrueRep ({}) nor binaryBooleanFalseRep ({})",
+                        ordered, t, f
+                    ),
+                ))
+            }
+        }
+        (Some(t), None) => Ok(ordered == t),
+        (None, Some(f)) => Ok(ordered != f),
+        (None, None) => Ok(ordered != 0),
+    }
+}

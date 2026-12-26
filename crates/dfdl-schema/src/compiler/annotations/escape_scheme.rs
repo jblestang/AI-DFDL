@@ -361,9 +361,7 @@ impl SchemaCompiler<'_> {
                     if !t.is_empty()
                         && !matches!(t, "%NL;" | "%WSP;" | "%WSP*;" | "%WSP+;" | "%ES;")
                     {
-                        escapes.push(dfdl_core::expr::properties::decode_dfdl_character_entities(
-                            lit,
-                        ));
+                        escapes.push(dfdl_core::properties::decode_dfdl_character_entities(lit));
                     }
                     Ok(())
                 }
@@ -395,7 +393,7 @@ impl SchemaCompiler<'_> {
             };
             // DFDL delimiter lists are whitespace-separated alternatives; check each one.
             for alt in delim_lit.split_whitespace() {
-                let decoded_alt = dfdl_core::expr::properties::decode_dfdl_character_entities(alt);
+                let decoded_alt = dfdl_core::properties::decode_dfdl_character_entities(alt);
                 if escapes.iter().any(|e| decoded_alt.starts_with(e.as_str())) {
                     return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidEscapeScheme,
                         "Schema Definition Error: dfdl:initiator, dfdl:terminator and dfdl:separator may not begin with the dfdl:escapeCharacter, dfdl:escapeBlockStart or dfdl:escapeEscapeCharacter: the escape character cannot be the same as the terminating markup",

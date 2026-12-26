@@ -10,13 +10,196 @@
 //! - [DFDL 1.0 §12.3.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570151) — `dfdl:lengthKind`
 //! - [DFDL 1.0 §13.15](https://daffodil.apache.org/docs/dfdl/#_Toc62570179) — Nil Literal Values
 
-use dfdl_infoset::DfdlSimpleType;
+use dfdl_infoset::{DfdlSimpleType, DfdlValue};
 pub use dfdl_sir::common::coercion::{
-    coerce_and_validate_ivc_value_with_positive, coerce_length_expr_value, dfdl_simple_type_name,
-    dfdl_value_type_name, effective_nil_representation_term, implicit_binary_nil_bytes_core,
-    is_valid_decimal_lexical, parse_typed_literal_token_with_positive,
-    validate_expression_result_coercion,
+    coerce_and_validate_ivc_value_with_positive, dfdl_simple_type_name, dfdl_value_type_name,
+    effective_nil_representation_term, implicit_binary_nil_bytes_core, is_valid_decimal_lexical,
+    parse_typed_literal_token_with_positive,
 };
+use dfdl_types::error::{DFDLError, DFDLResult};
+
+/// Validates that `raw` is strictly assignable to `st` when `allowExpressionResultCoercion=false`.
+///
+/// Allows exact type matches and lossless XSD numeric widening pairs per DFDL 1.0 §5.3.
+pub fn validate_expression_result_coercion(raw: &DfdlValue, st: &DfdlSimpleType) -> DFDLResult<()> {
+    let raw_name = dfdl_value_type_name(raw);
+    let target_name = dfdl_simple_type_name(st);
+    if raw_name == target_name {
+        return Ok(());
+    }
+    let compatible = matches!(
+        (st, raw),
+        (
+            DfdlSimpleType::Decimal | DfdlSimpleType::Integer | DfdlSimpleType::Long,
+            DfdlValue::Int(_) | DfdlValue::Short(_) | DfdlValue::Byte(_)
+        ) | (
+            DfdlSimpleType::Decimal | DfdlSimpleType::Integer,
+            DfdlValue::Long(_)
+        ) | (
+            DfdlSimpleType::Decimal
+                | DfdlSimpleType::Integer
+                | DfdlSimpleType::NonNegativeInteger
+                | DfdlSimpleType::UnsignedLong,
+            DfdlValue::UnsignedInt(_) | DfdlValue::UnsignedShort(_) | DfdlValue::UnsignedByte(_)
+        ) | (
+            DfdlSimpleType::Decimal | DfdlSimpleType::Integer | DfdlSimpleType::NonNegativeInteger,
+            DfdlValue::UnsignedLong(_)
+        ) | (
+            DfdlSimpleType::Int,
+            DfdlValue::Short(_) | DfdlValue::Byte(_)
+        ) | (DfdlSimpleType::Short, DfdlValue::Byte(_))
+            | (
+                DfdlSimpleType::UnsignedInt,
+                DfdlValue::UnsignedShort(_) | DfdlValue::UnsignedByte(_)
+            )
+            | (DfdlSimpleType::UnsignedShort, DfdlValue::UnsignedByte(_))
+            | (DfdlSimpleType::Double, DfdlValue::Float(_))
+    ) || match (st, raw) {
+        (DfdlSimpleType::Integer, DfdlValue::Decimal(s)) => !s.contains('.'),
+        (DfdlSimpleType::NonNegativeInteger, DfdlValue::Decimal(s)) => {
+            !s.contains('.') && !s.starts_with('-')
+        }
+        _ => false,
+    };
+    if compatible {
+        return Ok(());
+    }
+    let msg = alloc::format!(
+        "Schema Definition Error: The expression result type '{}' must be manually cast to '{}' when allowExpressionResultCoercion is false",
+        raw_name, target_name
+    );
+    Err(DFDLError::sde(dfdl_types::SdeKind::ExpressionSyntax, &msg))
+}
+
+/// Coerces a `dfdl:length` expression result into a non-negative `usize` per DFDL 1.0 §12.3.
+pub fn coerce_length_expr_value(val: &DfdlValue) -> DFDLResult<usize> {
+    let make_err = |detail: &str| {
+        DFDLError::sde(
+            dfdl_types::SdeKind::ExpressionSyntax,
+            &alloc::format!("Runtime Schema Definition Error: {}", detail),
+        )
+    };
+    match val {
+        DfdlValue::Int(v) if *v >= 0 => usize::try_from(*v)
+            .map_err(|_| make_err("dfdl:length expression result out of usize range")),
+        DfdlValue::Long(v) if *v >= 0 => usize::try_from(*v)
+            .map_err(|_| make_err("dfdl:length expression result out of usize range")),
+        DfdlValue::Short(v) if *v >= 0 => usize::try_from(*v)
+            .map_err(|_| make_err("dfdl:length expression result out of usize range")),
+        DfdlValue::Byte(v) if *v >= 0 => usize::try_from(*v)
+            .map_err(|_| make_err("dfdl:length expression result out of usize range")),
+        DfdlValue::Int(_) | DfdlValue::Long(_) | DfdlValue::Short(_) | DfdlValue::Byte(_) => {
+            Err(make_err(&alloc::format!(
+                "dfdl:length expression result must be non-negative, evaluated to ({})",
+                val
+            )))
+        }
+        DfdlValue::UnsignedInt(v) => usize::try_from(*v)
+            .map_err(|_| make_err("dfdl:length expression result out of usize range")),
+        DfdlValue::UnsignedLong(v) => usize::try_from(*v)
+            .map_err(|_| make_err("dfdl:length expression result out of usize range")),
+        DfdlValue::UnsignedShort(v) => Ok(usize::from(*v)),
+        DfdlValue::UnsignedByte(v) => Ok(usize::from(*v)),
+        DfdlValue::Float(v) => {
+            if *v < 0.0 {
+                Err(make_err(&alloc::format!(
+                    "dfdl:length expression result must be non-negative, evaluated to ({})",
+                    v
+                )))
+            } else {
+                Err(make_err(&alloc::format!(
+                    "dfdl:length expression result must be a non-negative integer, evaluated to Float ({})",
+                    v
+                )))
+            }
+        }
+        DfdlValue::Double(v) => {
+            if *v < 0.0 {
+                Err(make_err(&alloc::format!(
+                    "dfdl:length expression result must be non-negative, evaluated to ({})",
+                    v
+                )))
+            } else {
+                Err(make_err(&alloc::format!(
+                    "dfdl:length expression result must be a non-negative integer, evaluated to Double ({})",
+                    v
+                )))
+            }
+        }
+        DfdlValue::Decimal(ref s) => {
+            let trimmed = s.trim();
+            if trimmed.starts_with('-') {
+                Err(make_err(&alloc::format!(
+                    "dfdl:length expression result must be non-negative, evaluated to ({})",
+                    trimmed
+                )))
+            } else {
+                dfdl_core::util::parse_non_neg_integral_decimal(trimmed).ok_or_else(|| {
+                    make_err(&alloc::format!(
+                        "dfdl:length expression result must be a non-negative integer, evaluated to ({})",
+                        trimmed
+                    ))
+                })
+            }
+        }
+        DfdlValue::String(ref s) => {
+            let trimmed = s.trim();
+            if trimmed.starts_with('-') {
+                Err(make_err(&alloc::format!(
+                    "dfdl:length expression result must be non-negative, evaluated to ({})",
+                    trimmed
+                )))
+            } else {
+                trimmed.parse::<usize>().map_err(|_| {
+                    make_err(&alloc::format!(
+                        "dfdl:length expression result must be a non-negative integer, evaluated to '{}'",
+                        trimmed
+                    ))
+                })
+            }
+        }
+        _ => Err(make_err(&alloc::format!(
+            "dfdl:length expression result must be a non-negative integer, evaluated to ({})",
+            val
+        ))),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod rt04_tests {
+    use super::coerce_length_expr_value;
+    use dfdl_infoset::DfdlValue;
+
+    /// Verifies checked `dfdl:length` expression coercion across valid widths, negative inputs,
+    /// and overflowing `Decimal` integers.
+    #[test]
+    fn test_rt04_coerce_length_expr_checked_conversions() {
+        assert_eq!(coerce_length_expr_value(&DfdlValue::Byte(7)).unwrap(), 7);
+        assert_eq!(
+            coerce_length_expr_value(&DfdlValue::Short(512)).unwrap(),
+            512
+        );
+        assert_eq!(
+            coerce_length_expr_value(&DfdlValue::Int(4096)).unwrap(),
+            4096
+        );
+        assert_eq!(
+            coerce_length_expr_value(&DfdlValue::UnsignedByte(255)).unwrap(),
+            255
+        );
+        assert_eq!(
+            coerce_length_expr_value(&DfdlValue::UnsignedShort(65535)).unwrap(),
+            65535
+        );
+        assert!(coerce_length_expr_value(&DfdlValue::Byte(-1)).is_err());
+        assert!(coerce_length_expr_value(&DfdlValue::Long(-42)).is_err());
+        assert!(coerce_length_expr_value(&DfdlValue::Decimal(
+            "999999999999999999999999999999999999999".into()
+        ))
+        .is_err());
+    }
+}
 
 /// Computes the byte width of one `nilKind="literalCharacter"` nil character under `eff_encoding`.
 ///
@@ -56,7 +239,7 @@ fn literal_nil_char_byte_width(
             }
         }
         // Decode DFDL character entities (e.g. `%SP;`, `%NUL;`) and encode the first char.
-        let decoded = dfdl_core::expr::properties::decode_dfdl_character_entities(first_alt);
+        let decoded = dfdl_core::properties::decode_dfdl_character_entities(first_alt);
         if let Some(ch) = decoded.chars().next() {
             let mut buf = [0u8; 4];
             let ch_str = ch.encode_utf8(&mut buf);

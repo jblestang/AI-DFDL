@@ -172,10 +172,9 @@ pub fn calc_elem_value_length_bits(
                             let src = eval_raw.as_deref().unwrap_or(nil_raw);
                             // Decode DFDL character entities (e.g. `%NUL;`) before measuring bits.
                             if let Some(first_nil) = src.split_whitespace().next() {
-                                let decoded =
-                                    dfdl_core::expr::properties::decode_dfdl_character_entities(
-                                        first_nil,
-                                    );
+                                let decoded = dfdl_core::properties::decode_dfdl_character_entities(
+                                    first_nil,
+                                );
                                 return encoded_text_bit_len(&decoded, &eff_enc);
                             }
                         }
@@ -212,10 +211,9 @@ pub fn calc_elem_value_length_bits(
                             });
                             let src = eval_raw.as_deref().unwrap_or(nil_raw);
                             if let Some(first_nil) = src.split_whitespace().next() {
-                                let decoded =
-                                    dfdl_core::expr::properties::decode_dfdl_character_entities(
-                                        first_nil,
-                                    );
+                                let decoded = dfdl_core::properties::decode_dfdl_character_entities(
+                                    first_nil,
+                                );
                                 // Coerce the decoded nil token into the element's logical simple type.
                                 let coerced =
                                     dfdl_kernel::shared::coercion::coerce_and_validate_ivc_value_with_positive(
@@ -409,7 +407,7 @@ pub fn calc_elem_value_length_bits(
                                             .split_whitespace()
                                             .next()
                                             .filter(|first| !first.is_empty())
-                                            .map(dfdl_core::expr::properties::decode_dfdl_character_entities)
+                                            .map(dfdl_core::properties::decode_dfdl_character_entities)
                                     },
                                 )
                             } else {
@@ -503,7 +501,7 @@ pub fn calc_elem_value_length_bits(
                             ) {
                                 // Unparsing emits the first alternative from the boolean rep list.
                                 let first = eval.split_whitespace().next().unwrap_or("");
-                                dfdl_core::expr::properties::decode_dfdl_character_entities(first)
+                                dfdl_core::properties::decode_dfdl_character_entities(first)
                             } else {
                                 // Fallback to canonical XSD boolean lexical form (`"true"` / `"false"`).
                                 alloc::format!("{}", v)

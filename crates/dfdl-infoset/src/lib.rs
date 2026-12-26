@@ -44,6 +44,7 @@ pub use pua::{
 };
 pub use state::ElementState;
 pub use tree::{
-    InfosetDocument, InfosetElement, InfosetNode, InfosetTreeSource, DFDL_INFOSET_VERSION,
+    InfosetBuilder, InfosetCheckpoint, InfosetDocument, InfosetElement, InfosetNode,
+    InfosetTreeSource, DFDL_INFOSET_VERSION,
 };
 pub use value::{DfdlSimpleType, DfdlValue};

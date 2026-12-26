@@ -2268,7 +2268,7 @@ fn build_prefix_length_descriptor_from_store(
         .get_property_or_alternative(PropertyKey::TextNumberPadCharacter, "textPadChar")
         .and_then(|s| {
             // Take the first decoded Unicode scalar character as the pad character.
-            dfdl_core::expr::properties::decode_dfdl_character_entities(s)
+            dfdl_core::properties::decode_dfdl_character_entities(s)
                 .chars()
                 .next()
         });
@@ -2388,7 +2388,7 @@ fn build_prefix_length_descriptor_from_store(
             u8::from_str_radix(hex_digits, 16).ok()
         } else {
             // Decode named/numeric DFDL entities and accept only single-char values <= 0xFF.
-            let decoded = dfdl_core::expr::properties::decode_dfdl_character_entities(fb);
+            let decoded = dfdl_core::properties::decode_dfdl_character_entities(fb);
             let mut chars = decoded.chars();
             match (chars.next(), chars.next()) {
                 (Some(ch), None) => u8::try_from(ch as u32).ok(),

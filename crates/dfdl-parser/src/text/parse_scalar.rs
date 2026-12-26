@@ -284,7 +284,7 @@ fn trim_scalar_text<'a>(
     // Resolve the type-specific pad character (e.g. `textNumberPadCharacter` for numbers)
     // and check whether it uses a raw-byte entity such as `%#r00;`.
     let pad_char_str = super::pad_char_for_type(simple_type, schema, term);
-    let pad_raw_byte = dfdl_core::expr::properties::parse_raw_byte_entity(pad_char_str);
+    let pad_raw_byte = dfdl_core::properties::parse_raw_byte_entity(pad_char_str);
     // Raw-byte pad entities are handled at byte level during framing; avoid char-level trimming.
     // Likewise, skip redundant trimming if framing already stripped pad characters.
     if already_trimmed || pad_raw_byte.is_some() {
@@ -687,7 +687,7 @@ impl<'a> TextNumberEvalCtx<'a> {
             !r.is_empty()
                 && (candidate == r
                     || (self.ignore_case
-                        && dfdl_core::expr::properties::entities::eq_ignore_case(candidate, r)))
+                        && dfdl_core::properties::entities::eq_ignore_case(candidate, r)))
         };
         // Check bare NaN representation first; NaN does not take signs or pattern affixes in DFDL.
         // When `textStandardNaNRep` is unset, default to `"NaN"`.
@@ -1890,7 +1890,7 @@ impl<'a> ParserEngine<'a> {
         // Decode DFDL entity/literal lists and enforce equal-length rules for fixed-length booleans
         // (checked in characters or encoded bytes depending on `lengthUnits`).
         let (true_tokens, false_tokens) =
-            dfdl_core::expr::properties::entities::validate_and_decode_text_boolean_reps(
+            dfdl_core::properties::entities::validate_and_decode_text_boolean_reps(
                 true_rep_opt,
                 false_rep_opt,
                 ignore_case,
@@ -1902,7 +1902,7 @@ impl<'a> ParserEngine<'a> {
         let matches_decoded = |candidate: &str, tokens: &[String]| -> bool {
             tokens.iter().any(|tok| {
                 if ignore_case {
-                    dfdl_core::expr::properties::entities::eq_ignore_case(candidate, tok)
+                    dfdl_core::properties::entities::eq_ignore_case(candidate, tok)
                 } else {
                     candidate == tok
                 }
@@ -2160,7 +2160,7 @@ impl<'a> ParserEngine<'a> {
                 let ns = self.schema.term_origin_namespaces(term.id, dec_sep_origin);
                 let s = self.evaluate_ast_at(ast, builder, elem_name, Some(ns))?;
                 Cow::Owned(
-                    dfdl_core::expr::properties::entities::decode_and_validate_runtime_number_prop(
+                    dfdl_core::properties::entities::decode_and_validate_runtime_number_prop(
                         "textStandardDecimalSeparator",
                         &s,
                         true,
@@ -2188,7 +2188,7 @@ impl<'a> ParserEngine<'a> {
                 let ns = self.schema.term_origin_namespaces(term.id, grp_sep_origin);
                 let s = self.evaluate_ast_at(ast, builder, elem_name, Some(ns))?;
                 Cow::Owned(
-                    dfdl_core::expr::properties::entities::decode_and_validate_runtime_number_prop(
+                    dfdl_core::properties::entities::decode_and_validate_runtime_number_prop(
                         "textStandardGroupingSeparator",
                         &s,
                         true,
@@ -2220,7 +2220,7 @@ impl<'a> ParserEngine<'a> {
                 let ns = self.schema.term_origin_namespaces(term.id, exp_rep_origin);
                 let s = self.evaluate_ast_at(ast, builder, elem_name, Some(ns))?;
                 Some(
-                    dfdl_core::expr::properties::entities::decode_and_validate_runtime_number_prop(
+                    dfdl_core::properties::entities::decode_and_validate_runtime_number_prop(
                         "textStandardExponentRep",
                         &s,
                         false,
