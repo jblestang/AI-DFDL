@@ -902,7 +902,7 @@ fn measure_element_content_core(
                     }) {
                         Some(found.clone())
                     } else if let Some(evaled) =
-                        dfdl_expression::navigation::eval_ovc_for_path(&meas_ctx, path)
+                        dfdl_expression::navigation::eval_ovc_for_path(&meas_ctx, path)?
                     {
                         Some(evaled)
                     } else {

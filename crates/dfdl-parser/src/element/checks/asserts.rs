@@ -1100,8 +1100,11 @@ impl<'a> ParserEngine<'a> {
                             }
                         }
                     } else {
-                        // Empty expression body defaults to `true`.
-                        true
+                        // DFDL §7.3.1 / §7.4.1 / §18.1: An empty expression body is an SDE, never `true`.
+                        return Err(DFDLError::sde_static(
+                            dfdl_core::SdeKind::ExpressionSyntax,
+                            "Schema Definition Error: Empty expression in dfdl:assert or dfdl:discriminator",
+                        ));
                     }
                 }
                 TestKind::Pattern => {

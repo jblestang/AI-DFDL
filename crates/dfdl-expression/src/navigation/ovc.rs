@@ -337,30 +337,41 @@ pub fn strip_path_namespaces(path: &InfosetPath) -> alloc::string::String {
 /// # Normative References
 ///
 /// - [DFDL 1.0 §17](https://daffodil.apache.org/docs/dfdl/#_Toc62570212) (`dfdl:outputValueCalc`)
-pub fn eval_ovc_for_path(ctx: &ExprContext, norm: &InfosetPath) -> Option<DfdlValue> {
-    // OVC applies solely to unparsing; guard against recursive OVC chains.
-    if ctx.is_parsing || ctx.depth >= crate::context::MAX_EVAL_DEPTH {
-        return None;
+pub fn eval_ovc_for_path(ctx: &ExprContext, norm: &InfosetPath) -> DFDLResult<Option<DfdlValue>> {
+    // OVC applies solely to unparsing.
+    if ctx.is_parsing {
+        return Ok(None);
+    }
+    // Guard against recursive OVC chains exhausting the expression evaluation stack.
+    if ctx.depth >= crate::context::MAX_EVAL_DEPTH {
+        return Err(DFDLError::sde_static(
+            dfdl_types::SdeKind::ExpressionSyntax,
+            "Schema Definition Error: Maximum expression evaluation depth exceeded while evaluating dfdl:outputValueCalc",
+        ));
     }
     // Prefer already-materialized OVC results recorded by the unparser.
     // Precomputed OVC values already reflect the final variable and stream state.
     if let Some(ovc_map) = ctx.ovc_values {
         if !ovc_map.is_empty() {
             if let Some(val) = lookup_ovc_map(ovc_map, norm, ctx) {
-                return Some(val.clone());
+                return Ok(Some(val.clone()));
             }
         }
     }
-    let schema = ctx.schema?;
+    let Some(schema) = ctx.schema else {
+        return Ok(None);
+    };
     // Resolve the target element term by full path, or by local name for single-step paths.
-    let term = schema.find_term_by_path(norm).or_else(|| {
+    let Some(term) = schema.find_term_by_path(norm).or_else(|| {
         if norm.steps().len() <= 1 {
             let clean_seg = norm.last_step()?.local_name();
             schema.semantic_term(schema.find_term_by_name(clean_seg)?)
         } else {
             None
         }
-    })?;
+    }) else {
+        return Ok(None);
+    };
     // Fetch precompiled SIR OVC AST, falling back to parsing `ovc_fallback_raw` when needed.
     let ast_cow = if let Some(sir_ast) =
         schema.term_expr_ast(term.id, dfdl_sir::semantic::ExprOrigin::OutputValueCalc)
@@ -371,12 +382,31 @@ pub fn eval_ovc_for_path(ctx: &ExprContext, norm: &InfosetPath) -> Option<DfdlVa
         .and_then(|e| e.ovc_fallback_raw.as_deref())
     {
         match dfdl_core::expr::PropertySyntax::parse(raw_ovc) {
-            // `{ expr }`: parse dynamic DFDL expression body into an AST.
-            dfdl_core::expr::PropertySyntax::Expression(body) => Some(alloc::borrow::Cow::Owned(
-                dfdl_core::expr::parse_expr(body).ok()?,
-            )),
-            // Unclosed `{` cannot be evaluated safely.
-            dfdl_core::expr::PropertySyntax::UnterminatedExpression(_) => None,
+            // `{ expr }`: parse dynamic DFDL expression body into an AST, propagating syntax SDEs.
+            dfdl_core::expr::PropertySyntax::Expression(body) => {
+                let parsed = dfdl_core::expr::parse_expr(body).map_err(|e| {
+                    if e.kind == dfdl_types::error::DFDLErrorKind::SchemaDefinition
+                        || e.is_suspension_retryable()
+                    {
+                        e
+                    } else {
+                        DFDLError::sde(
+                            dfdl_types::SdeKind::ExpressionSyntax,
+                            &alloc::format!(
+                                "Schema Definition Error: Invalid dfdl:outputValueCalc expression '{}': {}",
+                                raw_ovc, e
+                            ),
+                        )
+                    }
+                })?;
+                Some(alloc::borrow::Cow::Owned(parsed))
+            }
+            // Unclosed `{` is a static Schema Definition Error.
+            dfdl_core::expr::PropertySyntax::UnterminatedExpression(unterminated) => {
+                return Err(dfdl_core::expr::PropertySyntax::unterminated_error(
+                    unterminated,
+                ));
+            }
             // Static string property: wrap as an `ExprAst::Literal` string value.
             dfdl_core::expr::PropertySyntax::Literal(_) => Some(alloc::borrow::Cow::Owned(
                 dfdl_core::expr::ast::ExprAst::Literal(dfdl_infoset::value::DfdlValue::String(
@@ -387,7 +417,9 @@ pub fn eval_ovc_for_path(ctx: &ExprContext, norm: &InfosetPath) -> Option<DfdlVa
     } else {
         None
     };
-    let ast = ast_cow?;
+    let Some(ast) = ast_cow else {
+        return Ok(None);
+    };
     // When measuring with `unparsed_start_bits`, avoid speculative OVC evaluation if
     // `newVariableInstance` scopes or variable/property references could observe stale bindings.
     if ctx.unparsed_start_bits.is_some() {
@@ -405,9 +437,9 @@ pub fn eval_ovc_for_path(ctx: &ExprContext, norm: &InfosetPath) -> Option<DfdlVa
                 cur = p;
             }
         }
-        // Bail out if an NVI scope or variable/property reference is present.
+        // Bail out cleanly so the unparser suspends until the variable scope is active.
         if anc_has_nvi || ast.has_variable_or_property_ref() {
-            return None;
+            return Ok(None);
         }
     }
     // Determine array context and 1-based occurrence index for the target OVC element.
@@ -437,20 +469,18 @@ pub fn eval_ovc_for_path(ctx: &ExprContext, norm: &InfosetPath) -> Option<DfdlVa
         .with_in_array(sub_in_array)
         .with_namespaces(namespaces)
         .with_current_term(term.id);
-    let raw_val = eval_expr(&ast, &mut sub_ctx).ok()?;
-    // Coerce OVC result to the element's simple type when declared in the schema.
+    // Propagate OVC expression evaluation errors, SDEs, and suspensions directly.
+    let raw_val = eval_expr(&ast, &mut sub_ctx)?;
+    // Coerce OVC result to the element's simple type strictly; never return uncoerced values on failure.
     if let Some(st) = term.simple_type() {
-        if let Ok(coerced) =
-            dfdl_kernel::shared::coercion::coerce_and_validate_ivc_value_with_positive(
-                &raw_val,
-                &st,
-                is_term_positive_int(term),
-            )
-        {
-            return Some(coerced);
-        }
+        let coerced = dfdl_kernel::shared::coercion::coerce_and_validate_ivc_value_with_positive(
+            &raw_val,
+            &st,
+            is_term_positive_int(term),
+        )?;
+        return Ok(Some(coerced));
     }
-    Some(raw_val)
+    Ok(Some(raw_val))
 }
 
 /// Recursively checks whether compiled `ast` uses the unsupported XPath `attribute::` or `@` axis.

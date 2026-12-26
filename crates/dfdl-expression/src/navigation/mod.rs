@@ -665,7 +665,7 @@ pub fn resolve_path(path: &InfosetPath, ctx: &ExprContext) -> DFDLResult<DfdlVal
                     .into_suspension_retryable());
             }
             // During unparsing, missing nodes may still be backed by an OVC schema expression.
-            if let Some(val) = eval_ovc_for_path(ctx, &norm) {
+            if let Some(val) = eval_ovc_for_path(ctx, &norm)? {
                 return Ok(val);
             }
             // Format QName for diagnostic clarity and return a retryable MissingNode error.
@@ -745,7 +745,7 @@ pub fn resolve_path(path: &InfosetPath, ctx: &ExprContext) -> DFDLResult<DfdlVal
         ElementState::Empty => {
             // Empty unparsed element may still compute its value via OVC before materialization;
             // check OVC before rejecting complex nodes or returning empty string/hexBinary.
-            if let Some(val) = eval_ovc_for_path(ctx, &norm) {
+            if let Some(val) = eval_ovc_for_path(ctx, &norm)? {
                 return Ok(val);
             }
             if !target_elem.children.is_empty() {
@@ -816,7 +816,7 @@ pub fn resolve_path(path: &InfosetPath, ctx: &ExprContext) -> DFDLResult<DfdlVal
                 );
             }
             // During unparsing, an unpopulated node may still resolve via `dfdl:outputValueCalc`.
-            if let Some(val) = eval_ovc_for_path(ctx, &norm) {
+            if let Some(val) = eval_ovc_for_path(ctx, &norm)? {
                 return Ok(val);
             }
             // Complex nodes with child elements never have a simple scalar value.
@@ -852,7 +852,7 @@ pub fn resolve_path(path: &InfosetPath, ctx: &ExprContext) -> DFDLResult<DfdlVal
                 );
             }
             // Check OVC fallback even on nilled placeholders during unparsing.
-            if let Some(val) = eval_ovc_for_path(ctx, &norm) {
+            if let Some(val) = eval_ovc_for_path(ctx, &norm)? {
                 return Ok(val);
             }
             // Complex nilled element with children reports `NotSimpleValue`.

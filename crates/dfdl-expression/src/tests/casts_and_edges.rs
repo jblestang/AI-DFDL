@@ -1964,3 +1964,31 @@ fn test_expr_internal_helpers_nan_ns_and_var_ref() {
         .unwrap()
         .has_variable_or_property_ref());
 }
+
+/// Regression test for `SF-01`: `try_eval_prop_str_with_ctx` must surface unterminated braces,
+/// expression syntax errors, and depth overflow as `SchemaDefinition` instead of returning `None`.
+#[test]
+fn test_category_a_no_silent_expression_or_ovc_fallbacks() {
+    let root_path = InfosetPath::parse("/root");
+    let mut ctx = ExprContext::new(None, &root_path, &[]);
+
+    assert_eq!(
+        crate::try_eval_prop_str_with_ctx("{ 1 + 2", Some(&ctx), &root_path)
+            .unwrap_err()
+            .kind,
+        DFDLErrorKind::SchemaDefinition
+    );
+    assert_eq!(
+        crate::try_eval_prop_str_with_ctx("{ 1 + }", Some(&ctx), &root_path)
+            .unwrap_err()
+            .kind,
+        DFDLErrorKind::SchemaDefinition
+    );
+    ctx.depth = crate::context::MAX_EVAL_DEPTH;
+    assert_eq!(
+        crate::try_eval_prop_str_with_ctx("{ 1 }", Some(&ctx), &root_path)
+            .unwrap_err()
+            .kind,
+        DFDLErrorKind::SchemaDefinition
+    );
+}

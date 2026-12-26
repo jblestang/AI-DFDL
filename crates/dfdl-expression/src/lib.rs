@@ -1575,38 +1575,91 @@ fn eval_expr_fn_call<'a>(
 /// - [DFDL 1.0 §6.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570071) (Property Syntax)
 /// - [DFDL 1.0 §18.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570216)
 /// - [DFDL 1.0 §23](https://daffodil.apache.org/docs/dfdl/#_Toc62570233)
+/// Fallibly evaluates a raw DFDL property string or `{ ... }` expression under `ctx`.
+///
+/// Unlike the legacy infallible [`eval_prop_str_with_ctx`], this helper propagates
+/// unterminated-brace errors, expression syntax errors, recursion depth overflows,
+/// and runtime expression evaluation / suspension errors as `Err(DFDLError)` instead
+/// of silently swallowing them into `None`.
+///
+/// # Arguments
+/// - `raw`: Raw property attribute or element text (possibly braced `{ ... }`).
+/// - `ctx`: Optional evaluation context (`None` returns `Ok(None)` for dynamic expressions).
+/// - `current_path`: Infoset path used to derive the nested evaluation context.
+///
+/// # Returns
+/// - `Ok(Some(String))` on literal extraction or successful expression evaluation.
+/// - `Ok(None)` only when `raw` is a valid dynamic expression and `ctx` is `None`.
+///
+/// # Errors
+/// Returns `DFDLErrorKind::SchemaDefinition` on unterminated `{`, syntax error, or
+/// `MAX_EVAL_DEPTH` overflow, and propagates any `eval_expr` error or suspension.
+///
+/// # Normative References
+/// - [DFDL 1.0 §6.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570071) (Property Syntax)
+/// - [DFDL 1.0 §18.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570216) (Expression Delimiters)
+/// - [DFDL 1.0 §18.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570220) (DFDL Expressions in Properties)
+#[doc(hidden)]
+pub fn try_eval_prop_str_with_ctx(
+    raw: &str,
+    ctx: Option<&ExprContext>,
+    current_path: &InfosetPath,
+) -> DFDLResult<Option<String>> {
+    // Distinguish static literal properties from `{ ... }` runtime expressions.
+    match dfdl_core::expr::PropertySyntax::parse(raw) {
+        dfdl_core::expr::PropertySyntax::Expression(expr_content) => {
+            let Some(c) = ctx else {
+                return Ok(None);
+            };
+            // Reject cyclic or excessively nested dynamic property expressions explicitly.
+            if c.depth >= MAX_EVAL_DEPTH {
+                return Err(DFDLError::sde_static(
+                    dfdl_types::SdeKind::ExpressionSyntax,
+                    "Schema Definition Error: Maximum expression evaluation depth exceeded",
+                ));
+            }
+            // Parse and evaluate the expression, mapping non-fatal syntax failures to SDE.
+            let ast = dfdl_core::expr::parse_expr(expr_content).map_err(|e| {
+                if e.kind == DFDLErrorKind::SchemaDefinition || e.is_suspension_retryable() {
+                    e
+                } else {
+                    DFDLError::sde(
+                        dfdl_types::SdeKind::ExpressionSyntax,
+                        &alloc::format!(
+                            "Schema Definition Error: Invalid expression in property '{}': {}",
+                            raw, e
+                        ),
+                    )
+                }
+            })?;
+            // Derive a child context pointing at `current_path` with `depth + 1`.
+            let mut sub_ctx = c.derive_for_path(current_path);
+            let val = eval_expr(&ast, &mut sub_ctx)?;
+            Ok(Some(alloc::format!("{}", val)))
+        }
+        // Static string literal property (with escaped `{{` unescaped by `PropertySyntax::parse`).
+        dfdl_core::expr::PropertySyntax::Literal(lit) => Ok(Some(String::from(lit))),
+        // Malformed unclosed `{ ...` property expression is a static SDE.
+        dfdl_core::expr::PropertySyntax::UnterminatedExpression(unterminated) => {
+            Err(dfdl_core::expr::PropertySyntax::unterminated_error(unterminated))
+        }
+    }
+}
+
+/// Evaluates a raw DFDL property string or `{ ... }` expression under `ctx`, collapsing
+/// errors into `None`.
+///
+/// Prefer [`try_eval_prop_str_with_ctx`] on all fallible runtime paths so SDEs and
+/// suspensions are never silently swallowed.
 #[doc(hidden)]
 pub fn eval_prop_str_with_ctx(
     raw: &str,
     ctx: Option<&ExprContext>,
     current_path: &InfosetPath,
 ) -> Option<String> {
-    // Distinguish static literal properties from `{ ... }` runtime expressions.
-    match dfdl_core::expr::PropertySyntax::parse(raw) {
-        dfdl_core::expr::PropertySyntax::Expression(expr_content) => {
-            if let Some(c) = ctx {
-                // Respect global recursion limit before parsing/evaluating dynamic property expressions.
-                if c.depth >= MAX_EVAL_DEPTH {
-                    return None;
-                }
-                // Standalone raw property strings (e.g. dynamic nilValue or unit tests) lack DfdlProp ASTs.
-                if let Ok(ast) = dfdl_core::expr::parse_expr(expr_content) {
-                    // Derive a child context pointing at `current_path` with `depth + 1`.
-                    let mut sub_ctx = c.derive_for_path(current_path);
-                    // Format the evaluated scalar value as its XML/DFDL string representation.
-                    if let Ok(val) = eval_expr(&ast, &mut sub_ctx) {
-                        return Some(alloc::format!("{}", val));
-                    }
-                }
-            }
-            // Missing context, depth overflow, or parse/eval errors return `None` to the caller.
-            None
-        }
-        // Static string literal property (with escaped `{{` unescaped by `PropertySyntax::parse`).
-        dfdl_core::expr::PropertySyntax::Literal(lit) => Some(String::from(lit)),
-        // Malformed unclosed `{ ...` property expression cannot be evaluated.
-        dfdl_core::expr::PropertySyntax::UnterminatedExpression(_) => None,
-    }
+    try_eval_prop_str_with_ctx(raw, ctx, current_path)
+        .ok()
+        .flatten()
 }
 
 /// Resolves the enclosing schema `targetNamespace` URI from `tns` or the root term (`P1-48`).

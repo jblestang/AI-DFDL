@@ -3397,3 +3397,129 @@ fn test_wave_pu29_empty_typed_path_and_exactly_one() {
         DFDLErrorKind::ExpressionError
     );
 }
+
+/// Regression tests for Category A semantic silent-fallback fixes (`SF-01`, `SF-02`, `SF-03`):
+/// - Dynamic `encoding` resolving to an unknown name fails with `SchemaDefinition` (no UTF-8 fallback).
+/// - `eval_ovc_for_path` returns `SchemaDefinition` on depth overflow and errors on `xs:byte` overflow.
+/// - `dfdl:contentLength` propagates fatal `ImplementationLimit` from `ContentLengthMeasurer`.
+#[test]
+fn test_category_a_semantic_no_silent_fallbacks() {
+    use dfdl_types::error::LimitKind;
+
+    // SF-01: invalid dynamic encoding name must raise SDE during valueLength computation.
+    let bad_enc_props = ResolvedProperties {
+        encoding_prop: DfdlProp::Expression(alloc::boxed::Box::new(DfdlPropExpr {
+            raw: String::from("{ 'NO-SUCH-ENCODING' }"),
+            ast: parse_expr("'NO-SUCH-ENCODING'").unwrap(),
+        })),
+        ..Default::default()
+    };
+    let (sch_enc, _) = build_single_elem_schema("e", DfdlSimpleType::String, bad_enc_props);
+    let e_doc = InfosetDocument::with_root(InfosetElement::simple(
+        QName::local("e"),
+        ElementState::Value(DfdlValue::String(String::from("abc"))),
+    ));
+    let e_path = InfosetPath::parse("/e");
+    let mut e_ctx = ExprContext::new(Some(&e_doc), &e_path, &[]).with_schema(&sch_enc);
+    assert_eq!(
+        eval_expr(&parse_expr("dfdl:valueLength(., 'bytes')").unwrap(), &mut e_ctx)
+            .unwrap_err()
+            .kind,
+        DFDLErrorKind::SchemaDefinition
+    );
+
+    // SF-02: `eval_ovc_for_path` propagates depth overflow (SDE) and invalid `xs:byte` coercion.
+    let ovc_props = ResolvedProperties {
+        output_value_calc_prop: Some(DfdlProp::Constant(String::from("{ 999 }"))),
+        ..Default::default()
+    };
+    let (sch_ovc, _) = build_single_elem_schema("ovc", DfdlSimpleType::Byte, ovc_props);
+    let ovc_path = InfosetPath::parse("/ovc");
+    let mut u_ctx = ExprContext::new(None, &ovc_path, &[]).with_schema(&sch_ovc);
+    u_ctx.is_parsing = false;
+    assert!(eval_ovc_for_path(&u_ctx, &ovc_path).is_err());
+    u_ctx.depth = dfdl_expression::context::MAX_EVAL_DEPTH;
+    assert_eq!(
+        eval_ovc_for_path(&u_ctx, &ovc_path).unwrap_err().kind,
+        DFDLErrorKind::SchemaDefinition
+    );
+
+    // SF-03: fatal `ImplementationLimit` from `ContentLengthMeasurer` must not be swallowed.
+    struct FatalLimitMeasurer;
+    impl ContentLengthMeasurer for FatalLimitMeasurer {
+        fn measure_element_content_bits(&self, _req: &MeasurementRequest<'_>) -> DFDLResult<usize> {
+            Err(DFDLError::limit(
+                LimitKind::OutOfMemory,
+                "Implementation Limit: simulated OOM during measurement",
+            ))
+        }
+        fn measure_element_content_chars(
+            &self,
+            _req: &MeasurementRequest<'_>,
+        ) -> DFDLResult<usize> {
+            Err(DFDLError::limit(
+                LimitKind::OutOfMemory,
+                "Implementation Limit: simulated OOM during measurement",
+            ))
+        }
+    }
+    let mut b = SchemaBuilder::new();
+    let leaf = b
+        .add_term(
+            QName::local("c"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("c"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+        )
+        .unwrap();
+    let seq = b
+        .add_term(
+            QName::local("seq"),
+            TermKind::Sequence(CompiledSequence {
+                members: alloc::vec![leaf],
+            }),
+        )
+        .unwrap();
+    let root = b
+        .add_term(
+            QName::local("root"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("root"),
+                type_ir: CompiledType::Complex(seq),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+        )
+        .unwrap();
+    b.set_root(root);
+    let sch_m = b.build_semantic().unwrap();
+    let mut parent = InfosetElement::complex(QName::local("root"));
+    parent
+        .try_add_child(InfosetNode::Element(InfosetElement::simple(
+            QName::local("c"),
+            ElementState::Value(DfdlValue::String(String::from("abc"))),
+        )))
+        .unwrap();
+    let m_doc = InfosetDocument::with_root(parent);
+    let m_path = InfosetPath::parse("/root");
+    let measurer = FatalLimitMeasurer;
+    let mut m_ctx = ExprContext::new(Some(&m_doc), &m_path, &[]).with_schema(&sch_m);
+    m_ctx.is_parsing = true;
+    m_ctx.content_length_measurer = Some(&measurer);
+    assert_eq!(
+        eval_expr(
+            &parse_expr("dfdl:contentLength(., 'bytes')").unwrap(),
+            &mut m_ctx
+        )
+        .unwrap_err()
+        .kind,
+        DFDLErrorKind::ImplementationLimit
+    );
+}

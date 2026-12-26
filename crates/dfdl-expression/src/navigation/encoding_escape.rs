@@ -5,17 +5,69 @@ use alloc::vec::Vec;
 use dfdl_core::expr::ast::ExprAst;
 use dfdl_core::expr::path::InfosetPath;
 use dfdl_infoset::DfdlValue;
+use dfdl_types::error::{DFDLError, DFDLResult};
 
 use crate::context::ExprContext;
 use crate::eval_expr;
-use crate::eval_prop_str_with_ctx;
 use dfdl_kernel::shared::CompiledEscapeSchemeExt;
+
+/// Shared fallible evaluator for SIR dynamic property expressions (`ExprOrigin`).
+///
+/// Looks up the precompiled AST for `(term_id, origin)` in `sch`, enforces `MAX_EVAL_DEPTH`,
+/// binds `sch.term_origin_namespaces(term_id, origin)` (falling back to `sch.term_namespaces`
+/// when origin-specific namespaces are empty), and evaluates the expression anchored at
+/// `current_path`.
+///
+/// # Returns
+/// - `Ok(Some(DfdlValue))` when a precompiled AST exists and `ctx` is `Some`.
+/// - `Ok(None)` when no precompiled AST exists for `origin` or `ctx` is `None`.
+///
+/// # Errors
+/// Returns `DFDLErrorKind::SchemaDefinition` when `ctx.depth >= MAX_EVAL_DEPTH` and
+/// propagates any error or suspension raised by `eval_expr`.
+///
+/// # Normative References
+/// - [DFDL 1.0 §18.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570220) (DFDL Expressions in Properties)
+pub(super) fn eval_sir_dynamic_prop(
+    sch: &dfdl_sir::semantic::SemanticSchema,
+    term_id: dfdl_sir::types::NodeId,
+    origin: dfdl_sir::semantic::ExprOrigin,
+    ctx: Option<&ExprContext>,
+    current_path: &InfosetPath,
+) -> DFDLResult<Option<DfdlValue>> {
+    let Some(ast) = sch.term_expr_ast(term_id, origin) else {
+        return Ok(None);
+    };
+    let Some(c) = ctx else {
+        return Ok(None);
+    };
+    // Guard against cyclic dynamic property expressions (e.g., encoding referencing `.`).
+    if c.depth >= crate::context::MAX_EVAL_DEPTH {
+        return Err(DFDLError::sde_static(
+            dfdl_types::SdeKind::ExpressionSyntax,
+            "Schema Definition Error: Maximum expression evaluation depth exceeded",
+        ));
+    }
+    let mut sub_ctx = c.derive_for_path(current_path).with_current_term(term_id);
+    // Prefer lexical namespaces captured at the property declaration site (`defineFormat`, etc.).
+    let origin_ns = sch.term_origin_namespaces(term_id, origin);
+    if !origin_ns.is_empty() {
+        sub_ctx = sub_ctx.with_namespaces(origin_ns);
+    } else {
+        let term_ns = sch.term_namespaces(term_id);
+        if !term_ns.is_empty() {
+            sub_ctx = sub_ctx.with_namespaces(term_ns);
+        }
+    }
+    eval_expr(ast, &mut sub_ctx).map(Some)
+}
 
 /// Resolves the effective character encoding for `term` under `ctx` and `current_path`.
 ///
 /// Static encodings are returned directly from `SemanticSchema::term_encoding`. When the
 /// schema marks `term` with a dynamic `dfdl:encoding` expression, this helper evaluates the
-/// SIR property AST against a derived `ExprContext` anchored at `current_path`.
+/// SIR property AST via [`eval_sir_dynamic_prop`] and validates the resulting encoding name
+/// strictly via `EncodingKind::parse_name`.
 ///
 /// Per GFD-R-P.240 §11 (pp. 79–80), `dfdl:byteOrder` never establishes byte order for text
 /// encodings, so dynamic `byteOrder` expressions are never consulted here.
@@ -29,8 +81,12 @@ use dfdl_kernel::shared::CompiledEscapeSchemeExt;
 ///
 /// # Returns
 ///
-/// The resolved `EncodingKind`. Falls back to `sch.term_encoding(term.id)` whenever `ctx`
-/// is absent, recursion depth reaches `MAX_EVAL_DEPTH`, or expression evaluation fails.
+/// The resolved `EncodingKind`.
+///
+/// # Errors
+///
+/// Propagates expression evaluation/depth errors and returns `DFDLErrorKind::SchemaDefinition`
+/// when a dynamic `dfdl:encoding` expression evaluates to an unrecognized encoding name.
 ///
 /// # Normative References
 ///
@@ -40,32 +96,31 @@ pub(crate) fn resolve_semantic_term_encoding(
     term: &dfdl_sir::semantic::SemanticTerm,
     ctx: Option<&ExprContext>,
     current_path: &InfosetPath,
-) -> dfdl_core::encoding::EncodingKind {
+) -> DFDLResult<dfdl_core::encoding::EncodingKind> {
     // Only evaluate dynamic expressions when framing specifies a runtime `encoding` expression.
     if term.framing.has_dynamic_encoding {
-        if let Some(c) = ctx {
-            // Guard against cyclic dynamic property expressions (e.g. encoding referencing `.`).
-            if c.depth < crate::context::MAX_EVAL_DEPTH {
-                if let Some(ast) = sch.term_expr_ast(
-                    term.id,
-                    dfdl_sir::semantic::ExprOrigin::DynamicProperty("encoding"),
-                ) {
-                    // Evaluate dynamic `dfdl:encoding`; per GFD-R-P.240 §11 (pp. 79–80),
-                    // `dfdl:byteOrder` never changes text encoding endianness.
-                    // Unrecognized encoding names fall through to the static schema encoding below.
-                    let mut sub_ctx = c.derive_for_path(current_path);
-                    if let Ok(v) = eval_expr(ast, &mut sub_ctx) {
-                        let s = alloc::format!("{}", v);
-                        if let Ok(enc) = dfdl_core::encoding::EncodingKind::parse_name(&s) {
-                            return enc;
-                        }
-                    }
-                }
-            }
+        if let Some(v) = eval_sir_dynamic_prop(
+            sch,
+            term.id,
+            dfdl_sir::semantic::ExprOrigin::DynamicProperty("encoding"),
+            ctx,
+            current_path,
+        )? {
+            let s = alloc::format!("{}", v);
+            // Reject unrecognized dynamic encoding names with an SDE instead of silently falling back.
+            return dfdl_core::encoding::EncodingKind::parse_name(&s).map_err(|_| {
+                DFDLError::sde(
+                    dfdl_types::SdeKind::InvalidPropertyValue,
+                    &alloc::format!(
+                        "Schema Definition Error: Unsupported dynamic encoding '{}' on element '{}'",
+                        s, term.name.local_name
+                    ),
+                )
+            });
         }
     }
-    // Default path for static encodings or when dynamic evaluation is unavailable.
-    *sch.term_encoding(term.id)
+    // Default path for static encodings (or schema-less/ctx-less estimation).
+    Ok(*sch.term_encoding(term.id))
 }
 
 /// Computes the encoded byte length of `text` under DFDL encoding `enc`.
@@ -210,7 +265,9 @@ pub fn eval_escape_char_property<'a>(
         alloc::format!("{}", val)
     };
     // Validate and decode any DFDL character entities produced by the evaluated expression.
-    dfdl_core::properties::entities::validate_dfdl_property_entities_evaluated(key, &evaluated)?;
+    dfdl_core::properties::entities::validate_dfdl_property_entities_evaluated(
+        key, &evaluated,
+    )?;
     let decoded = dfdl_core::properties::decode_dfdl_character_entities(&evaluated);
     // DFDL §13.2.1 requires `escapeCharacter` to be exactly 1 char and `escapeEscapeCharacter` <= 1 char.
     let char_len = decoded.chars().count();
@@ -249,17 +306,12 @@ pub fn eval_escape_char_property<'a>(
 ///
 /// # Returns
 ///
-/// The escaped representation of `s`, or `s` unchanged if escaping is inapplicable or fails.
+/// The escaped representation of `s`, or `s` unchanged when `sch` or an escape scheme is absent.
 ///
-/// # Edge Cases
+/// # Errors
 ///
-/// - Only `LengthKind::Delimited` elements scan ancestor model groups and parent elements
-///   for outer delimiters; explicit/implicit/prefixed elements only consider their own framing.
-/// - Bounded ancestors (`LengthKind::Explicit`, `LengthKind::Prefixed`, etc.) and bounded
-///   explicit `xs:choice` groups shield inner delimited elements from outer delimiters per
-///   DFDL §12.2, stopping the upward walk immediately.
-/// - Dynamic delimiter expressions (`terminator` / `separator`) that evaluate to `""` or
-///   fail evaluation are skipped rather than failing value-length estimation.
+/// Propagates dynamic `escapeCharacter`, `escapeEscapeCharacter`, `encoding`, `terminator`,
+/// and `separator` expression errors as well as `escape_text_with_encoding` failures.
 ///
 /// # Normative References
 ///
@@ -273,44 +325,54 @@ pub fn apply_escape_scheme_for_elem(
     term: &dfdl_sir::semantic::SemanticTerm,
     current_path: &InfosetPath,
     ctx: Option<&ExprContext>,
-) -> String {
+) -> DFDLResult<String> {
     // Without a semantic schema or an attached escape scheme, no escaping applies.
     let Some(sch) = sch else {
-        return s.to_string();
+        return Ok(s.to_string());
     };
     let Some(scheme) = sch.term_escape_scheme(term.id) else {
-        return s.to_string();
+        return Ok(s.to_string());
     };
     // Delegate escape-character evaluation to the shared `eval_escape_char_property` helper,
-    // falling back to entity-decoded raw text only when evaluation context is unavailable or
-    // depth-limited inside this non-fallible estimator.
+    // propagating SDEs, depth overflows, and runtime evaluation errors strictly.
     let eval_escape_char = |raw_opt: Option<&str>,
                             ast_opt: Option<&ExprAst>,
                             esc_key: &'static str,
                             allow_empty: bool|
-     -> Option<String> {
-        let raw = raw_opt?;
-        if let Some(c) = ctx.filter(|c| c.depth < crate::context::MAX_EVAL_DEPTH) {
-            let mut sub_ctx = c.derive_for_path(current_path).with_current_term(term.id);
-            if let Ok(decoded) = eval_escape_char_property(
-                raw,
-                ast_opt,
-                Some(sch),
-                Some(term.id),
-                esc_key,
-                allow_empty,
-                &mut sub_ctx,
-            ) {
-                return Some(decoded);
-            }
+     -> DFDLResult<Option<String>> {
+        let Some(raw) = raw_opt else {
+            return Ok(None);
+        };
+        if !dfdl_core::expr::is_expression(raw) {
+            let lit = match dfdl_core::expr::PropertySyntax::parse(raw) {
+                dfdl_core::expr::PropertySyntax::Literal(l) => l,
+                dfdl_core::expr::PropertySyntax::UnterminatedExpression(u) => {
+                    return Err(dfdl_core::expr::PropertySyntax::unterminated_error(u));
+                }
+                dfdl_core::expr::PropertySyntax::Expression(_) => raw,
+            };
+            return Ok(Some(String::from(lit)));
         }
-        if dfdl_core::expr::is_expression(raw) {
-            let v =
-                eval_prop_str_with_ctx(raw, ctx, current_path).unwrap_or_else(|| raw.to_string());
-            Some(dfdl_core::properties::decode_dfdl_character_entities(&v))
-        } else {
-            Some(raw.to_string())
+        let Some(c) = ctx else {
+            return Ok(None);
+        };
+        if c.depth >= crate::context::MAX_EVAL_DEPTH {
+            return Err(DFDLError::sde_static(
+                dfdl_types::SdeKind::ExpressionSyntax,
+                "Schema Definition Error: Maximum expression evaluation depth exceeded",
+            ));
         }
+        let mut sub_ctx = c.derive_for_path(current_path).with_current_term(term.id);
+        let decoded = eval_escape_char_property(
+            raw,
+            ast_opt,
+            Some(sch),
+            Some(term.id),
+            esc_key,
+            allow_empty,
+            &mut sub_ctx,
+        )?;
+        Ok(Some(decoded))
     };
     // Resolve escape character, escape-escape character, and static block delimiters.
     // Note: `escapeBlockStart` and `escapeBlockEnd` are static strings in `EscapeScheme`.
@@ -319,13 +381,13 @@ pub fn apply_escape_scheme_for_elem(
         scheme.escape_character_ast.as_deref(),
         "escapeCharacter",
         false,
-    );
+    )?;
     let eval_eec = eval_escape_char(
         scheme.escape_escape_character.as_deref(),
         scheme.escape_escape_character_ast.as_deref(),
         "escapeEscapeCharacter",
         true,
-    );
+    )?;
     let eval_bs = scheme.escape_block_start.as_deref();
     let eval_be = scheme.escape_block_end.as_deref();
     // Collect `(delimiter_pattern, ignore_case)` pairs active for escape-character scanning.
@@ -337,8 +399,8 @@ pub fn apply_escape_scheme_for_elem(
         |t: &dfdl_sir::semantic::SemanticTerm,
          is_terminator: bool,
          target_path: &InfosetPath,
-         ns: &[(String, String)],
-         out: &mut Vec<(String, bool)>| {
+         out: &mut Vec<(String, bool)>|
+         -> DFDLResult<()> {
             // Select either terminator or separator descriptor depending on caller flag.
             let kind = if is_terminator {
                 t.framing.terminator
@@ -347,13 +409,13 @@ pub fn apply_escape_scheme_for_elem(
             };
             // Resolve the delimiter string from static table or runtime SIR expression.
             let evaluated = match kind {
-                dfdl_sir::semantic::DelimiterKind::None => return,
+                dfdl_sir::semantic::DelimiterKind::None => return Ok(()),
                 dfdl_sir::semantic::DelimiterKind::Static(sd_id) => {
                     // Empty static delimiters do not trigger escaping and are skipped.
                     let lit = sch.static_delim(sd_id).map(|sd| sd.raw.as_ref());
                     match lit {
                         Some(v) if !v.is_empty() => v.to_string(),
-                        _ => return,
+                        _ => return Ok(()),
                     }
                 }
                 dfdl_sir::semantic::DelimiterKind::Dynamic => {
@@ -363,32 +425,22 @@ pub fn apply_escape_scheme_for_elem(
                     } else {
                         "separator"
                     };
-                    let Some(ast) = sch.term_expr_ast(
+                    let Some(v) = eval_sir_dynamic_prop(
+                        sch,
                         t.id,
                         dfdl_sir::semantic::ExprOrigin::DynamicProperty(prop_name),
-                    ) else {
-                        return;
+                        ctx,
+                        target_path,
+                    )?
+                    else {
+                        return Ok(());
                     };
-                    // Enforce evaluation depth limit before evaluating dynamic delimiter expressions.
-                    let Some(c) = ctx.filter(|c| c.depth < crate::context::MAX_EVAL_DEPTH) else {
-                        return;
-                    };
-                    // Anchor dynamic delimiter evaluation at `target_path` with term `t`'s bindings.
-                    let mut sub_ctx = c.derive_for_path(target_path).with_current_term(t.id);
-                    if !ns.is_empty() {
-                        sub_ctx = sub_ctx.with_namespaces(ns);
+                    let s_val = alloc::format!("{}", v);
+                    // An empty evaluated delimiter means no delimiter is active.
+                    if s_val.is_empty() {
+                        return Ok(());
                     }
-                    match eval_expr(ast, &mut sub_ctx) {
-                        Ok(v) => {
-                            let s_val = alloc::format!("{}", v);
-                            // An empty evaluated delimiter means no delimiter is active.
-                            if s_val.is_empty() {
-                                return;
-                            }
-                            s_val
-                        }
-                        Err(_) => return,
-                    }
+                    s_val
                 }
             };
             // DFDL allows whitespace-separated delimiter alternatives in a single property value.
@@ -398,13 +450,13 @@ pub fn apply_escape_scheme_for_elem(
                     out.push((alt, t.framing.ignore_case));
                 }
             }
+            Ok(())
         };
     // Only delimited elements need enclosing delimiter awareness for escapeCharacter/escapeBlock.
     if term.framing.length_kind == dfdl_sir::types::LengthKind::Delimited {
-        let term_ns = sch.term_namespaces(term.id);
         // Include the element's own terminator and separator alternatives first.
-        push_delim_alts_for_term(term, true, current_path, term_ns, &mut delims);
-        push_delim_alts_for_term(term, false, current_path, term_ns, &mut delims);
+        push_delim_alts_for_term(term, true, current_path, &mut delims)?;
+        push_delim_alts_for_term(term, false, current_path, &mut delims)?;
         // Walk upward through enclosing model groups and ancestor elements to gather
         // all visible outer terminators and separators.
         let mut child_id = term.id;
@@ -441,10 +493,9 @@ pub fn apply_escape_scheme_for_elem(
                                 stopped_at_bounded = true;
                                 break;
                             }
-                            let g_ns = sch.term_namespaces(g_id);
                             // Collect both separator and terminator from each enclosing group.
-                            push_delim_alts_for_term(g_term, false, &anc_path, g_ns, &mut delims);
-                            push_delim_alts_for_term(g_term, true, &anc_path, g_ns, &mut delims);
+                            push_delim_alts_for_term(g_term, false, &anc_path, &mut delims)?;
+                            push_delim_alts_for_term(g_term, true, &anc_path, &mut delims)?;
                         }
                     }
                 }
@@ -461,13 +512,7 @@ pub fn apply_escape_scheme_for_elem(
             ) {
                 // Add ancestor's terminator (not separator, which belongs to the ancestor's
                 // parent group) and advance one level upward.
-                push_delim_alts_for_term(
-                    anc_term,
-                    true,
-                    &anc_path,
-                    sch.term_namespaces(anc_term.id),
-                    &mut delims,
-                );
+                push_delim_alts_for_term(anc_term, true, &anc_path, &mut delims)?;
                 child_id = anc_term.id;
                 child_path = anc_path;
             } else {
@@ -478,49 +523,32 @@ pub fn apply_escape_scheme_for_elem(
     }
     // Borrow collected `(delimiter, ignore_case)` tuples and escape using the term's encoding.
     let delim_pairs: Vec<(&str, bool)> = delims.iter().map(|(d, ic)| (d.as_str(), *ic)).collect();
-    let eff_enc = resolve_semantic_term_encoding(sch, term, ctx, current_path);
-    // Apply escaping under `eff_enc`; return unescaped `s` if scheme fails (e.g. missing char).
-    scheme
-        .escape_text_with_encoding(
-            s,
-            &dfdl_sir::common::EscapeTextOverrides {
-                eval_ec: eval_ec.as_deref(),
-                eval_eec: eval_eec.as_deref(),
-                eval_bs,
-                eval_be,
-            },
-            &delim_pairs,
-            Some(&eff_enc),
-        )
-        .unwrap_or_else(|_| s.to_string())
+    let eff_enc = resolve_semantic_term_encoding(sch, term, ctx, current_path)?;
+    // Apply escaping under `eff_enc`, propagating any scheme error strictly.
+    scheme.escape_text_with_encoding(
+        s,
+        &dfdl_sir::common::EscapeTextOverrides {
+            eval_ec: eval_ec.as_deref(),
+            eval_eec: eval_eec.as_deref(),
+            eval_bs,
+            eval_be,
+        },
+        &delim_pairs,
+        Some(&eff_enc),
+    )
 }
 
 /// Resolves `dfdl:length` in `term.framing.length_units` via SIR under `ctx`.
 ///
 /// When `term.framing.has_dynamic_length` is `true`, evaluates the compiled
-/// `ExprOrigin::Length` AST against a context derived at `current_path` (with the
-/// term's namespace bindings) and converts non-negative integer, decimal, or trimmed
-/// numeric-string results into `usize`. When `has_dynamic_length` is `false`, returns
-/// `term.framing.explicit_length`.
+/// `ExprOrigin::Length` AST via [`eval_sir_dynamic_prop`] and validates that the result is
+/// a non-negative integer fitting in `usize`. When `has_dynamic_length` is `false`, returns
+/// `Ok(term.framing.explicit_length)`.
 ///
-/// # Arguments
+/// # Errors
 ///
-/// - `sch`: Compiled semantic schema containing length ASTs and namespace bindings.
-/// - `term`: Semantic term whose `dfdl:length` property is resolved.
-/// - `ctx`: Optional evaluation context (required for dynamic length expressions).
-/// - `current_path`: Infoset path used to anchor relative expressions in `dfdl:length`.
-///
-/// # Returns
-///
-/// `Some(length)` in `term.framing.length_units` (bits, bytes, or characters), or
-/// `None` if `ctx` is absent, `ctx.depth >= MAX_EVAL_DEPTH`, evaluation fails, or the
-/// result is negative or non-integral.
-///
-/// # Edge Cases
-///
-/// - Signed integers (`Int`, `Long`, `Short`, `Byte`) below `0` return `None`.
-/// - `Decimal` values are accepted only when `parse_non_neg_integral_decimal` confirms
-///   a non-negative integral value; `String` values are trimmed before parsing `usize`.
+/// Propagates expression evaluation/depth errors and returns an expression error if a dynamic
+/// length expression evaluates to a negative, fractional, overflowing, or non-numeric value.
 ///
 /// # Normative References
 ///
@@ -530,71 +558,53 @@ pub(super) fn resolve_term_length_usize(
     term: &dfdl_sir::semantic::SemanticTerm,
     ctx: Option<&ExprContext>,
     current_path: &InfosetPath,
-) -> Option<usize> {
+) -> DFDLResult<Option<usize>> {
     // Dynamic `{ ... }` length expressions must be evaluated at runtime via SIR.
     if term.framing.has_dynamic_length {
-        let ast = sch.term_expr_ast(term.id, dfdl_sir::semantic::ExprOrigin::Length)?;
-        let c = ctx?;
-        // Guard against cyclic length expressions exhausting the stack.
-        if c.depth >= crate::context::MAX_EVAL_DEPTH {
-            return None;
-        }
-        let mut sub_ctx = c.derive_for_path(current_path).with_current_term(term.id);
-        let term_ns = sch.term_namespaces(term.id);
-        if !term_ns.is_empty() {
-            sub_ctx = sub_ctx.with_namespaces(term_ns);
-        }
-        let val = eval_expr(ast, &mut sub_ctx).ok()?;
+        let Some(val) = eval_sir_dynamic_prop(
+            sch,
+            term.id,
+            dfdl_sir::semantic::ExprOrigin::Length,
+            ctx,
+            current_path,
+        )?
+        else {
+            return Ok(None);
+        };
         // Accept non-negative integral DfdlValue variants and integral decimal/string forms.
-        match val {
-            // Signed integers must be >= 0 to represent a physical length.
+        let parsed = match val {
             DfdlValue::Int(v) if v >= 0 => usize::try_from(v).ok(),
             DfdlValue::Long(v) if v >= 0 => usize::try_from(v).ok(),
-            // Unsigned types convert directly if within pointer-width `usize` bounds.
             DfdlValue::UnsignedInt(v) => usize::try_from(v).ok(),
             DfdlValue::UnsignedLong(v) => usize::try_from(v).ok(),
             DfdlValue::UnsignedShort(v) => Some(usize::from(v)),
             DfdlValue::UnsignedByte(v) => Some(usize::from(v)),
             DfdlValue::Short(v) if v >= 0 => usize::try_from(v).ok(),
             DfdlValue::Byte(v) if v >= 0 => usize::try_from(v).ok(),
-            // Decimal and String expressions can also supply integer lengths (e.g. xs:integer).
             DfdlValue::Decimal(ref s) => dfdl_core::util::parse_non_neg_integral_decimal(s),
             DfdlValue::String(ref s) => s.trim().parse::<usize>().ok(),
             _ => None,
+        };
+        match parsed {
+            Some(len) => Ok(Some(len)),
+            None => Err(DFDLError::expr(
+                dfdl_types::ExprKind::ValueOutOfRange,
+                &alloc::format!(
+                    "Expression Evaluation Error: Dynamic dfdl:length evaluated to invalid length '{}' on element '{}'",
+                    val, term.name.local_name
+                ),
+            )),
         }
     } else {
         // Static `dfdl:length` was pre-parsed onto the term framing record.
-        term.framing.explicit_length
+        Ok(term.framing.explicit_length)
     }
 }
 
 /// Evaluates a dynamic string property AST via SIR when present, otherwise returning `fallback`.
 ///
-/// Used for dynamic DFDL properties such as `nilValue`, `textBooleanTrueRep`,
-/// `textStandardDecimalSeparator`, `calendarLanguage`, and `calendarTimeZone`.
-/// Applies origin-specific namespace bindings from `sch.term_origin_namespaces` and
-/// enforces `MAX_EVAL_DEPTH`.
-///
-/// # Arguments
-///
-/// - `sch`: Compiled semantic schema holding property ASTs and origin namespaces.
-/// - `term_id`: Identifier of the term owning the property.
-/// - `origin`: Property origin tag identifying the dynamic DFDL property.
-/// - `fallback`: Static fallback string returned when no AST exists or evaluation fails.
-/// - `ctx`: Optional evaluation context for dynamic expression evaluation.
-/// - `current_path`: Infoset path used to anchor relative path steps.
-///
-/// # Returns
-///
-/// `Some(String)` containing the formatted evaluation result or `fallback`, or `None`
-/// if neither produced a string.
-///
-/// # Edge Cases
-///
-/// - Binds `sch.term_origin_namespaces(term_id, origin)` (rather than the element's own
-///   namespaces) because a property inherited from a `<dfdl:format>` definition resolves
-///   QName prefixes in that format definition's lexical namespace scope.
-/// - Falls back to `fallback` if `ctx` is `None`, at `MAX_EVAL_DEPTH`, or if evaluation errors.
+/// Propagates depth overflows, expression errors, and unparse suspensions via
+/// [`eval_sir_dynamic_prop`] instead of silently falling back to `fallback`.
 ///
 /// # Normative References
 ///
@@ -606,23 +616,13 @@ pub(super) fn eval_sir_dynamic_str(
     fallback: Option<&str>,
     ctx: Option<&ExprContext>,
     current_path: &InfosetPath,
-) -> Option<String> {
+) -> DFDLResult<Option<String>> {
     // Prefer the precompiled SIR expression AST for this property origin when available.
-    if let Some(ast) = sch.term_expr_ast(term_id, origin) {
-        if let Some(c) = ctx.filter(|c| c.depth < crate::context::MAX_EVAL_DEPTH) {
-            let mut sub_ctx = c.derive_for_path(current_path).with_current_term(term_id);
-            // Use the namespaces active at the property declaration site.
-            let term_ns = sch.term_origin_namespaces(term_id, origin);
-            if !term_ns.is_empty() {
-                sub_ctx = sub_ctx.with_namespaces(term_ns);
-            }
-            if let Ok(v) = eval_expr(ast, &mut sub_ctx) {
-                return Some(alloc::format!("{}", v));
-            }
-        }
+    if let Some(v) = eval_sir_dynamic_prop(sch, term_id, origin, ctx, current_path)? {
+        return Ok(Some(alloc::format!("{}", v)));
     }
-    // Fall back to the raw static property string when dynamic evaluation is unavailable.
-    fallback.map(String::from)
+    // Fall back to the static property string only when no dynamic AST / ctx exists.
+    Ok(fallback.map(String::from))
 }
 
 /// Returns `true` when `term` carries an `xs:positiveInteger` style `minExclusive="0"` facet.

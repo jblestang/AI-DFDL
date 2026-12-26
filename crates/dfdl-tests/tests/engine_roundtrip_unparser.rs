@@ -2622,7 +2622,8 @@ fn test_wave_pu32_domain3_unparser() {
             &path,
             // No expression evaluation context needed for static delimiter literals.
             None,
-        );
+        )
+        .unwrap();
         // Assert: `','` and `';'` from `leaf`'s split terminator `", ;"` are escaped, while
         // `"END"` and `"OUTER"` remain unescaped because bounded `mid` shields outer delimiters.
         // Expected: `"a/,b/;END OUTER"` (only `leaf`'s split `,` and `;` escaped).

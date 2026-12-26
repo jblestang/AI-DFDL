@@ -63,7 +63,7 @@ use dfdl_sir::types::{
     EscapeKind, GenerateEscapeBlock, LengthKind, LengthUnits, Representation, TextPadKind,
     TextTrimKind, Utf16Width,
 };
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::error::{DFDLError, DFDLResult};
 use dfdl_types::types::QName;
 
 use super::navigation::{calc_elem_value_length_bits, eval_ovc_for_path};
@@ -190,7 +190,7 @@ pub(super) fn eval_value_or_content_length<'a>(
     // a transient simple element from `dfdl:outputValueCalc` so its length can be measured.
     let val_opt = resolve_target_elem(path, &norm, is_self_ref, ctx)?;
     let synth_ovc_elem = if val_opt.is_none() {
-        eval_ovc_for_path(ctx, &norm).map(|ovc_val| {
+        eval_ovc_for_path(ctx, &norm)?.map(|ovc_val| {
             let clean_name = norm.last_step().map(|s| s.local_name()).unwrap_or("");
             InfosetElement::simple(QName::local(clean_name), ElementState::Value(ovc_val))
         })
@@ -221,7 +221,7 @@ pub(super) fn eval_value_or_content_length<'a>(
         // Resolve effective encoding (defaulting to UTF-8 when schema metadata is absent).
         let enc = match (ctx.schema, elem_term_opt) {
             (Some(sch), Some(t)) => {
-                navigation::resolve_semantic_term_encoding(sch, t, Some(ctx), &norm)
+                navigation::resolve_semantic_term_encoding(sch, t, Some(ctx), &norm)?
             }
             _ => dfdl_core::encoding::EncodingKind::Utf8,
         };
@@ -254,7 +254,7 @@ pub(super) fn eval_value_or_content_length<'a>(
             is_complex,
         };
         // Attempt fast-path measurement from recorded parse locations or in-memory values.
-        if let Some(shortcut) = try_length_shortcut(&target, ctx) {
+        if let Some(shortcut) = try_length_shortcut(&target, ctx)? {
             return Ok(Some(shortcut));
         }
         // Otherwise run full unparse-style measurement when framing, padding, or complex children apply.
@@ -278,7 +278,7 @@ pub(super) fn eval_value_or_content_length<'a>(
     // Clamp character width to `>= 1` bit so variable-width or unconfigured encodings never divide by 0.
     let unit_bits = match (ctx.schema, fallback_term_opt) {
         (Some(sch), Some(t)) => {
-            let enc = navigation::resolve_semantic_term_encoding(sch, t, Some(ctx), &norm);
+            let enc = navigation::resolve_semantic_term_encoding(sch, t, Some(ctx), &norm)?;
             dfdl_core::encoding::encoding_char_width_bits(enc)
         }
         _ => 8,
@@ -288,7 +288,7 @@ pub(super) fn eval_value_or_content_length<'a>(
     // Fallback for resolved/synthesized simple elements without location or framing overrides:
     // compute raw value bit length directly from the infoset value and schema representation.
     if let Some(elem) = eff_val_opt {
-        let computed_bits_len = calc_elem_value_length_bits(elem, ctx.schema, &norm, Some(ctx));
+        let computed_bits_len = calc_elem_value_length_bits(elem, ctx.schema, &norm, Some(ctx))?;
         return Ok(Some(DfdlValue::Long(bits_to_requested_units(
             computed_bits_len,
             req_units,
@@ -435,10 +435,9 @@ fn parse_requested_units<'a>(
 fn normalize_target_path<'a>(path: &InfosetPath, ctx: &ExprContext<'a>) -> DFDLResult<InfosetPath> {
     match navigation::normalize_infoset_path(path, ctx, ctx.doc) {
         Ok(n) => Ok(n),
-        // Preserve schema errors and suspension signals; fall back only on non-fatal misses.
-        Err(e) if e.kind == DFDLErrorKind::SchemaDefinition || e.is_suspension_retryable() => {
-            Err(e)
-        }
+        // Preserve fatal errors (`SchemaDefinition`, `ImplementationLimit`, `InternalInvariant`)
+        // and suspension signals; fall back only on non-fatal misses.
+        Err(e) if e.is_fatal() || e.is_suspension_retryable() => Err(e),
         Err(_) => Ok(path.normalized_against(ctx.current_path)),
     }
 }
@@ -698,11 +697,11 @@ fn resolve_target_elem<'a>(
     is_self_ref: bool,
     ctx: &ExprContext<'a>,
 ) -> DFDLResult<Option<&'a InfosetElement>> {
-    // Primary lookup honors unqualified-path-step policy; surface schema/bounds errors immediately.
+    // Primary lookup honors unqualified-path-step policy; surface fatal/bounds errors immediately.
     let val_opt = match ctx.find_element_with_policy_checked(norm, ctx.occurs_index, is_self_ref) {
         Ok(v) => v,
         Err(e)
-            if e.kind == DFDLErrorKind::SchemaDefinition
+            if e.is_fatal()
                 || e.code == Some(dfdl_types::error::DFDLErrorCode::ArrayIndexOutOfRange) =>
         {
             return Err(e);
@@ -768,7 +767,10 @@ fn resolve_target_elem<'a>(
 /// - [DFDL 1.0 §11.2.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570136) (`utf16Width`)
 /// - [DFDL 1.0 §13.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570162) (`escapeBlock` schemes)
 /// - [DFDL 1.0 §18.5.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570225) (`dfdl:valueLength` and `dfdl:contentLength`)
-fn try_length_shortcut(target: &LengthTarget<'_>, ctx: &ExprContext<'_>) -> Option<DfdlValue> {
+fn try_length_shortcut(
+    target: &LengthTarget<'_>,
+    ctx: &ExprContext<'_>,
+) -> DFDLResult<Option<DfdlValue>> {
     let elem = target.elem;
     // Empty elements with OVC, defaults, or `generateEscapeBlock="always"` can emit non-zero bytes.
     let has_ovc_or_default = target.term.is_some_and(|t| {
@@ -794,7 +796,7 @@ fn try_length_shortcut(target: &LengthTarget<'_>, ctx: &ExprContext<'_>) -> Opti
         && !has_ovc_or_default
         && !has_always_esc_block
     {
-        return Some(DfdlValue::Long(0));
+        return Ok(Some(DfdlValue::Long(0)));
     }
 
     // Truncated unlocated strings must go through unparser measurement to apply length truncation.
@@ -817,7 +819,7 @@ fn try_length_shortcut(target: &LengthTarget<'_>, ctx: &ExprContext<'_>) -> Opti
             let text = if elem.location.is_some() {
                 s.clone()
             } else if let Some(t) = target.term {
-                navigation::apply_escape_scheme_for_elem(s, ctx.schema, t, target.norm, Some(ctx))
+                navigation::apply_escape_scheme_for_elem(s, ctx.schema, t, target.norm, Some(ctx))?
             } else {
                 s.clone()
             };
@@ -832,7 +834,7 @@ fn try_length_shortcut(target: &LengthTarget<'_>, ctx: &ExprContext<'_>) -> Opti
             } else {
                 text.chars().count()
             };
-            return Some(DfdlValue::Long(char_count as i64));
+            return Ok(Some(DfdlValue::Long(char_count as i64)));
         }
     }
 
@@ -846,11 +848,13 @@ fn try_length_shortcut(target: &LengthTarget<'_>, ctx: &ExprContext<'_>) -> Opti
                 || t.framing.text_pad_kind != TextPadKind::None
         });
     if skip_location_shortcut {
-        return None;
+        return Ok(None);
     }
 
     // Shortcut 3: use recorded `(start_bit, bit_len)` location from parsing when available.
-    let (elem_start, bit_len) = elem.location?;
+    let Some((elem_start, bit_len)) = elem.location else {
+        return Ok(None);
+    };
     let unit_bits = dfdl_core::encoding::encoding_char_width_bits(target.enc).max(1);
     let is_explicit_complex = target
         .term
@@ -864,11 +868,11 @@ fn try_length_shortcut(target: &LengthTarget<'_>, ctx: &ExprContext<'_>) -> Opti
             ElementState::Value(v) if !matches!(v, DfdlValue::String(_))
         );
         if is_non_string_val && ctx.content_length_measurer.is_some() {
-            return None;
+            return Ok(None);
         }
-        return Some(DfdlValue::Long(measure_var_width_scalar_chars(
+        return Ok(Some(DfdlValue::Long(measure_var_width_scalar_chars(
             target, bit_len, ctx,
-        )));
+        )?)));
     }
 
     // For `valueLength` of an explicit-length complex element, trailing unused space inside the
@@ -898,12 +902,12 @@ fn try_length_shortcut(target: &LengthTarget<'_>, ctx: &ExprContext<'_>) -> Opti
     };
     // Explicit complex elements with children round partial trailing bits up to whole bytes.
     let round_up = should_round_up_bytes(target, elem);
-    Some(DfdlValue::Long(bits_to_requested_units(
+    Ok(Some(DfdlValue::Long(bits_to_requested_units(
         eff_bits,
         target.req_units,
         unit_bits,
         round_up,
-    )))
+    ))))
 }
 
 /// Returns `true` when byte-unit length conversion should round trailing partial bits upward.
@@ -947,8 +951,8 @@ fn measure_var_width_scalar_chars(
     target: &LengthTarget<'_>,
     bit_len: usize,
     ctx: &ExprContext<'_>,
-) -> i64 {
-    let val_bits = calc_elem_value_length_bits(target.elem, ctx.schema, target.norm, Some(ctx));
+) -> DFDLResult<i64> {
+    let val_bits = calc_elem_value_length_bits(target.elem, ctx.schema, target.norm, Some(ctx))?;
     // Count logical value characters (or decoded nil literal characters for nil elements).
     let val_chars = match &target.elem.state {
         ElementState::Value(DfdlValue::String(s)) => s.chars().count(),
@@ -988,7 +992,7 @@ fn measure_var_width_scalar_chars(
     } else {
         val_chars
     };
-    total_chars as i64
+    Ok(total_chars as i64)
 }
 
 /// Recursively finds the maximum 0-based ending bit offset across all descendant elements.
@@ -1131,8 +1135,10 @@ fn measure_dynamic_element_length(
                         round_up,
                     ))));
                 }
-                // Propagate suspensions and unparse errors; during parse, allow fallback to raw value bits.
-                Err(e) if e.is_suspension_retryable() || !ctx.is_parsing => return Err(e),
+                // Propagate fatal errors, suspensions, and unparse errors; during parse, allow fallback on non-fatal misses.
+                Err(e) if e.is_fatal() || e.is_suspension_retryable() || !ctx.is_parsing => {
+                    return Err(e);
+                }
                 Err(_) => {}
             }
         }
@@ -1226,8 +1232,10 @@ fn measure_dynamic_element_length(
                 };
                 match meas_res {
                     Ok(res_len) => return Ok(Some(DfdlValue::Long(res_len))),
-                    // Propagate suspensions and unparse failures; ignore non-fatal parse misses.
-                    Err(e) if e.is_suspension_retryable() || !ctx.is_parsing => return Err(e),
+                    // Propagate fatal errors, suspensions, and unparse failures; ignore non-fatal parse misses.
+                    Err(e) if e.is_fatal() || e.is_suspension_retryable() || !ctx.is_parsing => {
+                        return Err(e);
+                    }
                     Err(_) => {}
                 }
             }
