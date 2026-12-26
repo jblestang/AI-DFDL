@@ -281,7 +281,7 @@ impl SchemaCompiler<'_> {
         reader: &mut XmlReader,
         elem_qname: &dfdl_xml::XmlQName,
         attributes: &[Attribute],
-        elem_location: dfdl_core::types::SourceLocation,
+        elem_location: dfdl_xml::SourceLocation,
         ctx: super::ParseNodeContext<'_>,
         is_top_level: bool,
     ) -> DFDLResult<XsdElement> {

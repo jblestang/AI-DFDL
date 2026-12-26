@@ -5,36 +5,11 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::UnparserEngine;
-use dfdl_core::error::{DFDLError, DFDLResult};
+use dfdl_core::error::DFDLResult;
 
 impl<'a> UnparserEngine<'a> {
-    /// Evaluates, entity-validates, decodes, and checks character length for an escape character property.
-    ///
-    /// Used for dynamic `dfdl:escapeCharacter` and `dfdl:escapeEscapeCharacter` properties. Static
-    /// literals are returned immediately without expression evaluation; dynamic expressions are
-    /// evaluated (with escape-scheme in-scope namespaces when `current_term_id` is set), entity-
-    /// validated, decoded, and checked to yield 1 character (or `<= 1` when `allow_empty` is `true`).
-    ///
-    /// # Arguments
-    /// - `raw`: Raw DFDL property string or `{expr}`.
-    /// - `precompiled_ast`: Optional precompiled `ExprAst` stored on the `CompiledEscapeScheme`.
-    /// - `key`: Property name (`"escapeCharacter"` or `"escapeEscapeCharacter"`).
-    /// - `allow_empty`: `true` for optional `escapeEscapeCharacter`, `false` for `escapeCharacter`.
-    ///
-    /// # Returns
-    /// Decoded single-character string (or `""` when `allow_empty` is `true` and expression evaluates empty).
-    ///
-    /// # Errors
-    /// Returns `DFDLErrorKind::SchemaDefinition` if the evaluated string has invalid DFDL entities or
-    /// violates the single-character cardinality requirement, or propagates expression errors.
-    ///
-    /// # Implementation Notes
-    /// Uses `ExprOrigin::EscapeScheme(key)` to recover the `defineEscapeScheme` definition's in-scope
-    /// XML namespace bindings when evaluating precompiled ASTs, ensuring prefix lookups in XPath
-    /// expressions resolve against the escape scheme rather than the referencing element.
-    ///
-    /// # Normative References
-    /// - [DFDL 1.0 §13.2.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570161) — Escape scheme properties
+    /// Evaluates, entity-validates, decodes, and checks character length for an escape character
+    /// property by delegating to `dfdl_expression::navigation::eval_escape_char_property`.
     pub(crate) fn eval_escape_char_prop(
         &mut self,
         raw: &str,
@@ -42,7 +17,14 @@ impl<'a> UnparserEngine<'a> {
         key: &'static str,
         allow_empty: bool,
     ) -> DFDLResult<String> {
-        // Static literals were already validated and entity-decoded during escape-scheme compilation.
+        let needs_full_path = precompiled_ast
+            .or_else(|| {
+                self.current_term_id.and_then(|tid| {
+                    self.schema
+                        .term_expr_ast(tid, dfdl_sir::semantic::ExprOrigin::EscapeScheme(key))
+                })
+            })
+            .is_none_or(|ast| ast.needs_full_current_path());
         if !dfdl_core::expr::is_expression(raw) {
             let lit = match dfdl_core::expr::PropertySyntax::parse(raw) {
                 dfdl_core::expr::PropertySyntax::Literal(l) => l,
@@ -50,43 +32,18 @@ impl<'a> UnparserEngine<'a> {
             };
             return Ok(String::from(lit));
         }
-        // Look up precompiled AST first from the escape scheme, then from the current term's `ExprPlan`.
-        let esc_origin = dfdl_sir::semantic::ExprOrigin::EscapeScheme(key);
-        let ast_opt = precompiled_ast.or_else(|| {
-            self.current_term_id
-                .and_then(|tid| self.schema.term_expr_ast(tid, esc_origin))
-        });
-        let evaluated: alloc::borrow::Cow<'_, str> = if let Some(ast) = ast_opt {
-            // Preserve the defineEscapeScheme's XML namespace bindings when evaluating the expression.
-            let ns_override = self
-                .current_term_id
-                .map(|tid| self.schema.term_origin_namespaces(tid, esc_origin));
-            let mut ctx = self.try_make_expr_context_opt(ast.needs_full_current_path())?;
-            if let Some(ns) = ns_override {
-                ctx.in_scope_namespaces = ns;
-            }
-            let val = dfdl_expression::eval_expr(ast, &mut ctx)?;
-            alloc::borrow::Cow::Owned(alloc::format!("{}", val))
-        } else {
-            // Fallback when no compiled AST is available: parse and evaluate `raw` dynamically.
-            self.eval_runtime_prop_str(raw)?
-        };
-        // Validate any DFDL character entities returned by the evaluated expression.
-        dfdl_core::expr::properties::entities::validate_dfdl_property_entities_evaluated(
-            key, &evaluated,
-        )?;
-        let decoded = dfdl_core::expr::properties::decode_dfdl_character_entities(&evaluated);
-        // DFDL §13.2.1 requires `escapeCharacter` to be exactly 1 char and `escapeEscapeCharacter` <= 1 char.
-        let char_len = decoded.chars().count();
-        if (!allow_empty && char_len != 1) || (allow_empty && char_len > 1) {
-            return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidEscapeScheme,
-                &alloc::format!(
-                    "Schema Definition Error: Property '{}' must evaluate to a single character, got '{}'",
-                    key, decoded
-                ),
-            ));
-        }
-        Ok(decoded)
+        let schema = self.schema;
+        let term_id = self.current_term_id;
+        let mut ctx = self.try_make_expr_context_opt(needs_full_path)?;
+        dfdl_expression::navigation::eval_escape_char_property(
+            raw,
+            precompiled_ast,
+            Some(schema),
+            term_id,
+            key,
+            allow_empty,
+            &mut ctx,
+        )
     }
 
     /// Evaluates dynamic escape-scheme characters and escapes `text` for unparsing.

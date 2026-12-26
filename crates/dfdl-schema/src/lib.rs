@@ -66,6 +66,8 @@ pub(crate) mod annotation;
 pub mod compiler;
 /// External schema resolution traits, in-memory/caching adapters, and built-in Daffodil formats.
 pub mod resolver;
+/// Boundary conversion helpers between `dfdl-xml` and `dfdl-types`.
+pub mod xml_bridge;
 /// Intermediate XSD Abstract Syntax Tree types and contiguous `XsdArena` term storage.
 pub(crate) mod xsd_ast;
 
@@ -73,6 +75,8 @@ pub(crate) mod xsd_ast;
 pub use compiler::{InvalidRestrictionPolicy, MissingPropertyPolicy, SchemaCompiler};
 /// Re-exports of the schema-resolution trait and built-in resolver implementations.
 pub use resolver::{CachingResolver, MapResolver, NullResolver, SchemaResolver};
+/// Re-exports of `dfdl-xml` boundary conversion helpers.
+pub use xml_bridge::{xml_error_to_dfdl, xml_location_to_dfdl, xml_schema_error_to_dfdl};
 /// Re-exports of core XSD AST nodes and arena handle types used by downstream callers.
 pub use xsd_ast::{TermId, XsdArena, XsdElement, XsdSchema, XsdSequence, XsdTerm, XsdType};
 

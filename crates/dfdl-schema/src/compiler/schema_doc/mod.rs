@@ -60,8 +60,9 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use dfdl_core::error::{DFDLError, DFDLResult};
-use dfdl_core::types::{QName, SourceLocation};
+use dfdl_core::types::QName;
 use dfdl_hir::properties::PropertyStore;
+use dfdl_xml::SourceLocation;
 use dfdl_xml::{XmlEvent, XmlReader};
 
 use crate::annotation::{

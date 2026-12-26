@@ -1483,7 +1483,10 @@ impl TdmlTestSuite {
         let mut reader = XmlReader::new(xml);
 
         // Stream XML events until EOF, ignoring comments and processing instructions outside schemas.
-        while let Some(event) = reader.next_event()? {
+        while let Some(event) = reader
+            .next_event()
+            .map_err(dfdl_schema::xml_error_to_dfdl)?
+        {
             match event {
                 // Forward opening element along with its byte offset for `<defineSchema>` slicing.
                 XmlEvent::StartElement {

@@ -392,7 +392,10 @@ pub fn parse_xml_infoset(xml: &str) -> DFDLResult<InfosetDocument> {
     // Stack of currently open XML elements from root down to the active element.
     let mut elem_stack: Vec<InfosetElement> = Vec::new();
 
-    while let Some(event) = reader.next_event()? {
+    while let Some(event) = reader
+        .next_event()
+        .map_err(dfdl_schema::xml_error_to_dfdl)?
+    {
         match event {
             XmlEvent::StartElement {
                 name, attributes, ..

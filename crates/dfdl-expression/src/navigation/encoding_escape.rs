@@ -140,6 +140,93 @@ pub(crate) fn encoded_text_bit_len(text: &str, enc: &dfdl_core::encoding::Encodi
     }
 }
 
+/// Evaluates, entity-validates, decodes, and checks character cardinality for a
+/// `dfdl:escapeCharacter` or `dfdl:escapeEscapeCharacter` property.
+///
+/// Shared between `dfdl-expression` and `dfdl-unparser` so AST lookup,
+/// `ExprOrigin::EscapeScheme` namespace scoping, DFDL character-entity decoding,
+/// and 1-char cardinality enforcement have a single source of truth.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §13.2.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570161)
+pub fn eval_escape_char_property<'a>(
+    raw: &str,
+    precompiled_ast: Option<&ExprAst>,
+    sch: Option<&'a dfdl_sir::semantic::SemanticSchema>,
+    term_id: Option<dfdl_sir::types::NodeId>,
+    key: &'static str,
+    allow_empty: bool,
+    ctx: &mut ExprContext<'a>,
+) -> dfdl_types::error::DFDLResult<String> {
+    // Static literals were already validated and entity-decoded during escape-scheme compilation.
+    if !dfdl_core::expr::is_expression(raw) {
+        let lit = match dfdl_core::expr::PropertySyntax::parse(raw) {
+            dfdl_core::expr::PropertySyntax::Literal(l) => l,
+            _ => raw,
+        };
+        return Ok(String::from(lit));
+    }
+    // Look up precompiled AST first on the scheme, then on the referencing term's `ExprPlan`.
+    let esc_origin = dfdl_sir::semantic::ExprOrigin::EscapeScheme(key);
+    let ast_opt = precompiled_ast.or_else(|| {
+        sch.zip(term_id)
+            .and_then(|(s, t)| s.term_expr_ast(t, esc_origin))
+    });
+    let evaluated: String = if let Some(ast) = ast_opt {
+        let prev_ns = ctx.in_scope_namespaces;
+        if let Some((s, t)) = sch.zip(term_id) {
+            let ns = s.term_origin_namespaces(t, esc_origin);
+            if !ns.is_empty() {
+                ctx.in_scope_namespaces = ns;
+            }
+        }
+        let res = eval_expr(ast, ctx);
+        ctx.in_scope_namespaces = prev_ns;
+        let val = res?;
+        alloc::format!("{}", val)
+    } else {
+        let Some(inner) = dfdl_core::expr::PropertySyntax::parse_expression_body(raw)? else {
+            return Ok(String::from(raw));
+        };
+        let ast = dfdl_core::expr::parser::parse_expr(inner).map_err(|e| {
+            if e.kind == dfdl_types::error::DFDLErrorKind::SchemaDefinition
+                || e.is_suspension_retryable()
+            {
+                e
+            } else {
+                dfdl_types::error::DFDLError::sde(
+                    dfdl_types::SdeKind::ExpressionSyntax,
+                    &alloc::format!(
+                        "Schema Definition Error: Invalid expression in property '{}': {}",
+                        raw,
+                        e
+                    ),
+                )
+            }
+        })?;
+        let val = eval_expr(&ast, ctx)?;
+        alloc::format!("{}", val)
+    };
+    // Validate and decode any DFDL character entities produced by the evaluated expression.
+    dfdl_core::expr::properties::entities::validate_dfdl_property_entities_evaluated(
+        key, &evaluated,
+    )?;
+    let decoded = dfdl_core::expr::properties::decode_dfdl_character_entities(&evaluated);
+    // DFDL §13.2.1 requires `escapeCharacter` to be exactly 1 char and `escapeEscapeCharacter` <= 1 char.
+    let char_len = decoded.chars().count();
+    if (!allow_empty && char_len != 1) || (allow_empty && char_len > 1) {
+        return Err(dfdl_types::error::DFDLError::sde(
+            dfdl_types::SdeKind::InvalidEscapeScheme,
+            &alloc::format!(
+                "Schema Definition Error: Property '{}' must evaluate to a single character, got '{}'",
+                key, decoded
+            ),
+        ));
+    }
+    Ok(decoded)
+}
+
 /// Applies `term`'s `dfdl:escapeScheme` to string `s` for unparsed value-length calculation.
 ///
 /// Used when estimating the physical value length of an unparsed (or synthesized) string
@@ -195,42 +282,29 @@ pub fn apply_escape_scheme_for_elem(
     let Some(scheme) = sch.term_escape_scheme(term.id) else {
         return s.to_string();
     };
-    // Evaluates `escapeCharacter` or `escapeEscapeCharacter`, preferring compiled SIR ASTs
-    // and falling back to dynamic property expression evaluation + DFDL entity decoding.
+    // Delegate escape-character evaluation to the shared `eval_escape_char_property` helper,
+    // falling back to entity-decoded raw text only when evaluation context is unavailable or
+    // depth-limited inside this non-fallible estimator.
     let eval_escape_char = |raw_opt: Option<&str>,
                             ast_opt: Option<&ExprAst>,
-                            esc_key: &'static str|
+                            esc_key: &'static str,
+                            allow_empty: bool|
      -> Option<String> {
-        // Try SIR-compiled expression AST first (from either scheme or schema map).
-        // `ExprOrigin::EscapeScheme` attaches the lexical namespace scope of the escape
-        // scheme definition itself, which may differ from the referencing element's scope.
         let raw = raw_opt?;
-        let origin = dfdl_sir::semantic::ExprOrigin::EscapeScheme(esc_key);
-        let sir_ast = ast_opt.or_else(|| sch.term_expr_ast(term.id, origin));
-        if let Some(ast) = sir_ast {
-            // Respect recursion depth guard before evaluating dynamic escape character AST.
-            if let Some(c) = ctx.filter(|c| c.depth < crate::context::MAX_EVAL_DEPTH) {
-                let mut sub_ctx = c.derive_for_path(current_path).with_current_term(term.id);
-                // Bind namespaces declared at the escape scheme definition site.
-                let ns = sch.term_origin_namespaces(term.id, origin);
-                if !ns.is_empty() {
-                    sub_ctx = sub_ctx.with_namespaces(ns);
-                }
-                if let Ok(v) = eval_expr(ast, &mut sub_ctx) {
-                    let s_val = alloc::format!("{}", v);
-                    // DFDL character entities (e.g. `%NL;`, `%SP;`, `%#x0A;`) must be decoded
-                    // after dynamic expression evaluation.
-                    return Some(dfdl_core::expr::properties::decode_dfdl_character_entities(
-                        &s_val,
-                    ));
-                }
-            }
-            // Fall back to decoding character entities directly from the raw property literal.
-            return Some(dfdl_core::expr::properties::decode_dfdl_character_entities(
+        if let Some(c) = ctx.filter(|c| c.depth < crate::context::MAX_EVAL_DEPTH) {
+            let mut sub_ctx = c.derive_for_path(current_path).with_current_term(term.id);
+            if let Ok(decoded) = eval_escape_char_property(
                 raw,
-            ));
+                ast_opt,
+                Some(sch),
+                Some(term.id),
+                esc_key,
+                allow_empty,
+                &mut sub_ctx,
+            ) {
+                return Some(decoded);
+            }
         }
-        // Handle non-SIR dynamic `{ ... }` property strings if present.
         if dfdl_core::expr::is_expression(raw) {
             let v =
                 eval_prop_str_with_ctx(raw, ctx, current_path).unwrap_or_else(|| raw.to_string());
@@ -238,7 +312,6 @@ pub fn apply_escape_scheme_for_elem(
                 &v,
             ))
         } else {
-            // Static literals in `EscapeScheme` were already entity-decoded at compile time.
             Some(raw.to_string())
         }
     };
@@ -248,11 +321,13 @@ pub fn apply_escape_scheme_for_elem(
         scheme.escape_character.as_deref(),
         scheme.escape_character_ast.as_deref(),
         "escapeCharacter",
+        false,
     );
     let eval_eec = eval_escape_char(
         scheme.escape_escape_character.as_deref(),
         scheme.escape_escape_character_ast.as_deref(),
         "escapeEscapeCharacter",
+        true,
     );
     let eval_bs = scheme.escape_block_start.as_deref();
     let eval_be = scheme.escape_block_end.as_deref();

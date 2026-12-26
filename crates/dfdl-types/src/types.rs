@@ -646,8 +646,41 @@ impl fmt::Display for QName {
     }
 }
 
-/// Re-export of `dfdl_xml::SourceLocation` tracking 0-based byte offsets and optional 1-based line/column positions.
-pub use dfdl_xml::SourceLocation;
+/// Source location in a schema or input stream.
+///
+/// Tracks the exact 0-based byte offset within the input slice and optionally stores
+/// 1-based human-readable line and column numbers for diagnostic display.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SourceLocation {
+    /// 1-based line number if available (`None` when only byte offset is recorded).
+    pub line: Option<usize>,
+    /// 1-based column number (in characters/bytes as reported by the reader) if available.
+    pub column: Option<usize>,
+    /// 0-based byte offset from the start of the input stream.
+    pub byte_offset: usize,
+}
+
+impl SourceLocation {
+    /// Creates a new [`SourceLocation`] anchored at a 0-based byte offset.
+    #[inline]
+    #[must_use]
+    pub const fn at_offset(byte_offset: usize) -> Self {
+        Self {
+            line: None,
+            column: None,
+            byte_offset,
+        }
+    }
+
+    /// Attaches 1-based line and column numbers to this source location.
+    #[inline]
+    #[must_use]
+    pub const fn with_line_col(mut self, line: usize, column: usize) -> Self {
+        self.line = Some(line);
+        self.column = Some(column);
+        self
+    }
+}
 
 /// Strongly-typed 0-based bit offset into a DFDL input or output bitstream.
 ///

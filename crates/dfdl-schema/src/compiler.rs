@@ -1554,5 +1554,5 @@ pub(crate) fn next_schema_event<'a>(
 ) -> DFDLResult<Option<dfdl_xml::XmlEvent<'a>>> {
     reader
         .next_event()
-        .map_err(DFDLError::from_xml_schema_error)
+        .map_err(crate::xml_bridge::xml_schema_error_to_dfdl)
 }

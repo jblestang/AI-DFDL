@@ -466,9 +466,6 @@ dependencies = [
 [[package]]
 name = "dfdl-types"
 version = "0.1.0"
-dependencies = [
- "dfdl-xml",
-]
 
 [[package]]
 name = "dfdl-unparser"

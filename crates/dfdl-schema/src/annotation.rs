@@ -803,8 +803,8 @@ mod tests {
     use super::*;
     use alloc::borrow::Cow;
     use dfdl_core::error::DFDLErrorKind;
-    use dfdl_core::types::SourceLocation;
     use dfdl_xml::QNameRef;
+    use dfdl_xml::SourceLocation;
 
     /// Builds a synthetic `Attribute` with `namespace: None` and a zero-offset `SourceLocation` for tests.
     ///

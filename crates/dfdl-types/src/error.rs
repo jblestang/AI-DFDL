@@ -1357,72 +1357,6 @@ impl fmt::Display for DFDLError {
 
 impl core::error::Error for DFDLError {}
 
-impl DFDLError {
-    /// Converts a `dfdl_xml::XmlError` encountered during XSD/DFDL schema parsing into a
-    /// [`DFDLError`], classifying `XmlErrorKind::Parse` as `SchemaDefinition` rather than
-    /// backtrackable runtime `Parse` (`AUD-L01`).
-    #[must_use]
-    pub fn from_xml_schema_error(err: dfdl_xml::XmlError) -> Self {
-        let class = match err.kind {
-            dfdl_xml::XmlErrorKind::LimitExceeded => {
-                ErrorClass::ImplementationLimit(LimitKind::XmlLimit)
-            }
-            dfdl_xml::XmlErrorKind::InternalInvariant => ErrorClass::InternalInvariant,
-            _ => ErrorClass::SchemaDefinition(SdeKind::MalformedSchemaXml),
-        };
-        let message = match err.message {
-            dfdl_xml::XmlErrorMessage::Static(s) => ErrorMessage::Static(s),
-            dfdl_xml::XmlErrorMessage::Allocated(s) => ErrorMessage::Allocated(s),
-        };
-        Self {
-            kind: class.kind(),
-            code: class.legacy_code(),
-            class,
-            message,
-            location: err.location,
-            is_suspension_retryable: false,
-            context_flags: 0,
-            shortage_bits: None,
-        }
-    }
-}
-
-impl From<dfdl_xml::XmlError> for DFDLError {
-    /// Converts a low-level `dfdl_xml::XmlError` into a `DFDLError`, mapping
-    /// XML error categories to DFDL classifications while preserving the
-    /// message allocation strategy and `SourceLocation`.
-    fn from(err: dfdl_xml::XmlError) -> Self {
-        // Map XML error categories to their corresponding DFDL failure kinds:
-        // namespace and DTD violations are treated as SchemaDefinition errors.
-        let class = match err.kind {
-            dfdl_xml::XmlErrorKind::Parse => ErrorClass::Parse(ParseKind::InputSourceError),
-            dfdl_xml::XmlErrorKind::NamespaceViolation | dfdl_xml::XmlErrorKind::DisallowedDtd => {
-                ErrorClass::SchemaDefinition(SdeKind::MalformedSchemaXml)
-            }
-            dfdl_xml::XmlErrorKind::LimitExceeded => {
-                ErrorClass::ImplementationLimit(LimitKind::XmlLimit)
-            }
-            dfdl_xml::XmlErrorKind::InternalInvariant => ErrorClass::InternalInvariant,
-            _ => ErrorClass::Parse(ParseKind::InputSourceError),
-        };
-        // Preserve static vs heap-allocated message variants across the crate boundary.
-        let message = match err.message {
-            dfdl_xml::XmlErrorMessage::Static(s) => ErrorMessage::Static(s),
-            dfdl_xml::XmlErrorMessage::Allocated(s) => ErrorMessage::Allocated(s),
-        };
-        Self {
-            kind: class.kind(),
-            code: class.legacy_code(),
-            class,
-            message,
-            location: err.location,
-            is_suspension_retryable: false,
-            context_flags: 0,
-            shortage_bits: None,
-        }
-    }
-}
-
 /// Specialized `Result` alias for DFDL engine operations returning `DFDLError`.
 pub type DFDLResult<T> = Result<T, DFDLError>;
 
@@ -1455,52 +1389,6 @@ mod tests {
         // Assert: verify preserved kind and static message slice.
         assert_eq!(ERR.kind, DFDLErrorKind::Parse);
         assert_eq!(ERR.message.as_str(), "Static end of input");
-    }
-
-    /// Verifies `From<dfdl_xml::XmlError>` maps every `XmlErrorKind`, message variant, and location accurately.
-    #[test]
-    fn test_from_xml_error_preserves_kinds_messages_and_location() {
-        // Arrange: attach both byte offset and line/column coordinates to test location forwarding.
-        let loc = SourceLocation::at_offset(17).with_line_col(2, 4);
-        // Act & Assert: check each XmlErrorKind mapping with both static and allocated messages.
-        for (xml_kind, dfdl_kind) in [
-            (dfdl_xml::XmlErrorKind::Parse, DFDLErrorKind::Parse),
-            (
-                dfdl_xml::XmlErrorKind::NamespaceViolation,
-                DFDLErrorKind::SchemaDefinition,
-            ),
-            (
-                dfdl_xml::XmlErrorKind::DisallowedDtd,
-                DFDLErrorKind::SchemaDefinition,
-            ),
-            (
-                dfdl_xml::XmlErrorKind::LimitExceeded,
-                DFDLErrorKind::ImplementationLimit,
-            ),
-            (
-                dfdl_xml::XmlErrorKind::InternalInvariant,
-                DFDLErrorKind::InternalInvariant,
-            ),
-        ] {
-            // Verify static XML error conversion keeps `ErrorMessage::Static` and clears retry flag.
-            let xml_static =
-                dfdl_xml::XmlError::new_static(xml_kind, "static msg").with_location(loc);
-            let mapped_static = DFDLError::from(xml_static);
-            assert_eq!(mapped_static.kind, dfdl_kind);
-            assert_eq!(mapped_static.message, ErrorMessage::Static("static msg"));
-            assert_eq!(mapped_static.location, Some(loc));
-            assert!(!mapped_static.is_suspension_retryable);
-
-            // Verify heap-allocated XML error conversion keeps `ErrorMessage::Allocated`.
-            let xml_dyn = dfdl_xml::XmlError::new(xml_kind, "dyn msg").with_location(loc);
-            let mapped_dyn = DFDLError::from(xml_dyn);
-            assert_eq!(mapped_dyn.kind, dfdl_kind);
-            assert_eq!(
-                mapped_dyn.message,
-                ErrorMessage::Allocated(String::from("dyn msg"))
-            );
-            assert_eq!(mapped_dyn.location, Some(loc));
-        }
     }
 
     /// Verifies `wrap_message`, `with_kind_and_message`, and `core::error::Error` conformance.
@@ -1619,12 +1507,6 @@ mod tests {
         );
         assert_eq!(reclass.kind, DFDLErrorKind::Unparse);
         assert_eq!(reclass.unparse_kind(), Some(UnparseKind::BlobReadFailed));
-
-        let xml_lim = DFDLError::from(dfdl_xml::XmlError::new_static(
-            dfdl_xml::XmlErrorKind::LimitExceeded,
-            "too many attrs",
-        ));
-        assert_eq!(xml_lim.limit_kind(), Some(LimitKind::XmlLimit));
 
         // Verify ErrorClass is 2 bytes and fits within DFDLError's existing 8-byte tag slot
         // (zero size growth over Option<SourceLocation> + ErrorMessage + Option<usize>).

@@ -78,7 +78,7 @@ use crate::context::ExprContext;
 use crate::eval_expr;
 use ovc::*;
 
-pub use encoding_escape::apply_escape_scheme_for_elem;
+pub use encoding_escape::{apply_escape_scheme_for_elem, eval_escape_char_property};
 pub(crate) use encoding_escape::{encoded_text_byte_len, resolve_semantic_term_encoding};
 pub(crate) use ovc::{
     check_truncate_length_circularity, is_ancestor_path, lookup_path_map, paths_refer_to_same_node,

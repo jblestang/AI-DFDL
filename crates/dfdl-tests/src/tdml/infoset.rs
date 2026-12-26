@@ -1505,7 +1505,10 @@ impl TdmlRunner {
         let mut text_stack: Vec<alloc::string::String> = Vec::new();
 
         // Stream XML events to build the infoset tree and parallel type annotations.
-        while let Some(event) = reader.next_event()? {
+        while let Some(event) = reader
+            .next_event()
+            .map_err(dfdl_schema::xml_error_to_dfdl)?
+        {
             match event {
                 XmlEvent::StartElement {
                     name, attributes, ..

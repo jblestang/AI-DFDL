@@ -51,7 +51,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::UnparserEngine;
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::DFDLResult;
 use dfdl_core::infoset::tree::InfosetElement;
 use dfdl_core::infoset::value::DfdlValue;
 use dfdl_core::io::bitstream::BitWriter;
@@ -951,65 +951,6 @@ impl<'a> UnparserEngine<'a> {
         }
         self.pop_new_variable_instances_up_to(term, len);
     }
-
-    /// Evaluates a raw property string that may contain a `{ ... }` expression, propagating errors.
-    ///
-    /// Literal properties are borrowed zero-copy as `Cow::Borrowed`, whereas dynamic
-    /// `{ ... }` properties are parsed, evaluated against the current unparser context,
-    /// and formatted into `Cow::Owned`.
-    ///
-    /// # Arguments
-    ///
-    /// * `raw` - Raw DFDL property string (literal or `{ expr }`).
-    ///
-    /// # Returns
-    ///
-    /// The resolved property string as `Cow::Borrowed` (literal) or `Cow::Owned` (evaluated).
-    ///
-    /// # Errors
-    ///
-    /// Returns `DFDLErrorKind::SchemaDefinition` for malformed or unterminated `{ ... }`
-    /// expressions, or propagates suspension-retryable / runtime evaluation errors.
-    ///
-    /// # Normative References
-    ///
-    /// - [DFDL 1.0 §9.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570131)
-    /// - [DFDL 1.0 §18.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570228)
-    /// - [DFDL 1.0 §23](https://daffodil.apache.org/docs/dfdl/#_Toc62570233)
-    pub(crate) fn eval_runtime_prop_str<'p>(
-        &mut self,
-        raw: &'p str,
-    ) -> DFDLResult<alloc::borrow::Cow<'p, str>> {
-        match dfdl_core::expr::PropertySyntax::parse(raw) {
-            dfdl_core::expr::PropertySyntax::Expression(inner) => {
-                // Standalone raw escape-scheme strings lack DfdlProp/NodeId AST backing,
-                // so parse on demand and normalize non-SDE/non-suspension parse failures to SDE.
-                let ast = dfdl_core::expr::parse_expr(inner).map_err(|e| {
-                    if e.kind == DFDLErrorKind::SchemaDefinition || e.is_suspension_retryable() {
-                        e
-                    } else {
-                        DFDLError::sde(
-                            dfdl_core::SdeKind::ExpressionSyntax,
-                            &alloc::format!(
-                                "Schema Definition Error: Invalid expression in property '{}': {}",
-                                raw,
-                                e
-                            ),
-                        )
-                    }
-                })?;
-                let mut ctx = self.try_make_expr_context_opt(ast.needs_full_current_path())?;
-                let val = dfdl_expression::eval_expr(&ast, &mut ctx)?;
-                Ok(alloc::borrow::Cow::Owned(alloc::format!("{}", val)))
-            }
-            // Literal properties require no expression context or allocation.
-            dfdl_core::expr::PropertySyntax::Literal(lit) => Ok(alloc::borrow::Cow::Borrowed(lit)),
-            // Unclosed `{` in a property string is a schema definition error.
-            dfdl_core::expr::PropertySyntax::UnterminatedExpression(unterminated) => Err(
-                dfdl_core::expr::PropertySyntax::unterminated_error(unterminated),
-            ),
-        }
-    }
 }
 
 /// Unit tests for `UndoMap` checkpoint/rollback and `UnparseCheckpoint` behavior.
@@ -1017,6 +958,7 @@ impl<'a> UnparserEngine<'a> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use dfdl_core::error::{DFDLError, DFDLErrorKind};
     use dfdl_core::infoset::DfdlSimpleType;
     use dfdl_core::io::{BitOrder, BitWriter, ByteOrder, VecByteSink};
     use dfdl_core::types::QName;
