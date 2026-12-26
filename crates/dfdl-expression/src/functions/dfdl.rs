@@ -232,9 +232,11 @@ fn eval_dfdl_property(args: &[DfdlValue], ctx: &ExprContext) -> DFDLResult<DfdlV
     }
     // Shared resolution closure over either a compiled `SemanticSchema` term or a test property map.
     let finish_lookup = |ast_opt: Option<&dfdl_core::expr::ast::ExprAst>,
-                         raw_res: DFDLResult<alloc::borrow::Cow<'_, str>>|
+                         raw_res: DFDLResult<alloc::borrow::Cow<'_, str>>,
+                         origin_ns: Option<&[(String, String)]>|
      -> DFDLResult<DfdlValue> {
-        // Evaluates a parsed property AST with `prop_name` pushed onto `active_property`.
+        // Evaluates a parsed property AST with `prop_name` pushed onto `active_property`
+        // and the defining property's origin namespace environment (`AUD-M12`).
         let eval_with_frame = |ast: &dfdl_core::expr::ast::ExprAst| -> DFDLResult<DfdlValue> {
             // Stack-allocated frame linked to the caller's active property chain, avoiding heap allocation.
             let frame = crate::context::PropertyEvalFrame {
@@ -244,6 +246,9 @@ fn eval_dfdl_property(args: &[DfdlValue], ctx: &ExprContext) -> DFDLResult<DfdlV
             // Preserve `ctx.current_path` so relative paths inside `{ ... }` resolve against the same schema term.
             let mut sub_ctx = ctx.derive_for_path(ctx.current_path);
             sub_ctx.active_property = Some(&frame);
+            if let Some(ns) = origin_ns {
+                sub_ctx.in_scope_namespaces = ns;
+            }
             let val = crate::eval_expr(ast, &mut sub_ctx)?;
             // `dfdl:property` always returns `xs:string`.
             Ok(DfdlValue::String(alloc::format!("{}", val)))
@@ -289,10 +294,11 @@ fn eval_dfdl_property(args: &[DfdlValue], ctx: &ExprContext) -> DFDLResult<DfdlV
             .current_term_id
             .or_else(|| schema.find_term_by_path(ctx.current_path).map(|t| t.id))
         {
-            // Look up both the pre-compiled property AST and the raw property string fallback.
+            // Look up both the pre-compiled property AST, raw string fallback, and origin namespaces.
             return finish_lookup(
                 schema.lookup_dfdl_property_ast(tid, prop_name),
                 schema.lookup_dfdl_property(tid, prop_name),
+                Some(schema.term_prop_namespaces(tid, prop_name)),
             );
         }
     }

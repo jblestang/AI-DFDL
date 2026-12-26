@@ -614,7 +614,7 @@ impl<'a> UnparserEngine<'a> {
         }
         // Lazily materialize a mutable variable map on first expression access.
         if self.active_variable_map.is_none() && self.schema.has_runtime_variables() {
-            self.active_variable_map = Some(self.schema.variable_map().fresh_copy());
+            self.active_variable_map = Some(self.schema.instantiate_variable_map());
         }
 
         // Assemble all unparser runtime state needed by XPath / DFDL functions.
@@ -731,17 +731,14 @@ impl<'a> UnparserEngine<'a> {
         let schema = self.schema;
         for stmt in set_vars {
             let slot_opt = stmt.slot();
-            let vmap = self.variable_map();
-            // Prefer O(1) slot lookup; fall back to QName lookup when slots are unpopulated.
-            let var_opt = slot_opt
-                .and_then(|slot| vmap.get_var_by_slot(slot))
-                .or_else(|| {
-                    vmap.find_var_index_by_qname(&stmt.var_name)
-                        .and_then(|v_idx| vmap.variables.get(v_idx))
+            // Check direction from immutable schema definitions without allocating (`AUD-H01`).
+            let vdefs = schema.variable_definitions();
+            let is_parse_only = slot_opt
+                .and_then(|slot| vdefs.get_by_slot(slot))
+                .or_else(|| vdefs.get_definition_qname(&stmt.var_name))
+                .is_some_and(|def| {
+                    def.direction == dfdl_core::expr::variables::VariableDirection::ParseOnly
                 });
-            let is_parse_only = var_opt.is_some_and(|var| {
-                var.direction == dfdl_core::expr::variables::VariableDirection::ParseOnly
-            });
             // Ignore `parse` direction variables during unparsing.
             if is_parse_only {
                 continue;
@@ -763,21 +760,22 @@ impl<'a> UnparserEngine<'a> {
             };
             // Post-OVC hook: skip if the variable is already `Read` with an identical coerced value.
             if allow_idempotent_read {
-                let vmap = self.variable_map();
-                let var_opt = slot_opt
-                    .and_then(|slot| vmap.get_var_by_slot(slot))
-                    .or_else(|| {
-                        vmap.find_var_index_by_qname(&stmt.var_name)
-                            .and_then(|var_idx| vmap.variables.get(var_idx))
-                    });
-                if let Some(var) = var_opt {
-                    if var.state.get() == dfdl_core::expr::variables::VariableState::Read {
-                        let coerced = var
-                            .var_type
-                            .coerce_value(&evaluated)
-                            .unwrap_or_else(|| evaluated.clone());
-                        if var.current_value.as_ref() == Some(&coerced) {
-                            continue;
+                if let Some(vmap) = self.variable_map() {
+                    let var_opt = slot_opt
+                        .and_then(|slot| vmap.get_var_by_slot(slot))
+                        .or_else(|| {
+                            vmap.find_var_index_by_qname(&stmt.var_name)
+                                .and_then(|var_idx| vmap.variables.get(var_idx))
+                        });
+                    if let Some(var) = var_opt {
+                        if var.state.get() == dfdl_core::expr::variables::VariableState::Read {
+                            let coerced = var
+                                .var_type
+                                .coerce_value(&evaluated)
+                                .unwrap_or_else(|| evaluated.clone());
+                            if var.current_value.as_ref() == Some(&coerced) {
+                                continue;
+                            }
                         }
                     }
                 }
@@ -832,15 +830,12 @@ impl<'a> UnparserEngine<'a> {
         let schema = self.schema;
         for (idx, stmt) in nvi_vars.iter().enumerate() {
             let slot_opt = stmt.slot();
-            let vmap = self.variable_map();
+            let vdefs = schema.variable_definitions();
             let is_parse_only = slot_opt
-                .and_then(|slot| vmap.get_var_by_slot(slot))
-                .or_else(|| {
-                    vmap.find_var_index_by_qname(&stmt.var_name)
-                        .and_then(|v_idx| vmap.variables.get(v_idx))
-                })
-                .is_some_and(|var| {
-                    var.direction == dfdl_core::expr::variables::VariableDirection::ParseOnly
+                .and_then(|slot| vdefs.get_by_slot(slot))
+                .or_else(|| vdefs.get_definition_qname(&stmt.var_name))
+                .is_some_and(|def| {
+                    def.direction == dfdl_core::expr::variables::VariableDirection::ParseOnly
                 });
             // Skip `ParseOnly` variables so `pop_new_variable_instances_up_to` matches symmetrically.
             if is_parse_only {
@@ -911,17 +906,14 @@ impl<'a> UnparserEngine<'a> {
         }
         let slice = dfdl_core::util::get_slice_checked(nvi_vars, 0, count).unwrap_or(&[]);
         // Pop in reverse declaration order to preserve LIFO stack discipline.
+        let vdefs = self.schema.variable_definitions();
         for stmt in slice.iter().rev() {
-            let vmap = self.variable_map();
             let is_parse_only = stmt
                 .slot()
-                .and_then(|slot| vmap.get_var_by_slot(slot))
-                .or_else(|| {
-                    vmap.find_var_index_by_qname(&stmt.var_name)
-                        .and_then(|v_idx| vmap.variables.get(v_idx))
-                })
-                .is_some_and(|var| {
-                    var.direction == dfdl_core::expr::variables::VariableDirection::ParseOnly
+                .and_then(|slot| vdefs.get_by_slot(slot))
+                .or_else(|| vdefs.get_definition_qname(&stmt.var_name))
+                .is_some_and(|def| {
+                    def.direction == dfdl_core::expr::variables::VariableDirection::ParseOnly
                 });
             if is_parse_only {
                 continue;

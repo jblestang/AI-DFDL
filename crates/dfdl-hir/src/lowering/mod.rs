@@ -35,14 +35,14 @@ use dfdl_sir::semantic::lowering::{
 };
 use dfdl_sir::semantic::{
     BinaryFormatPlan, BinaryFormatPlanId, BitLengthBounds, CalendarPlan, CalendarPlanId,
-    ChoiceParseDispatch, ChoicePlan, CompiledStaticDelimiter, CompiledValidationPlan,
-    ContentBoundary, DelimiterKind, EffectFlags, EncodingId, EscapeSchemeId, ExprId,
-    ExtendedFramingId, ExtendedFramingPlan, FramingPlan, NamespaceEnvId, NilPlan, NilPlanId,
-    OccurrencePlan, PhysicalCodecPlan, Presence, PropertyIntrospectionId,
-    PropertyIntrospectionPlan, ResolvedGroupRef, RuntimeTunables, RuntimeValue, SchemaCapabilities,
-    SemanticSchema, SemanticSchemaParts, SemanticTerm, SemanticTermKind, SequencePlan,
-    StatementFlags, StatementPlan, StatementPlanId, StaticDelimId, SuspensionPlan,
-    SuspensionPlanId, TermAnalysis, TermExprPlan, TermExprPlanId, TextFormatPlan, TextFormatPlanId,
+    ChoicePlan, CompiledStaticDelimiter, CompiledValidationPlan, ContentBoundary, DelimiterKind,
+    EffectFlags, EncodingId, EscapeSchemeId, ExprId, ExtendedFramingId, ExtendedFramingPlan,
+    FramingPlan, NamespaceEnvId, NilPlan, NilPlanId, OccurrencePlan, PhysicalCodecPlan, Presence,
+    PropertyIntrospectionId, PropertyIntrospectionPlan, ResolvedGroupRef, RuntimeTunables,
+    RuntimeValue, SchemaCapabilities, SemanticSchema, SemanticSchemaParts, SemanticTerm,
+    SemanticTermKind, SequencePlan, StatementFlags, StatementPlan, StatementPlanId, StaticDelimId,
+    SuspensionPlan, SuspensionPlanId, TermAnalysis, TermExprPlan, TermExprPlanId, TextFormatPlan,
+    TextFormatPlanId,
 };
 use dfdl_sir::types::{
     BinaryBooleanRep, BinaryCalendarRep, BinaryFloatRep, DfdlProp, NodeId, OccursCountKind,
@@ -59,7 +59,7 @@ mod wire_bounds;
 pub use invariants::verify_invariants;
 use term_lowering::{
     boolean_reps_valid_for_bits, compute_can_be_empty, compute_skippable_for_choice_match,
-    find_term, group_ref_has_cycle, lower_term_recursive, TermLoweringCtx,
+    group_ref_has_cycle, lower_term_recursive, TermLoweringCtx,
 };
 use wire_bounds::{
     compute_complex_element_bounds, compute_simple_bounds_and_constant, min_eq_max_static,
@@ -904,7 +904,8 @@ pub fn try_lower_with_context(
     );
 
     // Built-in `dfdl:*` predefined variables occupy the first 4 slots; user variables (`len > 4`),
-    // variable-mutating statements, layers, or `$var` references require mutable runtime variable maps.
+    // variable-mutating statements, layers, unparsed expressions, raw IVC/OVC fallbacks containing `$`,
+    // or `$var` references conservatively require mutable runtime variable maps (`AUD-H01`).
     let has_runtime_variables = variable_map.variables.len() > 4
         || local_effects.iter().any(|eff| {
             eff.intersects(
@@ -913,9 +914,18 @@ pub fn try_lower_with_context(
                     .union(EffectFlags::HAS_LAYER),
             )
         })
-        || expr_inventory
-            .iter()
-            .any(|entry| entry.ast.as_ref().is_some_and(expr_ast_references_variable));
+        || expr_inventory.iter().any(|entry| {
+            !entry.parsed || entry.ast.as_ref().is_some_and(expr_ast_references_variable)
+        })
+        || extended_framing.iter().any(|ef| {
+            ef.ivc_fallback_raw
+                .as_deref()
+                .is_some_and(|s| s.contains('$'))
+                || ef
+                    .ovc_fallback_raw
+                    .as_deref()
+                    .is_some_and(|s| s.contains('$'))
+        });
 
     // Assemble immutable `SemanticSchema` with default tunables/empty warnings (attached later
     // by `SemanticLowerer` via `set_schema_metadata`). `from_parts` computes direct-arena
@@ -929,8 +939,10 @@ pub fn try_lower_with_context(
         expr_inventory,
         // Conservative schema-wide bit-offset tracking requirement for unparsing.
         unparsed_start_bits_req,
-        // Read-only variable table template cloned at runtime only if needed.
-        variable_map: variable_map.clone(),
+        // Immutable, `Send + Sync` variable declarations (`AUD-H01`).
+        variable_defs: dfdl_core::expr::variables::VariableDefinitions::from_variable_map(
+            variable_map,
+        ),
         // Whether engines must maintain a mutable per-run `VariableMap`.
         has_runtime_variables,
         // Initialize path step policy from lowering context; remaining tunables follow later.

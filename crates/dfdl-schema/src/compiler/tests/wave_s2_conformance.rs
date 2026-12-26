@@ -1515,7 +1515,7 @@ fn test_wave_s2_p1_9_strict_qname_scoping_and_shadowing() {
         .unwrap();
     assert!(
         compiled_var
-            .variable_map()
+            .instantiate_variable_map()
             .variables
             .iter()
             .any(|v| v.name.namespace.as_deref() == Some("urn:varhost")

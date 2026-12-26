@@ -26,7 +26,9 @@ pub fn verify_invariants(schema: &SemanticSchema, terms: &[CompiledTerm]) -> DFD
     let missing = |msg: &'static str| {
         DFDLResult::<()>::Err(DFDLError::new_static(DFDLErrorKind::InternalInvariant, msg))
     };
-    // Helper verifying that `eid` resolves in `expr_inventory` and belongs to `expected_owner`.
+    // Pure-SIR checks (constant_content_and_value_bits, TermExprPlan handles, FixedBinarySequencePlan,
+    // ChoiceParseDispatch tables, BoundExprOp bounds, and verify_capabilities) are now enforced
+    // unconditionally in release builds by `SemanticSchema::verify_self_invariants()` (`AUD-M02`).
     let verify_expr_id = |eid: ExprId, expected_owner: NodeId| -> DFDLResult<()> {
         let Some(entry) = schema.expr_entry(eid) else {
             return missing("Internal SIR invariant error: out-of-bounds ExprId handle");
@@ -187,90 +189,16 @@ pub fn verify_invariants(schema: &SemanticSchema, terms: &[CompiledTerm]) -> DFD
             );
         }
 
-        // Verify static bit-length bounds ordering (`min <= max`) and constant-length soundness.
-        if let Some(max_bits) = sem_term.analysis.bit_length.max_bits() {
-            if sem_term.analysis.bit_length.min_bits() > max_bits {
-                return missing("Internal SIR invariant error: TermAnalysis bit_length min > max");
-            }
-        }
-        if let Some(const_bits) = sem_term.analysis.constant_content_and_value_bits() {
-            // Reject `constant_content_and_value_bits` whenever local or subtree effects
-            // disallow O(1) constant measurement.
-            if sem_term
-                .analysis
-                .local_effects
-                .intersects(DISALLOWED_CONST_LEN_EFFECTS)
-                || sem_term
-                    .analysis
-                    .subtree_effects
-                    .intersects(DISALLOWED_CONST_LEN_EFFECTS)
-            {
-                return missing(
-                        "Internal SIR invariant error: constant_content_and_value_bits set despite disallowed effect flags",
-                    );
-            }
-            // Constant bit count must fall inside `[min_bits, max_bits]`.
-            if sem_term.analysis.bit_length.min_bits() > const_bits
-                || sem_term
-                    .analysis
-                    .bit_length
-                    .max_bits()
-                    .is_some_and(|max_b| max_b < const_bits)
-            {
-                return missing(
-                        "Internal SIR invariant error: constant_content_and_value_bits inconsistent with bit_length bounds",
-                    );
-            }
-        }
-
-        // Verify every `ExprId` referenced in `TermExprPlan` resolves and is owned by `term.id`.
+        // Verify HIR-to-SIR correspondence for term kinds, codecs, members, branches, and GroupRefs.
+        // Pure-SIR invariants are enforced unconditionally by `SemanticSchema::verify_self_invariants()`.
         let Some(ep) = schema.expr_plan(sem_term.id) else {
             return missing("Internal SIR invariant error: out-of-bounds TermExprPlanId handle");
         };
-        // Check general per-term expression list.
         for &eid in &ep.expr_ids {
             verify_expr_id(eid, term.id)?;
         }
-        // Check O(1) direct expression handles.
-        for direct in [
-            ep.ivc_expr,
-            ep.ovc_expr,
-            ep.length_expr,
-            ep.occurs_count_expr,
-            ep.choice_dispatch_expr,
-            ep.discriminator_expr,
-            ep.discriminator_msg_expr,
-            ep.initiator_expr,
-            ep.terminator_expr,
-            ep.separator_expr,
-            ep.encoding_expr,
-            ep.byte_order_expr,
-            ep.binary_float_rep_expr,
-        ]
-        .into_iter()
-        .flatten()
-        {
-            verify_expr_id(direct, term.id)?;
-        }
-        // Check paired `assert` test/message expressions and variable statement expressions.
-        for &(test_eid, msg_eid) in &ep.assert_exprs {
-            if let Some(eid) = test_eid {
-                verify_expr_id(eid, term.id)?;
-            }
-            if let Some(eid) = msg_eid {
-                verify_expr_id(eid, term.id)?;
-            }
-        }
-        // Verify `setVariable` expression handles.
-        for &sv_eid in ep.set_var_exprs.iter().flatten() {
-            verify_expr_id(sv_eid, term.id)?;
-        }
-        // Verify `newVariableInstance` expression handles.
-        for &nvi_eid in ep.nvi_exprs.iter().flatten() {
-            verify_expr_id(nvi_eid, term.id)?;
-        }
 
-        // Verify kind-specific topological plans, codecs, and fusion/dispatch invariants.
+        // Verify kind-specific topological plans and HIR-to-SIR correspondence.
         match (&term.kind, &sem_term.kind) {
             (TermKind::Element(elem), SemanticTermKind::SimpleElement { codec, .. }) => {
                 // Simple element must have `CompiledType::Simple`, matching codec, and bound dynamic props.
@@ -313,59 +241,6 @@ pub fn verify_invariants(schema: &SemanticSchema, terms: &[CompiledTerm]) -> DFD
                             );
                     }
                 }
-                // Validate fused fixed-binary sequence steps: positive counts, valid element
-                // targets, overflow-free bit arithmetic, and exact `total_bits` sum.
-                if let Some(ref fb) = seq_plan.fixed_binary {
-                    // Empty step lists or zero total bits cannot drive fixed-binary fusion.
-                    if fb.steps.is_empty() || fb.total_bits == 0 {
-                        return missing(
-                        "Internal SIR invariant error: FixedBinarySequencePlan must have at least one step and non-zero total_bits",
-                    );
-                    }
-                    let mut sum_bits: usize = 0;
-                    for step in &fb.steps {
-                        // Each fused step must point to an existing HIR `Element` term.
-                        let Some(step_term) = find_term(terms, step.term_id) else {
-                            return missing(
-                            "Internal SIR invariant error: FixedBinaryFieldStep term_id out of bounds",
-                        );
-                        };
-                        // Fixed-binary fusion only supports leaf element reads/writes, not groups.
-                        if !matches!(step_term.kind, TermKind::Element(_)) {
-                            return missing(
-                            "Internal SIR invariant error: FixedBinaryFieldStep must reference Element",
-                        );
-                        }
-                        // Fused fields must have positive occurrence repeat count and bit width.
-                        if step.repeat_count == 0 || step.bits_per_occ == 0 {
-                            return missing(
-                            "Internal SIR invariant error: FixedBinaryFieldStep repeat_count and bits_per_occ must be positive",
-                        );
-                        }
-                        // Multiply `bits_per_occ * repeat_count` and accumulate using checked arithmetic
-                        // so overflowing step totals fail validation instead of wrapping silently.
-                        let Some(step_total) = usize::try_from(step.repeat_count)
-                            .ok()
-                            .and_then(|r| step.bits_per_occ.checked_mul(r))
-                        else {
-                            return missing(
-                            "Internal SIR invariant error: FixedBinaryFieldStep bit count overflow",
-                        );
-                        };
-                        let Some(next_sum) = sum_bits.checked_add(step_total) else {
-                            return missing(
-                            "Internal SIR invariant error: FixedBinarySequencePlan total_bits overflow",
-                        );
-                        };
-                        sum_bits = next_sum;
-                    }
-                    // Total fused bits must equal the exact sum across all step spans.
-                    if sum_bits != fb.total_bits {
-                        return missing(
-                        "Internal SIR invariant error: FixedBinarySequencePlan total_bits mismatch",
-                    );
-                    }
-                }
             }
             (TermKind::Choice(ch), SemanticTermKind::Choice(ch_plan)) => {
                 // Choice branch list must correspond 1-to-1 with HIR branches and resolve in `terms`.
@@ -378,67 +253,6 @@ pub fn verify_invariants(schema: &SemanticSchema, terms: &[CompiledTerm]) -> DFD
                     if bp.branch_id != bid || schema.semantic_term(bid).is_none() {
                         return missing(
                                 "Internal SIR invariant error: ChoicePlan branch mismatch or missing slot",
-                            );
-                    }
-                }
-                // Ensure every direct dispatch map, range, and lookahead table entry points
-                // to an actual branch of this `xs:choice` and obeys `[1..=64]` bit bounds.
-                if let ChoiceParseDispatch::Direct {
-                    exact_keys,
-                    key_ranges,
-                    lookahead,
-                    ..
-                } = &ch_plan.parse_dispatch
-                {
-                    // Every exact integer/string dispatch key must target a declared branch.
-                    for &bid in exact_keys.values() {
-                        if !ch.branches.contains(&bid) {
-                            return missing(
-                                    "Internal SIR invariant error: ChoicePlan exact key references non-branch NodeId",
-                                );
-                        }
-                    }
-                    // Every `xs:choiceBranchKey` range must target a declared branch.
-                    for kr in key_ranges {
-                        if !ch.branches.contains(&kr.branch_id) {
-                            return missing(
-                                    "Internal SIR invariant error: ChoicePlan key range references non-branch NodeId",
-                                );
-                        }
-                    }
-                    // Validate precomputed bit-lookahead dispatch tables (`byte_lut` and `int_keys`).
-                    if let Some(la) = lookahead {
-                        // Lookahead peeks fit in a single `u64` (`1..=64` bits).
-                        if !(1..=64).contains(&la.bit_count) {
-                            return missing(
-                                    "Internal SIR invariant error: ChoicePlan lookahead bit_count out of range",
-                                );
-                        }
-                        // Every populated slot in the 256-entry byte LUT must belong to `ch.branches`.
-                        if let Some(ref lut) = la.byte_lut {
-                            for &bid in lut.iter().flatten() {
-                                if !ch.branches.contains(&bid) {
-                                    return missing(
-                                            "Internal SIR invariant error: ChoicePlan lookahead LUT references non-branch NodeId",
-                                        );
-                                }
-                            }
-                        }
-                        // Every fallback integer-key target must belong to `ch.branches`.
-                        for &(_, bid) in &la.int_keys {
-                            if !ch.branches.contains(&bid) {
-                                return missing(
-                                        "Internal SIR invariant error: ChoicePlan lookahead key references non-branch NodeId",
-                                    );
-                            }
-                        }
-                    }
-                }
-                // Optional default-empty unparse branch must be a valid member of `ch.branches`.
-                if let Some(def_bid) = ch_plan.default_empty_branch {
-                    if !ch.branches.contains(&def_bid) {
-                        return missing(
-                                "Internal SIR invariant error: ChoicePlan default_empty_branch not in branches",
                             );
                     }
                 }
@@ -489,31 +303,5 @@ pub fn verify_invariants(schema: &SemanticSchema, terms: &[CompiledTerm]) -> DFD
             }
         }
     }
-    // Collect `expr_inventory` handles into `BoundExprOp` checks and `ExprId` validation.
-    for entry in schema.expr_inventory() {
-        // Check 9: prebound fast-path ops only appear on valid parsed ASTs within lookahead limits.
-        if let Some(ref bound) = entry.bound_op {
-            // `BoundExprOp` may only be synthesized when the underlying expression parsed cleanly.
-            if !entry.parsed || entry.ast.is_none() {
-                return missing(
-                        "Internal SIR invariant error: BoundExprOp attached to unparsed or AST-less CompiledExprEntry",
-                    );
-            }
-            // `LookAheadU64` reads at most 64 bits within a bounded 512-bit prefix window so
-            // dispatch peeking never buffers unbounded input or shifts past `u64` width.
-            if let dfdl_sir::semantic::expr_plan::BoundExprOp::LookAheadU64 {
-                offset, bits, ..
-            } = bound
-            {
-                if *bits > 64 || offset.saturating_add(*bits) > 512 {
-                    return missing(
-                            "Internal SIR invariant error: BoundExprOp::LookAheadU64 exceeds 64-bit / 512-bit bounds",
-                        );
-                }
-            }
-        }
-    }
-    // Check 10: Confirm schema-wide capability bits remain a sound over-approximation.
-    schema.verify_capabilities()?;
     Ok(())
 }

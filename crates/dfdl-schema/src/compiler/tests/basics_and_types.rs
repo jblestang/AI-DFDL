@@ -3029,7 +3029,7 @@ fn test_aud018_schema_validation_and_variable_namespaces() {
             (loc == "imp.dfdl.xsd").then(|| String::from(imported))
         })
         .expect("compile imported var default");
-    let vmap = imp_sch.variable_map();
+    let vmap = imp_sch.instantiate_variable_map();
     let idx = vmap
         .find_var_index_by_qname(&dfdl_core::types::QName::with_namespace(
             "urn:imp", "doubled", None,

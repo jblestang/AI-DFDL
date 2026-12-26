@@ -51,16 +51,16 @@ use dfdl_core::types::QName;
 /// Remainder `sum % 10` in the range `0..=9` as a `u16` matching `xs:unsignedShort`.
 #[must_use]
 pub fn compute_check_digit(bytes: &[u8]) -> u16 {
-    // Accumulate digit values in u32 with saturation to avoid overflow on large slices.
+    // Reduce modulo 10 per digit so arbitrarily large slices never saturate/overflow `u32` (`AUD-M13`).
     let mut sum: u32 = 0;
     for &b in bytes {
         // Ignore non-ASCII-digit bytes; only '0'..='9' contribute to the check sum.
         if b.is_ascii_digit() {
-            sum = sum.saturating_add(b.saturating_sub(b'0') as u32);
+            sum = (sum.saturating_add(u32::from(b.saturating_sub(b'0')))) % 10;
         }
     }
-    // Reduce modulo 10; value is guaranteed to fit in 0..=9.
-    (sum % 10) as u16
+    // Value is guaranteed to fit in 0..=9.
+    sum as u16
 }
 
 /// Layer implementation for check digit computation and variable publication.
@@ -175,6 +175,17 @@ impl Layer for CheckDigitLayer {
         ctx: &mut LayerParseContext<'_>,
     ) -> DFDLResult<LayerParseInput> {
         let layer_len = read_check_digit_length(ctx.variable_map, true)?;
+        /// Maximum parse buffer size allowed for a single `checkDigit` layer (64 MiB, `AUD-M13`).
+        const MAX_CHECK_DIGIT_LAYER_LEN: usize = 64 * 1024 * 1024;
+        if layer_len > MAX_CHECK_DIGIT_LAYER_LEN {
+            return Err(DFDLError::new(
+                DFDLErrorKind::ImplementationLimit,
+                &alloc::format!(
+                    "Implementation Limit: checkDigit length {} exceeds maximum layer buffer size ({MAX_CHECK_DIGIT_LAYER_LEN})",
+                    layer_len
+                ),
+            ));
+        }
 
         // Fail early if the physical stream has fewer bytes than the layer requires.
         if raw_bytes.len() < layer_len {

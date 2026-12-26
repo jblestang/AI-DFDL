@@ -74,6 +74,8 @@
 //!   `le`, `gt`, `ge`) and mixed-type `hexBinary` equality emit `DFDLErrorKind::SchemaDefinition`.
 
 extern crate alloc;
+use alloc::string::String;
+use alloc::vec::Vec;
 
 use super::helpers::{value_to_f64, value_to_i128};
 use dfdl_core::expr::ast::{BinaryOp, UnaryOp};
@@ -1552,13 +1554,18 @@ pub(crate) fn eval_idiv_with_kind(
             return Ok(DfdlValue::Long(0));
         }
         let q = a / b;
-        // Guard against saturating `as i64` cast when `q` exceeds `i64` bounds.
-        // Note: `i64::MAX as f64` rounds up to `2^63` (`9223372036854775808.0`), so `>=` rejects `2^63`.
-        if q >= (i64::MAX as f64) || q < (i64::MIN as f64) {
-            return Err(DFDLError::arithmetic_overflow("Float idiv overflow"));
+        // When `q` fits in signed 64-bit integer range, return `Long` directly.
+        // Note: `i64::MAX as f64` rounds up to `2^63` (`9223372036854775808.0`), so `<` is exact.
+        if q < (i64::MAX as f64) && q >= (i64::MIN as f64) {
+            // Rust `as i64` truncates toward zero, matching XPath 2.0 `op:numeric-integer-divide`.
+            return Ok(DfdlValue::Long(q as i64));
         }
-        // Rust `as i64` truncates toward zero, matching XPath 2.0 `op:numeric-integer-divide`.
-        return Ok(DfdlValue::Long(q as i64));
+        // For finite quotients beyond `i64` range, convert the exact IEEE-754 integer value
+        // to `DfdlValue::Decimal` instead of capping artificially at `i64::MAX` (`AUD-M12`).
+        if let Some(dec_str) = f64_trunc_to_decimal_int(q) {
+            return Ok(DfdlValue::Decimal(dec_str));
+        }
+        return Err(DFDLError::arithmetic_overflow("Float idiv overflow"));
     }
 
     let is_decimal =
@@ -2116,4 +2123,53 @@ fn value_to_f32(val: &DfdlValue) -> f32 {
         DfdlValue::Decimal(s) => s.trim().parse::<f32>().unwrap_or(f32::NAN),
         _ => value_to_f64(val) as f32,
     }
+}
+
+/// Formats a finite `f64` whose magnitude exceeds `i64` range (`|q| >= 2^63`) as an exact
+/// base-10 integer string without `std`, supporting large float `idiv` results (`AUD-M12`).
+fn f64_trunc_to_decimal_int(q: f64) -> Option<String> {
+    if !q.is_finite() {
+        return None;
+    }
+    let bits = q.to_bits();
+    let neg = (bits >> 63) != 0;
+    let exp_bits = ((bits >> 52) & 0x7FF) as i32;
+    let frac = bits & ((1u64 << 52) - 1);
+    if exp_bits == 0 || exp_bits == 0x7FF {
+        return None;
+    }
+    let shift = exp_bits.saturating_sub(1023).saturating_sub(52);
+    if !(0..=1024).contains(&shift) {
+        return None;
+    }
+    let mut mantissa = (1u64 << 52) | frac;
+    // Build base-10 digits in little-endian order (`digits[0]` = ones place).
+    let mut digits: Vec<u8> = Vec::new();
+    while mantissa > 0 {
+        digits.push((mantissa % 10) as u8);
+        mantissa /= 10;
+    }
+    if digits.is_empty() {
+        return Some(String::from("0"));
+    }
+    // Multiply by 2 `shift` times in base-10 (exact integer arithmetic).
+    for _ in 0..shift {
+        let mut carry: u8 = 0;
+        for d in &mut digits {
+            let v = (*d).saturating_mul(2).saturating_add(carry);
+            *d = v % 10;
+            carry = v / 10;
+        }
+        if carry > 0 {
+            digits.push(carry);
+        }
+    }
+    let mut out = String::with_capacity(digits.len().saturating_add(usize::from(neg)));
+    if neg {
+        out.push('-');
+    }
+    for &d in digits.iter().rev() {
+        out.push(char::from(b'0'.saturating_add(d)));
+    }
+    Some(out)
 }

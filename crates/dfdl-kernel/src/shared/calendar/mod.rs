@@ -49,16 +49,43 @@ pub use iso::{
 // Re-export civil-timestamp timezone offset resolution for parsing and unparsing.
 pub use tz::{effective_tz_offset_minutes_at_hms, CivilDateTime};
 
-/// Deterministic default reference year used when callers do not supply an explicit
-/// `reference_year` for DFDL 1.0 §13.11 `dfdl:calendarCenturyStart` windowing (`AUD-10`).
+/// Fallback reference year used under `#![no_std]` (or if the system clock precedes the Unix
+/// epoch) for DFDL 1.0 §13.11 `dfdl:calendarCenturyStart` windowing (`AUD-M11`).
 pub const DEFAULT_REFERENCE_YEAR: i32 = 2026;
 
-/// Returns [`DEFAULT_REFERENCE_YEAR`] deterministically across `std`, `#![no_std]`, and wall-clock time.
+/// Returns the current system UTC year under `std`, or [`DEFAULT_REFERENCE_YEAR`] under
+/// `#![no_std]` or pre-epoch system clocks (`AUD-M11`).
 ///
-/// Hosts that require a wall-clock reference year should pass it explicitly via
-/// `ParserEngine::with_reference_year` or `parse_into_arena_with_reference_year` (`AUD-10`).
+/// Hosts that require a deterministic reference year across runs should pass it explicitly via
+/// `ParserEngine::with_reference_year` or `parse_into_arena_with_reference_year`.
 #[must_use]
-pub const fn current_utc_year() -> i32 {
+pub fn current_utc_year() -> i32 {
+    #[cfg(feature = "std")]
+    {
+        if let Ok(dur) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+            // Convert whole elapsed UTC days to proleptic Gregorian year (Howard Hinnant's algorithm).
+            let days = (dur.as_secs() / 86_400) as i64;
+            let z = days.saturating_add(719_468);
+            let era = z.div_euclid(146_097);
+            let doe = z.rem_euclid(146_097) as u64; // [0, 146096]
+            let yoe = doe
+                .saturating_sub(doe / 1460)
+                .saturating_add(doe / 36524)
+                .saturating_sub(doe / 146_096)
+                / 365; // [0, 399]
+            let y = (yoe as i64).saturating_add(era.saturating_mul(400));
+            let doy = doe.saturating_sub(
+                yoe.saturating_mul(365)
+                    .saturating_add(yoe / 4)
+                    .saturating_sub(yoe / 100),
+            ); // [0, 365]
+            let mp = doy.saturating_mul(5).saturating_add(2) / 153; // [0, 11]
+            let year = if mp >= 10 { y.saturating_add(1) } else { y };
+            if let Ok(y32) = i32::try_from(year) {
+                return y32;
+            }
+        }
+    }
     DEFAULT_REFERENCE_YEAR
 }
 
@@ -85,11 +112,16 @@ pub fn resolve_two_digit_year(yy: i32, century_start: u8, reference_year: i32) -
 mod tests {
     use super::*;
 
-    /// Verifies `current_utc_year()` is deterministic and matches `DEFAULT_REFERENCE_YEAR` (`AUD-10`).
+    /// Verifies `current_utc_year()` reads a plausible UTC year under `std` and returns
+    /// `DEFAULT_REFERENCE_YEAR` under `#![no_std]` (`AUD-M11`).
     #[test]
-    fn test_aud10_default_reference_year_is_deterministic() {
+    fn test_aud_m11_current_utc_year_and_two_digit_window() {
         assert_eq!(DEFAULT_REFERENCE_YEAR, 2026);
-        assert_eq!(current_utc_year(), DEFAULT_REFERENCE_YEAR);
+        let y = current_utc_year();
+        #[cfg(feature = "std")]
+        assert!((2024..=2200).contains(&y), "unexpected UTC year: {y}");
+        #[cfg(not(feature = "std"))]
+        assert_eq!(y, DEFAULT_REFERENCE_YEAR);
         assert_eq!(resolve_two_digit_year(5, 5, DEFAULT_REFERENCE_YEAR), 2005);
         assert_eq!(resolve_two_digit_year(4, 5, DEFAULT_REFERENCE_YEAR), 2104);
     }

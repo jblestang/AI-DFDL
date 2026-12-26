@@ -4134,14 +4134,14 @@ fn test_lazy_variable_map_zero_alloc_on_var_free_and_isolated_across_runs() {
         .unwrap();
     // Verify mutated value `77` is visible prior to rollback.
     assert_eq!(
-        p_pou.variable_map().get_variable_qname(&var_qn),
+        p_pou.variable_map().unwrap().get_variable_qname(&var_qn),
         Some(&DfdlValue::Int(77))
     );
     // Roll back to `cp`; rollback must still restore `$v` to `10` even though `active_variable_map` was `None` at `cp`.
     p_pou.rollback_state(&mut bldr, &cp).unwrap();
     // Assert (3): `$v` is back to its schema default `10`.
     assert_eq!(
-        p_pou.variable_map().get_variable_qname(&var_qn),
+        p_pou.variable_map().unwrap().get_variable_qname(&var_qn),
         Some(&DfdlValue::Int(10))
     );
 }

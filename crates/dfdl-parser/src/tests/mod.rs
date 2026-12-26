@@ -325,7 +325,7 @@ impl<'a> ParserEngine<'a> {
         let hir = CompiledSchema::new_for_test(
             dfdl_sir::types::NodeId(0),
             alloc::vec![term_ir],
-            self.schema.variable_map().clone(),
+            self.schema.instantiate_variable_map(),
         );
         let mut compiled = dfdl_hir::SemanticLowerer::lower_for_test(&hir);
         compiled.set_tunables_for_test(self.schema.tunables());
@@ -396,7 +396,7 @@ impl<'a> ParserEngine<'a> {
         let hir = CompiledSchema::new_for_test(
             dfdl_sir::types::NodeId(0),
             alloc::vec![term_ir],
-            self.schema.variable_map().clone(),
+            self.schema.instantiate_variable_map(),
         );
         let mut compiled = dfdl_hir::SemanticLowerer::lower_for_test(&hir);
         compiled.set_tunables_for_test(self.schema.tunables());
@@ -546,7 +546,7 @@ impl<'a> ParserEngine<'a> {
         let hir = CompiledSchema::new_for_test(
             dfdl_sir::types::NodeId(0),
             alloc::vec![term_ir],
-            self.schema.variable_map().clone(),
+            self.schema.instantiate_variable_map(),
         );
         let mut compiled = dfdl_hir::SemanticLowerer::lower_for_test(&hir);
         compiled.set_tunables_for_test(self.schema.tunables());
@@ -622,7 +622,7 @@ impl<'a> ParserEngine<'a> {
         let hir = CompiledSchema::new_for_test(
             dfdl_sir::types::NodeId(0),
             alloc::vec![term_ir],
-            self.schema.variable_map().clone(),
+            self.schema.instantiate_variable_map(),
         );
         let mut compiled = dfdl_hir::SemanticLowerer::lower_for_test(&hir);
         compiled.set_tunables_for_test(self.schema.tunables());

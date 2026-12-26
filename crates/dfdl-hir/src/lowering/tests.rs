@@ -4570,11 +4570,9 @@ fn test_sir06_verify_invariants_rejects_graph_expr_codec_and_opt_mismatches() {
         // Assign an out-of-bounds handle past the end of `expr_inventory()`.
         ep.length_expr = Some(ExprId(99_999));
     });
-    // Dangling `ExprId(99_999)` exceeds `expr_inventory().len()`.
+    // Dangling `ExprId(99_999)` exceeds `expr_inventory().len()` (caught in release by `verify_self_invariants`).
     assert_eq!(
-        super::verify_invariants(&bad_expr, hir.terms())
-            .unwrap_err()
-            .kind,
+        bad_expr.verify_self_invariants().unwrap_err().kind,
         DFDLErrorKind::InternalInvariant
     );
     // Corrupt `expr_plan_id` pool index on `SemanticTerm` directly.
@@ -4586,9 +4584,7 @@ fn test_sir06_verify_invariants_rejects_graph_expr_codec_and_opt_mismatches() {
     });
     // Dangling `TermExprPlanId(99_999)` exceeds `expr_plans.len()`.
     assert_eq!(
-        super::verify_invariants(&bad_ep_pool, hir.terms())
-            .unwrap_err()
-            .kind,
+        bad_ep_pool.verify_self_invariants().unwrap_err().kind,
         DFDLErrorKind::InternalInvariant
     );
 
@@ -4630,11 +4626,9 @@ fn test_sir06_verify_invariants_rejects_graph_expr_codec_and_opt_mismatches() {
         // Tamper with effect flags without clearing constant fast-path length optimization.
         s.analysis.local_effects = EffectFlags::HAS_DYNAMIC_EXPRESSION;
     });
-    // Contradictory optimization/effect state must fail invariant verification.
+    // Contradictory optimization/effect state must fail release self-invariant verification (`AUD-M02`).
     assert_eq!(
-        super::verify_invariants(&bad_opt, hir.terms())
-            .unwrap_err()
-            .kind,
+        bad_opt.verify_self_invariants().unwrap_err().kind,
         DFDLErrorKind::InternalInvariant
     );
 }
@@ -5501,7 +5495,8 @@ fn test_w06_bound_expr_op_and_invariant_checks() {
     let root_p = InfosetPath::root();
     let mut ctx_fast = ExprContext::new(None, &root_p, &[]);
     // Inject schema variable slots so `VarSlotLoad` resolves `$hdrLen` directly.
-    ctx_fast.variable_map = Some(sch.variable_map());
+    let vmap = sch.instantiate_variable_map();
+    ctx_fast.variable_map = Some(&vmap);
     // Attach mock bitstream lookahead oracle so `LookAheadU64` returns a predictable value.
     ctx_fast.lookahead_fn = Some(&mock_la);
 
@@ -5555,8 +5550,8 @@ fn test_w06_bound_expr_op_and_invariant_checks() {
             });
         }
     });
-    // Assert: every entry matches `SemanticLowerer` invariants, and corrupted `bad_sem` fails.
-    assert!(super::verify_invariants(&bad_sem, hir.terms()).is_err());
+    // Assert: corrupted `bad_sem` fails release self-invariant verification (`AUD-M02`).
+    assert!(bad_sem.verify_self_invariants().is_err());
 }
 
 /// Verifies compiled `lookAhead` choice dispatch tables (`ChoiceParseDispatch::Direct`)

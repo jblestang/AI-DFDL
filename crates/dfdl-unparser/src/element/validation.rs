@@ -1518,13 +1518,18 @@ pub fn validate_unparse_value_core(
                 ));
             }
         },
-        // IEEE 754 32-bit float (`xs:float`): numeric variants (including `Double` and fixed-width
-        // integers) are unconditionally valid; string/decimal variants must satisfy XSD float
-        // lexical grammar and parse as `f32`.
+        // IEEE 754 32-bit float (`xs:float`): check finite `Double -> Float` narrowing overflow (`AUD-M09`).
         dfdl_core::infoset::DfdlSimpleType::Float => match val {
-            // Float/double and fixed-width integer variants are accepted without lexical re-parsing.
-            DfdlValue::Double(_)
-            | DfdlValue::Float(_)
+            DfdlValue::Double(d) => {
+                if d.is_finite() && (*d as f32).is_infinite() {
+                    return Err(DFDLError::new(
+                        DFDLErrorKind::Unparse,
+                        &alloc::format!("Unparse Error: Value {} is out of range for xs:float", d),
+                    ));
+                }
+            }
+            // Single-precision float and fixed-width integer variants are accepted without lexical re-parsing.
+            DfdlValue::Float(_)
             | DfdlValue::Byte(_)
             | DfdlValue::Short(_)
             | DfdlValue::Int(_)
@@ -1578,9 +1583,19 @@ pub fn validate_unparse_value_core(
                     }
                     // Inspect URI scheme before `':'`: only `file:` is permitted for blob streams.
                     if let Some((scheme, _)) = clean.split_once(':') {
-                        // File URIs cannot be opened in pure core validation without filesystem access.
+                        // File URIs: verify readability under `std`; fail on unreadable targets or `#![no_std]` (`AUD-M09`).
                         if scheme.eq_ignore_ascii_case("file") {
-                            // Report inability to open the `file:` blob URI during unparse validation.
+                            #[cfg(feature = "std")]
+                            {
+                                let path = clean
+                                    .strip_prefix("file://")
+                                    .or_else(|| clean.strip_prefix("FILE://"))
+                                    .or_else(|| clean.split_once(':').map(|(_, rest)| rest))
+                                    .unwrap_or("");
+                                if !path.is_empty() && std::fs::File::open(path).is_ok() {
+                                    return Ok(());
+                                }
+                            }
                             return Err(DFDLError::new(
                                 DFDLErrorKind::Unparse,
                                 &alloc::format!(

@@ -61,6 +61,7 @@ use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 /// - `Float` and `Double` truncate toward zero via Rust saturating `as i64`.
 /// - `String` and `Decimal` are trimmed and parsed as base-10 `i64`, defaulting to `0` on failure.
 /// - All other variants (`Boolean`, `Date`, `HexBinary`, etc.) return `0`.
+#[cfg(test)]
 pub(crate) fn value_to_i64(val: &DfdlValue) -> i64 {
     match val {
         // Signed fixed-width integers widen losslessly to `i64`.

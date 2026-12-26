@@ -223,12 +223,9 @@ impl<'a> ParserEngine<'a> {
         } else {
             source_rem
         };
-        // Read `active_variable_map` when already initialized, otherwise fall back to the
-        // immutable schema defaults so `max_input_bytes` does not needlessly clone the map.
-        let active_vmap = self
-            .active_variable_map
-            .as_ref()
-            .unwrap_or_else(|| self.schema.variable_map());
+        // Materialize a per-run variable map before calling `layer.max_input_bytes`
+        // so `SemanticSchema` stays strictly immutable and `Sync` (`AUD-H01`).
+        let active_vmap = self.variable_map_mut();
         if let Some(max_b) = layer.max_input_bytes(active_vmap) {
             rem_bytes = rem_bytes.min(max_b);
         }
@@ -271,7 +268,7 @@ impl<'a> ParserEngine<'a> {
             );
             // Lazily materialize a mutable copy of the schema's variable map so the layer hook
             // can write output/length variables visible to the inner sequence.
-            let vmap = vmap_opt.get_or_insert_with(|| schema.variable_map().fresh_copy());
+            let vmap = vmap_opt.get_or_insert_with(|| schema.instantiate_variable_map());
             let mut ctx = dfdl_core::kernel::layer::LayerParseContext {
                 variable_map: vmap,
                 bit_limit,

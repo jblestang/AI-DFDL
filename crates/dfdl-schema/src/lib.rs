@@ -332,9 +332,12 @@ mod tests {
         // Act: compile the schema and inspect the initialized variable map.
         let schema = compiler.compile_str(xml).unwrap();
         // Assert: `intVar` exists and holds its typed default `42` prior to runtime execution.
-        assert!(schema.variable_map().get_variable("intVar").is_some());
+        assert!(schema
+            .instantiate_variable_map()
+            .get_variable("intVar")
+            .is_some());
         assert_eq!(
-            schema.variable_map().get_variable("intVar"),
+            schema.instantiate_variable_map().get_variable("intVar"),
             Some(&dfdl_core::infoset::value::DfdlValue::Int(42))
         );
     }

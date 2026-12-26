@@ -192,10 +192,10 @@ pub(super) fn eval(
                 })
             }
             "leftShift" => {
-                // First argument determines both value and bit width; second argument is shift count.
+                // First argument determines both value and bit width; second argument is strict integer shift count (`AUD-M12`).
                 let arg = get_checked(args, 0)?;
                 validate_bitwise_operand(arg, "leftShift")?;
-                let count = value_to_i64(get_checked(args, 1)?);
+                let count = parse_shift_count(get_checked(args, 1)?, "leftShift")?;
                 // Match concrete integer type width (`8`, `16`, `32`, or `64` bits) for shift bounds.
                 let bit_width: i64 = match arg {
                     // 8-bit integer subtypes (`xs:byte`, `xs:unsignedByte`).
@@ -241,7 +241,7 @@ pub(super) fn eval(
                 // First argument determines value, signedness (arithmetic vs logical), and bit width.
                 let arg = get_checked(args, 0)?;
                 validate_bitwise_operand(arg, "rightShift")?;
-                let count = value_to_i64(get_checked(args, 1)?);
+                let count = parse_shift_count(get_checked(args, 1)?, "rightShift")?;
                 // Match concrete integer type width (`8`, `16`, `32`, or `64` bits) for shift bounds.
                 let bit_width: i64 = match arg {
                     // 8-bit integer subtypes (`xs:byte`, `xs:unsignedByte`).
@@ -419,4 +419,23 @@ pub(super) fn eval(
         arm_res.map(Some)
     };
     inner().transpose()
+}
+
+/// Strictly parses a `dfdlx:leftShift` / `dfdlx:rightShift` shift count as an exact integer
+/// without coercing invalid strings, booleans, or floats to `0` (`AUD-M12`).
+fn parse_shift_count(val: &DfdlValue, fn_name: &str) -> DFDLResult<i64> {
+    let n = val.as_i128().ok_or_else(|| {
+        DFDLError::new(
+            DFDLErrorKind::SchemaDefinition,
+            &format!(
+                "Schema Definition Error: dfdlx:{fn_name} shift count must be an exact integer"
+            ),
+        )
+    })?;
+    i64::try_from(n).map_err(|_| {
+        DFDLError::new(
+            DFDLErrorKind::SchemaDefinition,
+            &format!("Schema Definition Error: dfdlx:{fn_name} shift count out of range: {n}"),
+        )
+    })
 }

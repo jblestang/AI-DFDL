@@ -323,29 +323,67 @@ impl<'a> Parser<'a> {
                 c.negate();
                 c
             }
-            // Perl whitespace (\s) and non-whitespace (\S).
+            // Whitespace (\s) and non-whitespace (\S): flavor-specific per `AUD-M10`.
             's' => {
                 let _ = self.next_char();
-                perl_space()
+                if self.flavor == super::RegexFlavor::Xsd10 {
+                    crate::unicode::xsd_space()
+                } else {
+                    perl_space()
+                }
             }
             'S' => {
                 let _ = self.next_char();
-                let mut c = perl_space();
+                let mut c = if self.flavor == super::RegexFlavor::Xsd10 {
+                    crate::unicode::xsd_space()
+                } else {
+                    perl_space()
+                };
                 c.negate();
                 c
             }
-            // Word characters (\w, \W) record a DFDL Section 19 portability warning.
+            // Word characters (\w, \W): XSD 1.0 Appendix F vs DFDL §19 (with portability warning).
             'w' => {
                 let _ = self.next_char();
-                self.warnings
-                    .push(RegexWarning::WordClassPortability { offset: esc_offset });
-                perl_word()
+                if self.flavor == super::RegexFlavor::Xsd10 {
+                    crate::unicode::xsd_word()
+                } else {
+                    self.warnings
+                        .push(RegexWarning::WordClassPortability { offset: esc_offset });
+                    perl_word()
+                }
             }
             'W' => {
                 let _ = self.next_char();
-                self.warnings
-                    .push(RegexWarning::WordClassPortability { offset: esc_offset });
-                let mut c = perl_word();
+                let mut c = if self.flavor == super::RegexFlavor::Xsd10 {
+                    crate::unicode::xsd_word()
+                } else {
+                    self.warnings
+                        .push(RegexWarning::WordClassPortability { offset: esc_offset });
+                    perl_word()
+                };
+                c.negate();
+                c
+            }
+            // XSD 1.0 Appendix F initial name char (\i, \I) and name char (\c, \C) (`AUD-M10`).
+            // Under DFDL §19, return `Ok(None)` so `\cX` falls through to Java control escape parsing.
+            'i' if self.flavor == super::RegexFlavor::Xsd10 => {
+                let _ = self.next_char();
+                crate::unicode::xsd_name_start_char()
+            }
+            'I' if self.flavor == super::RegexFlavor::Xsd10 => {
+                let _ = self.next_char();
+                let mut c = crate::unicode::xsd_name_start_char();
+                c.negate();
+                c
+            }
+            'c' if self.flavor == super::RegexFlavor::Xsd10 => {
+                let _ = self.next_char();
+                crate::unicode::xsd_name_char()
+            }
+            'C' if self.flavor == super::RegexFlavor::Xsd10 => {
+                let _ = self.next_char();
+                let mut c = crate::unicode::xsd_name_char();
                 c.negate();
                 c
             }

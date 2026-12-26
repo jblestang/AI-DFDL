@@ -56,7 +56,17 @@ use alloc::vec::Vec;
 mod char_class;
 mod escape;
 
-use crate::unicode::dot_class;
+use crate::unicode::{dot_class, xsd_dot};
+
+/// Selects the active regular expression grammar dialect (`AUD-M10`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RegexFlavor {
+    /// DFDL 1.0 Section 19 (Java 7+ / ICU subset).
+    #[default]
+    Dfdl19,
+    /// W3C XML Schema 1.0 Part 2 Appendix F (`xs:pattern`).
+    Xsd10,
+}
 
 /// Parses a DFDL Section 19 regular expression `pattern` into a [`ParsedPattern`].
 ///
@@ -91,6 +101,15 @@ use crate::unicode::dot_class;
 /// - [DFDL 1.0 §6.3.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570074) — DFDL regular expression properties
 /// - [DFDL 1.0 §19](https://daffodil.apache.org/docs/dfdl/#_Toc62570229) — DFDL Regular Expressions and Table 68 restrictions
 pub fn parse(pattern: &str, max_nesting_depth: usize) -> Result<ParsedPattern, RegexError> {
+    parse_with_flavor(pattern, max_nesting_depth, RegexFlavor::Dfdl19)
+}
+
+/// Parses `pattern` under the specified [`RegexFlavor`] (`Dfdl19` or `Xsd10`) (`AUD-M10`).
+pub fn parse_with_flavor(
+    pattern: &str,
+    max_nesting_depth: usize,
+    flavor: RegexFlavor,
+) -> Result<ParsedPattern, RegexError> {
     // Initialize the parser cursor at byte offset 0 with empty capture/warning tables.
     let mut parser = Parser {
         src: pattern,
@@ -101,6 +120,7 @@ pub fn parse(pattern: &str, max_nesting_depth: usize) -> Result<ParsedPattern, R
         named_groups: BTreeMap::new(),
         warnings: Vec::new(),
         has_inline_flags: false,
+        flavor,
     };
 
     // Start parsing at the top level with all inline flags disabled; `stop_at_rparen` is
@@ -152,6 +172,8 @@ struct Parser<'a> {
     warnings: Vec<RegexWarning>,
     /// Records whether any `(?...)` inline flag toggle or scoped flag group appeared.
     has_inline_flags: bool,
+    /// Active grammar dialect controlling `.`, `\s`, `\w`, `\i`/`\c`, and `-[...]` (`AUD-M10`).
+    flavor: RegexFlavor,
 }
 
 impl<'a> Parser<'a> {
@@ -435,10 +457,15 @@ impl<'a> Parser<'a> {
                 format!("Illegal repetition near index {offset}"),
                 Some(offset),
             )),
-            // `.` resolves immediately to a `ClassUnicode` parameterized by `(?s)` dotall.
+            // `.` resolves to `[^\n\r]` under XSD 1.0 Appendix F, or `dot_class(flags.dotall)` under DFDL §19 (`AUD-M10`).
             '.' => {
                 let _ = self.next_char();
-                Ok(AstNode::Class(dot_class(flags.dotall)))
+                let cls = if self.flavor == RegexFlavor::Xsd10 {
+                    xsd_dot()
+                } else {
+                    dot_class(flags.dotall)
+                };
+                Ok(AstNode::Class(cls))
             }
             // `^` and `$` capture the current `(?m)` multiline state eagerly.
             '^' => {

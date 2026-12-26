@@ -934,7 +934,11 @@ fn test_parser_engine_mod_extended_coverage() {
     // Parse under the neutral configuration; layer executes normally and mutates `stringVar`.
     assert!(eng_bomb3.parse_term_inner(bomb_id, &mut b_out_b3).is_ok());
     // Confirm `stringVar` was updated in-place to `"val val"`.
-    let doubled = eng_bomb3.variable_map().get_variable("stringVar").unwrap();
+    let doubled = eng_bomb3
+        .variable_map()
+        .unwrap()
+        .get_variable("stringVar")
+        .unwrap();
     assert_eq!(doubled, &DfdlValue::String("val val".into()));
 
     // 20. `stlOk1` minimal STL smoke-test layer succeeds on `"ok"`.

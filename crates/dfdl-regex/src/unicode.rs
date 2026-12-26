@@ -329,6 +329,61 @@ pub fn perl_word() -> ClassUnicode {
     })
 }
 
+/// Returns the W3C XML Schema 1.0 Appendix F dot class (`.`: `[^\n\r]`) (`AUD-M10`).
+#[must_use]
+pub fn xsd_dot() -> ClassUnicode {
+    let mut c = ClassUnicode::new([
+        ClassUnicodeRange::new('\n', '\n'),
+        ClassUnicodeRange::new('\r', '\r'),
+    ]);
+    c.negate();
+    c
+}
+
+/// Returns the W3C XML Schema 1.0 Appendix F whitespace class (`\s`: `[#x20\t\n\r]`) (`AUD-M10`).
+#[must_use]
+pub fn xsd_space() -> ClassUnicode {
+    ClassUnicode::new([
+        ClassUnicodeRange::new('\t', '\n'),
+        ClassUnicodeRange::new('\r', '\r'),
+        ClassUnicodeRange::new(' ', ' '),
+    ])
+}
+
+/// Returns the W3C XML Schema 1.0 Appendix F word class (`\w`: `[^\p{P}\p{Z}\p{C}]`) (`AUD-M10`).
+#[must_use]
+pub fn xsd_word() -> ClassUnicode {
+    resolve_regex_syntax_class(r"[^\p{P}\p{Z}\p{C}]").unwrap_or_else(perl_word)
+}
+
+/// Returns the W3C XML Schema 1.0 Appendix F initial name character class (`\i`: `Letter | '_' | ':'`) (`AUD-M10`).
+#[must_use]
+pub fn xsd_name_start_char() -> ClassUnicode {
+    resolve_regex_syntax_class(r"[\p{L}_:]").unwrap_or_else(|| {
+        ClassUnicode::new([
+            ClassUnicodeRange::new(':', ':'),
+            ClassUnicodeRange::new('A', 'Z'),
+            ClassUnicodeRange::new('_', '_'),
+            ClassUnicodeRange::new('a', 'z'),
+        ])
+    })
+}
+
+/// Returns the W3C XML Schema 1.0 Appendix F XML name character class (`\c`) (`AUD-M10`).
+#[must_use]
+pub fn xsd_name_char() -> ClassUnicode {
+    resolve_regex_syntax_class(r"[\p{L}\p{M}\p{Nd}_:\-\.\u{00B7}\u{0387}]").unwrap_or_else(|| {
+        ClassUnicode::new([
+            ClassUnicodeRange::new('-', '.'),
+            ClassUnicodeRange::new('0', '9'),
+            ClassUnicodeRange::new(':', ':'),
+            ClassUnicodeRange::new('A', 'Z'),
+            ClassUnicodeRange::new('_', '_'),
+            ClassUnicodeRange::new('a', 'z'),
+        ])
+    })
+}
+
 /// Returns Java/ICU `\h` horizontal whitespace characters.
 ///
 /// Includes ASCII horizontal tab (`'\t'`) and space (`' '`), Latin-1 NBSP (`U+00A0`),

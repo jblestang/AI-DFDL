@@ -995,25 +995,20 @@ impl<'a> ParserEngine<'a> {
         Ok(static_val.map(alloc::borrow::Cow::Borrowed))
     }
 
-    /// Returns a reference to the active variable map, falling back to the compiled schema's default map.
+    /// Returns an immutable reference to the active runtime `VariableMap`, if materialized (`AUD-H01`).
     ///
-    /// Does not trigger lazy cloning if no variable has been written yet.
-    ///
-    /// # Returns
-    ///
-    /// Borrowed `VariableMap`.
+    /// Never falls back to `SemanticSchema` so schemas remain strictly immutable and `Sync`.
     ///
     /// # Normative References
     ///
     /// - [DFDL 1.0 §7.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570090) (Variables)
     #[inline]
-    pub fn variable_map(&self) -> &dfdl_core::expr::variables::VariableMap {
-        self.active_variable_map
-            .as_ref()
-            .unwrap_or_else(|| self.schema.variable_map())
+    pub fn variable_map(&self) -> Option<&dfdl_core::expr::variables::VariableMap> {
+        self.active_variable_map.as_ref()
     }
 
-    /// Returns a mutable reference to the active variable map, lazily copying from schema if needed.
+    /// Returns a mutable reference to the active variable map, lazily instantiating from immutable
+    /// schema definitions if needed.
     ///
     /// Invalidates `cached_var_length` because variable mutations may alter expression-driven lengths.
     ///
@@ -1029,7 +1024,7 @@ impl<'a> ParserEngine<'a> {
         // Any variable mutation can invalidate cached variable-backed element lengths.
         self.cached_var_length = None;
         self.active_variable_map
-            .get_or_insert_with(|| self.schema.variable_map().fresh_copy())
+            .get_or_insert_with(|| self.schema.instantiate_variable_map())
     }
 
     /// Returns a checkpoint of the active variable map, or default if uninitialized.
@@ -1800,7 +1795,7 @@ impl<'a> ParserEngine<'a> {
         let bit_pos = self.reader.position().0;
         // Materialize a mutable variable map copy only if the schema actually uses runtime variables.
         if self.active_variable_map.is_none() && self.schema.has_runtime_variables() {
-            self.active_variable_map = Some(self.schema.variable_map().fresh_copy());
+            self.active_variable_map = Some(self.schema.instantiate_variable_map());
         }
         // Disjointly borrow engine fields so `reader` can be mutably wrapped in `RefCell` for lookahead.
         let (
@@ -1935,19 +1930,14 @@ impl<'a> ParserEngine<'a> {
         self.cached_var_length = None;
         for stmt in set_vars {
             let slot_opt = stmt.slot();
-            let vmap = self
-                .active_variable_map
-                .as_ref()
-                .unwrap_or_else(|| schema.variable_map());
-            // Skip variables restricted to unparse direction during parse execution.
+            // Skip variables restricted to unparse direction during parse execution
+            // using immutable schema definitions (zero-alloc, `AUD-H01`).
+            let vdefs = schema.variable_definitions();
             let is_unparse_only = slot_opt
-                .and_then(|slot| vmap.get_var_by_slot(slot))
-                .or_else(|| {
-                    vmap.find_var_index_by_qname(&stmt.var_name)
-                        .and_then(|v_idx| vmap.variables.get(v_idx))
-                })
-                .is_some_and(|var| {
-                    var.direction == dfdl_core::expr::variables::VariableDirection::UnparseOnly
+                .and_then(|slot| vdefs.get_by_slot(slot))
+                .or_else(|| vdefs.get_definition_qname(&stmt.var_name))
+                .is_some_and(|def| {
+                    def.direction == dfdl_core::expr::variables::VariableDirection::UnparseOnly
                 });
             if is_unparse_only {
                 continue;
@@ -2038,19 +2028,13 @@ impl<'a> ParserEngine<'a> {
         self.cached_var_length = None;
         for (idx, stmt) in nvi_vars.iter().enumerate() {
             let slot_opt = stmt.slot();
-            let vmap = self
-                .active_variable_map
-                .as_ref()
-                .unwrap_or_else(|| schema.variable_map());
-            // Skip unparse-only variables during parse.
+            // Skip unparse-only variables during parse using immutable schema definitions (`AUD-H01`).
+            let vdefs = schema.variable_definitions();
             let is_unparse_only = slot_opt
-                .and_then(|slot| vmap.get_var_by_slot(slot))
-                .or_else(|| {
-                    vmap.find_var_index_by_qname(&stmt.var_name)
-                        .and_then(|v_idx| vmap.variables.get(v_idx))
-                })
-                .is_some_and(|var| {
-                    var.direction == dfdl_core::expr::variables::VariableDirection::UnparseOnly
+                .and_then(|slot| vdefs.get_by_slot(slot))
+                .or_else(|| vdefs.get_definition_qname(&stmt.var_name))
+                .is_some_and(|def| {
+                    def.direction == dfdl_core::expr::variables::VariableDirection::UnparseOnly
                 });
             if is_unparse_only {
                 continue;
@@ -2128,17 +2112,14 @@ impl<'a> ParserEngine<'a> {
         self.cached_var_length = None;
         let slice = dfdl_core::util::get_slice_checked(nvi_vars, 0, count).unwrap_or(&[]);
         // Pop in reverse declaration order to preserve LIFO scoping across duplicate variable names.
+        let vdefs = self.schema.variable_definitions();
         for stmt in slice.iter().rev() {
-            let vmap = self.variable_map();
             let is_unparse_only = stmt
                 .slot()
-                .and_then(|slot| vmap.get_var_by_slot(slot))
-                .or_else(|| {
-                    vmap.find_var_index_by_qname(&stmt.var_name)
-                        .and_then(|v_idx| vmap.variables.get(v_idx))
-                })
-                .is_some_and(|var| {
-                    var.direction == dfdl_core::expr::variables::VariableDirection::UnparseOnly
+                .and_then(|slot| vdefs.get_by_slot(slot))
+                .or_else(|| vdefs.get_definition_qname(&stmt.var_name))
+                .is_some_and(|def| {
+                    def.direction == dfdl_core::expr::variables::VariableDirection::UnparseOnly
                 });
             if is_unparse_only {
                 continue;

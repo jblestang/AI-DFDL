@@ -96,11 +96,11 @@ impl SemanticSchema {
         self.terms.iter().filter(|t| t.is_some()).count()
     }
 
-    /// Returns the read-only schema-level [`VariableMap`] (§7).
+    /// Returns the immutable, `Send + Sync` schema-level [`VariableDefinitions`](dfdl_core::expr::variables::VariableDefinitions) (§7.7, `AUD-H01`).
     ///
     /// # Returns
     ///
-    /// Immutable template `VariableMap` cloned by runtime engines only when
+    /// Immutable template variable definitions instantiated by runtime engines only when
     /// `has_runtime_variables()` is `true`.
     ///
     /// # Normative References
@@ -108,8 +108,15 @@ impl SemanticSchema {
     /// - [DFDL 1.0 §7.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570090) (Variables)
     #[inline]
     #[must_use]
-    pub const fn variable_map(&self) -> &VariableMap {
-        &self.variable_map
+    pub const fn variable_definitions(&self) -> &dfdl_core::expr::variables::VariableDefinitions {
+        &self.variable_defs
+    }
+
+    /// Instantiates a fresh per-invocation mutable [`VariableMap`] from [`Self::variable_definitions`].
+    #[inline]
+    #[must_use]
+    pub fn instantiate_variable_map(&self) -> VariableMap {
+        self.variable_defs.instantiate()
     }
 
     /// Returns `true` when the schema declares user variables, variable statements, layers,
@@ -117,7 +124,7 @@ impl SemanticSchema {
     ///
     /// # Returns
     ///
-    /// `false` when engines can safely share the read-only `variable_map()` without cloning.
+    /// `false` when engines can safely skip instantiating a per-run `VariableMap`.
     #[inline]
     #[must_use]
     pub const fn has_runtime_variables(&self) -> bool {

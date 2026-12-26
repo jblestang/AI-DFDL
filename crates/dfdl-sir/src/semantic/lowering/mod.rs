@@ -85,7 +85,7 @@ use super::validation::{CompiledValidationPlan, StatementPlan};
 use crate::common::CompiledEscapeScheme;
 use crate::types::NodeId;
 use dfdl_core::encoding::EncodingKind;
-use dfdl_core::expr::variables::VariableMap;
+use dfdl_core::expr::variables::VariableDefinitions;
 use dfdl_core::expr::PropertyKeyName;
 use dfdl_infoset::DfdlSimpleType;
 use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
@@ -421,8 +421,8 @@ pub struct SemanticSchemaParts {
     pub expr_inventory: Vec<CompiledExprEntry>,
     /// Conservative 3-state requirement governing whether unparsing must track start bit offsets.
     pub unparsed_start_bits_req: Requirement,
-    /// Initial schema-level variable declarations and default value expressions (§7.7).
-    pub variable_map: VariableMap,
+    /// Immutable, `Send + Sync` schema-level variable declarations (§7.7, `AUD-H01`).
+    pub variable_defs: VariableDefinitions,
     /// `true` when runtime execution may read/mutate variables or layers, requiring an engine-local clone.
     pub has_runtime_variables: bool,
     /// Global runtime configuration tunables copied from `CompiledSchema`.
@@ -480,8 +480,8 @@ pub struct SemanticSchema {
     pub(crate) expr_inventory: Vec<CompiledExprEntry>,
     /// Conservative 3-state requirement governing whether unparsing must track start bit offsets.
     pub(crate) unparsed_start_bits_req: Requirement,
-    /// Initial schema-level variable declarations and default value expressions (§7.7).
-    pub(crate) variable_map: VariableMap,
+    /// Immutable, `Send + Sync` schema-level variable declarations (§7.7, `AUD-H01`).
+    pub(crate) variable_defs: VariableDefinitions,
     /// `true` when runtime execution may read/mutate variables or layers, requiring an engine-local clone.
     pub(crate) has_runtime_variables: bool,
     /// Global runtime configuration tunables copied from `CompiledSchema`.
@@ -584,7 +584,7 @@ impl SemanticSchema {
             terms: parts.terms,
             expr_inventory: parts.expr_inventory,
             unparsed_start_bits_req: parts.unparsed_start_bits_req,
-            variable_map: parts.variable_map,
+            variable_defs: parts.variable_defs,
             has_runtime_variables: parts.has_runtime_variables,
             tunables: parts.tunables,
             warnings: parts.warnings,
@@ -615,6 +615,12 @@ impl SemanticSchema {
         schema
     }
 }
+
+// Compile-time guarantee that lowered `SemanticSchema` is `Send + Sync` (`AUD-H01`).
+const _: fn() = || {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<SemanticSchema>();
+};
 
 /// Interns `item` into `pool`, returning an existing or newly pushed `Id` wrapped via `wrap`.
 ///

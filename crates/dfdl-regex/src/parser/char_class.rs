@@ -166,9 +166,9 @@ impl<'a> Parser<'a> {
                     break;
                 }
 
-                // XML Schema character class subtraction `-[...]` (Appendix F).
+                // XML Schema character class subtraction `-[...]` (Appendix F, XSD 1.0 flavor only; `AUD-M10`).
                 // Per XSD 1.0 Appendix F, outer negation applies BEFORE `-[...]` subtraction (`AUD-H16`).
-                if ch == '-' && self.starts_with("-[") {
+                if self.flavor == super::RegexFlavor::Xsd10 && ch == '-' && self.starts_with("-[") {
                     // Flush any buffered char preceding `-[...]` so it stays in the minuend class.
                     if let Some((start_ch, _)) = pending_range_start.take() {
                         self.push_class_char(&mut current, start_ch, flags)?;

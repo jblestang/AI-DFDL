@@ -1485,21 +1485,20 @@ impl<'a> UnparserEngine<'a> {
         }
     }
 
-    /// Returns an immutable reference to the active `VariableMap`, falling back to the
-    /// compiled schema's read-only default map if no variables have been mutated yet.
+    /// Returns an immutable reference to the active runtime `VariableMap`, if materialized (`AUD-H01`).
+    ///
+    /// Never falls back to `SemanticSchema` so schemas remain strictly immutable and `Sync`.
     ///
     /// # Normative References
     ///
     /// - [DFDL 1.0 §7.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570090) (Variables)
     #[inline]
-    pub fn variable_map(&self) -> &dfdl_core::expr::variables::VariableMap {
-        self.active_variable_map
-            .as_ref()
-            .unwrap_or(self.schema.variable_map())
+    pub fn variable_map(&self) -> Option<&dfdl_core::expr::variables::VariableMap> {
+        self.active_variable_map.as_ref()
     }
 
-    /// Returns a mutable reference to the active `VariableMap`, lazily cloning the
-    /// compiled schema's default map on first mutation.
+    /// Returns a mutable reference to the active `VariableMap`, lazily instantiating from immutable
+    /// schema definitions on first mutation.
     ///
     /// # Returns
     ///
@@ -1510,9 +1509,9 @@ impl<'a> UnparserEngine<'a> {
     /// - [DFDL 1.0 §7.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570090) (Variables)
     #[inline]
     pub fn variable_map_mut(&mut self) -> &mut dfdl_core::expr::variables::VariableMap {
-        // Clone the compiled schema's initial variable table only when first modified.
+        // Instantiate the compiled schema's immutable declarations only when first modified.
         self.active_variable_map
-            .get_or_insert_with(|| self.schema.variable_map().fresh_copy())
+            .get_or_insert_with(|| self.schema.instantiate_variable_map())
     }
 
     /// Sets the DFDL validation strictness mode for the unparser.
@@ -3802,7 +3801,8 @@ impl<'a> UnparserEngine<'a> {
         let val_ref = if let Some(ref st) = term.simple_type() {
             // Coerce to target simple type, expanding scientific notation for `xs:decimal` strings if needed.
             // If coercion fails, preserve the original `val` so `validate_unparse_value_sir` reports the canonical error.
-            coerced = dfdl_kernel::shared::coercion::coerce_and_validate_ivc_value_with_positive(
+            let coerced_res =
+                dfdl_kernel::shared::coercion::coerce_and_validate_ivc_value_with_positive(
                 val,
                 st,
                 positive_int,
@@ -3823,8 +3823,22 @@ impl<'a> UnparserEngine<'a> {
                     }
                 }
                 Err(err)
-            })
-            .unwrap_or_else(|_| val.clone());
+            });
+            coerced = match coerced_res {
+                Ok(c) => c,
+                // Do not swallow `xs:positiveInteger` range/coercion errors (`AUD-M09`).
+                Err(err) if positive_int => {
+                    return Err(DFDLError::new(
+                        DFDLErrorKind::Unparse,
+                        &alloc::format!(
+                            "Unparse Error: element '{}' {}",
+                            elem.name.local_name,
+                            err.message.as_str()
+                        ),
+                    ));
+                }
+                Err(_) => val.clone(),
+            };
             // Validate representation-independent domain constraints (e.g., range, BCD sign, hexBinary max length).
             validate_unparse_value_sir(
                 &coerced,

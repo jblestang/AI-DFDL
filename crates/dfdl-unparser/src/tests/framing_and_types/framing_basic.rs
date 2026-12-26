@@ -960,7 +960,7 @@ fn test_unparse_document_empty_and_mismatch_errors() {
     );
     // Enabling warning escalation propagates directly into the engine's VariableMap state.
     unparser.set_escalate_warnings(true);
-    assert!(unparser.variable_map().escalate_warnings);
+    assert!(unparser.variable_map().unwrap().escalate_warnings);
 }
 
 /// Verifies unparser framing `leadingSkip`, `bitOrder` byte-boundary enforcement,
@@ -1277,7 +1277,7 @@ fn test_unparser_framing_and_occurrence_errors() {
     let hir_missing_root = CompiledSchema::new_for_test(
         NodeId(999999),
         alloc::vec![],
-        schema_skip.variable_map().clone(),
+        schema_skip.instantiate_variable_map(),
     );
     // Lower the malformed HIR directly for test without running full builder root validation.
     let schema_missing_root = dfdl_hir::SemanticLowerer::lower_for_test(&hir_missing_root);

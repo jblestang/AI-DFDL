@@ -420,7 +420,11 @@ impl DfdlRegex {
     /// # Normative References
     /// - [XML Schema 1.0 Regular Expressions](https://www.w3.org/TR/xmlschema-2/#regexs)
     pub fn xsd_with_options(pattern: &str, options: CompileOptions) -> Result<Self, RegexError> {
-        let mut parsed = parse(pattern, options.max_nesting_depth)?;
+        let mut parsed = parser::parse_with_flavor(
+            pattern,
+            options.max_nesting_depth,
+            parser::RegexFlavor::Xsd10,
+        )?;
         // Inline mode flags (`(?i)`, `(?m)`, etc.) are forbidden anywhere in XSD `xs:pattern`.
         if parsed.has_inline_flags {
             return Err(RegexError::disallowed(

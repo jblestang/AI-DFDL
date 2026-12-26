@@ -231,10 +231,10 @@ impl<'a> UnparserEngine<'a> {
                     eff_encoding,
                     utf16_width == dfdl_sir::common::Utf16Width::Variable,
                 );
-                // Round bit-denominated min lengths up to whole bytes (`div_ceil(8)`).
-                let target_bytes = match term.framing.length_units {
-                    LengthUnits::Bits => target_len.div_ceil(8),
-                    _ => target_len,
+                // Compute exact whole bytes and trailing sub-byte bits for `lengthUnits="bits"` (`AUD-M09`).
+                let (target_bytes, rem_bits) = match term.framing.length_units {
+                    LengthUnits::Bits => (target_len / 8, target_len % 8),
+                    _ => (target_len, 0),
                 };
                 if encoded.len() < target_bytes {
                     // Encode the pad character (or raw byte entity) and justify up to `target_bytes`,
@@ -251,6 +251,29 @@ impl<'a> UnparserEngine<'a> {
                         term,
                     )?;
                     self.writer.write_bytes(&padded_bytes)?;
+                    if rem_bits > 0 {
+                        let fill = self.eff_fill_byte_value(term)? as u8;
+                        let bits_val = if self.writer.bit_order()
+                            == dfdl_core::io::BitOrder::MostSignificantBitFirst
+                        {
+                            u64::from(fill >> (8usize.saturating_sub(rem_bits)))
+                        } else {
+                            u64::from(fill & ((1u8 << rem_bits).saturating_sub(1)))
+                        };
+                        self.writer.write_bits(bits_val, rem_bits)?;
+                    }
+                    return Ok(());
+                } else if encoded.len() == target_bytes && rem_bits > 0 {
+                    self.writer.write_bytes(&encoded)?;
+                    let fill = self.eff_fill_byte_value(term)? as u8;
+                    let bits_val = if self.writer.bit_order()
+                        == dfdl_core::io::BitOrder::MostSignificantBitFirst
+                    {
+                        u64::from(fill >> (8usize.saturating_sub(rem_bits)))
+                    } else {
+                        u64::from(fill & ((1u8 << rem_bits).saturating_sub(1)))
+                    };
+                    self.writer.write_bits(bits_val, rem_bits)?;
                     return Ok(());
                 }
             }

@@ -285,10 +285,10 @@ impl Layer for IPv4ChecksumLayer {
         buffer: &mut Vec<u8>,
         ctx: &mut LayerUnparseContext<'_>,
     ) -> DFDLResult<()> {
-        // Ensure an exact 20-byte base IPv4 header was serialized by child elements.
-        if buffer.len() != 20 {
+        // Require at least the 20-byte base IPv4 header, symmetric with `parse_wrap` (`AUD-M13`).
+        if buffer.len() < 20 {
             let msg = alloc::format!(
-                "Unparse Error: IPv4Checksum layer requires exactly 20 bytes, got {}",
+                "Unparse Error: IPv4Checksum layer requires at least 20 bytes, got {}",
                 buffer.len()
             );
             return Err(DFDLError::new(DFDLErrorKind::Unparse, &msg));
@@ -352,6 +352,12 @@ mod tests {
 
         // Act & Assert (unparse): reject a 10-byte (80-bit) buffer as an unparse error.
         let mut u_vars = VariableMap::new();
+        let u_qn = QName::with_namespace(
+            "urn:org.apache.daffodil.layers.IPv4Checksum",
+            "IPv4Checksum",
+            None,
+        );
+        u_vars.define_variable(u_qn, DfdlSimpleType::UnsignedShort, None);
         let mut u_ctx_short = LayerUnparseContext {
             variable_map: &mut u_vars,
             bit_length: 80,
@@ -361,11 +367,22 @@ mod tests {
             layer.unparse_transform(&mut short_buf, &mut u_ctx_short),
             Err(ref e) if e.kind == DFDLErrorKind::Unparse
         ));
-        // Act & Assert (unparse): reject a 21-byte buffer as an unparse error (`AUD-009`).
+        // Act & Assert (unparse): accept buffers >= 20 bytes symmetrically with `parse_wrap`
+        // (`AUD-M13`), computing the checksum over bytes `..20`.
         let mut long_buf = alloc::vec![0u8; 21];
-        assert!(matches!(
-            layer.unparse_transform(&mut long_buf, &mut u_ctx_short),
-            Err(ref e) if e.kind == DFDLErrorKind::Unparse
-        ));
+        if let Some(hdr) = long_buf.get_mut(..20) {
+            hdr.copy_from_slice(&sample);
+        }
+        if let Some(tail) = long_buf.get_mut(20) {
+            *tail = 0xEE;
+        }
+        assert!(layer
+            .unparse_transform(&mut long_buf, &mut u_ctx_short)
+            .is_ok());
+        assert_eq!(
+            long_buf.get(10..12),
+            Some(expected_chk.to_be_bytes().as_slice())
+        );
+        assert_eq!(long_buf.get(20), Some(&0xEE));
     }
 }

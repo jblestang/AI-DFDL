@@ -55,7 +55,9 @@ pub use ast::{BinaryOp, ExprAst, UnaryOp};
 pub use fn_signatures::FnNamespace;
 pub use parser::parse_expr;
 pub use properties::{DefinedProperties, NsEnvId, PropertyBinding, PropertyKey, PropertyKeyName};
-pub use variables::{DfdlVariable, VariableCheckpoint, VariableMap};
+pub use variables::{
+    DfdlVariable, VariableCheckpoint, VariableDefinition, VariableDefinitions, VariableMap,
+};
 
 /// Syntactic classification of a raw DFDL property value (DFDL 1.0 §6.3.1, §6.3.2).
 ///

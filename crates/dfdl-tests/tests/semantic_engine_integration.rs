@@ -705,11 +705,9 @@ fn test_gate_e_fused_fixed_binary_differential_and_invariants() {
             }
         }
     });
-    // Invariant verifier catches `fbp.total_bits != sum(steps)` and fails loudly.
+    // Invariant verifier catches `fbp.total_bits != sum(steps)` unconditionally in release (`AUD-M02`).
     assert_eq!(
-        dfdl_hir::lowering::verify_invariants(&bad_sem, hir.terms())
-            .unwrap_err()
-            .kind,
+        bad_sem.verify_self_invariants().unwrap_err().kind,
         DFDLErrorKind::InternalInvariant
     );
 

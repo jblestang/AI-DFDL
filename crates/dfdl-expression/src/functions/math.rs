@@ -257,12 +257,12 @@ fn xpath_math_pow(base: f64, exp: f64) -> f64 {
         return f64::NAN;
     }
     let abs_exp = if exp < 0.0 { -exp } else { exp };
-    // Compute magnitude: use exact exponentiation by squaring for small integer exponents
-    // (`|exp| <= 1024`) to avoid `ln`/`exp` rounding noise, otherwise fall back to `e^(exp * ln|base|)`.
-    let mag = if is_int && abs_exp <= 1024.0 {
-        let mut p = abs_exp as u64;
+    // Compute magnitude using exact exponentiation by squaring for integer exponents up to 1074.
+    // Split negative exponents and fractional bases (`|base| < 1`) in half so valid IEEE-754
+    // subnormals (e.g. `2.0^-1024`) do not prematurely overflow/underflow to `0.0` (`AUD-M12`).
+    let pow_pos_int = |b: f64, mut p: u64| -> f64 {
         let mut acc = 1.0_f64;
-        let mut cur = abs_base;
+        let mut cur = b;
         while p > 0 {
             if (p & 1) == 1 {
                 acc *= cur;
@@ -272,11 +272,20 @@ fn xpath_math_pow(base: f64, exp: f64) -> f64 {
                 cur *= cur;
             }
         }
-        // Invert magnitude for negative integer exponents.
+        acc
+    };
+    let mag = if is_int && abs_exp <= 1074.0 {
+        let p = abs_exp as u64;
         if exp < 0.0 {
-            1.0 / acc
+            let p1 = p / 2;
+            let p2 = p.saturating_sub(p1);
+            (1.0 / pow_pos_int(abs_base, p1)) * (1.0 / pow_pos_int(abs_base, p2))
+        } else if abs_base < 1.0 {
+            let p1 = p / 2;
+            let p2 = p.saturating_sub(p1);
+            pow_pos_int(abs_base, p1) * pow_pos_int(abs_base, p2)
         } else {
-            acc
+            pow_pos_int(abs_base, p)
         }
     } else {
         exp_f64(exp * ln_f64(abs_base))

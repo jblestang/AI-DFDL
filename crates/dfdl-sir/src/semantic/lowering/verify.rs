@@ -2,10 +2,13 @@
 
 extern crate alloc;
 
-use super::{expr_ast_uses_length_fn, SemanticSchema, SemanticTermKind};
+use super::{
+    expr_ast_uses_length_fn, SemanticSchema, SemanticTermKind, DISALLOWED_CONST_LEN_EFFECTS,
+};
 use crate::semantic::capability;
+use crate::semantic::choice::ChoiceParseDispatch;
 use crate::semantic::codec::PhysicalCodecPlan;
-use crate::semantic::expr_plan::{ExprId, RuntimeValue, TermExprPlan};
+use crate::semantic::expr_plan::{BoundExprOp, ExprId, RuntimeValue, TermExprPlan};
 use crate::semantic::framing::DelimiterKind;
 use crate::semantic::validation::StatementFlags;
 use crate::types::NodeId;
@@ -402,9 +405,9 @@ impl SemanticSchema {
                 .flat_map(|s| s.iter())
                 .chain(sem_stmts.nvi_vars.iter().flat_map(|s| s.iter()))
             {
-                // Validate `VarBindingTarget::Slot` bounds against `self.variable_map.variables`.
+                // Validate `VarBindingTarget::Slot` bounds against `self.variable_defs`.
                 if let crate::semantic::VarBindingTarget::Slot(slot) = stmt.target {
-                    if self.variable_map.get_var_by_slot(slot).is_none() {
+                    if self.variable_defs.get_by_slot(slot).is_none() {
                         return missing(
                             "Internal SIR invariant error: out-of-bounds variable stmt VarSlot handle",
                         );
@@ -435,22 +438,86 @@ impl SemanticSchema {
                     );
                 }
             }
-            // Verify `TermExprPlan` expression IDs and kind-specific target slots.
+            // Pure-SIR constant-length soundness (`AUD-M02`): enforced unconditionally in release.
+            if let Some(const_bits) = sem.analysis.constant_content_and_value_bits() {
+                if sem
+                    .analysis
+                    .local_effects
+                    .intersects(DISALLOWED_CONST_LEN_EFFECTS)
+                    || sem
+                        .analysis
+                        .subtree_effects
+                        .intersects(DISALLOWED_CONST_LEN_EFFECTS)
+                {
+                    return missing(
+                        "Internal SIR invariant error: constant_content_and_value_bits set despite disallowed effect flags",
+                    );
+                }
+                if sem.analysis.bit_length.min_bits() > const_bits
+                    || sem
+                        .analysis
+                        .bit_length
+                        .max_bits()
+                        .is_some_and(|max_b| max_b < const_bits)
+                {
+                    return missing(
+                        "Internal SIR invariant error: constant_content_and_value_bits inconsistent with bit_length bounds",
+                    );
+                }
+            }
+            // Verify `TermExprPlan` expression IDs (general list + O(1) direct handles) and ownership.
             let Some(ep) = self.expr_plan(sem.id) else {
                 return missing(
                     "Internal SIR invariant error: missing TermExprPlan for SemanticTerm",
                 );
             };
-            for &eid in &ep.expr_ids {
-                // Every `ExprId` referenced by `TermExprPlan` must resolve cleanly in `expr_inventory`.
+            let verify_owned_expr = |eid: ExprId| -> DFDLResult<()> {
                 let Some(entry) = self.expr_entry(eid) else {
                     return missing("Internal SIR invariant error: out-of-bounds ExprId handle");
                 };
                 if entry.id != eid || entry.owner != sem.id {
                     return missing("Internal SIR invariant error: ExprId entry id/owner mismatch");
                 }
+                Ok(())
+            };
+            for &eid in &ep.expr_ids {
+                verify_owned_expr(eid)?;
             }
-            // Validate topological child/member/branch slots and scalar codec compatibility.
+            for direct in [
+                ep.ivc_expr,
+                ep.ovc_expr,
+                ep.length_expr,
+                ep.occurs_count_expr,
+                ep.choice_dispatch_expr,
+                ep.discriminator_expr,
+                ep.discriminator_msg_expr,
+                ep.initiator_expr,
+                ep.terminator_expr,
+                ep.separator_expr,
+                ep.encoding_expr,
+                ep.byte_order_expr,
+                ep.binary_float_rep_expr,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                verify_owned_expr(direct)?;
+            }
+            for &(test_eid, msg_eid) in &ep.assert_exprs {
+                if let Some(eid) = test_eid {
+                    verify_owned_expr(eid)?;
+                }
+                if let Some(eid) = msg_eid {
+                    verify_owned_expr(eid)?;
+                }
+            }
+            for &sv_eid in ep.set_var_exprs.iter().flatten() {
+                verify_owned_expr(sv_eid)?;
+            }
+            for &nvi_eid in ep.nvi_exprs.iter().flatten() {
+                verify_owned_expr(nvi_eid)?;
+            }
+            // Validate topological child/member/branch slots, fusion, dispatch, and codec compatibility.
             match &sem.kind {
                 // Simple elements must have a matching physical codec and bound dynamic props.
                 SemanticTermKind::SimpleElement {
@@ -471,7 +538,7 @@ impl SemanticSchema {
                         );
                     }
                 }
-                // Every sequence member `NodeId` must resolve in `self.terms`.
+                // Every sequence member `NodeId` must resolve in `self.terms`; validate fixed-binary fusion (`AUD-M02`).
                 SemanticTermKind::Sequence(seq_plan) => {
                     for mp in &seq_plan.members {
                         if self.semantic_term(mp.member_id).is_none() {
@@ -480,13 +547,111 @@ impl SemanticSchema {
                             );
                         }
                     }
+                    if let Some(ref fb) = seq_plan.fixed_binary {
+                        if fb.steps.is_empty() || fb.total_bits == 0 {
+                            return missing(
+                                "Internal SIR invariant error: FixedBinarySequencePlan must have at least one step and non-zero total_bits",
+                            );
+                        }
+                        let mut sum_bits: usize = 0;
+                        for step in &fb.steps {
+                            let Some(step_sem) = self.semantic_term(step.term_id) else {
+                                return missing(
+                                    "Internal SIR invariant error: FixedBinaryFieldStep term_id out of bounds",
+                                );
+                            };
+                            if !matches!(step_sem.kind, SemanticTermKind::SimpleElement { .. }) {
+                                return missing(
+                                    "Internal SIR invariant error: FixedBinaryFieldStep must reference SimpleElement",
+                                );
+                            }
+                            if step.repeat_count == 0 || step.bits_per_occ == 0 {
+                                return missing(
+                                    "Internal SIR invariant error: FixedBinaryFieldStep repeat_count and bits_per_occ must be positive",
+                                );
+                            }
+                            let Some(step_total) = usize::try_from(step.repeat_count)
+                                .ok()
+                                .and_then(|r| step.bits_per_occ.checked_mul(r))
+                            else {
+                                return missing(
+                                    "Internal SIR invariant error: FixedBinaryFieldStep bit count overflow",
+                                );
+                            };
+                            let Some(next_sum) = sum_bits.checked_add(step_total) else {
+                                return missing(
+                                    "Internal SIR invariant error: FixedBinarySequencePlan total_bits overflow",
+                                );
+                            };
+                            sum_bits = next_sum;
+                        }
+                        if sum_bits != fb.total_bits {
+                            return missing(
+                                "Internal SIR invariant error: FixedBinarySequencePlan total_bits mismatch",
+                            );
+                        }
+                    }
                 }
-                // Every choice branch `NodeId` must resolve in `self.terms`.
+                // Every choice branch `NodeId` must resolve in `self.terms`; validate dispatch tables (`AUD-M02`).
                 SemanticTermKind::Choice(ch_plan) => {
                     for bp in &ch_plan.branches {
                         if self.semantic_term(bp.branch_id).is_none() {
                             return missing(
                                 "Internal SIR invariant error: ChoicePlan branch missing slot",
+                            );
+                        }
+                    }
+                    let has_branch =
+                        |bid: NodeId| ch_plan.branches.iter().any(|bp| bp.branch_id == bid);
+                    if let ChoiceParseDispatch::Direct {
+                        exact_keys,
+                        key_ranges,
+                        lookahead,
+                        ..
+                    } = &ch_plan.parse_dispatch
+                    {
+                        for &bid in exact_keys.values() {
+                            if !has_branch(bid) {
+                                return missing(
+                                    "Internal SIR invariant error: ChoicePlan exact key references non-branch NodeId",
+                                );
+                            }
+                        }
+                        for kr in key_ranges {
+                            if !has_branch(kr.branch_id) {
+                                return missing(
+                                    "Internal SIR invariant error: ChoicePlan key range references non-branch NodeId",
+                                );
+                            }
+                        }
+                        if let Some(la) = lookahead {
+                            if !(1..=64).contains(&la.bit_count) {
+                                return missing(
+                                    "Internal SIR invariant error: ChoicePlan lookahead bit_count out of range",
+                                );
+                            }
+                            if let Some(ref lut) = la.byte_lut {
+                                for &bid in lut.iter().flatten() {
+                                    if !has_branch(bid) {
+                                        return missing(
+                                            "Internal SIR invariant error: ChoicePlan lookahead LUT references non-branch NodeId",
+                                        );
+                                    }
+                                }
+                            }
+                            for &(_, bid) in &la.int_keys {
+                                if !has_branch(bid) {
+                                    return missing(
+                                        "Internal SIR invariant error: ChoicePlan lookahead key references non-branch NodeId",
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    if let Some(def_bid) = ch_plan.default_empty_branch {
+                        if !has_branch(def_bid) {
+                            return missing(
+                                "Internal SIR invariant error: ChoicePlan default_empty_branch not in branches",
                             );
                         }
                     }
@@ -498,6 +663,23 @@ impl SemanticSchema {
                     {
                         return missing(
                             "Internal SIR invariant error: ResolvedGroupRef target missing slot",
+                        );
+                    }
+                }
+            }
+        }
+        // Validate prebound fast-path ops across `expr_inventory` in all builds (`AUD-M02`).
+        for entry in self.expr_inventory() {
+            if let Some(ref bound) = entry.bound_op {
+                if !entry.parsed || entry.ast.is_none() {
+                    return missing(
+                        "Internal SIR invariant error: BoundExprOp attached to unparsed or AST-less CompiledExprEntry",
+                    );
+                }
+                if let BoundExprOp::LookAheadU64 { offset, bits, .. } = bound {
+                    if *bits > 64 || offset.saturating_add(*bits) > 512 {
+                        return missing(
+                            "Internal SIR invariant error: BoundExprOp::LookAheadU64 exceeds 64-bit / 512-bit bounds",
                         );
                     }
                 }

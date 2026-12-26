@@ -233,6 +233,152 @@ pub struct VariableCheckpoint {
     pub(crate) warnings_len: usize,
 }
 
+/// Immutable, `Send + Sync` schema-level declaration for a single DFDL variable (`AUD-H01`).
+///
+/// Mirrors the static metadata of [`DfdlVariable`] without any interior-mutable runtime state
+/// (`Cell`, `RefCell`, `instance_stack`, or `lazy_values`), allowing compiled `SemanticSchema`
+/// values to be shared safely across threads via `Arc<SemanticSchema>`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VariableDefinition {
+    /// XML qualified name of the variable.
+    pub name: QName,
+    /// Declared XSD/DFDL simple type used to coerce external and runtime values.
+    pub var_type: DfdlSimpleType,
+    /// Optional schema-level default value (or compile-time evaluated default).
+    pub default_value: Option<DfdlValue>,
+    /// Direction restriction (`Both`, `ParseOnly`, or `UnparseOnly`).
+    pub direction: VariableDirection,
+    /// Initial lifecycle state preserved across fresh instantiations (`ReadDefault`, `Defined`, or `Undefined`).
+    pub initial_state: VariableState,
+    /// Fallback primitive type default used only by unvalidated lookups when no explicit default exists.
+    pub primitive_default: Option<DfdlValue>,
+    /// Whether invocation parameters may override this variable via `set_external_variable`.
+    pub external: bool,
+    /// Optional compiled `defaultValue` expression AST and namespace bindings for lazy evaluation.
+    pub default_expr: Option<(crate::expr::ExprAst, Vec<(String, String)>)>,
+    /// True when `default_expr` depends on an `external="true"` variable (`AUD-H07`).
+    pub default_depends_on_external: bool,
+}
+
+/// Immutable, `Send + Sync` collection of schema-level DFDL variable declarations (`AUD-H01`).
+///
+/// Instantiated per parse/unparse invocation via [`Self::instantiate`] into a thread-local
+/// mutable [`VariableMap`].
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct VariableDefinitions {
+    /// Ordered table of predefined and user-defined variable declarations indexed by `VarSlot`.
+    pub definitions: Vec<VariableDefinition>,
+    /// When `true`, instantiated `VariableMap`s escalate `ReadDefault`-then-set warnings to SDEs.
+    pub escalate_warnings: bool,
+}
+
+impl VariableDefinitions {
+    /// Captures immutable schema-level definitions from a compile-time [`VariableMap`].
+    #[must_use]
+    pub fn from_variable_map(vmap: &VariableMap) -> Self {
+        let mut definitions = Vec::with_capacity(vmap.variables.len());
+        for v in &vmap.variables {
+            let initial_state = if v.default_value.is_some() {
+                if v.state.get() == VariableState::ReadDefault {
+                    VariableState::ReadDefault
+                } else {
+                    VariableState::Defined
+                }
+            } else {
+                VariableState::Undefined
+            };
+            definitions.push(VariableDefinition {
+                name: v.name.clone(),
+                var_type: v.var_type,
+                default_value: v.default_value.clone(),
+                direction: v.direction,
+                initial_state,
+                primitive_default: v.primitive_default.clone(),
+                external: v.external,
+                default_expr: v.default_expr.clone(),
+                default_depends_on_external: v.default_depends_on_external,
+            });
+        }
+        Self {
+            definitions,
+            escalate_warnings: vmap.escalate_warnings,
+        }
+    }
+
+    /// Instantiates a fresh per-invocation mutable [`VariableMap`] from these immutable definitions.
+    #[must_use]
+    pub fn instantiate(&self) -> VariableMap {
+        let mut variables = Vec::with_capacity(self.definitions.len());
+        for def in &self.definitions {
+            let (init_val, init_state) = if let Some(ref d) = def.default_value {
+                let state = if def.initial_state == VariableState::ReadDefault {
+                    VariableState::ReadDefault
+                } else {
+                    VariableState::Defined
+                };
+                (Some(d.clone()), state)
+            } else {
+                (None, VariableState::Undefined)
+            };
+            variables.push(DfdlVariable {
+                name: def.name.clone(),
+                var_type: def.var_type,
+                default_value: def.default_value.clone(),
+                current_value: init_val.clone(),
+                direction: def.direction,
+                state: Cell::new(init_state),
+                instance_stack: alloc::vec![(init_val, Cell::new(init_state))],
+                primitive_default: def.primitive_default.clone(),
+                external: def.external,
+                default_expr: def.default_expr.clone(),
+                default_depends_on_external: def.default_depends_on_external,
+                lazy_values: core::cell::RefCell::new(None),
+            });
+        }
+        VariableMap {
+            variables,
+            escalate_warnings: self.escalate_warnings,
+            undo_log: core::cell::RefCell::new(Vec::new()),
+            warnings: Vec::new(),
+        }
+    }
+
+    /// Returns the total number of declared variables (including built-in `dfdl:*` slots).
+    #[inline]
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.definitions.len()
+    }
+
+    /// Returns `true` when no variable definitions are present.
+    #[inline]
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.definitions.is_empty()
+    }
+
+    /// Looks up a variable definition in O(1) by pre-resolved [`VarSlot`].
+    #[inline]
+    #[must_use]
+    pub fn get_by_slot(&self, slot: VarSlot) -> Option<&VariableDefinition> {
+        self.definitions.get(slot.0 as usize)
+    }
+
+    /// Looks up a variable definition by local name (first match).
+    #[must_use]
+    pub fn get_definition(&self, local_name: &str) -> Option<&VariableDefinition> {
+        self.definitions
+            .iter()
+            .find(|def| def.name.local_name == local_name)
+    }
+
+    /// Looks up a variable definition matching the full qualified name `qname`.
+    #[must_use]
+    pub fn get_definition_qname(&self, qname: &QName) -> Option<&VariableDefinition> {
+        self.definitions.iter().find(|def| &def.name == qname)
+    }
+}
+
 /// Runtime storage and lifecycle manager for all DFDL predefined and user-defined variables.
 ///
 /// Maintains the ordered variable table (`variables`), warning escalation policy

@@ -972,7 +972,14 @@ pub fn coerce_and_validate_ivc_value_with_positive(
 
     match (st, raw_val) {
         // Cross-width IEEE-754 floating-point conversions.
-        (DfdlSimpleType::Float, DfdlValue::Double(v)) => Ok(DfdlValue::Float(*v as f32)),
+        (DfdlSimpleType::Float, DfdlValue::Double(v)) => {
+            let f = *v as f32;
+            // Reject finite `xs:double` magnitudes that overflow IEEE-754 binary32 into +/-INF (`AUD-M09`).
+            if v.is_finite() && f.is_infinite() {
+                return Err(range_parse_err(v, st));
+            }
+            Ok(DfdlValue::Float(f))
+        }
         (DfdlSimpleType::Double, DfdlValue::Float(v)) => Ok(DfdlValue::Double(*v as f64)),
         // Float/Double to fixed-width integers (truncating toward zero and checking exact bounds).
         (
