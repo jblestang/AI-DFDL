@@ -382,7 +382,7 @@ pub fn try_lower_with_context(
                     &can_be_empty,
                     &skippable,
                     dispatch_bound_op,
-                ));
+                )?);
             }
         }
     }

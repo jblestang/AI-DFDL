@@ -65,7 +65,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use dfdl_core::error::{DFDLError, DFDLResult};
-use dfdl_core::expr::{parse_expr, ExprAst};
+use dfdl_core::expr::ExprAst;
 use dfdl_core::infoset::value::DfdlSimpleType;
 use dfdl_core::types::{InfosetPath, QName};
 use dfdl_hir::properties::PropertyStore;
@@ -1038,14 +1038,12 @@ impl SchemaCompiler<'_> {
             collect_group_seq_expr_specs(group_seq, false, &mut group_exprs);
 
             for (raw_expr, is_set_var, on_child_elem) in group_exprs {
-                // Skip literal property values and defer syntax errors to expression parsing.
+                // Skip literal property values; wrap expression syntax errors as compile-time SDEs.
                 let Some(body) = dfdl_core::expr::PropertySyntax::parse(&raw_expr).as_expression()
                 else {
                     continue;
                 };
-                let Ok(ast) = parse_expr(body) else {
-                    continue;
-                };
+                let ast = dfdl_core::expr::parse_expr_sde(body)?;
                 let mut paths = Vec::new();
                 collect_ast_paths(&ast, &mut paths);
                 for path in paths {

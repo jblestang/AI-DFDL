@@ -601,7 +601,7 @@ impl<'a> UnparserEngine<'a> {
                             &eff_encoding,
                             target_bytes,
                             justification == TextJustification::Right,
-                        );
+                        )?;
                         // Dropping a multi-byte character at the boundary can leave `trunc_bytes.len() < target_bytes`
                         // by `1..(char_bytes - 1)` bytes; pad or fill the remaining bytes to reach `target_bytes`.
                         if trunc_bytes.len() < target_bytes {

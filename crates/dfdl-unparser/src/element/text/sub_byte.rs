@@ -457,16 +457,16 @@ impl<'a> UnparserEngine<'a> {
             }
         };
         // Measurement closure in the same units as `budget`.
-        let measure = |text: &str| -> usize {
+        let measure = |text: &str| -> DFDLResult<usize> {
             if sub_byte_cb.is_some() {
                 // Each Unicode scalar maps to one `cb`-bit slot in sub-byte encodings.
-                text.chars().count()
+                Ok(text.chars().count())
             } else if term.framing.length_units == LengthUnits::Characters {
                 // Count UTF-16 code units under `utf16Width="fixed"`, else Unicode scalar values.
-                dfdl_char_count(text, eff_encoding, utf16_width)
+                Ok(dfdl_char_count(text, eff_encoding, utf16_width))
             } else {
                 // Measure exact encoded byte length in `eff_encoding`.
-                dfdl_core::encoding::encode_text_string(text, eff_encoding).len()
+                Ok(dfdl_core::encoding::try_encode_text_string(text, eff_encoding)?.len())
             }
         };
 
@@ -477,7 +477,7 @@ impl<'a> UnparserEngine<'a> {
             // Pass `use_active_delims = false` because specified-length elements have no active delimiters.
             let escaped_full =
                 self.apply_escape_scheme_with_delims(s, scheme, false, Some(eff_encoding))?;
-            let cur = measure(&escaped_full);
+            let cur = measure(&escaped_full)?;
             if cur <= budget {
                 // Fast exit when the complete escaped string already fits within `budget`.
                 return Ok(Some(escaped_full));
@@ -496,7 +496,7 @@ impl<'a> UnparserEngine<'a> {
             // fits within `budget` before binary searching raw character counts.
             let esc0 =
                 self.apply_escape_scheme_with_delims("", scheme, false, Some(eff_encoding))?;
-            if measure(&esc0) > budget {
+            if measure(&esc0)? > budget {
                 // Even 0 payload characters overflow `budget` once delimiters/escapes are added.
                 return Err(DFDLError::unparse(dfdl_core::UnparseKind::DelimiterConflict,
                     &alloc::format!(
@@ -544,7 +544,7 @@ impl<'a> UnparserEngine<'a> {
                     false,
                     Some(eff_encoding),
                 )?;
-                if measure(&esc_mid) <= budget {
+                if measure(&esc_mid)? <= budget {
                     // `mid` fits within `budget`: record `esc_mid` and search `[mid ..= hi]`.
                     lo = mid;
                     best_escaped = esc_mid;
@@ -569,7 +569,7 @@ impl<'a> UnparserEngine<'a> {
                         false,
                         Some(eff_encoding),
                     )?;
-                    if measure(&esc_k) <= budget {
+                    if measure(&esc_k)? <= budget {
                         found = Some(esc_k);
                         break;
                     }
@@ -582,7 +582,7 @@ impl<'a> UnparserEngine<'a> {
         }
 
         // Unescaped path: return `None` when `s` already fits within `budget`.
-        let cur = measure(s);
+        let cur = measure(s)?;
         if cur <= budget {
             return Ok(None);
         }
@@ -611,7 +611,7 @@ impl<'a> UnparserEngine<'a> {
             truncate_dfdl_chars(s, budget, from_right, eff_encoding, utf16_width)
         } else {
             // Byte/bit-unit truncation trims whole characters so encoded byte length stays `<= budget`.
-            truncate_str_to_encoded_bytes(s, eff_encoding, budget, from_right)
+            truncate_str_to_encoded_bytes(s, eff_encoding, budget, from_right)?
         };
         Ok(Some(truncated))
     }

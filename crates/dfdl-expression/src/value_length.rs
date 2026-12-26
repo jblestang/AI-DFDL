@@ -986,7 +986,7 @@ fn measure_var_width_scalar_chars(
             .and_then(|(s, t)| s.term_text_format(t.id))
             .map_or(" ", |tf| tf.text_pad_char.as_str());
         // Clamp `pad_byte_len` to `>= 1` to guard against empty/zero-byte pad configuration.
-        let pad_byte_len = navigation::encoded_text_byte_len(pad_char, &target.enc).max(1);
+        let pad_byte_len = navigation::encoded_text_byte_len(pad_char, &target.enc)?.max(1);
         let extra_bytes = (bit_len.saturating_sub(val_bits)) / 8;
         val_chars.saturating_add(extra_bytes.checked_div(pad_byte_len).unwrap_or(0))
     } else {

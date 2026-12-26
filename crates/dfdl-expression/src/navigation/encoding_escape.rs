@@ -149,16 +149,19 @@ pub(crate) fn resolve_semantic_term_encoding(
 ///
 /// - [DFDL 1.0 §11.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570134) (Character encodings)
 #[inline]
-pub(crate) fn encoded_text_byte_len(text: &str, enc: &dfdl_core::encoding::EncodingKind) -> usize {
+pub(crate) fn encoded_text_byte_len(
+    text: &str,
+    enc: &dfdl_core::encoding::EncodingKind,
+) -> DFDLResult<usize> {
     // UTF-8 and ASCII wire bytes match `str::len()` directly without allocating an encoded buffer.
     if matches!(
         enc,
         dfdl_core::encoding::EncodingKind::Utf8 | dfdl_core::encoding::EncodingKind::Ascii
     ) {
-        return text.len();
+        return Ok(text.len());
     }
     // Transcode non-ASCII-superset or multi-byte UTF-8 payloads using the typed encoding.
-    dfdl_core::encoding::encode_text_string(text, enc).len()
+    Ok(dfdl_core::encoding::try_encode_text_string(text, enc)?.len())
 }
 
 /// Computes the encoded bit length of `text` under DFDL encoding `enc`.
@@ -186,13 +189,16 @@ pub(crate) fn encoded_text_byte_len(text: &str, enc: &dfdl_core::encoding::Encod
 ///
 /// - [DFDL 1.0 §11.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570134) (Encoding bit widths)
 #[inline]
-pub(crate) fn encoded_text_bit_len(text: &str, enc: &dfdl_core::encoding::EncodingKind) -> usize {
+pub(crate) fn encoded_text_bit_len(
+    text: &str,
+    enc: &dfdl_core::encoding::EncodingKind,
+) -> DFDLResult<usize> {
     // Sub-byte encodings measure by Unicode scalar count * fixed bits per character.
     if let Some(cb) = enc.char_bits() {
-        text.chars().count().saturating_mul(cb)
+        Ok(text.chars().count().saturating_mul(cb))
     } else {
         // Byte-oriented encodings scale byte length by 8 bits/byte.
-        encoded_text_byte_len(text, enc).saturating_mul(8)
+        Ok(encoded_text_byte_len(text, enc)?.saturating_mul(8))
     }
 }
 

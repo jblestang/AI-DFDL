@@ -480,7 +480,7 @@ pub(super) fn truncate_encoded_whole_chars(
     enc: &dfdl_core::encoding::EncodingKind,
     target_bytes: usize,
     from_right: bool,
-) -> Vec<u8> {
+) -> DFDLResult<Vec<u8>> {
     // Reusable stack buffer for formatting each scalar `char` as UTF-8 prior to transcoding.
     // Avoids intermediate heap `String` allocations during per-character width measurement.
     let mut char_buf = [0u8; 4];
@@ -489,21 +489,21 @@ pub(super) fn truncate_encoded_whole_chars(
         let mut out = Vec::with_capacity(target_bytes);
         for ch in s.chars() {
             let enc_ch =
-                dfdl_core::encoding::encode_text_string(ch.encode_utf8(&mut char_buf), enc);
+                dfdl_core::encoding::try_encode_text_string(ch.encode_utf8(&mut char_buf), enc)?;
             // Stop cleanly before adding a character that would overflow `target_bytes`.
             if out.len().saturating_add(enc_ch.len()) > target_bytes {
                 break;
             }
             out.extend_from_slice(&enc_ch);
         }
-        out
+        Ok(out)
     } else {
         // Encode whole characters from the end, stopping before exceeding `target_bytes`, then restore order.
         let mut chunks: Vec<Vec<u8>> = Vec::new();
         let mut used = 0usize;
         for ch in s.chars().rev() {
             let enc_ch =
-                dfdl_core::encoding::encode_text_string(ch.encode_utf8(&mut char_buf), enc);
+                dfdl_core::encoding::try_encode_text_string(ch.encode_utf8(&mut char_buf), enc)?;
             // Stop cleanly before adding a character from the right that would overflow `target_bytes`.
             if used.saturating_add(enc_ch.len()) > target_bytes {
                 break;
@@ -516,7 +516,7 @@ pub(super) fn truncate_encoded_whole_chars(
         for chunk in chunks.into_iter().rev() {
             out.extend_from_slice(&chunk);
         }
-        out
+        Ok(out)
     }
 }
 
@@ -632,7 +632,7 @@ pub(super) fn truncate_str_to_encoded_bytes(
     enc: &dfdl_core::encoding::EncodingKind,
     target_bytes: usize,
     from_right: bool,
-) -> String {
+) -> DFDLResult<String> {
     // Reusable 4-byte UTF-8 stack buffer for per-scalar encoding width measurement.
     let mut char_buf = [0u8; 4];
     if !from_right {
@@ -642,7 +642,7 @@ pub(super) fn truncate_str_to_encoded_bytes(
         for ch in s.chars() {
             // Transcode a single scalar at a time to measure its exact byte footprint in `enc`.
             let enc_ch =
-                dfdl_core::encoding::encode_text_string(ch.encode_utf8(&mut char_buf), enc);
+                dfdl_core::encoding::try_encode_text_string(ch.encode_utf8(&mut char_buf), enc)?;
             // Break before a multi-byte character that would cross `target_bytes`.
             if used.saturating_add(enc_ch.len()) > target_bytes {
                 break;
@@ -650,7 +650,7 @@ pub(super) fn truncate_str_to_encoded_bytes(
             used = used.saturating_add(enc_ch.len());
             out.push(ch);
         }
-        out
+        Ok(out)
     } else {
         // Collect whole characters from the right while total encoded bytes remain `<= target_bytes`.
         let mut kept: Vec<char> = Vec::new();
@@ -658,7 +658,7 @@ pub(super) fn truncate_str_to_encoded_bytes(
         for ch in s.chars().rev() {
             // Transcode from the right to avoid cutting a multi-byte character in half.
             let enc_ch =
-                dfdl_core::encoding::encode_text_string(ch.encode_utf8(&mut char_buf), enc);
+                dfdl_core::encoding::try_encode_text_string(ch.encode_utf8(&mut char_buf), enc)?;
             // Break before a multi-byte character from the right that would cross `target_bytes`.
             if used.saturating_add(enc_ch.len()) > target_bytes {
                 break;
@@ -667,7 +667,7 @@ pub(super) fn truncate_str_to_encoded_bytes(
             kept.push(ch);
         }
         // Reverse collected suffix characters back into logical forward order.
-        kept.into_iter().rev().collect()
+        Ok(kept.into_iter().rev().collect())
     }
 }
 

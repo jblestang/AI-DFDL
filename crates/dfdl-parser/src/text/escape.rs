@@ -1324,35 +1324,41 @@ impl<'a> ParserEngine<'a> {
         let (ec_bytes_opt, eec_bytes_opt, bs_bytes_opt, be_bytes_opt, extra_escaped_bytes) = {
             let eff_enc = self.eff_encoding_ref_sir(term);
             // Encode a UTF-8 marker into `eff_enc` bytes only if every scalar maps cleanly.
-            let encode_if_mappable = |s: &str| -> Option<Vec<u8>> {
+            let encode_if_mappable = |s: &str| -> DFDLResult<Option<Vec<u8>>> {
                 if dfdl_core::encoding::traits::Encoding::find_unmappable_char(eff_enc, s).is_some()
                 {
-                    None
+                    Ok(None)
                 } else {
-                    Some(dfdl_core::encoding::encode_text_string(s, eff_enc))
+                    Ok(Some(dfdl_core::encoding::try_encode_text_string(
+                        s, eff_enc,
+                    )?))
                 }
             };
-            (
-                ec_str_opt.as_deref().and_then(encode_if_mappable),
-                eec_str_opt.as_deref().and_then(encode_if_mappable),
-                scheme
-                    .escape_block_start
-                    .as_deref()
-                    .and_then(encode_if_mappable),
-                scheme
-                    .escape_block_end
-                    .as_deref()
-                    .and_then(encode_if_mappable),
-                // Convert each extra-escaped Unicode scalar via stack-allocated UTF-8 into wire bytes.
-                scheme
-                    .extra_escaped_characters
-                    .iter()
-                    .filter_map(|&ch| {
-                        let mut buf = [0u8; 4];
-                        encode_if_mappable(ch.encode_utf8(&mut buf))
-                    })
-                    .collect::<Vec<Vec<u8>>>(),
-            )
+            let ec_bytes = match ec_str_opt.as_deref() {
+                Some(s) => encode_if_mappable(s)?,
+                None => None,
+            };
+            let eec_bytes = match eec_str_opt.as_deref() {
+                Some(s) => encode_if_mappable(s)?,
+                None => None,
+            };
+            let bs_bytes = match scheme.escape_block_start.as_deref() {
+                Some(s) => encode_if_mappable(s)?,
+                None => None,
+            };
+            let be_bytes = match scheme.escape_block_end.as_deref() {
+                Some(s) => encode_if_mappable(s)?,
+                None => None,
+            };
+            // Convert each extra-escaped Unicode scalar via stack-allocated UTF-8 into wire bytes.
+            let mut extra_bytes = Vec::new();
+            for &ch in &scheme.extra_escaped_characters {
+                let mut buf = [0u8; 4];
+                if let Some(enc_ch) = encode_if_mappable(ch.encode_utf8(&mut buf))? {
+                    extra_bytes.push(enc_ch);
+                }
+            }
+            (ec_bytes, eec_bytes, bs_bytes, be_bytes, extra_bytes)
         };
 
         // Under `EscapeCharacter`, collect active delimiters and enforce DFDL §13.2.1 conflict rules.
@@ -1376,7 +1382,7 @@ impl<'a> ParserEngine<'a> {
         let pad_bytes = if let Some(rb) = pad_raw_byte {
             alloc::vec![rb]
         } else {
-            dfdl_core::encoding::encode_text_string(pad_decoded, self.eff_encoding_ref_sir(term))
+            dfdl_core::encoding::try_encode_text_string(pad_decoded, self.eff_encoding_ref_sir(term))?
         };
 
         let mut already_trimmed = false;

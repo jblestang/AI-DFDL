@@ -116,8 +116,8 @@ pub fn calc_elem_value_length_bits(
                                 resolve_semantic_term_encoding(sch, term, ctx, current_path)?;
                             let bs = scheme.escape_block_start.as_deref().unwrap_or("");
                             let be = scheme.escape_block_end.as_deref().unwrap_or("");
-                            return Ok(encoded_text_bit_len(bs, &eff_enc)
-                                .saturating_add(encoded_text_bit_len(be, &eff_enc)));
+                            return Ok(encoded_text_bit_len(bs, &eff_enc)?
+                                .saturating_add(encoded_text_bit_len(be, &eff_enc)?));
                         }
                     }
                 }
@@ -162,7 +162,7 @@ pub fn calc_elem_value_length_bits(
                                 let decoded = dfdl_core::properties::decode_dfdl_character_entities(
                                     first_nil,
                                 );
-                                return Ok(encoded_text_bit_len(&decoded, &eff_enc));
+                                return encoded_text_bit_len(&decoded, &eff_enc);
                             }
                         }
                     } else if nil_kind == dfdl_sir::types::NilKind::LiteralCharacter {
@@ -270,7 +270,7 @@ pub fn calc_elem_value_length_bits(
                                 apply_escape_scheme_for_elem(&s, schema, term, current_path, ctx)?
                             };
                             // Convert escaped string into encoded bit count using `eff_enc`.
-                            return Ok(encoded_text_bit_len(&text, &eff_enc));
+                            return encoded_text_bit_len(&text, &eff_enc);
                         }
                         if *st == dfdl_infoset::DfdlSimpleType::HexBinary {
                             // Uncoerced hex string fallback: two hex chars equal one byte.
@@ -347,7 +347,7 @@ pub fn calc_elem_value_length_bits(
                                         rounding,
                                     )
                                 {
-                                    return Ok(encoded_text_bit_len(&s, &eff_enc));
+                                    return encoded_text_bit_len(&s, &eff_enc);
                                 }
                             } else if text_standard_base != 10 {
                                 // Non-base-10 integer representations (binary/octal/hex text numbers).
@@ -379,7 +379,7 @@ pub fn calc_elem_value_length_bits(
                                     None
                                 };
                                 if let Some(s) = formatted_radix {
-                                    return Ok(encoded_text_bit_len(&s, &eff_enc));
+                                    return encoded_text_bit_len(&s, &eff_enc);
                                 }
                             }
                             // Standard zero representation overrides pattern formatting when value == 0.
@@ -404,7 +404,7 @@ pub fn calc_elem_value_length_bits(
                             };
                             if let Some(z) = zero_rep_opt {
                                 // Zero-rep string bypasses number pattern formatting completely.
-                                return Ok(encoded_text_bit_len(&z, &eff_enc));
+                                return encoded_text_bit_len(&z, &eff_enc);
                             }
                             // Evaluate potentially dynamic decimal, grouping, and exponent separators,
                             // propagating dynamic expression failures strictly.
@@ -458,7 +458,7 @@ pub fn calc_elem_value_length_bits(
                                 exp.as_deref(),
                                 rounding,
                             );
-                            return Ok(encoded_text_bit_len(&s, &eff_enc));
+                            return encoded_text_bit_len(&s, &eff_enc);
                         }
                         if let DfdlValue::Boolean(b) = v {
                             // Text boolean uses the first whitespace-separated token of
@@ -495,7 +495,7 @@ pub fn calc_elem_value_length_bits(
                                 // Fallback to canonical XSD boolean lexical form (`"true"` / `"false"`).
                                 alloc::format!("{}", v)
                             };
-                            return Ok(encoded_text_bit_len(&text_rep, &eff_enc));
+                            return encoded_text_bit_len(&text_rep, &eff_enc);
                         }
                         // Calendar types (Date, Time, DateTime) formatted with text representation:
                         // apply calendarPattern, calendarLanguage, and calendarTimeZone with encoding width.
@@ -545,13 +545,13 @@ pub fn calc_elem_value_length_bits(
                                                 observe_dst: cal.observe_dst,
                                             },
                                         )?;
-                                    return Ok(encoded_text_bit_len(&formatted, &eff_enc));
+                                    return encoded_text_bit_len(&formatted, &eff_enc);
                                 }
                             }
                         }
                         // Fallback for remaining text simple types (e.g. AnyURI or unformatted calendar).
                         let raw_str = alloc::format!("{}", v);
-                        return Ok(encoded_text_bit_len(&raw_str, &eff_enc));
+                        return encoded_text_bit_len(&raw_str, &eff_enc);
                     }
                     // Binary representation: check explicit length first, then implicit binary widths.
                     if term.framing.length_kind == dfdl_sir::types::LengthKind::Explicit {
@@ -734,7 +734,7 @@ pub fn calc_elem_value_length_bits(
                                         total = total.saturating_add(encoded_text_bit_len(
                                             &decoded,
                                             &child_enc,
-                                        ));
+                                        )?);
                                     }
                                 }
                             }

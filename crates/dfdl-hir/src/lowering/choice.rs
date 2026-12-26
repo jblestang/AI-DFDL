@@ -44,7 +44,6 @@ use dfdl_sir::types::{NodeId, SequenceKind};
 /// - [DFDL 1.0 §15.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570194)
 /// - [DFDL 1.0 §15.1.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570196)
 /// - [DFDL 1.0 §15.1.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570197)
-#[must_use]
 pub fn lower_choice_plan(
     terms: &[CompiledTerm],
     choice_term: &CompiledTerm,
@@ -52,7 +51,7 @@ pub fn lower_choice_plan(
     can_be_empty: &[bool],
     skippable: &[bool],
     dispatch_bound_op: Option<&dfdl_sir::semantic::BoundExprOp>,
-) -> ChoicePlan {
+) -> dfdl_types::error::DFDLResult<ChoicePlan> {
     let props = &choice_term.properties;
     // Direct dispatch is active whenever either a lowered AST or raw property string exists.
     let has_dispatch_key =
@@ -165,7 +164,7 @@ pub fn lower_choice_plan(
                     && align_bits <= 8;
                 if init_ok {
                     if let Some(enc) = enc_opt {
-                        let encoded = dfdl_core::encoding::encode_text_string(init, enc);
+                        let encoded = dfdl_core::encoding::try_encode_text_string(init, enc)?;
                         if encoded.len() == 1 {
                             encoded.first().copied()
                         } else {
@@ -333,7 +332,7 @@ pub fn lower_choice_plan(
         })
         .collect();
 
-    ChoicePlan {
+    Ok(ChoicePlan {
         parse_dispatch,
         branches: branch_plans,
         has_duplicate_single_byte_tags,
@@ -342,7 +341,7 @@ pub fn lower_choice_plan(
         choice_length_kind: props.choice_length_kind,
         choice_length: props.choice_length,
         initiated_content: props.initiated_content,
-    }
+    })
 }
 
 /// Collects all visible element `QName`s that can initiate `term_id` in the infoset during unparsing.

@@ -1282,23 +1282,26 @@ pub fn validate_and_decode_text_boolean_reps(
     // Enforce equal token lengths in characters or encoded bytes for unpadded/untrimmed fixed-length elements.
     if enforce_equal_length {
         // Measure token length in Unicode scalar count or encoded byte length per `dfdl:lengthUnits`.
-        let measure = |tok: &str| -> usize {
+        let measure = |tok: &str| -> DFDLResult<usize> {
             if length_in_chars {
-                tok.chars().count()
+                Ok(tok.chars().count())
             } else {
-                encoding.encode_text_string(tok).len()
+                Ok(encoding
+                    .try_encode_text_string(tok)
+                    .map_err(crate::encoding::encoding_error_to_dfdl)?
+                    .len())
             }
         };
         // Compare every token across both true and false lists against the first true token's length.
-        if let Some(first_len) = tr_tokens.first().map(|t| measure(t)) {
-            if tr_tokens
-                .iter()
-                .chain(fr_tokens.iter())
-                .any(|tok| measure(tok) != first_len)
-            {
-                return Err(DFDLError::sde_static(crate::SdeKind::ExpressionSyntax,
-                    "Schema Definition Error: dfdl:textBooleanTrueRep and dfdl:textBooleanFalseRep must have the same length",
-                ));
+        if let Some(first_tok) = tr_tokens.first() {
+            let first_len = measure(first_tok)?;
+            for tok in tr_tokens.iter().chain(fr_tokens.iter()) {
+                if measure(tok)? != first_len {
+                    return Err(DFDLError::sde_static(
+                        crate::SdeKind::ExpressionSyntax,
+                        "Schema Definition Error: dfdl:textBooleanTrueRep and dfdl:textBooleanFalseRep must have the same length",
+                    ));
+                }
             }
         }
     }
