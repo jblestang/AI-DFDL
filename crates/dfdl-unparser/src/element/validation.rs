@@ -1292,19 +1292,84 @@ fn validate_unparse_float_or_double(val: &DfdlValue, is_float: bool) -> DFDLResu
 }
 
 /// Extracts and percent-decodes a filesystem path from a `file:` blob URI under `std`.
+/// Maximum byte length accepted for Daffodil `file:` blob URI strings (`R2-M03`).
 #[cfg(feature = "std")]
-fn decode_file_blob_uri_path(clean: &str) -> Option<alloc::string::String> {
-    let raw = clean
-        .strip_prefix("file://localhost")
-        .or_else(|| clean.strip_prefix("FILE://localhost"))
-        .or_else(|| clean.strip_prefix("file://"))
-        .or_else(|| clean.strip_prefix("FILE://"))
-        .or_else(|| clean.split_once(':').map(|(_, rest)| rest))?;
+pub(crate) const MAX_BLOB_URI_BYTES: usize = 4096;
+
+/// Default upper bound in bytes when reading a `file:` blob payload into memory (`R2-H01`).
+#[cfg(feature = "std")]
+pub(crate) const DEFAULT_MAX_BLOB_READ_BYTES: usize = 64 * 1024 * 1024;
+
+/// Error returned by [`read_file_blob_bytes`] when opening or streaming a `file:` blob fails.
+#[cfg(feature = "std")]
+pub(crate) enum BlobReadError {
+    /// URI exceeded [`MAX_BLOB_URI_BYTES`], failed to decode, or the file could not be opened.
+    OpenFailed,
+    /// File contents exceeded the caller-supplied byte cap (`usize` holds the observed length).
+    TooLarge(usize),
+    /// Fallible buffer reservation failed while reading the blob payload.
+    OutOfMemory,
+}
+
+/// Returns `true` when `clean` begins with a case-insensitive `file:` URI scheme.
+#[inline]
+pub(crate) fn is_file_blob_uri(clean: &str) -> bool {
+    clean
+        .split_once(':')
+        .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("file"))
+}
+
+/// Decodes a `file:` blob URI into a local filesystem path with bounded allocation (`R2-M03`).
+///
+/// Rejects URIs exceeding [`MAX_BLOB_URI_BYTES`], strips optional `file://localhost` /
+/// `file://` prefixes case-insensitively, normalizes Windows `/C:...` drive paths, and
+/// strictly percent-decodes `%HH` sequences using fallible buffer reservation.
+#[cfg(feature = "std")]
+pub(crate) fn decode_file_blob_uri_path(clean: &str) -> Option<alloc::string::String> {
+    if clean.len() > MAX_BLOB_URI_BYTES {
+        return None;
+    }
+    let after_scheme = if clean
+        .as_bytes()
+        .get(..16)
+        .is_some_and(|p| p.eq_ignore_ascii_case(b"file://localhost"))
+    {
+        clean.get(16..)?
+    } else if clean
+        .as_bytes()
+        .get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case(b"file://"))
+    {
+        clean.get(7..)?
+    } else if clean
+        .as_bytes()
+        .get(..5)
+        .is_some_and(|p| p.eq_ignore_ascii_case(b"file:"))
+    {
+        clean.get(5..)?
+    } else {
+        return None;
+    };
+    #[cfg(windows)]
+    let raw = {
+        let bytes = after_scheme.as_bytes();
+        if bytes.first() == Some(&b'/')
+            && bytes.get(1).is_some_and(u8::is_ascii_alphabetic)
+            && bytes.get(2) == Some(&b':')
+        {
+            after_scheme.get(1..)?
+        } else {
+            after_scheme
+        }
+    };
+    #[cfg(not(windows))]
+    let raw = after_scheme;
     if raw.is_empty() {
         return None;
     }
     let bytes = raw.as_bytes();
-    let mut out: alloc::vec::Vec<u8> = alloc::vec::Vec::with_capacity(bytes.len());
+    let mut out: alloc::vec::Vec<u8> = alloc::vec::Vec::new();
+    out.try_reserve_exact(bytes.len()).ok()?;
     let mut i = 0usize;
     while let Some(&b) = bytes.get(i) {
         if b == b'%' {
@@ -1327,10 +1392,43 @@ fn decode_file_blob_uri_path(clean: &str) -> Option<alloc::string::String> {
     alloc::string::String::from_utf8(out).ok()
 }
 
+/// Reads at most `max_bytes` from a `file:` blob URI using bounded chunked I/O (`R2-H01`).
+///
+/// Streams in fixed 8 KiB stack chunks with fallible heap growth so special files or files
+/// growing concurrently cannot bypass `max_bytes` via stale `metadata().len()` values.
+#[cfg(feature = "std")]
+pub(crate) fn read_file_blob_bytes(
+    clean: &str,
+    max_bytes: usize,
+) -> Result<alloc::vec::Vec<u8>, BlobReadError> {
+    use std::io::Read;
+
+    let path = decode_file_blob_uri_path(clean).ok_or(BlobReadError::OpenFailed)?;
+    let mut file = std::fs::File::open(path).map_err(|_| BlobReadError::OpenFailed)?;
+    let mut buf: alloc::vec::Vec<u8> = alloc::vec::Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        let n = match file.read(&mut chunk) {
+            Ok(0) => return Ok(buf),
+            Ok(n) => n,
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err(BlobReadError::OpenFailed),
+        };
+        let next_len = buf.len().saturating_add(n);
+        if next_len > max_bytes {
+            return Err(BlobReadError::TooLarge(next_len));
+        }
+        buf.try_reserve(n).map_err(|_| BlobReadError::OutOfMemory)?;
+        if let Some(slice) = chunk.get(..n) {
+            buf.extend_from_slice(slice);
+        }
+    }
+}
+
 /// Validates `xs:hexBinary` payloads and Daffodil `file:` blob URIs.
 ///
-/// Returns `Ok(true)` when a readable `file:` blob URI is accepted immediately (skipping
-/// explicit byte-length checks that belong to the streamed blob payload).
+/// Returns `Ok(true)` when a readable `file:` blob URI passes open and metadata length checks
+/// (so callers skip hex-string checks while the binary unparser streams the file bytes).
 fn validate_unparse_hex_binary(
     val: &DfdlValue,
     spec: &UnparseValueValidationSpec,
@@ -1395,7 +1493,14 @@ fn validate_unparse_hex_binary(
                     if scheme.eq_ignore_ascii_case("file") {
                         #[cfg(feature = "std")]
                         if let Some(path) = decode_file_blob_uri_path(clean) {
-                            if std::fs::File::open(path).is_ok() {
+                            if let Ok(file) = std::fs::File::open(path) {
+                                // Reject regular files whose known length exceeds schema limits.
+                                if let Ok(meta) = file.metadata() {
+                                    if meta.is_file() {
+                                        let len = usize::try_from(meta.len()).unwrap_or(usize::MAX);
+                                        check_len(len)?;
+                                    }
+                                }
                                 return Ok(true);
                             }
                         }

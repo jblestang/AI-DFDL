@@ -467,18 +467,33 @@ impl<'a> Parser<'a> {
                 };
                 Ok(AstNode::Class(cls))
             }
-            // `^` and `$` capture the current `(?m)` multiline state eagerly.
+            // `^` and `$` are literal characters in XSD 1.0 Appendix F (allowing quantifiers like
+            // `$+` and `^{2}`), and line anchors capturing `(?m)` state in DFDL §19 (`R2-H02`).
             '^' => {
                 let _ = self.next_char();
-                Ok(AstNode::Anchor(AnchorKind::StartOfLine {
-                    multiline: flags.multiline,
-                }))
+                if self.flavor == RegexFlavor::Xsd10 {
+                    Ok(AstNode::Literal {
+                        ch: '^',
+                        case_insensitive: false,
+                    })
+                } else {
+                    Ok(AstNode::Anchor(AnchorKind::StartOfLine {
+                        multiline: flags.multiline,
+                    }))
+                }
             }
             '$' => {
                 let _ = self.next_char();
-                Ok(AstNode::Anchor(AnchorKind::EndOfLine {
-                    multiline: flags.multiline,
-                }))
+                if self.flavor == RegexFlavor::Xsd10 {
+                    Ok(AstNode::Literal {
+                        ch: '$',
+                        case_insensitive: false,
+                    })
+                } else {
+                    Ok(AstNode::Anchor(AnchorKind::EndOfLine {
+                        multiline: flags.multiline,
+                    }))
+                }
             }
             // Delegate structured constructs to specialized recursive-descent sub-parsers.
             '(' => self.parse_group(flags),

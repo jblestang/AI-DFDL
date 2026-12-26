@@ -1,6 +1,6 @@
 # Upstream Apache Daffodil TDML Defect Catalog & Technical Audit
 
-**Source of Truth:** [`crates/dfdl-tests/src/tdml/upstream_defects.rs`](src/tdml/upstream_defects.rs) (`UPSTREAM_TDML_DEFECTS`, **89** total table entries including external DFDLSchemas/auxiliary entries, **81** active official TDML `xfailed` entries; plus external DFDLSchemas xfails: `syslog_5424_example_02` in `Syslog` and `Syslog-Solarwinds`) & [`crates/dfdl-tests/src/tests/tdml_core.rs`](src/tests/tdml_core.rs) (`KNOWN_MALFORMED_UPSTREAM_TDML_FILES`, 2 files)  
+**Source of Truth:** [`crates/dfdl-tests/src/tdml/upstream_defects.rs`](src/tdml/upstream_defects.rs) (`UPSTREAM_TDML_DEFECTS`, **90** total table entries including external DFDLSchemas/auxiliary entries, **81** active official TDML `xfailed` entries; plus external DFDLSchemas xfails: `syslog_5424_example_02` in `Syslog` and `Syslog-Solarwinds`) & [`crates/dfdl-tests/src/tests/tdml_core.rs`](src/tests/tdml_core.rs) (`KNOWN_MALFORMED_UPSTREAM_TDML_FILES`, 2 files)  
 **Corpus Executed:** **4,689** unique test cases across **190** executed TDML suites (**192** discovered files, 2 known malformed skipped; **4,608** strictly passed = 98.3%, **81** `xfailed` = 1.7%, **0** failed).
 
 ---

@@ -1110,6 +1110,10 @@ impl SchemaCompiler<'_> {
         // Propagate opt-in `xs:dateTime` millisecond truncation tunable (`truncateDateTimeToMillis`).
         builder.set_truncate_datetime_to_millis(self.truncate_datetime_to_millis);
         builder.set_disallow_extensions(self.disallow_extensions);
+        builder.set_compat_ivc_infoset_rsde(matches!(
+            self.missing_property_policy,
+            crate::MissingPropertyPolicy::Compat
+        ));
         // Propagate strict 1-bit signed integer restriction and maximum `occursCount` guard.
         builder.set_disallow_signed_integer_length_1bit(self.disallow_signed_integer_length_1bit);
         builder.set_max_occurs_bounds(self.max_occurs_bounds);

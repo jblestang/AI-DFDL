@@ -19,37 +19,7 @@
     clippy::arithmetic_side_effects
 )]
 
-use dfdl_core::infoset::state::ElementState;
-use dfdl_core::infoset::tree::{InfosetDocument, InfosetElement, InfosetNode};
 use dfdl_core::infoset::InfosetArena;
-
-/// Bit-exact comparison of two `InfosetDocument` trees (`NaN == NaN`, `-0.0 != +0.0`).
-fn docs_bitwise_eq(a: &InfosetDocument, b: &InfosetDocument) -> bool {
-    match (&a.root, &b.root) {
-        (Some(ra), Some(rb)) => elems_bitwise_eq(ra, rb),
-        (None, None) => true,
-        _ => false,
-    }
-}
-
-fn elems_bitwise_eq(a: &InfosetElement, b: &InfosetElement) -> bool {
-    let state_eq = match (&a.state, &b.state) {
-        (ElementState::Value(va), ElementState::Value(vb)) => va.bitwise_eq(vb),
-        (ElementState::Nil, ElementState::Nil) | (ElementState::NoValue, ElementState::NoValue) => {
-            true
-        }
-        _ => false,
-    };
-    a.name == b.name
-        && a.is_hidden == b.is_hidden
-        && a.nil_attribute == b.nil_attribute
-        && state_eq
-        && a.children.len() == b.children.len()
-        && a.children.iter().zip(b.children.iter()).all(|(ca, cb)| {
-            let (InfosetNode::Element(ea), InfosetNode::Element(eb)) = (ca, cb);
-            elems_bitwise_eq(ea, eb)
-        })
-}
 use dfdl_core::io::{BitOrder, BitReader, BitWriter, ByteOrder, SliceByteSource, VecByteSink};
 use dfdl_core::limits::ResourceLimits;
 use dfdl_jit::{
@@ -1034,7 +1004,7 @@ fn test_differential_backend_parity_26_schemas() {
                     );
                     let fast_doc = arena.to_document().expect("arena to_document");
                     assert!(
-                        docs_bitwise_eq(gen_doc, &fast_doc),
+                        gen_doc.bitwise_eq(&fast_doc),
                         "[{} v{vidx}] infoset mismatch between general and arena parser:\n  gen={gen_doc:?}\n  fast={fast_doc:?}",
                         spec.name
                     );

@@ -387,6 +387,7 @@ fn test_aud_m09_unparser_validation_and_bit_padding() {
     let ok_res = UnparserEngine::new(&sch_blob, &mut w_b).unparse_document(&ok_doc);
     let _ = std::fs::remove_file(&tmp_path);
     assert!(ok_res.is_ok(), "readable file: URI should pass: {ok_res:?}");
+    assert_eq!(sink_b.as_slice(), b"abc");
 
     // Percent-encoded space (`%20`) in `file:` blob URI resolves cleanly under `std`.
     let tmp_space_path =
@@ -409,6 +410,7 @@ fn test_aud_m09_unparser_validation_and_bit_padding() {
         ok_space_res.is_ok(),
         "percent-encoded file: URI should pass: {ok_space_res:?}"
     );
+    assert_eq!(sink_bs.as_slice(), b"xyz");
 
     let bad_doc = InfosetDocument::with_root(InfosetElement::simple(
         QName::local("blob"),

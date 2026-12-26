@@ -598,8 +598,8 @@ impl<'a> SchemaCompiler<'a> {
     ///
     /// # Arguments
     ///
-    /// - `policy`: [`MissingPropertyPolicy::Compat`] (default) or
-    ///   [`MissingPropertyPolicy::StrictDfdl10`].
+    /// - `policy`: [`MissingPropertyPolicy::StrictDfdl10`] (default) or
+    ///   [`MissingPropertyPolicy::Compat`].
     ///
     /// # Normative References
     ///

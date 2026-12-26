@@ -1008,6 +1008,8 @@ fn tunables_from_hir(hir: &CompiledSchema) -> RuntimeTunables {
         truncate_datetime_to_millis: hir.truncate_datetime_to_millis(),
         // Preserve strict `dfdlx:*` / `daf:*` extension blocking toggle (`AUD-H05`).
         disallow_extensions: hir.disallow_extensions(),
+        // Preserve Daffodil RSDE promotion policy for `inputValueCalc` infoset errors (`R2-M04`).
+        compat_ivc_infoset_rsde: hir.compat_ivc_infoset_rsde(),
     }
 }
 

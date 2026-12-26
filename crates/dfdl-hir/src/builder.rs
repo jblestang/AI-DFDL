@@ -188,6 +188,7 @@ pub struct SchemaBuilder {
     disallow_expression_result_coercion: bool,
     truncate_datetime_to_millis: bool,
     disallow_extensions: bool,
+    compat_ivc_infoset_rsde: bool,
     /// Optional source file path or schema model identifier retained on the compiled schema for diagnostics.
     source_name: Option<alloc::string::String>,
     /// Non-fatal Schema Definition Warnings accumulated during schema construction and lowering.
@@ -224,6 +225,7 @@ impl SchemaBuilder {
             disallow_expression_result_coercion: false,
             truncate_datetime_to_millis: false,
             disallow_extensions: false,
+            compat_ivc_infoset_rsde: false,
             source_name: None,
             warnings: Vec::new(),
         }
@@ -279,6 +281,13 @@ impl SchemaBuilder {
     #[inline]
     pub fn set_disallow_extensions(&mut self, disallow: bool) {
         self.disallow_extensions = disallow;
+    }
+
+    /// Configures whether `inputValueCalc` missing-node / OOB infoset errors are promoted to
+    /// fatal `SchemaDefinition` errors (`Compat`) vs backtrackable `Parse` errors (`StrictDfdl10`).
+    #[inline]
+    pub fn set_compat_ivc_infoset_rsde(&mut self, enable: bool) {
+        self.compat_ivc_infoset_rsde = enable;
     }
 
     /// Configures the optional source file or model identifier attached to the compiled schema.
@@ -1182,6 +1191,7 @@ impl SchemaBuilder {
             disallow_expression_result_coercion: self.disallow_expression_result_coercion,
             truncate_datetime_to_millis: self.truncate_datetime_to_millis,
             disallow_extensions: self.disallow_extensions,
+            compat_ivc_infoset_rsde: self.compat_ivc_infoset_rsde,
             warnings: self.warnings,
             source_name: self.source_name,
         })

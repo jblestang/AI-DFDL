@@ -196,6 +196,10 @@ pub struct CompiledSchema {
     truncate_datetime_to_millis: bool,
     /// When `true`, rejects proprietary `dfdlx:*` / `daf:*` extension functions at runtime (`AUD-H05`).
     disallow_extensions: bool,
+    /// When `true`, promotes `inputValueCalc` missing-node / out-of-range infoset errors to
+    /// fatal `SchemaDefinition` errors to match Apache Daffodil RSDE behavior (`Compat` policy).
+    /// When `false` (`StrictDfdl10`), those remain backtrackable `Parse` errors per GFD.240 §23.5.3.
+    compat_ivc_infoset_rsde: bool,
     /// Schema Definition Warnings (SDW) accumulated during HIR construction.
     warnings: Vec<alloc::string::String>,
     /// Optional source file path or model identifier associated with this compiled schema.
@@ -227,6 +231,8 @@ pub(crate) struct CompiledSchemaParts {
     pub truncate_datetime_to_millis: bool,
     /// When `true`, rejects proprietary `dfdlx:*` / `daf:*` extension functions at runtime (`AUD-H05`).
     pub disallow_extensions: bool,
+    /// When `true`, promotes `inputValueCalc` missing-node / out-of-range infoset errors to RSDE (`R2-M04`).
+    pub compat_ivc_infoset_rsde: bool,
     /// Accumulated Schema Definition Warnings emitted during schema construction.
     pub warnings: Vec<alloc::string::String>,
     /// Optional source file name or diagnostic identifier for this schema.
@@ -276,6 +282,7 @@ impl CompiledSchema {
             disallow_expression_result_coercion: parts.disallow_expression_result_coercion,
             truncate_datetime_to_millis: parts.truncate_datetime_to_millis,
             disallow_extensions: parts.disallow_extensions,
+            compat_ivc_infoset_rsde: parts.compat_ivc_infoset_rsde,
             warnings: parts.warnings,
             source_name: parts.source_name,
         })
@@ -303,6 +310,7 @@ impl CompiledSchema {
             disallow_expression_result_coercion: self.disallow_expression_result_coercion,
             truncate_datetime_to_millis: self.truncate_datetime_to_millis,
             disallow_extensions: self.disallow_extensions,
+            compat_ivc_infoset_rsde: self.compat_ivc_infoset_rsde,
             warnings: self.warnings,
             source_name: self.source_name,
         }
@@ -342,6 +350,7 @@ impl CompiledSchema {
             disallow_expression_result_coercion: false,
             truncate_datetime_to_millis: false,
             disallow_extensions: false,
+            compat_ivc_infoset_rsde: false,
             warnings: Vec::new(),
             source_name: None,
         }
@@ -488,6 +497,13 @@ impl CompiledSchema {
     #[must_use]
     pub const fn disallow_extensions(&self) -> bool {
         self.disallow_extensions
+    }
+
+    /// Returns `true` when `inputValueCalc` missing-node / OOB infoset errors are promoted to RSDE (`R2-M04`).
+    #[inline]
+    #[must_use]
+    pub const fn compat_ivc_infoset_rsde(&self) -> bool {
+        self.compat_ivc_infoset_rsde
     }
 
     /// Consumes this schema and returns it with diagnostic warnings filtered by `keep`.

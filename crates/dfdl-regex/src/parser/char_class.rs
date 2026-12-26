@@ -383,6 +383,12 @@ impl<'a> Parser<'a> {
             ));
         };
         if esc_ch == 'Q' {
+            if self.flavor == super::RegexFlavor::Xsd10 {
+                return Err(RegexError::disallowed(
+                    "Quoted literals \\Q...\\E are not supported in W3C XML Schema xs:pattern facets",
+                    item_offset,
+                ));
+            }
             // Quoted literal `\Q...\E`: push each character literally; never starts a range.
             let _ = self.next_char();
             let quoted = self.read_quoted_literal();

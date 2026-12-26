@@ -464,8 +464,83 @@ impl<'a> UnparserEngine<'a> {
             ),
             // Opaque binary blob (`xs:hexBinary`).
             DfdlValue::HexBinary(b) => self.unparse_binary_hex_binary(b, term, requested_bits_opt),
-            // String value unparsed under binary representation (hex bytes, numeric, or raw bytes).
+            // String value unparsed under binary representation (blob URI, hex bytes, numeric, or raw bytes).
             DfdlValue::String(s) => {
+                if term.framing.is_blob {
+                    let clean = s.trim();
+                    if crate::element::validation::is_file_blob_uri(clean) {
+                        #[cfg(feature = "std")]
+                        {
+                            use crate::element::validation::{
+                                read_file_blob_bytes, BlobReadError, DEFAULT_MAX_BLOB_READ_BYTES,
+                            };
+                            // Tighten the read cap to the strictest active schema/explicit bound.
+                            let mut cap = DEFAULT_MAX_BLOB_READ_BYTES;
+                            let mut cap_is_schema_limit = false;
+                            if let Some(max_len) = self.schema.max_hex_binary_length_in_bytes() {
+                                if max_len < cap {
+                                    cap = max_len;
+                                    cap_is_schema_limit = true;
+                                }
+                            }
+                            if let Some(bits) = requested_bits_opt {
+                                let exp_bytes = bits.div_ceil(8);
+                                if exp_bytes < cap {
+                                    cap = exp_bytes;
+                                    cap_is_schema_limit = true;
+                                }
+                            }
+                            let blob_bytes =
+                                read_file_blob_bytes(clean, cap).map_err(|err| match err {
+                                    BlobReadError::OpenFailed => DFDLError::new(
+                                        DFDLErrorKind::Unparse,
+                                        &alloc::format!(
+                                            "Unparse Error: Unable to open blob for reading: {}",
+                                            clean
+                                        ),
+                                    ),
+                                    BlobReadError::TooLarge(observed) => {
+                                        if cap_is_schema_limit {
+                                            DFDLError::new(
+                                                DFDLErrorKind::Unparse,
+                                                &alloc::format!(
+                                                    "Unparse Error: Blob length (>= {} bytes) exceeds limit of {} bytes",
+                                                    observed, cap
+                                                ),
+                                            )
+                                        } else {
+                                            DFDLError::new(
+                                                DFDLErrorKind::ImplementationLimit,
+                                                &alloc::format!(
+                                                    "Implementation Limit: Blob size (>= {} bytes) exceeds maximum read limit of {} bytes",
+                                                    observed, cap
+                                                ),
+                                            )
+                                        }
+                                    }
+                                    BlobReadError::OutOfMemory => DFDLError::new_static(
+                                        DFDLErrorKind::ImplementationLimit,
+                                        "Implementation Limit: Out of memory while reading blob payload",
+                                    ),
+                                })?;
+                            return self.unparse_binary_hex_binary(
+                                &blob_bytes,
+                                term,
+                                requested_bits_opt,
+                            );
+                        }
+                        #[cfg(not(feature = "std"))]
+                        {
+                            return Err(DFDLError::new(
+                                DFDLErrorKind::Unparse,
+                                &alloc::format!(
+                                    "Unparse Error: Unable to open blob for reading: {}",
+                                    clean
+                                ),
+                            ));
+                        }
+                    }
+                }
                 self.unparse_binary_string(s, requested_bits_opt, needs_byte_swap)
             }
             // Arbitrary-precision decimal/integer value in two's-complement binary representation.

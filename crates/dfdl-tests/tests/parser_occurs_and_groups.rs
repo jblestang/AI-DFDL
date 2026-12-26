@@ -125,12 +125,29 @@ fn test_optional_repeating_complex_with_mandatory_ivc_at_eof() {
         )
         .unwrap();
     builder.set_root(root_id);
-    let schema = builder.build_semantic().unwrap();
+    let mut schema = builder.build_semantic().unwrap();
 
     assert!(schema.term_has_representation(rep_id));
     assert!(!schema.term_requires_representation(rep_id));
     assert!(schema.term_has_required_zero_repr_work(rep_id));
 
+    // Under default StrictDfdl10 (`compat_ivc_infoset_rsde == false`), missing IVC targets
+    // stay backtrackable `Parse` errors per GFD.240 §23.5.3, so optional `rep` backtracks at EOF.
+    let src_strict = SliceByteSource::new(b"");
+    let mut reader_strict = BitReader::new(
+        src_strict,
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    let mut parser_strict = ParserEngine::new(&schema, &mut reader_strict);
+    let strict_doc = parser_strict.parse_document().unwrap();
+    assert!(strict_doc.root.unwrap().children.is_empty());
+
+    // Under Compat mode (`compat_ivc_infoset_rsde == true`), missing IVC targets promote to RSDE,
+    // confirming optional `rep` is still entered at EOF when zero-repr work is required.
+    let mut tunables = schema.tunables();
+    tunables.compat_ivc_infoset_rsde = true;
+    schema.set_tunables_for_test(tunables);
     let src = SliceByteSource::new(b"");
     let mut reader = BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
     let mut parser = ParserEngine::new(&schema, &mut reader);

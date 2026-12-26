@@ -162,6 +162,20 @@ impl ElementState {
         // `Absent` denotes a non-existent occurrence rather than an empty or nilled item.
         matches!(self, Self::Absent)
     }
+
+    /// Compares two [`ElementState`] values using bit-exact scalar semantics (`NaN == NaN`,
+    /// `-0.0 != +0.0`) across all five variants (`R2-M02`).
+    #[must_use]
+    pub fn bitwise_eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Value(a), Self::Value(b)) => a.bitwise_eq(b),
+            (Self::Empty, Self::Empty)
+            | (Self::Nil, Self::Nil)
+            | (Self::NoValue, Self::NoValue)
+            | (Self::Absent, Self::Absent) => true,
+            _ => false,
+        }
+    }
 }
 
 /// Unit tests verifying mutual exclusivity across `ElementState` predicates.

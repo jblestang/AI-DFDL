@@ -93,6 +93,42 @@ impl InfosetElement {
         matches!(self.nil_attribute, Some(true)) || matches!(self.state, ElementState::Nil)
     }
 
+    /// Iteratively compares two [`InfosetElement`] subtrees using bit-exact scalar equality
+    /// (`NaN == NaN`, `-0.0 != +0.0`), ignoring physical stream `location` offsets (`R2-M02`).
+    ///
+    /// Distinguishes all five [`ElementState`] variants (`Value`, `Empty`, `Nil`, `NoValue`,
+    /// `Absent`) and uses an explicit stack with fallible push so deep trees cannot overflow.
+    #[must_use]
+    pub fn bitwise_eq(&self, other: &Self) -> bool {
+        if self.children.is_empty() && other.children.is_empty() {
+            return self.name == other.name
+                && self.state.bitwise_eq(&other.state)
+                && self.is_hidden == other.is_hidden
+                && self.nil_attribute == other.nil_attribute;
+        }
+        let mut stack: Vec<(&InfosetElement, &InfosetElement)> = Vec::new();
+        if try_push(&mut stack, (self, other)).is_err() {
+            return false;
+        }
+        while let Some((a, b)) = stack.pop() {
+            if a.name != b.name
+                || !a.state.bitwise_eq(&b.state)
+                || a.is_hidden != b.is_hidden
+                || a.nil_attribute != b.nil_attribute
+                || a.children.len() != b.children.len()
+            {
+                return false;
+            }
+            for (ca, cb) in a.children.iter().zip(b.children.iter()).rev() {
+                let (InfosetNode::Element(ref ea), InfosetNode::Element(ref eb)) = (ca, cb);
+                if try_push(&mut stack, (ea, eb)).is_err() {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
     /// Clones only this element's metadata and scalar state with an empty `children` vector.
     #[inline]
     fn clone_shallow(&self) -> Self {
@@ -406,6 +442,18 @@ impl InfosetDocument {
             total_nodes: count,
         }
     }
+
+    /// Compares two [`InfosetDocument`] trees using bit-exact scalar equality (`NaN == NaN`,
+    /// `-0.0 != +0.0`), ignoring physical stream `location` offsets (`R2-M02`).
+    #[must_use]
+    pub fn bitwise_eq(&self, other: &Self) -> bool {
+        self.total_nodes == other.total_nodes
+            && match (&self.root, &other.root) {
+                (Some(a), Some(b)) => a.bitwise_eq(b),
+                (None, None) => true,
+                _ => false,
+            }
+    }
 }
 
 // Event-source adapter for serializing an owned InfosetDocument.
@@ -583,5 +631,40 @@ mod tests {
             cur = parent;
         }
         drop(cur);
+    }
+
+    /// Verifies `ElementState`, `InfosetElement`, and `InfosetDocument` `bitwise_eq` handle
+    /// IEEE-754 bit identity and all five `ElementState` variants (`R2-M02`).
+    #[test]
+    fn test_infoset_bitwise_eq_variants_and_floats() {
+        let mk_doc = |st: ElementState| {
+            InfosetDocument::with_root(InfosetElement::simple(QName::local("v"), st))
+        };
+        assert!(mk_doc(ElementState::Value(DfdlValue::Double(f64::NAN)))
+            .bitwise_eq(&mk_doc(ElementState::Value(DfdlValue::Double(f64::NAN)))));
+        assert!(!mk_doc(ElementState::Value(DfdlValue::Double(-0.0)))
+            .bitwise_eq(&mk_doc(ElementState::Value(DfdlValue::Double(0.0)))));
+        assert!(mk_doc(ElementState::Empty).bitwise_eq(&mk_doc(ElementState::Empty)));
+        assert!(!mk_doc(ElementState::Empty).bitwise_eq(&mk_doc(ElementState::NoValue)));
+        assert!(
+            !mk_doc(ElementState::Empty).bitwise_eq(&mk_doc(ElementState::Value(
+                DfdlValue::String(alloc::string::String::new()),
+            )))
+        );
+        assert!(!mk_doc(ElementState::Absent).bitwise_eq(&mk_doc(ElementState::Nil)));
+
+        let mut p1 = InfosetElement::complex(QName::local("root"));
+        p1.try_add_child(InfosetNode::Element(InfosetElement::simple(
+            QName::local("f"),
+            ElementState::Value(DfdlValue::Float(f32::NAN)),
+        )))
+        .unwrap();
+        let mut p2 = InfosetElement::complex(QName::local("root"));
+        p2.try_add_child(InfosetNode::Element(InfosetElement::simple(
+            QName::local("f"),
+            ElementState::Value(DfdlValue::Float(f32::NAN)),
+        )))
+        .unwrap();
+        assert!(InfosetDocument::with_root(p1).bitwise_eq(&InfosetDocument::with_root(p2)));
     }
 }

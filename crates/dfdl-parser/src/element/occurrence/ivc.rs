@@ -162,21 +162,28 @@ impl<'a> ParserEngine<'a> {
                     } else {
                         alloc::format!("{} on element '{}'", err_str, term.name.local_name)
                     };
-                    // Preserve Daffodil Infoset RSDE semantics (missing node / OOB index /
-                    // circularity -> SchemaDefinition, required by ockImplicit24 and
-                    // arrayIndexOutOfBounds_*) while keeping runtime arithmetic/cast errors
-                    // as backtrackable Parse Processing Errors (§9.3.1, §23.5.3).
+                    // Circular references are always fatal `SchemaDefinition` errors. Missing
+                    // node / OOB index / no-value / not-simple errors promote to RSDE only when
+                    // `compat_ivc_infoset_rsde` is enabled (`Compat` / Apache Daffodil TDML);
+                    // under `StrictDfdl10` they remain backtrackable `Parse` Processing Errors
+                    // per GFD.240 §9.3.1 and §23.5.3 (`R2-M04`).
+                    let compat_rsde = self.schema.compat_ivc_infoset_rsde();
                     let is_infoset_rsde = e.kind == DFDLErrorKind::ExpressionError
                         && matches!(
                             e.code,
-                            Some(
-                                dfdl_core::error::DFDLErrorCode::MissingNode
-                                    | dfdl_core::error::DFDLErrorCode::ArrayIndexOutOfRange
-                                    | dfdl_core::error::DFDLErrorCode::NodeHasNoValue
-                                    | dfdl_core::error::DFDLErrorCode::NotSimpleValue
-                                    | dfdl_core::error::DFDLErrorCode::CircularReference
-                            )
-                        );
+                            Some(dfdl_core::error::DFDLErrorCode::CircularReference)
+                        )
+                        || (compat_rsde
+                            && e.kind == DFDLErrorKind::ExpressionError
+                            && matches!(
+                                e.code,
+                                Some(
+                                    dfdl_core::error::DFDLErrorCode::MissingNode
+                                        | dfdl_core::error::DFDLErrorCode::ArrayIndexOutOfRange
+                                        | dfdl_core::error::DFDLErrorCode::NodeHasNoValue
+                                        | dfdl_core::error::DFDLErrorCode::NotSimpleValue
+                                )
+                            ));
                     // Promote `SchemaDefinition` and infoset RSDEs to fatal `SchemaDefinition` with
                     // element context, avoiding duplicate "Schema Definition Error" prefixes.
                     if e.kind == DFDLErrorKind::SchemaDefinition || is_infoset_rsde {

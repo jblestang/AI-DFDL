@@ -258,6 +258,13 @@ impl SemanticSchema {
         self.tunables.disallow_extensions
     }
 
+    /// Returns `true` when `inputValueCalc` missing-node / OOB infoset errors are promoted to RSDE (`R2-M04`).
+    #[inline]
+    #[must_use]
+    pub const fn compat_ivc_infoset_rsde(&self) -> bool {
+        self.tunables.compat_ivc_infoset_rsde
+    }
+
     /// Returns Schema Definition Warnings emitted during schema compilation.
     ///
     /// # Returns

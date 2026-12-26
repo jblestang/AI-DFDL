@@ -1350,6 +1350,20 @@ mod tests {
             let err = DfdlRegex::new_xsd_pattern(bad).expect_err(bad);
             assert_eq!(err.kind(), RegexErrorKind::DisallowedConstruct);
         }
+
+        // Round 2 (`R2-H02`): quantified literal `^`/`$` and rejected non-XSD escapes.
+        let dollar_plus = DfdlRegex::new_xsd_pattern("$+").unwrap();
+        assert!(dollar_plus.is_full_match("$$$"));
+        assert!(!dollar_plus.is_full_match("abc"));
+        let caret_two = DfdlRegex::new_xsd_pattern("^{2}").unwrap();
+        assert!(caret_two.is_full_match("^^"));
+        assert!(!caret_two.is_full_match("^"));
+        let combo = DfdlRegex::new_xsd_pattern("(^|$)+").unwrap();
+        assert!(combo.is_full_match("^$^"));
+        for bad in [r"\Qabc\E", r"\h", r"\H", r"\v", r"\V", r"[\Qabc\E]"] {
+            let err = DfdlRegex::new_xsd_pattern(bad).expect_err(bad);
+            assert_eq!(err.kind(), RegexErrorKind::DisallowedConstruct);
+        }
     }
 
     /// Verifies that the start-literal prefilter respects multi-byte UTF-8 boundaries, repeated

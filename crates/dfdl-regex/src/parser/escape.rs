@@ -72,7 +72,14 @@ impl<'a> Parser<'a> {
         };
 
         // Handle '\Q...\E' before other escapes so all enclosed characters remain literal.
+        // Reject under XSD 1.0 Appendix F where `\Q...\E` is not part of the grammar (`R2-H02`).
         if ch == 'Q' {
+            if self.flavor == super::RegexFlavor::Xsd10 {
+                return Err(RegexError::disallowed(
+                    "Quoted literals \\Q...\\E are not supported in W3C XML Schema xs:pattern facets",
+                    esc_offset,
+                ));
+            }
             return Ok(self.parse_quoted_literal_atom(flags));
         }
         // Reject ICU/Perl escapes explicitly forbidden by DFDL Section 19 Table 68.
@@ -388,6 +395,13 @@ impl<'a> Parser<'a> {
                 c
             }
             // Horizontal whitespace (\h, \H) and vertical whitespace (\v, \V).
+            // Not defined in W3C XML Schema 1.0 Part 2 Appendix F (`R2-H02`).
+            'h' | 'H' | 'v' | 'V' if self.flavor == super::RegexFlavor::Xsd10 => {
+                return Err(RegexError::disallowed(
+                    "Horizontal/vertical whitespace escapes (\\h, \\H, \\v, \\V) are not supported in W3C XML Schema xs:pattern facets",
+                    esc_offset,
+                ));
+            }
             'h' => {
                 let _ = self.next_char();
                 horizontal_space()

@@ -293,6 +293,7 @@ fn test_gate4_blob_uri_percent_decoding() {
         ok_res.is_ok(),
         "localhost + %20 file URI should pass: {ok_res:?}"
     );
+    assert_eq!(s1.as_slice(), b"test");
 
     let bad_doc = InfosetDocument::with_root(InfosetElement::simple(
         QName::local("blob"),

@@ -3340,19 +3340,12 @@ impl<'a> UnparserEngine<'a> {
                         ElementState::Nil => None,
                     };
                     if let Some(ref val) = ivc_val_opt {
-                        // Coerce string/scalar representation before checking simple-type invariants.
-                        let coerced = dfdl_kernel::shared::coercion::coerce_and_validate_ivc_value_with_positive(
-                            val,
-                            st,
-                            term.is_positive_integer(),
-                        )
-                        .unwrap_or_else(|_| val.clone());
-                        validate_unparse_value_sir(
-                            &coerced,
-                            st,
-                            self.schema,
+                        // Share coercion and domain validation with the normal simple-element path (`R2-M01`).
+                        self.coerce_and_validate_unparse_scalar(
                             term,
-                            self.schema.max_hex_binary_length_in_bytes(),
+                            &elem.name.local_name,
+                            st,
+                            val,
                         )?;
                     }
                 }
@@ -3768,6 +3761,85 @@ impl<'a> UnparserEngine<'a> {
         }
     }
 
+    /// Coerces and validates a simple-element scalar value before unparsing or during IVC checks (`R2-M01`).
+    ///
+    /// Handles `xs:decimal` scientific-notation expansion, propagates `xs:positiveInteger`
+    /// coercion/range errors instead of swallowing them (`AUD-M09`), and formats canonical
+    /// `Unparse Error` diagnostics (including signed BCD negativity wording).
+    fn coerce_and_validate_unparse_scalar(
+        &self,
+        term: &SemanticTerm,
+        elem_name: &str,
+        st: &dfdl_core::infoset::DfdlSimpleType,
+        val: &DfdlValue,
+    ) -> DFDLResult<DfdlValue> {
+        let positive_int = term.is_positive_integer();
+        // Coerce to target simple type, expanding scientific notation for `xs:decimal` strings if needed.
+        // If coercion fails, preserve the original `val` so `validate_unparse_value_sir` reports the canonical error.
+        let coerced_res =
+            dfdl_kernel::shared::coercion::coerce_and_validate_ivc_value_with_positive(
+                val,
+                st,
+                positive_int,
+            )
+            .or_else(|err| {
+                // `xs:decimal` infoset strings may arrive in scientific notation (`1.5E+2`); expand before coercing.
+                if *st == dfdl_core::infoset::DfdlSimpleType::Decimal {
+                    if let DfdlValue::String(raw) = val {
+                        if raw.contains(['e', 'E']) {
+                            let expanded =
+                                dfdl_kernel::shared::rounding::expand_exponent(raw.trim());
+                            return dfdl_kernel::shared::coercion::coerce_and_validate_ivc_value_with_positive(
+                                &DfdlValue::String(expanded),
+                                st,
+                                positive_int,
+                            );
+                        }
+                    }
+                }
+                Err(err)
+            });
+        let coerced = match coerced_res {
+            Ok(c) => c,
+            // Do not swallow `xs:positiveInteger` range/coercion errors (`AUD-M09`).
+            Err(err) if positive_int => {
+                return Err(DFDLError::new(
+                    DFDLErrorKind::Unparse,
+                    &alloc::format!(
+                        "Unparse Error: element '{}' {}",
+                        elem_name,
+                        err.message.as_str()
+                    ),
+                ));
+            }
+            Err(_) => val.clone(),
+        };
+        // Validate representation-independent domain constraints (e.g., range, BCD sign, hexBinary max length).
+        validate_unparse_value_sir(
+            &coerced,
+            st,
+            self.schema,
+            term,
+            self.schema.max_hex_binary_length_in_bytes(),
+        )
+        .map_err(|e| {
+            let msg_str = e.message.as_str();
+            let detail = msg_str.strip_prefix("Unparse Error: ").unwrap_or(msg_str);
+            // Preserve specialized diagnostic wording for negative signed-BCD values.
+            let msg = if e.code == Some(dfdl_core::error::DFDLErrorCode::BcdNegativeValue) {
+                alloc::format!(
+                    "Unparse Error: Signed {} ({} cannot be negative)",
+                    detail,
+                    elem_name
+                )
+            } else {
+                alloc::format!("Unparse Error: element '{}' {}", elem_name, detail)
+            };
+            e.with_kind_and_message(DFDLErrorKind::Unparse, msg)
+        })?;
+        Ok(coerced)
+    }
+
     /// Coerces, validates, optionally maps via `dfdlx:repType`, and serializes a simple
     /// element carrying an explicit `ElementState::Value(val)`.
     ///
@@ -3799,73 +3871,8 @@ impl<'a> UnparserEngine<'a> {
         let coerced;
         let positive_int = term.is_positive_integer();
         let val_ref = if let Some(ref st) = term.simple_type() {
-            // Coerce to target simple type, expanding scientific notation for `xs:decimal` strings if needed.
-            // If coercion fails, preserve the original `val` so `validate_unparse_value_sir` reports the canonical error.
-            let coerced_res =
-                dfdl_kernel::shared::coercion::coerce_and_validate_ivc_value_with_positive(
-                val,
-                st,
-                positive_int,
-            )
-            .or_else(|err| {
-                // `xs:decimal` infoset strings may arrive in scientific notation (`1.5E+2`); expand before coercing.
-                if *st == dfdl_core::infoset::DfdlSimpleType::Decimal {
-                    if let DfdlValue::String(raw) = val {
-                        if raw.contains(['e', 'E']) {
-                            let expanded =
-                                dfdl_kernel::shared::rounding::expand_exponent(raw.trim());
-                            return dfdl_kernel::shared::coercion::coerce_and_validate_ivc_value_with_positive(
-                                &DfdlValue::String(expanded),
-                                st,
-                                positive_int,
-                            );
-                        }
-                    }
-                }
-                Err(err)
-            });
-            coerced = match coerced_res {
-                Ok(c) => c,
-                // Do not swallow `xs:positiveInteger` range/coercion errors (`AUD-M09`).
-                Err(err) if positive_int => {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::Unparse,
-                        &alloc::format!(
-                            "Unparse Error: element '{}' {}",
-                            elem.name.local_name,
-                            err.message.as_str()
-                        ),
-                    ));
-                }
-                Err(_) => val.clone(),
-            };
-            // Validate representation-independent domain constraints (e.g., range, BCD sign, hexBinary max length).
-            validate_unparse_value_sir(
-                &coerced,
-                st,
-                self.schema,
-                term,
-                self.schema.max_hex_binary_length_in_bytes(),
-            )
-            .map_err(|e| {
-                let msg_str = e.message.as_str();
-                let detail = msg_str.strip_prefix("Unparse Error: ").unwrap_or(msg_str);
-                // Preserve specialized diagnostic wording for negative signed-BCD values.
-                let msg = if e.code == Some(dfdl_core::error::DFDLErrorCode::BcdNegativeValue) {
-                    alloc::format!(
-                        "Unparse Error: Signed {} ({} cannot be negative)",
-                        detail,
-                        elem.name.local_name
-                    )
-                } else {
-                    alloc::format!(
-                        "Unparse Error: element '{}' {}",
-                        elem.name.local_name,
-                        detail
-                    )
-                };
-                e.with_kind_and_message(DFDLErrorKind::Unparse, msg)
-            })?;
+            coerced =
+                self.coerce_and_validate_unparse_scalar(term, &elem.name.local_name, st, val)?;
             &coerced
         } else {
             val
