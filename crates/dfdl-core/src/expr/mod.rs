@@ -309,9 +309,33 @@ pub fn validate_expression_namespaces(
         return Ok(());
     }
 
-    // Propagate expression syntax errors directly instead of silently skipping validation (`SF-07`).
-    let ast = parse_expr(trimmed)?;
+    // Wrap expression syntax errors as compile-time SDEs (`SF-07`, DFDL §18).
+    let ast = parse_expr_sde(trimmed)?;
     validate_ast_namespaces(&ast, raw_expr, in_scope_namespaces)
+}
+
+/// Parses a DFDL expression string at schema-compilation time, wrapping syntax errors as
+/// `SdeKind::ExpressionSyntax` so compile-time callers emit consistent Schema Definition Errors
+/// (DFDL 1.0 §18, `SF-07`). Already-classified `SchemaDefinition` or `ImplementationLimit`
+/// errors pass through unchanged.
+pub fn parse_expr_sde(expr: &str) -> DFDLResult<ExprAst> {
+    parse_expr(expr).map_err(|e| {
+        if matches!(
+            e.kind,
+            dfdl_types::error::DFDLErrorKind::SchemaDefinition
+                | dfdl_types::error::DFDLErrorKind::ImplementationLimit
+        ) {
+            e
+        } else {
+            DFDLError::sde(
+                crate::SdeKind::ExpressionSyntax,
+                &alloc::format!(
+                    "Schema Definition Error: Invalid expression - Unable to parse expression '{}': {}",
+                    expr, e.message
+                ),
+            )
+        }
+    })
 }
 
 /// Recursively walks an `ExprAst` tree to enforce in-scope namespace bindings and static
@@ -393,7 +417,7 @@ fn validate_ast_namespaces(
                 if let Some(pred_ast) = step.predicate_ast.as_deref() {
                     validate_ast_namespaces(pred_ast, raw_expr, in_scope_namespaces)?;
                 } else if let Some(ref pred_expr) = step.predicate_expr {
-                    let pred_ast = parse_expr(pred_expr)?;
+                    let pred_ast = parse_expr_sde(pred_expr)?;
                     validate_ast_namespaces(&pred_ast, raw_expr, in_scope_namespaces)?;
                 }
             }

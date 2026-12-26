@@ -896,9 +896,7 @@ fn implicit_calendar_string_impl(
         let raw_y = ys
             .parse::<i64>()
             .map_err(|_| invalid_cal("invalid year component"))?;
-        if raw_y == 0 {
-            return Err(invalid_cal("year 0 is invalid in XML Schema dates"));
-        }
+        // Proleptic Gregorian year `0000` (1 BCE) is valid under ISO 8601 / XSD 1.1 / Daffodil.
         let y = if is_neg {
             raw_y
                 .checked_neg()

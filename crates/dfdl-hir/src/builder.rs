@@ -586,7 +586,7 @@ impl SchemaBuilder {
             if let Some(crate::ir::DfdlProp::Constant(ref c)) = calc_slot {
                 // Only promote strings wrapped in `{ ... }`; reject malformed expressions (`SF-07`).
                 if let Some(inner) = dfdl_core::expr::PropertySyntax::parse_expression_body(c)? {
-                    let ast = dfdl_core::expr::parse_expr(inner)?;
+                    let ast = dfdl_core::expr::parse_expr_sde(inner)?;
                     *calc_slot = Some(crate::ir::DfdlProp::expression(c.clone(), ast));
                 }
             }

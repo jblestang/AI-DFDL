@@ -3126,10 +3126,10 @@ fn test_category_b_no_silent_validation_fallbacks() {
         String::from("http://www.ogf.org/dfdl/dfdl-1.0/")
     )];
     let syn_err = dfdl_core::expr::validate_expression_namespaces("{ 1 + }", &ns).unwrap_err();
-    assert_eq!(syn_err.kind, DFDLErrorKind::ExpressionError);
+    assert_eq!(syn_err.kind, DFDLErrorKind::SchemaDefinition);
     assert_eq!(
         syn_err.class(),
-        ErrorClass::Expression(dfdl_core::ExprKind::Syntax)
+        ErrorClass::SchemaDefinition(SdeKind::ExpressionSyntax)
     );
 
     // SF-13: non-numeric `minLength` facet fails at compile time with `InvalidFacetRestriction`.

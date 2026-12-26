@@ -443,18 +443,43 @@ pub fn eval_ovc_for_path(ctx: &ExprContext, norm: &InfosetPath) -> DFDLResult<Op
         }
     }
     // Determine array context and 1-based occurrence index for the target OVC element.
+    // Per DFDL 1.0 §18.5.3, `dfdl:occursIndex()` refers to the nearest enclosing array element
+    // (e.g. `/ovc_08/b[2]/x` inherits `(2, true)` from enclosing array step `b[2]`).
     let (sub_occurs_index, sub_in_array) =
         if let Some(idx) = norm.last_step().and_then(|s| s.index_predicate) {
-            // Explicit `[idx]` predicate fixes both occurrence index and array mode.
+            // Explicit `[idx]` predicate on the target element fixes both occurrence index and array mode.
             (idx, true)
         } else if paths_refer_to_same_node(norm, ctx.current_path, ctx) {
             // Same-node evaluation inherits the caller's active occurrence index.
             (ctx.occurs_index, ctx.in_array_context)
         } else {
-            // Otherwise default to occurrence 1 and derive array status from schema `maxOccurs`.
-            let max_occ = term.max_occurs();
-            let is_arr = term.is_element() && (max_occ.is_none() || max_occ > Some(1));
-            (1, is_arr)
+            let mut found = (1usize, false);
+            let mut cur = norm.clone();
+            let mut is_leaf = true;
+            loop {
+                if let Some(idx) = cur.last_step().and_then(|s| s.index_predicate) {
+                    found = (idx, true);
+                    break;
+                }
+                let t_opt = if is_leaf {
+                    Some(term)
+                } else {
+                    schema.find_term_by_path(&cur)
+                };
+                if let Some(t) = t_opt {
+                    let max_occ = t.max_occurs();
+                    if t.is_element() && (max_occ.is_none() || max_occ > Some(1)) {
+                        found = (1, true);
+                        break;
+                    }
+                }
+                is_leaf = false;
+                let Some(parent) = cur.parent_path() else {
+                    break;
+                };
+                cur = parent;
+            }
+            found
         };
     // Bind target term's namespaces so relative steps inside OVC resolve in its schema scope.
     let term_ns = schema.term_namespaces(term.id);

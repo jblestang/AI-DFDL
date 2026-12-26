@@ -171,7 +171,7 @@ fn find_disallowed_ext_fn_call(
         ExprAst::Path(path) => {
             for step in path.steps() {
                 if let Some(ref pred_src) = step.predicate_expr {
-                    let pred_ast = parse_expr(pred_src)?;
+                    let pred_ast = dfdl_core::expr::parse_expr_sde(pred_src)?;
                     if let Some(hit) = find_disallowed_ext_fn_call(&pred_ast, ns_bindings, schema)?
                     {
                         return Ok(Some(hit));
@@ -228,7 +228,7 @@ fn collect_ast_variables(ast: &ExprAst, out: &mut Vec<QName>) -> DFDLResult<()> 
         ExprAst::Path(path) => {
             for step in path.steps() {
                 if let Some(ref pred_src) = step.predicate_expr {
-                    let pred_ast = parse_expr(pred_src)?;
+                    let pred_ast = dfdl_core::expr::parse_expr_sde(pred_src)?;
                     collect_ast_variables(&pred_ast, out)?;
                 }
             }
@@ -418,8 +418,8 @@ fn check_expr_vars(
         return Ok(());
     };
     // Defer malformed expression diagnostics to the dedicated expression-parsing pass.
-    // Propagate expression syntax errors directly instead of skipping validation (`SF-07`).
-    let ast = parse_expr(body)?;
+    // Wrap expression syntax errors as compile-time SDEs (`SF-07`, DFDL §18).
+    let ast = dfdl_core::expr::parse_expr_sde(body)?;
     // Format optional element context suffix once for both undeclared-prefix and undefined-var errors.
     let elem_ctx = elem_name
         .map(|n| alloc::format!(" on element '{}'", n))
@@ -1219,7 +1219,7 @@ impl SchemaCompiler<'_> {
                 if let Some(inner) =
                     dfdl_core::expr::PropertySyntax::parse(&raw_expr).as_expression()
                 {
-                    let ast = parse_expr(inner)?;
+                    let ast = dfdl_core::expr::parse_expr_sde(inner)?;
                     check_ast_for_ambiguous_steps(&ast, &multiplicity)?;
                 }
             }
