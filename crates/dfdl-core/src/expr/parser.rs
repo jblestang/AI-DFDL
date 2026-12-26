@@ -45,7 +45,7 @@ use core::str::FromStr;
 use pest::Parser;
 
 use super::path::{InfosetPath, PathAxis, PathStep, StepTarget};
-use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use crate::error::{DFDLError, DFDLResult};
 use crate::expr::ast::{BinaryOp, ExprAst, UnaryOp};
 use crate::util::try_push;
 use dfdl_infoset::value::DfdlValue;
@@ -80,8 +80,8 @@ pub const MAX_EXPR_AST_DEPTH: usize = 128;
 /// `if` keyword depth against [`MAX_EXPR_AST_DEPTH`].
 fn check_expr_input_limits(input: &str) -> DFDLResult<()> {
     if input.len() > MAX_EXPR_INPUT_BYTES {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::ImplementationLimit,
+        return Err(DFDLError::limit_static(
+            crate::LimitKind::NestingDepth,
             "Implementation Limit: DFDL expression exceeds maximum input byte length",
         ));
     }
@@ -118,8 +118,8 @@ fn check_expr_input_limits(input: &str) -> DFDLResult<()> {
         if b == b'(' && bytes.get(i.saturating_add(1)) == Some(&b':') {
             comment_depth = comment_depth.saturating_add(1);
             if comment_depth > MAX_EXPR_AST_DEPTH {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::ImplementationLimit,
+                return Err(DFDLError::limit_static(
+                    crate::LimitKind::NestingDepth,
                     "Implementation Limit: DFDL expression comment nesting depth exceeded",
                 ));
             }
@@ -144,8 +144,8 @@ fn check_expr_input_limits(input: &str) -> DFDLResult<()> {
             b'(' | b'[' => {
                 delim_depth = delim_depth.saturating_add(1);
                 if delim_depth > MAX_EXPR_AST_DEPTH {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::ImplementationLimit,
+                    return Err(DFDLError::limit_static(
+                        crate::LimitKind::NestingDepth,
                         "Implementation Limit: DFDL expression nesting depth exceeded",
                     ));
                 }
@@ -163,8 +163,8 @@ fn check_expr_input_limits(input: &str) -> DFDLResult<()> {
             b'+' | b'-' => {
                 unary_run = unary_run.saturating_add(1);
                 if unary_run > MAX_EXPR_AST_DEPTH {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::ImplementationLimit,
+                    return Err(DFDLError::limit_static(
+                        crate::LimitKind::NestingDepth,
                         "Implementation Limit: DFDL expression unary operator chain depth exceeded",
                     ));
                 }
@@ -188,8 +188,7 @@ fn check_expr_input_limits(input: &str) -> DFDLResult<()> {
                     }
                     active_if_depth = active_if_depth.saturating_add(1);
                     if active_if_depth > MAX_EXPR_AST_DEPTH {
-                        return Err(DFDLError::new_static(
-                            DFDLErrorKind::ImplementationLimit,
+                        return Err(DFDLError::limit_static(crate::LimitKind::NestingDepth,
                             "Implementation Limit: DFDL expression conditional nesting depth exceeded",
                         ));
                     }
@@ -210,8 +209,8 @@ fn check_expr_input_limits(input: &str) -> DFDLResult<()> {
 #[inline]
 fn check_ast_depth(depth: usize) -> DFDLResult<()> {
     if depth > MAX_EXPR_AST_DEPTH {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::ImplementationLimit,
+        return Err(DFDLError::limit_static(
+            crate::LimitKind::NestingDepth,
             "Implementation Limit: DFDL expression AST recursion depth exceeded",
         ));
     }
@@ -221,19 +220,19 @@ fn check_ast_depth(depth: usize) -> DFDLResult<()> {
 /// Maps a Pest parsing error to `DFDLError`, elevating call-limit exhaustion to `ImplementationLimit`.
 fn map_pest_error(e: pest::error::Error<Rule>, trimmed: &str, is_expr: bool) -> DFDLError {
     if is_expr && (trimmed.contains("/text()") || trimmed == "text()") {
-        return DFDLError::new_static(
-            DFDLErrorKind::SchemaDefinition,
+        return DFDLError::sde_static(
+            crate::SdeKind::ExpressionSyntax,
             "Schema Definition Error: Use of text() is unsupported",
         );
     }
     let msg = alloc::format!("Pest parse error: {}", e);
     if msg.contains("call limit") {
-        return DFDLError::new_static(
-            DFDLErrorKind::ImplementationLimit,
+        return DFDLError::limit_static(
+            crate::LimitKind::ExpressionWork,
             "Implementation Limit: DFDL expression exceeded Pest call limit",
         );
     }
-    DFDLError::new(DFDLErrorKind::ExpressionError, &msg)
+    DFDLError::expr(crate::ExprKind::Syntax, &msg)
 }
 
 /// Compiles a DFDL expression string into an `ExprAst`.
@@ -267,8 +266,8 @@ pub fn parse_expr(input: &str) -> DFDLResult<ExprAst> {
     // Strip surrounding whitespace; empty expression bodies are invalid per DFDL §18.3.
     let trimmed = input.trim();
     if trimmed.is_empty() {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::ExpressionError,
+        return Err(DFDLError::expr_static(
+            crate::ExprKind::Syntax,
             "Empty DFDL expression body",
         ));
     }
@@ -287,8 +286,8 @@ pub fn parse_expr(input: &str) -> DFDLResult<ExprAst> {
         .next()
         .and_then(|p| p.into_inner().next())
         .ok_or_else(|| {
-            DFDLError::new_static(
-                DFDLErrorKind::ExpressionError,
+            DFDLError::expr_static(
+                crate::ExprKind::Syntax,
                 "Failed to extract root expression AST node",
             )
         })?;
@@ -332,8 +331,8 @@ fn build_expr_at(pair: pest::iterators::Pair<Rule>, depth: usize) -> DFDLResult<
         // Transparent wrapper rules: descend into the single child expression node.
         Rule::expression | Rule::expr => {
             let Some(inner) = pair.into_inner().next() else {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::ExpressionError,
+                return Err(DFDLError::expr_static(
+                    crate::ExprKind::Syntax,
                     "Empty expression node",
                 ));
             };
@@ -349,16 +348,14 @@ fn build_expr_at(pair: pest::iterators::Pair<Rule>, depth: usize) -> DFDLResult<
         Rule::comparison => build_binary_chain(pair, next_depth, |op_str| {
             match op_str {
                 // Reject general equality operators `=` and `!=` in favor of `eq` and `ne`.
-                "=" | "!=" => Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                "=" | "!=" => Err(DFDLError::sde(crate::SdeKind::ExpressionSyntax,
                     &alloc::format!(
                         "Schema Definition Error: Unsupported operation: General comparison operator '{}' is not supported in DFDL expressions; use value comparison operator ('eq' or 'ne') instead",
                         op_str
                     ),
                 )),
                 // Reject general ordering operators `<`, `<=`, `>`, `>=` in favor of `lt`, `le`, `gt`, `ge`.
-                "<=" | ">=" | "<" | ">" => Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                "<=" | ">=" | "<" | ">" => Err(DFDLError::sde(crate::SdeKind::ExpressionSyntax,
                     &alloc::format!(
                         "Schema Definition Error: Unsupported operation: General comparison operator '{}' is not supported in DFDL expressions; use value comparison operator ('lt', 'le', 'gt', 'ge') instead",
                         op_str
@@ -372,8 +369,7 @@ fn build_expr_at(pair: pest::iterators::Pair<Rule>, depth: usize) -> DFDLResult<
                 "ge" => Ok(BinaryOp::Ge),
                 "gt" => Ok(BinaryOp::Gt),
                 // Defensive guard if grammar introduces an unmapped comparison token.
-                other => Err(DFDLError::new(
-                    DFDLErrorKind::ExpressionError,
+                other => Err(DFDLError::expr(crate::ExprKind::Syntax,
                     &alloc::format!("Unknown comparison operator '{}'", other),
                 )),
             }
@@ -409,7 +405,7 @@ fn build_expr_at(pair: pest::iterators::Pair<Rule>, depth: usize) -> DFDLResult<
                 pair.as_rule(),
                 pair.as_str()
             );
-            Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg))
+            Err(DFDLError::expr(crate::ExprKind::Syntax, &msg))
         }
     }
 }
@@ -447,8 +443,8 @@ fn build_if_expr(pair: pest::iterators::Pair<Rule>, depth: usize) -> DFDLResult<
     let (Some(cond_pair), Some(then_pair), Some(else_pair)) =
         (inner.next(), inner.next(), inner.next())
     else {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::ExpressionError,
+        return Err(DFDLError::expr_static(
+            crate::ExprKind::Syntax,
             "Incomplete if-then-else expression",
         ));
     };
@@ -502,8 +498,8 @@ where
     // Extract the mandatory initial left-hand operand.
     let mut inner = pair.into_inner();
     let Some(first_pair) = inner.next() else {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::ExpressionError,
+        return Err(DFDLError::expr_static(
+            crate::ExprKind::Syntax,
             "Missing left operand in binary expression",
         ));
     };
@@ -513,8 +509,8 @@ where
     while let Some(op_pair) = inner.next() {
         let op = map_op(op_pair.as_str())?;
         let Some(right_pair) = inner.next() else {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::ExpressionError,
+            return Err(DFDLError::expr_static(
+                crate::ExprKind::Syntax,
                 "Missing right operand in binary expression",
             ));
         };
@@ -558,8 +554,8 @@ fn build_unary(pair: pest::iterators::Pair<Rule>, depth: usize) -> DFDLResult<Ex
     // Inspect the leading child to distinguish a prefix `unary_op` from a bare `primary`.
     let mut inner = pair.into_inner();
     let Some(first) = inner.next() else {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::ExpressionError,
+        return Err(DFDLError::expr_static(
+            crate::ExprKind::Syntax,
             "Empty unary expression pair",
         ));
     };
@@ -571,8 +567,8 @@ fn build_unary(pair: pest::iterators::Pair<Rule>, depth: usize) -> DFDLResult<Ex
             _ => UnaryOp::Negate,
         };
         let Some(next_pair) = inner.next() else {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::ExpressionError,
+            return Err(DFDLError::expr_static(
+                crate::ExprKind::Syntax,
                 "Missing operand for unary operator",
             ));
         };
@@ -606,8 +602,8 @@ fn build_primary(pair: pest::iterators::Pair<Rule>, depth: usize) -> DFDLResult<
     check_ast_depth(depth)?;
     // Extract the single matched primary alternative (parentheses are silent in Pest).
     let Some(inner_pair) = pair.into_inner().next() else {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::ExpressionError,
+        return Err(DFDLError::expr_static(
+            crate::ExprKind::Syntax,
             "Empty primary node",
         ));
     };
@@ -706,8 +702,8 @@ fn qname_from_pest_pair(pair: pest::iterators::Pair<Rule>) -> Option<QName> {
 fn build_literal(pair: pest::iterators::Pair<Rule>) -> DFDLResult<ExprAst> {
     // Unwrap the concrete literal sub-rule (`int_literal`, `decimal_literal`, `double_literal`, or `string_literal`).
     let Some(child) = pair.into_inner().next() else {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::ExpressionError,
+        return Err(DFDLError::expr_static(
+            crate::ExprKind::Syntax,
             "Empty literal node",
         ));
     };
@@ -740,7 +736,7 @@ fn build_literal(pair: pest::iterators::Pair<Rule>) -> DFDLResult<ExprAst> {
         // Reject unexpected child rule kinds cleanly.
         _ => {
             let msg = alloc::format!("Unknown literal rule: {}", child.as_str());
-            Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg))
+            Err(DFDLError::expr(crate::ExprKind::Syntax, &msg))
         }
     }
 }
@@ -801,8 +797,8 @@ fn build_fn_call(pair: pest::iterators::Pair<Rule>, depth: usize) -> DFDLResult<
     let mut inner = pair.into_inner();
     // First inner pair is always `Rule::fn_name`.
     let Some(fn_name_pair) = inner.next() else {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::ExpressionError,
+        return Err(DFDLError::expr_static(
+            crate::ExprKind::Syntax,
             "Missing function name",
         ));
     };
@@ -857,7 +853,7 @@ pub fn parse_path(path_str: &str) -> DFDLResult<InfosetPath> {
     let pair = pairs
         .next()
         .and_then(|p| p.into_inner().find(|inner| inner.as_rule() == Rule::path))
-        .ok_or_else(|| DFDLError::new_static(DFDLErrorKind::ExpressionError, "Empty path pair"))?;
+        .ok_or_else(|| DFDLError::expr_static(crate::ExprKind::Syntax, "Empty path pair"))?;
     parse_path_from_pair_at(pair, 0)
 }
 
@@ -929,7 +925,7 @@ fn parse_path_from_pair_at(
                         "child::" => axis = PathAxis::Child,
                         "@" | "attribute::" => {
                             let msg = "Schema Definition Error: The 'attribute' axis is an unsupported axis in path expression.";
-                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, msg));
+                            return Err(DFDLError::sde(crate::SdeKind::ExpressionSyntax, msg));
                         }
                         other => {
                             let axis_name = other.strip_suffix("::").unwrap_or(other);
@@ -937,7 +933,7 @@ fn parse_path_from_pair_at(
                                 "Schema Definition Error: Unsupported axis '{}' in path expression.",
                                 axis_name
                             );
-                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                            return Err(DFDLError::sde(crate::SdeKind::ExpressionSyntax, &msg));
                         }
                     },
                     // Classify the node test following any axis specifier.
@@ -950,24 +946,24 @@ fn parse_path_from_pair_at(
                                 // KindTest `node()` is excluded from the DFDL §23.2 XPath 2.0 subset.
                                 Rule::node_test => {
                                     let msg = "Schema Definition Error: Node kind test 'node()' is unsupported in DFDL Expression Syntax.";
-                                    return Err(DFDLError::new(
-                                        DFDLErrorKind::SchemaDefinition,
+                                    return Err(DFDLError::sde(
+                                        crate::SdeKind::ExpressionSyntax,
                                         msg,
                                     ));
                                 }
                                 // Bare `*` wildcard is forbidden in DFDL §18.4 path expressions.
                                 Rule::wildcard_step => {
                                     let msg = "Schema Definition Error: Wildcard '*' is unsupported in DFDL Expression Syntax.";
-                                    return Err(DFDLError::new(
-                                        DFDLErrorKind::SchemaDefinition,
+                                    return Err(DFDLError::sde(
+                                        crate::SdeKind::ExpressionSyntax,
                                         msg,
                                     ));
                                 }
                                 // Variables (`$x`) cannot appear as path steps in DFDL expressions.
                                 Rule::var_step => {
                                     let msg = "Schema Definition Error: Variables cannot be used in path expressions.";
-                                    return Err(DFDLError::new(
-                                        DFDLErrorKind::SchemaDefinition,
+                                    return Err(DFDLError::sde(
+                                        crate::SdeKind::ExpressionSyntax,
                                         msg,
                                     ));
                                 }
@@ -995,8 +991,8 @@ fn parse_path_from_pair_at(
                                     // Also reject namespace-qualified wildcards such as `ns:*`.
                                     if local == "*" {
                                         let msg = "Schema Definition Error: Wildcard '*' is unsupported in DFDL Expression Syntax.";
-                                        return Err(DFDLError::new(
-                                            DFDLErrorKind::SchemaDefinition,
+                                        return Err(DFDLError::sde(
+                                            crate::SdeKind::ExpressionSyntax,
                                             msg,
                                         ));
                                     }
@@ -1021,14 +1017,13 @@ fn parse_path_from_pair_at(
                     Rule::predicate => {
                         // DFDL §18.4 permits only a single predicate per step (no `a[1][2]`).
                         if predicate_expr.is_some() || index_predicate.is_some() {
-                            return Err(DFDLError::new_static(
-                                DFDLErrorKind::SchemaDefinition,
+                            return Err(DFDLError::sde_static(crate::SdeKind::ExpressionSyntax,
                                 "Schema Definition Error: Multiple predicates on a single path step are not supported in DFDL.",
                             ));
                         }
                         let pred_pair = sub.into_inner().next().ok_or_else(|| {
-                            DFDLError::new_static(
-                                DFDLErrorKind::ExpressionError,
+                            DFDLError::expr_static(
+                                crate::ExprKind::Syntax,
                                 "Empty predicate expression",
                             )
                         })?;
@@ -1063,14 +1058,14 @@ fn parse_path_from_pair_at(
             if axis == PathAxis::Parent
                 && (target == StepTarget::ParentNode || target == StepTarget::SelfNode)
             {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde_static(
+                    crate::SdeKind::ExpressionSyntax,
                     "Schema Definition Error: Invalid abbreviated step after 'parent::' axis",
                 ));
             }
             if axis == PathAxis::SelfAxis && target == StepTarget::SelfNode {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde_static(
+                    crate::SdeKind::ExpressionSyntax,
                     "Schema Definition Error: Invalid abbreviated step after 'self::' axis",
                 ));
             }
@@ -1097,8 +1092,8 @@ fn parse_path_from_pair_at(
 
     // Reject descendant-or-self (`//`) paths per DFDL §18.4.
     if has_descendant_axis {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::SchemaDefinition,
+        return Err(DFDLError::sde_static(
+            crate::SdeKind::ExpressionSyntax,
             "Schema Definition Error: Descendant axis '//' is not supported in DFDL expressions.",
         ));
     }
@@ -1142,6 +1137,7 @@ fn build_path(pair: pest::iterators::Pair<Rule>, depth: usize) -> DFDLResult<Exp
 )]
 mod tests {
     use super::*;
+    use crate::error::DFDLErrorKind;
     use crate::expr::ast::{BinaryOp, ExprAst, UnaryOp};
     use dfdl_infoset::value::DfdlValue;
 

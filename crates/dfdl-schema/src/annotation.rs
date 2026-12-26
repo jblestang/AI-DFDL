@@ -43,7 +43,7 @@
 
 extern crate alloc;
 
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::expr::properties::{PropertyKey, PropertyNamespace};
 use dfdl_hir::properties::PropertyStore;
 use dfdl_xml::Attribute;
@@ -281,7 +281,10 @@ pub(crate) fn validate_known_property_name(
             // Accumulate error for multi-error schema reporting without aborting extraction.
             errors.push(msg);
         } else {
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(
+                dfdl_core::SdeKind::InvalidPropertyValue,
+                &msg,
+            ));
         }
     }
     Ok(())
@@ -416,7 +419,10 @@ pub fn extract_dfdl_attributes_collecting(
                 "Schema Definition Error: Value '{}' is not facet-valid with respect to enumeration '[yes, no]' for property 'documentFinalTerminatorCanBeMissing'",
                 val
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(
+                dfdl_core::SdeKind::InvalidFacetRestriction,
+                &msg,
+            ));
         }
         // `calendarTimeZone` is an XSD token/zone identifier without embedded spaces.
         if key == "calendarTimeZone" && val.contains(' ') {
@@ -428,7 +434,10 @@ pub fn extract_dfdl_attributes_collecting(
                 errs.push(msg);
                 return Ok(());
             }
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(
+                dfdl_core::SdeKind::InvalidCalendarConfig,
+                &msg,
+            ));
         }
         // Remaining enum facet checks are only enforced here during deferred schema-collection passes.
         if !defer_errors {
@@ -492,7 +501,10 @@ pub fn extract_dfdl_attributes_collecting(
                     errors.push(msg);
                     continue;
                 }
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(
+                    dfdl_core::SdeKind::InvalidAnnotationPlacement,
+                    &msg,
+                ));
             }
             // Legacy DFDL draft namespace (`7793`) allowed `assert`, `discriminator`, and `textPadChar`.
             let is_legacy_7793 = attr.name.namespace.as_deref() == Some("http://www.dfdl.org/7793");
@@ -503,8 +515,8 @@ pub fn extract_dfdl_attributes_collecting(
             }
             // DFDL §11.1: `encoding` must be a non-empty encoding name or expression.
             if local == "encoding" && attr.value.trim().is_empty() {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde_static(
+                    dfdl_core::SdeKind::ExpressionSyntax,
                     "Schema Definition Error: Property 'encoding' cannot be an empty string",
                 ));
             }
@@ -547,14 +559,17 @@ pub fn extract_dfdl_attributes_collecting(
                     errors.push(msg);
                     continue;
                 }
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(
+                    dfdl_core::SdeKind::InvalidAnnotationPlacement,
+                    &msg,
+                ));
             }
             let is_ext = local.starts_with("dfdlx:") || local.starts_with("daf:");
             validate_known_property_name(key, is_ext, errors, defer_errors)?;
             // Reject empty `encoding` values before inserting into the store.
             if key == "encoding" && attr.value.trim().is_empty() {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde_static(
+                    dfdl_core::SdeKind::InvalidPropertyValue,
                     "Schema Definition Error: Property 'encoding' cannot be an empty string",
                 ));
             }
@@ -574,7 +589,10 @@ pub fn extract_dfdl_attributes_collecting(
                     "Schema Definition Error: Attribute '{}' cannot appear in element 'xs:sequence'",
                     local
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(
+                    dfdl_core::SdeKind::InvalidPropertyValue,
+                    &msg,
+                ));
             }
             // Validate unprefixed XSD attributes against the host component's allowlist.
             if prefix.is_empty() && !is_allowed_xsd_attribute(elem_name, local) {
@@ -585,7 +603,10 @@ pub fn extract_dfdl_attributes_collecting(
                 if defer_errors {
                     errors.push(msg);
                 } else {
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(
+                        dfdl_core::SdeKind::InvalidPropertyValue,
+                        &msg,
+                    ));
                 }
             }
         } else {
@@ -599,7 +620,10 @@ pub fn extract_dfdl_attributes_collecting(
                     "Schema Definition Error: Foreign-namespace attribute '{}:{}' is not allowed on DFDL annotation element",
                     prefix, local
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(
+                    dfdl_core::SdeKind::InvalidAnnotationPlacement,
+                    &msg,
+                ));
             }
             // On DFDL annotation elements (`<dfdl:format>`, etc.), do not skip arbitrary XSD
             // attributes (`minOccurs`, `nillable`, `name`, ...); only `ref` is permitted below
@@ -607,8 +631,8 @@ pub fn extract_dfdl_attributes_collecting(
             validate_known_property_name(local, false, errors, defer_errors)?;
             // Reject empty `encoding` values on annotation elements as well.
             if local == "encoding" && attr.value.trim().is_empty() {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde_static(
+                    dfdl_core::SdeKind::InvalidPropertyValue,
                     "Schema Definition Error: Property 'encoding' cannot be an empty string",
                 ));
             }
@@ -758,15 +782,14 @@ pub(crate) fn parse_property_element(
 ) -> DFDLResult<()> {
     // `<dfdl:property>` requires a `name` attribute identifying the target DFDL property.
     let key = name_attr.ok_or_else(|| {
-        DFDLError::new_static(
-            DFDLErrorKind::SchemaDefinition,
+        DFDLError::sde_static(
+            dfdl_core::SdeKind::InvalidPropertyValue,
             "Missing 'name' attribute in <dfdl:property>",
         )
     })?;
     // Per DFDL-7-016R, `ref` cannot be written in element form as `<dfdl:property name="ref">`.
     if key == "ref" {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::SchemaDefinition,
+        return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidPropertyValue,
             "Schema Definition Error: 'ref' is not a valid value for dfdl:property name. The ref property may only be specified as an attribute or in short form (DFDL-7-016R).",
         ));
     }
@@ -779,6 +802,7 @@ pub(crate) fn parse_property_element(
 mod tests {
     use super::*;
     use alloc::borrow::Cow;
+    use dfdl_core::error::DFDLErrorKind;
     use dfdl_core::types::SourceLocation;
     use dfdl_xml::QNameRef;
 

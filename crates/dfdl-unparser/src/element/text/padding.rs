@@ -4,7 +4,7 @@ extern crate alloc;
 use alloc::string::String;
 
 use crate::UnparserEngine;
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::infoset::value::DfdlValue;
 use dfdl_kernel::shared::framing::check_raw_byte_pad_encoding;
 use dfdl_sir::semantic::{SemanticTerm, TextFormatPlan};
@@ -278,8 +278,7 @@ impl<'a> UnparserEngine<'a> {
             } else {
                 // Implicit `xs:string` length comes from `xs:maxLength` or `xs:length` facet.
                 Some(term.implicit_string_length().ok_or_else(|| {
-                    DFDLError::new_static(
-                        DFDLErrorKind::SchemaDefinition,
+                    DFDLError::sde_static(dfdl_core::SdeKind::InvalidFacetRestriction,
                         "Schema Definition Error: xs:string with dfdl:lengthKind='implicit' requires xs:length or xs:maxLength facet (DFDL-12-054R)",
                     )
                 })?)
@@ -351,8 +350,7 @@ impl<'a> UnparserEngine<'a> {
                                 || (eff_encoding.is_utf16() && utf16_width == Utf16Width::Variable);
                             if is_var_width {
                                 // Cannot infer byte width for missing variable-width characters without `padChar`.
-                                return Err(DFDLError::new(
-                                    DFDLErrorKind::Unparse,
+                                return Err(DFDLError::unparse(dfdl_core::UnparseKind::EncodingError,
                                     &alloc::format!(
                                         "Unparse Error: textPadKind is 'none' and string length ({}) is shorter than explicit character length ({})",
                                         char_count, target_len
@@ -418,8 +416,7 @@ impl<'a> UnparserEngine<'a> {
                             && term.framing.truncate_specified_length_string;
                         if !can_truncate {
                             // Fail when truncation is disallowed (nil, non-string, or property="no").
-                            return Err(DFDLError::new(
-                                DFDLErrorKind::Unparse,
+                            return Err(DFDLError::unparse(dfdl_core::UnparseKind::NilMismatch,
                                 &alloc::format!(
                                     "Unparse Error: Data length ({}) exceeds explicit length ({}) and cannot truncate (data too long, unable to truncate)",
                                     char_count,
@@ -429,8 +426,7 @@ impl<'a> UnparserEngine<'a> {
                         }
                         // Center justification cannot unambiguously choose which end to truncate.
                         if justification == TextJustification::Center {
-                            return Err(DFDLError::new(
-                                DFDLErrorKind::Unparse,
+                            return Err(DFDLError::unparse(dfdl_core::UnparseKind::General,
                                 &alloc::format!(
                                     "Unparse Error: textStringJustification is 'center' but truncateSpecifiedLengthString is 'yes', cannot truncate data length ({}) to explicit length ({})",
                                     char_count,
@@ -581,8 +577,7 @@ impl<'a> UnparserEngine<'a> {
                             && term.framing.truncate_specified_length_string;
                         if !can_truncate {
                             // Reject overflow when truncation is disabled or element is nil / non-string.
-                            return Err(DFDLError::new(
-                                DFDLErrorKind::Unparse,
+                            return Err(DFDLError::unparse(dfdl_core::UnparseKind::NilMismatch,
                                 &alloc::format!(
                                     "Unparse Error: Data length ({}) exceeds explicit length ({}) and cannot truncate (data too long, unable to truncate)",
                                     encoded.len(),
@@ -592,8 +587,7 @@ impl<'a> UnparserEngine<'a> {
                         }
                         if justification == TextJustification::Center {
                             // DFDL forbids truncating center-justified strings.
-                            return Err(DFDLError::new(
-                                DFDLErrorKind::Unparse,
+                            return Err(DFDLError::unparse(dfdl_core::UnparseKind::General,
                                 &alloc::format!(
                                     "Unparse Error: textStringJustification is 'center' but truncateSpecifiedLengthString is 'yes', cannot truncate data length ({}) to explicit length ({})",
                                     encoded.len(),

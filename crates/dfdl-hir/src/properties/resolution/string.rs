@@ -97,8 +97,8 @@ pub(super) fn resolve_string(
                 "Schema Definition Error: Invalid value '{}' for property 'truncateSpecifiedLengthString'. Must be 'yes' or 'no'.",
                 other
             );
-            return Err(dfdl_types::error::DFDLError::new(
-                dfdl_types::error::DFDLErrorKind::SchemaDefinition,
+            return Err(dfdl_types::error::DFDLError::sde(
+                dfdl_types::SdeKind::InvalidPropertyValue,
                 &msg,
             ));
         }

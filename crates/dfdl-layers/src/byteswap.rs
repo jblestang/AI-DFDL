@@ -33,7 +33,7 @@
 extern crate alloc;
 use alloc::vec::Vec;
 
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::kernel::layer::{Layer, LayerParseContext, LayerParseInput, LayerUnparseContext};
 
 /// Swaps adjacent byte pairs (16-bit word byte swap) in place.
@@ -162,8 +162,7 @@ impl Layer for ByteSwapLayer {
         ctx: &mut LayerParseContext<'_>,
     ) -> DFDLResult<LayerParseInput> {
         if raw_bytes.len() > crate::MAX_LAYER_BUFFER_LEN {
-            return Err(DFDLError::new(
-                DFDLErrorKind::ImplementationLimit,
+            return Err(DFDLError::limit(dfdl_core::LimitKind::OutOfMemory,
                 &alloc::format!(
                     "Implementation Limit: byteSwap input length {} exceeds maximum layer buffer size ({})",
                     raw_bytes.len(),
@@ -193,7 +192,7 @@ impl Layer for ByteSwapLayer {
                 word_bytes,
                 self.name()
             );
-            let mut err = DFDLError::new(DFDLErrorKind::Parse, &msg);
+            let mut err = DFDLError::parse(dfdl_core::ParseKind::LayerError, &msg);
             // Attach the Daffodil-compatible diagnostic code for odd-length 2-byte swaps.
             if self.word_size == SwapWordSize::Two {
                 err = err.with_code(dfdl_core::DFDLErrorCode::TwoByteSwapOddLength);
@@ -204,8 +203,8 @@ impl Layer for ByteSwapLayer {
         // Allocate the transformed stream buffer fallibly to respect no_std limits.
         let mut swapped = Vec::new();
         swapped.try_reserve_exact(raw_bytes.len()).map_err(|_| {
-            DFDLError::new_static(
-                DFDLErrorKind::ImplementationLimit,
+            DFDLError::limit_static(
+                dfdl_core::LimitKind::OutOfMemory,
                 "Implementation Limit: Memory allocation failed for ByteSwapLayer",
             )
         })?;
@@ -242,8 +241,7 @@ impl Layer for ByteSwapLayer {
         ctx: &mut LayerUnparseContext<'_>,
     ) -> DFDLResult<()> {
         if buffer.len() > crate::MAX_LAYER_BUFFER_LEN {
-            return Err(DFDLError::new(
-                DFDLErrorKind::ImplementationLimit,
+            return Err(DFDLError::limit(dfdl_core::LimitKind::LayerBufferLen,
                 &alloc::format!(
                     "Implementation Limit: byteSwap buffer length {} exceeds maximum layer buffer size ({})",
                     buffer.len(),
@@ -273,7 +271,7 @@ impl Layer for ByteSwapLayer {
                 word_bytes,
                 self.name()
             );
-            let mut err = DFDLError::new(DFDLErrorKind::Unparse, &msg);
+            let mut err = DFDLError::unparse(dfdl_core::UnparseKind::LayerError, &msg);
             // Attach the Daffodil-compatible diagnostic code for odd-length 2-byte swaps.
             if self.word_size == SwapWordSize::Two {
                 err = err.with_code(dfdl_core::DFDLErrorCode::TwoByteSwapOddLength);
@@ -294,6 +292,7 @@ impl Layer for ByteSwapLayer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dfdl_core::error::DFDLErrorKind;
     use dfdl_core::expr::variables::{VariableDirection, VariableMap};
     use dfdl_core::infoset::value::{DfdlSimpleType, DfdlValue};
     use dfdl_core::types::QName;

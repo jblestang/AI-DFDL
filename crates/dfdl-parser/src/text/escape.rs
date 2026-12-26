@@ -112,7 +112,7 @@ extern crate alloc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::infoset::InfosetBuilder;
 use dfdl_core::io::bitstream::BitReader;
 use dfdl_core::io::traits::ByteSource;
@@ -591,8 +591,7 @@ impl<'a> ParserEngine<'a> {
         // Enforce DFDL §13.2.1 length: exactly 1 char for escapeCharacter, 0 or 1 for escapeEscapeCharacter.
         let char_len = decoded.chars().count();
         if (!allow_empty && char_len != 1) || (allow_empty && char_len > 1) {
-            return Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidEscapeScheme,
                 &alloc::format!(
                     "Schema Definition Error: Property '{}' must evaluate to a single character, got '{}'",
                     key, decoded
@@ -858,8 +857,7 @@ impl<'a> ParserEngine<'a> {
                         // A block that reaches EOF/sub-char remainder before `escapeBlockEnd` is a parse error.
                         // Sub-byte framing requires at least `cb` bits to form another character.
                         if self.reader.available_bits() < cb {
-                            return Err(DFDLError::new_static(
-                                DFDLErrorKind::Parse,
+                            return Err(DFDLError::parse_static(dfdl_core::ParseKind::EscapeSchemeError,
                                 "Parse Error: Unclosed escape block: end of data reached before escapeBlockEnd",
                             ));
                         }
@@ -1005,8 +1003,7 @@ impl<'a> ParserEngine<'a> {
                             if self.reader.available_bits() >= cb
                                 && !self.is_at_any_active_delimiter(sep_str, term_str)
                             {
-                                return Err(DFDLError::new_static(
-                                    DFDLErrorKind::Parse,
+                                return Err(DFDLError::parse_static(dfdl_core::ParseKind::DelimiterMismatch,
                                     "Parse Error: Unexpected trailing characters after escapeBlockEnd",
                                 ));
                             }
@@ -1431,8 +1428,7 @@ impl<'a> ParserEngine<'a> {
                     loop {
                         // EOF inside an open escape block is always a parse error per DFDL §13.2.1.
                         if self.reader.is_eof() {
-                            return Err(DFDLError::new(
-                                DFDLErrorKind::Parse,
+                            return Err(DFDLError::parse(dfdl_core::ParseKind::EscapeSchemeError,
                                 "Parse Error: Unclosed escape block: end of data reached before escapeBlockEnd",
                             ));
                         }
@@ -1579,8 +1575,7 @@ impl<'a> ParserEngine<'a> {
                             if !self.reader.is_eof()
                                 && !self.is_at_any_active_delimiter(sep_str, term_str)
                             {
-                                return Err(DFDLError::new_static(
-                                    DFDLErrorKind::Parse,
+                                return Err(DFDLError::parse_static(dfdl_core::ParseKind::DelimiterMismatch,
                                     "Parse Error: Unexpected trailing characters after escapeBlockEnd",
                                 ));
                             }
@@ -1591,8 +1586,7 @@ impl<'a> ParserEngine<'a> {
                         // Require at least one full character code unit (`unit_bits`) before `escapeBlockEnd`.
                         // Trailing partial bits mean `escapeBlockEnd` can never be matched.
                         if self.reader.available_bits() < unit_bits {
-                            return Err(DFDLError::new(
-                                DFDLErrorKind::Parse,
+                            return Err(DFDLError::parse(dfdl_core::ParseKind::EscapeSchemeError,
                                 "Parse Error: Unclosed escape block: end of data reached before escapeBlockEnd",
                             ));
                         }
@@ -2072,8 +2066,7 @@ impl<'a> ParserEngine<'a> {
                 }
                 // Reaching the end of the bounded string without a closing `escapeBlockEnd` is a parse error.
                 if !found_end {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::Parse,
+                    return Err(DFDLError::parse_static(dfdl_core::ParseKind::EscapeSchemeError,
                         "Parse Error: Unclosed escape block: end of data reached before escapeBlockEnd",
                     ));
                 }
@@ -2085,8 +2078,8 @@ impl<'a> ParserEngine<'a> {
                 }
                 // Non-pad characters following `escapeBlockEnd` inside a bounded region are invalid.
                 if !inner.is_empty() {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::Parse,
+                    return Err(DFDLError::parse_static(
+                        dfdl_core::ParseKind::EscapeSchemeError,
                         "Parse Error: Unexpected trailing characters after escapeBlockEnd",
                     ));
                 }
@@ -2376,8 +2369,7 @@ fn validate_escape_delim_conflicts(
         if let Some(ch) = ch_str.chars().next() {
             for d in delims {
                 if crate::delimiters::delim_starts_with_char(&d.text, ch, d.ignore_case, encoding) {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde(dfdl_core::SdeKind::General,
                         &alloc::format!(
                             "Schema Definition Error: dfdl:terminator and dfdl:separator may not begin with the dfdl:{} '{}'",
                             key, ch_str
@@ -2433,7 +2425,10 @@ fn decode_sub_byte_with_policy(
             "Parse Error: Unmapped sub-byte code {:#x} for encoding {} with encodingErrorPolicy 'error'",
             code, encoding
         );
-        return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
+        return Err(DFDLError::parse(
+            dfdl_core::ParseKind::EscapeSchemeError,
+            &msg,
+        ));
     }
     // Under `encodingErrorPolicy="replace"`, substitute the encoding's replacement character.
     Ok(dfdl_core::encoding::decode_sub_byte_char(code, encoding))

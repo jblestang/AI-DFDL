@@ -5,7 +5,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::UnparserEngine;
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 
 impl<'a> UnparserEngine<'a> {
     /// Evaluates, entity-validates, decodes, and checks character length for an escape character property.
@@ -79,8 +79,7 @@ impl<'a> UnparserEngine<'a> {
         // DFDL §13.2.1 requires `escapeCharacter` to be exactly 1 char and `escapeEscapeCharacter` <= 1 char.
         let char_len = decoded.chars().count();
         if (!allow_empty && char_len != 1) || (allow_empty && char_len > 1) {
-            return Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidEscapeScheme,
                 &alloc::format!(
                     "Schema Definition Error: Property '{}' must evaluate to a single character, got '{}'",
                     key, decoded

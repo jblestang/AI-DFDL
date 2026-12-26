@@ -126,7 +126,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::infoset::value::DfdlSimpleType;
 use dfdl_core::types::QName;
 use dfdl_hir::properties::PropertyStore;
@@ -343,8 +343,8 @@ impl SchemaCompiler<'_> {
                     // XSD Part 1 §3.3.2 restricts `form` to `"qualified"` or `"unqualified"`.
                     if !matches!(attr.value.trim(), "qualified" | "unqualified") {
                         // Reject any unrecognized form token immediately as a Schema Definition Error.
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::SchemaDefinition,
+                        return Err(DFDLError::sde(
+                            dfdl_core::SdeKind::InvalidPropertyValue,
                             &alloc::format!(
                                 "Schema Definition Error: Invalid form '{}' on xs:element",
                                 attr.value
@@ -360,8 +360,8 @@ impl SchemaCompiler<'_> {
                     // Parsed into `usize` since negative or non-numeric bounds are invalid in XSD.
                     min_occurs = attr.value.parse::<usize>().map_err(|_| {
                         // Surface uniform Schema Definition Error for invalid occurrence integers.
-                        DFDLError::new_static(
-                            DFDLErrorKind::SchemaDefinition,
+                        DFDLError::sde_static(
+                            dfdl_core::SdeKind::InvalidPropertyValue,
                             "Invalid minOccurs attribute integer",
                         )
                     })?;
@@ -377,8 +377,8 @@ impl SchemaCompiler<'_> {
                         // Upper bound of 0 is permitted by XSD (prohibited occurrence) and handled in lowering.
                         max_occurs = Some(attr.value.parse::<usize>().map_err(|_| {
                             // Surface uniform Schema Definition Error for invalid occurrence integers.
-                            DFDLError::new_static(
-                                DFDLErrorKind::SchemaDefinition,
+                            DFDLError::sde_static(
+                                dfdl_core::SdeKind::InvalidPropertyValue,
                                 "Invalid maxOccurs attribute integer",
                             )
                         })?);
@@ -394,8 +394,7 @@ impl SchemaCompiler<'_> {
                         "false" | "0" => nillable = false,
                         // Reject invalid boolean spellings such as `"yes"` or `"TRUE"`.
                         other => {
-                            return Err(DFDLError::new(
-                                DFDLErrorKind::SchemaDefinition,
+                            return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidPropertyValue,
                                 &alloc::format!(
                                     "Schema Definition Error: Invalid boolean value '{}' for attribute 'nillable'",
                                     other
@@ -455,7 +454,10 @@ impl SchemaCompiler<'_> {
                     }
                 } else {
                     // Local particle elements fail immediately on invalid NCNames.
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(
+                        dfdl_core::SdeKind::InvalidPropertyValue,
+                        &msg,
+                    ));
                 }
             }
         }
@@ -470,8 +472,7 @@ impl SchemaCompiler<'_> {
 
         // XSD §3.3.2: `default` and `fixed` are mutually exclusive on an element declaration.
         if default_val.is_some() && fixed_val.is_some() {
-            return Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidPropertyValue,
                 &alloc::format!(
                     "Schema Definition Error: Element '{}' cannot specify both 'default' and 'fixed' attributes",
                     name_opt.as_deref().unwrap_or("")
@@ -491,8 +492,7 @@ impl SchemaCompiler<'_> {
                 || form_opt.is_some()
             {
                 // References may carry occurrence bounds and DFDL annotations, but never declaration attributes.
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidPropertyValue,
                     "Schema Definition Error: The 'name', 'type', 'nillable', 'default', 'fixed', and 'form' attributes cannot appear when 'ref' is specified on an element declaration",
                 ));
             }
@@ -506,8 +506,7 @@ impl SchemaCompiler<'_> {
 
         // Every `<xs:element>` must carry either `name` or `ref`.
         if name_opt.is_none() && ref_opt.is_none() {
-            return Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde(dfdl_core::SdeKind::General,
                 "Schema Definition Error: The 'name' attribute is required for an element declaration without 'ref'",
             ));
         }
@@ -527,8 +526,7 @@ impl SchemaCompiler<'_> {
             if let Some(ref pref) = p.prefix {
                 // Explicit prefix on `@ref` must be bound in the current XML namespace stack.
                 let Some(uri) = reader.resolve_prefix(pref) else {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde(dfdl_core::SdeKind::MalformedSchemaXml,
                         &alloc::format!(
                             "Schema Definition Error: Undeclared namespace prefix '{}' in element ref '{}'",
                             pref,
@@ -639,8 +637,7 @@ impl SchemaCompiler<'_> {
                             complex_type_has_model_group = true;
                         } else if super::is_xsd_element_name(name, xsd_prefixes) {
                             // Reject `<xs:sequence>` placed directly under `<xs:element>` without `<xs:complexType>`.
-                            return Err(DFDLError::new_static(
-                                DFDLErrorKind::SchemaDefinition,
+                            return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidPropertyValue,
                                 "Schema Definition Error: 'xs:sequence' is not allowed directly inside 'xs:element' without 'xs:complexType'",
                             ));
                         } else {
@@ -663,8 +660,7 @@ impl SchemaCompiler<'_> {
                             complex_type_has_model_group = true;
                         } else if super::is_xsd_element_name(name, xsd_prefixes) {
                             // Reject `<xs:choice>` placed directly under `<xs:element>` without `<xs:complexType>`.
-                            return Err(DFDLError::new_static(
-                                DFDLErrorKind::SchemaDefinition,
+                            return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidPropertyValue,
                                 "Schema Definition Error: 'xs:choice' is not allowed directly inside 'xs:element' without 'xs:complexType'",
                             ));
                         } else {
@@ -686,8 +682,7 @@ impl SchemaCompiler<'_> {
                             complex_type_has_model_group = true;
                         } else if super::is_xsd_element_name(name, xsd_prefixes) {
                             // Reject `<xs:group>` placed directly under `<xs:element>` without `<xs:complexType>`.
-                            return Err(DFDLError::new_static(
-                                DFDLErrorKind::SchemaDefinition,
+                            return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidPropertyValue,
                                 "Schema Definition Error: 'xs:group' is not allowed directly inside 'xs:element' without 'xs:complexType'",
                             ));
                         } else {
@@ -701,8 +696,7 @@ impl SchemaCompiler<'_> {
                             name.namespace.as_deref(),
                             name.prefix.as_deref(),
                         ) {
-                            return Err(DFDLError::new_static(
-                                DFDLErrorKind::SchemaDefinition,
+                            return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidAnnotationPlacement,
                                 "Schema Definition Error: dfdl:format annotation is not allowed on xs:element",
                             ));
                         }
@@ -804,8 +798,7 @@ impl SchemaCompiler<'_> {
                             if self.missing_property_policy
                                 == crate::MissingPropertyPolicy::StrictDfdl10
                             {
-                                return Err(DFDLError::new_static(
-                                    DFDLErrorKind::SchemaDefinition,
+                                return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidAnnotationPlacement,
                                     "Schema Definition Error: <dfdl:assert> is not allowed on xs:complexType",
                                 ));
                             }
@@ -828,8 +821,7 @@ impl SchemaCompiler<'_> {
                                 && matches!(a.value.trim(), "true" | "1")
                         }) {
                             // Reject mixed complex content immediately per DFDL 1.0 §5.3.
-                            return Err(DFDLError::new_static(
-                                DFDLErrorKind::SchemaDefinition,
+                            return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidPropertyValue,
                                 "Schema Definition Error: mixed=\"true\" is not supported on xs:complexType in DFDL",
                             ));
                         }
@@ -912,8 +904,7 @@ impl SchemaCompiler<'_> {
                     {
                         // Reject XML Schema constructs excluded from the DFDL 1.0 schema subset (§5).
                         // Includes attribute/wildcard/identity/content-model extensions that have no DFDL mapping.
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::SchemaDefinition,
+                        return Err(DFDLError::sde(dfdl_core::SdeKind::MalformedSchemaXml,
                             &alloc::format!(
                                 "Schema Definition Error: XML Schema construct 'xs:{}' is not supported in DFDL",
                                 local
@@ -998,8 +989,7 @@ impl SchemaCompiler<'_> {
         // XSD §3.3.3: an element using `ref` cannot also define an anonymous inline type.
         if ref_opt.is_some() && inline_type.is_some() {
             // Fail immediately since an element reference must inherit the target global element's type.
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidPropertyValue,
                 "Schema Definition Error: xs:element with 'ref' cannot contain an inline type definition",
             ));
         }
@@ -1086,8 +1076,7 @@ impl SchemaCompiler<'_> {
                         .any(|b| b.key == "enumeration");
                     if !has_enums {
                         // A `repType` enumeration mapping without any `<xs:enumeration>` has no mapping entries.
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::SchemaDefinition,
+                        return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidFacetRestriction,
                             "Schema Definition Error: A type with dfdlx:repType must define at least one enumeration.",
                         ));
                     }
@@ -1101,7 +1090,10 @@ impl SchemaCompiler<'_> {
                         "Schema Definition Error: A simpleType with dfdlx:repType '{}' must have an xs:restriction base. A restriction is required.",
                         rep_type_name
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(
+                        dfdl_core::SdeKind::InvalidFacetRestriction,
+                        &msg,
+                    ));
                 }
             }
             // Calculated output elements cannot simultaneously derive physical values via `dfdlx:repType`.
@@ -1110,8 +1102,7 @@ impl SchemaCompiler<'_> {
             // Reject simultaneous `outputValueCalc` and `repType` since both dictate output value derivation.
             if has_ovc && has_reptype {
                 // Computed elements have no independent representation-to-logical lookup table.
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidPropertyValue,
                     "Schema Definition Error: dfdl:outputValueCalc and dfdlx:repType cannot be defined on the same element",
                 ));
             }

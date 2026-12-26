@@ -28,7 +28,7 @@
 //! - [Apache Daffodil TDML](https://daffodil.apache.org/tdml/) (Test Data Markup Language Layer Fixtures)
 
 use super::*;
-use crate::error::{DFDLError, DFDLErrorKind};
+use crate::error::DFDLError;
 use crate::infoset::value::DfdlValue;
 
 /// Mock implementation of the Daffodil `twoByteSwap` layer for unit tests.
@@ -93,8 +93,8 @@ impl Layer for MockTwoByteSwap {
             });
         // Reject odd-length byte slices when whole-word framing is explicitly required.
         if req == Some("yes") && !raw_bytes.len().is_multiple_of(2) {
-            return Err(DFDLError::new(
-                DFDLErrorKind::Parse,
+            return Err(DFDLError::parse(
+                crate::ParseKind::LayerError,
                 "Data length is not a multiple of 2 for twoByteSwap layer",
             )
             .with_code(crate::error::DFDLErrorCode::TwoByteSwapOddLength));
@@ -143,8 +143,8 @@ impl Layer for MockTwoByteSwap {
             });
         // Reject odd-length unparsed buffers when whole-word framing is required.
         if req == Some("yes") && !buffer.len().is_multiple_of(2) {
-            return Err(DFDLError::new(
-                DFDLErrorKind::Unparse,
+            return Err(DFDLError::unparse(
+                crate::UnparseKind::LayerError,
                 "Data length is not a multiple of 2 for twoByteSwap layer",
             )
             .with_code(crate::error::DFDLErrorCode::TwoByteSwapOddLength));
@@ -230,13 +230,13 @@ impl Layer for MockBombOutLayer {
         if let Some(ref w) = bw {
             if w == "read" {
                 if bh.eq_ignore_ascii_case("RSDE") {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde(
+                        crate::SdeKind::RuntimeSde,
                         &alloc::format!("Runtime Schema Definition Error: Bombed out at {}", w),
                     ));
                 } else {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::Parse,
+                    return Err(DFDLError::parse(
+                        crate::ParseKind::InputSourceError,
                         &alloc::format!("Parse Error: Bombed out at {}", w),
                     ));
                 }
@@ -308,13 +308,13 @@ impl Layer for MockBombOutLayer {
         if let Some(ref w) = bw {
             if w == "write" {
                 if bh.eq_ignore_ascii_case("RSDE") {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde(
+                        crate::SdeKind::RuntimeSde,
                         &alloc::format!("Runtime Schema Definition Error: Bombed out at {}", w),
                     ));
                 } else {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::Unparse,
+                    return Err(DFDLError::unparse(
+                        crate::UnparseKind::General,
                         &alloc::format!("Unparse Error: Bombed out at {}", w),
                     ));
                 }
@@ -524,8 +524,8 @@ impl Layer for MockCheckDigitLayer {
             .unwrap_or(10);
         // Guard against truncated inputs that cannot cover the declared check-digit span.
         if raw.len() < layer_len {
-            return Err(DFDLError::new(
-                DFDLErrorKind::Parse,
+            return Err(DFDLError::parse(
+                crate::ParseKind::InsufficientData,
                 &alloc::format!(
                     "Parse Error: Insufficient data for checkDigit layer: expected {} bytes",
                     layer_len
@@ -595,8 +595,8 @@ impl Layer for MockIpv4Layer {
     ) -> DFDLResult<LayerParseInput> {
         // Require at least 20 bytes (standard IPv4 header without options).
         if raw.len() < 20 {
-            return Err(DFDLError::new(
-                DFDLErrorKind::Parse,
+            return Err(DFDLError::parse(
+                crate::ParseKind::LayerError,
                 "Parse Error: Insufficient data for IPv4 layer",
             ));
         }

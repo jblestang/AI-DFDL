@@ -94,8 +94,8 @@ pub(super) fn resolve_zero_arg_context_str(ctx: &ExprContext<'_>) -> DFDLResult<
         });
     }
     // Fail when a zero-argument string function is evaluated without an active context node.
-    Err(DFDLError::new_static(
-        DFDLErrorKind::ExpressionError,
+    Err(DFDLError::expr_static(
+        dfdl_types::ExprKind::NodeHasNoValue,
         "Expression Evaluation Error: 0-argument string function has no context item",
     ))
 }
@@ -152,8 +152,7 @@ macro_rules! cast_to_int {
     ($arg:expr, $type_name:expr, $target_type:ty, $variant:ident, $proc_kind:expr, $proc_pfx:expr, $is_dfdl_ns:expr) => {{
         // Formats a runtime range-violation error with `ValueOutOfRange`.
         let err = |v: &DfdlValue| {
-            DFDLError::new(
-                $proc_kind,
+            DFDLError::from_class(dfdl_types::ErrorClass::Parse(dfdl_types::ParseKind::ValueOutOfRange).project_to_kind($proc_kind),
                 &alloc::format!(
                     "{}: Cannot convert '{}' to xs:{} (value {} out of range for {})",
                     $proc_pfx, v, $type_name, v, $type_name
@@ -163,8 +162,7 @@ macro_rules! cast_to_int {
         };
         // Formats a schema-definition error for statically incompatible source types.
         let err_type = |v: &DfdlValue| {
-            DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            DFDLError::sde(dfdl_types::SdeKind::InvalidPropertyRange,
                 &alloc::format!(
                     "Schema Definition Error: Cannot convert '{}' to xs:{}",
                     v, $type_name
@@ -174,8 +172,7 @@ macro_rules! cast_to_int {
         };
         // Formats a runtime lexical/conversion error when parsing a string or decimal fails.
         let err_str = |s: &str| {
-            DFDLError::new(
-                $proc_kind,
+            DFDLError::from_class(dfdl_types::ErrorClass::Parse(dfdl_types::ParseKind::ValueOutOfRange).project_to_kind($proc_kind),
                 &alloc::format!(
                     "{}: expression evaluation error: Cannot convert '{}' from String to Long (not a valid xs:long, out of range, cannot convert to xs:{})",
                     $proc_pfx, s, $type_name
@@ -202,8 +199,7 @@ macro_rules! cast_to_int {
             DfdlValue::Float(f) => {
                 // Reject `NaN`, `+INF`, and `-INF` as out-of-range float inputs.
                 if !f.is_finite() {
-                    return Err(DFDLError::new(
-                        $proc_kind,
+                    return Err(DFDLError::from_class(dfdl_types::ErrorClass::Expression(dfdl_types::ExprKind::ValueOutOfRange).project_to_kind($proc_kind),
                         &alloc::format!(
                             "{}: Cannot convert '{}' from float to xs:{} (out of range)",
                             $proc_pfx, f, $type_name
@@ -236,8 +232,7 @@ macro_rules! cast_to_int {
             DfdlValue::Double(f) => {
                 // Reject `NaN`, `+INF`, and `-INF`.
                 if !f.is_finite() {
-                    return Err(DFDLError::new(
-                        $proc_kind,
+                    return Err(DFDLError::from_class(dfdl_types::ErrorClass::Expression(dfdl_types::ExprKind::ValueOutOfRange).project_to_kind($proc_kind),
                         &alloc::format!(
                             "{}: Cannot convert '{}' from double to xs:{} (out of range)",
                             $proc_pfx, f, $type_name
@@ -285,8 +280,7 @@ macro_rules! cast_to_int {
                         };
                         // Reject empty `'x'` or strings containing non-hexadecimal ASCII characters.
                         if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-                            return Err(DFDLError::new(
-                                $proc_kind,
+                            return Err(DFDLError::from_class(dfdl_types::ErrorClass::Expression(dfdl_types::ExprKind::ConversionFailed).project_to_kind($proc_kind),
                                 &alloc::format!(
                                     "{}: Cannot convert to type {}: For input string: \"{}\"",
                                     $proc_pfx, err_type_str, hex
@@ -296,8 +290,7 @@ macro_rules! cast_to_int {
                         }
                         // Enforce the target type's nibble limit (`2` per byte, e.g. 8 for `int`).
                         if hex.len() > max_hex {
-                            return Err(DFDLError::new(
-                                $proc_kind,
+                            return Err(DFDLError::from_class(dfdl_types::ErrorClass::Expression(dfdl_types::ExprKind::MaxHexDigitsExceeded).project_to_kind($proc_kind),
                                 &alloc::format!(
                                     "{}: dfdl:{}: '{}' violates maximum hex digits ({})",
                                     $proc_pfx, $type_name, trimmed, max_hex
@@ -307,8 +300,7 @@ macro_rules! cast_to_int {
                         }
                         // Decode unsigned hex magnitude first (handles `<= 16` nibbles in `u64`).
                         let uval = u64::from_str_radix(hex, 16).map_err(|_| {
-                            DFDLError::new(
-                                $proc_kind,
+                            DFDLError::from_class(dfdl_types::ErrorClass::Expression(dfdl_types::ExprKind::ConversionFailed).project_to_kind($proc_kind),
                                 &alloc::format!(
                                     "{}: Cannot convert to type {}: For input string: \"{}\"",
                                     $proc_pfx, err_type_str, hex
@@ -318,8 +310,7 @@ macro_rules! cast_to_int {
                         })?;
                         // Convert decoded `u64` into `$target_type`; signed MSB values overflow here.
                         uval.try_into().map_err(|_| {
-                            DFDLError::new(
-                                $proc_kind,
+                            DFDLError::from_class(dfdl_types::ErrorClass::Parse(dfdl_types::ParseKind::ValueOutOfRange).project_to_kind($proc_kind),
                                 &alloc::format!(
                                     "{}: Value {} is out of range for {} (Cannot convert to type {}: For input string: \"{}\")",
                                     $proc_pfx, uval, $type_name, err_type_str, hex
@@ -341,8 +332,7 @@ macro_rules! cast_to_int {
                 let trimmed = s.trim();
                 // Closure producing `ValueOutOfRange` when a valid decimal exceeds `$target_type`.
                 let out_of_range = || {
-                    DFDLError::new(
-                        $proc_kind,
+                    DFDLError::from_class(dfdl_types::ErrorClass::Parse(dfdl_types::ParseKind::ValueOutOfRange).project_to_kind($proc_kind),
                         &alloc::format!(
                             "{}: Value '{}' is out of range for type {}",
                             $proc_pfx,
@@ -409,8 +399,7 @@ macro_rules! cast_to_int {
                     .iter()
                     .map(|b| alloc::format!("{:02X}", b))
                     .collect();
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde(dfdl_types::SdeKind::ExpressionSyntax,
                     &alloc::format!(
                         "Schema Definition Error: dfdl:{} received an unrecognized type! 0x{} cannot be cast to dfdl:{}",
                         $type_name, hex_str, $type_name
@@ -475,8 +464,8 @@ pub(super) fn eval_hex_binary_cast(
 ) -> DFDLResult<DfdlValue> {
     // XML Schema `xs:hexBinary` permits only `xs:hexBinary` and `xs:string` inputs.
     if is_xsd && !matches!(arg, DfdlValue::HexBinary(_) | DfdlValue::String(_)) {
-        return Err(DFDLError::new(
-            DFDLErrorKind::SchemaDefinition,
+        return Err(DFDLError::sde(
+            dfdl_types::SdeKind::ExpressionSyntax,
             &format!(
                 "Schema Definition Error: xs:hexBinary cannot convert {} to xs:hexBinary",
                 arg.simple_type().display_name()
@@ -537,8 +526,11 @@ pub(super) fn eval_hex_binary_cast(
                 } else {
                     // Values outside `i64` use arbitrary-precision minimal two's-complement big-endian bytes.
                     decimal_int_to_twos_comp_be_bytes(s).ok_or_else(|| {
-                        DFDLError::new(
-                            proc_kind,
+                        DFDLError::from_class(
+                            dfdl_types::ErrorClass::Expression(
+                                dfdl_types::ExprKind::ConversionFailed,
+                            )
+                            .project_to_kind(proc_kind),
                             &format!("{}: Cannot convert '{}' to hexBinary", proc_pfx, s),
                         )
                         .with_code(dfdl_types::error::DFDLErrorCode::ConversionFailed)
@@ -548,8 +540,9 @@ pub(super) fn eval_hex_binary_cast(
             }
             // Fallback for decimals with trailing `.0` or magnitudes exceeding `i128`.
             let bytes = decimal_int_to_twos_comp_be_bytes(s).ok_or_else(|| {
-                DFDLError::new(
-                    proc_kind,
+                DFDLError::from_class(
+                    dfdl_types::ErrorClass::Expression(dfdl_types::ExprKind::ConversionFailed)
+                        .project_to_kind(proc_kind),
                     &format!("{}: Cannot convert '{}' to hexBinary", proc_pfx, s),
                 )
                 .with_code(dfdl_types::error::DFDLErrorCode::ConversionFailed)
@@ -562,8 +555,9 @@ pub(super) fn eval_hex_binary_cast(
             let clean = s.trim();
             // XML Schema `xs:hexBinary` requires an even number of hexadecimal nibbles.
             if clean.len() % 2 != 0 {
-                return Err(DFDLError::new(
-                    proc_kind,
+                return Err(DFDLError::from_class(
+                    dfdl_types::ErrorClass::Expression(dfdl_types::ExprKind::ConversionFailed)
+                        .project_to_kind(proc_kind),
                     &format!(
                         "{}: xs:hexBinary string must have an even number of characters: '{}'",
                         proc_pfx, clean
@@ -573,8 +567,9 @@ pub(super) fn eval_hex_binary_cast(
             // Validate every character is an ASCII hexadecimal digit before decoding pairs.
             for ch in clean.chars() {
                 if !ch.is_ascii_hexdigit() {
-                    return Err(DFDLError::new(
-                        proc_kind,
+                    return Err(DFDLError::from_class(
+                        dfdl_types::ErrorClass::Expression(dfdl_types::ExprKind::ConversionFailed)
+                            .project_to_kind(proc_kind),
                         &format!(
                             "{}: Hex character must be [0-9a-fA-F], found '{}'",
                             proc_pfx, ch
@@ -589,8 +584,11 @@ pub(super) fn eval_hex_binary_cast(
                 let end = i.saturating_add(2).min(clean.len());
                 if let Some(sub) = clean.get(i..end) {
                     let b = u8::from_str_radix(sub, 16).map_err(|_| {
-                        DFDLError::new(
-                            proc_kind,
+                        DFDLError::from_class(
+                            dfdl_types::ErrorClass::Expression(
+                                dfdl_types::ExprKind::ConversionFailed,
+                            )
+                            .project_to_kind(proc_kind),
                             &format!("{}: Invalid hex byte '{}'", proc_pfx, sub),
                         )
                     })?;
@@ -711,8 +709,8 @@ pub(super) fn eval_round_half_to_even(args: &[DfdlValue]) -> DFDLResult<DfdlValu
     // Validate that the first argument is present and belongs to a numeric XSD type.
     let arg0 = get_checked(args, 0)?;
     if !arg0.simple_type().is_numeric() {
-        return Err(DFDLError::new(
-            DFDLErrorKind::SchemaDefinition,
+        return Err(DFDLError::sde(
+            dfdl_types::SdeKind::ExpressionSyntax,
             &format!(
                 "Schema Definition Error: First argument must be of numeric type but was {}",
                 arg0.simple_type().display_name()
@@ -740,8 +738,7 @@ pub(super) fn eval_round_half_to_even(args: &[DfdlValue]) -> DFDLResult<DfdlValu
             let trimmed = s.trim();
             // Reject malformed decimal strings.
             let Some((neg, int_part, frac_part)) = parse_decimal_lexical(trimmed) else {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde(dfdl_types::SdeKind::MalformedSchemaXml,
                     &format!(
                         "Schema Definition Error: Precision argument to fn:round-half-to-even must be an integer, got '{}'",
                         s
@@ -750,8 +747,7 @@ pub(super) fn eval_round_half_to_even(args: &[DfdlValue]) -> DFDLResult<DfdlValu
             };
             // Reject non-zero fractional digits (e.g., `1.5` is invalid as a precision).
             if frac_part.bytes().any(|b| b != b'0') {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde(dfdl_types::SdeKind::ExpressionSyntax,
                     &format!(
                         "Schema Definition Error: Precision argument to fn:round-half-to-even must be an integer, got '{}'",
                         s
@@ -772,8 +768,7 @@ pub(super) fn eval_round_half_to_even(args: &[DfdlValue]) -> DFDLResult<DfdlValu
         }
         // Any non-integer precision type (float, double, string, boolean, etc.) is rejected.
         Some(other) => {
-            return Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde(dfdl_types::SdeKind::IncompatiblePropertyForType,
                 &format!(
                     "Schema Definition Error: Precision argument to fn:round-half-to-even must be an integer, got {}",
                     other.simple_type().display_name()

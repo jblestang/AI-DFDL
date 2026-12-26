@@ -953,8 +953,8 @@ impl<'a> UnparserEngine<'a> {
             .extended_framing(self.schema)
             .and_then(|fe| fe.occurs_stop_value.as_deref())
         else {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::Unparse,
+            return Err(DFDLError::unparse_static(
+                dfdl_core::UnparseKind::General,
                 "Unparse Error: occursCountKind='stopValue' requires dfdl:occursStopValue",
             ));
         };
@@ -985,8 +985,8 @@ impl<'a> UnparserEngine<'a> {
                         positive_int,
                     )
                     .ok_or_else(|| {
-                        DFDLError::new(
-                            DFDLErrorKind::Unparse,
+                        DFDLError::unparse(
+                            dfdl_core::UnparseKind::InvalidBooleanLexical,
                             &alloc::format!(
                                 "Unparse Error: Invalid dfdl:occursStopValue '{}' for {:?}",
                                 first_tok,
@@ -1061,8 +1061,8 @@ impl<'a> UnparserEngine<'a> {
                         positive_int,
                     )
                     .ok_or_else(|| {
-                        DFDLError::new(
-                            DFDLErrorKind::Unparse,
+                        DFDLError::unparse(
+                            dfdl_core::UnparseKind::ConversionFailed,
                             &alloc::format!(
                                 "Unparse Error: Invalid dfdl:occursStopValue '{}' for {:?}",
                                 first_tok,

@@ -143,7 +143,7 @@
 
 use alloc::collections::BTreeSet;
 
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::expr::PropertyKey;
 use dfdl_core::infoset::value::DfdlSimpleType;
 use dfdl_core::types::QName;
@@ -431,7 +431,10 @@ impl SchemaCompiler<'_> {
                         pfx,
                         rep_type_str
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(
+                        dfdl_core::SdeKind::InvalidPropertyValue,
+                        &msg,
+                    ));
                 }
                 resolved
             } else {
@@ -515,7 +518,7 @@ impl SchemaCompiler<'_> {
                             "Schema Definition Error: Circular dfdlx:repType simpleType chain detected involving '{}'",
                             next_qname.local_name
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        return Err(DFDLError::sde(dfdl_core::SdeKind::CircularReference, &msg));
                     }
                     // Look up the base simpleType by `(next_ns, local_name)`, falling back to local
                     // lookup only when the QName is unprefixed.
@@ -549,7 +552,10 @@ impl SchemaCompiler<'_> {
                             "Schema Definition Error: Unresolved base simpleType '{}' in dfdlx:repType '{}'",
                             next_qname.local_name, rep_type_str
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        return Err(DFDLError::sde(
+                            dfdl_core::SdeKind::InvalidFacetRestriction,
+                            &msg,
+                        ));
                     }
                 }
                 // Expand any `dfdl:ref` named format references collected along the `repType` chain
@@ -593,7 +599,10 @@ impl SchemaCompiler<'_> {
                             "Schema Definition Error: dfdlx:repType '{}' must be derived from xs:integer, not {}",
                             rep_type_str, actual_name
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        return Err(DFDLError::sde(
+                            dfdl_core::SdeKind::InvalidPropertyValue,
+                            &msg,
+                        ));
                     }
                     // Record the underlying representation primitive type for runtime encoding/decoding.
                     resolved_props.ext_mut().rep_simple_type = Some(*st);
@@ -605,7 +614,10 @@ impl SchemaCompiler<'_> {
                         "Schema Definition Error: enumerations must define dfdlx:repValues or dfdlx:repValueRanges when dfdlx:repType '{}' is defined",
                         needs_rep
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(
+                        dfdl_core::SdeKind::InvalidPropertyValue,
+                        &msg,
+                    ));
                 }
                 // Resolve the `repType`'s raw PropertyStore under the element's structural parent
                 // context so inherited defaults (encoding, byteOrder, etc.) match element scope
@@ -696,14 +708,20 @@ impl SchemaCompiler<'_> {
                         "Schema Definition Error: dfdlx:repType '{}' cannot be a primitive type (must be a named simpleType)",
                         rep_type_str
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(
+                        dfdl_core::SdeKind::InvalidPropertyValue,
+                        &msg,
+                    ));
                 }
                 // Neither a built-in primitive nor a declared named `simpleType` matched.
                 let msg = alloc::format!(
                     "Schema Definition Error: Unresolved dfdlx:repType '{}'",
                     rep_type_str
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(
+                    dfdl_core::SdeKind::UnresolvedComponent,
+                    &msg,
+                ));
             }
         }
         Ok(())
@@ -925,7 +943,10 @@ impl SchemaCompiler<'_> {
                         "Schema Definition Error: Property dfdl:{} is not defined.",
                         name
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(
+                        dfdl_core::SdeKind::InvalidPropertyValue,
+                        &msg,
+                    ));
                 }
                 // Otherwise emit a non-fatal warning when only `warn_*` is enabled.
                 if warn_on && !defined {
@@ -1200,7 +1221,10 @@ fn validate_prefixed_and_implicit_lengths(
                 "Schema Definition Error: Unparsing dfdl:lengthKind='prefixed' with dfdl:lengthUnits='characters' and a variable-width encoding ({}) is not supported for complex types",
                 resolved_props.encoding
             );
-        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+        return Err(DFDLError::sde(
+            dfdl_core::SdeKind::InvalidPropertyValue,
+            &msg,
+        ));
     }
 
     // DFDL §12.3: binary simple elements (excluding `xs:hexBinary`) cannot use
@@ -1218,7 +1242,10 @@ fn validate_prefixed_and_implicit_lengths(
                 "Schema Definition Error: The dfdl:lengthUnits property cannot be 'characters' when dfdl:representation is 'binary' for element '{}'",
                 elem.name.local_name
             );
-        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+        return Err(DFDLError::sde(
+            dfdl_core::SdeKind::InvalidPropertyValue,
+            &msg,
+        ));
     }
 
     // DFDL §12.3.2: validate `lengthKind="implicit"` for physical (non-`inputValueCalc`) simple types
@@ -1323,7 +1350,10 @@ fn validate_prefixed_and_implicit_lengths(
                                     resolved_props.encoding,
                                     elem.name.local_name
                                 );
-                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                            return Err(DFDLError::sde(
+                                dfdl_core::SdeKind::InvalidPropertyValue,
+                                &msg,
+                            ));
                         }
                         // For physical `xs:string` with `lengthKind="implicit"`:
                         // - Fixed length (`xs:length` or `minLength == maxLength`) is always allowed.
@@ -1357,7 +1387,10 @@ fn validate_prefixed_and_implicit_lengths(
                             type_name,
                             elem.name.local_name
                         );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(
+                        dfdl_core::SdeKind::InvalidPropertyValue,
+                        &msg,
+                    ));
                 }
             } else if resolved_props.representation == dfdl_sir::types::Representation::Binary
                 && matches!(st, dfdl_core::infoset::DfdlSimpleType::HexBinary)
@@ -1406,7 +1439,10 @@ fn validate_prefixed_and_implicit_lengths(
                             "Schema Definition Error: Length of binary data 'hexBinary' cannot be determined implicitly on element '{}'",
                             elem.name.local_name
                         );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(
+                        dfdl_core::SdeKind::InvalidPropertyValue,
+                        &msg,
+                    ));
                 }
             } else if resolved_props.representation == dfdl_sir::types::Representation::Binary
                 && matches!(
@@ -1425,7 +1461,10 @@ fn validate_prefixed_and_implicit_lengths(
                         "Schema Definition Error: Length of binary data '{}' cannot be determined implicitly.",
                         type_name
                     );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(
+                    dfdl_core::SdeKind::InvalidPropertyValue,
+                    &msg,
+                ));
             }
         }
     }

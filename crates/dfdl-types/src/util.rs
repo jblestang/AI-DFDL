@@ -34,7 +34,7 @@
 extern crate alloc;
 use alloc::vec::Vec;
 
-use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use crate::error::{DFDLError, DFDLResult};
 
 /// Safely attempts to index a slice without panicking.
 ///
@@ -69,8 +69,8 @@ use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 pub fn get_checked<T>(slice: &[T], index: usize) -> DFDLResult<&T> {
     // Use `slice::get` to avoid panic on out-of-bounds indexing and convert `None` into a parse error.
     slice.get(index).ok_or_else(|| {
-        DFDLError::new(
-            DFDLErrorKind::Parse,
+        DFDLError::parse(
+            crate::ParseKind::ArrayIndexOutOfRange,
             "Index out of bounds in safe slice lookup",
         )
     })
@@ -111,16 +111,16 @@ pub fn get_checked<T>(slice: &[T], index: usize) -> DFDLResult<&T> {
 pub fn get_slice_checked<T>(slice: &[T], start: usize, len: usize) -> DFDLResult<&[T]> {
     // Compute the exclusive end index with checked addition to prevent silent `usize` wrap-around.
     let end = start.checked_add(len).ok_or_else(|| {
-        DFDLError::new(
-            DFDLErrorKind::ImplementationLimit,
+        DFDLError::limit(
+            crate::LimitKind::General,
             "Integer overflow calculating slice range",
         )
     })?;
 
     // Borrow the bounded range via `slice::get`, translating out-of-range spans into `Parse` errors.
     slice.get(start..end).ok_or_else(|| {
-        DFDLError::new(
-            DFDLErrorKind::Parse,
+        DFDLError::parse(
+            crate::ParseKind::ValueOutOfRange,
             "Requested slice range exceeds buffer length",
         )
     })
@@ -152,8 +152,8 @@ pub fn get_slice_checked<T>(slice: &[T], start: usize, len: usize) -> DFDLResult
 pub fn try_push<T>(vec: &mut Vec<T>, item: T) -> DFDLResult<()> {
     // Reserve space for one element fallibly first so the subsequent `push` cannot panic on OOM.
     vec.try_reserve(1).map_err(|_| {
-        DFDLError::new(
-            DFDLErrorKind::ImplementationLimit,
+        DFDLError::limit(
+            crate::LimitKind::OutOfMemory,
             "Allocation failure pushing element into vector",
         )
     })?;
@@ -187,8 +187,8 @@ pub fn try_push<T>(vec: &mut Vec<T>, item: T) -> DFDLResult<()> {
 pub fn try_extend_from_slice<T: Clone>(vec: &mut Vec<T>, items: &[T]) -> DFDLResult<()> {
     // Reserve the full slice length upfront so `extend_from_slice` performs zero further reallocations.
     vec.try_reserve(items.len()).map_err(|_| {
-        DFDLError::new(
-            DFDLErrorKind::ImplementationLimit,
+        DFDLError::limit(
+            crate::LimitKind::OutOfMemory,
             "Allocation failure extending vector from slice",
         )
     })?;
@@ -222,8 +222,8 @@ pub const fn checked_add_usize(a: usize, b: usize) -> DFDLResult<usize> {
     // Delegate to `usize::checked_add` and map overflow to a zero-allocation static `DFDLError`.
     match a.checked_add(b) {
         Some(val) => Ok(val),
-        None => Err(DFDLError::new_static(
-            DFDLErrorKind::Parse,
+        None => Err(DFDLError::parse_static(
+            crate::ParseKind::ValueOutOfRange,
             "Integer overflow in addition",
         )),
     }
@@ -255,8 +255,8 @@ pub const fn checked_mul_usize(a: usize, b: usize) -> DFDLResult<usize> {
     // Delegate to `usize::checked_mul` and emit a static parse error on overflow.
     match a.checked_mul(b) {
         Some(val) => Ok(val),
-        None => Err(DFDLError::new_static(
-            DFDLErrorKind::Parse,
+        None => Err(DFDLError::parse_static(
+            crate::ParseKind::ValueOutOfRange,
             "Integer overflow in multiplication",
         )),
     }
@@ -287,8 +287,8 @@ pub const fn checked_div_usize(a: usize, b: usize) -> DFDLResult<usize> {
     // Guard against divisor == 0 with `checked_div` and return a static `DFDLError`.
     match a.checked_div(b) {
         Some(val) => Ok(val),
-        None => Err(DFDLError::new_static(
-            DFDLErrorKind::Parse,
+        None => Err(DFDLError::parse_static(
+            crate::ParseKind::IntegerDivByZero,
             "Division by zero in integer arithmetic",
         )),
     }

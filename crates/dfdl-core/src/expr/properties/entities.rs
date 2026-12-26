@@ -33,7 +33,7 @@
 extern crate alloc;
 use alloc::string::String;
 
-use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use crate::error::{DFDLError, DFDLResult};
 
 /// Validates whether a DFDL regular expression pattern is syntactically sound under Section 19.
 ///
@@ -439,7 +439,7 @@ fn validate_dfdl_property_entities_evaluated_inner(
             "Schema Definition Error: The string ({}) must not contain any whitespace in property '{}' or escapeScheme. Use DFDL Entities for whitespace characters. (Value is not facet-valid with respect to NonEmptyStringLiteral)",
             value, key
         );
-        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+        return Err(DFDLError::sde(crate::SdeKind::InvalidEscapeScheme, &msg));
     }
     // Reject raw ASCII C0 control bytes (< 0x20) other than XML-permitted `\t`, `\r`, `\n`.
     if literal
@@ -456,7 +456,7 @@ fn validate_dfdl_property_entities_evaluated_inner(
                 "Schema Definition Error: Control character (0x{:02X}) not allowed directly in property '{}'. Use DFDL entities.",
                 b, key
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(crate::SdeKind::ExpressionSyntax, &msg));
         }
     }
     let norm_key = key.trim_start_matches("dfdl:");
@@ -480,7 +480,7 @@ fn validate_dfdl_property_entities_evaluated_inner(
             "Schema Definition Error: Invalid DFDL Entity (%{};) found in \"{}\" (property '{}')",
             entity, token_ctx, key
         );
-        DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg)
+        DFDLError::sde(crate::SdeKind::ExpressionSyntax, &msg)
     };
     // Track byte offset across parsed tokens so errors can isolate the offending token.
     let mut byte_cursor = 0usize;
@@ -505,7 +505,7 @@ fn validate_dfdl_property_entities_evaluated_inner(
                         key,
                         entity
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(crate::SdeKind::ExpressionSyntax, &msg));
                 }
                 // `textStandardZeroRep` allows `%ES;` / `%WSP*;` in DFDL, but forbids `%NL;`.
                 if norm_key == "textStandardZeroRep" && entity == "NL" {
@@ -514,12 +514,12 @@ fn validate_dfdl_property_entities_evaluated_inner(
                         key,
                         entity
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(crate::SdeKind::ExpressionSyntax, &msg));
                 }
                 // `dfdl:separator` cannot match an empty string via `%ES;` (DFDL §12.2).
                 if norm_key == "separator" && entity == "ES" {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde_static(
+                        crate::SdeKind::ExpressionSyntax,
                         "Schema Definition Error: Separator contains disallowed %ES;",
                     ));
                 }
@@ -560,7 +560,7 @@ fn validate_dfdl_property_entities_evaluated_inner(
                         "Schema Definition Error: DFDL Byte Entity (%{};) is not allowed in property '{}'",
                         raw_body, key
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(crate::SdeKind::ExpressionSyntax, &msg));
                 }
             }
             super::entity_parser::RawEntityToken::DanglingPercent { offset } => {
@@ -581,7 +581,10 @@ fn validate_dfdl_property_entities_evaluated_inner(
                     "Schema Definition Error: Invalid DFDL Entity (%) found in property '{}' ({}) (use %% for literal percent)",
                     key, bad_tok
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(
+                    crate::SdeKind::EmptyNonEmptyStringLiteral,
+                    &msg,
+                ));
             }
         }
     }
@@ -604,7 +607,7 @@ fn validate_dfdl_property_entities_evaluated_inner(
                 "Schema Definition Error: Raw byte entities (%#rXX;) cannot be mixed with other characters or entities in a DFDL string literal: '{}' (property '{}')",
                 tok, key
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(crate::SdeKind::ExpressionSyntax, &msg));
         }
     }
     // Reject `dfdl:separator` alternatives that match zero characters (e.g., standalone `%WSP*;`).
@@ -613,8 +616,8 @@ fn validate_dfdl_property_entities_evaluated_inner(
             .split_whitespace()
             .any(super::entity_parser::is_empty_matching_delim_token)
     {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::SchemaDefinition,
+        return Err(DFDLError::sde_static(
+            crate::SdeKind::EmptyNonEmptyStringLiteral,
             "Schema Definition Error: Separator contains disallowed standalone %WSP*;",
         ));
     }
@@ -627,7 +630,10 @@ fn validate_dfdl_property_entities_evaluated_inner(
                     "Schema Definition Error: Length of string must be exactly 1 character for each item of property '{}', got '{}'",
                     key, item
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(
+                    crate::SdeKind::EmptyNonEmptyStringLiteral,
+                    &msg,
+                ));
             }
         }
     }
@@ -648,7 +654,10 @@ fn validate_dfdl_property_entities_evaluated_inner(
                 "Schema Definition Error: Length of string must be exactly 1 character for {} ({}), got '{}'",
                 key, reason, value
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(
+                crate::SdeKind::IncompatiblePropertyForType,
+                &msg,
+            ));
         }
     }
     Ok(())
@@ -835,16 +844,14 @@ pub fn validate_decode_dfdl_entities(val: &str) -> DFDLResult<()> {
             super::entity_parser::RawEntityToken::Plain(_)
             | super::entity_parser::RawEntityToken::EscapedPercent => {}
             super::entity_parser::RawEntityToken::EscapedComma => {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde_static(crate::SdeKind::ExpressionSyntax,
                     "Schema Definition Error: Invalid DFDL entity '%,' in dfdl:decodeDFDLEntities (use literal ',' or '%%')",
                 ));
             }
             super::entity_parser::RawEntityToken::Named(ent) => {
                 // Only single-character named entities are legal in `dfdl:decodeDFDLEntities`.
                 if super::entity_parser::lookup_named_single_char_entity(ent).is_none() {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde(crate::SdeKind::ExpressionSyntax,
                         &alloc::format!(
                             "Schema Definition Error: Invalid DFDL entity '%{};' in dfdl:decodeDFDLEntities",
                             ent
@@ -856,8 +863,7 @@ pub fn validate_decode_dfdl_entities(val: &str) -> DFDLResult<()> {
             | super::entity_parser::RawEntityToken::DecChar { raw_body, .. }) => {
                 // Must decode to a valid Unicode scalar value (`allow_d_prefix = false` per DFDL §6.3.1).
                 if tok.decode_char(false).is_none() {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde(crate::SdeKind::ExpressionSyntax,
                         &alloc::format!(
                             "Schema Definition Error: Invalid DFDL entity '%{};' in dfdl:decodeDFDLEntities",
                             raw_body
@@ -867,8 +873,7 @@ pub fn validate_decode_dfdl_entities(val: &str) -> DFDLResult<()> {
             }
             super::entity_parser::RawEntityToken::RawByte { raw_body, .. } => {
                 // Raw byte entities are forbidden in `dfdl:decodeDFDLEntities` (char-only function).
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde(crate::SdeKind::ExpressionSyntax,
                     &alloc::format!(
                         "Schema Definition Error: Invalid DFDL entity '%{};' in dfdl:decodeDFDLEntities",
                         raw_body
@@ -880,16 +885,15 @@ pub fn validate_decode_dfdl_entities(val: &str) -> DFDLResult<()> {
                 // Report `%...;` when a closing `;` exists; otherwise report an unterminated entity.
                 if let Some(semi) = rest.find(';') {
                     let ent = rest.get(1..semi).unwrap_or("");
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde(crate::SdeKind::ExpressionSyntax,
                         &alloc::format!(
                             "Schema Definition Error: Invalid DFDL entity '%{};' in dfdl:decodeDFDLEntities",
                             ent
                         ),
                     ));
                 }
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde(
+                    crate::SdeKind::ExpressionSyntax,
                     &alloc::format!(
                         "Schema Definition Error: Unterminated DFDL character entity in '{}'",
                         val
@@ -941,14 +945,14 @@ pub fn decode_tdml_dfdl_entities(text: &str) -> DFDLResult<String> {
                     out.push(ch);
                 } else if name.starts_with("#x") || name.starts_with("#X") {
                     // Malformed hex digits inside `%#x...;` / `%#X...;` fell through as `Named`.
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde(
+                        crate::SdeKind::MalformedSchemaXml,
                         &alloc::format!("TDML Error: invalid numeric hex entity '%{};'", name),
                     ));
                 } else if name.starts_with('#') {
                     // Malformed decimal or `#r` entity fell through as `Named`.
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde(
+                        crate::SdeKind::MalformedSchemaXml,
                         &alloc::format!("TDML Error: invalid numeric decimal entity '%{};'", name),
                     ));
                 } else {
@@ -966,8 +970,8 @@ pub fn decode_tdml_dfdl_entities(text: &str) -> DFDLResult<String> {
                     .ok()
                     .and_then(core::char::from_u32)
                     .ok_or_else(|| {
-                        DFDLError::new(
-                            DFDLErrorKind::SchemaDefinition,
+                        DFDLError::sde(
+                            crate::SdeKind::ExpressionSyntax,
                             &alloc::format!(
                                 "TDML Error: invalid numeric hex entity '%{};'",
                                 raw_body
@@ -983,8 +987,8 @@ pub fn decode_tdml_dfdl_entities(text: &str) -> DFDLResult<String> {
             } => {
                 // TDML disallows `#d` prefix on decimal character entities.
                 if has_d_prefix {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde(
+                        crate::SdeKind::ExpressionSyntax,
                         &alloc::format!(
                             "TDML Error: invalid numeric decimal entity '%{};'",
                             raw_body
@@ -997,8 +1001,8 @@ pub fn decode_tdml_dfdl_entities(text: &str) -> DFDLResult<String> {
                     .ok()
                     .and_then(core::char::from_u32)
                     .ok_or_else(|| {
-                        DFDLError::new(
-                            DFDLErrorKind::SchemaDefinition,
+                        DFDLError::sde(
+                            crate::SdeKind::ExpressionSyntax,
                             &alloc::format!(
                                 "TDML Error: invalid numeric decimal entity '%{};'",
                                 raw_body
@@ -1009,8 +1013,8 @@ pub fn decode_tdml_dfdl_entities(text: &str) -> DFDLResult<String> {
             }
             super::entity_parser::RawEntityToken::RawByte { raw_body, .. } => {
                 // `%#rXX;` raw byte entities are invalid inside TDML `type="text"` document parts.
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde(
+                    crate::SdeKind::ExpressionSyntax,
                     &alloc::format!(
                         "TDML Error: invalid numeric decimal entity '%{};'",
                         raw_body
@@ -1173,7 +1177,10 @@ pub fn decode_and_validate_runtime_number_prop(
             "Schema Definition Error: Length of string must be exactly 1 character ({}) for {}, got '{}'",
             reason, prop_name, raw
         );
-        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+        return Err(DFDLError::sde(
+            crate::SdeKind::IncompatiblePropertyForType,
+            &msg,
+        ));
     }
     Ok(decoded)
 }
@@ -1217,14 +1224,14 @@ pub fn validate_and_decode_text_boolean_reps(
 ) -> DFDLResult<(alloc::vec::Vec<String>, alloc::vec::Vec<String>)> {
     // Require both `textBooleanTrueRep` and `textBooleanFalseRep` to be defined.
     let tr = true_raw.ok_or_else(|| {
-        DFDLError::new_static(
-            DFDLErrorKind::SchemaDefinition,
+        DFDLError::sde_static(
+            crate::SdeKind::ExpressionSyntax,
             "Schema Definition Error: Property textBooleanTrueRep is not defined.",
         )
     })?;
     let fr = false_raw.ok_or_else(|| {
-        DFDLError::new_static(
-            DFDLErrorKind::SchemaDefinition,
+        DFDLError::sde_static(
+            crate::SdeKind::ExpressionSyntax,
             "Schema Definition Error: Property textBooleanFalseRep is not defined.",
         )
     })?;
@@ -1239,8 +1246,8 @@ pub fn validate_and_decode_text_boolean_reps(
         .filter(|s| !s.is_empty())
         .collect();
     if tr_tokens.is_empty() {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::SchemaDefinition,
+        return Err(DFDLError::sde_static(
+            crate::SdeKind::EmptyNonEmptyStringLiteral,
             "Schema Definition Error: dfdl:textBooleanTrueRep cannot be empty",
         ));
     }
@@ -1250,8 +1257,8 @@ pub fn validate_and_decode_text_boolean_reps(
         .filter(|s| !s.is_empty())
         .collect();
     if fr_tokens.is_empty() {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::SchemaDefinition,
+        return Err(DFDLError::sde_static(
+            crate::SdeKind::EmptyNonEmptyStringLiteral,
             "Schema Definition Error: dfdl:textBooleanFalseRep cannot be empty",
         ));
     }
@@ -1268,7 +1275,7 @@ pub fn validate_and_decode_text_boolean_reps(
                     "Schema Definition Error: dfdl:textBooleanTrueRep and dfdl:textBooleanFalseRep cannot contain identical token '{}'",
                     t_tok
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(crate::SdeKind::ExpressionSyntax, &msg));
             }
         }
     }
@@ -1289,8 +1296,7 @@ pub fn validate_and_decode_text_boolean_reps(
                 .chain(fr_tokens.iter())
                 .any(|tok| measure(tok) != first_len)
             {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde_static(crate::SdeKind::ExpressionSyntax,
                     "Schema Definition Error: dfdl:textBooleanTrueRep and dfdl:textBooleanFalseRep must have the same length",
                 ));
             }

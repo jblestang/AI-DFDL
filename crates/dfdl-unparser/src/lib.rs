@@ -618,7 +618,7 @@ impl<'a> UnparserEngine<'a> {
                     "Unparse Error: Value '{}' not found in enumeration",
                     val_formatted
                 );
-                return Err(DFDLError::new(DFDLErrorKind::Unparse, &msg));
+                return Err(DFDLError::unparse(dfdl_core::UnparseKind::General, &msg));
             }
         };
         Ok(
@@ -848,8 +848,8 @@ impl<'a> UnparserEngine<'a> {
 
         let mut out = String::new();
         out.try_reserve(cap).map_err(|_| {
-            DFDLError::new(
-                DFDLErrorKind::ImplementationLimit,
+            DFDLError::limit(
+                dfdl_core::LimitKind::OutOfMemory,
                 "InfosetPath growth allocation failed",
             )
         })?;
@@ -1390,8 +1390,7 @@ impl<'a> UnparserEngine<'a> {
                     == dfdl_core::io::traits::BitOrder::LeastSignificantBitFirst
                     && bo == dfdl_core::io::traits::ByteOrder::BigEndian
                 {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde_static(dfdl_core::SdeKind::RuntimeSde,
                         "Runtime Schema Definition Error: byteOrder 'bigEndian' is not allowed when bitOrder is 'leastSignificantBitFirst'",
                     ));
                 }
@@ -1407,7 +1406,7 @@ impl<'a> UnparserEngine<'a> {
                         "Runtime Schema Definition Error: Unsupported encoding: {}",
                         dyn_encoding
                     );
-                    DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg)
+                    DFDLError::sde(dfdl_core::SdeKind::RuntimeSde, &msg)
                 })?;
             // DFDL §11.1: Sub-byte encodings (e.g. 7-bit ASCII) must be static literals, not expressions.
             if parsed_kind.is_sub_byte() {
@@ -1415,7 +1414,7 @@ impl<'a> UnparserEngine<'a> {
                     "Runtime Schema Definition Error: Only encodings with byte-sized code units can be computed via expressions. The encoding '{}' must be specified as a literal encoding name in the DFDL schema.",
                     dyn_encoding
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(dfdl_core::SdeKind::ExpressionSyntax, &msg));
             }
             // Re-encode non-raw character `fillByte` in the dynamically selected encoding
             // and verify it maps to exactly one byte.
@@ -1440,7 +1439,7 @@ impl<'a> UnparserEngine<'a> {
                                 "Runtime Schema Definition Error: fillByte character '{}' is not representable in encoding '{}'",
                                 unmapped, parsed_kind
                             );
-                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                            return Err(DFDLError::sde(dfdl_core::SdeKind::RuntimeSde, &msg));
                         }
                         let encoded =
                             dfdl_core::encoding::encode_text_string(&decoded, parsed_kind);
@@ -1450,7 +1449,7 @@ impl<'a> UnparserEngine<'a> {
                                 "Runtime Schema Definition Error: fillByte property must be a single-byte character for encoding '{}', but '{}' takes {} bytes",
                                 parsed_kind, decoded, encoded.len()
                             );
-                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                            return Err(DFDLError::sde(dfdl_core::SdeKind::RuntimeSde, &msg));
                         }
                         if let Some(&b) = encoded.first() {
                             self.dynamic_overrides.fill_byte = Some(b);
@@ -1686,15 +1685,15 @@ impl<'a> UnparserEngine<'a> {
         let root_term_id = self.schema.root_element_id();
         // A valid infoset document must contain a root element node.
         let root_elem = doc.root.as_ref().ok_or_else(|| {
-            DFDLError::new_static(
-                DFDLErrorKind::Unparse,
+            DFDLError::unparse_static(
+                dfdl_core::UnparseKind::General,
                 "Cannot unparse an empty InfosetDocument with no root element",
             )
         })?;
         // Resolve the compiled schema root element declaration.
         let root_term = self.schema.semantic_term(root_term_id).ok_or_else(|| {
-            DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            DFDLError::sde_static(
+                dfdl_core::SdeKind::InvalidPropertyValue,
                 "Term NodeId missing from compiled schema graph",
             )
         })?;
@@ -1716,7 +1715,10 @@ impl<'a> UnparserEngine<'a> {
                 expected_qname,
                 received_qname
             );
-            return Err(DFDLError::new(DFDLErrorKind::Unparse, &msg));
+            return Err(DFDLError::unparse(
+                dfdl_core::UnparseKind::MissingInfosetElement,
+                &msg,
+            ));
         }
 
         // Seed root namespace bindings before entering root element unparsing.
@@ -1827,8 +1829,8 @@ impl<'a> UnparserEngine<'a> {
         parent_elem: &InfosetElement,
     ) -> DFDLResult<()> {
         let term = self.schema.semantic_term(term_id).ok_or_else(|| {
-            DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            DFDLError::sde_static(
+                dfdl_core::SdeKind::InvalidPropertyValue,
                 "Term NodeId missing from compiled schema graph",
             )
         })?;
@@ -2127,7 +2129,10 @@ impl<'a> UnparserEngine<'a> {
                             "Unparse Error: Required hidden simple element '{}' has no default value, outputValueCalc, or nillable useNilForDefault",
                             term.name.local_name
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::Unparse, &msg));
+                        return Err(DFDLError::unparse(
+                            dfdl_core::UnparseKind::NilMismatch,
+                            &msg,
+                        ));
                     } else {
                         InfosetElement::complex(term.name.clone()).with_hidden(true)
                     };
@@ -2210,8 +2215,7 @@ impl<'a> UnparserEngine<'a> {
                     let received = match child_node {
                         InfosetNode::Element(e) => e.name.clark_notation(),
                     };
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::Unparse,
+                    return Err(DFDLError::unparse(dfdl_core::UnparseKind::MissingInfosetElement,
                         &alloc::format!(
                             "Unparse Error: Expected element start for '{}' (Expected {} additional), but received element (invalid) start '{}'",
                             term.name.clark_notation(), needed, received
@@ -2219,8 +2223,7 @@ impl<'a> UnparserEngine<'a> {
                     ));
                 }
                 // Otherwise the parent element ended prematurely before `minOccurs` could be satisfied.
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Unparse,
+                return Err(DFDLError::unparse(dfdl_core::UnparseKind::MinOccursViolation,
                     &alloc::format!(
                         "Unparse Error: Required element '{}' (minOccurs={}) missing from infoset: Expected element start event for '{}', Expected {} additional, received element end event / received array end event for '{}'",
                         term.name.clark_notation(),
@@ -2254,8 +2257,7 @@ impl<'a> UnparserEngine<'a> {
                 && !has_ovc
             {
                 let needed = min_occurs.saturating_sub(children_count);
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Unparse,
+                return Err(DFDLError::unparse(dfdl_core::UnparseKind::NilMismatch,
                     &alloc::format!(
                         "Unparse Error: Expected at least {} occurrence(s) of element '{}' (Expected element start event for '{}', Expected {} additional, received array end event / received element end event for '{}'), but found {}",
                         min_occurs,
@@ -2273,8 +2275,7 @@ impl<'a> UnparserEngine<'a> {
             } else if let Some(max) = max_occurs {
                 // Exceeding `maxOccurs` on Fixed/Implicit arrays is an unrecoverable Unparse Error.
                 if children_count > max {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::Unparse,
+                    return Err(DFDLError::unparse(dfdl_core::UnparseKind::MissingInfosetElement,
                         &alloc::format!(
                             "Unparse Error: Expected array end event for '{}' (or expected element end for '{}'), received element start event for '{}' (found {} occurrences exceeding maxOccurs {})",
                             term.name.local_name,
@@ -2365,7 +2366,7 @@ impl<'a> UnparserEngine<'a> {
             // Ignore allocation failure on bounded diagnostic buffer.
             let _ = dfdl_core::util::try_push(
                 &mut self.diagnostics.errors,
-                DFDLError::new(DFDLErrorKind::Validation, &msg),
+                DFDLError::validation(dfdl_core::ValidationKind::MinOccurs, &msg),
             );
         }
     }
@@ -2397,7 +2398,7 @@ impl<'a> UnparserEngine<'a> {
                 // Ignore allocation failure on bounded diagnostic buffer.
                 let _ = dfdl_core::util::try_push(
                     &mut self.diagnostics.errors,
-                    DFDLError::new(DFDLErrorKind::Validation, &msg),
+                    DFDLError::validation(dfdl_core::ValidationKind::MinOccurs, &msg),
                 );
             }
         }
@@ -2433,8 +2434,8 @@ impl<'a> UnparserEngine<'a> {
         layer_name: &str,
     ) -> DFDLResult<()> {
         let Some(layer) = self.find_layer(layer_name) else {
-            return Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde(
+                dfdl_core::SdeKind::General,
                 &alloc::format!(
                     "Schema Definition Error: Layer '{}' is not registered",
                     layer_name
@@ -2526,8 +2527,8 @@ impl<'a> UnparserEngine<'a> {
         layer.unparse_transform(&mut buf, &mut ctx)?;
         // Enforce byte alignment before emitting octet-oriented layer payload (`AUD-013`).
         if !self.writer.position().0.is_multiple_of(8) {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::Unparse,
+            return Err(DFDLError::unparse_static(
+                dfdl_core::UnparseKind::LayerError,
                 "Unparse Error: Layer output requires byte-aligned stream position",
             )
             .with_code(dfdl_core::error::DFDLErrorCode::NotByteAligned));
@@ -2595,8 +2596,7 @@ impl<'a> UnparserEngine<'a> {
             match choice.select_unparse_branch(&current_child.name) {
                 Some(dfdl_sir::semantic::ChoiceUnparseMatch::Ambiguous { .. }) => {
                     // Two or more branches could accept the same leading element (DFDL UPA error).
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde(dfdl_core::SdeKind::General,
                         &alloc::format!(
                             "Schema Definition Error: UPA Violation: element '{}' is ambiguous across multiple choice branches",
                             current_child.name.local_name
@@ -2618,8 +2618,7 @@ impl<'a> UnparserEngine<'a> {
                             })
                             .collect::<Vec<_>>()
                             .join(", ");
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::Unparse,
+                        return Err(DFDLError::unparse(dfdl_core::UnparseKind::General,
                             &alloc::format!(
                                 "Unparse Error: Found next element '{}', expected one of branches: {}",
                                 current_child.name.clark_notation(),
@@ -2643,8 +2642,8 @@ impl<'a> UnparserEngine<'a> {
                 })
                 .collect::<Vec<_>>()
                 .join(", ");
-            return Err(DFDLError::new(
-                DFDLErrorKind::Unparse,
+            return Err(DFDLError::unparse(
+                dfdl_core::UnparseKind::General,
                 &alloc::format!(
                     "Unparse Error: Expected one of branches: {}, received element end event",
                     branch_list
@@ -2690,8 +2689,7 @@ impl<'a> UnparserEngine<'a> {
                 let fill = self.eff_fill_byte_value(term)?;
                 write_fill_padding(self.writer, fill, pad_bits)?;
             } else if bits_written > target_bits {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Unparse,
+                return Err(DFDLError::unparse(dfdl_core::UnparseKind::ValueOutOfRange,
                     &alloc::format!(
                         "Unparse Error: Choice branch data exceeded choiceLength (wrote {} bits, choiceLength is {} bits)",
                         bits_written, target_bits
@@ -2755,9 +2753,7 @@ impl<'a> UnparserEngine<'a> {
         id: NodeId,
     ) -> DFDLResult<&dfdl_sir::semantic::CompiledValidationPlan> {
         self.schema.validation_plan(id).ok_or_else(|| {
-            DFDLError::new_static(
-                DFDLErrorKind::InternalInvariant,
-                "Internal Semantic IR invariant violation: missing CompiledValidationPlan for element",
+            DFDLError::internal_invariant_static("Internal Semantic IR invariant violation: missing CompiledValidationPlan for element",
             )
         })
     }
@@ -3064,8 +3060,8 @@ impl<'a> UnparserEngine<'a> {
         occurs_index: Option<usize>,
     ) -> DFDLResult<()> {
         let term = self.schema.semantic_term(term_id).ok_or_else(|| {
-            DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            DFDLError::sde_static(
+                dfdl_core::SdeKind::InvalidPropertyValue,
                 "Term NodeId missing from compiled schema graph",
             )
         })?;
@@ -3083,7 +3079,10 @@ impl<'a> UnparserEngine<'a> {
                 "Schema Definition Error: Cannot unparse element '{}' without unparse support (dfdlx:parseUnparsePolicy is 'parseOnly')",
                 term.name.local_name
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(
+                dfdl_core::SdeKind::InvalidPropertyValue,
+                &msg,
+            ));
         }
 
         // Scope dfdl:newVariableInstance per occurrence before path_stack.push so NVI
@@ -3163,14 +3162,20 @@ impl<'a> UnparserEngine<'a> {
                         "Unparse Error: Element '{}' defines nil property but is not nillable",
                         term.name.local_name
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::Unparse, &msg));
+                    return Err(DFDLError::unparse(
+                        dfdl_core::UnparseKind::NilMismatch,
+                        &msg,
+                    ));
                 }
                 if term.simple_type().is_some() && !elem.children.is_empty() {
                     let msg = alloc::format!(
                         "Unparse Error: Illegal content for simple element '{}', element cannot have child elements",
                         term.name.local_name
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::Unparse, &msg));
+                    return Err(DFDLError::unparse(
+                        dfdl_core::UnparseKind::MissingInfosetElement,
+                        &msg,
+                    ));
                 }
             }
 
@@ -3311,7 +3316,10 @@ impl<'a> UnparserEngine<'a> {
                     "Unparse Error: Element '{}' defines nil property but is not nillable",
                     term.name.local_name
                 );
-                return Err(DFDLError::new(DFDLErrorKind::Unparse, &msg));
+                return Err(DFDLError::unparse(
+                    dfdl_core::UnparseKind::NilMismatch,
+                    &msg,
+                ));
             }
             if let Some(ref st) = term.simple_type() {
                 // Simple IVC elements cannot contain nested infoset child elements.
@@ -3320,7 +3328,10 @@ impl<'a> UnparserEngine<'a> {
                         "Unparse Error: Illegal content for simple element '{}', element cannot have child elements",
                         term.name.local_name
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::Unparse, &msg));
+                    return Err(DFDLError::unparse(
+                        dfdl_core::UnparseKind::MissingInfosetElement,
+                        &msg,
+                    ));
                 }
                 // Validate non-nil simple value (or implicit empty/default value) even though no bits are written.
                 if !matches!(elem.state, ElementState::Nil) && elem.nil_attribute != Some(true) {
@@ -3414,7 +3425,7 @@ impl<'a> UnparserEngine<'a> {
                     "Runtime Schema Definition Error: Variable width character encoding '{}' with {} and lengthUnits 'characters' is not supported for complex types on element '{}'",
                     eff_enc, kind_str, term.name.local_name
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(dfdl_core::SdeKind::RuntimeSde, &msg));
             }
         }
 
@@ -3505,7 +3516,10 @@ impl<'a> UnparserEngine<'a> {
                         "{}: dfdl:terminator and dfdl:separator may not begin with the dfdl:{} '{}'",
                         pfx, prop_key, ch_str
                     );
-                    return Err(DFDLError::new(err_kind, &msg));
+                    return Err(DFDLError::from_class(
+                        dfdl_core::ErrorClass::default_for(err_kind),
+                        &msg,
+                    ));
                 }
             }
         }
@@ -3722,8 +3736,8 @@ impl<'a> UnparserEngine<'a> {
     ) -> DFDLResult<()> {
         // Nilled elements are mutually exclusive with scalar values and child elements.
         if matches!(&elem.state, ElementState::Value(_)) || !elem.children.is_empty() {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::Unparse,
+            return Err(DFDLError::unparse_static(
+                dfdl_core::UnparseKind::NilMismatch,
                 "Unparse Error: nilled element cannot have value or child content",
             ));
         }
@@ -3733,7 +3747,10 @@ impl<'a> UnparserEngine<'a> {
                 "Unparse Error: Element '{}' defines nil property but is not nillable",
                 term.name.local_name
             );
-            return Err(DFDLError::new(DFDLErrorKind::Unparse, &msg));
+            return Err(DFDLError::unparse(
+                dfdl_core::UnparseKind::NilMismatch,
+                &msg,
+            ));
         }
         if let Some(nil_val) = term
             .nil_plan(self.schema)
@@ -3754,8 +3771,8 @@ impl<'a> UnparserEngine<'a> {
                 self.unparse_nil_payload_for_term(term, nil_val)
             }
         } else {
-            Err(DFDLError::new_static(
-                DFDLErrorKind::Unparse,
+            Err(DFDLError::unparse_static(
+                dfdl_core::UnparseKind::NilMismatch,
                 "Element in Nil state but nilValue property is not defined in schema",
             ))
         }
@@ -3803,8 +3820,8 @@ impl<'a> UnparserEngine<'a> {
             Ok(c) => c,
             // Do not swallow `xs:positiveInteger` range/coercion errors (`AUD-M09`).
             Err(err) if positive_int => {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Unparse,
+                return Err(DFDLError::unparse(
+                    dfdl_core::UnparseKind::ConversionFailed,
                     &alloc::format!(
                         "Unparse Error: element '{}' {}",
                         elem_name,
@@ -4000,7 +4017,7 @@ impl<'a> UnparserEngine<'a> {
                     term.name.local_name
                 )
             };
-            return Err(DFDLError::new(DFDLErrorKind::Unparse, &msg));
+            return Err(DFDLError::unparse(dfdl_core::UnparseKind::General, &msg));
         };
         // Validate domain constraints on the resolved default/empty simple value.
         if let Some(ref st) = st_opt {
@@ -4051,8 +4068,8 @@ impl<'a> UnparserEngine<'a> {
         // Enforce symmetric complex-element nesting depth cap matching `ParserEngine`.
         let next_depth = self.current_nesting_depth.saturating_add(1);
         if !self.limits.check_nesting(next_depth) {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::ImplementationLimit,
+            return Err(DFDLError::limit_static(
+                dfdl_core::LimitKind::NestingDepth,
                 "Unparser nesting depth limit exceeded",
             ));
         }
@@ -4096,7 +4113,7 @@ impl<'a> UnparserEngine<'a> {
                             "Unparse Error: expected element end for '{}', but received element start '{}'",
                             elem_name, unconsumed_name
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::Unparse, &msg));
+                        return Err(DFDLError::unparse(dfdl_core::UnparseKind::MissingInfosetElement, &msg));
                     }
                     Ok(())
                 })();
@@ -4161,7 +4178,10 @@ impl<'a> UnparserEngine<'a> {
                     elem_name,
                     unconsumed_name
                 );
-                return Err(DFDLError::new(DFDLErrorKind::Unparse, &msg));
+                return Err(DFDLError::unparse(
+                    dfdl_core::UnparseKind::MissingInfosetElement,
+                    &msg,
+                ));
             }
 
             // Enforce explicit bit target: fail on overflow, pad deficit with `fillByte`.
@@ -4175,7 +4195,10 @@ impl<'a> UnparserEngine<'a> {
                         consumed_bits,
                         target_bits
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::Unparse, &msg));
+                    return Err(DFDLError::unparse(
+                        dfdl_core::UnparseKind::ValueOutOfRange,
+                        &msg,
+                    ));
                 }
                 if consumed_bits < target_bits {
                     // Ensure writer bitOrder matches complex element before writing trailing `fillByte` bits.
@@ -4221,8 +4244,8 @@ impl<'a> UnparserEngine<'a> {
                     write_fill_padding(self.writer, fill, pad)?;
                 } else {
                     // DFDL error diagnostics report 1-based bit positions (`current_pos + 1`).
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::Unparse,
+                    return Err(DFDLError::unparse(
+                        dfdl_core::UnparseKind::General,
                         &alloc::format!(
                             "Unparse Error: charset not byte aligned: current bit position is {}",
                             current_pos.saturating_add(1)

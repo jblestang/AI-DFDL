@@ -143,7 +143,7 @@ pub(crate) fn coerce_and_validate_ivc_value(
 use checks::validate_string_as_xml;
 
 use super::{ParserEngine, PouKind, PouToken, RollbackMode, ValidationMode};
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::infoset::{DfdlValue, InfosetBuilder};
 use dfdl_sir::semantic::{OccurrencePlan, SemanticSchema, SemanticTerm, SemanticTermKind};
 use dfdl_sir::types::{
@@ -339,7 +339,10 @@ impl<'a> ParserEngine<'a> {
                     "Parse Error: {} separator: Found enclosing delimiter: '{}' during scan for local delimiter(s): '{}' (Separator '{}' from {}; Delimiter mismatch: in-scope terminator matches longer than separator)",
                     pos_str, enclosing_term, spec.sep, spec.sep, enc_qname
                 );
-                return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
+                return Err(DFDLError::parse(
+                    dfdl_core::ParseKind::SeparatorMismatch,
+                    &msg,
+                ));
             }
         }
         // Record post-MTA bit cursor to detect zero-width delimiter matches (e.g. `%ES;`) below.
@@ -361,16 +364,15 @@ impl<'a> ParserEngine<'a> {
                     // Distinguish "another in-scope delimiter appeared instead" (no schema context suffix)
                     // from a missing expected separator (enriched with `.with_schema_context()`).
                     if self.peek_any_in_scope_delimiter() {
-                        DFDLError::new(
-                            DFDLErrorKind::Parse,
+                        DFDLError::parse(dfdl_core::ParseKind::SeparatorMismatch,
                             &alloc::format!(
                                 "Parse Error: Found delimiter instead of expected separator '{}' for element '{}'",
                                 spec.sep, term.name.local_name
                             ),
                         )
                     } else {
-                        DFDLError::new(
-                            DFDLErrorKind::Parse,
+                        DFDLError::parse(
+                            dfdl_core::ParseKind::SeparatorMismatch,
                             &alloc::format!(
                                 "Parse Error: Separator '{}' not found (elem prefix/infix sep for '{}' failed: {}; Schema context: sequence)",
                                 disp_sep, term.name.local_name, e
@@ -380,8 +382,8 @@ impl<'a> ParserEngine<'a> {
                     }
                 }
                 // Postfix separators always attach sequence schema context when missing after element content.
-                SeparatorPosition::Postfix => DFDLError::new(
-                    DFDLErrorKind::Parse,
+                SeparatorPosition::Postfix => DFDLError::parse(
+                    dfdl_core::ParseKind::SeparatorMismatch,
                     &alloc::format!(
                         "Parse Error: Separator '{}' not found (elem postfix sep for '{}' failed: {}; Schema context: sequence)",
                         disp_sep, term.name.local_name, e
@@ -530,7 +532,10 @@ impl<'a> ParserEngine<'a> {
                 "Schema Definition Error: Cannot parse element '{}' without parse support (dfdlx:parseUnparsePolicy is 'unparseOnly')",
                 term.name.local_name
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(
+                dfdl_core::SdeKind::InvalidPropertyValue,
+                &msg,
+            ));
         }
 
         // Fast path: an unseparated (`sep_opt.is_none()`), represented scalar (`1..1`) without
@@ -641,7 +646,10 @@ impl<'a> ParserEngine<'a> {
                             bound,
                             term.name.local_name
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::ImplementationLimit, &msg));
+                        return Err(DFDLError::limit(
+                            dfdl_core::LimitKind::ArrayOccurrences,
+                            &msg,
+                        ));
                     }
                 }
                 if !self
@@ -653,7 +661,10 @@ impl<'a> ParserEngine<'a> {
                         self.limits.max_array_occurrences,
                         term.name.local_name
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::ImplementationLimit, &msg));
+                    return Err(DFDLError::limit(
+                        dfdl_core::LimitKind::ArrayOccurrences,
+                        &msg,
+                    ));
                 }
             }
             // Checkpoint bitstream, infoset, variables, and diagnostics before each occurrence attempt.
@@ -802,8 +813,8 @@ impl<'a> ParserEngine<'a> {
                     }
                     // Helper constructing an `ImplementationLimit` error if the count exceeds `usize::MAX`.
                     let range_err = || {
-                        DFDLError::new_static(
-                            DFDLErrorKind::ImplementationLimit,
+                        DFDLError::limit_static(
+                            dfdl_core::LimitKind::ExpressionWork,
                             "occursCount expression exceeds addressable usize range",
                         )
                     };
@@ -828,22 +839,19 @@ impl<'a> ParserEngine<'a> {
                         // fractional part and no negative sign.
                         DfdlValue::Decimal(ref s) => {
                             dfdl_core::util::parse_non_neg_integral_decimal(s).ok_or_else(|| {
-                                DFDLError::new_static(
-                                    DFDLErrorKind::Parse,
+                                DFDLError::parse_static(dfdl_core::ParseKind::ValueOutOfRange,
                                     "occursCount expression must evaluate to a non-negative integer",
                                 )
                             })
                         }
                         // Coerced string results are trimmed and parsed as unsigned decimal integers.
                         DfdlValue::String(ref s) => s.trim().parse::<usize>().map_err(|_| {
-                            DFDLError::new_static(
-                                DFDLErrorKind::Parse,
+                            DFDLError::parse_static(dfdl_core::ParseKind::ConversionFailed,
                                 "occursCount expression string must be a non-negative integer",
                             )
                         }),
                         // Any other value type (boolean, float, dateTime, negative int) is invalid.
-                        _ => Err(DFDLError::new_static(
-                            DFDLErrorKind::Parse,
+                        _ => Err(DFDLError::parse_static(dfdl_core::ParseKind::InvalidBooleanLexical,
                             "occursCount expression must evaluate to a non-negative integer",
                         )),
                     }
@@ -863,8 +871,7 @@ impl<'a> ParserEngine<'a> {
                 } else if max_occurs.is_none() || max_occurs > Some(1) || min_occurs == 0 {
                     // Non-scalar elements (`minOccurs == 0` or `maxOccurs > 1`) with
                     // `occursCountKind="expression"` require an explicit `dfdl:occursCount`.
-                    Err(DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
+                    Err(DFDLError::sde(dfdl_core::SdeKind::ExpressionSyntax,
                         &alloc::format!(
                             "Schema Definition Error: dfdl:occursCount must be specified when occursCountKind is 'expression' on element '{}'",
                             term.name.local_name
@@ -892,8 +899,7 @@ impl<'a> ParserEngine<'a> {
                 if (max_occurs.is_none() || max_occurs > Some(1) || min_occurs == 0)
                     && max_occurs != Some(min_occurs)
                 {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidPropertyValue,
                         &alloc::format!(
                             "Schema Definition Error: occursCountKind='fixed' requires minOccurs == maxOccurs and bounded maxOccurs on element '{}'",
                             term.name.local_name
@@ -966,7 +972,10 @@ impl<'a> ParserEngine<'a> {
                         bound,
                         term.name.local_name
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::ImplementationLimit, &msg));
+                    return Err(DFDLError::limit(
+                        dfdl_core::LimitKind::ArrayOccurrences,
+                        &msg,
+                    ));
                 }
             }
             if !self.limits.check_array_occurrences(target_occurs) {
@@ -975,7 +984,10 @@ impl<'a> ParserEngine<'a> {
                     self.limits.max_array_occurrences,
                     term.name.local_name
                 );
-                return Err(DFDLError::new(DFDLErrorKind::ImplementationLimit, &msg));
+                return Err(DFDLError::limit(
+                    dfdl_core::LimitKind::ArrayOccurrences,
+                    &msg,
+                ));
             }
         }
         let mut count: usize = 0;
@@ -1079,7 +1091,10 @@ impl<'a> ParserEngine<'a> {
                     total_occ,
                     min_occurs
                 );
-                self.push_validation_error(DFDLError::new(DFDLErrorKind::Validation, &msg));
+                self.push_validation_error(DFDLError::validation(
+                    dfdl_core::ValidationKind::MinOccurs,
+                    &msg,
+                ));
             }
             // Check upper bound when `maxOccurs` is finite.
             if let Some(max) = max_occurs_bound {
@@ -1089,7 +1104,10 @@ impl<'a> ParserEngine<'a> {
                         "Validation Error: element '{}' occurs {} times, exceeding maxOccurs {}",
                         term.name.local_name, total_occ, max
                     );
-                    self.push_validation_error(DFDLError::new(DFDLErrorKind::Validation, &msg));
+                    self.push_validation_error(DFDLError::validation(
+                        dfdl_core::ValidationKind::MinOccurs,
+                        &msg,
+                    ));
                 }
             }
         }
@@ -1193,7 +1211,10 @@ impl<'a> ParserEngine<'a> {
                 state.term.name.local_name,
                 elem_min_occurs
             );
-            self.push_validation_error(DFDLError::new(DFDLErrorKind::Validation, &msg));
+            self.push_validation_error(DFDLError::validation(
+                dfdl_core::ValidationKind::MinOccurs,
+                &msg,
+            ));
         }
         Some(Ok((0, 0)))
     }
@@ -1642,8 +1663,7 @@ impl<'a> ParserEngine<'a> {
         {
             // Preserve diagnostics accumulated before raising the strict trailing-empty error.
             self.rollback_checkpoint(builder, cp, RollbackMode::FatalPreserveDiagnostics)?;
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::Parse,
+            return Err(DFDLError::parse_static(dfdl_core::ParseKind::SeparatorMismatch,
                 "Parse Error: Empty trailing optional element with trailingEmptyStrict separatorSuppressionPolicy",
             ));
         }
@@ -1662,7 +1682,7 @@ impl<'a> ParserEngine<'a> {
                     "Parse Error: Empty element not allowed in this position for required element '{}'",
                     state.term.name.local_name
                 );
-                return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
+                return Err(DFDLError::parse(dfdl_core::ParseKind::General, &msg));
             }
             // Discard infoset node while retaining the consumed separator/cursor position.
             // Stop if this is a scalar (`maxOccurs=1`), at EOF, or stalled with no following separator.
@@ -1719,7 +1739,10 @@ impl<'a> ParserEngine<'a> {
                     bound,
                     state.term.name.local_name
                 );
-                return Err(DFDLError::new(DFDLErrorKind::ImplementationLimit, &msg));
+                return Err(DFDLError::limit(
+                    dfdl_core::LimitKind::ArrayOccurrences,
+                    &msg,
+                ));
             }
         }
         if !self
@@ -1731,7 +1754,10 @@ impl<'a> ParserEngine<'a> {
                 self.limits.max_array_occurrences,
                 state.term.name.local_name
             );
-            return Err(DFDLError::new(DFDLErrorKind::ImplementationLimit, &msg));
+            return Err(DFDLError::limit(
+                dfdl_core::LimitKind::ArrayOccurrences,
+                &msg,
+            ));
         }
         // Commit the occurrence and advance both slot and sequence-level counters.
         state.count = state.count.saturating_add(1);
@@ -1798,7 +1824,7 @@ impl<'a> ParserEngine<'a> {
                 .schema
                 .format_element_qname(state.term, &state.term.name);
             let msg = alloc::format!("Parse Error: Failed to populate {}: {}", qname, e);
-            return Err(DFDLError::new(DFDLErrorKind::Parse, &msg).with_populate_context());
+            return Err(e.wrap_message(msg).with_populate_context());
         }
         // Recovery chain in specificity order:
         // 1. Prefix separator consumed + 0-bit element failure.
@@ -1878,8 +1904,7 @@ impl<'a> ParserEngine<'a> {
             && is_trailing
         {
             self.rollback_checkpoint(builder, cp, RollbackMode::FatalPreserveDiagnostics)?;
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::Parse,
+            return Err(DFDLError::parse_static(dfdl_core::ParseKind::SeparatorMismatch,
                 "Parse Error: Empty trailing optional element with trailingEmptyStrict separatorSuppressionPolicy",
             ));
         }
@@ -2079,8 +2104,7 @@ impl<'a> ParserEngine<'a> {
             && is_trailing
         {
             self.rollback_checkpoint(builder, cp, RollbackMode::FatalPreserveDiagnostics)?;
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::Parse,
+            return Err(DFDLError::parse_static(dfdl_core::ParseKind::SeparatorMismatch,
                 "Parse Error: Empty trailing optional element with trailingEmptyStrict separatorSuppressionPolicy",
             ));
         }
@@ -2166,7 +2190,10 @@ impl<'a> ParserEngine<'a> {
                         sep,
                         e
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
+                    return Err(DFDLError::parse(
+                        dfdl_core::ParseKind::SeparatorMismatch,
+                        &msg,
+                    ));
                 }
             }
         }
@@ -2262,7 +2289,10 @@ impl<'a> ParserEngine<'a> {
                         qname,
                         e
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
+                    return Err(DFDLError::parse(
+                        dfdl_core::ParseKind::SeparatorMismatch,
+                        &msg,
+                    ));
                 }
                 if let Some(sep) = state.sep_ctx.sep_opt {
                     if !sep.is_empty()
@@ -2280,7 +2310,10 @@ impl<'a> ParserEngine<'a> {
                             qname,
                             e
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
+                        return Err(DFDLError::parse(
+                            dfdl_core::ParseKind::SeparatorMismatch,
+                            &msg,
+                        ));
                     }
                 }
             }
@@ -2344,7 +2377,7 @@ impl<'a> ParserEngine<'a> {
                 "Parse Error: Stop value not found for element '{}' with dfdl:occursCountKind='stopValue'",
                 state.term.name.local_name
             );
-            return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
+            return Err(DFDLError::parse(dfdl_core::ParseKind::General, &msg));
         }
 
         // For `implicit`/`fixed`, XSD `minOccurs` is a parse-time requirement (unlike `parsed`,
@@ -2365,7 +2398,10 @@ impl<'a> ParserEngine<'a> {
                     state.count, elem_min_occurs
                 )
             };
-            return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
+            return Err(DFDLError::parse(
+                dfdl_core::ParseKind::MinOccursViolation,
+                &msg,
+            ));
         }
 
         // For `parsed`, `expression`, and `stopValue`, `minOccurs`/`maxOccurs` are enforced only
@@ -2389,7 +2425,10 @@ impl<'a> ParserEngine<'a> {
                         state.term.name.local_name, state.count, elem_min_occurs, state.count, elem_min_occurs
                     )
                 };
-                self.push_validation_error(DFDLError::new(DFDLErrorKind::Validation, &msg));
+                self.push_validation_error(DFDLError::validation(
+                    dfdl_core::ValidationKind::MinOccurs,
+                    &msg,
+                ));
             }
             // Emit validation error if parsed count exceeds a finite XSD `maxOccurs`.
             if let Some(max) = elem_max_occurs {
@@ -2416,7 +2455,10 @@ impl<'a> ParserEngine<'a> {
                             state.term.name.local_name, state.count, max, state.count, elem_min_occurs, max, expected_list.join(", ")
                         )
                     };
-                    self.push_validation_error(DFDLError::new(DFDLErrorKind::Validation, &msg));
+                    self.push_validation_error(DFDLError::validation(
+                        dfdl_core::ValidationKind::MinOccurs,
+                        &msg,
+                    ));
                 }
             }
         }
@@ -2438,7 +2480,10 @@ impl<'a> ParserEngine<'a> {
                             "Parse Error: All maxOccurs ({}) occurrences are required when separatorSuppressionPolicy is 'never', but only {} occurrences were found",
                             max, state.slots_processed
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
+                        return Err(DFDLError::parse(
+                            dfdl_core::ParseKind::SeparatorMismatch,
+                            &msg,
+                        ));
                     }
                 }
             }

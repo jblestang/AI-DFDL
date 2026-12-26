@@ -117,8 +117,8 @@ fn parse_binary_boolean_rep(
             return Ok(BinaryBooleanRep::Empty);
         }
         // `binaryBooleanFalseRep=""` is disallowed by DFDL §13.10.
-        return Err(dfdl_types::error::DFDLError::new(
-            dfdl_types::error::DFDLErrorKind::SchemaDefinition,
+        return Err(dfdl_types::error::DFDLError::sde(
+            dfdl_types::SdeKind::InvalidPropertyValue,
             &alloc::format!(
                 "Schema Definition Error: Property {} cannot be empty string",
                 prop_name
@@ -128,8 +128,7 @@ fn parse_binary_boolean_rep(
     // Parse strictly as `u32` (`xs:unsignedInt`, `0..=4294967295`) and widen losslessly to `i64`.
     match trimmed.parse::<u32>() {
         Ok(v) => Ok(BinaryBooleanRep::Value(i64::from(v))),
-        _ => Err(dfdl_types::error::DFDLError::new(
-            dfdl_types::error::DFDLErrorKind::SchemaDefinition,
+        _ => Err(dfdl_types::error::DFDLError::sde(dfdl_types::SdeKind::InvalidPropertyValue,
             &alloc::format!(
                 "Schema Definition Error: Invalid value '{}' for property {} (must be an xs:unsignedInt in 0..=4294967295)",
                 s, prop_name
@@ -211,8 +210,7 @@ pub(super) fn resolve_boolean(
         (binary_boolean_true_rep, binary_boolean_false_rep)
     {
         if t == f {
-            return Err(dfdl_types::error::DFDLError::new_static(
-                dfdl_types::error::DFDLErrorKind::SchemaDefinition,
+            return Err(dfdl_types::error::DFDLError::sde_static(dfdl_types::SdeKind::General,
                 "Schema Definition Error: dfdl:binaryBooleanTrueRep and dfdl:binaryBooleanFalseRep must not be equal",
             ));
         }

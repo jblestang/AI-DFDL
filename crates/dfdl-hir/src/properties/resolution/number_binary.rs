@@ -36,7 +36,7 @@
 use alloc::string::String;
 
 use crate::ir::{BinaryFloatRep, BinaryNumberCheckPolicy, BinaryNumberRep, DfdlProp};
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::error::{DFDLError, DFDLResult};
 
 use super::super::keys::PropertyKey;
 use super::super::store::PropertyStore;
@@ -76,7 +76,10 @@ pub fn parse_binary_float_rep(value: &str) -> DFDLResult<BinaryFloatRep> {
                 "Schema Definition Error: Invalid value '{}' for property 'binaryFloatRep'. Must be 'ieee' or 'ibm390Hex'.",
                 other
             );
-            Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg))
+            Err(DFDLError::sde(
+                dfdl_types::SdeKind::IncompatiblePropertyForType,
+                &msg,
+            ))
         }
     }
 }
@@ -155,7 +158,10 @@ pub(super) fn resolve_number_binary(
                 "Schema Definition Error: Invalid value '{}' for property 'binaryNumberRep'. Must be 'binary', 'packed', 'bcd', or 'ibm4690Packed'.",
                 other
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(
+                dfdl_types::SdeKind::InvalidPropertyValue,
+                &msg,
+            ));
         }
     };
 
@@ -163,8 +169,7 @@ pub(super) fn resolve_number_binary(
     let bdvp_str = store.resolve_property(parent, "binaryDecimalVirtualPoint", "0");
     // Trim whitespace and require a signed integer (`xs:int` / `i32`); reject floats or non-numeric strings.
     let binary_decimal_virtual_point = bdvp_str.trim().parse::<i32>().map_err(|_| {
-        DFDLError::new(
-            DFDLErrorKind::SchemaDefinition,
+        DFDLError::sde(dfdl_types::SdeKind::IncompatiblePropertyForType,
             &alloc::format!(
                 "Schema Definition Error: Invalid binaryDecimalVirtualPoint property '{}': must be an integer",
                 bdvp_str
@@ -201,7 +206,10 @@ pub(super) fn resolve_number_binary(
                 "Schema Definition Error: Invalid value '{}' for property 'binaryNumberCheckPolicy'. Must be 'lax' or 'strict'.",
                 other
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(
+                dfdl_types::SdeKind::InvalidPropertyValue,
+                &msg,
+            ));
         }
     };
 

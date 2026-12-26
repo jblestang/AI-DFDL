@@ -455,8 +455,8 @@ impl<'a> ExprContext<'a> {
         let next = cell.get().saturating_add(steps);
         cell.set(next);
         if next > self.max_work {
-            return Err(dfdl_types::error::DFDLError::new_static(
-                dfdl_types::error::DFDLErrorKind::ImplementationLimit,
+            return Err(dfdl_types::error::DFDLError::limit_static(
+                dfdl_types::LimitKind::ExpressionWork,
                 "Implementation Limit: expression evaluation work limit exceeded",
             ));
         }

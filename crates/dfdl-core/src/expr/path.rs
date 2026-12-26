@@ -7,7 +7,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
 
-use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use crate::error::{DFDLError, DFDLResult};
 use dfdl_types::types::*;
 
 /// Path navigation axis for an XPath / DFDL path step.
@@ -617,8 +617,8 @@ impl InfosetPath {
     #[inline]
     pub fn try_reserve_steps(&mut self, additional: usize) -> DFDLResult<()> {
         self.steps.try_reserve(additional).map_err(|_| {
-            DFDLError::new(
-                DFDLErrorKind::ImplementationLimit,
+            DFDLError::limit(
+                crate::LimitKind::OutOfMemory,
                 "InfosetPath growth allocation failed",
             )
         })
@@ -749,8 +749,8 @@ impl InfosetPath {
     pub fn try_push_step(&mut self, step: PathStep) -> DFDLResult<()> {
         // Reserve fallibly before pushing to prevent OOM aborts on deeply nested paths.
         self.steps.try_reserve(1).map_err(|_| {
-            DFDLError::new(
-                DFDLErrorKind::ImplementationLimit,
+            DFDLError::limit(
+                crate::LimitKind::OutOfMemory,
                 "InfosetPath growth allocation failed",
             )
         })?;
@@ -1138,7 +1138,7 @@ pub fn normalize_axis_step(
             "Schema Definition Error: Indexing is only allowed on arrays. Invalid index expression '{}'",
             step.to_segment_string()
         );
-        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+        return Err(DFDLError::sde(crate::SdeKind::ExpressionSyntax, &msg));
     }
     if step.is_parent() {
         if norm.steps().len() <= 1 {
@@ -1146,7 +1146,7 @@ pub fn normalize_axis_step(
                 "Schema Definition Error: Relative path step '..' navigates past root element in path '{}'",
                 path
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg)
+            return Err(DFDLError::sde(crate::SdeKind::PastRootNavigation, &msg)
                 .with_code(crate::error::DFDLErrorCode::PastRootNavigation));
         }
         norm.pop();
@@ -1179,7 +1179,7 @@ pub fn normalize_axis_step(
                 noun,
                 clean_curr_head
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(crate::SdeKind::ExpressionSyntax, &msg));
         }
     }
     Ok(())
@@ -1208,8 +1208,8 @@ pub fn normalize_plain_infoset_path(
             )?;
         } else {
             if step.index_predicate.is_some() || step.predicate_expr.is_some() {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde_static(
+                    crate::SdeKind::ExpressionSyntax,
                     "Predicated path step requires full expression evaluation",
                 ));
             }

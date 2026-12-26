@@ -107,7 +107,7 @@ use alloc::vec::Vec;
 
 use super::super::{ParserEngine, PouKind};
 use crate::element;
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::infoset::{DfdlValue, InfosetBuilder};
 use dfdl_sir::semantic::{ChoicePlan, EffectFlags, SemanticTerm};
 use dfdl_sir::types::{AlignmentKind, LengthKind};
@@ -213,8 +213,7 @@ impl<'a> ParserEngine<'a> {
                     // Under `initiatedContent="yes"`, a static initiator that can match empty (e.g.
                     // `%WSP*;`) is a Runtime Schema Definition Error because it cannot discriminate.
                     if parent_initiated_content && sd.can_match_empty {
-                        return Err(DFDLError::new_static(
-                        DFDLErrorKind::SchemaDefinition,
+                        return Err(DFDLError::sde_static(dfdl_core::SdeKind::RuntimeSde,
                         "Runtime Schema Definition Error: Choice initiator evaluated to empty under dfdl:initiatedContent='yes'",
                     ));
                     }
@@ -241,8 +240,7 @@ impl<'a> ParserEngine<'a> {
                     // Reject empty or empty-capable runtime initiators when `parent_initiated_content`
                     // requires a discriminating initiator token.
                     if parent_initiated_content && is_empty_init {
-                        return Err(DFDLError::new_static(
-                        DFDLErrorKind::SchemaDefinition,
+                        return Err(DFDLError::sde_static(dfdl_core::SdeKind::EmptyNonEmptyStringLiteral,
                         "Runtime Schema Definition Error: Choice initiator evaluated to empty under dfdl:initiatedContent='yes'",
                     ));
                     }
@@ -263,7 +261,7 @@ impl<'a> ParserEngine<'a> {
                     } else {
                         "Schema Definition Error: Choice under dfdl:initiatedContent='yes' must define dfdl:initiator"
                     };
-                    return Err(DFDLError::new_static(DFDLErrorKind::SchemaDefinition, msg));
+                    return Err(DFDLError::sde_static(dfdl_core::SdeKind::RuntimeSde, msg));
                 }
                 // No initiator defined and no `parent_initiated_content` constraint: skip initiator phase.
                 None => (None, true),
@@ -335,8 +333,7 @@ impl<'a> ParserEngine<'a> {
                     // Missing `explicit_bits()` when `choiceLengthKind="explicit"` indicates an incomplete
                     // schema definition where `dfdl:choiceLength` was omitted.
                     let bits = framing.explicit_bits().ok_or_else(|| {
-                DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
+                DFDLError::sde_static(dfdl_core::SdeKind::InvalidPropertyValue,
                     "Schema Definition Error: choiceLength must be specified when choiceLengthKind is 'explicit'",
                 )
             })?;
@@ -383,8 +380,7 @@ impl<'a> ParserEngine<'a> {
                             // Compiler invariants guarantee `1 <= la.bit_count <= 64`, so `raw_u128` must
                             // always fit in `u64`.
                             let raw = u64::try_from(raw_u128).map_err(|_| {
-                                DFDLError::new_static(
-                                    DFDLErrorKind::InternalInvariant,
+                                DFDLError::internal_invariant_static(
                                     "Look-ahead dispatch width exceeded 64 bits",
                                 )
                             })?;
@@ -393,8 +389,7 @@ impl<'a> ParserEngine<'a> {
                             if let Some(id) = la.lookup_u64(raw, key_ranges) {
                                 direct_branch_id = Some(id);
                             } else {
-                                return Err(DFDLError::new(
-                            DFDLErrorKind::Parse,
+                                return Err(DFDLError::parse(dfdl_core::ParseKind::ChoiceExhausted,
                             &alloc::format!(
                                 "Parse Error: Choice dispatch key ({}) failed to match any of the branch keys",
                                 raw
@@ -432,8 +427,7 @@ impl<'a> ParserEngine<'a> {
                                         );
                                     }
                                     dfdl_core::expr::PropertySyntax::Literal(_) => {
-                                        return Err(DFDLError::new(
-                                    DFDLErrorKind::SchemaDefinition,
+                                        return Err(DFDLError::sde(dfdl_core::SdeKind::ExpressionSyntax,
                                     &alloc::format!(
                                         "Schema Definition Error: dfdl:choiceDispatchKey must be a DFDL expression '{{...}}', got '{}'",
                                         raw_key
@@ -562,8 +556,7 @@ impl<'a> ParserEngine<'a> {
                         };
                         // DFDL §15.1.2: `choiceDispatchKey` must evaluate to a non-empty string at runtime.
                         if key_str.is_empty() {
-                            return Err(DFDLError::new_static(
-                        DFDLErrorKind::SchemaDefinition,
+                            return Err(DFDLError::sde_static(dfdl_core::SdeKind::RuntimeSde,
                         "Runtime Schema Definition Error: Non-empty string required for choiceDispatchKey",
                     ));
                         }
@@ -581,8 +574,7 @@ impl<'a> ParserEngine<'a> {
                         match matched_branch_id {
                             Some(id) => id,
                             None => {
-                                return Err(DFDLError::new(
-                            DFDLErrorKind::Parse,
+                                return Err(DFDLError::parse(dfdl_core::ParseKind::ChoiceExhausted,
                             &alloc::format!(
                                 "Parse Error: Choice dispatch key ({}) failed to match any of the branch keys",
                                 key_str
@@ -616,8 +608,7 @@ impl<'a> ParserEngine<'a> {
                                 let consumed =
                                     self.reader.position().0.saturating_sub(branch_start_pos);
                                 if consumed > choice_bits {
-                                    return Err(DFDLError::new_static(
-                                DFDLErrorKind::Parse,
+                                    return Err(DFDLError::parse_static(dfdl_core::ParseKind::ChoiceExhausted,
                                 "Parse Error: Branch consumed data exceeding explicit choiceLength",
                             ));
                                 }
@@ -637,8 +628,8 @@ impl<'a> ParserEngine<'a> {
                             if e.is_fatal() {
                                 return Err(e);
                             }
-                            return Err(DFDLError::new(
-                                DFDLErrorKind::Parse,
+                            return Err(DFDLError::parse(
+                                dfdl_core::ParseKind::ChoiceExhausted,
                                 &alloc::format!(
                                     "Parse Error: Choice dispatch branch failed: {}",
                                     e
@@ -687,8 +678,7 @@ impl<'a> ParserEngine<'a> {
                                 .local_effects
                                 .contains(EffectFlags::HAS_INPUT_VALUE_CALC)
                         {
-                            return Err(DFDLError::new_static(
-                        DFDLErrorKind::SchemaDefinition,
+                            return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidPropertyValue,
                         "Schema Definition Error: Choice branch with dfdl:inputValueCalc cannot be used inside dfdl:initiatedContent='yes'",
                     ));
                         }
@@ -730,8 +720,7 @@ impl<'a> ParserEngine<'a> {
                                                 &cp,
                                                 crate::checkpoint::RollbackMode::FatalPreserveDiagnostics,
                                             );
-                                            return Err(DFDLError::new(
-                                                DFDLErrorKind::Parse,
+                                            return Err(DFDLError::parse(dfdl_core::ParseKind::ChoiceExhausted,
                                                 "Parse Error: All Choice Alternatives Failed: Branch consumed data exceeding explicit choiceLength",
                                             ));
                                         }
@@ -771,8 +760,8 @@ impl<'a> ParserEngine<'a> {
                                                     "Parse Error: All Choice Alternatives Failed: {}",
                                                     e
                                                 );
-                                                return Err(DFDLError::new(
-                                                    DFDLErrorKind::Parse,
+                                                return Err(DFDLError::parse(
+                                                    dfdl_core::ParseKind::ChoiceExhausted,
                                                     &msg,
                                                 ));
                                             }
@@ -811,7 +800,10 @@ impl<'a> ParserEngine<'a> {
                                         "Parse Error: All Choice Alternatives Failed: {}",
                                         e
                                     );
-                                    return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
+                                    return Err(DFDLError::parse(
+                                        dfdl_core::ParseKind::ChoiceExhausted,
+                                        &msg,
+                                    ));
                                 }
                                 // Otherwise record the diagnostic, restore state, and try the next branch.
                                 push_branch_err(&mut branch_errors, e.message);
@@ -850,7 +842,10 @@ impl<'a> ParserEngine<'a> {
                     "Parse Error: All Choice Alternatives Failed (All choice branches failed to parse or satisfy discriminators; All choice alternatives failed)",
                 )
                     };
-                    return Err(DFDLError::new(DFDLErrorKind::Parse, &err_detail));
+                    return Err(DFDLError::parse(
+                        dfdl_core::ParseKind::ChoiceExhausted,
+                        &err_detail,
+                    ));
                 }
 
                 Ok(())

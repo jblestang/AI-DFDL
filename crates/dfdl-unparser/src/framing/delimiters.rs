@@ -175,8 +175,7 @@ impl<'a> UnparserEngine<'a> {
                         if e.kind == DFDLErrorKind::SchemaDefinition || e.is_suspension_retryable() {
                             e
                         } else {
-                            DFDLError::new(
-                                DFDLErrorKind::SchemaDefinition,
+                            DFDLError::sde(dfdl_core::SdeKind::ExpressionSyntax,
                                 &alloc::format!(
                                     "Schema Definition Error: Invalid delimiter expression '{}': {}",
                                     raw_delim, e
@@ -460,8 +459,7 @@ impl<'a> UnparserEngine<'a> {
             Ok(decoded)
         } else {
             // Report invalid runtime or static `outputNewLine` values as a Schema Definition Error.
-            Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            Err(DFDLError::sde(dfdl_core::SdeKind::RuntimeSde,
                 &alloc::format!(
                     "Runtime Schema Definition Error: Invalid value '{}' for property 'outputNewLine'. Must be %CR;, %LF;, %CR;%LF;, %NEL;, or %LS;.",
                     eval_str
@@ -494,8 +492,7 @@ impl<'a> UnparserEngine<'a> {
         // Check representability of the delimiter/digit string before encoding under strict policy.
         if term.framing.encoding_error_policy_error {
             if let Some(ch) = dfdl_core::encoding::find_unmappable_char(text, eff_encoding) {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Unparse,
+                return Err(DFDLError::unparse(dfdl_core::UnparseKind::DelimiterConflict,
                     &alloc::format!(
                         "Unparse Error: UnmappableCharacterException: character '{}' (U+{:04X}) cannot be encoded in {}",
                         ch,

@@ -5,7 +5,7 @@
 //! `dfdl:binaryCalendarPattern`) without depending on compile-time `PropertyStore` or HIR.
 
 use dfdl_io::io::ByteOrder;
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::error::{DFDLError, DFDLResult};
 
 /// Parses a `dfdl:byteOrder` string literal or evaluated expression result.
 ///
@@ -33,8 +33,8 @@ pub fn parse_byte_order(value: &str) -> DFDLResult<ByteOrder> {
         // Little-endian byte order (least significant byte first).
         "littleEndian" => Ok(ByteOrder::LittleEndian),
         // Any other token violates the DFDL byteOrder enumeration facet.
-        other => Err(DFDLError::new(
-            DFDLErrorKind::SchemaDefinition,
+        other => Err(DFDLError::sde(
+            crate::SdeKind::InvalidFacetRestriction,
             &alloc::format!(
                 "Schema Definition Error: Unknown value for byteOrder property: {}",
                 other
@@ -46,8 +46,7 @@ pub fn parse_byte_order(value: &str) -> DFDLResult<ByteOrder> {
 /// Validates `dfdl:nilValue` when `dfdl:nilKind="logicalValue"` (DFDL 1.0 §13.15).
 pub fn validate_logical_value_nil_value(nil_val: &str) -> DFDLResult<()> {
     if nil_val.trim().is_empty() {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::SchemaDefinition,
+        return Err(DFDLError::sde_static(crate::SdeKind::ExpressionSyntax,
             "Schema Definition Error: nilKind='logicalValue' nilValue cannot be empty. When empty string is desired, %ES; must be used.",
         ));
     }
@@ -58,7 +57,7 @@ pub fn validate_logical_value_nil_value(nil_val: &str) -> DFDLResult<()> {
                     "Schema Definition Error: logicalValue nilValue contains disallowed entity '%{};'",
                     raw_body
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(crate::SdeKind::ExpressionSyntax, &msg));
             }
             super::entity_parser::RawEntityToken::Named(ent)
                 if matches!(ent, "WSP*" | "WSP+" | "WSP" | "NL")
@@ -69,7 +68,7 @@ pub fn validate_logical_value_nil_value(nil_val: &str) -> DFDLResult<()> {
                     "Schema Definition Error: logicalValue nilValue contains disallowed entity '%{};'",
                     ent
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(crate::SdeKind::ExpressionSyntax, &msg));
             }
             _ => {}
         }
@@ -83,8 +82,7 @@ pub fn validate_literal_character_nil_value(nil_val: &str) -> DFDLResult<()> {
     for tok in nil_val.split_whitespace() {
         token_count = token_count.saturating_add(1);
         if token_count > 1 {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(crate::SdeKind::EmptyNonEmptyStringLiteral,
                 "Schema Definition Error: dfdl:nilKind='literalCharacter' requires a single literal character in dfdl:nilValue",
             ));
         }
@@ -95,7 +93,7 @@ pub fn validate_literal_character_nil_value(nil_val: &str) -> DFDLResult<()> {
                         "Schema Definition Error: literalCharacter nilValue contains disallowed entity '%{};'",
                         ent
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(crate::SdeKind::ExpressionSyntax, &msg));
                 }
             }
         }
@@ -105,12 +103,11 @@ pub fn validate_literal_character_nil_value(nil_val: &str) -> DFDLResult<()> {
                 "Schema Definition Error: literalCharacter nilValue '{}' must have length of exactly 1 character",
                 tok
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(crate::SdeKind::ExpressionSyntax, &msg));
         }
     }
     if token_count == 0 {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::SchemaDefinition,
+        return Err(DFDLError::sde_static(crate::SdeKind::ExpressionSyntax,
             "Schema Definition Error: nilKind='literalCharacter' nilValue must have length of exactly 1 character.",
         ));
     }
@@ -193,7 +190,7 @@ pub fn validate_text_standard_distinctness(args: &TextStandardDistinctness<'_>) 
                     "Schema Definition Error: Non-distinct property values for textStandardDecimalSeparator, textStandardGroupingSeparator, textStandardExponentRep, textStandardInfinityRep, textStandardNaNRep, textStandardZeroRep ('{}' and '{}' both have value '{}')",
                     name1, name2, val1
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(crate::SdeKind::ExpressionSyntax, &msg));
             }
         }
     }

@@ -24,9 +24,8 @@ use super::*;
 /// Returns `DFDLErrorKind::InternalInvariant` on the first violated invariant.
 pub fn verify_invariants(schema: &SemanticSchema, terms: &[CompiledTerm]) -> DFDLResult<()> {
     // Helper closure formatting internal invariant errors concisely.
-    let missing = |msg: &'static str| {
-        DFDLResult::<()>::Err(DFDLError::new_static(DFDLErrorKind::InternalInvariant, msg))
-    };
+    let missing =
+        |msg: &'static str| DFDLResult::<()>::Err(DFDLError::internal_invariant_static(msg));
     // Pure-SIR checks (constant_content_and_value_bits, TermExprPlan handles, FixedBinarySequencePlan,
     // ChoiceParseDispatch tables, BoundExprOp bounds, and verify_capabilities) are now enforced
     // unconditionally in release builds by `SemanticSchema::verify_self_invariants()` (`AUD-M02`).

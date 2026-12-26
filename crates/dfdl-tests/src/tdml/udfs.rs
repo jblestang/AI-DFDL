@@ -26,7 +26,7 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use std::sync::Once;
 
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::get_checked;
 use dfdl_core::infoset::DfdlValue;
 use dfdl_expression::{
@@ -393,8 +393,8 @@ impl FunctionNamespaceProvider for ScalaAllTypesUdfs {
                     Ok(DfdlValue::Decimal(format!("{}", arg)))
                 }
                 // Defensive guard; unreachable because `self.contains(local_name)` already passed.
-                _ => Err(DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
+                _ => Err(DFDLError::sde_static(
+                    dfdl_core::SdeKind::InvalidPropertyValue,
                     "Unknown UDF function",
                 )),
             }
@@ -436,14 +436,14 @@ fn parse_i64_strict(val: &DfdlValue) -> DFDLResult<i64> {
         DfdlValue::UnsignedByte(n) => Ok(i64::from(*n)),
         // Trim whitespace and parse string/decimal literals; report SD error matching Daffodil.
         DfdlValue::String(s) | DfdlValue::Decimal(s) => s.trim().parse::<i64>().map_err(|_| {
-            DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            DFDLError::sde(
+                dfdl_core::SdeKind::EmptyNonEmptyStringLiteral,
                 &format!("Cannot convert '{}' from String type to numeric", s),
             )
         }),
         // Reject booleans, floating-point values, and complex/nil variants as type mismatches.
-        _ => Err(DFDLError::new_static(
-            DFDLErrorKind::Parse,
+        _ => Err(DFDLError::parse_static(
+            dfdl_core::ParseKind::InvalidBooleanLexical,
             "Type mismatch in add function",
         )),
     }

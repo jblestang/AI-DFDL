@@ -113,8 +113,7 @@ impl<'a> ParserEngine<'a> {
                 if e.kind == DFDLErrorKind::SchemaDefinition {
                     e
                 } else {
-                    DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
+                    DFDLError::sde(dfdl_core::SdeKind::MalformedSchemaXml,
                         &alloc::format!("Schema Definition Error: Invalid expression '{}': Unable to parse expression: {}", trimmed, e),
                     )
                 }
@@ -162,45 +161,45 @@ impl<'a> ParserEngine<'a> {
                     } else {
                         alloc::format!("{} on element '{}'", err_str, term.name.local_name)
                     };
-                    // Circular references are always fatal `SchemaDefinition` errors. Missing
-                    // node / OOB index / no-value / not-simple errors promote to RSDE only when
-                    // `compat_ivc_infoset_rsde` is enabled (`Compat` / Apache Daffodil TDML);
-                    // under `StrictDfdl10` they remain backtrackable `Parse` Processing Errors
-                    // per GFD.240 §9.3.1 and §23.5.3 (`R2-M04`).
+                    // Circular references and `NotSimpleValue` type errors are always fatal
+                    // `SchemaDefinition` errors (`R3-M03`). Missing node / OOB index / no-value
+                    // errors promote to RSDE only when `compat_ivc_infoset_rsde` is enabled
+                    // (`Compat` / Apache Daffodil TDML); under `StrictDfdl10` they remain
+                    // backtrackable `Parse` Processing Errors per GFD.240 §9.3.1 and §23.5.3.
                     let compat_rsde = self.schema.compat_ivc_infoset_rsde();
-                    let is_infoset_rsde = e.kind == DFDLErrorKind::ExpressionError
-                        && matches!(
-                            e.code,
-                            Some(dfdl_core::error::DFDLErrorCode::CircularReference)
+                    let is_always_sde = matches!(
+                        e.class(),
+                        dfdl_core::ErrorClass::Expression(
+                            dfdl_core::ExprKind::CircularReference
+                                | dfdl_core::ExprKind::NotSimpleValue
                         )
-                        || (compat_rsde
-                            && e.kind == DFDLErrorKind::ExpressionError
-                            && matches!(
-                                e.code,
-                                Some(
-                                    dfdl_core::error::DFDLErrorCode::MissingNode
-                                        | dfdl_core::error::DFDLErrorCode::ArrayIndexOutOfRange
-                                        | dfdl_core::error::DFDLErrorCode::NodeHasNoValue
-                                        | dfdl_core::error::DFDLErrorCode::NotSimpleValue
-                                )
-                            ));
+                    );
+                    let is_compat_rsde = compat_rsde
+                        && matches!(
+                            e.class(),
+                            dfdl_core::ErrorClass::Expression(
+                                dfdl_core::ExprKind::MissingNode
+                                    | dfdl_core::ExprKind::ArrayIndexOutOfRange
+                                    | dfdl_core::ExprKind::NodeHasNoValue
+                            )
+                        );
                     // Promote `SchemaDefinition` and infoset RSDEs to fatal `SchemaDefinition` with
-                    // element context, avoiding duplicate "Schema Definition Error" prefixes.
-                    if e.kind == DFDLErrorKind::SchemaDefinition || is_infoset_rsde {
-                        if with_elem.starts_with("Schema Definition Error")
+                    // element context, preserving Level-2 subtypes via `with_kind_and_message`.
+                    if e.kind == DFDLErrorKind::SchemaDefinition || is_always_sde || is_compat_rsde
+                    {
+                        let msg = if with_elem.starts_with("Schema Definition Error")
                             || with_elem.starts_with("Runtime Schema Definition Error")
                         {
-                            DFDLError::new(DFDLErrorKind::SchemaDefinition, &with_elem)
-                                .with_element_context()
+                            with_elem
                         } else {
-                            let msg = alloc::format!("Schema Definition Error: {}", with_elem);
-                            DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg)
-                                .with_element_context()
-                        }
+                            alloc::format!("Schema Definition Error: {}", with_elem)
+                        };
+                        e.with_kind_and_message(DFDLErrorKind::SchemaDefinition, msg)
+                            .with_element_context()
                     } else {
-                        // Non-RSDE expression errors (e.g., arithmetic/cast failures) remain
-                        // backtrackable `Parse` errors for enclosing points of uncertainty.
-                        DFDLError::new(DFDLErrorKind::Parse, &with_elem)
+                        // Non-RSDE expression errors (e.g., arithmetic/cast/lookup failures) remain
+                        // backtrackable `Parse` errors with projected Level-2 subtype.
+                        e.with_kind_and_message(DFDLErrorKind::Parse, with_elem)
                     }
                 })?;
                 // Validate and coerce the expression result into the target element's simple type.
@@ -224,8 +223,7 @@ impl<'a> ParserEngine<'a> {
                     }
                     SemanticTermKind::ComplexElement { .. } => {
                         // DFDL §17 forbids `dfdl:inputValueCalc` on complex elements.
-                        return Err(DFDLError::new_static(
-                            DFDLErrorKind::SchemaDefinition,
+                        return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidAnnotationPlacement,
                             "Schema Definition Error: dfdl:inputValueCalc cannot be used on complex elements",
                         ));
                     }

@@ -52,6 +52,7 @@
 //! - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/) (numeric types and constraining facets)
 
 use super::*;
+use dfdl_core::error::DFDLErrorKind;
 
 /// Verifies Wave PU9 fixes across text numbers, zoned numbers, and text booleans.
 ///

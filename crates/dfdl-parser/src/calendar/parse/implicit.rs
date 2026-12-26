@@ -12,7 +12,7 @@ use super::timezone::{
 use super::{
     days_in_month, days_to_ymd, format_iso_year, ymd_to_days, CalendarParseOpts, DfdlSimpleType,
 };
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_sir::semantic::CompiledCalendarPattern;
 
 /// Parses a DFDL text calendar string into a canonical XML Schema lexical value using default options.
@@ -251,8 +251,8 @@ pub(crate) fn parse_calendar_from_text_with_compiled_opts(
     }
     // Empty text after trimming cannot represent any calendar simple type, even in Lax mode.
     if clean.is_empty() {
-        return Err(DFDLError::new(
-            DFDLErrorKind::Parse,
+        return Err(DFDLError::parse(
+            dfdl_core::ParseKind::InvalidCalendarValue,
             &alloc::format!("Parse Error: Empty text value for {:?}", simple_type),
         ));
     }
@@ -273,8 +273,8 @@ pub(crate) fn parse_calendar_from_text_with_compiled_opts(
         // Probe against non-DST winter date `2020-01-01` to ensure `dtz` resolves in TZDB / fixed offset,
         // without triggering false failures from nonexistent DST spring-forward instants.
         if normalize_calendar_tz_for_date(dtz, 2020, 1, 1, false, check_policy).is_none() {
-            return Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde(
+                dfdl_core::SdeKind::InvalidCalendarConfig,
                 &alloc::format!(
                     "Schema Definition Error: Invalid calendarTimeZone '{}'",
                     dtz
@@ -310,8 +310,8 @@ pub(crate) fn parse_calendar_from_text_with_compiled_opts(
             }
         }
         // Surface diagnostic Parse Error including both `clean` input and compiled pattern text.
-        return Err(DFDLError::new(
-            DFDLErrorKind::Parse,
+        return Err(DFDLError::parse(
+            dfdl_core::ParseKind::PatternMismatch,
             &alloc::format!(
                 "Parse Error: Unable to parse {} from text: '{}' with pattern '{}'",
                 type_name,
@@ -353,16 +353,14 @@ pub(crate) fn parse_calendar_from_text_with_compiled_opts(
                     // When `reject_gap` is set, a `None` result indicates a non-existent spring-forward
                     // wall clock time in a valid zone; otherwise `dtz` itself could not be resolved.
                     if reject_gap {
-                        DFDLError::new(
-                            DFDLErrorKind::Parse,
+                        DFDLError::parse(dfdl_core::ParseKind::General,
                             &alloc::format!(
                                 "Parse Error: Non-existent DST wall time in time zone '{}' for '{}'",
                                 dtz, s
                             ),
                         )
                     } else {
-                        DFDLError::new(
-                            DFDLErrorKind::SchemaDefinition,
+                        DFDLError::sde(dfdl_core::SdeKind::InvalidCalendarConfig,
                             &alloc::format!("Schema Definition Error: Invalid calendarTimeZone '{}'", dtz),
                         )
                     }
@@ -397,8 +395,10 @@ pub(crate) fn parse_calendar_from_text_with_compiled_opts(
                         "Parse Error: Tunable Limit Exceeded Error: Year {} is not within the limits of minValidYear (0) and maxValidYear (9999)",
                         y
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::ImplementationLimit, &msg)
-                        .with_code(dfdl_core::error::DFDLErrorCode::TunableLimitExceeded));
+                    return Err(
+                        DFDLError::limit(dfdl_core::LimitKind::CalendarYearBounds, &msg)
+                            .with_code(dfdl_core::error::DFDLErrorCode::TunableLimitExceeded),
+                    );
                 }
             }
             // Require at least 3 `-`-separated segments (`parts.len() >= 3` permits a 4th segment when a negative
@@ -410,8 +410,8 @@ pub(crate) fn parse_calendar_from_text_with_compiled_opts(
                 || year_str.parse::<u32>().is_err()
             {
                 // Reject malformed year tokens (`2024`, missing month/day hyphens, or non-digit characters).
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Parse,
+                return Err(DFDLError::parse(
+                    dfdl_core::ParseKind::InvalidCalendarValue,
                     &alloc::format!("Parse Error: Unable to parse xs:date from text: '{}'", s),
                 ));
             }
@@ -458,8 +458,8 @@ pub(crate) fn parse_calendar_from_text_with_compiled_opts(
                         && (tz_part.trim().is_empty() || tz_part.ends_with(char::is_whitespace))))
             {
                 // Enforce canonical fixed field widths and strict trailing-whitespace prohibition.
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Parse,
+                return Err(DFDLError::parse(
+                    dfdl_core::ParseKind::InvalidCalendarValue,
                     &alloc::format!("Parse Error: Unable to parse xs:date from text: '{}'", s),
                 ));
             }
@@ -469,8 +469,7 @@ pub(crate) fn parse_calendar_from_text_with_compiled_opts(
                 (Some(m), Some(d)) => (m, d),
                 _ => {
                     // Emit range diagnostic when month or day failed integer parsing (including empty `day_str`).
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::Parse,
+                    return Err(DFDLError::parse(dfdl_core::ParseKind::InvalidCalendarValue,
                         &alloc::format!("Parse Error: Unable to parse xs:date from text: '{}' (date value not in valid range)", s),
                     ));
                 }
@@ -480,8 +479,8 @@ pub(crate) fn parse_calendar_from_text_with_compiled_opts(
             if !neg_sign.is_empty() {
                 if y_val == 0 {
                     // Negative zero year `-0000` is invalid in both Strict and Lax XML Schema dates.
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::Parse,
+                    return Err(DFDLError::parse(
+                        dfdl_core::ParseKind::CalendarYearOutOfRange,
                         &alloc::format!("Parse Error: Unable to parse xs:date from text: '{}'", s),
                     ));
                 }
@@ -496,8 +495,7 @@ pub(crate) fn parse_calendar_from_text_with_compiled_opts(
                 && (1..=days_in_month(i64::from(y_val), m_norm)).contains(&d_norm);
             if !is_valid && check_policy != dfdl_sir::types::CalendarCheckPolicy::Lax {
                 // Reject invalid month numbers or days beyond month length under Strict check policy.
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Parse,
+                return Err(DFDLError::parse(dfdl_core::ParseKind::InvalidCalendarValue,
                     &alloc::format!("Parse Error: Unable to parse xs:date from text: '{}' (date value not in valid range)", s),
                 ));
             }
@@ -526,8 +524,8 @@ pub(crate) fn parse_calendar_from_text_with_compiled_opts(
             } else {
                 // Explicit suffix: validate XML Schema timezone syntax and range (`Z` or `±HH:MM`).
                 normalize_timezone_suffix(tz_part, check_policy).ok_or_else(|| {
-                    DFDLError::new(
-                        DFDLErrorKind::Parse,
+                    DFDLError::parse(
+                        dfdl_core::ParseKind::InvalidCalendarValue,
                         &alloc::format!("Parse Error: Unable to parse xs:date from text: '{}'", s),
                     )
                 })?
@@ -556,8 +554,8 @@ pub(crate) fn parse_calendar_from_text_with_compiled_opts(
                 || clean.ends_with("GMT")
                 || clean.ends_with("UTC")
             {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Parse,
+                return Err(DFDLError::parse(
+                    dfdl_core::ParseKind::InvalidCalendarValue,
                     &alloc::format!(
                         "Parse Error: Unable to parse xs:dateTime from text: '{}'",
                         s
@@ -574,8 +572,8 @@ pub(crate) fn parse_calendar_from_text_with_compiled_opts(
                 }
                 .ok_or_else(|| {
                     // Missing `'T'` (or `' '` in Lax) separator between date and time components.
-                    DFDLError::new(
-                        DFDLErrorKind::Parse,
+                    DFDLError::parse(
+                        dfdl_core::ParseKind::InvalidCalendarValue,
                         &alloc::format!(
                             "Parse Error: Unable to parse xs:dateTime from text: '{}'",
                             s
@@ -597,8 +595,7 @@ pub(crate) fn parse_calendar_from_text_with_compiled_opts(
                         && d.bytes().all(|b| b.is_ascii_digit())
             );
             if !date_valid_3_parts {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Parse,
+                return Err(DFDLError::parse(dfdl_core::ParseKind::InvalidCalendarValue,
                     &alloc::format!("Parse Error: Unable to parse xs:dateTime from text: '{}' (unexpected timezone before 'T')", s),
                 ));
             }
@@ -630,8 +627,8 @@ pub(crate) fn parse_calendar_from_text_with_compiled_opts(
                     e
                 } else {
                     // Wrap underlying date failure with outer `xs:dateTime` context.
-                    DFDLError::new(
-                        DFDLErrorKind::Parse,
+                    DFDLError::parse(
+                        dfdl_core::ParseKind::CalendarYearOutOfRange,
                         &alloc::format!(
                             "Parse Error: Unable to parse xs:dateTime from text: '{}' ({})",
                             s,
@@ -644,15 +641,13 @@ pub(crate) fn parse_calendar_from_text_with_compiled_opts(
             let (time_only_str, extra_days, had_explicit_tz) =
                 parse_implicit_time_with_rollover(time_str, s, check_policy, opts).map_err(
                     |e| {
-                        // Preserve original error kind while adding outer `xs:dateTime` input context.
-                        DFDLError::new(
-                            e.kind,
-                            &alloc::format!(
-                                "Parse Error: Unable to parse xs:dateTime from text: '{}' ({})",
-                                s,
-                                e
-                            ),
-                        )
+                        // Preserve original error class while adding outer `xs:dateTime` input context.
+                        let msg = alloc::format!(
+                            "Parse Error: Unable to parse xs:dateTime from text: '{}' ({})",
+                            s,
+                            e
+                        );
+                        e.wrap_message(msg)
                     },
                 )?;
             // Carry `extra_days` onto the parsed date when midnight (`24:00:00`) or overflow rollover occurred.
@@ -797,15 +792,15 @@ fn parse_implicit_time_with_rollover(
     if (clean.ends_with("-00:00") || clean.ends_with("-0000") || clean.ends_with("-00"))
         && check_policy != dfdl_sir::types::CalendarCheckPolicy::Lax
     {
-        return Err(DFDLError::new(
-            DFDLErrorKind::Parse,
+        return Err(DFDLError::parse(
+            dfdl_core::ParseKind::InvalidCalendarValue,
             &alloc::format!("Parse Error: Unable to parse xs:time from text: '{}'", orig),
         ));
     }
     // At least one `':'` separator is mandatory for implicit `xs:time` (`HH:MM`).
     if !clean.contains(':') {
-        return Err(DFDLError::new(
-            DFDLErrorKind::Parse,
+        return Err(DFDLError::parse(
+            dfdl_core::ParseKind::InvalidCalendarValue,
             &alloc::format!("Parse Error: Unable to parse xs:time from text: '{}'", orig),
         ));
     }
@@ -827,15 +822,14 @@ fn parse_implicit_time_with_rollover(
         && !tz_suffix.is_empty()
         && (tz_suffix.trim().is_empty() || tz_suffix.ends_with(char::is_whitespace))
     {
-        return Err(DFDLError::new(
-            DFDLErrorKind::Parse,
+        return Err(DFDLError::parse(
+            dfdl_core::ParseKind::InvalidCalendarValue,
             &alloc::format!("Parse Error: Unable to parse xs:time from text: '{}'", orig),
         ));
     }
     // Validate and canonicalize the extracted timezone suffix (empty string when zoneless).
     let norm_tz = normalize_timezone_suffix(tz_suffix, check_policy).ok_or_else(|| {
-        DFDLError::new(
-            DFDLErrorKind::Parse,
+        DFDLError::parse(dfdl_core::ParseKind::InvalidCalendarValue,
             &alloc::format!("Parse Error: Unable to parse xs:time from text: '{}' (time value not in valid range)", orig),
         )
     })?;
@@ -847,8 +841,8 @@ fn parse_implicit_time_with_rollover(
         || time_parts.len() > 3
         || (check_policy == dfdl_sir::types::CalendarCheckPolicy::Strict && time_parts.len() != 3)
     {
-        return Err(DFDLError::new(
-            DFDLErrorKind::Parse,
+        return Err(DFDLError::parse(
+            dfdl_core::ParseKind::InvalidCalendarValue,
             &alloc::format!("Parse Error: Unable to parse xs:time from text: '{}'", orig),
         ));
     }
@@ -858,8 +852,8 @@ fn parse_implicit_time_with_rollover(
     if check_policy == dfdl_sir::types::CalendarCheckPolicy::Strict
         && (h_str.len() != 2 || m_str.len() != 2)
     {
-        return Err(DFDLError::new(
-            DFDLErrorKind::Parse,
+        return Err(DFDLError::parse(
+            dfdl_core::ParseKind::InvalidCalendarValue,
             &alloc::format!("Parse Error: Unable to parse xs:time from text: '{}'", orig),
         ));
     }
@@ -921,8 +915,7 @@ fn parse_implicit_time_with_rollover(
     let (h, min, sec) = match (h_res, m_res, s_res) {
         (Some(h), Some(min), Some(sec)) => (h, min, sec),
         _ => {
-            return Err(DFDLError::new(
-                DFDLErrorKind::Parse,
+            return Err(DFDLError::parse(dfdl_core::ParseKind::InvalidCalendarValue,
                 &alloc::format!("Parse Error: Unable to parse xs:time from text: '{}' (time value not in valid range)", orig),
             ));
         }
@@ -966,8 +959,7 @@ fn parse_implicit_time_with_rollover(
             ));
         } else {
             // Reject out-of-range `HH`, `MM`, or `SS` (including `24:00:01+`) in Strict mode.
-            return Err(DFDLError::new(
-                DFDLErrorKind::Parse,
+            return Err(DFDLError::parse(dfdl_core::ParseKind::InvalidCalendarValue,
                 &alloc::format!("Parse Error: Unable to parse xs:time from text: '{}' (time value not in valid range)", orig),
             ));
         }

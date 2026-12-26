@@ -91,7 +91,14 @@ pub(super) fn eval(
                     "fn:error() [err:FOER0000] (http://www.w3.org/2005/xqt-errors#FOER0000) raised by expression",
                 ),
             };
-            Some(Err(DFDLError::new(call.proc_kind, &msg)))
+            let err = match call.proc_kind {
+                DFDLErrorKind::Unparse => {
+                    DFDLError::unparse(dfdl_types::UnparseKind::FnError, &msg)
+                }
+                DFDLErrorKind::Parse => DFDLError::parse(dfdl_types::ParseKind::FnError, &msg),
+                _ => DFDLError::expr(dfdl_types::ExprKind::FnError, &msg),
+            };
+            Some(Err(err))
         }
         // Sequence predicates on evaluated argument presence (empty path yields `args = []`).
         "exists" => Some(Ok(DfdlValue::Boolean(!args.is_empty()))),
@@ -122,8 +129,8 @@ pub(super) fn eval(
             Ok(DfdlValue::String(format!("{}", arg)))
         })()),
         // `fn:trace` is intentionally disallowed in DFDL schema expressions here.
-        "trace" => Some(Err(DFDLError::new_static(
-            DFDLErrorKind::SchemaDefinition,
+        "trace" => Some(Err(DFDLError::sde_static(
+            dfdl_types::SdeKind::DisallowedExtension,
             "Schema Definition Error: Unsupported function: fn:trace",
         ))),
         // Chain through specialized XPath function-family evaluators in order.

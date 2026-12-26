@@ -29,7 +29,7 @@ extern crate alloc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::error::{DFDLError, DFDLResult};
 use dfdl_types::util::{try_extend_from_slice, try_push};
 
 use crate::calendar::{CalendarDate, CalendarDateTime, CalendarTime};
@@ -43,8 +43,8 @@ use super::{InfosetDocument, InfosetElement, InfosetNode};
 fn try_clone_string(s: &str) -> DFDLResult<String> {
     let mut out = String::new();
     out.try_reserve(s.len()).map_err(|_| {
-        DFDLError::new_static(
-            DFDLErrorKind::ImplementationLimit,
+        DFDLError::limit_static(
+            dfdl_types::LimitKind::OutOfMemory,
             "Out of memory cloning Infoset string",
         )
     })?;
@@ -366,10 +366,7 @@ impl InfosetDocument {
                 }
                 StripFrame::Exit => {
                     let finished = built.pop().ok_or_else(|| {
-                        DFDLError::new_static(
-                            DFDLErrorKind::InternalInvariant,
-                            "strip_hidden build stack underflow",
-                        )
+                        DFDLError::internal_invariant_static("strip_hidden build stack underflow")
                     })?;
                     if let Some(parent) = built.last_mut() {
                         try_push(&mut parent.children, InfosetNode::Element(finished))?;
@@ -379,8 +376,7 @@ impl InfosetDocument {
                 }
             }
         }
-        Err(DFDLError::new_static(
-            DFDLErrorKind::InternalInvariant,
+        Err(DFDLError::internal_invariant_static(
             "strip_hidden traversal ended without root",
         ))
     }

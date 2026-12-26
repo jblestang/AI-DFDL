@@ -14,7 +14,7 @@
 use alloc::vec::Vec;
 
 use dfdl_core::util::try_push;
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::error::{DFDLError, DFDLResult};
 
 use crate::ir::{CompiledElement, CompiledSchema, CompiledTerm, LengthKind, NodeId, TermKind};
 
@@ -146,8 +146,7 @@ fn validate_initiated_content_child(
     match resolved_init {
         // Missing `dfdl:initiator` altogether violates `initiatedContent="yes"`.
         None => {
-            return Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde(dfdl_types::SdeKind::InvalidPropertyValue,
                 &alloc::format!(
                     "Schema Definition Error: {parent_kind} child '{child_name}' must define a non-empty dfdl:initiator when dfdl:initiatedContent=\"yes\""
                 ),
@@ -157,8 +156,7 @@ fn validate_initiated_content_child(
         // composed solely of `%ES;` and/or `%WSP*;` tokens (`is_empty_only_delim_token`).
         Some(crate::ir::DfdlProp::Constant(lit)) => {
             if lit.trim().is_empty() || lit.split_whitespace().any(is_empty_only_delim_token) {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde(dfdl_types::SdeKind::EmptyNonEmptyStringLiteral,
                     &alloc::format!(
                         "Schema Definition Error: {parent_kind} child '{child_name}' dfdl:initiator '{lit}' is not defined or cannot match empty string / zero-length data under dfdl:initiatedContent=\"yes\""
                     ),
@@ -169,8 +167,7 @@ fn validate_initiated_content_child(
         // (runtime expression results that evaluate to empty fail separately during parsing).
         Some(crate::ir::DfdlProp::Expression(expr)) => {
             if expr.raw.contains("%ES;") || expr.raw.contains("%WSP*;") {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde(dfdl_types::SdeKind::ExpressionSyntax,
                     &alloc::format!(
                         "Schema Definition Error: initiatedContent is 'yes' but {parent_kind} child '{child_name}' dfdl:initiator '{}' can match zero-length data",
                         expr.raw
@@ -191,8 +188,7 @@ fn validate_initiated_content_child(
                         | crate::ir::NilValueDelimiterPolicy::Terminator
                 )
             {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde(dfdl_types::SdeKind::InvalidPropertyValue,
                     &alloc::format!(
                         "Schema Definition Error: nilValueDelimiterPolicy cannot be 'none' or 'terminator' on nillable element '{}' when enclosing group has initiatedContent='yes'",
                         el.name.local_name
@@ -331,8 +327,7 @@ pub(crate) fn validate_sir_semantic_parts(
         // Every term in a lowered SemanticSchema must have a corresponding FramingPlan entry;
         // a missing slot indicates a lowering compiler bug rather than a user schema error.
         let framing = semantic.framing_plan(term.id).ok_or_else(|| {
-            DFDLError::new_static(
-                DFDLErrorKind::InternalInvariant,
+            DFDLError::internal_invariant_static(
                 "Internal SIR invariant error: missing FramingPlan slot",
             )
         })?;
@@ -345,8 +340,7 @@ pub(crate) fn validate_sir_semantic_parts(
         if lead_bytes > hir.max_skip_length_in_bytes()
             || trail_bytes > hir.max_skip_length_in_bytes()
         {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(dfdl_types::SdeKind::InvalidPropertyRange,
                 "Tunable Limit Exceeded Error: leadingSkip or trailingSkip exceeds max_skip_length_in_bytes",
             ));
         }
@@ -385,8 +379,7 @@ pub(crate) fn validate_sir_semantic_parts(
                         // E.g. UTF-16 (MTA=16 bits) cannot have an explicit alignment of 8 bits,
                         // whereas 16 or 32 bits satisfies divisibility (`framing.alignment_bits % mta == 0`).
                         if !framing.alignment_bits.is_multiple_of(mta) {
-                            return Err(DFDLError::new(
-                                DFDLErrorKind::SchemaDefinition,
+                            return Err(DFDLError::sde(dfdl_types::SdeKind::IncompatiblePropertyForType,
                                 &alloc::format!(
                                     "Schema Definition Error: The given alignment ({} bits) must be a multiple of the encoding specified alignment ({} bits)",
                                     framing.alignment_bits, mta
@@ -406,8 +399,7 @@ pub(crate) fn validate_sir_semantic_parts(
                             ..
                         }) = codec_opt
                         {
-                            return Err(DFDLError::new(
-                                DFDLErrorKind::SchemaDefinition,
+                            return Err(DFDLError::sde(dfdl_types::SdeKind::InvalidZonedConfig,
                                 &alloc::format!(
                                     "Schema Definition Error: textNumberRep=\"zoned\" is not allowed for {:?}",
                                     st
@@ -467,8 +459,8 @@ fn validate_hir_view(view: &HirValidationView<'_>) -> DFDLResult<()> {
     // Reject schemas exceeding the implementation term-count ceiling before allocating a BTreeSet;
     // this prevents O(N log N) allocations on pathologically large synthetic inputs.
     if view.terms().len() > dfdl_types::limits::MAX_COMPILE_SCHEMA_TERMS {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::ImplementationLimit,
+        return Err(DFDLError::limit_static(
+            dfdl_types::LimitKind::OutOfMemory,
             "Implementation Limit Exceeded: schema term count exceeds MAX_COMPILE_SCHEMA_TERMS",
         ));
     }
@@ -477,8 +469,7 @@ fn validate_hir_view(view: &HirValidationView<'_>) -> DFDLResult<()> {
     let mut seen_ids = alloc::collections::BTreeSet::new();
     for term in view.terms() {
         if !seen_ids.insert(term.id.0) {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::InternalInvariant,
+            return Err(DFDLError::internal_invariant_static(
                 "Internal HIR invariant error: duplicate NodeId in schema graph",
             ));
         }
@@ -486,14 +477,14 @@ fn validate_hir_view(view: &HirValidationView<'_>) -> DFDLResult<()> {
     // Ensure the distinguished root exists and is an `Element` (not a `Sequence`, `Choice`, or `GroupRef`),
     // matching XML Infoset / DFDL §5 root document element rules.
     let Some(root_term) = view.get_term(view.root_element_id) else {
-        return Err(DFDLError::new(
-            DFDLErrorKind::SchemaDefinition,
+        return Err(DFDLError::sde(
+            dfdl_types::SdeKind::InvalidPropertyValue,
             "Schema root_element_id refers to missing term in IR graph",
         ));
     };
     if !matches!(root_term.kind, TermKind::Element(_)) {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::SchemaDefinition,
+        return Err(DFDLError::sde_static(
+            dfdl_types::SdeKind::InvalidPropertyValue,
             "Schema Definition Error: Schema root term must be an Element",
         ));
     }
@@ -508,8 +499,8 @@ fn validate_hir_view(view: &HirValidationView<'_>) -> DFDLResult<()> {
                 // Complex elements must reference an existing Sequence, Choice, or GroupRef NodeId.
                 if let crate::ir::CompiledType::Complex(complex_id) = elem.type_ir {
                     if view.get_term(complex_id).is_none() {
-                        return Err(DFDLError::new_static(
-                            DFDLErrorKind::SchemaDefinition,
+                        return Err(DFDLError::sde_static(
+                            dfdl_types::SdeKind::UnresolvedComponent,
                             "ComplexType target NodeId reference does not exist in schema graph",
                         ));
                     }
@@ -520,8 +511,8 @@ fn validate_hir_view(view: &HirValidationView<'_>) -> DFDLResult<()> {
                 // Note: member order is significant in DFDL syntax, though existence is checked uniformly.
                 for &member_id in &seq.members {
                     if view.get_term(member_id).is_none() {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::SchemaDefinition,
+                        return Err(DFDLError::sde(
+                            dfdl_types::SdeKind::UnresolvedComponent,
                             "Sequence member NodeId reference does not exist in schema graph",
                         ));
                     }
@@ -531,8 +522,8 @@ fn validate_hir_view(view: &HirValidationView<'_>) -> DFDLResult<()> {
                 // Every choice branch NodeId must exist in `view.terms` before key/initiator checks.
                 for &branch_id in &choice.branches {
                     if view.get_term(branch_id).is_none() {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::SchemaDefinition,
+                        return Err(DFDLError::sde(
+                            dfdl_types::SdeKind::UnresolvedComponent,
                             "Choice branch NodeId reference does not exist in schema graph",
                         ));
                     }
@@ -542,8 +533,8 @@ fn validate_hir_view(view: &HirValidationView<'_>) -> DFDLResult<()> {
                 // Referenced group definition NodeId must exist in `view.terms`.
                 // Notice that structural target-kind checks (Sequence vs Choice) happen during lowering.
                 if view.get_term(*target_id).is_none() {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde(
+                        dfdl_types::SdeKind::UnresolvedComponent,
                         "GroupRef target NodeId reference does not exist in schema graph",
                     ));
                 }
@@ -603,7 +594,10 @@ fn validate_end_of_parent_element(
             "Schema Definition Error: lengthKind='endOfParent' cannot be used on array element '{}' (GFD.240 §12.3.7)",
             elem.name.local_name
         );
-        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+        return Err(DFDLError::sde(
+            dfdl_types::SdeKind::InvalidAnnotationPlacement,
+            &msg,
+        ));
     }
     // 2. Walk upward through arbitrary nested Sequence, Choice, and GroupRef ancestors (`AUD-06`),
     //    checking sequence-last placement and rejecting any enclosing delimited complex parent.
@@ -619,7 +613,10 @@ fn validate_end_of_parent_element(
                                 "Schema Definition Error: lengthKind='endOfParent' on element '{}' must be the last member in its enclosing sequence (GFD.240 §12.3.7)",
                                 elem.name.local_name
                             );
-                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                            return Err(DFDLError::sde(
+                                dfdl_types::SdeKind::InvalidPropertyValue,
+                                &msg,
+                            ));
                         }
                         if !visited.contains(&candidate.id) {
                             visited.push(candidate.id);
@@ -647,7 +644,10 @@ fn validate_end_of_parent_element(
                         "Schema Definition Error: lengthKind='endOfParent' on element '{}' cannot be used inside a parent element with lengthKind='delimited' (GFD.240 §12.3.7)",
                         elem.name.local_name
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(
+                        dfdl_types::SdeKind::InvalidPropertyValue,
+                        &msg,
+                    ));
                 }
                 _ => {}
             }
@@ -701,8 +701,8 @@ fn validate_element_term(
 ) -> DFDLResult<()> {
     // Check XSD cardinality bounds (`None` represents `maxOccurs="unbounded"`).
     if elem.min_occurs > elem.max_occurs.unwrap_or(usize::MAX) {
-        return Err(DFDLError::new(
-            DFDLErrorKind::SchemaDefinition,
+        return Err(DFDLError::sde(
+            dfdl_types::SdeKind::InvalidPropertyValue,
             "minOccurs cannot be greater than maxOccurs",
         ));
     }
@@ -711,8 +711,7 @@ fn validate_element_term(
     if term.properties.input_value_calc_prop.is_some()
         && term.properties.output_value_calc_prop.is_some()
     {
-        return Err(DFDLError::new(
-            DFDLErrorKind::SchemaDefinition,
+        return Err(DFDLError::sde(dfdl_types::SdeKind::IncompatiblePropertyForType,
             "Schema Definition Error: Cannot have both dfdl:inputValueCalc and dfdl:outputValueCalc on the same element",
         ));
     }
@@ -721,8 +720,8 @@ fn validate_element_term(
     if term.properties.input_value_calc_prop.is_some()
         && matches!(elem.type_ir, crate::ir::CompiledType::Complex(_))
     {
-        return Err(DFDLError::new(
-            DFDLErrorKind::SchemaDefinition,
+        return Err(DFDLError::sde(
+            dfdl_types::SdeKind::InvalidAnnotationPlacement,
             "Schema Definition Error: dfdl:inputValueCalc cannot be used on complex elements",
         ));
     }
@@ -785,8 +784,7 @@ fn validate_element_occurs_count(term: &CompiledTerm, elem: &CompiledElement) ->
         // (comparing `Some(min_occurs)` ensures `max_occurs == None` unbounded is also rejected).
         crate::ir::OccursCountKind::Fixed => {
             if elem.max_occurs != Some(elem.min_occurs) {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde(dfdl_types::SdeKind::InvalidPropertyValue,
                     "Schema Definition Error: dfdl:occursCountKind=\"fixed\" requires minOccurs == maxOccurs",
                 ));
             }
@@ -794,8 +792,7 @@ fn validate_element_occurs_count(term: &CompiledTerm, elem: &CompiledElement) ->
         // Expression occurrence count requires an explicit `dfdl:occursCount` expression/constant.
         crate::ir::OccursCountKind::Expression => {
             if term.properties.occurs_count_prop.is_none() {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde(dfdl_types::SdeKind::ExpressionSyntax,
                     "Schema Definition Error: dfdl:occursCountKind=\"expression\" requires dfdl:occursCount",
                 ));
             }
@@ -840,22 +837,20 @@ fn validate_element_occurs_count(term: &CompiledTerm, elem: &CompiledElement) ->
 fn validate_occurs_stop_value(term: &CompiledTerm, elem: &CompiledElement) -> DFDLResult<()> {
     // DFDL §16.1 restricts stopValue to simple-typed array elements.
     if matches!(elem.type_ir, crate::ir::CompiledType::Complex(_)) {
-        return Err(DFDLError::new(
-            DFDLErrorKind::SchemaDefinition,
+        return Err(DFDLError::sde(dfdl_types::SdeKind::InvalidAnnotationPlacement,
             "Schema Definition Error: dfdl:occursCountKind=\"stopValue\" cannot be used on complex elements",
         ));
     }
     // dfdl:occursStopValue must be defined whenever occursCountKind="stopValue".
     let Some(sv_raw) = term.properties.occurs_stop_value() else {
-        return Err(DFDLError::new(
-            DFDLErrorKind::SchemaDefinition,
+        return Err(DFDLError::sde(dfdl_types::SdeKind::MissingRequiredProperty,
             "Schema Definition Error: dfdl:occursCountKind=\"stopValue\" requires dfdl:occursStopValue",
         ));
     };
     // Reject empty or whitespace-only stop value lists.
     if sv_raw.split_whitespace().next().is_none() {
-        return Err(DFDLError::new(
-            DFDLErrorKind::SchemaDefinition,
+        return Err(DFDLError::sde(
+            dfdl_types::SdeKind::EmptyNonEmptyStringLiteral,
             "Schema Definition Error: dfdl:occursStopValue cannot be empty",
         ));
     }
@@ -868,8 +863,8 @@ fn validate_occurs_stop_value(term: &CompiledTerm, elem: &CompiledElement) -> DF
             Err(dfdl_core::expr::PropertySyntax::unterminated_error(u))
         }
         // Dynamic XPath `{...}` expressions are disallowed on `dfdl:occursStopValue` by DFDL §16.1.
-        dfdl_core::expr::PropertySyntax::Expression(_) => Err(DFDLError::new_static(
-            DFDLErrorKind::SchemaDefinition,
+        dfdl_core::expr::PropertySyntax::Expression(_) => Err(DFDLError::sde_static(
+            dfdl_types::SdeKind::ExpressionSyntax,
             "Schema Definition Error: dfdl:occursStopValue cannot be a DFDL expression",
         )),
         // Static literal token list: validate every whitespace-delimited alternative against `elem.type_ir`.
@@ -884,8 +879,7 @@ fn validate_occurs_stop_value(term: &CompiledTerm, elem: &CompiledElement) -> DF
                             if st == dfdl_infoset::DfdlSimpleType::HexBinary {
                                 continue;
                             }
-                            return Err(DFDLError::new(
-                                DFDLErrorKind::SchemaDefinition,
+                            return Err(DFDLError::sde(dfdl_types::SdeKind::EmptyNonEmptyStringLiteral,
                                 &alloc::format!(
                                     "Schema Definition Error: dfdl:occursStopValue token '%ES;' is only permitted on xs:string or xs:hexBinary, not {:?}",
                                     st
@@ -903,8 +897,7 @@ fn validate_occurs_stop_value(term: &CompiledTerm, elem: &CompiledElement) -> DF
                         )
                         .is_none()
                         {
-                            return Err(DFDLError::new(
-                                DFDLErrorKind::SchemaDefinition,
+                            return Err(DFDLError::sde(dfdl_types::SdeKind::InvalidFacetRestriction,
                                 &alloc::format!(
                                     "Schema Definition Error: dfdl:occursStopValue '{}' is not valid for element type {:?}",
                                     tok,
@@ -983,14 +976,17 @@ fn validate_element_pattern_and_type(
                         "Schema Definition Error: dfdl:lengthKind='pattern' requires ISO-8859-1 encoding for xs:hexBinary or representation='text' (DFDL-12-088R), but element '{}' has invalid representation/encoding",
                         elem.name.local_name
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(
+                        dfdl_types::SdeKind::InvalidPropertyValue,
+                        &msg,
+                    ));
                 }
             }
             crate::ir::CompiledType::Complex(complex_id) => {
                 // Verify the complex type's model group `NodeId` exists before traversing its subtree.
                 if view.get_term(complex_id).is_none() {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde_static(
+                        dfdl_types::SdeKind::UnresolvedComponent,
                         "ComplexType target NodeId reference does not exist in schema graph",
                     ));
                 }
@@ -1005,8 +1001,8 @@ fn validate_element_pattern_and_type(
         // Still verify complex target existence and descendant rules when `encoding` is an expression
         // (or when `lengthKind != Pattern`, where only target `NodeId` existence needs checking).
         if view.get_term(complex_id).is_none() {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(
+                dfdl_types::SdeKind::UnresolvedComponent,
                 "ComplexType target NodeId reference does not exist in schema graph",
             ));
         }
@@ -1069,13 +1065,11 @@ fn validate_element_delimiters_and_nil(
                 // Differentiate standalone `%ES;` (empty string) from `%WSP*;` (zero-or-more whitespace)
                 // in diagnostic messages per DFDL §12.3.2 so schema authors pinpoint the offending entity.
                 if t.split_whitespace().any(|tok| tok == "%ES;") {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde_static(dfdl_types::SdeKind::EmptyNonEmptyStringLiteral,
                         "Schema Definition Error: dfdl:terminator cannot contain %ES; when dfdl:lengthKind=\"delimited\" (ES entity cannot appear on its own)",
                     ));
                 }
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde_static(dfdl_types::SdeKind::InvalidPropertyValue,
                     "Schema Definition Error: dfdl:terminator cannot match empty string when dfdl:lengthKind=\"delimited\" (%WSP*; can match empty string)",
                 ));
             }
@@ -1089,8 +1083,7 @@ fn validate_element_delimiters_and_nil(
     // Complex nillable elements only support `nilKind="literalValue"` with `nilValue="%ES;"` per DFDL §13.14.
     if elem.is_nillable && matches!(elem.type_ir, crate::ir::CompiledType::Complex(_)) {
         if term.properties.nil_kind != crate::ir::NilKind::LiteralValue {
-            return Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde(dfdl_types::SdeKind::General,
                 &alloc::format!(
                     "Schema Definition Error: Complex nillable element '{}' only supports nilKind='literalValue'",
                     elem.name.local_name
@@ -1101,8 +1094,7 @@ fn validate_element_delimiters_and_nil(
         match term.properties.nil_value_str() {
             Some(nv) if nv.trim() == "%ES;" => {}
             Some(nv) => {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde(dfdl_types::SdeKind::General,
                     &alloc::format!(
                         "Schema Definition Error: Complex nillable element '{}' only supports nilValue='%ES;', found '{}'",
                         elem.name.local_name, nv
@@ -1110,8 +1102,7 @@ fn validate_element_delimiters_and_nil(
                 ));
             }
             None => {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde(dfdl_types::SdeKind::InvalidPropertyValue,
                     &alloc::format!(
                         "Schema Definition Error: Complex nillable element '{}' requires nilValue='%ES;'",
                         elem.name.local_name
@@ -1133,8 +1124,7 @@ fn validate_element_delimiters_and_nil(
             crate::ir::EmptyValueDelimiterPolicy::Initiator
                 if !has_non_empty_delim(term.properties.initiator_prop.as_ref()) =>
             {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde(dfdl_types::SdeKind::InvalidPropertyValue,
                     &alloc::format!(
                         "Schema Definition Error: Element '{}' has dfdl:emptyValueDelimiterPolicy='initiator' with empty or missing dfdl:initiator",
                         elem.name.local_name
@@ -1145,8 +1135,7 @@ fn validate_element_delimiters_and_nil(
             crate::ir::EmptyValueDelimiterPolicy::Terminator
                 if !has_non_empty_delim(term.properties.terminator_prop.as_ref()) =>
             {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde(dfdl_types::SdeKind::InvalidPropertyValue,
                     &alloc::format!(
                         "Schema Definition Error: Element '{}' has dfdl:emptyValueDelimiterPolicy='terminator' with empty or missing dfdl:terminator",
                         elem.name.local_name
@@ -1164,8 +1153,7 @@ fn validate_element_delimiters_and_nil(
             crate::ir::NilValueDelimiterPolicy::Initiator
                 if !has_non_empty_delim(term.properties.initiator_prop.as_ref()) =>
             {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde(dfdl_types::SdeKind::InvalidPropertyValue,
                     &alloc::format!(
                         "Schema Definition Error: Nillable element '{}' has dfdl:nilValueDelimiterPolicy='initiator' with empty or missing dfdl:initiator",
                         elem.name.local_name
@@ -1176,8 +1164,7 @@ fn validate_element_delimiters_and_nil(
             crate::ir::NilValueDelimiterPolicy::Terminator
                 if !has_non_empty_delim(term.properties.terminator_prop.as_ref()) =>
             {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde(dfdl_types::SdeKind::InvalidPropertyValue,
                     &alloc::format!(
                         "Schema Definition Error: Nillable element '{}' has dfdl:nilValueDelimiterPolicy='terminator' with empty or missing dfdl:terminator",
                         elem.name.local_name
@@ -1230,8 +1217,7 @@ fn validate_choice_term(
     if term.properties.choice_length_kind == LengthKind::Explicit
         && term.properties.choice_length.is_none()
     {
-        return Err(DFDLError::new(
-            DFDLErrorKind::SchemaDefinition,
+        return Err(DFDLError::sde(dfdl_types::SdeKind::InvalidPropertyValue,
             "Schema Definition Error: dfdl:choiceLengthKind=\"explicit\" requires dfdl:choiceLength",
         ));
     }
@@ -1248,8 +1234,7 @@ fn validate_choice_term(
                 }
                 // Static literal string is forbidden for choiceDispatchKey per DFDL §15.1.
                 dfdl_core::expr::PropertySyntax::Literal(_) => {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde(dfdl_types::SdeKind::ExpressionSyntax,
                         "Schema Definition Error: dfdl:choiceDispatchKey must be a DFDL expression '{...}'",
                     ));
                 }
@@ -1265,8 +1250,7 @@ fn validate_choice_term(
         .is_some_and(|s| !s.trim().is_empty())
         || term.properties.choice_dispatch_key_ast.is_some();
     if has_dispatch_key && term.properties.initiated_content {
-        return Err(DFDLError::new(
-            DFDLErrorKind::SchemaDefinition,
+        return Err(DFDLError::sde(dfdl_types::SdeKind::IncompatiblePropertyForType,
             "Schema Definition Error: dfdl:choiceDispatchKey cannot be used with dfdl:initiatedContent=\"yes\"",
         ));
     }
@@ -1278,8 +1262,8 @@ fn validate_choice_term(
     for branch_id in &choice.branches {
         // Look up the branch term in HIR; every referenced branch NodeId must already exist.
         let Some(branch_term) = view.get_term(*branch_id) else {
-            return Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde(
+                dfdl_types::SdeKind::UnresolvedComponent,
                 "Choice branch NodeId reference does not exist in schema graph",
             ));
         };
@@ -1289,8 +1273,7 @@ fn validate_choice_term(
             && matches!(branch_term.kind, TermKind::Element(_))
             && branch_term.properties.input_value_calc_prop.is_some()
         {
-            return Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde(dfdl_types::SdeKind::InvalidPropertyValue,
                 "Schema Definition Error: dfdl:inputValueCalc element cannot be a direct branch of a choice with dfdl:initiatedContent=\"yes\"",
             ));
         }
@@ -1306,8 +1289,7 @@ fn validate_choice_term(
         // Direct-dispatched choices require at least one key or range on every branch so dispatch
         // is total across all modeled alternatives rather than silently falling through.
         if has_dispatch_key && bk.is_none() && br.is_none() {
-            return Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde(dfdl_types::SdeKind::General,
                 "Schema Definition Error: Choice branch must specify dfdl:choiceBranchKey or dfdl:choiceBranchKeyRanges when dfdl:choiceDispatchKey is set",
             ));
         }
@@ -1363,8 +1345,8 @@ fn validate_choice_branch_keys(
         let decoded = dfdl_core::expr::properties::decode_dfdl_character_entities(tok);
         // Reject `%ES;` or any entity expansion producing a zero-length dispatch key, which DFDL forbids.
         if decoded.is_empty() {
-            return Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde(
+                dfdl_types::SdeKind::InvalidPropertyValue,
                 "Schema Definition Error: dfdl:choiceBranchKey token cannot decode to empty string",
             ));
         }
@@ -1376,8 +1358,7 @@ fn validate_choice_branch_keys(
                 .iter()
                 .any(|&(r_min, r_max)| k_num >= r_min && k_num <= r_max)
             {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde(dfdl_types::SdeKind::InvalidPropertyValue,
                     "Schema Definition Error: dfdl:choiceBranchKey conflicts with dfdl:choiceBranchKeyRanges",
                 ));
             }
@@ -1386,16 +1367,16 @@ fn validate_choice_branch_keys(
         // `BTreeSet::insert` returns `false` if an equal decoded string was already registered,
         // keeping dispatch deterministic without HashMap overhead in `no_std`.
         if !seen_keys.insert(decoded) {
-            return Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde(
+                dfdl_types::SdeKind::InvalidPropertyValue,
                 "Schema Definition Error: Duplicate dfdl:choiceBranchKey across choice branches",
             ));
         }
     }
     // Reject empty or whitespace-only choiceBranchKey attributes (must supply >= 1 key token).
     if !any_tok {
-        return Err(DFDLError::new(
-            DFDLErrorKind::SchemaDefinition,
+        return Err(DFDLError::sde(
+            dfdl_types::SdeKind::EmptyNonEmptyStringLiteral,
             "Schema Definition Error: dfdl:choiceBranchKey cannot be empty or whitespace-only",
         ));
     }
@@ -1431,8 +1412,8 @@ fn validate_choice_branch_ranges(
     let toks: Vec<&str> = range_str.split_whitespace().collect();
     // Range lists must be non-empty and contain an even number of tokens (`min max` pairs).
     if toks.is_empty() || !toks.len().is_multiple_of(2) {
-        return Err(DFDLError::new(
-            DFDLErrorKind::SchemaDefinition,
+        return Err(DFDLError::sde(
+            dfdl_types::SdeKind::EmptyNonEmptyStringLiteral,
             "Schema Definition Error: dfdl:choiceBranchKeyRanges must contain pairs of integers",
         ));
     }
@@ -1441,23 +1422,22 @@ fn validate_choice_branch_ranges(
     for &[r_min_s, r_max_s] in toks.as_chunks::<2>().0 {
         // Parse lower bound of the closed integer interval.
         let r_min = r_min_s.parse::<i128>().map_err(|_| {
-            DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            DFDLError::sde(
+                dfdl_types::SdeKind::InvalidPropertyValue,
                 "Schema Definition Error: dfdl:choiceBranchKeyRanges bounds must be integers",
             )
         })?;
         // Parse upper bound of the closed integer interval.
         let r_max = r_max_s.parse::<i128>().map_err(|_| {
-            DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            DFDLError::sde(
+                dfdl_types::SdeKind::InvalidPropertyValue,
                 "Schema Definition Error: dfdl:choiceBranchKeyRanges bounds must be integers",
             )
         })?;
         // Closed interval [r_min, r_max] is invalid if lower bound exceeds upper bound.
         // Single-point ranges where `r_min == r_max` remain legal per DFDL §15.1.3.
         if r_min > r_max {
-            return Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde(dfdl_types::SdeKind::InvalidPropertyRange,
                 "Schema Definition Error: dfdl:choiceBranchKeyRanges lower bound exceeds upper bound",
             ));
         }
@@ -1474,8 +1454,7 @@ fn validate_choice_branch_ranges(
                 .iter()
                 .any(|&(o_min, o_max)| r_min <= o_max && o_min <= r_max)
         {
-            return Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde(dfdl_types::SdeKind::General,
                 "Schema Definition Error: Overlapping dfdl:choiceBranchKeyRanges across choice branches",
             ));
         }
@@ -1524,22 +1503,22 @@ fn detect_reference_cycles(
     }
     // Back-edge on the active DFS stack indicates a recursive schema cycle (unsupported by DFDL).
     if visited.contains(&current_id) {
-        return Err(DFDLError::new(
-            DFDLErrorKind::SchemaDefinition,
+        return Err(DFDLError::sde(
+            dfdl_types::SdeKind::CircularReference,
             "Recursive cycle detected in schema graph references",
         ));
     }
     // Guard against unbounded host stack recursion on deeply nested schemas.
     if depth > dfdl_types::limits::MAX_COMPILE_GRAPH_DEPTH {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::ImplementationLimit,
+        return Err(DFDLError::limit_static(
+            dfdl_types::LimitKind::NestingDepth,
             "Implementation Limit Exceeded: schema graph depth exceeded MAX_COMPILE_GRAPH_DEPTH",
         ));
     }
     // Pigeonhole invariant: a simple acyclic path cannot exceed the total number of declared terms.
     if visited.len() > view.terms().len() {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::SchemaDefinition,
+        return Err(DFDLError::sde_static(
+            dfdl_types::SdeKind::InvalidPropertyValue,
             "Schema graph traversal depth exceeded term count",
         ));
     }
@@ -1652,7 +1631,7 @@ fn check_pattern_complex_descendants(
                                     "Schema Definition Error: Elements of complex type with dfdl:lengthKind='pattern' must have child content with representation 'text' (or ISO-8859-1 xs:hexBinary) (DFDL-12-088R), but element '{}' has incompatible representation/encoding",
                                     elem.name.local_name
                                 );
-                                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                                return Err(DFDLError::sde(dfdl_types::SdeKind::General, &msg));
                             }
                         }
                         crate::ir::CompiledType::Complex(child_complex_id) => {

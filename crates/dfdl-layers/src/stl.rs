@@ -38,7 +38,7 @@ extern crate alloc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::infoset::value::DfdlValue;
 use dfdl_core::kernel::layer::{Layer, LayerParseContext, LayerParseInput, LayerUnparseContext};
 use dfdl_core::types::QName;
@@ -147,13 +147,13 @@ impl Layer for StlBombOutLayer {
                     || bomb_how.eq_ignore_ascii_case("throwRE")
                     || bomb_how.eq_ignore_ascii_case("abort")
                 {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde(
+                        dfdl_core::SdeKind::RuntimeSde,
                         &alloc::format!("Runtime Schema Definition Error: Bombed out at {}", bw),
                     ));
                 } else {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::Parse,
+                    return Err(DFDLError::parse(
+                        dfdl_core::ParseKind::LayerError,
                         &alloc::format!("Parse Error: Bombed out at {}", bw),
                     ));
                 }
@@ -245,13 +245,13 @@ impl Layer for StlBombOutLayer {
                     || bomb_how.eq_ignore_ascii_case("throwRE")
                     || bomb_how.eq_ignore_ascii_case("abort")
                 {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde(
+                        dfdl_core::SdeKind::RuntimeSde,
                         &alloc::format!("Runtime Schema Definition Error: Bombed out at {}", bw),
                     ));
                 } else {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::Unparse,
+                    return Err(DFDLError::unparse(
+                        dfdl_core::UnparseKind::LayerError,
                         &alloc::format!("Unparse Error: Bombed out at {}", bw),
                     ));
                 }

@@ -60,7 +60,7 @@ use crate::context::ExprContext;
 use crate::helpers::*;
 use dfdl_core::util::get_checked;
 use dfdl_infoset::value::DfdlValue;
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::error::{DFDLError, DFDLResult};
 
 /// Evaluates a function in the `dfdlx:` or legacy `daf:` extension namespace.
 ///
@@ -114,8 +114,7 @@ pub(super) fn eval(
                 let (v2, signed2) = validate_bitwise_operand(get_checked(args, 1)?, "bitAnd")?;
                 // Daffodil forbids mixing signed and unsigned operands in binary bitwise ops.
                 if signed1 != signed2 {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde_static(dfdl_types::SdeKind::ExpressionSyntax,
                         "Schema Definition Error: Arguments to dfdlx:bitAnd must match in signedness",
                     ));
                 }
@@ -135,8 +134,7 @@ pub(super) fn eval(
                 let (v2, signed2) = validate_bitwise_operand(get_checked(args, 1)?, "bitOr")?;
                 // Reject mixed signed/unsigned pairs with a Schema Definition Error.
                 if signed1 != signed2 {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde_static(dfdl_types::SdeKind::ExpressionSyntax,
                         "Schema Definition Error: Arguments to dfdlx:bitOr must match in signedness",
                     ));
                 }
@@ -156,8 +154,7 @@ pub(super) fn eval(
                 let (v2, signed2) = validate_bitwise_operand(get_checked(args, 1)?, "bitXor")?;
                 // Reject mixed signed/unsigned pairs with a Schema Definition Error.
                 if signed1 != signed2 {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde_static(dfdl_types::SdeKind::ExpressionSyntax,
                         "Schema Definition Error: Arguments to dfdlx:bitXor must match in signedness",
                     ));
                 }
@@ -209,8 +206,7 @@ pub(super) fn eval(
                 };
                 // Shift count must lie in `[0, bit_width - 1]`; negative or >= width is an SDE.
                 if count < 0 || count >= bit_width {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde(dfdl_types::SdeKind::InvalidPropertyRange,
                         &format!(
                             "Schema Definition Error: Shift count must be between 0 and {} (less than {}), but was {}",
                             bit_width.saturating_sub(1),
@@ -255,8 +251,7 @@ pub(super) fn eval(
                 };
                 // Enforce strict `[0, bit_width - 1]` range to match Daffodil's shift semantics.
                 if count < 0 || count >= bit_width {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde(dfdl_types::SdeKind::InvalidPropertyRange,
                         &format!(
                             "Schema Definition Error: Shift count must be between 0 and {} (less than {}), but was {}",
                             bit_width.saturating_sub(1),
@@ -288,22 +283,20 @@ pub(super) fn eval(
                 // both arguments must be non-negative integers without silent coercion to 0.
                 let parse_uint_arg = |idx: usize| -> DFDLResult<usize> {
                     let val = get_checked(args, idx).map_err(|_| {
-                        DFDLError::new_static(
-                            DFDLErrorKind::SchemaDefinition,
+                        DFDLError::sde_static(dfdl_types::SdeKind::InvalidPropertyRange,
                             "Schema Definition Error: dfdlx:lookAhead requires two integer arguments (bitOffset, bitSize)",
                         )
                     })?;
                     // Require an exact integer value (`as_i128`) so non-numeric strings or floats fail cleanly.
                     let n = val.as_i128().ok_or_else(|| {
-                        DFDLError::new_static(
-                            DFDLErrorKind::SchemaDefinition,
+                        DFDLError::sde_static(dfdl_types::SdeKind::ExpressionSyntax,
                             "Schema Definition Error: dfdlx:lookAhead requires two integer arguments (bitOffset, bitSize)",
                         )
                     })?;
                     // Reject negative offsets or bit widths as out-of-range for `xs:unsignedInt`.
                     if n < 0 {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::SchemaDefinition,
+                        return Err(DFDLError::sde(
+                            dfdl_types::SdeKind::InvalidPropertyRange,
                             &format!(
                                 "Schema Definition Error: out of range for xs:unsignedInt: {}",
                                 n
@@ -312,8 +305,8 @@ pub(super) fn eval(
                     }
                     // Convert to `usize` for bitstream indexing, flagging `> usize::MAX` as out of range.
                     usize::try_from(n).map_err(|_| {
-                        DFDLError::new(
-                            DFDLErrorKind::SchemaDefinition,
+                        DFDLError::sde(
+                            dfdl_types::SdeKind::InvalidPropertyRange,
                             &format!(
                                 "Schema Definition Error: out of range for xs:unsignedInt: {}",
                                 n
@@ -326,8 +319,8 @@ pub(super) fn eval(
                 let bitsize = parse_uint_arg(1)?;
                 // `lookahead_fn` returns a `u128`, so reading more than 128 bits is an implementation limit.
                 if bitsize > 128 {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::ImplementationLimit,
+                    return Err(DFDLError::limit_static(
+                        dfdl_types::LimitKind::ExpressionWork,
                         "Look-ahead bitSize exceeds 128 bits limit",
                     ));
                 }
@@ -335,8 +328,7 @@ pub(super) fn eval(
                 // using saturating addition to prevent `usize` overflow on large offsets.
                 let total_dist = offset.saturating_add(bitsize);
                 if total_dist > 512 {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde(dfdl_types::SdeKind::InvalidPropertyRange,
                         &format!(
                             "Schema Definition Error: Look-ahead distance of {} bits exceeds implementation defined limit of 512 bits",
                             total_dist
@@ -345,8 +337,7 @@ pub(super) fn eval(
                 }
                 // Lookahead is only valid when evaluating against an active parse bitstream.
                 let la_fn = ctx.lookahead_fn.ok_or_else(|| {
-                    DFDLError::new_static(
-                        DFDLErrorKind::SchemaDefinition,
+                    DFDLError::sde_static(dfdl_types::SdeKind::InvalidPropertyRange,
                         "Schema Definition Error: dfdlx:lookAhead requires an active parse bitstream",
                     )
                 })?;
@@ -373,8 +364,7 @@ pub(super) fn eval(
                         // 1-based byte offset (`(bit_pos / 8) + 1`) identifying the byte containing `bit_pos`.
                         "bytes" => Ok(DfdlValue::Long((bit_pos >> 3).saturating_add(1) as i64)),
                         // Reject unrecognized unit strings as a Schema Definition Error.
-                        _ => Err(DFDLError::new(
-                            DFDLErrorKind::SchemaDefinition,
+                        _ => Err(DFDLError::sde(dfdl_types::SdeKind::ExpressionSyntax,
                             &format!(
                                 "Schema Definition Error: Invalid unit '{}' for dfdlx:currentPosition (expected 'bits' or 'bytes')",
                                 unit
@@ -390,8 +380,7 @@ pub(super) fn eval(
                 // Reinterpret a 64-bit integer's two's-complement bits directly as an IEEE-754 `f64`.
                 let arg = get_checked(args, 0)?;
                 let raw = arg.as_i128().ok_or_else(|| {
-                    DFDLError::new_static(
-                        DFDLErrorKind::SchemaDefinition,
+                    DFDLError::sde_static(dfdl_types::SdeKind::ExpressionSyntax,
                         "Schema Definition Error: dfdlx:doubleFromRawLong requires an integer argument",
                     )
                 })?;
@@ -402,8 +391,7 @@ pub(super) fn eval(
                 // Reinterpret any numeric value (converted to `f64`) into its raw IEEE-754 `i64` bit pattern.
                 let arg = get_checked(args, 0)?;
                 if !arg.simple_type().is_numeric() {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde_static(dfdl_types::SdeKind::ExpressionSyntax,
                         "Schema Definition Error: dfdlx:doubleToRawLong requires a numeric argument",
                     ));
                 }
@@ -425,16 +413,16 @@ pub(super) fn eval(
 /// without coercing invalid strings, booleans, or floats to `0` (`AUD-M12`).
 fn parse_shift_count(val: &DfdlValue, fn_name: &str) -> DFDLResult<i64> {
     let n = val.as_i128().ok_or_else(|| {
-        DFDLError::new(
-            DFDLErrorKind::SchemaDefinition,
+        DFDLError::sde(
+            dfdl_types::SdeKind::IncompatiblePropertyForType,
             &format!(
                 "Schema Definition Error: dfdlx:{fn_name} shift count must be an exact integer"
             ),
         )
     })?;
     i64::try_from(n).map_err(|_| {
-        DFDLError::new(
-            DFDLErrorKind::SchemaDefinition,
+        DFDLError::sde(
+            dfdl_types::SdeKind::InvalidPropertyRange,
             &format!("Schema Definition Error: dfdlx:{fn_name} shift count out of range: {n}"),
         )
     })

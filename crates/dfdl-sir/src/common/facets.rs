@@ -39,7 +39,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use dfdl_infoset::value::DfdlValue;
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::error::{DFDLError, DFDLResult};
 
 /// Compiled XML Schema simple-type constraining facets and DFDL representation mappings.
 ///
@@ -217,6 +217,32 @@ impl SimpleTypeFacets {
         &self,
         val: &DfdlValue,
     ) -> dfdl_types::error::DFDLResult<Vec<String>> {
+        Ok(self
+            .try_validate_value_all_typed(val)?
+            .into_iter()
+            .map(|(_, msg)| msg)
+            .collect())
+    }
+
+    /// Fallibly evaluates every active facet against `val`, preserving the structured
+    /// [`dfdl_types::ValidationKind`] subtype alongside each failure description.
+    ///
+    /// Tags violations as:
+    /// - `ValidationKind::FacetPattern` for `xs:pattern` mismatches and invalid regexes
+    /// - `ValidationKind::FacetEnumeration` for `xs:enumeration` mismatches
+    /// - `ValidationKind::FacetLength` for `xs:length`, `xs:minLength`, `xs:maxLength`,
+    ///   `xs:totalDigits`, and `xs:fractionDigits` violations
+    /// - `ValidationKind::FacetRange` for `xs:minInclusive`, `xs:maxInclusive`,
+    ///   `xs:minExclusive`, and `xs:maxExclusive` violations (numeric and calendar)
+    /// - `ValidationKind::General` when a value matches no `xs:union` member
+    ///
+    /// # Errors
+    /// Returns `DFDLErrorKind::ImplementationLimit` if an `xs:pattern` regex evaluation
+    /// aborts due to step, backtrack, or lookaround resource limits.
+    pub fn try_validate_value_all_typed(
+        &self,
+        val: &DfdlValue,
+    ) -> dfdl_types::error::DFDLResult<Vec<(dfdl_types::ValidationKind, String)>> {
         let mut errors = Vec::new();
         // Remap raw C0 control chars in strings to XML-safe PUA codepoints fallibly so OOM
         // propagates as `ImplementationLimit` rather than silently truncating (`AUD-17`).
@@ -241,9 +267,9 @@ impl SimpleTypeFacets {
                 }
             }
             if !matched_member {
-                errors.push(alloc::format!(
-                    "Value '{}' is not one of the union members",
-                    str_rep
+                errors.push((
+                    dfdl_types::ValidationKind::General,
+                    alloc::format!("Value '{}' is not one of the union members", str_rep),
                 ));
             }
         }
@@ -268,14 +294,14 @@ impl SimpleTypeFacets {
         &self,
         val: &DfdlValue,
         str_rep: &str,
-        errors: &mut Vec<String>,
+        errors: &mut Vec<(dfdl_types::ValidationKind, String)>,
     ) -> dfdl_types::error::DFDLResult<()> {
         // Shared helper that uses the pre-compiled regex when present or compiles on demand,
         // recording distinct diagnostics for regex match failure vs. invalid regex syntax,
         // and propagating regex VM resource aborts as fatal `ImplementationLimit`.
         let check_pattern = |pat: &str,
                              cached: Option<&Arc<dfdl_core::pattern::DfdlRegex>>,
-                             errors: &mut Vec<String>|
+                             errors: &mut Vec<(dfdl_types::ValidationKind, String)>|
          -> dfdl_types::error::DFDLResult<()> {
             // W3C XML Schema 1.0 Part 2 §4.3.4 (Pattern Facet):
             // Matches the entire literal representation and disallows non-XSD extensions.
@@ -292,8 +318,8 @@ impl SimpleTypeFacets {
             // converting ReDoS exhaustion into a false validation failure.
             if let Some(re) = compiled_re {
                 let matched = re.try_is_full_match(str_rep).map_err(|err| {
-                    dfdl_types::error::DFDLError::new(
-                        dfdl_types::error::DFDLErrorKind::ImplementationLimit,
+                    dfdl_types::error::DFDLError::limit(
+                        dfdl_types::LimitKind::RegexSteps,
                         &alloc::format!(
                             "Implementation Limit: xs:pattern facet evaluation aborted: {}",
                             err
@@ -301,17 +327,20 @@ impl SimpleTypeFacets {
                     )
                 })?;
                 if !matched {
-                    errors.push(alloc::format!(
-                        "failed facet checks due to: facet pattern match failed for '{}' - Value '{}' is not facet-valid with respect to pattern '{}'",
-                        pat,
-                        str_rep,
-                        pat
+                    errors.push((
+                        dfdl_types::ValidationKind::FacetPattern,
+                        alloc::format!(
+                            "failed facet checks due to: facet pattern match failed for '{}' - Value '{}' is not facet-valid with respect to pattern '{}'",
+                            pat,
+                            str_rep,
+                            pat
+                        ),
                     ));
                 }
             } else {
-                errors.push(alloc::format!(
-                    "failed facet checks due to invalid facet pattern: {}",
-                    pat
+                errors.push((
+                    dfdl_types::ValidationKind::FacetPattern,
+                    alloc::format!("failed facet checks due to invalid facet pattern: {}", pat),
                 ));
             }
             Ok(())
@@ -342,11 +371,14 @@ impl SimpleTypeFacets {
                 } else {
                     str_rep.trim()
                 };
-                errors.push(alloc::format!(
-                    "failed facet checks due to: facet enumeration(s) ({}) - Value '{}' is not facet-valid with respect to enumeration '[{}]'. It must be a value from the enumeration.",
-                    pipe_joined,
-                    disp,
-                    comma_joined
+                errors.push((
+                    dfdl_types::ValidationKind::FacetEnumeration,
+                    alloc::format!(
+                        "failed facet checks due to: facet enumeration(s) ({}) - Value '{}' is not facet-valid with respect to enumeration '[{}]'. It must be a value from the enumeration.",
+                        pipe_joined,
+                        disp,
+                        comma_joined
+                    ),
                 ));
             }
         }
@@ -366,7 +398,12 @@ impl SimpleTypeFacets {
     ///
     /// # Normative References
     /// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/)
-    fn validate_length_facets(&self, val: &DfdlValue, str_rep: &str, errors: &mut Vec<String>) {
+    fn validate_length_facets(
+        &self,
+        val: &DfdlValue,
+        str_rep: &str,
+        errors: &mut Vec<(dfdl_types::ValidationKind, String)>,
+    ) {
         // Compute length in bytes for `xs:hexBinary` and Unicode scalar count for strings/scalars.
         let actual_len = match val {
             DfdlValue::HexBinary(b) => b.len(),
@@ -377,12 +414,15 @@ impl SimpleTypeFacets {
         // Check exact `xs:length` constraint.
         if let Some(expected_len) = self.length {
             if actual_len != expected_len {
-                errors.push(alloc::format!(
-                    "failed facet checks due to: facet length ({}) - Value '{}' with length = '{}' is not facet-valid with respect to length '{}'",
-                    expected_len,
-                    str_rep,
-                    actual_len,
-                    expected_len
+                errors.push((
+                    dfdl_types::ValidationKind::FacetLength,
+                    alloc::format!(
+                        "failed facet checks due to: facet length ({}) - Value '{}' with length = '{}' is not facet-valid with respect to length '{}'",
+                        expected_len,
+                        str_rep,
+                        actual_len,
+                        expected_len
+                    ),
                 ));
             }
         }
@@ -390,12 +430,15 @@ impl SimpleTypeFacets {
         // Check inclusive minimum `xs:minLength` constraint.
         if let Some(min_len) = self.min_length {
             if actual_len < min_len {
-                errors.push(alloc::format!(
-                    "failed facet checks due to: facet minLength ({}) - Value '{}' with length = '{}' is not facet-valid with respect to minLength '{}'",
-                    min_len,
-                    str_rep,
-                    actual_len,
-                    min_len
+                errors.push((
+                    dfdl_types::ValidationKind::FacetLength,
+                    alloc::format!(
+                        "failed facet checks due to: facet minLength ({}) - Value '{}' with length = '{}' is not facet-valid with respect to minLength '{}'",
+                        min_len,
+                        str_rep,
+                        actual_len,
+                        min_len
+                    ),
                 ));
             }
         }
@@ -403,12 +446,15 @@ impl SimpleTypeFacets {
         // Check inclusive maximum `xs:maxLength` constraint.
         if let Some(max_len) = self.max_length {
             if actual_len > max_len {
-                errors.push(alloc::format!(
-                    "failed facet checks due to: facet maxLength ({}) - Value '{}' with length = '{}' is not facet-valid with respect to maxLength '{}'",
-                    max_len,
-                    str_rep,
-                    actual_len,
-                    max_len
+                errors.push((
+                    dfdl_types::ValidationKind::FacetLength,
+                    alloc::format!(
+                        "failed facet checks due to: facet maxLength ({}) - Value '{}' with length = '{}' is not facet-valid with respect to maxLength '{}'",
+                        max_len,
+                        str_rep,
+                        actual_len,
+                        max_len
+                    ),
                 ));
             }
         }
@@ -427,7 +473,11 @@ impl SimpleTypeFacets {
     ///
     /// # Normative References
     /// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/)
-    fn validate_digit_facets(&self, str_rep: &str, errors: &mut Vec<String>) {
+    fn validate_digit_facets(
+        &self,
+        str_rep: &str,
+        errors: &mut Vec<(dfdl_types::ValidationKind, String)>,
+    ) {
         // Fast path: skip digit parsing when no digit facets are configured.
         if self.total_digits.is_none() && self.fraction_digits.is_none() {
             return;
@@ -436,24 +486,30 @@ impl SimpleTypeFacets {
         // Enforce `xs:totalDigits`: significant integer + fractional digits <= `total_digits`.
         if let Some(total_digits) = self.total_digits {
             if total_count > total_digits {
-                errors.push(alloc::format!(
-                    "failed facet checks due to: facet totalDigits ({}) - Value '{}' has {} total digits, number of total digits has been limited to {}. Value '{}' is not valid",
-                    total_digits,
-                    str_rep,
-                    total_count,
-                    total_digits,
-                    str_rep
+                errors.push((
+                    dfdl_types::ValidationKind::FacetLength,
+                    alloc::format!(
+                        "failed facet checks due to: facet totalDigits ({}) - Value '{}' has {} total digits, number of total digits has been limited to {}. Value '{}' is not valid",
+                        total_digits,
+                        str_rep,
+                        total_count,
+                        total_digits,
+                        str_rep
+                    ),
                 ));
             }
         }
         // Enforce `xs:fractionDigits`: significant fractional digits <= `fraction_digits`.
         if let Some(fraction_digits) = self.fraction_digits {
             if frac_count > fraction_digits {
-                errors.push(alloc::format!(
-                    "failed facet checks due to: facet fractionDigits ({}) - number of fraction digits has been limited to {}, exceeded by value '{}', is not valid",
-                    fraction_digits,
-                    fraction_digits,
-                    str_rep
+                errors.push((
+                    dfdl_types::ValidationKind::FacetLength,
+                    alloc::format!(
+                        "failed facet checks due to: facet fractionDigits ({}) - number of fraction digits has been limited to {}, exceeded by value '{}', is not valid",
+                        fraction_digits,
+                        fraction_digits,
+                        str_rep
+                    ),
                 ));
             }
         }
@@ -469,7 +525,12 @@ impl SimpleTypeFacets {
     /// - `val`: Typed infoset value to compare against configured bounds.
     /// - `str_rep`: Pre-formatted lexical representation used for calendar parsing/diagnostics.
     /// - `errors`: Accumulator receiving one error string per violated or unparseable bound.
-    fn validate_bounds_facets(&self, val: &DfdlValue, str_rep: &str, errors: &mut Vec<String>) {
+    fn validate_bounds_facets(
+        &self,
+        val: &DfdlValue,
+        str_rep: &str,
+        errors: &mut Vec<(dfdl_types::ValidationKind, String)>,
+    ) {
         // Dispatch numeric primitives/decimals to exact/IEEE-754 bound validation, and
         // date/time/dateTime values to UTC-epoch calendar bound validation.
         if let Some(num) = numeric_val_as_f64(val) {
@@ -497,7 +558,12 @@ impl SimpleTypeFacets {
     ///
     /// # Normative References
     /// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/)
-    fn validate_numeric_bounds(&self, val: &DfdlValue, num: f64, errors: &mut Vec<String>) {
+    fn validate_numeric_bounds(
+        &self,
+        val: &DfdlValue,
+        num: f64,
+        errors: &mut Vec<(dfdl_types::ValidationKind, String)>,
+    ) {
         // Extract exact `i128` for integer types (`Decimal` is excluded because it has no integer
         // value and must be compared as a decimal string).
         let int_val_opt = match val {
@@ -595,17 +661,23 @@ impl SimpleTypeFacets {
                 Some(_) => {
                     // Covers both out-of-range ordering and `Some(None)` (`NaN` comparison).
                     let b_disp = fmt_bound(bound_raw);
-                    errors.push(alloc::format!(
-                        "failed facet checks due to: facet {} ({}) - Value '{}' is not facet-valid with respect to {} '{}'",
-                        facet_name, b_disp, fmt_num, facet_name, b_disp
+                    errors.push((
+                        dfdl_types::ValidationKind::FacetRange,
+                        alloc::format!(
+                            "failed facet checks due to: facet {} ({}) - Value '{}' is not facet-valid with respect to {} '{}'",
+                            facet_name, b_disp, fmt_num, facet_name, b_disp
+                        ),
                     ));
                 }
                 None => {
                     // Bound literal itself could not be parsed for this numeric type.
-                    errors.push(alloc::format!(
-                        "failed facet checks due to: invalid {} bound '{}'",
-                        facet_name,
-                        bound_raw
+                    errors.push((
+                        dfdl_types::ValidationKind::FacetRange,
+                        alloc::format!(
+                            "failed facet checks due to: invalid {} bound '{}'",
+                            facet_name,
+                            bound_raw
+                        ),
                     ));
                 }
             }
@@ -626,7 +698,12 @@ impl SimpleTypeFacets {
     ///
     /// # Normative References
     /// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/)
-    fn validate_calendar_bounds(&self, val: &DfdlValue, str_rep: &str, errors: &mut Vec<String>) {
+    fn validate_calendar_bounds(
+        &self,
+        val: &DfdlValue,
+        str_rep: &str,
+        errors: &mut Vec<(dfdl_types::ValidationKind, String)>,
+    ) {
         let val_str = str_rep.trim();
         let val_kind = val.simple_type();
         // Format failure diagnostics with epoch-ms context when the bound parses cleanly.
@@ -686,7 +763,10 @@ impl SimpleTypeFacets {
                 ord != rejected_ord && (inclusive || ord != core::cmp::Ordering::Equal)
             });
             if !ok {
-                errors.push(fmt_cal_bound(facet_name, b));
+                errors.push((
+                    dfdl_types::ValidationKind::FacetRange,
+                    fmt_cal_bound(facet_name, b),
+                ));
             }
         }
     }
@@ -707,12 +787,13 @@ impl SimpleTypeFacets {
     /// # Normative References
     /// - [DFDL 1.0 §9.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570121)
     pub fn validate_value_detailed(&self, val: &DfdlValue) -> DFDLResult<()> {
-        let errs = self.validate_value_all(val);
-        if errs.is_empty() {
-            Ok(())
+        let errs = self.try_validate_value_all_typed(val)?;
+        if let Some((kind, _)) = errs.first() {
+            let msgs: Vec<&str> = errs.iter().map(|(_, m)| m.as_str()).collect();
+            let msg = alloc::format!("Validation Error: {}", msgs.join("; "));
+            Err(DFDLError::validation(*kind, &msg))
         } else {
-            let msg = alloc::format!("Validation Error: {}", errs.join("; "));
-            Err(DFDLError::new(DFDLErrorKind::Validation, &msg))
+            Ok(())
         }
     }
 

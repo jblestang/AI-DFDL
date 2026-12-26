@@ -188,7 +188,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 // Core DFDL error, property store, IR descriptor, and QName types.
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::expr::PropertyKey;
 use dfdl_core::infoset::value::DfdlSimpleType;
 use dfdl_core::types::QName;
@@ -378,8 +378,8 @@ impl SchemaCompiler<'_> {
                     .element_ref
                     .as_deref()
                     .unwrap_or(elem.name.local_name.as_str());
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde(
+                    dfdl_core::SdeKind::General,
                     &alloc::format!(
                         "Schema Definition Error: Unable to resolve element reference '{}'",
                         ref_label
@@ -481,7 +481,10 @@ impl SchemaCompiler<'_> {
                             "Schema Definition Error: Overlap is not allowed between element reference and element declaration for property '{}' on element '{}'",
                             key, elem.name.local_name
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        return Err(DFDLError::sde(
+                            dfdl_core::SdeKind::InvalidPropertyValue,
+                            &msg,
+                        ));
                     }
                 }
             }
@@ -491,8 +494,7 @@ impl SchemaCompiler<'_> {
                 || g.properties.get_property("choiceBranchKeyRanges").is_some()
             {
                 // Reject branch keys placed directly on top-level element declarations.
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidPropertyValue,
                     "Schema Definition Error: choiceBranchKey or choiceBranchKeyRanges cannot be defined on a global element declaration",
                 ));
             }
@@ -548,7 +550,7 @@ impl SchemaCompiler<'_> {
                     "Schema Definition Error: Error loading schema: '{}' is not a valid value for 'QName'",
                     type_str
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(dfdl_core::SdeKind::General, &msg));
             }
             // Resolve prefixed QNames using the innermost (`rfind`) in-scope namespace binding;
             // unprefixed QNames fall back to explicit `qname.namespace` or the default `xmlns=""`.
@@ -583,7 +585,10 @@ impl SchemaCompiler<'_> {
                     type_str,
                     type_str
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(
+                    dfdl_core::SdeKind::UnresolvedComponent,
+                    &msg,
+                ));
             }
 
             // Probe both named simpleType and named complexType tables using `(ns_opt, local)`.
@@ -607,7 +612,10 @@ impl SchemaCompiler<'_> {
                     "Schema Definition Error: No type definition found for '{}'",
                     type_str
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(
+                    dfdl_core::SdeKind::UnresolvedComponent,
+                    &msg,
+                ));
             }
         }
 
@@ -667,8 +675,7 @@ impl SchemaCompiler<'_> {
                 );
                 if !visited_st.insert(st_key) {
                     // Cycle detected: report the offending simpleType name.
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde(dfdl_core::SdeKind::CircularReference,
                         &alloc::format!(
                             "Schema Definition Error: Circular simpleType restriction detected for '{}'",
                             st.name.local_name
@@ -706,8 +713,7 @@ impl SchemaCompiler<'_> {
                         .find_named_simple_type(next_ns, &base_q.local_name)
                         .is_none()
                     {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::SchemaDefinition,
+                        return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidPropertyValue,
                             &alloc::format!(
                                 "Schema Definition Error: SimpleType '{}' references unknown or non-simple base type '{}'",
                                 st.name.local_name, base_q.local_name
@@ -796,7 +802,10 @@ impl SchemaCompiler<'_> {
                                 "Schema Definition Error: Local enumerations must be a subset of base enumerations. Value '{}' on element '{}' is not present in base type '{}'",
                                 val, elem_tag, st_tag
                             );
-                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                            return Err(DFDLError::sde(
+                                dfdl_core::SdeKind::InvalidFacetRestriction,
+                                &msg,
+                            ));
                         }
                     }
                 }
@@ -814,7 +823,10 @@ impl SchemaCompiler<'_> {
                         "Schema Definition Error: length-valid-restriction: The value of length ('{}') must be = the value of that of the base type ('{}')",
                         elem_len, st_len
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(
+                        dfdl_core::SdeKind::InvalidFacetRestriction,
+                        &msg,
+                    ));
                 }
             }
 
@@ -831,7 +843,10 @@ impl SchemaCompiler<'_> {
                             "Schema Definition Error: length-valid-restriction: The value of length ('{}') must be = the value of that of the base type ('{}')",
                             prev_len, st_len
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        return Err(DFDLError::sde(
+                            dfdl_core::SdeKind::InvalidFacetRestriction,
+                            &msg,
+                        ));
                     }
                 }
             }
@@ -850,7 +865,7 @@ impl SchemaCompiler<'_> {
                         "Schema Definition Error: Overlapping properties: {} overlaps between {} and {}.",
                         k, elem_tag, st_tag
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(dfdl_core::SdeKind::General, &msg));
                 }
             }
 
@@ -872,7 +887,7 @@ impl SchemaCompiler<'_> {
                             "Schema Definition Error: Overlapping properties: {} overlaps between {} and {}.",
                             k, prev_tag, st_tag
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        return Err(DFDLError::sde(dfdl_core::SdeKind::General, &msg));
                     }
                 }
             }
@@ -920,10 +935,8 @@ impl SchemaCompiler<'_> {
                 if msg.contains(&elem.name.local_name) {
                     e
                 } else {
-                    DFDLError::new(
-                        e.kind,
-                        &alloc::format!("{} on element '{}'", msg, elem.name.local_name),
-                    )
+                    let msg = alloc::format!("{} on element '{}'", msg, elem.name.local_name);
+                    e.wrap_message(msg)
                 }
             })?;
         Self::validate_term_assertions(&effective_elem_props).map_err(|e| {
@@ -932,10 +945,8 @@ impl SchemaCompiler<'_> {
             if msg.contains(&elem.name.local_name) {
                 e
             } else {
-                DFDLError::new(
-                    e.kind,
-                    &alloc::format!("{} on element '{}'", msg, elem.name.local_name),
-                )
+                let wrapped = alloc::format!("{} on element '{}'", msg, elem.name.local_name);
+                e.wrap_message(wrapped)
             }
         })?;
 
@@ -945,8 +956,8 @@ impl SchemaCompiler<'_> {
         if let Some(policy) = effective_elem_props.get_property("parseUnparsePolicy") {
             // Reject unrecognized `parseUnparsePolicy` strings at compile time.
             if policy != "both" && policy != "parseOnly" && policy != "unparseOnly" {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde(
+                    dfdl_core::SdeKind::InvalidPropertyValue,
                     &alloc::format!(
                         "Schema Definition Error: Invalid parseUnparsePolicy '{}'",
                         policy
@@ -963,8 +974,8 @@ impl SchemaCompiler<'_> {
             // Trim surrounding whitespace before checking emptiness and layer registry lookup.
             let clean_layer = layer.trim();
             if clean_layer.is_empty() {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde(
+                    dfdl_core::SdeKind::EmptyNonEmptyStringLiteral,
                     "Schema Definition Error: layerTransform property cannot be empty",
                 ));
             }
@@ -974,7 +985,10 @@ impl SchemaCompiler<'_> {
                     "Schema Definition Error: Unsupported layer transform '{}'",
                     clean_layer
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(
+                    dfdl_core::SdeKind::InvalidPropertyValue,
+                    &msg,
+                ));
             }
         }
 
@@ -986,8 +1000,7 @@ impl SchemaCompiler<'_> {
                 .get_property("outputValueCalc")
                 .is_some()
         {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(dfdl_core::SdeKind::IncompatiblePropertyForType,
                 "Schema Definition Error: Cannot have both dfdl:inputValueCalc and dfdl:outputValueCalc on the same element",
             ));
         }
@@ -996,8 +1009,7 @@ impl SchemaCompiler<'_> {
         if effective_elem_props.get_property("maxInclusive").is_some()
             && effective_elem_props.get_property("maxExclusive").is_some()
         {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidFacetRestriction,
                 "Schema Definition Error: MaxInclusive and MaxExclusive cannot be specified for the same simple type",
             ));
         }
@@ -1006,8 +1018,7 @@ impl SchemaCompiler<'_> {
         if effective_elem_props.get_property("minInclusive").is_some()
             && effective_elem_props.get_property("minExclusive").is_some()
         {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidFacetRestriction,
                 "Schema Definition Error: MinInclusive and MinExclusive cannot be specified for the same simple type",
             ));
         }
@@ -1028,7 +1039,10 @@ impl SchemaCompiler<'_> {
                         "Schema Definition Error: MinExclusive({}) must be less than or equal to MaxInclusive({})",
                         min_ex_str, max_in_str
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(
+                        dfdl_core::SdeKind::InvalidFacetRestriction,
+                        &msg,
+                    ));
                 }
             }
         }
@@ -1047,7 +1061,10 @@ impl SchemaCompiler<'_> {
                         "Schema Definition Error: MinInclusive({}) must be less than or equal to MaxInclusive({}) on element '{}'",
                         min_in_str, max_in_str, elem.name.local_name
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(
+                        dfdl_core::SdeKind::InvalidFacetRestriction,
+                        &msg,
+                    ));
                 }
             }
         }
@@ -1321,7 +1338,7 @@ impl SchemaCompiler<'_> {
                 "Schema Definition Error: Property dfdl:prefixLengthType is required when dfdl:lengthKind='prefixed' on element '{}'",
                 elem.name.local_name
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(dfdl_core::SdeKind::General, &msg));
         };
         {
             // Parse `prefixLengthType` QName and resolve its namespace URI from in-scope
@@ -1341,7 +1358,7 @@ impl SchemaCompiler<'_> {
                         "Schema Definition Error: Undeclared namespace prefix '{}' in dfdl:prefixLengthType '{}'",
                         p, plt
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(dfdl_core::SdeKind::MalformedSchemaXml, &msg));
                 }
                 uri
             } else {
@@ -1365,7 +1382,7 @@ impl SchemaCompiler<'_> {
                     "Schema Definition Error: Circular prefixLengthType reference '{}' on element '{}'",
                     plt, elem.name.local_name
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(dfdl_core::SdeKind::CircularReference, &msg));
             }
             visited_plts.push(plt_visit_key);
             let is_xsd_builtin_ns = plt_ns_opt == Some("http://www.w3.org/2001/XMLSchema");
@@ -1429,7 +1446,10 @@ impl SchemaCompiler<'_> {
                     "Schema Definition Error: dfdl:prefixLengthType '{}' must be a simpleType (must be xs:unsignedLong or xs:long or a subtype of those)",
                     plt
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(
+                    dfdl_core::SdeKind::InvalidPropertyValue,
+                    &msg,
+                ));
             }
             if let Some(first_plt_st) = plt_st_opt {
                 // Walk the user-defined `xs:simpleType` restriction chain from derived to base,
@@ -1453,7 +1473,7 @@ impl SchemaCompiler<'_> {
                             "Schema Definition Error: Circular simpleType derivation in dfdl:prefixLengthType '{}'",
                             plt
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        return Err(DFDLError::sde(dfdl_core::SdeKind::CircularReference, &msg));
                     }
                     // Expand `dfdl:ref` formats on this restriction step before overlap checks.
                     let mut simple_type_props = curr_st.local_props.clone();
@@ -1489,7 +1509,7 @@ impl SchemaCompiler<'_> {
                                     "Schema Definition Error: Overlapping properties in dfdl:prefixLengthType '{}': {} overlaps between {} and {}",
                                     plt, k, prev_name, curr_st.name.local_name
                                 );
-                                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                                return Err(DFDLError::sde(dfdl_core::SdeKind::General, &msg));
                             }
                         }
                     }
@@ -1505,7 +1525,7 @@ impl SchemaCompiler<'_> {
                             "Schema Definition Error: prefixLengthType '{}' specifies one or more statement annotations: dfdl:assert",
                             plt
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        return Err(DFDLError::sde(dfdl_core::SdeKind::General, &msg));
                     }
                     // `inputValueCalc` is checked locally here (and again on `resolved_st` below)
                     // so errors on a specific restriction step are caught immediately.
@@ -1514,7 +1534,10 @@ impl SchemaCompiler<'_> {
                             "Schema Definition Error: dfdl:prefixLengthType '{}' cannot specify dfdl:inputValueCalc",
                             plt
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        return Err(DFDLError::sde(
+                            dfdl_core::SdeKind::InvalidPropertyValue,
+                            &msg,
+                        ));
                     }
                     // Variable bindings/instances cannot execute inside a prefix length field.
                     if !simple_type_props.set_variables().is_empty()
@@ -1524,7 +1547,10 @@ impl SchemaCompiler<'_> {
                             "Schema Definition Error: dfdl:prefixLengthType '{}' cannot contain dfdl:setVariable or dfdl:newVariableInstance annotations",
                             plt
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        return Err(DFDLError::sde(
+                            dfdl_core::SdeKind::InvalidPropertyValue,
+                            &msg,
+                        ));
                     }
                     // Accumulate local and effective properties along the chain (derived-first
                     // `try_extend` keeps the more-derived value if a facet is narrowed).
@@ -1541,7 +1567,7 @@ impl SchemaCompiler<'_> {
                                     "Schema Definition Error: dfdl:prefixLengthType '{}' has type xs:decimal which is not a subtype of xs:integer",
                                     plt
                                 );
-                                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                                return Err(DFDLError::sde(dfdl_core::SdeKind::General, &msg));
                             }
                             // Reject non-integer primitives (e.g. `xs:string`, `xs:float`, `xs:date`).
                             if !is_valid_int_simple(*prim) {
@@ -1549,7 +1575,10 @@ impl SchemaCompiler<'_> {
                                     "Schema Definition Error: dfdl:prefixLengthType '{}' must be a simpleType (must be xs:unsignedLong or xs:long or a subtype of those)",
                                     plt
                                 );
-                                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                                return Err(DFDLError::sde(
+                                    dfdl_core::SdeKind::InvalidPropertyValue,
+                                    &msg,
+                                ));
                             }
                             // Reached the primitive root of the restriction chain; exit loop.
                             st_type = XsdType::Simple(*prim);
@@ -1595,7 +1624,10 @@ impl SchemaCompiler<'_> {
                                     "Schema Definition Error: dfdl:prefixLengthType '{}' references unknown base simpleType '{}'",
                                     plt, base_q.local_name
                                 );
-                                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                                return Err(DFDLError::sde(
+                                    dfdl_core::SdeKind::InvalidPropertyValue,
+                                    &msg,
+                                ));
                             }
                         }
                         // Any other XSD type variant (e.g. inline complexType) cannot serve as
@@ -1605,7 +1637,10 @@ impl SchemaCompiler<'_> {
                                 "Schema Definition Error: dfdl:prefixLengthType '{}' must be a simpleType (must be xs:unsignedLong or xs:long or a subtype of those)",
                                 plt
                             );
-                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                            return Err(DFDLError::sde(
+                                dfdl_core::SdeKind::InvalidPropertyValue,
+                                &msg,
+                            ));
                         }
                     }
                 }
@@ -1657,7 +1692,7 @@ impl SchemaCompiler<'_> {
                         "Schema Definition Error: dfdl:prefixLengthType '{}' cannot have dfdl:lengthKind='{}'",
                         plt, len_kind
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidRegex, &msg));
                 }
                 // At most one level of prefixed prefix-length nesting (`depth == 0`) is supported.
                 if len_kind == "prefixed" && depth >= 1 {
@@ -1665,7 +1700,10 @@ impl SchemaCompiler<'_> {
                         "Schema Definition Error: Nested dfdl:lengthKind=\"prefixed\" is not supported for prefixLengthType '{}'",
                         plt
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(
+                        dfdl_core::SdeKind::InvalidPropertyValue,
+                        &msg,
+                    ));
                 }
                 // Explicit lengthKind requires a literal (non-expression) `dfdl:length` value.
                 if len_kind == "explicit" && resolved_st.get_property("length").is_none() {
@@ -1673,7 +1711,7 @@ impl SchemaCompiler<'_> {
                         "Schema Definition Error: dfdl:prefixLengthType '{}' with dfdl:lengthKind='explicit' must define dfdl:length",
                         plt
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(dfdl_core::SdeKind::General, &msg));
                 }
                 // DFDL §12.3.4 forbids expression-valued `dfdl:length` on a `prefixLengthType`
                 // because the prefix size must be statically known or implicit.
@@ -1685,7 +1723,10 @@ impl SchemaCompiler<'_> {
                                 "Schema Definition Error: dfdl:prefixLengthType '{}' cannot have dfdl:length as an expression",
                                 plt
                             );
-                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                            return Err(DFDLError::sde(
+                                dfdl_core::SdeKind::IncompatiblePropertyForType,
+                                &msg,
+                            ));
                         }
                         // Malformed `{ ...` without closing brace surfaces syntax error.
                         dfdl_core::expr::PropertySyntax::UnterminatedExpression(u) => {
@@ -1707,7 +1748,10 @@ impl SchemaCompiler<'_> {
                         "Schema Definition Error: dfdl:prefixLengthType '{}' cannot specify dfdl:outputValueCalc",
                         plt
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(
+                        dfdl_core::SdeKind::InvalidPropertyValue,
+                        &msg,
+                    ));
                 }
                 if simple_type_props.get_property("inputValueCalc").is_some()
                     || resolved_st.get_property("inputValueCalc").is_some()
@@ -1717,7 +1761,10 @@ impl SchemaCompiler<'_> {
                         "Schema Definition Error: dfdl:prefixLengthType '{}' cannot specify dfdl:inputValueCalc",
                         plt
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(
+                        dfdl_core::SdeKind::InvalidPropertyValue,
+                        &msg,
+                    ));
                 }
                 // Check both local and inherited `initiator` / `terminator` (`""` is allowed).
                 if simple_type_props
@@ -1729,7 +1776,10 @@ impl SchemaCompiler<'_> {
                         "Schema Definition Error: dfdl:prefixLengthType '{}' cannot specify dfdl:initiator",
                         plt
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(
+                        dfdl_core::SdeKind::InvalidPropertyValue,
+                        &msg,
+                    ));
                 }
                 if simple_type_props
                     .get_property_or_inherited(PropertyKey::Terminator, Some(&resolved_st))
@@ -1740,7 +1790,10 @@ impl SchemaCompiler<'_> {
                         "Schema Definition Error: dfdl:prefixLengthType '{}' cannot specify dfdl:terminator",
                         plt
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(
+                        dfdl_core::SdeKind::InvalidPropertyValue,
+                        &msg,
+                    ));
                 }
                 // Only `1` (1-unit alignment) or `implicit` alignment is permitted on prefix types.
                 if let Some(align_v) = simple_type_props
@@ -1752,7 +1805,10 @@ impl SchemaCompiler<'_> {
                             "Schema Definition Error: dfdl:prefixLengthType '{}' cannot specify dfdl:alignment",
                             plt
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        return Err(DFDLError::sde(
+                            dfdl_core::SdeKind::InvalidPropertyValue,
+                            &msg,
+                        ));
                     }
                 }
                 // Leading and trailing skips must be `0` (no padding regions around the prefix).
@@ -1765,7 +1821,10 @@ impl SchemaCompiler<'_> {
                             "Schema Definition Error: dfdl:prefixLengthType '{}' cannot specify dfdl:leadingSkip",
                             plt
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        return Err(DFDLError::sde(
+                            dfdl_core::SdeKind::InvalidPropertyValue,
+                            &msg,
+                        ));
                     }
                 }
                 if let Some(ts_v) = simple_type_props
@@ -1777,7 +1836,10 @@ impl SchemaCompiler<'_> {
                             "Schema Definition Error: dfdl:prefixLengthType '{}' cannot specify dfdl:trailingSkip",
                             plt
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        return Err(DFDLError::sde(
+                            dfdl_core::SdeKind::InvalidPropertyValue,
+                            &msg,
+                        ));
                     }
                 }
                 // Determine representation and length units; when `prefixIncludesPrefixLength`
@@ -1796,7 +1858,7 @@ impl SchemaCompiler<'_> {
                             "Schema Definition Error: When dfdl:prefixIncludesPrefixLength=\"yes\", dfdl:prefixLengthType '{}' must have the same dfdl:lengthUnits as element '{}'",
                             plt, elem.name.local_name
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        return Err(DFDLError::sde(dfdl_core::SdeKind::General, &msg));
                     }
                 }
                 // Compute implicit fallback length: fixed byte/bit sizes for binary integers, or
@@ -1907,10 +1969,7 @@ impl SchemaCompiler<'_> {
                                         plt,
                                         elem.name.local_name
                                     );
-                                    return Err(DFDLError::new(
-                                        DFDLErrorKind::SchemaDefinition,
-                                        &msg,
-                                    ));
+                                    return Err(DFDLError::sde(dfdl_core::SdeKind::General, &msg));
                                 }
                             }
                         }
@@ -1947,7 +2006,10 @@ impl SchemaCompiler<'_> {
                             unit_bits,
                             enc
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        return Err(DFDLError::sde(
+                            dfdl_core::SdeKind::InvalidPropertyValue,
+                            &msg,
+                        ));
                     }
                 }
                 // Assemble descriptor from the resolved named simpleType property stores.
@@ -2511,7 +2573,7 @@ fn build_builtin_prefix_length_descriptor(
                 "Schema Definition Error: When dfdl:prefixIncludesPrefixLength=\"yes\", dfdl:prefixLengthType '{}' must have the same dfdl:lengthUnits as element '{}'",
                 plt, elem_name
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(dfdl_core::SdeKind::General, &msg));
         }
     }
     // Scale byte width to bits when `lengthUnits="bits"`.

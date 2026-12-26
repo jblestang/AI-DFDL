@@ -91,7 +91,7 @@ extern crate alloc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::infoset::value::DfdlValue;
 use dfdl_sir::semantic::{PhysicalCodecPlan, SemanticTerm, TextFormatPlan};
 use dfdl_sir::types::{
@@ -297,15 +297,14 @@ impl<'a> UnparserEngine<'a> {
                     dfdl_core::expr::properties::decode_dfdl_character_entities(first_alt);
                 // Reject complex elements: `logicalValue` compares against a typed scalar.
                 if is_complex {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidAnnotationPlacement,
                         "Schema Definition Error: nilKind='logicalValue' cannot be used on complex elements",
                     ));
                 }
                 // Guard against untyped elements lacking an XSD `DfdlSimpleType`.
                 let Some(st) = simple_type_opt else {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde_static(
+                        dfdl_core::SdeKind::InvalidAnnotationPlacement,
                         "Schema Definition Error: nilKind='logicalValue' requires a simple element",
                     ));
                 };
@@ -319,8 +318,7 @@ impl<'a> UnparserEngine<'a> {
                         term.is_positive_integer(),
                     )
                 else {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidPropertyValue,
                         &alloc::format!(
                             "Schema Definition Error: nilValue '{}' cannot be converted to element type for nilKind='logicalValue'",
                             first_alt
@@ -425,8 +423,7 @@ impl<'a> UnparserEngine<'a> {
                         // Reject oversized nil literals: nil values cannot be truncated.
                         if let Some(limit_bits) = explicit_bits {
                             if nil_bits > limit_bits {
-                                return Err(DFDLError::new(
-                                    DFDLErrorKind::Unparse,
+                                return Err(DFDLError::unparse(dfdl_core::UnparseKind::NilMismatch,
                                     &alloc::format!(
                                         "Unparse Error: Nil literal length ({nil_bits} bits) exceeds explicit length ({limit_bits} bits)"
                                     ),
@@ -683,8 +680,8 @@ impl<'a> UnparserEngine<'a> {
                     .saturating_mul(8)
                     .saturating_add(trailing_unused_bits);
                 if raw_bytes.len().saturating_mul(8) > max_bits {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::Unparse,
+                    return Err(DFDLError::unparse(
+                        dfdl_core::UnparseKind::NilMismatch,
                         &alloc::format!(
                             "Unparse Error: nilValue byte length ({}) exceeds target length ({})",
                             raw_bytes.len(),
@@ -700,8 +697,7 @@ impl<'a> UnparserEngine<'a> {
                     && !is_complex
                     && matches!(eff_len_kind, LengthKind::Explicit | LengthKind::Implicit)
                 {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::Unparse,
+                    return Err(DFDLError::unparse(dfdl_core::UnparseKind::NilMismatch,
                         &alloc::format!(
                             "Unparse Error: Binary nilValue byte length ({}) is shorter than target length ({})",
                             raw_bytes.len(),

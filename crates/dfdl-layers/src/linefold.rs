@@ -39,7 +39,7 @@
 extern crate alloc;
 use alloc::vec::Vec;
 
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::kernel::layer::{Layer, LayerParseContext, LayerParseInput, LayerUnparseContext};
 
 /// Maximum allowed input size in bytes for `lineFolded_IMF` unfolding/folding (`AUD-009`).
@@ -77,16 +77,16 @@ pub const MAX_LINEFOLD_INPUT_BYTES: usize = 16 * 1024 * 1024;
 /// - [RFC 5322 (IMF)](https://www.rfc-editor.org/rfc/rfc5322)
 pub fn try_unfold_imf(input: &[u8]) -> DFDLResult<(Vec<u8>, Vec<usize>)> {
     if input.len() > MAX_LINEFOLD_INPUT_BYTES {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::ImplementationLimit,
+        return Err(DFDLError::limit_static(
+            dfdl_core::LimitKind::LayerBufferLen,
             "Implementation Limit: lineFolded_IMF input exceeded maximum byte limit",
         ));
     }
     // Upper-bound capacity: unfolding never increases byte count.
     let mut unfolded = Vec::new();
     unfolded.try_reserve(input.len()).map_err(|_| {
-        DFDLError::new_static(
-            DFDLErrorKind::ImplementationLimit,
+        DFDLError::limit_static(
+            dfdl_core::LimitKind::OutOfMemory,
             "Implementation Limit: Memory allocation failed unfolding lineFolded_IMF layer",
         )
     })?;
@@ -95,8 +95,8 @@ pub fn try_unfold_imf(input: &[u8]) -> DFDLResult<(Vec<u8>, Vec<usize>)> {
     orig_offsets
         .try_reserve(input.len().saturating_add(1))
         .map_err(|_| {
-            DFDLError::new_static(
-                DFDLErrorKind::ImplementationLimit,
+            DFDLError::limit_static(
+                dfdl_core::LimitKind::OutOfMemory,
                 "Implementation Limit: Memory allocation failed tracking lineFolded_IMF offsets",
             )
         })?;
@@ -205,8 +205,8 @@ pub const MAX_IMF_LINE_OCTETS: usize = 78;
 /// - [RFC 5322 (IMF)](https://www.rfc-editor.org/rfc/rfc5322)
 pub fn try_fold_imf_lines(input: &[u8]) -> DFDLResult<Vec<u8>> {
     if input.len() > MAX_LINEFOLD_INPUT_BYTES {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::ImplementationLimit,
+        return Err(DFDLError::limit_static(
+            dfdl_core::LimitKind::OutOfMemory,
             "Implementation Limit: lineFolded_IMF input exceeded maximum byte limit",
         ));
     }
@@ -215,8 +215,8 @@ pub fn try_fold_imf_lines(input: &[u8]) -> DFDLResult<Vec<u8>> {
     let mut out = Vec::new();
     out.try_reserve(input.len().saturating_add(extra))
         .map_err(|_| {
-            DFDLError::new_static(
-                DFDLErrorKind::ImplementationLimit,
+            DFDLError::limit_static(
+                dfdl_core::LimitKind::OutOfMemory,
                 "Implementation Limit: Memory allocation failed folding lineFolded_IMF layer",
             )
         })?;
@@ -417,6 +417,7 @@ impl Layer for LineFoldedImfLayer {
 mod tests {
     use super::*;
 
+    use dfdl_core::error::DFDLErrorKind;
     /// Regression test for `AUD-009`: `lineFolded_IMF` rejects oversized inputs cleanly.
     #[test]
     fn test_aud009_linefold_input_limit() {

@@ -189,7 +189,7 @@ fn format_assertion_parse_error(msg: String) -> DFDLError {
         // Bare diagnostic string: prepend both standard Daffodil prefixes.
         alloc::format!("Parse Error: Assertion failed: {}", msg)
     };
-    DFDLError::new(DFDLErrorKind::Parse, &full_msg)
+    DFDLError::parse(dfdl_core::ParseKind::AssertionFailed, &full_msg)
 }
 
 // ParserEngine statement-evaluation methods:
@@ -304,8 +304,8 @@ impl<'a> ParserEngine<'a> {
                     self.limits.max_regex_steps,
                 )
                 .map_err(|err| {
-                    DFDLError::new(
-                        DFDLErrorKind::ImplementationLimit,
+                    DFDLError::limit(
+                        dfdl_core::LimitKind::RegexSteps,
                         &alloc::format!(
                             "Implementation Limit: Pattern statement evaluation aborted: {}",
                             err
@@ -314,8 +314,7 @@ impl<'a> ParserEngine<'a> {
                 })?;
             // Reject truncated lookahead matches/non-matches that hit `MAX_PEEK` before EOF (`AUD-M05`).
             if !at_eof && sub_byte_char_count >= MAX_PEEK && touched_end {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::ImplementationLimit,
+                return Err(DFDLError::limit_static(dfdl_core::LimitKind::BacktrackBytes,
                     "Implementation Limit: Pattern statement lookahead exceeded maximum buffer window (65536 chars)",
                 ));
             }
@@ -329,8 +328,7 @@ impl<'a> ParserEngine<'a> {
                 // Invalid codes at or after `matched_chars` lie outside the matched token and are
                 // deferred until subsequent elements attempt to decode them.
                 if error_policy_error && first_bad_char.is_some_and(|idx| idx < matched_chars) {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::Parse,
+                    return Err(DFDLError::parse_static(dfdl_core::ParseKind::EncodingError,
                         "Parse Error: Invalid sub-byte character in pattern statement under encodingErrorPolicy='error'",
                     ));
                 }
@@ -339,8 +337,7 @@ impl<'a> ParserEngine<'a> {
             // On mismatch (or zero-length match), fail if the first character itself was invalid.
             // Checking index `0` mirrors Daffodil's single-character failure bound on non-matches.
             if error_policy_error && first_bad_char == Some(0) {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::Parse,
+                return Err(DFDLError::parse_static(dfdl_core::ParseKind::EncodingError,
                     "Parse Error: Invalid sub-byte character in pattern statement under encodingErrorPolicy='error'",
                 ));
             }
@@ -377,8 +374,8 @@ impl<'a> ParserEngine<'a> {
                     max_steps,
                 )
                 .map_err(|err| {
-                    DFDLError::new(
-                        DFDLErrorKind::ImplementationLimit,
+                    DFDLError::limit(
+                        dfdl_core::LimitKind::RegexSteps,
                         &alloc::format!(
                             "Implementation Limit: Pattern statement evaluation aborted: {}",
                             err
@@ -388,8 +385,7 @@ impl<'a> ParserEngine<'a> {
             // If lookahead stopped before EOF and VM evaluation depended on the window boundary,
             // abort instead of silently returning `Ok(false)` or truncating semantics (`AUD-03`).
             if !at_eof && touched_end {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::ImplementationLimit,
+                return Err(DFDLError::limit_static(dfdl_core::LimitKind::BacktrackBytes,
                     "Implementation Limit: Pattern statement lookahead exceeded maximum buffer window (65536 bytes)",
                 ));
             }
@@ -409,8 +405,7 @@ impl<'a> ParserEngine<'a> {
                         encoding,
                         is_utf16_variable_width,
                     ) {
-                        return Err(DFDLError::new_static(
-                            DFDLErrorKind::Parse,
+                        return Err(DFDLError::parse_static(dfdl_core::ParseKind::EncodingError,
                             "Parse Error: Malformed character data in pattern statement under encodingErrorPolicy='error'",
                         ));
                     }
@@ -434,8 +429,7 @@ impl<'a> ParserEngine<'a> {
                     encoding,
                     is_utf16_variable_width,
                 ) {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::Parse,
+                    return Err(DFDLError::parse_static(dfdl_core::ParseKind::EncodingError,
                         "Parse Error: Malformed character data in pattern statement under encodingErrorPolicy='error'",
                     ));
                 }
@@ -548,8 +542,7 @@ impl<'a> ParserEngine<'a> {
             // Under `encodingErrorPolicy="error"`, reject unmapped sub-byte codes with a Parse error.
             if error_policy_error {
                 let ch = dfdl_core::encoding::decode_sub_byte_char_strict(code, encoding).ok_or_else(|| {
-                    DFDLError::new_static(
-                        DFDLErrorKind::Parse,
+                    DFDLError::parse_static(dfdl_core::ParseKind::EncodingError,
                         "Parse Error: Invalid sub-byte character in pattern statement under encodingErrorPolicy='error'",
                     )
                 })?;
@@ -573,8 +566,7 @@ impl<'a> ParserEngine<'a> {
                     return encoding
                         .peek_one_char_with_utf16_width(slice, error_policy_error, is_utf16_variable_width)
                         .map_err(|_| {
-                            DFDLError::new_static(
-                                DFDLErrorKind::Parse,
+                            DFDLError::parse_static(dfdl_core::ParseKind::EncodingError,
                                 "Parse Error: Malformed character data in pattern statement under encodingErrorPolicy='error'",
                             )
                         });
@@ -695,8 +687,7 @@ impl<'a> ParserEngine<'a> {
                 is_utf16_variable_width,
             )
         {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::Parse,
+            return Err(DFDLError::parse_static(dfdl_core::ParseKind::EncodingError,
                 "Parse Error: Malformed character data in pattern statement under encodingErrorPolicy='error'",
             ));
         }
@@ -803,8 +794,8 @@ impl<'a> ParserEngine<'a> {
                     if assert_item.failure_type == FailureType::RecoverableError {
                         // Record validation diagnostic and track dropped count on overflow (`AUD-F20`).
                         let vmsg = alloc::format!("Validation Error: Assertion failed: {}", msg);
-                        self.push_validation_error(DFDLError::new(
-                            DFDLErrorKind::Validation,
+                        self.push_validation_error(DFDLError::validation(
+                            dfdl_core::ValidationKind::RecoverableAssert,
                             &vmsg,
                         ));
                         continue;
@@ -838,8 +829,9 @@ impl<'a> ParserEngine<'a> {
                         }
                         _ => DFDLErrorKind::SchemaDefinition,
                     };
-                    DFDLError::new(
-                        kind,
+                    DFDLError::from_class(
+                        dfdl_core::ErrorClass::SchemaDefinition(dfdl_core::SdeKind::InvalidRegex)
+                            .project_to_kind(kind),
                         &alloc::format!("Invalid regex pattern '{}': {}", pat, err),
                     )
                 })?;
@@ -856,7 +848,10 @@ impl<'a> ParserEngine<'a> {
                 // `try_push` bounds stored validation errors without aborting parse execution.
                 if assert_item.failure_type == FailureType::RecoverableError {
                     let vmsg = alloc::format!("Validation Error: Assertion failed: {}", msg);
-                    self.push_validation_error(DFDLError::new(DFDLErrorKind::Validation, &vmsg));
+                    self.push_validation_error(DFDLError::validation(
+                        dfdl_core::ValidationKind::RecoverableAssert,
+                        &vmsg,
+                    ));
                     continue;
                 }
                 return Err(format_assertion_parse_error(msg));
@@ -1156,8 +1151,11 @@ impl<'a> ParserEngine<'a> {
                                     }
                                     _ => DFDLErrorKind::SchemaDefinition,
                                 };
-                                DFDLError::new(
-                                    kind,
+                                DFDLError::from_class(
+                                    dfdl_core::ErrorClass::SchemaDefinition(
+                                        dfdl_core::SdeKind::InvalidRegex,
+                                    )
+                                    .project_to_kind(kind),
                                     &alloc::format!(
                                         "Invalid regex pattern '{}': {}",
                                         disc_pat,
@@ -1180,8 +1178,7 @@ impl<'a> ParserEngine<'a> {
                 // Fast static error path inside an active PoU when no custom message or cause is needed.
                 // Avoids path construction and string allocation during speculative backtracking.
                 if disc.message.is_none() && eval_cause.is_none() && !self.pou.is_empty() {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::Parse,
+                    return Err(DFDLError::parse_static(dfdl_core::ParseKind::AssertionFailed,
                         "Parse Error: Assertion failed: Discriminator failed (expression evaluated to false)",
                     ));
                 }
@@ -1367,8 +1364,8 @@ impl<'a> ParserEngine<'a> {
                             {
                                 // Daffodil TDML parity (discriminator.tdml::assertSDENotPE1): missing-node
                                 // ExpressionError on a ProcessingError assert is a fatal Runtime SDE, not PE.
-                                return Err(DFDLError::new(
-                                    DFDLErrorKind::SchemaDefinition,
+                                return Err(DFDLError::sde(
+                                    dfdl_core::SdeKind::ExpressionSyntax,
                                     &alloc::format!(
                                         "Runtime Schema Definition Error: {} (Schema context: {})",
                                         e,
@@ -1428,12 +1425,18 @@ impl<'a> ParserEngine<'a> {
                 // Bounded `try_push` avoids panicking or aborting if `validation_errors` is full.
                 if assert_item.failure_type == FailureType::RecoverableError {
                     let vmsg = alloc::format!("Validation Error: {}", with_elem);
-                    self.push_validation_error(DFDLError::new(DFDLErrorKind::Validation, &vmsg));
+                    self.push_validation_error(DFDLError::validation(
+                        dfdl_core::ValidationKind::RecoverableAssert,
+                        &vmsg,
+                    ));
                     continue;
                 }
                 // Non-recoverable assertion failure aborts the active parse branch with a Parse Error.
                 let full_msg = alloc::format!("Parse Error: {}", with_elem);
-                return Err(DFDLError::new(DFDLErrorKind::Parse, &full_msg));
+                return Err(DFDLError::parse(
+                    dfdl_core::ParseKind::AssertionFailed,
+                    &full_msg,
+                ));
             }
         }
         Ok(())

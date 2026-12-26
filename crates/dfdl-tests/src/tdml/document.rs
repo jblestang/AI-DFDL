@@ -38,7 +38,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 
 use super::parser::resolve_external_file_data;
 use super::{TdmlDocumentPart, TdmlRunner};
@@ -155,16 +155,15 @@ impl TdmlRunner {
             // Advance past the 3-byte `"%#r"` prefix and locate the closing `';'`.
             let after_prefix = remaining.get(pos.saturating_add(3)..).unwrap_or("");
             let Some(semi) = after_prefix.find(';') else {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::Parse,
+                return Err(DFDLError::parse_static(
+                    dfdl_core::ParseKind::General,
                     "Malformed raw byte entity '%#r' in TDML documentPart: missing ';'",
                 ));
             };
             // Enforce DFDL's 2-hex-digit raw byte format (`%#r00;` .. `%#rFF;`).
             let hex_digits = after_prefix.get(..semi).unwrap_or("");
             if hex_digits.len() != 2 {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Parse,
+                return Err(DFDLError::parse(dfdl_core::ParseKind::ConversionFailed,
                     &alloc::format!(
                         "Malformed raw byte entity '%#r{};' in TDML documentPart: expected 2 hex digits",
                         hex_digits
@@ -173,8 +172,8 @@ impl TdmlRunner {
             }
             // Parse the two hexadecimal digits as an exact octet and append directly.
             let byte = u8::from_str_radix(hex_digits, 16).map_err(|_| {
-                DFDLError::new(
-                    DFDLErrorKind::Parse,
+                DFDLError::parse(
+                    dfdl_core::ParseKind::ConversionFailed,
                     &alloc::format!("Invalid hex byte '%#r{};' in TDML documentPart", hex_digits),
                 )
             })?;
@@ -379,8 +378,8 @@ impl TdmlRunner {
                         total_bits = total_bits.saturating_add(data.len().saturating_mul(8));
                         bytes.extend_from_slice(&data);
                     } else {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::Parse,
+                        return Err(DFDLError::parse(
+                            dfdl_core::ParseKind::General,
                             &alloc::format!("The file '{}' was not found", trimmed),
                         ));
                     }
@@ -403,8 +402,7 @@ impl TdmlRunner {
                             // Map each character strictly to its `cb`-bit code in `enc`.
                             let code = dfdl_core::encoding::strict_sub_byte_code(ch, kind)
                                 .ok_or_else(|| {
-                                    DFDLError::new(
-                                        DFDLErrorKind::Unparse,
+                                    DFDLError::unparse(dfdl_core::UnparseKind::EncodingError,
                                         &alloc::format!(
                                             "TDML Error: character {:?} cannot be encoded in sub-byte encoding '{}'",
                                             ch,
@@ -463,8 +461,8 @@ impl TdmlRunner {
                         .collect();
                     // Hex parts must describe whole octets (2 hex nibbles per byte).
                     if !clean_hex.len().is_multiple_of(2) {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::Parse,
+                        return Err(DFDLError::parse(
+                            dfdl_core::ParseKind::InvalidPackedNibble,
                             &alloc::format!(
                                 "Invalid TDML byte/hex documentPart: odd number of hex digits ({})",
                                 clean_hex.len()
@@ -479,8 +477,8 @@ impl TdmlRunner {
                         let end_idx = i.saturating_add(2);
                         let sub = clean_hex.get(i..end_idx).unwrap_or("");
                         let b = u8::from_str_radix(sub, 16).map_err(|_| {
-                            DFDLError::new(
-                                DFDLErrorKind::Parse,
+                            DFDLError::parse(
+                                dfdl_core::ParseKind::ConversionFailed,
                                 &alloc::format!("Invalid hex byte '{}' in TDML documentPart", sub),
                             )
                         })?;
@@ -548,8 +546,8 @@ impl TdmlRunner {
                 }
                 // Reject any unsupported `<tdml:documentPart type="...">` value.
                 other => {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde(
+                        dfdl_core::SdeKind::InvalidPropertyValue,
                         &alloc::format!("TDML Error: unknown documentPart type '{}'", other),
                     ));
                 }

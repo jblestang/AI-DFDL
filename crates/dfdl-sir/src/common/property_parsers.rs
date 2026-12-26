@@ -3,7 +3,7 @@
 //! Hosted under `schema::common` rather than `expr::properties` so `expr` remains strictly
 //! below `schema` with zero `expr <-> schema` dependency cycle.
 
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::error::{DFDLError, DFDLResult};
 
 use crate::common::CompiledCalendarPattern;
 use crate::types::BinaryFloatRep;
@@ -39,7 +39,10 @@ pub fn parse_binary_float_rep(value: &str) -> DFDLResult<BinaryFloatRep> {
                 "Schema Definition Error: Invalid value '{}' for property 'binaryFloatRep'. Must be 'ieee' or 'ibm390Hex'.",
                 other
             );
-            Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg))
+            Err(DFDLError::sde(
+                dfdl_types::SdeKind::IncompatiblePropertyForType,
+                &msg,
+            ))
         }
     }
 }

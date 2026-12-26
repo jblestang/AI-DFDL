@@ -71,8 +71,7 @@ impl<'a> UnparserEngine<'a> {
             let s_chars = s.chars().count();
             // Reject formatted prefix numbers wider than the declared character width.
             if s_chars > target_chars {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Unparse,
+                return Err(DFDLError::unparse(dfdl_core::UnparseKind::ValueOutOfRange,
                     &alloc::format!(
                         "Unparse Error: Prefixed length value {} ({} chars) exceeds prefixLengthType '{}' width ({} chars)",
                         raw_val, s_chars, desc.name, target_chars
@@ -162,8 +161,7 @@ impl<'a> UnparserEngine<'a> {
         // Validate digit characters against `eff_enc` before encoding if `encodingErrorPolicy="error"`.
         if term.framing.encoding_error_policy_error {
             if let Some(ch) = dfdl_core::encoding::find_unmappable_char(&s, eff_enc) {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Unparse,
+                return Err(DFDLError::unparse(dfdl_core::UnparseKind::EncodingError,
                     &alloc::format!(
                         "Unparse Error: UnmappableCharacterException: character '{}' (U+{:04X}) cannot be encoded in {}",
                         ch,
@@ -176,8 +174,7 @@ impl<'a> UnparserEngine<'a> {
         let mut encoded_s = dfdl_core::encoding::encode_text_string(&s, eff_enc);
         // Reject encoded prefix numbers wider than `target_bytes`.
         if encoded_s.len() > target_bytes {
-            return Err(DFDLError::new(
-                DFDLErrorKind::Unparse,
+            return Err(DFDLError::unparse(dfdl_core::UnparseKind::EncodingError,
                 &alloc::format!(
                     "Unparse Error: Prefixed length value {} ({} bytes) exceeds prefixLengthType '{}' width ({} bytes)",
                     raw_val,
@@ -194,8 +191,7 @@ impl<'a> UnparserEngine<'a> {
             // Validate `pad_char` representability as well when `encodingErrorPolicy="error"`.
             if term.framing.encoding_error_policy_error {
                 if let Some(ch) = dfdl_core::encoding::find_unmappable_char(&pad_str, eff_enc) {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::Unparse,
+                    return Err(DFDLError::unparse(dfdl_core::UnparseKind::EncodingError,
                         &alloc::format!(
                             "Unparse Error: UnmappableCharacterException: character '{}' (U+{:04X}) cannot be encoded in {}",
                             ch,
@@ -371,8 +367,7 @@ impl<'a> UnparserEngine<'a> {
                 };
                 // Reject lengths that cannot be represented in `prefix_bits`.
                 if raw_val > max_val {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::Unparse,
+                    return Err(DFDLError::unparse(dfdl_core::UnparseKind::ValueOutOfRange,
                         &alloc::format!(
                             "Unparse Error: Prefix length value {} exceeds maximum for '{}' ({} bits)",
                             raw_val, desc.name, prefix_bits
@@ -390,8 +385,7 @@ impl<'a> UnparserEngine<'a> {
                     let total_bytes = prefix_bits.div_ceil(8);
                     if total_bytes > 1024 {
                         // Reject oversized bit widths to bound stack/loop work cleanly.
-                        return Err(DFDLError::new_static(
-                            DFDLErrorKind::ImplementationLimit,
+                        return Err(DFDLError::limit_static(dfdl_core::LimitKind::TunableLimit,
                             "Implementation Limit: Binary prefix length bit width exceeds 8192-bit limit",
                         ));
                     }

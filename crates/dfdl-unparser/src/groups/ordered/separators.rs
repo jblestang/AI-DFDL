@@ -103,8 +103,7 @@ impl<'a> UnparserEngine<'a> {
                                 {
                                     e
                                 } else {
-                                    DFDLError::new(
-                                        DFDLErrorKind::SchemaDefinition,
+                                    DFDLError::sde(dfdl_core::SdeKind::ExpressionSyntax,
                                         &alloc::format!(
                                             "Schema Definition Error: Invalid separator expression '{}': {}",
                                             raw_sep, e
@@ -150,8 +149,7 @@ impl<'a> UnparserEngine<'a> {
                                     {
                                         e
                                     } else {
-                                        DFDLError::new(
-                                            DFDLErrorKind::SchemaDefinition,
+                                        DFDLError::sde(dfdl_core::SdeKind::ExpressionSyntax,
                                             &alloc::format!(
                                                 "Schema Definition Error: Invalid separator expression '{}': {}",
                                                 raw_sep, e

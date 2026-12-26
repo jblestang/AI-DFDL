@@ -63,7 +63,7 @@
 //! - [DFDL 1.0 §13.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570168) — Binary Numbers
 
 use crate::io::traits::{BitOrder, ByteOrder, ByteSink, ByteSource, Checkpoint};
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::error::{DFDLError, DFDLResult};
 use dfdl_types::BitOffset;
 
 /// Computes a right-aligned `u64` bitmask with the lowest `n` bits set to `1`.
@@ -244,8 +244,8 @@ impl<S: ByteSource + ?Sized> BitReader<S> {
     /// - [DFDL 1.0 §11.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570140) — Bit Order
     pub fn try_set_bit_order(&mut self, bit_order: BitOrder) -> DFDLResult<()> {
         if bit_order != self.bit_order && !self.position().0.is_multiple_of(8) {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(
+                dfdl_types::SdeKind::NotByteAligned,
                 "Schema Definition Error: dfdl:bitOrder may only change on a byte boundary",
             ));
         }
@@ -558,7 +558,7 @@ impl<S: ByteSource + ?Sized> BitReader<S> {
             needed,
             available
         );
-        DFDLError::new(DFDLErrorKind::Parse, &msg).with_shortage_bits(needed)
+        DFDLError::parse(dfdl_types::ParseKind::InsufficientData, &msg).with_shortage_bits(needed)
     }
 
     /// Reads `num_bits` (`0..=64`) from the stream and returns them right-aligned in a `u64`.
@@ -594,8 +594,8 @@ impl<S: ByteSource + ?Sized> BitReader<S> {
             return Ok(0);
         }
         if num_bits > 64 {
-            return Err(DFDLError::new(
-                DFDLErrorKind::ImplementationLimit,
+            return Err(DFDLError::limit(
+                dfdl_types::LimitKind::General,
                 "Cannot read more than 64 bits in a single primitive operation",
             ));
         }
@@ -770,8 +770,8 @@ impl<S: ByteSource + ?Sized> BitReader<S> {
 
         // Pre-validate availability so insufficient-data skips fail fast without side effects.
         if bits > self.available_bits() {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::Parse,
+            return Err(DFDLError::parse_static(
+                dfdl_types::ParseKind::InsufficientData,
                 "Insufficient binary data to skip bits",
             ));
         }
@@ -794,8 +794,8 @@ impl<S: ByteSource + ?Sized> BitReader<S> {
                 Some(t) => t,
                 None => {
                     let _ = self.rollback(cp);
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::Parse,
+                    return Err(DFDLError::parse_static(
+                        dfdl_types::ParseKind::ValueOutOfRange,
                         "Bit position overflow during skip",
                     ));
                 }
@@ -840,8 +840,8 @@ impl<S: ByteSource + ?Sized> BitReader<S> {
         let total_bits = buf.len().saturating_mul(8);
         if let Some(limit) = self.bit_limit {
             if self.position().0.saturating_add(total_bits) > limit {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::Parse,
+                return Err(DFDLError::parse_static(
+                    dfdl_types::ParseKind::InsufficientData,
                     "Insufficient binary data for byte block",
                 ));
             }
@@ -854,8 +854,8 @@ impl<S: ByteSource + ?Sized> BitReader<S> {
         } else {
             // Unaligned read: verify total bits before checkpointing per-byte extraction.
             if total_bits > self.available_bits() {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::Parse,
+                return Err(DFDLError::parse_static(
+                    dfdl_types::ParseKind::InsufficientData,
                     "Insufficient binary data for byte block",
                 ));
             }
@@ -1093,8 +1093,8 @@ impl<S: ByteSource + ?Sized> BitReader<S> {
     #[inline]
     pub fn lookahead_bits(&mut self, offset: usize, num_bits: usize) -> DFDLResult<u128> {
         if num_bits > 128 {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::ImplementationLimit,
+            return Err(DFDLError::limit_static(
+                dfdl_types::LimitKind::TunableLimit,
                 "Look-ahead distance exceeds 128 bits limit",
             ));
         }
@@ -1181,8 +1181,8 @@ impl<S: ByteSource + ?Sized> BitReader<S> {
             if e.is_fatal() {
                 e
             } else {
-                DFDLError::new(
-                    DFDLErrorKind::Parse,
+                DFDLError::parse(
+                    dfdl_types::ParseKind::InsufficientData,
                     &alloc::format!("Parse Error: Insufficient bits available: {}", e),
                 )
             }
@@ -1386,8 +1386,8 @@ impl<W: ByteSink + ?Sized> BitWriter<W> {
     /// - [DFDL 1.0 §11.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570140) — Bit Order
     pub fn try_set_bit_order(&mut self, bit_order: BitOrder) -> DFDLResult<()> {
         if bit_order != self.bit_order && !self.position().0.is_multiple_of(8) {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(
+                dfdl_types::SdeKind::NotByteAligned,
                 "Schema Definition Error: dfdl:bitOrder may only change on a byte boundary",
             ));
         }
@@ -1450,8 +1450,8 @@ impl<W: ByteSink + ?Sized> BitWriter<W> {
             return Ok(());
         }
         if num_bits > 64 {
-            return Err(DFDLError::new(
-                DFDLErrorKind::ImplementationLimit,
+            return Err(DFDLError::limit(
+                dfdl_types::LimitKind::General,
                 "Cannot write more than 64 bits in a single primitive operation",
             ));
         }
@@ -1759,6 +1759,7 @@ mod tests {
     use super::*;
     use crate::io::sink::VecByteSink;
     use crate::io::source::SliceByteSource;
+    use dfdl_types::error::DFDLErrorKind;
 
     /// Verifies basic MSBF nibble and byte reads on `BitReader`.
     #[test]

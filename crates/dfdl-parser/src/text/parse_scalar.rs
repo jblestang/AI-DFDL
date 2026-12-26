@@ -103,7 +103,7 @@ use alloc::borrow::Cow;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::infoset::{DfdlSimpleType, DfdlValue, InfosetBuilder};
 use dfdl_sir::semantic::CompiledNumberPattern;
 use dfdl_sir::semantic::{SemanticSchema, SemanticTerm, TextFormatPlan};
@@ -884,8 +884,8 @@ impl<'a> TextNumberEvalCtx<'a> {
         }
         // Fast path: value fits in `u128` even though it overflowed `i64`/`u64`.
         if let Ok(dec_val) = u128::from_str_radix(clean, self.base) {
-            return Some(DFDLError::new(
-                DFDLErrorKind::Parse,
+            return Some(DFDLError::parse(
+                dfdl_core::ParseKind::ValueOutOfRange,
                 &alloc::format!(
                     "Parse Error: Parsed value {} ({}) out of range for {}",
                     dec_val,
@@ -898,8 +898,8 @@ impl<'a> TextNumberEvalCtx<'a> {
         // (e.g. a 40-hex-digit integer exceeding `u128::MAX`).
         if clean.chars().all(|c| c.is_digit(self.base)) {
             if let Ok(dec_val) = convert_big_radix_to_dec(clean, self.base) {
-                return Some(DFDLError::new(
-                    DFDLErrorKind::Parse,
+                return Some(DFDLError::parse(
+                    dfdl_core::ParseKind::ValueOutOfRange,
                     &alloc::format!(
                         "Parse Error: Parsed value {} ({}) out of range for {}",
                         dec_val,
@@ -936,8 +936,8 @@ impl<'a> TextNumberEvalCtx<'a> {
     ) -> DFDLError {
         if self.base != 10 {
             // Non-base-10 diagnostics show both the base-10 value and trimmed raw radix literal.
-            DFDLError::new(
-                DFDLErrorKind::Parse,
+            DFDLError::parse(
+                dfdl_core::ParseKind::ValueOutOfRange,
                 &alloc::format!(
                     "Parse Error: Parsed value {} ({}) out of range for {}",
                     val_display,
@@ -946,8 +946,8 @@ impl<'a> TextNumberEvalCtx<'a> {
                 ),
             )
         } else {
-            DFDLError::new(
-                DFDLErrorKind::Parse,
+            DFDLError::parse(
+                dfdl_core::ParseKind::ValueOutOfRange,
                 &alloc::format!("Parsed value {} out of range for {}", raw, type_name),
             )
         }
@@ -982,8 +982,8 @@ impl<'a> TextNumberEvalCtx<'a> {
                 if !nan_s.is_empty()
                     && (clean == nan_s || (self.ignore_case && clean.eq_ignore_ascii_case(nan_s)))
                 {
-                    return DFDLError::new(
-                        DFDLErrorKind::Parse,
+                    return DFDLError::parse(
+                        dfdl_core::ParseKind::ValueOutOfRange,
                         &alloc::format!(
                             "Parse Error: NaN ('{}') is Out of range for {}",
                             clean,
@@ -1002,8 +1002,8 @@ impl<'a> TextNumberEvalCtx<'a> {
                     if stripped_inf == inf_s
                         || (self.ignore_case && stripped_inf.eq_ignore_ascii_case(inf_s))
                     {
-                        return DFDLError::new(
-                            DFDLErrorKind::Parse,
+                        return DFDLError::parse(
+                            dfdl_core::ParseKind::ValueOutOfRange,
                             &alloc::format!(
                                 "Parse Error: Infinity ('{}') is Out of range for {}",
                                 clean,
@@ -1026,8 +1026,8 @@ impl<'a> TextNumberEvalCtx<'a> {
                     clean.parse::<i64>().is_err()
                 };
                 if is_overflow {
-                    return DFDLError::new(
-                        DFDLErrorKind::Parse,
+                    return DFDLError::parse(
+                        dfdl_core::ParseKind::ValueOutOfRange,
                         &alloc::format!(
                             "Parse Error: Parsed value {} is Out of Range for {}",
                             clean,
@@ -1042,24 +1042,23 @@ impl<'a> TextNumberEvalCtx<'a> {
         // 2. Non-base-10 string containing characters outside the configured radix.
         // 3. General base-10 syntax/pattern mismatch.
         if clean.is_empty() {
-            DFDLError::new(
-                DFDLErrorKind::Parse,
+            DFDLError::parse(
+                dfdl_core::ParseKind::PatternMismatch,
                 &alloc::format!(
                     "Parse Error: Unable to parse {} from text: (empty string)",
                     type_name
                 ),
             )
         } else if self.base != 10 {
-            DFDLError::new(
-                DFDLErrorKind::Parse,
+            DFDLError::parse(dfdl_core::ParseKind::PatternMismatch,
                 &alloc::format!(
                     "Parse Error: Unable to parse {} from text: '{}' in base-{} (invalid characters)",
                     type_name, clean, self.base
                 ),
             )
         } else {
-            DFDLError::new(
-                DFDLErrorKind::Parse,
+            DFDLError::parse(
+                dfdl_core::ParseKind::ConversionFailed,
                 &alloc::format!(
                     "Parse Error: Unable to parse {} from text: {}",
                     type_name,
@@ -1274,8 +1273,7 @@ impl<'a> TextNumberEvalCtx<'a> {
             } else {
                 val_str.trim()
             };
-            return Err(DFDLError::new(
-                DFDLErrorKind::Parse,
+            return Err(DFDLError::parse(dfdl_core::ParseKind::ValueOutOfRange,
                 &alloc::format!(
                     "Parse Error: Parsed value {} out of range for {}: must match in signedness (xs:unsignedLong or xs:long or a subtype of those)",
                     disp, type_name
@@ -1299,8 +1297,7 @@ impl<'a> TextNumberEvalCtx<'a> {
             if self.base != 10 {
                 self.range_err(&v, val_str, type_name)
             } else {
-                DFDLError::new(
-                    DFDLErrorKind::Parse,
+                DFDLError::parse(dfdl_core::ParseKind::ValueOutOfRange,
                     &alloc::format!(
                         "Parsed value {} out of range for {} (xs:unsignedLong or xs:long or a subtype of those)",
                         val_str.trim(),
@@ -1411,8 +1408,8 @@ impl<'a> TextNumberEvalCtx<'a> {
                     // reject extreme exponents to prevent unbounded allocation.
                     norm_str = crate::rounding::expand_exponent_checked(&norm_str, 10_000)
                         .ok_or_else(|| {
-                            DFDLError::new(
-                                DFDLErrorKind::Parse,
+                            DFDLError::parse(
+                                dfdl_core::ParseKind::ValueOutOfRange,
                                 &alloc::format!(
                                     "Parse Error: {}: Unable to parse '{}' (exponent out of range)",
                                     dec_type_label,
@@ -1433,7 +1430,10 @@ impl<'a> TextNumberEvalCtx<'a> {
                 } else {
                     alloc::format!("Parse Error: {}: Unable to parse '{}'", dec_type_label, raw)
                 };
-                return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
+                return Err(DFDLError::parse(
+                    dfdl_core::ParseKind::ConversionFailed,
+                    &msg,
+                ));
             }
         } else {
             // Non-base-10 paths preserve `raw` for sign stripping and radix conversion below.
@@ -1461,7 +1461,10 @@ impl<'a> TextNumberEvalCtx<'a> {
             } else {
                 alloc::format!("Parse Error: {}: Unable to parse '{}'", dec_type_label, raw)
             };
-            return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
+            return Err(DFDLError::parse(
+                dfdl_core::ParseKind::ConversionFailed,
+                &msg,
+            ));
         }
 
         // Convert arbitrary-length non-base-10 integer digits into a base-10 decimal string
@@ -1491,8 +1494,8 @@ impl<'a> TextNumberEvalCtx<'a> {
             && frac_part.is_none_or(|f| f.chars().all(|c| c.is_ascii_digit()))
             && (!int_part.is_empty() || frac_part.is_some_and(|f| !f.is_empty()));
         if !valid_digits {
-            return Err(DFDLError::new(
-                DFDLErrorKind::Parse,
+            return Err(DFDLError::parse(
+                dfdl_core::ParseKind::ConversionFailed,
                 &alloc::format!(
                     "Parse Error: Unable to parse value '{}' for {} (xs:decimal or xs:integer)",
                     raw,
@@ -1514,8 +1517,8 @@ impl<'a> TextNumberEvalCtx<'a> {
         if is_int_type && (had_dot_before_exp || frac_part.is_some() || norm.contains('.')) {
             // Non-zero fractional digits or missing integer part (e.g. `.0`) are never valid integers.
             if int_part.is_empty() || !zero_fraction {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Parse,
+                return Err(DFDLError::parse(
+                    dfdl_core::ParseKind::PatternMismatch,
                     &alloc::format!(
                         "Parse Error: {}: Unable to parse '{}' (xs:integer)",
                         dec_type_label,
@@ -1535,8 +1538,7 @@ impl<'a> TextNumberEvalCtx<'a> {
                         .compiled_pat_opt
                         .is_some_and(dfdl_sir::semantic::CompiledNumberPattern::ends_with_dot);
                     if !pat_has_dot || (frac_part == Some("") && !pat_ends_dot) {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::Parse,
+                        return Err(DFDLError::parse(dfdl_core::ParseKind::PatternMismatch,
                             &alloc::format!(
                                 "Parse Error: {}: Unable to parse '{}' under strict pattern (xs:integer)",
                                 dec_type_label, raw
@@ -1545,8 +1547,7 @@ impl<'a> TextNumberEvalCtx<'a> {
                     }
                 } else if frac_part.is_some() && !self.allow_zero_frac {
                     // Under lax policy, reject fractional text when the compiled pattern explicitly disallows it.
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::Parse,
+                    return Err(DFDLError::parse(dfdl_core::ParseKind::PatternMismatch,
                         &alloc::format!(
                             "Parse Error: {}: Unable to parse '{}' without fractional pattern (xs:integer)",
                             dec_type_label, raw
@@ -1582,8 +1583,8 @@ impl<'a> TextNumberEvalCtx<'a> {
             if norm_is_zero {
                 return Ok(DfdlValue::Decimal(alloc::string::ToString::to_string("0")));
             }
-            return Err(DFDLError::new(
-                DFDLErrorKind::Parse,
+            return Err(DFDLError::parse(
+                dfdl_core::ParseKind::ValueOutOfRange,
                 &alloc::format!("Parse Error: nonNegativeInteger: Out of Range '{}'", raw),
             ));
         }
@@ -1671,8 +1672,7 @@ impl<'a> ParserEngine<'a> {
             | PhysicalCodecPlan::TextCalendar { trim_kind, .. }
             | PhysicalCodecPlan::TextHexBinary { trim_kind, .. } => (wire_plan, *trim_kind),
             _ => {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::InternalInvariant,
+                return Err(DFDLError::internal_invariant_static(
                     "Internal Semantic IR invariant violation: expected text PhysicalCodecPlan",
                 ));
             }
@@ -1918,8 +1918,8 @@ impl<'a> ParserEngine<'a> {
         };
         // Wrap matched boolean into `DfdlValue::Boolean` or emit standard boolean parse error.
         parsed_bool.map(DfdlValue::Boolean).ok_or_else(|| {
-            DFDLError::new_static(
-                DFDLErrorKind::Parse,
+            DFDLError::parse_static(
+                dfdl_core::ParseKind::InvalidBooleanLexical,
                 "Parse Error: Unable to parse xs:boolean from text",
             )
         })
@@ -2001,8 +2001,7 @@ impl<'a> ParserEngine<'a> {
         // Enforce DFDL §13.11 rule: `calendarPatternKind="explicit"` without a non-empty pattern is an SDE.
         let pat_kind_explicit = cal.is_some_and(|c| c.pattern_kind_explicit);
         if pat_kind_explicit && eval_cal_pat.as_deref().is_none_or(str::is_empty) {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidCalendarConfig,
                 "Schema Definition Error: dfdl:calendarPattern must be specified when calendarPatternKind is 'explicit'",
             ));
         }
@@ -2127,8 +2126,8 @@ impl<'a> ParserEngine<'a> {
                 DfdlSimpleType::Float | DfdlSimpleType::Double | DfdlSimpleType::Decimal
             )
         {
-            return Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde(
+                dfdl_core::SdeKind::IncompatiblePropertyForType,
                 &alloc::format!(
                     "Schema Definition Error: dfdl:textStandardBase=\"{}\" is not allowed for {}",
                     base,
@@ -2410,8 +2409,8 @@ impl<'a> ParserEngine<'a> {
         // Uses `clean_num_str` so trimmed outer whitespace does not mask a leading sign in lax mode.
         let clean_num_str = ctx.clean_num_str(val_str);
         if base != 10 && (clean_num_str.starts_with('+') || clean_num_str.starts_with('-')) {
-            return Err(DFDLError::new(
-                DFDLErrorKind::Parse,
+            return Err(DFDLError::parse(
+                dfdl_core::ParseKind::ConversionFailed,
                 &alloc::format!(
                     "Parse Error: Non-base 10 representation cannot contain leading sign: '{}'",
                     clean_num_str
@@ -2445,8 +2444,8 @@ impl<'a> ParserEngine<'a> {
                 .and_then(ParsedFloat::into_f32)
                 .map(DfdlValue::Float)
                 .ok_or_else(|| {
-                    DFDLError::new(
-                        DFDLErrorKind::Parse,
+                    DFDLError::parse(
+                        dfdl_core::ParseKind::PatternMismatch,
                         &alloc::format!(
                             "Parse Error: Unable to parse xs:float from text: '{}'",
                             val_str
@@ -2459,8 +2458,8 @@ impl<'a> ParserEngine<'a> {
                 .and_then(ParsedFloat::into_f64)
                 .map(DfdlValue::Double)
                 .ok_or_else(|| {
-                    DFDLError::new(
-                        DFDLErrorKind::Parse,
+                    DFDLError::parse(
+                        dfdl_core::ParseKind::ValueOutOfRange,
                         &alloc::format!(
                             "Parse Error: Unable to parse xs:double from text: '{}'",
                             val_str
@@ -2474,8 +2473,7 @@ impl<'a> ParserEngine<'a> {
                 ctx.parse_decimal_or_integer(simple_type, val_str)
             }
             // Defensive guard: non-numeric simple types must be routed to string/boolean/calendar arms.
-            _ => Err(DFDLError::new_static(
-                DFDLErrorKind::InternalInvariant,
+            _ => Err(DFDLError::internal_invariant_static(
                 "Unexpected non-numeric simple type in text numeric decoder",
             )),
         }

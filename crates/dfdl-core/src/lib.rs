@@ -59,7 +59,10 @@ pub mod types;
 pub mod util;
 
 // Re-export diagnostic error types and result alias at the crate root.
-pub use error::{DFDLError, DFDLErrorCode, DFDLErrorKind, DFDLResult, ErrorMessage};
+pub use error::{
+    DFDLError, DFDLErrorCode, DFDLErrorKind, DFDLResult, ErrorClass, ErrorMessage, ExprKind,
+    LimitKind, ParseKind, RecoverableKind, SdeKind, TypeErrorKind, UnparseKind, ValidationKind,
+};
 // Re-export execution resource limits configuration.
 pub use limits::ResourceLimits;
 // Re-export normative DFDL specification baseline and conformance profile types.

@@ -43,7 +43,7 @@
 
 use std::time::{Duration, Instant};
 
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::infoset::state::ElementState;
 use dfdl_core::infoset::tree::{InfosetDocument, InfosetElement, InfosetNode};
 use dfdl_core::infoset::value::DfdlValue;
@@ -463,8 +463,8 @@ pub fn parse_xml_infoset(xml: &str) -> DFDLResult<InfosetDocument> {
 
     // Reject empty inputs or documents that never closed a root element.
     let root = root_elem.ok_or_else(|| {
-        DFDLError::new_static(
-            DFDLErrorKind::Parse,
+        DFDLError::parse_static(
+            dfdl_core::ParseKind::ConversionFailed,
             "Empty or invalid XML infoset document",
         )
     })?;

@@ -19,7 +19,7 @@ use dfdl_sir::types::{
     ParseUnparsePolicy, Representation, SeparatorSuppressionPolicy, SequenceKind,
     TextJustification, TextPadKind, TextTrimKind,
 };
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::error::{DFDLError, DFDLResult};
 use dfdl_types::limits::{
     MAX_COMPILE_GRAPH_DEPTH, MAX_FIXED_BINARY_STEPS_PER_PLAN, MAX_FIXED_BINARY_TOTAL_STEPS,
 };
@@ -1325,15 +1325,14 @@ fn term_is_empty_statement_sequence_static(
 ) -> DFDLResult<bool> {
     // Reject excessively deep GroupRef chains before overflowing the call stack.
     if depth >= MAX_COMPILE_GRAPH_DEPTH {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::ImplementationLimit,
+        return Err(DFDLError::limit_static(dfdl_types::LimitKind::NestingDepth,
             "Implementation Limit Exceeded: group reference chain exceeded MAX_COMPILE_GRAPH_DEPTH during sequence lowering",
         ));
     }
     // Any node revisited along the active chain indicates a schema cycle.
     if visited.contains(&term_id) {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::SchemaDefinition,
+        return Err(DFDLError::sde_static(
+            dfdl_types::SdeKind::CircularReference,
             "Schema Definition Error: cyclic group reference encountered during sequence lowering",
         ));
     }

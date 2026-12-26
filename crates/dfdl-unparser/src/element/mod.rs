@@ -62,7 +62,7 @@ pub use validation::{
 pub use validation::{validate_text_number_rounding, validate_unparse_value};
 
 use super::UnparserEngine;
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::infoset::value::DfdlValue;
 use dfdl_sir::semantic::{ExprOrigin, PhysicalCodecPlan, SemanticTerm};
 use dfdl_sir::types::{LengthKind, Representation};
@@ -107,9 +107,7 @@ impl<'a> UnparserEngine<'a> {
             None => {
                 // Typed simple elements must always carry a SIR `PhysicalCodecPlan`.
                 if simple_type.is_some() {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::InternalInvariant,
-                        "Internal Semantic IR invariant violation: missing PhysicalCodecPlan for simple element",
+                    return Err(DFDLError::internal_invariant_static("Internal Semantic IR invariant violation: missing PhysicalCodecPlan for simple element",
                     ));
                 }
                 None

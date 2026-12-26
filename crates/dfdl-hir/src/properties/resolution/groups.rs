@@ -40,7 +40,7 @@ use crate::ir::{
     DfdlProp, LengthKind, OccursCountKind, SeparatorPosition, SeparatorSuppressionPolicy,
     SequenceKind,
 };
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::error::{DFDLError, DFDLResult};
 
 use super::super::store::PropertyStore;
 
@@ -161,8 +161,8 @@ pub(super) fn resolve_groups(
     match floating {
         "no" => {}
         "yes" => {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(
+                dfdl_types::SdeKind::InvalidPropertyValue,
                 "Schema Definition Error: floating='yes' is not supported",
             ));
         }
@@ -171,7 +171,10 @@ pub(super) fn resolve_groups(
                 "Schema Definition Error: Invalid floating property: {}",
                 other
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(
+                dfdl_types::SdeKind::InvalidPropertyValue,
+                &msg,
+            ));
         }
     }
 
@@ -187,7 +190,10 @@ pub(super) fn resolve_groups(
         "postfix" => SeparatorPosition::Postfix,
         _ => {
             let msg = alloc::format!("Invalid separatorPosition property: {}", sep_pos_str);
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(
+                dfdl_types::SdeKind::InvalidPropertyValue,
+                &msg,
+            ));
         }
     };
 
@@ -197,8 +203,7 @@ pub(super) fn resolve_groups(
     let local_supp = store.get_property("separatorSuppressionPolicy");
     let local_legacy = store.get_property("separatorPolicy");
     if local_supp.is_some() && local_legacy.is_some() {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::SchemaDefinition,
+        return Err(DFDLError::sde_static(dfdl_types::SdeKind::InvalidPropertyValue,
             "Schema Definition Error: Cannot specify both 'separatorPolicy' and 'separatorSuppressionPolicy' on the same component.",
         ));
     }
@@ -212,7 +217,10 @@ pub(super) fn resolve_groups(
             "anyEmpty" => SeparatorSuppressionPolicy::AnyEmpty,
             _ => {
                 let msg = alloc::format!("Invalid separatorSuppressionPolicy property: {}", raw);
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(
+                    dfdl_types::SdeKind::InvalidPropertyValue,
+                    &msg,
+                ));
             }
         }
     } else if let Some(raw_legacy) =
@@ -226,7 +234,10 @@ pub(super) fn resolve_groups(
             "suppressed" => SeparatorSuppressionPolicy::AnyEmpty,
             _ => {
                 let msg = alloc::format!("Invalid separatorPolicy property: {}", raw_legacy);
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(
+                    dfdl_types::SdeKind::InvalidPropertyValue,
+                    &msg,
+                ));
             }
         }
     } else {
@@ -240,7 +251,10 @@ pub(super) fn resolve_groups(
         "unordered" => SequenceKind::Unordered,
         _ => {
             let msg = alloc::format!("Invalid sequenceKind property: {}", seq_kind_str);
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(
+                dfdl_types::SdeKind::InvalidPropertyValue,
+                &msg,
+            ));
         }
     };
 
@@ -254,7 +268,10 @@ pub(super) fn resolve_groups(
                 "Schema Definition Error: Invalid initiatedContent property: {}",
                 other
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(
+                dfdl_types::SdeKind::InvalidPropertyValue,
+                &msg,
+            ));
         }
     };
 
@@ -284,8 +301,8 @@ pub(super) fn resolve_groups(
         "expression" => OccursCountKind::Expression,
         "stopValue" => OccursCountKind::StopValue,
         other => {
-            return Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde(
+                dfdl_types::SdeKind::ExpressionSyntax,
                 &alloc::format!(
                     "Schema Definition Error: Invalid occursCountKind '{}'",
                     other
@@ -298,8 +315,7 @@ pub(super) fn resolve_groups(
     let occurs_count_expr = store.get_property("occursCount").map(String::from);
     let occurs_count_prop = if let Some(ref oce) = occurs_count_expr {
         Some(DfdlProp::parse_with(oce, |raw| {
-            Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            Err(DFDLError::sde(dfdl_types::SdeKind::ExpressionSyntax,
                 &alloc::format!(
                     "Schema Definition Error: dfdl:occursCount must be a DFDL expression enclosed in '{{ ... }}', found '{}'",
                     raw
@@ -320,7 +336,10 @@ pub(super) fn resolve_groups(
                 "Schema Definition Error: Invalid value '{}' for property 'choiceLengthKind'. Must be 'implicit' or 'explicit'.",
                 other
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(
+                dfdl_types::SdeKind::InvalidPropertyValue,
+                &msg,
+            ));
         }
     };
     // Parse local `choiceLength` (in bytes) when present; reject negative or non-integer values.
@@ -332,7 +351,10 @@ pub(super) fn resolve_groups(
                     "Schema Definition Error: Invalid value '{}' for property 'choiceLength'. Must be a non-negative integer.",
                     raw
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(
+                    dfdl_types::SdeKind::InvalidPropertyValue,
+                    &msg,
+                ));
             }
         },
         None => None,

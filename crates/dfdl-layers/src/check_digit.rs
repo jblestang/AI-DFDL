@@ -124,8 +124,7 @@ fn read_check_digit_length(
                 DFDLErrorKind::Unparse
             };
             let phase = if is_parsing { "Parse" } else { "Unparse" };
-            DFDLError::new(
-                kind,
+            DFDLError::from_class(dfdl_core::ErrorClass::Parse(dfdl_core::ParseKind::LayerError).project_to_kind(kind),
                 &alloc::format!(
                     "{phase} Error: Invalid checkDigit layer length '{v}' (must be a positive integer)"
                 ),
@@ -176,8 +175,7 @@ impl Layer for CheckDigitLayer {
     ) -> DFDLResult<LayerParseInput> {
         let layer_len = read_check_digit_length(ctx.variable_map, true)?;
         if layer_len > crate::MAX_LAYER_BUFFER_LEN {
-            return Err(DFDLError::new(
-                DFDLErrorKind::ImplementationLimit,
+            return Err(DFDLError::limit(dfdl_core::LimitKind::LayerBufferLen,
                 &alloc::format!(
                     "Implementation Limit: checkDigit length {} exceeds maximum layer buffer size ({})",
                     layer_len,
@@ -192,7 +190,7 @@ impl Layer for CheckDigitLayer {
                 "Parse Error: Insufficient data for checkDigit layer: expected {} bytes",
                 layer_len
             );
-            return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
+            return Err(DFDLError::parse(dfdl_core::ParseKind::LayerError, &msg));
         }
 
         // Compute the check digit strictly across the bounded `layer_len` prefix.
@@ -208,8 +206,8 @@ impl Layer for CheckDigitLayer {
 
         // Guard against `usize` overflow when converting byte length to bit limit.
         let bit_limit = layer_len.checked_mul(8).ok_or_else(|| {
-            DFDLError::new_static(
-                DFDLErrorKind::ImplementationLimit,
+            DFDLError::limit_static(
+                dfdl_core::LimitKind::LayerBufferLen,
                 "Implementation Limit: checkDigit bit limit overflow",
             )
         })?;
@@ -242,7 +240,7 @@ impl Layer for CheckDigitLayer {
                 layer_len,
                 buffer.len()
             );
-            return Err(DFDLError::new(DFDLErrorKind::Unparse, &msg));
+            return Err(DFDLError::unparse(dfdl_core::UnparseKind::LayerError, &msg));
         }
         // Compute check digit across the validated `layer_len`-byte buffer.
         let cd = compute_check_digit(buffer);

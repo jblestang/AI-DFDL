@@ -175,8 +175,7 @@ pub(super) fn compute_can_be_empty(
 ) -> DFDLResult<(bool, bool)> {
     // Reject overly deep recursive schema graphs before overflowing the call stack.
     if depth > MAX_COMPILE_GRAPH_DEPTH {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::ImplementationLimit,
+        return Err(DFDLError::limit_static(dfdl_types::LimitKind::NestingDepth,
             "Implementation Limit Exceeded: schema graph depth exceeded MAX_COMPILE_GRAPH_DEPTH during empty-footprint lowering",
         ));
     }
@@ -317,8 +316,7 @@ pub(super) fn compute_skippable_for_choice_match(
 ) -> DFDLResult<(bool, bool)> {
     // Bound recursion depth identically to `compute_can_be_empty`.
     if depth > MAX_COMPILE_GRAPH_DEPTH {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::ImplementationLimit,
+        return Err(DFDLError::limit_static(dfdl_types::LimitKind::NestingDepth,
             "Implementation Limit Exceeded: schema graph depth exceeded MAX_COMPILE_GRAPH_DEPTH during choice-match lowering",
         ));
     }
@@ -512,8 +510,7 @@ pub(super) fn lower_term_recursive(
     let can_be_empty = ctx.can_be_empty;
     // Bound traversal depth to prevent stack overflow on pathological schema graphs.
     if depth > MAX_COMPILE_GRAPH_DEPTH {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::ImplementationLimit,
+        return Err(DFDLError::limit_static(dfdl_types::LimitKind::NestingDepth,
             "Implementation Limit Exceeded: schema graph depth exceeded MAX_COMPILE_GRAPH_DEPTH during term lowering",
         ));
     }

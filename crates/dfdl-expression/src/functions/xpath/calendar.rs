@@ -43,7 +43,7 @@ use dfdl_infoset::{CalendarDate, CalendarDateTime, CalendarTime, IsoStackBuf};
 use dfdl_kernel::shared::iso_calendar::{
     days_to_ymd, parse_xsd_tz_offset_minutes, split_xsd_tz_suffix, ymd_to_days,
 };
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::error::{DFDLError, DFDLResult};
 
 /// Formats binary seconds and nanoseconds as an XPath `xs:decimal` (`DfdlValue::Decimal`).
 ///
@@ -186,8 +186,7 @@ pub(super) fn eval(call: &FnCallCtx<'_>, args: &[DfdlValue]) -> Option<DFDLResul
                         let t_off = parse_xsd_tz_offset_minutes(tt.trim());
                         // Reject mismatched offsets (e.g. `+01:00` vs `-05:00`) or invalid TZ syntax.
                         if d_off != t_off || d_off.is_none() {
-                            return Err(DFDLError::new_static(
-                                DFDLErrorKind::SchemaDefinition,
+                            return Err(DFDLError::sde_static(dfdl_types::SdeKind::InvalidCalendarConfig,
                                 "Runtime Schema Definition Error: The two arguments to fn:dateTime have inconsistent timezones",
                             ));
                         }
@@ -228,8 +227,15 @@ pub(super) fn eval(call: &FnCallCtx<'_>, args: &[DfdlValue]) -> Option<DFDLResul
                 } else {
                     let mut buf = IsoStackBuf::new();
                     let s = extract_date_str_in(arg, "Date", &mut buf)?;
-                    parse_date_components(s)
-                        .ok_or_else(|| DFDLError::new(proc_kind, "Invalid date format"))?
+                    parse_date_components(s).ok_or_else(|| {
+                        DFDLError::from_class(
+                            dfdl_types::ErrorClass::Expression(
+                                dfdl_types::ExprKind::ConversionFailed,
+                            )
+                            .project_to_kind(proc_kind),
+                            "Invalid date format",
+                        )
+                    })?
                 };
                 // All `*-from-date` components are returned as `xs:integer` (`DfdlValue::Long`).
                 Ok(DfdlValue::Long(match call.name.local_name.as_str() {
@@ -268,8 +274,15 @@ pub(super) fn eval(call: &FnCallCtx<'_>, args: &[DfdlValue]) -> Option<DFDLResul
                         // Raw lexical representation: enforce `DateTime` kind and parse components.
                         let mut buf = IsoStackBuf::new();
                         let s = extract_date_str_in(arg, "DateTime", &mut buf)?;
-                        parse_datetime_components(s)
-                            .ok_or_else(|| DFDLError::new(proc_kind, "Invalid dateTime format"))?
+                        parse_datetime_components(s).ok_or_else(|| {
+                            DFDLError::from_class(
+                                dfdl_types::ErrorClass::Expression(
+                                    dfdl_types::ExprKind::ConversionFailed,
+                                )
+                                .project_to_kind(proc_kind),
+                                "Invalid dateTime format",
+                            )
+                        })?
                     };
                 // Return integer components as `Long` and fractional seconds as `Decimal`.
                 match call.name.local_name.as_str() {
@@ -301,8 +314,15 @@ pub(super) fn eval(call: &FnCallCtx<'_>, args: &[DfdlValue]) -> Option<DFDLResul
                     // Raw lexical representation: enforce `Time` kind and parse `HH:MM:SS[.fff]`.
                     let mut buf = IsoStackBuf::new();
                     let s = extract_date_str_in(arg, "Time", &mut buf)?;
-                    parse_time_components(s)
-                        .ok_or_else(|| DFDLError::new(proc_kind, "Invalid time format"))?
+                    parse_time_components(s).ok_or_else(|| {
+                        DFDLError::from_class(
+                            dfdl_types::ErrorClass::Expression(
+                                dfdl_types::ExprKind::ConversionFailed,
+                            )
+                            .project_to_kind(proc_kind),
+                            "Invalid time format",
+                        )
+                    })?
                 };
                 // Return hours/minutes as `Long` and seconds as `Decimal`.
                 match call.name.local_name.as_str() {

@@ -88,7 +88,7 @@ use dfdl_core::encoding::EncodingKind;
 use dfdl_core::expr::variables::VariableDefinitions;
 use dfdl_core::expr::PropertyKeyName;
 use dfdl_infoset::DfdlSimpleType;
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::error::{DFDLError, DFDLResult};
 use dfdl_types::types::UnqualifiedPathStepPolicy;
 
 mod pools;
@@ -660,11 +660,11 @@ pub fn intern_u16_pool<T: PartialEq, Id>(
     if let Some(pos) = pool.iter().position(|existing| existing == &item) {
         return u16::try_from(pos)
             .map(wrap)
-            .map_err(|_| DFDLError::new_static(DFDLErrorKind::ImplementationLimit, overflow_msg));
+            .map_err(|_| DFDLError::limit_static(dfdl_types::LimitKind::General, overflow_msg));
     }
     // Guard against `u16` index overflow before pushing a new entry.
     let idx = u16::try_from(pool.len())
-        .map_err(|_| DFDLError::new_static(DFDLErrorKind::ImplementationLimit, overflow_msg))?;
+        .map_err(|_| DFDLError::limit_static(dfdl_types::LimitKind::TunableLimit, overflow_msg))?;
     pool.push(item);
     Ok(wrap(idx))
 }

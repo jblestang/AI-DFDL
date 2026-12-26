@@ -19,7 +19,7 @@
 //! - [DFDL 1.0 §12.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570144) (Alignment and framing)
 //! - [DFDL 1.0 §13.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570160) (Text representation padding properties)
 
-use dfdl_types::error::{DFDLError, DFDLErrorCode, DFDLErrorKind, DFDLResult};
+use dfdl_types::error::{DFDLError, DFDLErrorCode, DFDLResult};
 
 /// Ensures a `dfdl:bitOrder` switch only occurs on a byte boundary.
 ///
@@ -48,8 +48,7 @@ pub fn check_bit_order_byte_boundary(bit_pos: usize) -> DFDLResult<()> {
     if rem != 0 {
         // Report 1-based intra-byte bit offset (1..=8) in the SDE diagnostic and attach
         // `NotByteAligned` so callers can distinguish alignment SDEs from general SDEs.
-        return Err(DFDLError::new(
-            DFDLErrorKind::SchemaDefinition,
+        return Err(DFDLError::sde(dfdl_types::SdeKind::NotByteAligned,
             &alloc::format!(
                 "Runtime Schema Definition Error: Can only change bitOrder on a byte boundary (dfdl:bitOrder). Bit position {} is not on a byte boundary",
                 rem.saturating_add(1)
@@ -85,8 +84,7 @@ pub fn check_raw_byte_pad_encoding(
 ) -> DFDLResult<()> {
     // Reject encodings whose minimum code unit is wider than one byte (e.g., UTF-16, UTF-32).
     if dfdl_core::encoding::encoding_unit_bits(eff_enc) > 8 {
-        return Err(DFDLError::new(
-            DFDLErrorKind::SchemaDefinition,
+        return Err(DFDLError::sde(dfdl_types::SdeKind::IncompatiblePropertyForType,
             &alloc::format!(
                 "Schema Definition Error: Raw byte pad character (%#r{:02X};) is not allowed for multi-byte encoding '{}'",
                 rb, eff_enc

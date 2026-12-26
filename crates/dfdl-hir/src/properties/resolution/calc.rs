@@ -137,8 +137,7 @@ fn compile_calc_prop(raw_opt: Option<&str>) -> DFDLResult<Option<DfdlProp<String
         }
         // Plain literal without `{ ... }`: §17 calculated properties require dynamic expressions.
         dfdl_core::expr::PropertySyntax::Literal(_) => {
-            return Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde(dfdl_types::SdeKind::ExpressionSyntax,
                 &alloc::format!(
                     "Schema Definition Error: Value '{}' must be a DFDL expression enclosed in braces '{{...}}'",
                     s.trim()
@@ -154,8 +153,7 @@ fn compile_calc_prop(raw_opt: Option<&str>) -> DFDLResult<Option<DfdlProp<String
             e
         } else {
             // Promote lexer/parser errors of other kinds into a `SchemaDefinition` diagnostic.
-            DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            DFDLError::sde(dfdl_types::SdeKind::ExpressionSyntax,
                 &alloc::format!(
                     "Schema Definition Error: Invalid expression '{}': Unable to parse expression: {}",
                     inner, e
@@ -241,8 +239,7 @@ pub(super) fn resolve_asserts_and_discriminator_meta(
         Some("expression") | None => TestKind::Expression,
         // Reject any unrecognized `testKind` enumeration value.
         Some(other) => {
-            return Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde(dfdl_types::SdeKind::InvalidRegex,
                 &alloc::format!(
                     "Schema Definition Error: Invalid value '{}' for discriminator testKind (must be 'expression' or 'pattern')",
                     other
@@ -264,8 +261,7 @@ pub(super) fn resolve_asserts_and_discriminator_meta(
             Some("expression") | None => TestKind::Expression,
             // Reject unsupported `testKind` tokens.
             Some(other) => {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde(dfdl_types::SdeKind::InvalidRegex,
                     &alloc::format!(
                         "Schema Definition Error: Invalid value '{}' for assert testKind (must be 'expression' or 'pattern')",
                         other
@@ -282,8 +278,7 @@ pub(super) fn resolve_asserts_and_discriminator_meta(
         // Pre-compile DFDL regex for pattern-kind assertions, mapping syntax errors to `SchemaDefinition`.
         let compiled_regex = if test_kind == TestKind::Pattern {
             let re = dfdl_core::pattern::DfdlRegex::new(test_expr).map_err(|e| {
-                DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                DFDLError::sde(dfdl_types::SdeKind::InvalidRegex,
                     &alloc::format!(
                         "Schema Definition Error: Invalid regex pattern in dfdl:assert: '{}': {} (The pattern contained invalid syntax)",
                         test_expr, e
@@ -310,8 +305,8 @@ pub(super) fn resolve_asserts_and_discriminator_meta(
 
     // DFDL §7.6: at most one discriminator statement is permitted per annotation point.
     if store.discriminator_count > 1 {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::SchemaDefinition,
+        return Err(DFDLError::sde_static(
+            dfdl_types::SdeKind::InvalidRegex,
             "Schema Definition Error: Only one discriminator is allowed per annotation point.",
         ));
     }
@@ -321,7 +316,10 @@ pub(super) fn resolve_asserts_and_discriminator_meta(
         && !asserts.is_empty()
     {
         let msg = "Schema Definition Error: A component cannot have both a discriminator and an assert statement.";
-        return Err(DFDLError::new_static(DFDLErrorKind::SchemaDefinition, msg));
+        return Err(DFDLError::sde_static(
+            dfdl_types::SdeKind::IncompatiblePropertyForType,
+            msg,
+        ));
     }
 
     // Validate/compile any assertions that originated in `store.asserts` without pre-built
@@ -334,7 +332,7 @@ pub(super) fn resolve_asserts_and_discriminator_meta(
                     "Schema Definition Error: Invalid regex pattern in dfdl:assert testPattern: '{}' (The pattern contained invalid syntax)",
                     assert_item.test_expr
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(dfdl_types::SdeKind::InvalidRegex, &msg));
             }
         } else if assert_item.test_kind == TestKind::Expression && assert_item.test_ast.is_none() {
             // Lazily parse expression AST if it was not already compiled during annotation lowering.
@@ -409,8 +407,7 @@ pub(super) fn compile_calc_and_statements(
     let input_value_calc = store.get_property("inputValueCalc").map(String::from);
     let output_value_calc = store.get_property("outputValueCalc").map(String::from);
     if input_value_calc.is_some() && output_value_calc.is_some() {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::SchemaDefinition,
+        return Err(DFDLError::sde_static(dfdl_types::SdeKind::IncompatiblePropertyForType,
             "Schema Definition Error: Cannot have both dfdl:inputValueCalc and dfdl:outputValueCalc on the same element",
         ));
     }
@@ -524,8 +521,8 @@ pub(super) fn compile_calc_and_statements(
         if discriminator_test_kind == TestKind::Pattern {
             // Compile regex upfront so invalid DFDL pattern syntax fails at schema compile time.
             let re = dfdl_core::pattern::DfdlRegex::new(expr).map_err(|e| {
-                DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                DFDLError::sde(
+                    dfdl_types::SdeKind::InvalidRegex,
                     &alloc::format!(
                         "Schema Definition Error: Invalid regex pattern in discriminator: '{}': {}",
                         expr,
@@ -557,8 +554,7 @@ pub(super) fn compile_calc_and_statements(
                 }
                 // Bare literal: `dfdl:choiceDispatchKey` must be a DFDL expression per §15.1.3.
                 dfdl_core::expr::PropertySyntax::Literal(_) => {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde(dfdl_types::SdeKind::ExpressionSyntax,
                         &alloc::format!(
                             "Schema Definition Error: dfdl:choiceDispatchKey must be a DFDL expression '{{...}}', got '{}'",
                             expr

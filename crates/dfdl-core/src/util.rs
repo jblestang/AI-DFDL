@@ -96,8 +96,7 @@ pub fn decode_binary_boolean_bits(
             } else if ordered == f {
                 Ok(false)
             } else {
-                Err(crate::error::DFDLError::new(
-                    crate::error::DFDLErrorKind::Parse,
+                Err(crate::error::DFDLError::from_class(crate::ErrorClass::default_for(crate::error::DFDLErrorKind::Parse),
                     &alloc::format!(
                         "Parse Error: Unable to parse xs:boolean: Binary boolean value {} matches neither binaryBooleanTrueRep ({}) nor binaryBooleanFalseRep ({})",
                         ordered, t, f

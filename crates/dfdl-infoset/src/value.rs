@@ -1002,8 +1002,8 @@ impl DfdlValue {
             Self::Decimal(s) => Ok(s.trim().chars().any(|c| c != '0' && c.is_ascii_digit())),
             Self::String(s) => Ok(!s.is_empty()),
             Self::HexBinary(_) | Self::Date(_) | Self::Time(_) | Self::DateTime(_) => {
-                Err(dfdl_types::error::DFDLError::new_static(
-                    dfdl_types::error::DFDLErrorKind::ExpressionError,
+                Err(dfdl_types::error::DFDLError::expr_static(
+                    dfdl_types::ExprKind::NodeHasNoValue,
                     "FORG0006: Effective boolean value is not defined for this type",
                 ))
             }

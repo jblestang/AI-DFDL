@@ -38,7 +38,7 @@ use alloc::vec::Vec;
 use pest::Parser;
 
 use dfdl_infoset::DfdlSimpleType;
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::error::{DFDLError, DFDLResult};
 
 /// Internal Pest parser module generated from `schema/common/calendar_pattern.pest`.
 ///
@@ -283,8 +283,8 @@ impl CompiledCalendarPattern {
     ) -> DFDLResult<Self> {
         // DFDL §13.11.1 requires explicit calendarPattern values to contain at least one pattern letter.
         if validate && pattern.is_empty() {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(
+                dfdl_types::SdeKind::InvalidCalendarConfig,
                 "Schema Definition Error: dfdl:calendarPattern contains no pattern letters",
             ));
         }
@@ -298,8 +298,8 @@ impl CompiledCalendarPattern {
         // Bound Pest input length and call budget before parsing (`AUD-F09`).
         const MAX_PEST_INPUT_BYTES: usize = 65_536;
         if pattern.len() > MAX_PEST_INPUT_BYTES {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::ImplementationLimit,
+            return Err(DFDLError::limit_static(
+                dfdl_types::LimitKind::RegexSteps,
                 "Implementation Limit: dfdl:calendarPattern exceeds 65536 bytes",
             ));
         }
@@ -307,8 +307,8 @@ impl CompiledCalendarPattern {
         // Parse the full input from SOI to EOI using the Pest ICU calendarPattern grammar.
         let Ok(mut pairs) = CalendarPatternPestParser::parse(Rule::calendar_pattern, pattern)
         else {
-            return Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde(
+                dfdl_types::SdeKind::InvalidCalendarConfig,
                 &alloc::format!(
                     "Schema Definition Error: Invalid dfdl:calendarPattern '{}'",
                     pattern
@@ -334,8 +334,7 @@ impl CompiledCalendarPattern {
                         // Unterminated quotes are schema errors under strict compilation; lenient mode
                         // consumes the remainder of the pattern as a quoted literal.
                         if validate {
-                            return Err(DFDLError::new(
-                                DFDLErrorKind::SchemaDefinition,
+                            return Err(DFDLError::sde(dfdl_types::SdeKind::InvalidCalendarConfig,
                                 &alloc::format!(
                                     "Schema Definition Error: Unterminated quote in dfdl:calendarPattern '{}'",
                                     pattern
@@ -352,8 +351,7 @@ impl CompiledCalendarPattern {
                         // Any ASCII letter not listed in `field_run` is rejected in strict mode.
                         let ch = item.as_str().chars().next().unwrap_or('\0');
                         if validate {
-                            return Err(DFDLError::new(
-                                DFDLErrorKind::SchemaDefinition,
+                            return Err(DFDLError::sde(dfdl_types::SdeKind::InvalidCalendarConfig,
                                 &alloc::format!(
                                     "Schema Definition Error: Invalid character '{}' in dfdl:calendarPattern '{}'",
                                     ch, pattern
@@ -416,8 +414,7 @@ impl CompiledCalendarPattern {
 
         // Reject literal-only patterns (e.g. `"----"` or `"'2024'"`) in strict mode.
         if validate && !has_pattern_letter {
-            return Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde(dfdl_types::SdeKind::InvalidCalendarConfig,
                 &alloc::format!(
                     "Schema Definition Error: dfdl:calendarPattern contains no pattern letters (pattern '{}')",
                     pattern
@@ -486,8 +483,7 @@ impl CompiledCalendarPattern {
             };
             // DFDL §13.11.1 excludes cyclic year names ('U') and flexible day periods ('b', 'B').
             if matches!(ch, 'U' | 'b' | 'B') {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde(dfdl_types::SdeKind::InvalidCalendarConfig,
                     &alloc::format!(
                         "Schema Definition Error: Character '{}' not allowed in dfdl:calendarPattern '{}'",
                         ch, self.raw
@@ -496,8 +492,7 @@ impl CompiledCalendarPattern {
             }
             // Limit fractional seconds to 9 digits (nanosecond precision).
             if ch == 'S' && count > 9 {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde_static(dfdl_types::SdeKind::InvalidCalendarConfig,
                     "Schema Definition Error: More than 9 fractional seconds ('S') characters in dfdl:calendarPattern",
                 ));
             }
@@ -529,8 +524,7 @@ impl CompiledCalendarPattern {
             );
             // xs:date cannot carry time-of-day components.
             if simple_type == DfdlSimpleType::Date && is_time_field {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde(dfdl_types::SdeKind::InvalidCalendarConfig,
                     &alloc::format!(
                         "Schema Definition Error: Time pattern character '{}' not allowed in dfdl:calendarPattern '{}' for xs:date",
                         ch, self.raw
@@ -539,8 +533,7 @@ impl CompiledCalendarPattern {
             }
             // xs:time cannot carry calendar-date components.
             if simple_type == DfdlSimpleType::Time && is_date_field {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde(dfdl_types::SdeKind::InvalidCalendarConfig,
                     &alloc::format!(
                         "Schema Definition Error: Date pattern character '{}' not allowed in dfdl:calendarPattern '{}' for xs:time",
                         ch, self.raw
@@ -608,8 +601,7 @@ impl CompiledCalendarPattern {
                     ) || (matches!(ch, 'M' | 'L' | 'e' | 'c' | 'Q' | 'q')
                         && count <= 2);
                     if !is_digit_letter {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::SchemaDefinition,
+                        return Err(DFDLError::sde(dfdl_types::SdeKind::InvalidCalendarConfig,
                             &alloc::format!(
                                 "Schema Definition Error: Character '{}' not allowed in dfdl:calendarPattern for {} with a binaryCalendarRep of '{}' (dfdl:calendarPattern must only contain characters that result in the presentation of digits for {} with a binaryCalendarRep of '{}')",
                                 ch, type_name, rep_name, type_name, rep_name
@@ -619,8 +611,7 @@ impl CompiledCalendarPattern {
                 }
                 // Quoted literals cannot be represented in digit-only BCD/packed encodings.
                 CalendarPatternToken::QuotedLiteral(_) => {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde(dfdl_types::SdeKind::InvalidCalendarConfig,
                         &alloc::format!(
                             "Schema Definition Error: Character '\'' not allowed in dfdl:calendarPattern for {} with a binaryCalendarRep of '{}' (dfdl:calendarPattern must only contain characters that result in the presentation of digits for {} with a binaryCalendarRep of '{}')",
                             type_name, rep_name, type_name, rep_name
@@ -629,8 +620,7 @@ impl CompiledCalendarPattern {
                 }
                 // Unquoted punctuation or whitespace separators are likewise invalid for binary reps.
                 CalendarPatternToken::LiteralChar(ch) => {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde(dfdl_types::SdeKind::InvalidCalendarConfig,
                         &alloc::format!(
                             "Schema Definition Error: Character '{}' not allowed in dfdl:calendarPattern for {} with a binaryCalendarRep of '{}' (dfdl:calendarPattern must only contain characters that result in the presentation of digits for {} with a binaryCalendarRep of '{}')",
                             ch, type_name, rep_name, type_name, rep_name

@@ -25,7 +25,7 @@
 //! - [XML Schema 1.0 Part 1](https://www.w3.org/TR/xmlschema-1/) (Element `type` vs inline type and `restriction/@base`)
 //! - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/) (Constraining facets and `xs:anyURI`)
 
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::expr::PropertyKey;
 use dfdl_hir::ir::CompiledType;
 use dfdl_hir::properties::{PropertyScope, PropertyStore};
@@ -100,7 +100,10 @@ impl SchemaCompiler<'_> {
                 "Schema Definition Error: xs:restriction must specify a 'base' attribute (on element '{}')",
                 elem.name.local_name
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(
+                dfdl_core::SdeKind::InvalidFacetRestriction,
+                &msg,
+            ));
         }
 
         // Reject elements that declare both a `type` attribute and an inline anonymous type child.
@@ -109,7 +112,10 @@ impl SchemaCompiler<'_> {
                 "Schema Definition Error: xs:element '{}' cannot specify both 'type' attribute and an inline type definition",
                 elem.name.local_name
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(
+                dfdl_core::SdeKind::InvalidPropertyValue,
+                &msg,
+            ));
         }
 
         // `xs:anyURI` uses Daffodil's `dfdlx:objectKind="bytes"` extension and does not support `"chars"`.
@@ -123,14 +129,20 @@ impl SchemaCompiler<'_> {
                     "Schema Definition Error: objectKind='chars' is not supported. (on element '{}')",
                     elem.name.local_name
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(
+                    dfdl_core::SdeKind::InvalidPropertyValue,
+                    &msg,
+                ));
             }
             if obj_kind != Some("bytes") {
                 let msg = alloc::format!(
                     "Schema Definition Error: Type xs:anyURI requires dfdlx:objectKind='bytes' on element '{}'",
                     elem.name.local_name
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(
+                    dfdl_core::SdeKind::InvalidPropertyValue,
+                    &msg,
+                ));
             }
         }
 
@@ -143,7 +155,10 @@ impl SchemaCompiler<'_> {
                     max_occ,
                     elem.name.local_name
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(
+                    dfdl_core::SdeKind::InvalidPropertyValue,
+                    &msg,
+                ));
             }
         }
 
@@ -167,7 +182,10 @@ impl SchemaCompiler<'_> {
                                 max_disp,
                                 elem.name.local_name
                             );
-                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                            return Err(DFDLError::sde(
+                                dfdl_core::SdeKind::InvalidPropertyValue,
+                                &msg,
+                            ));
                         }
                     }
                     // `"expression"` requires an accompanying `dfdl:occursCount` expression property.
@@ -177,7 +195,7 @@ impl SchemaCompiler<'_> {
                                 "Schema Definition Error: occursCountKind='expression' requires dfdl:occursCount to be defined on element '{}'",
                                 elem.name.local_name
                             );
-                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                            return Err(DFDLError::sde(dfdl_core::SdeKind::ExpressionSyntax, &msg));
                         }
                     }
                     // `"implicit"`, `"parsed"`, and `"stopValue"` need no extra pre-resolution properties here.
@@ -190,7 +208,10 @@ impl SchemaCompiler<'_> {
                             ock,
                             elem.name.local_name
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        return Err(DFDLError::sde(
+                            dfdl_core::SdeKind::InvalidFacetRestriction,
+                            &msg,
+                        ));
                     }
                 }
             }

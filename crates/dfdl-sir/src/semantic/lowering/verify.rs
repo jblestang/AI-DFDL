@@ -13,7 +13,7 @@ use crate::semantic::framing::DelimiterKind;
 use crate::semantic::validation::StatementFlags;
 use crate::types::NodeId;
 use dfdl_infoset::DfdlSimpleType;
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::error::{DFDLError, DFDLResult};
 
 impl SemanticSchema {
     /// Evaluates backend capability compatibility from lowered Semantic IR for the root element.
@@ -115,8 +115,7 @@ impl SemanticSchema {
          -> DFDLResult<()> {
             // `ExprId` must resolve to an actual lowered entry in `self.expr_inventory`.
             let Some(entry) = self.expr_entry(eid) else {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::InternalInvariant,
+                return Err(DFDLError::internal_invariant_static(
                     "Internal SIR invariant error: out-of-bounds codec RuntimeValue ExprId",
                 ));
             };
@@ -126,16 +125,12 @@ impl SemanticSchema {
                 || entry.origin
                     != crate::semantic::expr_plan::ExprOrigin::DynamicProperty(prop_name)
             {
-                return Err(DFDLError::new_static(
-                        DFDLErrorKind::InternalInvariant,
-                        "Internal SIR invariant error: codec RuntimeValue ExprId owner or origin mismatch",
+                return Err(DFDLError::internal_invariant_static("Internal SIR invariant error: codec RuntimeValue ExprId owner or origin mismatch",
                     ));
             }
             // Codec handle must agree with `TermExprPlan`'s cached O(1) expression handle.
             if ep_expr != Some(eid) {
-                return Err(DFDLError::new_static(
-                        DFDLErrorKind::InternalInvariant,
-                        "Internal SIR invariant error: codec RuntimeValue ExprId disagrees with TermExprPlan",
+                return Err(DFDLError::internal_invariant_static("Internal SIR invariant error: codec RuntimeValue ExprId disagrees with TermExprPlan",
                     ));
             }
             Ok(())
@@ -197,9 +192,8 @@ impl SemanticSchema {
     /// Returns `DFDLErrorKind::InternalInvariant` if any required capability flag is missing.
     #[doc(hidden)]
     pub fn verify_capabilities(&self) -> DFDLResult<()> {
-        let missing = |msg: &'static str| {
-            DFDLResult::<()>::Err(DFDLError::new_static(DFDLErrorKind::InternalInvariant, msg))
-        };
+        let missing =
+            |msg: &'static str| DFDLResult::<()>::Err(DFDLError::internal_invariant_static(msg));
         // Check 1: Hidden groups or transitively hidden group references require clearing the
         // no-hidden-group infoset optimization (`HAS_HIDDEN_GROUPS`).
         let needs_hidden = self.terms.iter().flatten().any(|sem| {
@@ -268,9 +262,8 @@ impl SemanticSchema {
     /// Returns `DFDLErrorKind::InternalInvariant` if any handle or structural invariant fails.
     #[doc(hidden)]
     pub fn verify_self_invariants(&self) -> DFDLResult<()> {
-        let missing = |msg: &'static str| {
-            DFDLResult::<()>::Err(DFDLError::new_static(DFDLErrorKind::InternalInvariant, msg))
-        };
+        let missing =
+            |msg: &'static str| DFDLResult::<()>::Err(DFDLError::internal_invariant_static(msg));
         // Root element slot must be populated.
         if self.semantic_term(self.root_element_id).is_none() {
             return missing("Internal SIR invariant error: missing root SemanticTerm slot");

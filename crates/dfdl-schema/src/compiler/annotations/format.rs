@@ -37,7 +37,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::types::QName;
 use dfdl_hir::properties::PropertyStore;
 use dfdl_xml::{Attribute, XmlEvent, XmlReader};
@@ -102,7 +102,10 @@ impl SchemaCompiler<'_> {
                     "Schema Definition Error: Attribute 'dfdl:{}' is not allowed on DFDL annotation element '<dfdl:defineFormat>'",
                     a.name.local_name
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(
+                    dfdl_core::SdeKind::InvalidAnnotationPlacement,
+                    &msg,
+                ));
             }
             let pfx = a.name.prefix.unwrap_or("");
             let loc = a.name.local_name;
@@ -115,7 +118,10 @@ impl SchemaCompiler<'_> {
                 "Schema Definition Error: The attribute(s) {} are not allowed on 'defineFormat'. Format properties must be defined on a 'format' child element.",
                 disallowed.join(", ")
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(
+                dfdl_core::SdeKind::MissingRequiredProperty,
+                &msg,
+            ));
         }
         // Require a non-empty unprefixed `name` attribute conforming to `xs:NCName`.
         let name_opt = attributes
@@ -123,8 +129,7 @@ impl SchemaCompiler<'_> {
             .find(|a| a.name.prefix.is_none() && a.name.local_name == "name")
             .map(|a| a.value.trim());
         let Some(fmt_name) = name_opt.filter(|n| !n.is_empty()) else {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(dfdl_core::SdeKind::General,
                 "Schema Definition Error: Attribute 'name' must appear on element 'dfdl:defineFormat'",
             ));
         };
@@ -133,7 +138,10 @@ impl SchemaCompiler<'_> {
                 "Schema Definition Error: defineFormat name '{}' must be an NCName and cannot contain a colon",
                 fmt_name
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(
+                dfdl_core::SdeKind::InvalidAnnotationPlacement,
+                &msg,
+            ));
         }
         // Initialize the format's PropertyStore with in-scope namespace bindings so
         // `ref` and `escapeSchemeRef` QNames can be resolved accurately.
@@ -154,8 +162,8 @@ impl SchemaCompiler<'_> {
                     let sub_local = sub_n.local_name.as_str();
                     if sub_local == "defineFormat" {
                         // OGF GFD.240 §7.1: `<dfdl:defineFormat>` cannot be nested inside another.
-                        return Err(DFDLError::new_static(
-                            DFDLErrorKind::SchemaDefinition,
+                        return Err(DFDLError::sde_static(
+                            dfdl_core::SdeKind::InvalidAnnotationPlacement,
                             "Schema Definition Error: Nested <dfdl:defineFormat> is not allowed",
                         ));
                     } else if sub_local == "format"
@@ -163,8 +171,7 @@ impl SchemaCompiler<'_> {
                     {
                         // Enforce the cardinality rule: at most one `<dfdl:format>` child.
                         if format_count > 0 {
-                            return Err(DFDLError::new_static(
-                                DFDLErrorKind::SchemaDefinition,
+                            return Err(DFDLError::sde_static(dfdl_core::SdeKind::General,
                                 "Schema Definition Error: <dfdl:defineFormat> must contain exactly one <dfdl:format> child element",
                             ));
                         }
@@ -191,8 +198,7 @@ impl SchemaCompiler<'_> {
                     {
                         // Element-form `<dfdl:property>` is only valid inside `<dfdl:format>`.
                         if !in_format {
-                            return Err(DFDLError::new_static(
-                                DFDLErrorKind::SchemaDefinition,
+                            return Err(DFDLError::sde_static(dfdl_core::SdeKind::General,
                                 "Schema Definition Error: <dfdl:property> must appear inside <dfdl:format>, not directly under <dfdl:defineFormat>",
                             ));
                         }
@@ -212,7 +218,10 @@ impl SchemaCompiler<'_> {
                             "Schema Definition Error: Unexpected child element '{}' inside <dfdl:defineFormat>",
                             sub_local
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        return Err(DFDLError::sde(
+                            dfdl_core::SdeKind::InvalidPropertyValue,
+                            &msg,
+                        ));
                     }
                 }
                 XmlEvent::EndElement {
@@ -240,8 +249,7 @@ impl SchemaCompiler<'_> {
         }
         // Enforce the lower-bound cardinality rule: `<dfdl:format>` child is mandatory.
         if format_count != 1 {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(dfdl_core::SdeKind::General,
                 "Schema Definition Error: <dfdl:defineFormat> must contain exactly one <dfdl:format> child element",
             ));
         }
@@ -257,7 +265,10 @@ impl SchemaCompiler<'_> {
                 "Schema Definition Error: More than one definition for {}",
                 fmt_name
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(
+                dfdl_core::SdeKind::InvalidPropertyValue,
+                &msg,
+            ));
         }
         defined_formats.push((fmt_qname, fmt_props));
         Ok(())
@@ -394,8 +405,7 @@ impl SchemaCompiler<'_> {
             if let Some((idx, (_, fmt_store))) = fmt_opt {
                 // Abort if `idx` is already active on the DFS stack (circular `ref` chain).
                 if visited_indices.contains(&idx) {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde(dfdl_core::SdeKind::CircularDefineFormat,
                         &alloc::format!(
                             "Schema Definition Error: Circular dfdl:defineFormat reference cycle involving '{}'",
                             ref_name
@@ -432,7 +442,10 @@ impl SchemaCompiler<'_> {
                     ns_display,
                     clean_ref
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(
+                    dfdl_core::SdeKind::UnresolvedComponent,
+                    &msg,
+                ));
             }
         }
         Ok(())
@@ -493,7 +506,7 @@ impl SchemaCompiler<'_> {
             );
             // Fail fast on `<xs:schema>`; on other components skip subtree and defer error.
             if component_tag == Some("xs:schema") {
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(dfdl_core::SdeKind::General, &msg));
             }
             Self::skip_element_subtree(reader, local)?;
             store.add_deferred_schema_error(&msg);
@@ -524,7 +537,7 @@ impl SchemaCompiler<'_> {
                         attr_local
                     );
                     if component_tag == Some("xs:schema") {
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        return Err(DFDLError::sde(dfdl_core::SdeKind::General, &msg));
                     }
                     store.add_deferred_schema_error(&msg);
                 } else {

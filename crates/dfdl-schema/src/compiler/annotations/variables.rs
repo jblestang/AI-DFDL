@@ -41,7 +41,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::types::QName;
 use dfdl_hir::properties::PropertyStore;
 use dfdl_xml::{Attribute, SourceLocation, XmlReader};
@@ -130,7 +130,10 @@ impl SchemaCompiler<'_> {
                     "Schema Definition Error: Attribute '{}' is not allowed to appear in element 'dfdl:defineVariable'",
                     full_name
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(
+                    dfdl_core::SdeKind::InvalidAnnotationPlacement,
+                    &msg,
+                ));
             }
         }
         // Extract raw attribute values; `type` defaults to `xs:string` per §7.6.
@@ -162,7 +165,10 @@ impl SchemaCompiler<'_> {
                         "Schema Definition Error: Invalid boolean value '{}' for attribute 'external' on dfdl:defineVariable",
                         ext_attr
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(
+                        dfdl_core::SdeKind::InvalidPropertyValue,
+                        &msg,
+                    ));
                 }
             }
         } else {
@@ -186,7 +192,10 @@ impl SchemaCompiler<'_> {
                     "Schema Definition Error: Invalid variable direction '{}'",
                     other
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(
+                    dfdl_core::SdeKind::InvalidPropertyValue,
+                    &msg,
+                ));
             }
             None => dfdl_core::expr::variables::VariableDirection::Both,
         };
@@ -205,8 +214,8 @@ impl SchemaCompiler<'_> {
         }
         // Enforce mandatory, non-empty `name` conforming to `xs:NCName` (no colons).
         let Some(var_name) = name_opt.filter(|n| !n.is_empty()) else {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(
+                dfdl_core::SdeKind::ExpressionSyntax,
                 "Schema Definition Error: dfdl:defineVariable requires a 'name' attribute",
             ));
         };
@@ -215,7 +224,10 @@ impl SchemaCompiler<'_> {
                 "Schema Definition Error: defineVariable name '{}' must be an NCName and cannot contain a colon",
                 var_name
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(
+                dfdl_core::SdeKind::InvalidAnnotationPlacement,
+                &msg,
+            ));
         }
         // OGF DFDL v1.0 §7.6: dfdl:defineVariable/@name is an xs:NCName scoped to the
         // enclosing schema's targetNamespace (never inherits default xmlns=... attributes).
@@ -231,7 +243,10 @@ impl SchemaCompiler<'_> {
                 "Schema Definition Error: Unsupported or invalid type '{}' for dfdl:defineVariable '{}'",
                 type_opt, var_name
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(
+                dfdl_core::SdeKind::InvalidPropertyValue,
+                &msg,
+            ));
         };
         // Reject duplicate variable definitions within the same `(namespace, local_name)`.
         if defined_vars.iter().any(|v| {
@@ -241,7 +256,10 @@ impl SchemaCompiler<'_> {
                 "Schema Definition Error: Duplicate dfdl:defineVariable '{}'",
                 var_qname.local_name
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(
+                dfdl_core::SdeKind::InvalidPropertyValue,
+                &msg,
+            ));
         }
         // Record the validated variable definition in the schema's variable table.
         defined_vars.push(crate::xsd_ast::DfdlVariableDef {
@@ -291,8 +309,8 @@ impl SchemaCompiler<'_> {
         let body_given = !body.trim().is_empty();
         match (attr, body_given) {
             // Supplying both attribute and element content is always illegal.
-            (Some(_), true) => Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            (Some(_), true) => Err(DFDLError::sde_static(
+                dfdl_core::SdeKind::EmptyNonEmptyStringLiteral,
                 both_msg,
             )),
             (Some(a), false) => Ok(Some(String::from(a))),
@@ -349,8 +367,7 @@ impl SchemaCompiler<'_> {
                 })
             });
             let Some(uri) = uri_opt else {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde(dfdl_core::SdeKind::UndefinedVariable,
                     &alloc::format!(
                         "Schema Definition Error: Undeclared namespace prefix '{}' in variable reference '{}'",
                         pfx, raw
@@ -485,7 +502,10 @@ impl SchemaCompiler<'_> {
                 "Schema Definition Error: dfdl:setVariable is not allowed on {}",
                 component_tag.unwrap_or("this component")
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(
+                dfdl_core::SdeKind::InvalidAnnotationPlacement,
+                &msg,
+            ));
         }
         // Only unprefixed `ref` and `value` attributes are valid on `dfdl:setVariable`.
         Self::check_allowed_annotation_attrs(attributes, &["ref", "value"], "dfdl:setVariable")?;
@@ -513,8 +533,8 @@ impl SchemaCompiler<'_> {
         };
         // Require a non-empty `ref` and resolve it against in-scope namespaces.
         let Some(r) = ref_opt.filter(|s| !s.is_empty()) else {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(
+                dfdl_core::SdeKind::InvalidPropertyValue,
                 "Schema Definition Error: dfdl:setVariable requires a 'ref' attribute",
             ));
         };
@@ -595,7 +615,7 @@ impl SchemaCompiler<'_> {
             let msg = "Schema Definition Error: newVariableInstance may only be used on group reference, sequence or choice";
             // Schema/complexType hosts abort immediately; term hosts defer after skipping body.
             if matches!(component_tag, Some("xs:schema") | Some("xs:complexType")) {
-                return Err(DFDLError::new_static(DFDLErrorKind::SchemaDefinition, msg));
+                return Err(DFDLError::sde_static(dfdl_core::SdeKind::General, msg));
             }
             Self::skip_element_subtree(reader, local)?;
             store.add_deferred_schema_error(msg);
@@ -637,8 +657,8 @@ impl SchemaCompiler<'_> {
         }
         // Require a non-empty `ref` and resolve it into a namespace-qualified `QName`.
         let Some(var_name) = ref_opt.filter(|s| !s.is_empty()) else {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(
+                dfdl_core::SdeKind::ExpressionSyntax,
                 "Schema Definition Error: dfdl:newVariableInstance requires a 'ref' attribute",
             ));
         };

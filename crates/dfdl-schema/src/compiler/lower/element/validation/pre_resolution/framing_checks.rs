@@ -49,7 +49,7 @@
 //! [DFDL 1.0 §12.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570150),
 //! [DFDL 1.0 §13](https://daffodil.apache.org/docs/dfdl/#_Toc62570158).
 
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::expr::PropertyKey;
 use dfdl_core::infoset::value::DfdlSimpleType;
 use dfdl_hir::ir::CompiledType;
@@ -139,7 +139,10 @@ impl SchemaCompiler<'_> {
                     "Schema Definition Error: objectKind='chars' is not supported on element '{}'",
                     elem.name.local_name
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(
+                    dfdl_core::SdeKind::InvalidPropertyValue,
+                    &msg,
+                ));
             }
             // Binary BLOBs (`objectKind="bytes"`) that read/write the bitstream must have bounded
             // byte/bit length (`explicit` or `prefixed`); character-unit lengths are disallowed.
@@ -156,7 +159,7 @@ impl SchemaCompiler<'_> {
                         "Schema Definition Error: Elements with dfdlx:objectKind='bytes' must have dfdl:lengthKind='explicit' or 'prefixed' on element '{}'",
                         elem.name.local_name
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(dfdl_core::SdeKind::General, &msg));
                 }
                 // `lengthUnits` defaults to `"bytes"` per DFDL; `"bits"` and `"bytes"` are valid
                 // for BLOBs, while `"characters"` is rejected because BLOBs are unencoded octets.
@@ -170,7 +173,10 @@ impl SchemaCompiler<'_> {
                         "Schema Definition Error: lengthKind 'explicit' with lengthUnits 'characters' is not allowed for blob on element '{}'",
                         elem.name.local_name
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(
+                        dfdl_core::SdeKind::IncompatiblePropertyForType,
+                        &msg,
+                    ));
                 }
             }
         }
@@ -207,7 +213,7 @@ impl SchemaCompiler<'_> {
                         type_label,
                         elem.name.local_name
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidZonedConfig, &msg));
                 }
 
                 // DFDL-12-160R (§12.3.4): `lengthKind="delimited"` with `representation="binary"` is
@@ -264,7 +270,10 @@ impl SchemaCompiler<'_> {
                             "Schema Definition Error: Binary data elements cannot have lengthKind='delimited' (DFDL-12-160R; lengthKind='delimited' only supported for packed binary formats.) on element '{}'",
                             elem.name.local_name
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        return Err(DFDLError::sde(
+                            dfdl_core::SdeKind::IncompatiblePropertyForType,
+                            &msg,
+                        ));
                     }
                 }
 
@@ -283,7 +292,10 @@ impl SchemaCompiler<'_> {
                         "Schema Definition Error: Calendar element '{}' with representation='text' cannot have lengthKind='implicit' (DFDL-12-067R)",
                         elem.name.local_name
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(
+                        dfdl_core::SdeKind::InvalidCalendarConfig,
+                        &msg,
+                    ));
                 }
 
                 // Elements backed by `repType` / `dfdlx:repType` derive their physical length from the
@@ -338,8 +350,8 @@ impl SchemaCompiler<'_> {
                                             min, max, elem.name.local_name
                                         )
                                     };
-                                    return Err(DFDLError::new(
-                                        DFDLErrorKind::SchemaDefinition,
+                                    return Err(DFDLError::sde(
+                                        dfdl_core::SdeKind::InvalidFacetRestriction,
                                         &msg,
                                     ));
                                 }
@@ -350,7 +362,10 @@ impl SchemaCompiler<'_> {
                                     "Schema Definition Error: For xs:string or xs:hexBinary with lengthKind='implicit', both minLength and maxLength facets must be specified and must be equal (DFDL-5-063R) on element '{}'",
                                     elem.name.local_name
                                 );
-                                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                                return Err(DFDLError::sde(
+                                    dfdl_core::SdeKind::InvalidFacetRestriction,
+                                    &msg,
+                                ));
                             }
                         }
                     }
@@ -373,7 +388,10 @@ impl SchemaCompiler<'_> {
                                     "Schema Definition Error: Property terminator must be defined when trailingSkip > 0 and lengthKind='delimited' on element '{}'",
                                     elem.name.local_name
                                 );
-                                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                                return Err(DFDLError::sde(
+                                    dfdl_core::SdeKind::MissingRequiredProperty,
+                                    &msg,
+                                ));
                             }
                         }
                     }
@@ -388,7 +406,10 @@ impl SchemaCompiler<'_> {
                                 "Schema Definition Error: dfdl:terminator cannot contain own %ES; when lengthKind='delimited' (ES entity cannot appear on its own) on element '{}'",
                                 elem.name.local_name
                             );
-                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                            return Err(DFDLError::sde(
+                                dfdl_core::SdeKind::InvalidPropertyValue,
+                                &msg,
+                            ));
                         }
                         // `%WSP*;` alone can match zero characters and cannot delimit an unbounded value.
                         if term == "%WSP*;" || term.split_whitespace().any(|t| t == "%WSP*;") {
@@ -396,7 +417,10 @@ impl SchemaCompiler<'_> {
                                 "Schema Definition Error: dfdl:terminator cannot contain %WSP*; by itself when lengthKind='delimited' on element '{}'",
                                 elem.name.local_name
                             );
-                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                            return Err(DFDLError::sde(
+                                dfdl_core::SdeKind::InvalidPropertyValue,
+                                &msg,
+                            ));
                         }
                     }
                 }
@@ -415,7 +439,10 @@ impl SchemaCompiler<'_> {
                                 "Schema Definition Error: lengthKind 'explicit' with lengthUnits 'characters' is not allowed for xs:hexBinary on element '{}'",
                                 elem.name.local_name
                             );
-                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                            return Err(DFDLError::sde(
+                                dfdl_core::SdeKind::IncompatiblePropertyForType,
+                                &msg,
+                            ));
                         }
                     }
                     // Delimited or regex-pattern `xs:hexBinary` scans decode bytes as text, so only ISO-8859-1
@@ -433,7 +460,7 @@ impl SchemaCompiler<'_> {
                                 enc,
                                 elem.name.local_name
                             );
-                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                            return Err(DFDLError::sde(dfdl_core::SdeKind::General, &msg));
                         }
                     }
                 }
@@ -563,7 +590,10 @@ impl SchemaCompiler<'_> {
                 elem.name.local_name,
                 docs_str
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(
+                dfdl_core::SdeKind::MissingRequiredProperty,
+                &msg,
+            ));
         }
 
         // Non-string, non-hexBinary simple elements (numbers, booleans, calendars) require an
@@ -587,7 +617,10 @@ impl SchemaCompiler<'_> {
                 "Schema Definition Error: Property representation is not defined for element '{}'",
                 elem.name.local_name
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(
+                dfdl_core::SdeKind::MissingRequiredProperty,
+                &msg,
+            ));
         }
 
         // DFDL §12.1: If `trailingSkip` is defined (locally or in scope), `leadingSkip` must also
@@ -603,8 +636,7 @@ impl SchemaCompiler<'_> {
                 || elem_scope.get_property(PropertyKey::TrailingSkip).is_some())
         {
             // Uses Daffodil-compatible multi-line static SDE text for missing `leadingSkip`.
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidPropertyValue,
                 "Schema Definition Error: Property leadingSkip is not defined.\nNon-default properties were combined from these locations...\nDefault properties were taken from these locations...",
             ));
         }
@@ -621,8 +653,7 @@ impl SchemaCompiler<'_> {
                 || elem_scope.get_property(PropertyKey::LeadingSkip).is_some())
         {
             // Uses Daffodil-compatible multi-line static SDE text for missing `trailingSkip`.
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidPropertyValue,
                 "Schema Definition Error: Property trailingSkip is not defined.\nNon-default properties were combined from these locations...\nDefault properties were taken from these locations...",
             ));
         }
@@ -663,8 +694,8 @@ impl SchemaCompiler<'_> {
             };
             // Use static error allocation when neither filename nor line/column metadata exists.
             if src_part.is_empty() && lc_part.is_empty() {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde_static(
+                    dfdl_core::SdeKind::General,
                     "Schema Definition Error: Property length is not defined.",
                 ));
             }
@@ -674,7 +705,7 @@ impl SchemaCompiler<'_> {
                 src_part,
                 lc_part
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(dfdl_core::SdeKind::General, &msg));
         }
 
         // All required framing, representation, skip, and explicit-length properties are satisfied.

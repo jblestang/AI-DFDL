@@ -5,7 +5,7 @@ use dfdl_core::expr::ast::ExprAst;
 use dfdl_core::expr::path::InfosetPath;
 use dfdl_core::expr::path::{paths_refer_to_same_node_with_ns, steps_match_node};
 use dfdl_infoset::DfdlValue;
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::error::{DFDLError, DFDLResult};
 
 use super::encoding_escape::*;
 use crate::context::ExprContext;
@@ -640,7 +640,7 @@ pub(crate) fn check_truncate_length_circularity(
                     "Expression Evaluation Error: Circular reference / circular dependency: element '{}' does not have a value because its length depends on '{}'",
                     clean_target, clean_curr
                 );
-                return Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg)
+                return Err(DFDLError::expr(dfdl_types::ExprKind::Syntax, &msg)
                     .with_code(dfdl_types::error::DFDLErrorCode::CircularReference)
                     .into_suspension_retryable());
             }

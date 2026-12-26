@@ -2,7 +2,7 @@
 
 use alloc::vec::Vec;
 
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::infoset::state::ElementState;
 use dfdl_core::infoset::tree::{InfosetElement, InfosetNode};
 use dfdl_sir::semantic::{
@@ -730,8 +730,7 @@ impl<'a> UnparserEngine<'a> {
         };
         // Hidden simple elements must supply a default/fixed/nil/OVC value; otherwise unparsing fails.
         if synth_hidden && synth_state_opt.is_none() && m_term.simple_type().is_some() {
-            return Err(DFDLError::new(
-                DFDLErrorKind::Unparse,
+            return Err(DFDLError::unparse(dfdl_core::UnparseKind::NilMismatch,
                 &alloc::format!(
                     "Unparse Error: Required hidden simple element '{}' has no value and no default",
                     m_term.name.local_name
@@ -846,8 +845,7 @@ impl<'a> UnparserEngine<'a> {
         } else if let Some(max) = occ.max_occurs {
             // Static `Fixed`/`Implicit` upper bound check: excess infoset items are an unparse error.
             if children_count > max {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Unparse,
+                return Err(DFDLError::unparse(dfdl_core::UnparseKind::MissingInfosetElement,
                     &alloc::format!(
                         "Unparse Error: Expected array end event for '{}' (or expected element end for '{}'), received element start event for '{}' (found {} occurrences exceeding maxOccurs {})",
                         member_term.name.local_name,
@@ -904,7 +902,7 @@ impl<'a> UnparserEngine<'a> {
                     min_occurs
                 )
             };
-            return Err(DFDLError::new(DFDLErrorKind::Unparse, &msg));
+            return Err(DFDLError::unparse(dfdl_core::UnparseKind::General, &msg));
         }
         Ok(())
     }
@@ -936,7 +934,7 @@ impl<'a> UnparserEngine<'a> {
             // Ignore push overflow if validation diagnostic capacity is saturated.
             let _ = dfdl_core::util::try_push(
                 &mut self.diagnostics.errors,
-                DFDLError::new(DFDLErrorKind::Validation, &msg),
+                DFDLError::validation(dfdl_core::ValidationKind::MinOccurs, &msg),
             );
         }
     }
@@ -974,7 +972,7 @@ impl<'a> UnparserEngine<'a> {
                 // Ignore push overflow if validation diagnostic capacity is saturated.
                 let _ = dfdl_core::util::try_push(
                     &mut self.diagnostics.errors,
-                    DFDLError::new(DFDLErrorKind::Validation, &msg),
+                    DFDLError::validation(dfdl_core::ValidationKind::MinOccurs, &msg),
                 );
             }
         }

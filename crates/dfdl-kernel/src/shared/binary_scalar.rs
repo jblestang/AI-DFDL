@@ -45,7 +45,7 @@ use dfdl_infoset::{
     CalendarTime, DfdlSimpleType, DfdlValue,
 };
 use dfdl_sir::types::{BinaryBooleanRep, TextJustification};
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::error::{DFDLError, DFDLResult};
 
 /// Returns the effective byte order for decoding a binary scalar given the active bitstream `bit_order`.
 ///
@@ -374,8 +374,8 @@ pub fn validate_binary_boolean_rep(rep: BinaryBooleanRep, bits: usize) -> DFDLRe
     };
     // Enforce DFDL unsigned 32-bit bound and exact bit-width fit when `bits < 32`.
     if v < 0 || v > i64::from(u32::MAX) || (bits < 32 && (v as u64) >= (1u64 << bits)) {
-        return Err(DFDLError::new(
-            DFDLErrorKind::SchemaDefinition,
+        return Err(DFDLError::sde(
+            dfdl_types::SdeKind::InvalidPropertyValue,
             &alloc::format!(
                 "Schema Definition Error: binary boolean representation {} cannot fit in {} bit(s)",
                 v,
@@ -473,8 +473,8 @@ pub fn decode_fixed_ascii_bytes(bytes: &[u8], replace_invalid: bool) -> DFDLResu
     if bytes.is_ascii() {
         // Pure 7-bit ASCII is valid UTF-8 by construction; copy into an owned String.
         core::str::from_utf8(bytes).map(String::from).map_err(|_| {
-            DFDLError::new_static(
-                DFDLErrorKind::Parse,
+            DFDLError::parse_static(
+                dfdl_types::ParseKind::EncodingError,
                 "Parse Error: Invalid ASCII byte sequence",
             )
         })
@@ -483,8 +483,8 @@ pub fn decode_fixed_ascii_bytes(bytes: &[u8], replace_invalid: bool) -> DFDLResu
         dfdl_core::encoding::decode_text_bytes(bytes, dfdl_core::encoding::EncodingKind::Ascii)
     } else {
         // Strict encoding error policy rejects any non-ASCII byte.
-        Err(DFDLError::new_static(
-            DFDLErrorKind::Parse,
+        Err(DFDLError::parse_static(
+            dfdl_types::ParseKind::EncodingError,
             "Parse Error: Non-ASCII byte encountered under encodingErrorPolicy='error'",
         ))
     }
@@ -1087,8 +1087,8 @@ pub fn decode_bcd_layout_arena_strict_with_reference_year(
 
     // Shared constructor for uniform strict BCD parse errors.
     let parse_err = || {
-        DFDLError::new_static(
-            DFDLErrorKind::Parse,
+        DFDLError::parse_static(
+            dfdl_types::ParseKind::InvalidPackedNibble,
             "Parse Error: Invalid binary BCD calendar value",
         )
     };
@@ -1238,8 +1238,8 @@ pub fn decode_bcd_layout_strict_with_reference_year(
         ArenaValue::Time(t) => Ok(DfdlValue::Time(CalendarTime::Binary(t))),
         ArenaValue::Date(d) => Ok(DfdlValue::Date(CalendarDate::Binary(d))),
         ArenaValue::DateTime(dt) => Ok(DfdlValue::DateTime(CalendarDateTime::Binary(dt))),
-        _ => Err(DFDLError::new_static(
-            DFDLErrorKind::Parse,
+        _ => Err(DFDLError::parse_static(
+            dfdl_types::ParseKind::InvalidPackedNibble,
             "Parse Error: Invalid binary BCD calendar value",
         )),
     }

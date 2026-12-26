@@ -85,7 +85,7 @@ use alloc::vec::Vec;
 
 use super::framing::write_fill_padding;
 use super::UnparserEngine;
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::infoset::{
     ArenaElementState, ArenaNode, ArenaNodeId, ArenaValue, DfdlSimpleType, InfosetArena, ARENA_NONE,
 };
@@ -564,8 +564,8 @@ pub fn unparse_arena<BS: ByteSink, S: AsRef<SemanticSchema> + ?Sized>(
 
     // Reject empty arenas strictly rather than writing an empty bitstream.
     let Some(root_arena_id) = arena.root() else {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::Unparse,
+        return Err(DFDLError::unparse_static(
+            dfdl_core::UnparseKind::MissingInfosetElement,
             "Unparse Error: InfosetArena is empty (no root element)",
         ));
     };
@@ -700,8 +700,8 @@ impl<'a> UnparserEngine<'a> {
 
         // Reject empty arenas on the direct-eligible path without fallback.
         let Some(root_arena_id) = arena.root() else {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::Unparse,
+            return Err(DFDLError::unparse_static(
+                dfdl_core::UnparseKind::MissingInfosetElement,
                 "Unparse Error: InfosetArena is empty (no root element)",
             ));
         };
@@ -852,7 +852,7 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
             );
             if dfdl_core::util::try_push(
                 val_state.errors,
-                DFDLError::new(DFDLErrorKind::Validation, &msg),
+                DFDLError::validation(dfdl_core::ValidationKind::MinOccurs, &msg),
             )
             .is_err()
             {
@@ -869,7 +869,7 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                 );
                 if dfdl_core::util::try_push(
                     val_state.errors,
-                    DFDLError::new(DFDLErrorKind::Validation, &msg),
+                    DFDLError::validation(dfdl_core::ValidationKind::MinOccurs, &msg),
                 )
                 .is_err()
                 {
@@ -1058,8 +1058,7 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
     fn arena_write_initiator(&mut self, term: &SemanticTerm) -> DFDLResult<()> {
         // Resolve compiled static ASCII initiator bytes (`Some(&[])` when no initiator is set).
         let Some(lit) = static_ascii_initiator(self.schema, term) else {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::InternalInvariant,
+            return Err(DFDLError::internal_invariant_static(
                 "Non-static initiator encountered on direct arena unparse path",
             ));
         };
@@ -1104,22 +1103,22 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
     ) -> DFDLResult<()> {
         // Resolve root element term definition from the compiled semantic schema.
         let Some(term) = self.schema.semantic_term(term_id) else {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(
+                dfdl_core::SdeKind::InvalidPropertyValue,
                 "Root term NodeId missing from schema",
             ));
         };
         // Resolve root `ArenaNode` corresponding to `arena.root()`.
         let Some(root_node) = arena.node(root_arena_id) else {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::Unparse,
+            return Err(DFDLError::unparse_static(
+                dfdl_core::UnparseKind::MissingInfosetElement,
                 "Unparse Error: Root node missing from InfosetArena",
             ));
         };
         // Reject root element QName mismatches strictly rather than emitting corrupt output.
         if root_node.name != term.name {
-            return Err(DFDLError::new(
-                DFDLErrorKind::Unparse,
+            return Err(DFDLError::unparse(
+                dfdl_core::UnparseKind::MissingInfosetElement,
                 &alloc::format!(
                     "Unparse Error: Expected root element '{}', found '{}'",
                     term.name.local_name,
@@ -1130,8 +1129,8 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
         // Count the root element as depth 1 so `DirectArenaUnparser` matches `DirectArenaParser`.
         let next_depth = self.current_nesting_depth.saturating_add(1);
         if next_depth > self.max_nesting_depth {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::ImplementationLimit,
+            return Err(DFDLError::limit_static(
+                dfdl_core::LimitKind::NestingDepth,
                 "Implementation Limit: Unparser nesting depth exceeded",
             ));
         }
@@ -1146,8 +1145,8 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                 simple_type, codec, ..
             } => self.arena_unparse_one_simple(term, *simple_type, codec, arena, None, root_node),
             // Non-element terms cannot serve as the schema root.
-            _ => Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            _ => Err(DFDLError::sde_static(
+                dfdl_core::SdeKind::InvalidPropertyValue,
                 "Schema root term must be an element",
             )),
         };
@@ -1196,16 +1195,16 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
         cursor: &mut ArenaChildCursor,
     ) -> DFDLResult<()> {
         let Some(term) = self.schema.semantic_term(term_id) else {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(
+                dfdl_core::SdeKind::InvalidPropertyValue,
                 "Term NodeId missing from compiled schema",
             ));
         };
         // Enforce `max_nesting_depth` uniformly on all terms, matching `DirectArenaParser` (`AUD-M10`).
         let next_depth = self.current_nesting_depth.saturating_add(1);
         if next_depth > self.max_nesting_depth {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::ImplementationLimit,
+            return Err(DFDLError::limit_static(
+                dfdl_core::LimitKind::NestingDepth,
                 "Implementation Limit: Unparser nesting depth exceeded",
             ));
         }
@@ -1285,8 +1284,8 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                         if let Some(empty_id) = ch.default_empty_branch {
                             return self.arena_unparse_term(empty_id, arena, parent_id, cursor);
                         }
-                        return Err(DFDLError::new_static(
-                            DFDLErrorKind::Unparse,
+                        return Err(DFDLError::unparse_static(
+                            dfdl_core::UnparseKind::MissingInfosetElement,
                             "Unparse Error: Choice expected element occurrence in InfosetArena",
                         ));
                     };
@@ -1294,8 +1293,7 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                     let branch_id = match ch.select_unparse_branch(&child.name) {
                         Some(ChoiceUnparseMatch::Unique(id)) => id,
                         Some(ChoiceUnparseMatch::Ambiguous { .. }) => {
-                            return Err(DFDLError::new(
-                                DFDLErrorKind::SchemaDefinition,
+                            return Err(DFDLError::sde(dfdl_core::SdeKind::General,
                                 &alloc::format!(
                                     "Schema Definition Error: Ambiguous choice branch match for element '{}'",
                                     child.name.local_name
@@ -1306,8 +1304,8 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                             if let Some(empty_id) = ch.default_empty_branch {
                                 empty_id
                             } else {
-                                return Err(DFDLError::new(
-                                    DFDLErrorKind::Unparse,
+                                return Err(DFDLError::unparse(
+                                    dfdl_core::UnparseKind::MissingInfosetElement,
                                     &alloc::format!(
                                         "Unparse Error: Choice found unexpected element '{}'",
                                         child.name.local_name
@@ -1375,8 +1373,8 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
     ) -> DFDLResult<()> {
         // Guard against structural mismatch between expected complex term and arena child node.
         if elem_node.name != term.name {
-            return Err(DFDLError::new(
-                DFDLErrorKind::Unparse,
+            return Err(DFDLError::unparse(
+                dfdl_core::UnparseKind::MissingInfosetElement,
                 &alloc::format!(
                     "Unparse Error: Expected element '{}', found '{}'",
                     term.name.local_name,
@@ -1400,8 +1398,8 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
 
         // Reject extra children not consumed by the complex type's model group.
         if inner_cursor.peek(arena).is_some() {
-            return Err(DFDLError::new(
-                DFDLErrorKind::Unparse,
+            return Err(DFDLError::unparse(
+                dfdl_core::UnparseKind::MissingInfosetElement,
                 &alloc::format!(
                     "Unparse Error: Unconsumed trailing children in complex element '{}'",
                     term.name.local_name
@@ -1414,8 +1412,7 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
             let written = self.writer.position().0.saturating_sub(start_bit);
             // Complex elements cannot truncate excess serialized content bits.
             if written > exp_bits {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Unparse,
+                return Err(DFDLError::unparse(dfdl_core::UnparseKind::ValueOutOfRange,
                     &alloc::format!(
                         "Unparse Error: Complex element '{}' wrote {} bits exceeding explicit length {} bits",
                         term.name.local_name, written, exp_bits
@@ -1504,8 +1501,7 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
             }
             // Parsed/stopValue occurrence kinds are excluded by `schema_supports_direct_arena_unparse`.
             _ => {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::InternalInvariant,
+                return Err(DFDLError::internal_invariant_static(
                     "Unsupported OccursCountKind on complex direct arena unparse",
                 ));
             }
@@ -1546,8 +1542,8 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
             // Match `lib.rs:2154` / `unordered.rs` (`P1-32` / `exprReqAbsentArray_01` TDML parity):
             // absent required expression arrays (`unparsed == 0 && minOccurs > 0`) fail with `Unparse`.
             if unparsed == 0 && occ.min_occurs > 0 {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Unparse,
+                return Err(DFDLError::unparse(
+                    dfdl_core::UnparseKind::MinOccursViolation,
                     &alloc::format!(
                         "Unparse Error: Required element '{}' (minOccurs={}) missing from infoset",
                         term.name.local_name,
@@ -1558,8 +1554,8 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
             self.push_arena_occurs_validation(term, occ, unparsed);
         } else if let Some(req) = fixed_target {
             if unparsed != req {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Unparse,
+                return Err(DFDLError::unparse(
+                    dfdl_core::UnparseKind::MinOccursViolation,
                     &alloc::format!(
                         "Unparse Error: Element '{}' expected {} occurrences, found {}",
                         term.name.local_name,
@@ -1569,8 +1565,8 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                 ));
             }
         } else if unparsed < occ.min_occurs {
-            return Err(DFDLError::new(
-                DFDLErrorKind::Unparse,
+            return Err(DFDLError::unparse(
+                dfdl_core::UnparseKind::MinOccursViolation,
                 &alloc::format!(
                     "Unparse Error: Element '{}' expected at least {} occurrences, found {}",
                     term.name.local_name,
@@ -1640,8 +1636,8 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
             // Compute `fn:count(../<local>)` directly from `parent_id`'s children in `arena`.
             let counted = count_parent_siblings(arena, parent_id, local);
             let computed = usize_to_arena_int(counted, simple_type).ok_or_else(|| {
-                DFDLError::new_static(
-                    DFDLErrorKind::Unparse,
+                DFDLError::unparse_static(
+                    dfdl_core::UnparseKind::ValueOutOfRange,
                     "Unparse Error: fn:count result out of range for target OVC integer type",
                 )
             })?;
@@ -1683,8 +1679,8 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
             // Match `lib.rs:2154` / `unordered.rs` (`P1-32` / `exprReqAbsentArray_01` TDML parity):
             // absent required expression arrays (`unparsed == 0 && minOccurs > 0`) fail with `Unparse`.
             if unparsed == 0 && occ.min_occurs > 0 {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Unparse,
+                return Err(DFDLError::unparse(
+                    dfdl_core::UnparseKind::MinOccursViolation,
                     &alloc::format!(
                         "Unparse Error: Required element '{}' (minOccurs={}) missing from infoset",
                         term.name.local_name,
@@ -1704,8 +1700,7 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                 } else {
                     // Direct arena simple arrays require a statically bounded `max_occurs`.
                     occ.max_occurs.ok_or_else(|| {
-                        DFDLError::new_static(
-                            DFDLErrorKind::InternalInvariant,
+                        DFDLError::internal_invariant_static(
                             "Unbounded non-expression simple array in direct arena unparser",
                         )
                     })?
@@ -1717,8 +1712,7 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
             }
             // Parsed/stopValue occurrence kinds are excluded during static eligibility checking.
             _ => {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::InternalInvariant,
+                return Err(DFDLError::internal_invariant_static(
                     "Unsupported OccursCountKind on simple direct arena unparse",
                 ));
             }
@@ -1728,8 +1722,8 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
         for _ in 0..target_count {
             // Pull next child node from `cursor`; missing nodes fail strictly.
             let Some((_, node)) = cursor.take(arena) else {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Unparse,
+                return Err(DFDLError::unparse(
+                    dfdl_core::UnparseKind::MissingInfosetElement,
                     &alloc::format!(
                         "Unparse Error: Missing simple element '{}' in InfosetArena",
                         term.name.local_name
@@ -1775,8 +1769,8 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
     ) -> DFDLResult<()> {
         // Verify child element name matches the expected schema element.
         if node.name != term.name {
-            return Err(DFDLError::new(
-                DFDLErrorKind::Unparse,
+            return Err(DFDLError::unparse(
+                dfdl_core::UnparseKind::MissingInfosetElement,
                 &alloc::format!(
                     "Unparse Error: Expected element '{}', found '{}'",
                     term.name.local_name,
@@ -1816,8 +1810,7 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                         let expected_bytes = bits / 8;
                         if let Some(max_hex) = self.schema.max_hex_binary_length_in_bytes() {
                             if expected_bytes > max_hex {
-                                return Err(DFDLError::new_static(
-                                    DFDLErrorKind::ImplementationLimit,
+                                return Err(DFDLError::limit_static(dfdl_core::LimitKind::SchemaBytes,
                                     "Implementation Limit: hexBinary length exceeds max_hex_binary_length_in_bytes",
                                 ));
                             }
@@ -1864,8 +1857,8 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                         let mut stack = [0u8; 64];
                         if let Some(dst) = stack.get_mut(..len_usize) {
                             if !encode_fixed_ascii_padded(dst, "", pad_byte, justification) {
-                                return Err(DFDLError::new_static(
-                                    DFDLErrorKind::Unparse,
+                                return Err(DFDLError::unparse_static(
+                                    dfdl_core::UnparseKind::ValueOutOfRange,
                                     "Unparse Error: ASCII string length/padding mismatch",
                                 ));
                             }
@@ -1873,16 +1866,16 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                         } else {
                             let mut heap = alloc::vec![0u8; len_usize];
                             if !encode_fixed_ascii_padded(&mut heap, "", pad_byte, justification) {
-                                return Err(DFDLError::new_static(
-                                    DFDLErrorKind::Unparse,
+                                return Err(DFDLError::unparse_static(
+                                    dfdl_core::UnparseKind::ValueOutOfRange,
                                     "Unparse Error: ASCII string length/padding mismatch",
                                 ));
                             }
                             self.writer.write_bytes(&heap)
                         }
                     }
-                    _ => Err(DFDLError::new(
-                        DFDLErrorKind::Unparse,
+                    _ => Err(DFDLError::unparse(
+                        dfdl_core::UnparseKind::MissingInfosetElement,
                         &alloc::format!(
                             "Unparse Error: Element '{}' has no scalar value",
                             term.name.local_name
@@ -1891,8 +1884,8 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                 };
             }
             _ => {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Unparse,
+                return Err(DFDLError::unparse(
+                    dfdl_core::UnparseKind::MissingInfosetElement,
                     &alloc::format!(
                         "Unparse Error: Element '{}' has no scalar value",
                         term.name.local_name
@@ -1997,7 +1990,9 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
         arena: &InfosetArena,
         av: ArenaValue,
     ) -> DFDLResult<()> {
-        let err_mismatch = |msg: &'static str| DFDLError::new_static(DFDLErrorKind::Unparse, msg);
+        let err_mismatch = |msg: &'static str| {
+            DFDLError::unparse_static(dfdl_core::UnparseKind::InvalidCalendarValue, msg)
+        };
         match *codec {
             PhysicalCodecPlan::BinaryStandardInt {
                 simple_type,
@@ -2102,8 +2097,7 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                 // Enforce `max_hex_binary_length_in_bytes` consistently with general unparsing (`AUD-02`).
                 if let Some(max_hex) = self.schema.max_hex_binary_length_in_bytes() {
                     if expected_bytes > max_hex || raw.len() > max_hex {
-                        return Err(DFDLError::new_static(
-                            DFDLErrorKind::ImplementationLimit,
+                        return Err(DFDLError::limit_static(dfdl_core::LimitKind::SchemaBytes,
                             "Implementation Limit: hexBinary length exceeds max_hex_binary_length_in_bytes",
                         ));
                     }
@@ -2269,8 +2263,7 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
             .0
             .is_multiple_of(fb.required_alignment_bits)
         {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::InternalInvariant,
+            return Err(DFDLError::internal_invariant_static(
                 "Fused fixed-binary sequence unparser entered at misaligned bit position",
             ));
         }
@@ -2319,8 +2312,7 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                     // Enforce strict bit-width/ASCII/type invariants before staging into `stack_buf`.
                     if let Some(v) = av {
                         if !arena_value_fits_codec(&step.codec, v, bytes_slab) {
-                            return Err(DFDLError::new(
-                                DFDLErrorKind::Unparse,
+                            return Err(DFDLError::unparse(dfdl_core::UnparseKind::ValueOutOfRange,
                                 &alloc::format!(
                                     "Unparse Error: Value of '{}' out of range or wrong type for binary codec",
                                     step.name.local_name
@@ -2336,8 +2328,7 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                     }
                     // Borrow writable staging slice `[off .. off + occ_bytes]`.
                     let Some(dst) = stack_buf.get_mut(off..off.saturating_add(occ_bytes)) else {
-                        return Err(DFDLError::new_static(
-                            DFDLErrorKind::InternalInvariant,
+                        return Err(DFDLError::internal_invariant_static(
                             "Stack staging slice overflow",
                         ));
                     };
@@ -2444,8 +2435,8 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                     };
                     // Convert any codec/variant/padding failure into a field-specific `Unparse` error.
                     if !ok {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::Unparse,
+                        return Err(DFDLError::unparse(
+                            dfdl_core::UnparseKind::General,
                             &alloc::format!(
                                 "Unparse Error: Failed to encode fixed-binary field '{}'",
                                 step.name.local_name
@@ -2484,8 +2475,7 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                 if let Some(av_inner) = av {
                     // Verify bit width and scalar type compatibility even on the unbuffered path.
                     if !arena_value_fits_codec(&step.codec, av_inner, bytes_slab) {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::Unparse,
+                        return Err(DFDLError::unparse(dfdl_core::UnparseKind::ValueOutOfRange,
                             &alloc::format!(
                                 "Unparse Error: Value of '{}' out of range or wrong type for binary codec",
                                 step.name.local_name
@@ -2551,8 +2541,8 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
             FixedBinaryScalarCodec::Float32 { byte_order } => {
                 // Extract 32-bit float and write IEEE-754 bits with sequence bit/byte order.
                 let Some(ArenaValue::Float(f)) = av else {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::Unparse,
+                    return Err(DFDLError::unparse_static(
+                        dfdl_core::UnparseKind::ConversionFailed,
                         "Expected float",
                     ));
                 };
@@ -2563,8 +2553,8 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
             FixedBinaryScalarCodec::Float64 { byte_order } => {
                 // Extract 64-bit double and write IEEE-754 bits with sequence bit/byte order.
                 let Some(ArenaValue::Double(d)) = av else {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::Unparse,
+                    return Err(DFDLError::unparse_static(
+                        dfdl_core::UnparseKind::ConversionFailed,
                         "Expected double",
                     ));
                 };
@@ -2580,8 +2570,8 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
             } => {
                 // Map boolean to `true_rep`/`false_rep` bit pattern and reorder bytes if needed.
                 let Some(ArenaValue::Boolean(b)) = av else {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::Unparse,
+                    return Err(DFDLError::unparse_static(
+                        dfdl_core::UnparseKind::ConversionFailed,
                         "Expected boolean",
                     ));
                 };
@@ -2601,16 +2591,16 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                     Some(ArenaValue::String(span)) => arena.str_span(span),
                     None => "",
                     _ => {
-                        return Err(DFDLError::new_static(
-                            DFDLErrorKind::Unparse,
+                        return Err(DFDLError::unparse_static(
+                            dfdl_core::UnparseKind::ConversionFailed,
                             "Expected string",
                         ));
                     }
                 };
                 // Guard against `u32` lengths exceeding host `usize` (e.g., 16/32-bit targets).
                 let Ok(len_usize) = usize::try_from(byte_len) else {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::ImplementationLimit,
+                    return Err(DFDLError::limit_static(
+                        dfdl_core::LimitKind::TunableLimit,
                         "Fixed ASCII length exceeds usize",
                     ));
                 };
@@ -2628,8 +2618,8 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                         justification,
                         replace_invalid,
                     ) {
-                        return Err(DFDLError::new_static(
-                            DFDLErrorKind::Unparse,
+                        return Err(DFDLError::unparse_static(
+                            dfdl_core::UnparseKind::ConversionFailed,
                             "Unparse Error: Invalid fixed ASCII padding",
                         ));
                     }
@@ -2644,8 +2634,8 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                         justification,
                         replace_invalid,
                     ) {
-                        return Err(DFDLError::new_static(
-                            DFDLErrorKind::Unparse,
+                        return Err(DFDLError::unparse_static(
+                            dfdl_core::UnparseKind::ConversionFailed,
                             "Unparse Error: Invalid fixed ASCII padding",
                         ));
                     }
@@ -2659,8 +2649,8 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
             } => {
                 // Guard `byte_len` conversion on narrower pointer widths.
                 let Ok(len_usize) = usize::try_from(byte_len) else {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::ImplementationLimit,
+                    return Err(DFDLError::limit_static(
+                        dfdl_core::LimitKind::TunableLimit,
                         "BCD calendar length exceeds usize",
                     ));
                 };
@@ -2671,28 +2661,28 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                     .calendar(calendar_id)
                     .and_then(|c| c.bcd_layout.as_ref())
                 else {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::Unparse,
+                    return Err(DFDLError::unparse_static(
+                        dfdl_core::UnparseKind::InvalidCalendarValue,
                         "Unparse Error: Missing BCD layout",
                     ));
                 };
                 // BCD calendar representations are bounded to at most 8 bytes (16 packed digits).
                 let mut stack = [0u8; 8];
                 let Some(dst) = stack.get_mut(..len_usize) else {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::Unparse,
+                    return Err(DFDLError::unparse_static(
+                        dfdl_core::UnparseKind::InvalidCalendarValue,
                         "Unparse Error: BCD length exceeds 8 bytes",
                     ));
                 };
                 let Some(ref av_inner) = av else {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::Unparse,
+                    return Err(DFDLError::unparse_static(
+                        dfdl_core::UnparseKind::InvalidCalendarValue,
                         "Unparse Error: Missing BCD calendar value",
                     ));
                 };
                 if !encode_bcd_layout_arena(layout, av_inner, arena.bytes_slab(), dst) {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::Unparse,
+                    return Err(DFDLError::unparse_static(
+                        dfdl_core::UnparseKind::InvalidCalendarValue,
                         "Unparse Error: Invalid BCD calendar value",
                     ));
                 }
@@ -2731,8 +2721,8 @@ fn take_expected_step_node<'a>(
 ) -> DFDLResult<(ArenaNodeId, &'a ArenaNode)> {
     // Advance cursor and fail if the parent ran out of child nodes before finishing the sequence.
     let Some((id, node)) = cursor.take(arena) else {
-        return Err(DFDLError::new(
-            DFDLErrorKind::Unparse,
+        return Err(DFDLError::unparse(
+            dfdl_core::UnparseKind::MissingInfosetElement,
             &alloc::format!(
                 "Unparse Error: Missing expected element '{}' in InfosetArena",
                 expected_name.local_name
@@ -2741,8 +2731,8 @@ fn take_expected_step_node<'a>(
     };
     // Reject both name mismatches and unexpected child subtrees under a simple step.
     if node.name != *expected_name || node.first_child != ARENA_NONE {
-        return Err(DFDLError::new(
-            DFDLErrorKind::Unparse,
+        return Err(DFDLError::unparse(
+            dfdl_core::UnparseKind::MissingInfosetElement,
             &alloc::format!(
                 "Unparse Error: Expected simple element '{}', found '{}'",
                 expected_name.local_name,
@@ -2784,8 +2774,8 @@ fn extract_arena_scalar_for_step(
         {
             Ok(None)
         }
-        _ => Err(DFDLError::new(
-            DFDLErrorKind::Unparse,
+        _ => Err(DFDLError::unparse(
+            dfdl_core::UnparseKind::MissingInfosetElement,
             &alloc::format!(
                 "Unparse Error: Element '{}' has no scalar value",
                 expected_name.local_name

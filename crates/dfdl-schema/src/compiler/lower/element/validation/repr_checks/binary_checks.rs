@@ -47,7 +47,7 @@
 
 use alloc::vec::Vec;
 
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::expr::PropertyKey;
 use dfdl_hir::ir::{CompiledType, ResolvedProperties};
 
@@ -86,8 +86,8 @@ pub(super) fn validate_binary_packed_sign_codes(
 ) -> DFDLResult<()> {
     // Require `dfdl:binaryPackedSignCodes` to be defined somewhere in the element's property scope.
     let Some(sign_codes) = elem_scope.get_property(PropertyKey::BinaryPackedSignCodes) else {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::SchemaDefinition,
+        return Err(DFDLError::sde_static(
+            dfdl_core::SdeKind::General,
             "Schema Definition Error: Property binaryPackedSignCodes is not defined",
         ));
     };
@@ -172,7 +172,7 @@ impl SchemaCompiler<'_> {
                         elem.name.local_name,
                         st
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(dfdl_core::SdeKind::General, &msg));
                 }
                 // Under `lengthKind="explicit"`, convert static length to bits and verify IEEE-754 precision widths.
                 if resolved_props.length_kind == dfdl_sir::types::LengthKind::Explicit {
@@ -192,7 +192,10 @@ impl SchemaCompiler<'_> {
                                 bits,
                                 elem.name.local_name
                             );
-                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                            return Err(DFDLError::sde(
+                                dfdl_core::SdeKind::IncompatiblePropertyForType,
+                                &msg,
+                            ));
                         }
                         // `xs:double` requires exactly 64 bits (8 bytes).
                         if *st == dfdl_core::infoset::DfdlSimpleType::Double && bits != 64 {
@@ -201,7 +204,10 @@ impl SchemaCompiler<'_> {
                                 bits,
                                 elem.name.local_name
                             );
-                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                            return Err(DFDLError::sde(
+                                dfdl_core::SdeKind::IncompatiblePropertyForType,
+                                &msg,
+                            ));
                         }
                     }
                 }
@@ -238,7 +244,7 @@ impl SchemaCompiler<'_> {
                                     st,
                                     elem.name.local_name
                                 );
-                                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                                return Err(DFDLError::sde(dfdl_core::SdeKind::General, &msg));
                             }
                         }
                     } else if resolved_props.binary_number_rep
@@ -257,7 +263,10 @@ impl SchemaCompiler<'_> {
                                 "Schema Definition Error: lengthKind='implicit' is not allowed with packed binary formats on element '{}'",
                                 elem.name.local_name
                             );
-                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                            return Err(DFDLError::sde(
+                                dfdl_core::SdeKind::InvalidPropertyValue,
+                                &msg,
+                            ));
                         }
 
                         // Dynamic/runtime length expressions cannot be statically checked; skip when `None`.
@@ -269,8 +278,8 @@ impl SchemaCompiler<'_> {
                                         "Schema Definition Error: Parse Error: The given length in bits 0 out of range (must be greater than 0) when using packed binary formats on element '{}'",
                                         elem.name.local_name
                                     );
-                                    return Err(DFDLError::new(
-                                        DFDLErrorKind::SchemaDefinition,
+                                    return Err(DFDLError::sde(
+                                        dfdl_core::SdeKind::InvalidPropertyRange,
                                         &msg,
                                     ));
                                 }
@@ -281,8 +290,8 @@ impl SchemaCompiler<'_> {
                                         len,
                                         elem.name.local_name
                                     );
-                                    return Err(DFDLError::new(
-                                        DFDLErrorKind::SchemaDefinition,
+                                    return Err(DFDLError::sde(
+                                        dfdl_core::SdeKind::InvalidPropertyValue,
                                         &msg,
                                     ));
                                 }
@@ -296,7 +305,10 @@ impl SchemaCompiler<'_> {
                                 "Schema Definition Error: Explicit length 0 is out of range for packed binary number on element '{}'",
                                 elem.name.local_name
                             );
-                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                            return Err(DFDLError::sde(
+                                dfdl_core::SdeKind::InvalidPropertyRange,
+                                &msg,
+                            ));
                         }
 
                         // Byte/character-aligned elements already satisfy 4-bit alignment since 1 byte = 8 bits.
@@ -309,7 +321,10 @@ impl SchemaCompiler<'_> {
                                 resolved_props.alignment,
                                 elem.name.local_name
                             );
-                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                            return Err(DFDLError::sde(
+                                dfdl_core::SdeKind::InvalidPropertyValue,
+                                &msg,
+                            ));
                         }
                     }
                 }
@@ -370,7 +385,10 @@ impl SchemaCompiler<'_> {
                                 "Schema Definition Error: unsigned binary integer: minimum length is 1 bit(s), but {} out of range on element '{}'",
                                 bit_len, elem.name.local_name
                             );
-                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                            return Err(DFDLError::sde(
+                                dfdl_core::SdeKind::InvalidPropertyRange,
+                                &msg,
+                            ));
                         }
                         // Signed binary integers require >= 2 bits (1 sign bit + magnitude), unless 1-bit signed
                         // integers are downgraded to warnings via compiler tunable (`bit_len == 0` always errors).
@@ -382,7 +400,10 @@ impl SchemaCompiler<'_> {
                                 "Schema Definition Error: signed binary integer: minimum length is 2 bit(s), but {} out of range on element '{}'",
                                 bit_len, elem.name.local_name
                             );
-                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                            return Err(DFDLError::sde(
+                                dfdl_core::SdeKind::InvalidPropertyRange,
+                                &msg,
+                            ));
                         }
                         // When 1-bit signed integers are tolerated by configuration, emit a compatibility warning instead.
                         if is_signed_int
@@ -426,7 +447,10 @@ impl SchemaCompiler<'_> {
                                     bit_len, min_bits, max_bits, st, elem.name.local_name
                                 ),
                             };
-                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                            return Err(DFDLError::sde(
+                                dfdl_core::SdeKind::InvalidPropertyRange,
+                                &msg,
+                            ));
                         }
                     }
                 }

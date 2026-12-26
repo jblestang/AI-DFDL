@@ -83,7 +83,7 @@
 
 use alloc::vec::Vec;
 
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::expr::PropertyKey;
 use dfdl_hir::ir::{CompiledType, ResolvedProperties};
 
@@ -211,7 +211,10 @@ impl SchemaCompiler<'_> {
                                 "Schema Definition Error: calendarPatternKind must be 'explicit' when binaryCalendarRep='{}'",
                                 bcr
                             );
-                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                            return Err(DFDLError::sde(
+                                dfdl_core::SdeKind::InvalidCalendarConfig,
+                                &msg,
+                            ));
                         }
                         // Packed binary calendars require a valid 4-nibble `dfdl:binaryPackedSignCodes`.
                         if bcr == "packed" {
@@ -309,8 +312,7 @@ impl SchemaCompiler<'_> {
                         );
                         // Fail if the non-empty literal matches none of the recognized time-zone forms.
                         if !is_offset && !is_olson && !is_known_abbr {
-                            return Err(DFDLError::new(
-                                DFDLErrorKind::SchemaDefinition,
+                            return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidCalendarConfig,
                                 &alloc::format!(
                                     "Schema Definition Error: Invalid dfdl:calendarTimeZone '{}' on element '{}'",
                                     tz_raw, elem.name.local_name
@@ -329,8 +331,7 @@ impl SchemaCompiler<'_> {
                         .get_property(PropertyKey::CalendarPattern)
                         .is_none()
                 {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidCalendarConfig,
                         "Schema Definition Error: Property calendarPattern is not defined when calendarPatternKind='explicit'",
                     ));
                 }
@@ -342,8 +343,7 @@ impl SchemaCompiler<'_> {
                     {
                         // A calendar pattern must contain at least one ASCII pattern letter (not only literals/punctuation).
                         if !cal_pattern.chars().any(|c| c.is_ascii_alphabetic()) {
-                            return Err(DFDLError::new_static(
-                                DFDLErrorKind::SchemaDefinition,
+                            return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidCalendarConfig,
                                 "Schema Definition Error: dfdl:calendarPattern contains no pattern letters",
                             ));
                         }
@@ -410,8 +410,8 @@ impl SchemaCompiler<'_> {
                                     "Schema Definition Error: Invalid pattern character '{}' in dfdl:calendarPattern '{}'",
                                     ch, cal_pattern
                                 );
-                                    return Err(DFDLError::new(
-                                        DFDLErrorKind::SchemaDefinition,
+                                    return Err(DFDLError::sde(
+                                        dfdl_core::SdeKind::InvalidCalendarConfig,
                                         &msg,
                                     ));
                                 }
@@ -433,8 +433,8 @@ impl SchemaCompiler<'_> {
                                         "Schema Definition Error: More than 9 fractional seconds unsupported in dfdl:calendarPattern for {}",
                                         type_name
                                     );
-                                        return Err(DFDLError::new(
-                                            DFDLErrorKind::SchemaDefinition,
+                                        return Err(DFDLError::sde(
+                                            dfdl_core::SdeKind::InvalidCalendarConfig,
                                             &msg,
                                         ));
                                     }
@@ -460,8 +460,8 @@ impl SchemaCompiler<'_> {
                                         "Schema Definition Error: Character '{}' not allowed in dfdl:calendarPattern for xs:date",
                                         ch
                                     );
-                                        return Err(DFDLError::new(
-                                            DFDLErrorKind::SchemaDefinition,
+                                        return Err(DFDLError::sde(
+                                            dfdl_core::SdeKind::InvalidCalendarConfig,
                                             &msg,
                                         ));
                                     }
@@ -494,8 +494,8 @@ impl SchemaCompiler<'_> {
                                     "Schema Definition Error: Character '{}' not allowed in dfdl:calendarPattern for xs:time",
                                     ch
                                 );
-                                    return Err(DFDLError::new(
-                                        DFDLErrorKind::SchemaDefinition,
+                                    return Err(DFDLError::sde(
+                                        dfdl_core::SdeKind::InvalidCalendarConfig,
                                         &msg,
                                     ));
                                 }
@@ -506,8 +506,7 @@ impl SchemaCompiler<'_> {
                         }
                         // Ensure all single-quoted literal spans in `dfdl:calendarPattern` were properly closed.
                         if in_quote {
-                            return Err(DFDLError::new_static(
-                            DFDLErrorKind::SchemaDefinition,
+                            return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidCalendarConfig,
                             "Schema Definition Error: Unclosed single quote in dfdl:calendarPattern",
                         ));
                         }
@@ -530,7 +529,10 @@ impl SchemaCompiler<'_> {
                             resolved_props.text_standard_base,
                             elem.name.local_name
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        return Err(DFDLError::sde(
+                            dfdl_core::SdeKind::IncompatiblePropertyForType,
+                            &msg,
+                        ));
                     }
                     // `xs:double` requires base-10 text representation.
                     dfdl_core::infoset::DfdlSimpleType::Double => {
@@ -539,7 +541,10 @@ impl SchemaCompiler<'_> {
                             resolved_props.text_standard_base,
                             elem.name.local_name
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        return Err(DFDLError::sde(
+                            dfdl_core::SdeKind::IncompatiblePropertyForType,
+                            &msg,
+                        ));
                     }
                     // `xs:decimal` requires base-10 text representation.
                     dfdl_core::infoset::DfdlSimpleType::Decimal => {
@@ -548,7 +553,10 @@ impl SchemaCompiler<'_> {
                             resolved_props.text_standard_base,
                             elem.name.local_name
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        return Err(DFDLError::sde(
+                            dfdl_core::SdeKind::IncompatiblePropertyForType,
+                            &msg,
+                        ));
                     }
                     // Arbitrary-precision integer types permit non-decimal bases.
                     dfdl_core::infoset::DfdlSimpleType::Integer
@@ -575,7 +583,10 @@ impl SchemaCompiler<'_> {
                         "Schema Definition Error: binaryCalendarRep='binaryMilliseconds' is not allowed on element '{}' of type date/time",
                         elem.name.local_name
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(
+                        dfdl_core::SdeKind::InvalidCalendarConfig,
+                        &msg,
+                    ));
                 }
 
                 // Epoch-based `binarySeconds` similarly encodes a full `xs:dateTime` offset and is
@@ -591,7 +602,10 @@ impl SchemaCompiler<'_> {
                         "Schema Definition Error: binaryCalendarRep='binarySeconds' is not allowed with type {}",
                         if *st == dfdl_core::infoset::DfdlSimpleType::Date { "Date" } else { "Time" }
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(
+                        dfdl_core::SdeKind::InvalidCalendarConfig,
+                        &msg,
+                    ));
                 }
 
                 // 5. For `xs:dateTime` with `binarySeconds` (32-bit) or `binaryMilliseconds` (64-bit),
@@ -623,7 +637,10 @@ impl SchemaCompiler<'_> {
                             "Schema Definition Error: binaryCalendarRep='{}' cannot use lengthKind='{:?}' on element '{}'",
                             rep_str, resolved_props.length_kind, elem.name.local_name
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        return Err(DFDLError::sde(
+                            dfdl_core::SdeKind::InvalidCalendarConfig,
+                            &msg,
+                        ));
                     }
                     // Resolve either a literal `dfdl:length` or a constant `{N}` / `N` length expression;
                     // non-constant expressions evaluate to `None` and are checked at runtime instead.
@@ -653,7 +670,10 @@ impl SchemaCompiler<'_> {
                                 "Schema Definition Error: binary xs:dateTime must be {} bits when binaryCalendarRep='{}' on element '{}'",
                                 expected_bits, rep_str, elem.name.local_name
                             );
-                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                            return Err(DFDLError::sde(
+                                dfdl_core::SdeKind::InvalidCalendarConfig,
+                                &msg,
+                            ));
                         }
                     }
                 }
@@ -697,7 +717,10 @@ impl SchemaCompiler<'_> {
                             "Schema Definition Error: Length of binary data '{t}' cannot be determined implicitly (Length of binary data '{t}' with binaryCalendarRep='{rep_name}' cannot be determined implicitly)",
                             t = tname
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        return Err(DFDLError::sde(
+                            dfdl_core::SdeKind::InvalidCalendarConfig,
+                            &msg,
+                        ));
                     }
                     // Extract a static explicit length if supplied literally or as a constant integer expression.
                     let static_length = resolved_props.length.or_else(|| {
@@ -730,7 +753,10 @@ impl SchemaCompiler<'_> {
                                 rep_name,
                                 elem.name.local_name
                             );
-                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                            return Err(DFDLError::sde(
+                                dfdl_core::SdeKind::InvalidCalendarConfig,
+                                &msg,
+                            ));
                         }
                     }
 

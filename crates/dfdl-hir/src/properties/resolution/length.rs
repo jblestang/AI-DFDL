@@ -35,7 +35,7 @@ use alloc::string::{String, ToString};
 use alloc::sync::Arc;
 
 use crate::ir::{DfdlProp, LengthKind, LengthUnits, PrefixLengthDescriptor};
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::error::{DFDLError, DFDLResult};
 
 use super::super::store::PropertyStore;
 
@@ -144,7 +144,10 @@ pub(super) fn resolve_length(
         "endOfParent" => LengthKind::EndOfParent,
         _ => {
             let msg = alloc::format!("Invalid lengthKind property: {}", lk_str);
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(
+                dfdl_types::SdeKind::InvalidPropertyValue,
+                &msg,
+            ));
         }
     };
 
@@ -156,8 +159,8 @@ pub(super) fn resolve_length(
         // DFDL §12.3.5 requires a non-empty, valid regular expression when `lengthKind="pattern"`.
         let lp_str = length_pattern.as_deref().unwrap_or("");
         if lp_str.is_empty() {
-            return Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde(
+                dfdl_types::SdeKind::InvalidRegex,
                 "dfdl:lengthPattern property missing when lengthKind='pattern'",
             ));
         }
@@ -168,7 +171,7 @@ pub(super) fn resolve_length(
                     "Schema Definition Error: InvalidRegex: '{}' is not a valid regular expression: {}",
                     lp_str, e
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(dfdl_types::SdeKind::InvalidRegex, &msg));
             }
         }
     } else if let Some(ref lp_str) = length_pattern {
@@ -213,7 +216,7 @@ pub(super) fn resolve_length(
                     "Runtime Schema Definition Error: dfdl:length cannot be negative: {}",
                     val
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(dfdl_types::SdeKind::RuntimeSde, &msg));
             }
         }
     }
@@ -229,7 +232,10 @@ pub(super) fn resolve_length(
                 "Schema Definition Error: Invalid value '{}' for property 'lengthUnits'. Must be 'bits', 'bytes', or 'characters'.",
                 other
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(
+                dfdl_types::SdeKind::InvalidPropertyValue,
+                &msg,
+            ));
         }
     };
 
@@ -251,7 +257,10 @@ pub(super) fn resolve_length(
                     "Schema Definition Error: Invalid value '{}' for property 'prefixIncludesPrefixLength'. Must be 'yes' or 'no'.",
                     other
                 );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(
+                dfdl_types::SdeKind::InvalidPropertyValue,
+                &msg,
+            ));
         }
     };
 
@@ -259,8 +268,8 @@ pub(super) fn resolve_length(
     let length_prop = if let Some(s) = len_str {
         if let Ok(p) = DfdlProp::parse_with(s, |raw| {
             raw.trim().parse::<usize>().map_err(|e| {
-                DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                DFDLError::sde(
+                    dfdl_types::SdeKind::InvalidPropertyValue,
                     &alloc::format!("Invalid length constant '{}': {}", raw, e),
                 )
             })
@@ -270,8 +279,8 @@ pub(super) fn resolve_length(
             // Re-run under `Explicit` to surface the exact `SchemaDefinition` parse error.
             Some(DfdlProp::parse_with(s, |raw| {
                 raw.trim().parse::<usize>().map_err(|e| {
-                    DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
+                    DFDLError::sde(
+                        dfdl_types::SdeKind::InvalidPropertyValue,
                         &alloc::format!("Invalid length constant '{}': {}", raw, e),
                     )
                 })

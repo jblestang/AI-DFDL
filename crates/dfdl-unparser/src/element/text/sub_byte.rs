@@ -5,7 +5,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::UnparserEngine;
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::infoset::value::DfdlValue;
 use dfdl_sir::semantic::{SemanticTerm, TextFormatPlan};
 use dfdl_sir::types::{LengthKind, LengthUnits, TextJustification, TextPadKind, TextTrimKind};
@@ -100,8 +100,7 @@ impl<'a> UnparserEngine<'a> {
                 Some(c) => c,
                 // Under `encodingErrorPolicy="error"`, fail immediately with the offending Unicode scalar.
                 None if enc_err_policy => {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::Unparse,
+                    return Err(DFDLError::unparse(dfdl_core::UnparseKind::EncodingError,
                         &alloc::format!(
                             "Unparse Error: UnmappableCharacterException: character '{}' (U+{:04X}) cannot be encoded in {}",
                             ch,
@@ -127,8 +126,7 @@ impl<'a> UnparserEngine<'a> {
             } else {
                 // Implicit `xs:string` length requires `xs:length` or `xs:maxLength`.
                 Some(term.implicit_string_length().ok_or_else(|| {
-                    DFDLError::new_static(
-                        DFDLErrorKind::SchemaDefinition,
+                    DFDLError::sde_static(dfdl_core::SdeKind::InvalidFacetRestriction,
                         "Schema Definition Error: xs:string with dfdl:lengthKind='implicit' requires xs:length or xs:maxLength facet (DFDL-12-054R)",
                     )
                 })?)
@@ -161,8 +159,7 @@ impl<'a> UnparserEngine<'a> {
                         && term.framing.truncate_specified_length_string;
                     if !can_truncate {
                         // Overflow cannot be truncated when nil, non-string, or truncation is disabled.
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::Unparse,
+                        return Err(DFDLError::unparse(dfdl_core::UnparseKind::NilMismatch,
                             &alloc::format!(
                                 "Unparse Error: Data length ({}) exceeds explicit length ({}) and cannot truncate (data too long, unable to truncate)",
                                 codes.len(),
@@ -172,8 +169,7 @@ impl<'a> UnparserEngine<'a> {
                     }
                     // Center justification cannot unambiguously choose which side to discard.
                     if justification == TextJustification::Center {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::Unparse,
+                        return Err(DFDLError::unparse(dfdl_core::UnparseKind::General,
                             &alloc::format!(
                                 "Unparse Error: textStringJustification is 'center' but truncateSpecifiedLengthString is 'yes', cannot truncate data length ({}) to explicit length ({})",
                                 codes.len(),
@@ -424,8 +420,8 @@ impl<'a> UnparserEngine<'a> {
             }
         } else {
             term.implicit_string_length().ok_or_else(|| {
-                DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
+                DFDLError::sde_static(
+                    dfdl_core::SdeKind::InvalidFacetRestriction,
                     "Schema Definition Error: Implicit length not defined for unparse string",
                 )
             })?
@@ -488,8 +484,7 @@ impl<'a> UnparserEngine<'a> {
             }
             if is_center {
                 // Center justification forbids truncation of over-long strings.
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Unparse,
+                return Err(DFDLError::unparse(dfdl_core::UnparseKind::EscapeSchemeError,
                     &alloc::format!(
                         "Unparse Error: textStringJustification is 'center' but truncateSpecifiedLengthString is 'yes', cannot truncate data length ({}) to explicit length ({})",
                         cur,
@@ -503,8 +498,7 @@ impl<'a> UnparserEngine<'a> {
                 self.apply_escape_scheme_with_delims("", scheme, false, Some(eff_encoding))?;
             if measure(&esc0) > budget {
                 // Even 0 payload characters overflow `budget` once delimiters/escapes are added.
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Unparse,
+                return Err(DFDLError::unparse(dfdl_core::UnparseKind::DelimiterConflict,
                     &alloc::format!(
                         "Unparse Error: Data length ({}) exceeds explicit length ({}) and cannot truncate (data too long, unable to truncate)",
                         cur,
@@ -594,8 +588,7 @@ impl<'a> UnparserEngine<'a> {
         }
         // Center-justified strings cannot be truncated even without an escape scheme.
         if is_center {
-            return Err(DFDLError::new(
-                DFDLErrorKind::Unparse,
+            return Err(DFDLError::unparse(dfdl_core::UnparseKind::EscapeSchemeError,
                 &alloc::format!(
                     "Unparse Error: textStringJustification is 'center' but truncateSpecifiedLengthString is 'yes', cannot truncate data length ({}) to explicit length ({})",
                     cur,

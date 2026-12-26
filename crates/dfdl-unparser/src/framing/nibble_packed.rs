@@ -90,8 +90,9 @@ impl<'a> UnparserEngine<'a> {
             } else {
                 "Schema Definition Error"
             };
-            return Err(DFDLError::new(
-                len_err_kind,
+            return Err(DFDLError::from_class(
+                dfdl_core::ErrorClass::Parse(dfdl_core::ParseKind::ValueOutOfRange)
+                    .project_to_kind(len_err_kind),
                 &alloc::format!(
                     "{}: Length {} bits invalid for {} (minimum {} bits, multiple of 4)",
                     err_prefix,
@@ -107,8 +108,8 @@ impl<'a> UnparserEngine<'a> {
             let target_bytes = bits.checked_div(8).unwrap_or(0);
             // Reject encoded representations wider than the explicit byte width.
             if bytes.len() > target_bytes {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Unparse,
+                return Err(DFDLError::unparse(
+                    dfdl_core::UnparseKind::ValueOutOfRange,
                     &alloc::format!(
                         "Unparse Error: {} byte length ({}) exceeds explicit length ({} bytes)",
                         rep_label,
@@ -140,8 +141,8 @@ impl<'a> UnparserEngine<'a> {
             .saturating_sub(usize::from(has_synth_pad));
         // Reject if active digits (+ optional sign nibble) exceed `target_nibbles`.
         if active_nibbles > target_nibbles {
-            return Err(DFDLError::new(
-                DFDLErrorKind::Unparse,
+            return Err(DFDLError::unparse(
+                dfdl_core::UnparseKind::ValueOutOfRange,
                 &alloc::format!(
                     "Unparse Error: {} nibble length ({}) exceeds explicit length ({} bits)",
                     rep_label,

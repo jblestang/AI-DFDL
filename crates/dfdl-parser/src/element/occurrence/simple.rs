@@ -279,7 +279,7 @@ impl<'a> ParserEngine<'a> {
                             "Parse Error: Empty element not allowed in this position for required element '{}'",
                             term.name.local_name
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
+                        return Err(DFDLError::parse(dfdl_core::ParseKind::General, &msg));
                     }
                     // Optional PoU occurrence: mark empty/absent flags so terminator and
                     // post-occurrence statement phases skip normal emission.
@@ -376,7 +376,10 @@ impl<'a> ParserEngine<'a> {
                                     term.name.local_name,
                                     e
                                 );
-                                return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
+                                return Err(DFDLError::parse(
+                                    dfdl_core::ParseKind::SeparatorMismatch,
+                                    &msg,
+                                ));
                             }
                         }
                     }
@@ -515,8 +518,8 @@ impl<'a> ParserEngine<'a> {
                     if let Some((_, enum_val)) = rep_num.rep_values_numeric.get(idx) {
                         Ok(DfdlValue::String(enum_val.clone()))
                     } else {
-                        Err(DFDLError::new_static(
-                            DFDLErrorKind::Parse,
+                        Err(DFDLError::parse_static(
+                            dfdl_core::ParseKind::General,
                             "Enumeration representation lookup out of bounds",
                         ))
                     }
@@ -530,8 +533,8 @@ impl<'a> ParserEngine<'a> {
                     {
                         Ok(DfdlValue::String(enum_str.clone()))
                     } else {
-                        Err(DFDLError::new(
-                            DFDLErrorKind::Parse,
+                        Err(DFDLError::parse(
+                            dfdl_core::ParseKind::General,
                             &alloc::format!(
                                 "Parse Error: Value '{}' not found in enumeration repValues",
                                 num
@@ -549,8 +552,8 @@ impl<'a> ParserEngine<'a> {
                 {
                     Ok(DfdlValue::String(enum_str.clone()))
                 } else {
-                    Err(DFDLError::new(
-                        DFDLErrorKind::Parse,
+                    Err(DFDLError::parse(
+                        dfdl_core::ParseKind::General,
                         &alloc::format!(
                             "Parse Error: Value '{}' not found in enumeration repValues",
                             num
@@ -580,8 +583,8 @@ impl<'a> ParserEngine<'a> {
                     {
                         Ok(DfdlValue::String(enum_str.clone()))
                     } else {
-                        Err(DFDLError::new(
-                            DFDLErrorKind::Parse,
+                        Err(DFDLError::parse(
+                            dfdl_core::ParseKind::General,
                             &alloc::format!(
                                 "Parse Error: Value '{}' not found in enumeration repValues",
                                 wire_formatted
@@ -598,8 +601,8 @@ impl<'a> ParserEngine<'a> {
                 {
                     Ok(DfdlValue::String(enum_str.clone()))
                 } else {
-                    Err(DFDLError::new(
-                        DFDLErrorKind::Parse,
+                    Err(DFDLError::parse(
+                        dfdl_core::ParseKind::General,
                         &alloc::format!(
                             "Parse Error: Value '{}' not found in enumeration repValues",
                             wire_formatted

@@ -32,7 +32,7 @@
 //! - [DFDL 1.0 §13.8](https://daffodil.apache.org/docs/dfdl/#_Toc62570170) — Properties for `xs:float` and `xs:double` (`dfdl:binaryFloatRep`)
 //! - [IEEE 754](https://standards.ieee.org/ieee/754/6210/) — Binary Floating-Point Arithmetic
 
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::error::{DFDLError, DFDLResult};
 
 /// Decodes a 32-bit IBM System/390 short hexadecimal floating-point bit pattern
 /// into IEEE 754 `f32`.
@@ -85,8 +85,7 @@ pub fn decode_ibm390_f32(bits: u32) -> DFDLResult<f32> {
     let f = f32::from_bits(ieee_bits);
     // IBM390 has no Infinity, so a non-finite IEEE result indicates binary32 range overflow.
     if !f.is_finite() {
-        return Err(DFDLError::new(
-            DFDLErrorKind::Parse,
+        return Err(DFDLError::parse(dfdl_types::ParseKind::ValueOutOfRange,
             &alloc::format!(
                 "Parse Error: IBM System/390 short float (0x{:08X}) overflows IEEE 754 xs:float range",
                 bits
@@ -255,8 +254,8 @@ fn pack_ieee_bits(
 pub fn encode_ibm390_f32(val: f32) -> DFDLResult<u32> {
     // IBM System/390 HFP lacks encodings for NaN and Infinity.
     if val.is_nan() || val.is_infinite() {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::Unparse,
+        return Err(DFDLError::unparse_static(
+            dfdl_types::UnparseKind::EncodingError,
             "Unparse Error: IBM System/390 floating point does not support NaN or Infinity",
         ));
     }
@@ -314,8 +313,8 @@ pub fn encode_ibm390_f32(val: f32) -> DFDLResult<u32> {
 pub fn encode_ibm390_f64(val: f64) -> DFDLResult<u64> {
     // Reject IEEE non-finite values unsupported by IBM HFP.
     if val.is_nan() || val.is_infinite() {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::Unparse,
+        return Err(DFDLError::unparse_static(
+            dfdl_types::UnparseKind::OutputSinkError,
             "Unparse Error: IBM System/390 floating point does not support NaN or Infinity",
         ));
     }
@@ -408,8 +407,8 @@ fn encode_ibm390_parts(is_neg: bool, e2: i32, norm63: u64, frac_bits: usize) -> 
         });
     }
     if biased > 127 {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::Unparse,
+        return Err(DFDLError::unparse_static(
+            dfdl_types::UnparseKind::EncodingError,
             "Unparse Error: Exponent overflow encoding IBM System/390 floating point value",
         ));
     }

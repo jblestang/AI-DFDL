@@ -85,7 +85,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::super::super::ParserEngine;
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::infoset::InfosetBuilder;
 use dfdl_core::io::traits::ByteOrder;
 use dfdl_core::util::try_push;
@@ -163,8 +163,7 @@ impl<'a> ParserEngine<'a> {
         // Packed/BCD/IBM4690 formats encode digits/signs in 4-bit nibbles and require a minimum width
         // (8 bits for packed decimal so at least one digit + sign nibble fits; 4 bits for BCD/IBM4690).
         if bits < min_bits || !bits.is_multiple_of(4) {
-            return Err(DFDLError::new(
-                DFDLErrorKind::Parse,
+            return Err(DFDLError::parse(dfdl_core::ParseKind::InvalidPackedNibble,
                 &alloc::format!(
                     "Parse Error: Prefix length ({} bits) must be at least {} bits and a multiple of 4 for packed binary formats",
                     bits, min_bits
@@ -301,8 +300,7 @@ impl<'a> ParserEngine<'a> {
                 if eff_align_kind == AlignmentKind::Automatic {
                     self.reader.skip_bits(ab.saturating_sub(rem))?;
                 } else {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::Parse,
+                    return Err(DFDLError::parse_static(dfdl_core::ParseKind::InputSourceError,
                         "Parse Error: Prefix length alignment not satisfied under alignmentKind='manual'",
                     ));
                 }
@@ -362,7 +360,7 @@ impl<'a> ParserEngine<'a> {
                 let msg = alloc::format!(
                     "Parse Error: failed check {name} ({len}) facet maxInclusive ({max})"
                 );
-                return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
+                return Err(DFDLError::parse(dfdl_core::ParseKind::General, &msg));
             }
         }
         if let Some(min) = desc.min_inclusive {
@@ -372,7 +370,7 @@ impl<'a> ParserEngine<'a> {
                 let msg = alloc::format!(
                     "Parse Error: failed check {name} ({len}) facet minInclusive ({min})"
                 );
-                return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
+                return Err(DFDLError::parse(dfdl_core::ParseKind::General, &msg));
             }
         }
 
@@ -500,8 +498,7 @@ impl<'a> ParserEngine<'a> {
                         out.push(ch);
                     } else if term.framing.encoding_error_policy_error {
                         // Fail immediately on unmapped code points under `encodingErrorPolicy="error"`.
-                        return Err(DFDLError::new_static(
-                            DFDLErrorKind::Parse,
+                        return Err(DFDLError::parse_static(dfdl_core::ParseKind::EncodingError,
                             "Parse Error: Malformed character data in prefixed length under encodingErrorPolicy='error'",
                         ));
                     } else {
@@ -619,8 +616,8 @@ impl<'a> ParserEngine<'a> {
             // Decode bytes into UTF-8 text; fatal codec errors surface immediately as Parse Errors.
             let decoded =
                 dfdl_core::encoding::decode_text_bytes(decode_slice, eff_enc).map_err(|e| {
-                    DFDLError::new(
-                        DFDLErrorKind::Parse,
+                    DFDLError::parse(
+                        dfdl_core::ParseKind::EncodingError,
                         &alloc::format!("Parse Error: Invalid prefixed length encoding: {}", e),
                     )
                 })?;
@@ -633,8 +630,7 @@ impl<'a> ParserEngine<'a> {
                     term.framing.utf16_width == Utf16Width::Variable,
                 )
             {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::Parse,
+                return Err(DFDLError::parse_static(dfdl_core::ParseKind::EncodingError,
                     "Parse Error: Malformed character data in prefixed length under encodingErrorPolicy='error'",
                 ));
             }
@@ -750,8 +746,7 @@ impl<'a> ParserEngine<'a> {
         // Map negative values to runtime Schema Definition Error and out-of-range values to ImplementationLimit.
         match parsed_v {
             // Decoded negative value -> runtime Schema Definition Error per DFDL §12.3.4.
-            Some(v) if v < 0 => Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            Some(v) if v < 0 => Err(DFDLError::sde(dfdl_core::SdeKind::InvalidPropertyRange,
                 &alloc::format!(
                     "Runtime Schema Definition Error: Prefixed length result ({v}) must be non-negative"
                 ),
@@ -759,22 +754,19 @@ impl<'a> ParserEngine<'a> {
             // Convert non-negative `i64` to `usize`, catching 32-bit target pointer-width overflow
             // where an `i64` length above `u32::MAX` cannot address memory.
             Some(v) => usize::try_from(v).map_err(|_| {
-                DFDLError::new(
-                    DFDLErrorKind::ImplementationLimit,
+                DFDLError::limit(dfdl_core::LimitKind::SchemaBytes,
                     &alloc::format!("Prefixed length result ({v}) exceeds addressable usize range"),
                 )
             }),
             // A leading `'-'` that failed `i64` parsing (e.g., `"-99999999999999999999"` overflowing
             // `i64::MIN`) still represents a negative length and must raise runtime SDE, not Parse Error.
-            None if trimmed.starts_with('-') => Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            None if trimmed.starts_with('-') => Err(DFDLError::sde(dfdl_core::SdeKind::InvalidPropertyRange,
                 &alloc::format!(
                     "Runtime Schema Definition Error: Prefixed length result ({trimmed}) must be non-negative"
                 ),
             )),
             // Syntactically invalid, fractional, or empty text prefix value -> Parse Error.
-            None => Err(DFDLError::new(
-                DFDLErrorKind::Parse,
+            None => Err(DFDLError::parse(dfdl_core::ParseKind::ConversionFailed,
                 &alloc::format!("Parse Error: Invalid text prefix length '{}'", trimmed),
             )),
         }
@@ -839,12 +831,15 @@ impl<'a> ParserEngine<'a> {
                     let msg = alloc::format!(
                         "Runtime Schema Definition Error: Prefixed length result ({v}) must be non-negative"
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(
+                        dfdl_core::SdeKind::InvalidPropertyRange,
+                        &msg,
+                    ));
                 }
                 // Guard against `i128` -> `usize` truncation on 32-bit/64-bit targets.
                 usize::try_from(v).map_err(|_| {
-                    DFDLError::new(
-                        DFDLErrorKind::ImplementationLimit,
+                    DFDLError::limit(
+                        dfdl_core::LimitKind::SchemaBytes,
                         &alloc::format!(
                             "Prefixed length result ({v}) exceeds addressable usize range"
                         ),
@@ -863,8 +858,8 @@ impl<'a> ParserEngine<'a> {
                     let lo = b & 0x0F;
                     // Reject non-decimal nibbles (`0xA..=0xF`) as a Parse Error per DFDL §13.7.
                     if hi > 9 || lo > 9 {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::Parse,
+                        return Err(DFDLError::parse(
+                            dfdl_core::ParseKind::InvalidPackedNibble,
                             &alloc::format!(
                                 "Parse Error: Invalid BCD nibble in prefix length byte 0x{:02X}",
                                 b
@@ -890,12 +885,15 @@ impl<'a> ParserEngine<'a> {
                     let msg = alloc::format!(
                         "Runtime Schema Definition Error: Prefixed length result ({v}) must be non-negative"
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(
+                        dfdl_core::SdeKind::InvalidPropertyRange,
+                        &msg,
+                    ));
                 }
                 // Guard against `i128` -> `usize` overflow on large packed decimals.
                 usize::try_from(v).map_err(|_| {
-                    DFDLError::new(
-                        DFDLErrorKind::ImplementationLimit,
+                    DFDLError::limit(
+                        dfdl_core::LimitKind::SchemaBytes,
                         &alloc::format!(
                             "Prefixed length result ({v}) exceeds addressable usize range"
                         ),
@@ -945,13 +943,16 @@ impl<'a> ParserEngine<'a> {
                             let msg = alloc::format!(
                                 "Runtime Schema Definition Error: Prefixed length result ({signed_v}) must be non-negative"
                             );
-                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                            return Err(DFDLError::sde(
+                                dfdl_core::SdeKind::InvalidPropertyRange,
+                                &msg,
+                            ));
                         }
                     }
                     // Guard against `u128` -> `usize` overflow (e.g., 64-bit value on 32-bit platforms).
                     usize::try_from(ordered_u128).map_err(|_| {
-                        DFDLError::new_static(
-                            DFDLErrorKind::ImplementationLimit,
+                        DFDLError::limit_static(
+                            dfdl_core::LimitKind::SchemaBytes,
                             "Implementation Limit: Prefixed length exceeds addressable usize range",
                         )
                     })
@@ -960,8 +961,7 @@ impl<'a> ParserEngine<'a> {
                     // to bound heap allocation (`Vec::with_capacity(total_bytes)`).
                     let total_bytes = bits.div_ceil(8);
                     if total_bytes > 1024 {
-                        return Err(DFDLError::new_static(
-                            DFDLErrorKind::ImplementationLimit,
+                        return Err(DFDLError::limit_static(dfdl_core::LimitKind::OutOfMemory,
                             "Implementation Limit: Binary prefix length bit width exceeds 8192-bit limit",
                         ));
                     }
@@ -1008,8 +1008,7 @@ impl<'a> ParserEngine<'a> {
                         let first_byte = raw_bytes.first().copied().unwrap_or(0);
                         let sign_mask = 1u8 << leading_bits.saturating_sub(1);
                         if (first_byte & sign_mask) != 0 {
-                            return Err(DFDLError::new_static(
-                                DFDLErrorKind::SchemaDefinition,
+                            return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidPropertyRange,
                                 "Runtime Schema Definition Error: Prefixed length result (negative) must be non-negative",
                             ));
                         }
@@ -1022,8 +1021,7 @@ impl<'a> ParserEngine<'a> {
                             .checked_mul(256)
                             .and_then(|v| v.checked_add(usize::from(b)))
                             .ok_or_else(|| {
-                                DFDLError::new_static(
-                                    DFDLErrorKind::ImplementationLimit,
+                                DFDLError::limit_static(dfdl_core::LimitKind::TunableLimit,
                                     "Implementation Limit: Prefixed length exceeds addressable usize range",
                                 )
                             })?;
@@ -1087,8 +1085,7 @@ fn adjust_prefix_includes_length(
             // Byte-measured parents require the total consumed prefix width to be octet-aligned;
             // report `desc.name` in the SDE so schema authors can locate the misaligned prefix type.
             if !total_consumed_bits.is_multiple_of(8) {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidPropertyValue,
                     &alloc::format!(
                         "Schema Definition Error: dfdl:prefixIncludesPrefixLength=\"yes\" requires prefix length ({} bits) to be a multiple of 8 bits for dfdl:lengthUnits=\"bytes\" (prefixLengthType '{}')",
                         total_consumed_bits, desc.name
@@ -1112,8 +1109,7 @@ fn adjust_prefix_includes_length(
                     // require `total_consumed_bits` to be a multiple of the nominal character width `cb`.
                     let cb = dfdl_core::encoding::encoding_char_width_bits(parent_encoding);
                     if cb == 0 || !total_consumed_bits.is_multiple_of(cb) {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::SchemaDefinition,
+                        return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidPropertyValue,
                             &alloc::format!(
                                 "Schema Definition Error: dfdl:prefixIncludesPrefixLength=\"yes\" requires prefix length ({} bits) to be a multiple of character width ({} bits) for dfdl:lengthUnits=\"characters\" (prefixLengthType '{}')",
                                 total_consumed_bits, cb, desc.name
@@ -1127,8 +1123,7 @@ fn adjust_prefix_includes_length(
                 // (also guarding against `cb == 0` for non-character-width encodings).
                 let cb = dfdl_core::encoding::encoding_char_width_bits(parent_encoding);
                 if cb == 0 || !total_consumed_bits.is_multiple_of(cb) {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidPropertyValue,
                         &alloc::format!(
                             "Schema Definition Error: dfdl:prefixIncludesPrefixLength=\"yes\" requires prefix length ({} bits) to be a multiple of character width ({} bits) for dfdl:lengthUnits=\"characters\" (prefixLengthType '{}')",
                             total_consumed_bits, cb, desc.name
@@ -1146,7 +1141,7 @@ fn adjust_prefix_includes_length(
         let msg = alloc::format!(
             "Parse Error: Prefixed length result ({len}) after dfdl:prefixIncludesPrefixLength adjustment is negative ({diff}), must be non-negative"
         );
-        return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
+        return Err(DFDLError::parse(dfdl_core::ParseKind::General, &msg));
     }
     // Safe: `len >= prefix_units` was just verified above, so `saturating_sub` equals exact `len - prefix_units`.
     Ok(len.saturating_sub(prefix_units))

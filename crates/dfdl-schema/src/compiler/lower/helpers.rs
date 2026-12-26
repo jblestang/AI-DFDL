@@ -39,7 +39,7 @@
 
 use alloc::string::String;
 
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::expr::variables::VariableMap;
 use dfdl_core::infoset::value::{DfdlSimpleType, DfdlValue};
 use dfdl_core::types::QName;
@@ -80,8 +80,7 @@ pub(in crate::compiler::lower) fn check_var_distinctness(
             .iter()
             .any(|(qb, _)| qa.namespace == qb.namespace && qa.local_name == qb.local_name)
         {
-            return Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidPropertyValue,
                 &alloc::format!(
                     "Schema Definition Error: Variables set by setVariable must be distinct at the same location: {}",
                     qa.local_name
@@ -95,8 +94,7 @@ pub(in crate::compiler::lower) fn check_var_distinctness(
             .iter()
             .any(|(qb, _)| qa.namespace == qb.namespace && qa.local_name == qb.local_name)
         {
-            return Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde(dfdl_core::SdeKind::General,
                 &alloc::format!(
                     "Schema Definition Error: newVariableInstances must all be distinct within the same scope: {}",
                     qa.local_name

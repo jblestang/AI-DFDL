@@ -176,8 +176,8 @@ pub(super) fn check_unsigned_range(v: u64, bits: usize, val: &DfdlValue) -> DFDL
         .map_or(u64::MAX, |p| p.saturating_sub(1));
     // Reject unsigned values exceeding the `bits`-bit capacity.
     if v > max {
-        return Err(DFDLError::new(
-            DFDLErrorKind::Unparse,
+        return Err(DFDLError::unparse(
+            dfdl_core::UnparseKind::ValueOutOfRange,
             &alloc::format!(
                 "Unparse Error: Value {} cannot fit in unsigned binary number {} bit(s)",
                 val,
@@ -257,8 +257,8 @@ pub(super) fn check_signed_range(
         }
     }
     // Format diagnostic matching Daffodil's signed binary range error text.
-    Err(DFDLError::new(
-        DFDLErrorKind::Unparse,
+    Err(DFDLError::unparse(
+        dfdl_core::UnparseKind::General,
         &alloc::format!(
             "Unparse Error: Value {} cannot fit in signed binary number {} bit(s)",
             val,
@@ -384,8 +384,7 @@ impl<'a> UnparserEngine<'a> {
         let (is_neg, digits) = val_to_scaled_decimal_parts(val, eff_vp, scale_label)?;
         // Nibble-packed formats have no implicit bit length; lengthKind="implicit" is illegal.
         if self.eff_length_kind(term) == LengthKind::Implicit && requested_bits_opt.is_none() {
-            return Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidPropertyValue,
                 &alloc::format!(
                     "Schema Definition Error: lengthKind=\"implicit\" is not supported for binaryNumberRep=\"{}\"",
                     rep_name
@@ -416,8 +415,7 @@ impl<'a> UnparserEngine<'a> {
             BinaryNumberRep::Ibm4690Packed => {
                 // IBM 4690 packed decimal: leading 'D' sign when negative, 'F' (0x0F) high-pad filler, >= 4 bits.
                 if is_neg && digits != "0" && !eff_signed {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::Unparse,
+                    return Err(DFDLError::unparse_static(dfdl_core::UnparseKind::ValueOutOfRange,
                         "Unparse Error: Negative value cannot be unparsed when dfdl:decimalSigned is 'no'",
                     ));
                 }
@@ -438,8 +436,8 @@ impl<'a> UnparserEngine<'a> {
             BinaryNumberRep::Bcd => {
                 // Unsigned BCD: strictly non-negative digits (negative zero normalizes to positive zero).
                 if is_neg && digits != "0" {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::Unparse,
+                    return Err(DFDLError::unparse(
+                        dfdl_core::UnparseKind::BcdNegativeValue,
                         &alloc::format!(
                             "Unparse Error: bcd only positive, cannot be negative: -{}",
                             digits
@@ -502,8 +500,9 @@ impl<'a> UnparserEngine<'a> {
     ) -> DFDLResult<()> {
         // DFDL §13.10 restricts binary boolean bit length to 1..=32.
         if bits == 0 || bits > 32 {
-            return Err(DFDLError::new(
-                rt_len_err_kind,
+            return Err(DFDLError::from_class(
+                dfdl_core::ErrorClass::Parse(dfdl_core::ParseKind::ValueOutOfRange)
+                    .project_to_kind(rt_len_err_kind),
                 &alloc::format!(
                     "{}: binary xs:boolean length in bits must be 1..=32, got {}",
                     rt_len_prefix,
@@ -529,8 +528,7 @@ impl<'a> UnparserEngine<'a> {
         // Explicit true and false representations must be distinct to remain unambiguous.
         if let (Some(t), Some(f)) = (true_rep, false_rep) {
             if t == f {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidPropertyValue,
                     "Schema Definition Error: dfdl:binaryBooleanTrueRep and dfdl:binaryBooleanFalseRep must not be equal",
                 ));
             }
@@ -588,7 +586,10 @@ impl<'a> UnparserEngine<'a> {
                     rt_len_prefix,
                     bits
                 );
-                return Err(DFDLError::new(rt_len_err_kind, &msg));
+                return Err(DFDLError::from_class(
+                    dfdl_core::ErrorClass::default_for(rt_len_err_kind),
+                    &msg,
+                ));
             }
         }
         // Resolve `dfdl:binaryFloatRep` (may evaluate a dynamic DFDL expression).
@@ -657,7 +658,10 @@ impl<'a> UnparserEngine<'a> {
                     rt_len_prefix,
                     bits
                 );
-                return Err(DFDLError::new(rt_len_err_kind, &msg));
+                return Err(DFDLError::from_class(
+                    dfdl_core::ErrorClass::default_for(rt_len_err_kind),
+                    &msg,
+                ));
             }
         }
         // Resolve `dfdl:binaryFloatRep` (may evaluate a dynamic DFDL expression).
@@ -748,7 +752,10 @@ impl<'a> UnparserEngine<'a> {
                         actual_bits,
                         target_bits
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::Unparse, &msg));
+                    return Err(DFDLError::unparse(
+                        dfdl_core::UnparseKind::ValueOutOfRange,
+                        &msg,
+                    ));
                 }
                 // Split `target_bits` into whole 8-bit octets and trailing `0..7` bits.
                 let full_bytes = target_bits.checked_div(8).unwrap_or(0);
@@ -784,8 +791,7 @@ impl<'a> UnparserEngine<'a> {
                         // Reject non-zero excess bits with the full byte-aligned blob bit count.
                         if unused_bits_nonzero {
                             let actual_bits = full_bytes.saturating_mul(8).saturating_add(8);
-                            return Err(DFDLError::new(
-                                DFDLErrorKind::Unparse,
+                            return Err(DFDLError::unparse(dfdl_core::UnparseKind::ValueOutOfRange,
                                 &alloc::format!(
                                     "Unparse Error: Blob length {} bits has non-zero excess bits beyond {} bits",
                                     actual_bits, target_bits
@@ -816,8 +822,8 @@ impl<'a> UnparserEngine<'a> {
         if term.framing.length_units == LengthUnits::Characters
             && matches!(eff_len_kind, LengthKind::Explicit | LengthKind::Prefixed)
         {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(
+                dfdl_core::SdeKind::IncompatiblePropertyForType,
                 "Schema Definition Error: lengthUnits 'characters' is not allowed for xs:hexBinary",
             ));
         }
@@ -837,8 +843,7 @@ impl<'a> UnparserEngine<'a> {
                 .eff_facets_length(term)
                 .or_else(|| self.eff_facets_max_length(term));
             if max_t.is_none() {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidFacetRestriction,
                     "Schema Definition Error: xs:hexBinary with lengthKind='implicit' requires xs:length or xs:maxLength facet",
                 ));
             }
@@ -878,7 +883,10 @@ impl<'a> UnparserEngine<'a> {
                     actual_bits,
                     target_bits
                 );
-                return Err(DFDLError::new(DFDLErrorKind::Unparse, &msg));
+                return Err(DFDLError::unparse(
+                    dfdl_core::UnparseKind::ValueOutOfRange,
+                    &msg,
+                ));
             }
         }
         // Write payload octets followed by any required fill bytes.

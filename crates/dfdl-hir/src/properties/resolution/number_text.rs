@@ -58,7 +58,7 @@ use crate::ir::{
     DfdlProp, TextJustification, TextNumberCheckPolicy, TextNumberRep, TextNumberRoundingMode,
     TextZonedSignStyle,
 };
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::error::{DFDLError, DFDLResult};
 
 use super::super::entities::{decode_dfdl_character_entities, decode_pad_character};
 use super::super::keys::PropertyKey;
@@ -178,7 +178,10 @@ pub(super) fn resolve_number_text(
         "16" => 16,
         _ => {
             let msg = alloc::format!("Invalid textStandardBase property: {}", base_str);
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(
+                dfdl_types::SdeKind::InvalidPropertyValue,
+                &msg,
+            ));
         }
     };
 
@@ -199,7 +202,10 @@ pub(super) fn resolve_number_text(
         "roundUnnecessary" => TextNumberRoundingMode::RoundUnnecessary,
         _ => {
             let msg = alloc::format!("Invalid textNumberRoundingMode property: {}", tnrm_str);
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(
+                dfdl_types::SdeKind::InvalidPropertyValue,
+                &msg,
+            ));
         }
     };
     // Resolve whether rounding precision is driven by `textNumberPattern` or an explicit increment.
@@ -208,8 +214,8 @@ pub(super) fn resolve_number_text(
         "pattern" => false,
         "explicit" => true,
         other => {
-            return Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde(
+                dfdl_types::SdeKind::InvalidNumberPattern,
                 &alloc::format!(
                     "Schema Definition Error: Invalid textNumberRounding property: {}",
                     other
@@ -223,8 +229,7 @@ pub(super) fn resolve_number_text(
             .resolve_property(parent, "textNumberRoundingIncrement", "")
             .trim();
         if inc.is_empty() {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(dfdl_types::SdeKind::InvalidPropertyValue,
                 "Schema Definition Error: textNumberRoundingIncrement must be specified when textNumberRounding='explicit'",
             ));
         }
@@ -233,8 +238,7 @@ pub(super) fn resolve_number_text(
         match inc.parse::<f64>() {
             Ok(v) if v.is_finite() && v >= 0.0 => Some(inc.to_string()),
             _ => {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde(dfdl_types::SdeKind::IncompatiblePropertyForType,
                     &alloc::format!(
                         "Schema Definition Error: Invalid textNumberRoundingIncrement '{}' (must be a non-negative number)",
                         inc
@@ -253,8 +257,8 @@ pub(super) fn resolve_number_text(
         "strict" => TextNumberCheckPolicy::Strict,
         "lax" => TextNumberCheckPolicy::Lax,
         other => {
-            return Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde(
+                dfdl_types::SdeKind::InvalidPropertyValue,
                 &alloc::format!(
                     "Schema Definition Error: Invalid textNumberCheckPolicy property: {}",
                     other
@@ -275,8 +279,7 @@ pub(super) fn resolve_number_text(
     let resolve_single_char_sep = |prop_name: &str, sep: &str| -> DFDLResult<DfdlProp<String>> {
         // Reject empty property strings immediately before attempting expression parsing.
         if sep.is_empty() {
-            return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde(dfdl_types::SdeKind::ExpressionSyntax,
                     &alloc::format!(
                         "Schema Definition Error: Length of string must be exactly 1 character (cannot be empty) for {}",
                         prop_name
@@ -292,7 +295,10 @@ pub(super) fn resolve_number_text(
                         "Schema Definition Error: Length of string must be exactly 1 character (cannot have more than one character) for {}, got '{}'",
                         prop_name, sep
                     );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(
+                    dfdl_types::SdeKind::IncompatiblePropertyForType,
+                    &msg,
+                ));
             }
             Ok(decoded)
         })
@@ -351,8 +357,8 @@ pub(super) fn resolve_number_text(
             && decimal_sep_cleared
             && (compiled.has_decimal() || compiled.has_exp)
         {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(
+                dfdl_types::SdeKind::MissingRequiredProperty,
                 "Schema Definition Error: Property textStandardDecimalSeparator is not defined",
             ));
         }
@@ -377,8 +383,8 @@ pub(super) fn resolve_number_text(
     let nan_rep_prop_raw = store.get_property_or_inherited(PropertyKey::TextStandardNaNRep, parent);
     let text_standard_nan_rep = nan_rep_prop_raw.map(decode_dfdl_character_entities);
     if text_standard_nan_rep.as_deref().is_some_and(str::is_empty) {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::SchemaDefinition,
+        return Err(DFDLError::sde_static(
+            dfdl_types::SdeKind::InvalidPropertyValue,
             "Schema Definition Error: dfdl:textStandardNaNRep cannot be empty",
         ));
     }
@@ -392,8 +398,8 @@ pub(super) fn resolve_number_text(
         .as_deref()
         .is_some_and(str::is_empty)
     {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::SchemaDefinition,
+        return Err(DFDLError::sde_static(
+            dfdl_types::SdeKind::InvalidPropertyValue,
             "Schema Definition Error: dfdl:textStandardInfinityRep cannot be empty",
         ));
     }
@@ -458,7 +464,10 @@ pub(super) fn resolve_number_text(
                 "Schema Definition Error: Invalid value '{}' for property 'decimalSigned'. Must be 'yes' or 'no'.",
                 other
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(
+                dfdl_types::SdeKind::InvalidPropertyValue,
+                &msg,
+            ));
         }
     };
 
@@ -467,8 +476,8 @@ pub(super) fn resolve_number_text(
         "zoned" => TextNumberRep::Zoned,
         "standard" => TextNumberRep::Standard,
         other => {
-            return Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde(
+                dfdl_types::SdeKind::InvalidZonedConfig,
                 &alloc::format!(
                     "Schema Definition Error: Invalid textNumberRep property: {}",
                     other
@@ -486,8 +495,8 @@ pub(super) fn resolve_number_text(
             "asciiTandemModified" => TextZonedSignStyle::AsciiTandemModified,
             "asciiStandard" => TextZonedSignStyle::AsciiStandard,
             other => {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde(
+                    dfdl_types::SdeKind::InvalidZonedConfig,
                     &alloc::format!(
                         "Schema Definition Error: Invalid textZonedSignStyle property: {}",
                         other

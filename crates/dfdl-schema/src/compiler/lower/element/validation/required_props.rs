@@ -16,7 +16,7 @@
 //! - [DFDL 1.0 §11](https://daffodil.apache.org/docs/dfdl/#_Toc62570133) through [§16](https://daffodil.apache.org/docs/dfdl/#_Toc62570198)
 
 use dfdl_core::encoding::EncodingKind;
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::expr::{DefinedProperties, PropertyKey};
 use dfdl_core::infoset::value::DfdlSimpleType;
 use dfdl_hir::ir::{CompiledType, ResolvedProperties};
@@ -60,7 +60,10 @@ fn require(
             component_name
         )
     };
-    Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg))
+    Err(DFDLError::sde(
+        dfdl_core::SdeKind::MissingRequiredProperty,
+        &msg,
+    ))
 }
 
 /// Validates calendar-common properties applicable to both text and binary calendars (§13.11).

@@ -161,8 +161,8 @@ fn unwrap_node_target<'a>(
     loop {
         ctx.charge_work()?;
         if wrap_depth >= MAX_EVAL_DEPTH {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::ImplementationLimit,
+            return Err(DFDLError::limit_static(
+                dfdl_types::LimitKind::NestingDepth,
                 "Implementation Limit: expression evaluation depth limit exceeded",
             ));
         }
@@ -186,8 +186,8 @@ fn unwrap_node_target<'a>(
                 else_expr,
             } => {
                 if ctx.depth >= MAX_EVAL_DEPTH {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::ImplementationLimit,
+                    return Err(DFDLError::limit_static(
+                        dfdl_types::LimitKind::NestingDepth,
                         "Implementation Limit: expression evaluation depth limit exceeded",
                     ));
                 }
@@ -333,8 +333,8 @@ pub(crate) fn is_dfdlx_ns(name: &QName, ctx: &ExprContext) -> bool {
 pub fn eval_xpath_ebv(val: &DfdlValue) -> DFDLResult<bool> {
     // Delegate to `DfdlValue::try_effective_boolean_value` so infoset and expression share one rule.
     val.try_effective_boolean_value().map_err(|_| {
-        DFDLError::new_static(
-            DFDLErrorKind::SchemaDefinition,
+        DFDLError::sde_static(
+            dfdl_types::SdeKind::ExpressionSyntax,
             "Schema Definition Error: cannot compute effective boolean value (FORG0006)",
         )
     })
@@ -384,8 +384,8 @@ pub fn eval_compiled_expr(
     // Depth guard must execute before either fast-path dispatch or AST evaluation so even
     // re-entrant `BoundExprOp` entries cannot loop indefinitely.
     if ctx.depth >= MAX_EVAL_DEPTH {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::ExpressionError,
+        return Err(DFDLError::expr_static(
+            dfdl_types::ExprKind::General,
             "Expression evaluation depth limit exceeded",
         ));
     }
@@ -430,8 +430,7 @@ pub fn eval_compiled_expr(
                 } => {
                     // Bitstream lookahead is only available during parsing when a reader callback is attached.
                     let la_fn = ctx.lookahead_fn.ok_or_else(|| {
-                        DFDLError::new_static(
-                            DFDLErrorKind::SchemaDefinition,
+                        DFDLError::sde_static(dfdl_types::SdeKind::ExpressionSyntax,
                             "Schema Definition Error: dfdlx:lookAhead requires an active parse bitstream",
                         )
                     })?;
@@ -496,8 +495,8 @@ pub fn eval_compiled_expr(
     // expression error if the schema expression failed to parse at compile time (`ast == None`).
     match entry.ast {
         Some(ref ast) => eval_expr(ast, ctx),
-        None => Err(DFDLError::new_static(
-            DFDLErrorKind::ExpressionError,
+        None => Err(DFDLError::expr_static(
+            dfdl_types::ExprKind::Syntax,
             "Unparsed DFDL expression cannot be evaluated",
         )),
     }
@@ -540,8 +539,8 @@ pub fn eval_expr(ast: &ExprAst, ctx: &mut ExprContext) -> DFDLResult<DfdlValue> 
     ctx.charge_work()?;
     // Guard every recursion entry point against stack exhaustion on deeply nested expressions.
     if ctx.depth >= MAX_EVAL_DEPTH {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::ImplementationLimit,
+        return Err(DFDLError::limit_static(
+            dfdl_types::LimitKind::NestingDepth,
             "Implementation Limit: expression evaluation depth limit exceeded",
         ));
     }
@@ -654,8 +653,8 @@ fn eval_expr_ebv(
         if ctx.doc.is_some() || ctx.builder.is_some() || ctx.ovc_values.is_some() {
             // Re-check recursion budget after `unwrap_node_target` in case `if` conditions nested deeply.
             if ctx.depth >= MAX_EVAL_DEPTH {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::ImplementationLimit,
+                return Err(DFDLError::limit_static(
+                    dfdl_types::LimitKind::NestingDepth,
                     "Implementation Limit: expression evaluation depth limit exceeded",
                 ));
             }
@@ -683,8 +682,7 @@ fn eval_expr_ebv(
                                     .contains(dfdl_sir::semantic::EffectFlags::HAS_OUTPUT_VALUE_CALC)
                             })
                     {
-                        Err(DFDLError::new_static(
-                            DFDLErrorKind::Unparse,
+                        Err(DFDLError::unparse_static(dfdl_types::UnparseKind::General,
                             "Unparse Error: Forward reference to unresolved outputValueCalc element",
                         )
                         .into_suspension_retryable())
@@ -716,8 +714,7 @@ fn eval_expr_ebv(
                                         .contains(dfdl_sir::semantic::EffectFlags::HAS_OUTPUT_VALUE_CALC)
                                 })
                         {
-                            Err(DFDLError::new_static(
-                                DFDLErrorKind::Unparse,
+                            Err(DFDLError::unparse_static(dfdl_types::UnparseKind::General,
                                 "Unparse Error: Forward reference to unresolved outputValueCalc element",
                             )
                             .into_suspension_retryable())
@@ -745,8 +742,7 @@ fn eval_expr_ebv(
                                         .contains(dfdl_sir::semantic::EffectFlags::HAS_OUTPUT_VALUE_CALC)
                                 })
                         {
-                            Err(DFDLError::new_static(
-                                DFDLErrorKind::Unparse,
+                            Err(DFDLError::unparse_static(dfdl_types::UnparseKind::General,
                                 "Unparse Error: Forward reference to unresolved outputValueCalc element",
                             )
                             .into_suspension_retryable())
@@ -773,8 +769,7 @@ fn eval_expr_ebv(
                                         }
                                     ) =>
                                 {
-                                    Err(DFDLError::new_static(
-                                        DFDLErrorKind::SchemaDefinition,
+                                    Err(DFDLError::sde_static(dfdl_types::SdeKind::ExpressionSyntax,
                                         "Schema Definition Error: cannot compute effective boolean value (FORG0006)",
                                     ))
                                 }
@@ -791,8 +786,7 @@ fn eval_expr_ebv(
                 // Allow multi-node sequences only inside `fn:not` and `fn:boolean` (DFDL-23-093R2);
                 // reject query-style multi-node paths inside `if`/`and`/`or` (DFDL §18.4).
                 _ if allow_node_sequence => Ok(true),
-                _ => Err(DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
+                _ => Err(DFDLError::sde_static(dfdl_types::SdeKind::ExpressionSyntax,
                     "Schema Definition Error: Query-style path expression returning multiple nodes is not allowed in DFDL",
                 )),
             };
@@ -887,12 +881,15 @@ fn eval_expr_fn_call<'a>(
                 "Schema Definition Error: Extension function '{}' is disallowed when disallow_extensions is enabled",
                 name.local_name
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(
+                dfdl_types::SdeKind::DisallowedExtension,
+                &msg,
+            ));
         }
         // Standard `fn:trace` is explicitly unsupported in DFDL 1.0; users must use `dfdlx:trace`.
         (FnNamespace::Fn, "trace") => {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(
+                dfdl_types::SdeKind::DisallowedExtension,
                 "Schema Definition Error: Unsupported function: fn:trace",
             ));
         }
@@ -925,8 +922,8 @@ fn eval_expr_fn_call<'a>(
         (FnNamespace::Fn, "exists" | "empty") => {
             // Enforce strict 1-argument arity before inspecting the AST node.
             if args.len() != 1 {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde(
+                    dfdl_types::SdeKind::ExpressionSyntax,
                     &alloc::format!(
                         "Schema Definition Error: The fn:{} function requires 1 argument(s).",
                         name.local_name
@@ -954,8 +951,8 @@ fn eval_expr_fn_call<'a>(
         (FnNamespace::Fn, "count") => {
             // Enforce strict 1-argument arity per XPath 2.0 `fn:count($arg)`.
             if args.len() != 1 {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde(
+                    dfdl_types::SdeKind::ExpressionSyntax,
                     "Schema Definition Error: The fn:count function requires 1 argument(s).",
                 ));
             }
@@ -1037,8 +1034,8 @@ fn eval_expr_fn_call<'a>(
         (FnNamespace::Fn, "exactly-one") => {
             // Enforce strict 1-argument arity per XPath 2.0 `fn:exactly-one($arg)`.
             if args.len() != 1 {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde_static(
+                    dfdl_types::SdeKind::ExpressionSyntax,
                     "Schema Definition Error: The function fn:exactly-one requires 1 argument",
                 ));
             }
@@ -1071,7 +1068,10 @@ fn eval_expr_fn_call<'a>(
                                 "Schema Definition Error: fn:exactly-one sequence does not contain exactly one item (found {})",
                                 matches.len()
                             );
-                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                            return Err(DFDLError::sde(
+                                dfdl_types::SdeKind::ExpressionSyntax,
+                                &msg,
+                            ));
                         }
                         if let Some(&elem) = matches.first() {
                             // Populated simple element: return its typed scalar value directly.
@@ -1105,8 +1105,8 @@ fn eval_expr_fn_call<'a>(
                                                     "Expression Evaluation Error: Empty non-string element '{}' has no value",
                                                     elem_name
                                                 );
-                                                return Err(DFDLError::new(
-                                                    DFDLErrorKind::ExpressionError,
+                                                return Err(DFDLError::expr(
+                                                    dfdl_types::ExprKind::NodeHasNoValue,
                                                     &msg,
                                                 ));
                                             }
@@ -1130,8 +1130,11 @@ fn eval_expr_fn_call<'a>(
                                     "Expression Evaluation Error: Nilled element '{}' has no value",
                                     elem_name
                                 );
-                                return Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg)
-                                    .with_code(dfdl_types::error::DFDLErrorCode::NodeHasNoValue));
+                                return Err(DFDLError::expr(
+                                    dfdl_types::ExprKind::NodeHasNoValue,
+                                    &msg,
+                                )
+                                .with_code(dfdl_types::error::DFDLErrorCode::NodeHasNoValue));
                             }
                             // Complex elements (or empty complex terms) cannot yield a simple atomic value.
                             let elem_name = norm.last_step().map(|s| s.raw_target()).unwrap_or("");
@@ -1139,8 +1142,11 @@ fn eval_expr_fn_call<'a>(
                                 "Expression Evaluation Error: Complex element '{}' does not have a simple value",
                                 elem_name
                             );
-                            return Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg)
-                                .with_code(dfdl_types::error::DFDLErrorCode::NotSimpleValue));
+                            return Err(DFDLError::expr(
+                                dfdl_types::ExprKind::NotSimpleValue,
+                                &msg,
+                            )
+                            .with_code(dfdl_types::error::DFDLErrorCode::NotSimpleValue));
                         }
                     }
                 }
@@ -1164,8 +1170,8 @@ fn eval_expr_fn_call<'a>(
         (FnNamespace::Fn, "local-name") => {
             // Reject > 1 argument per XPath 2.0 `fn:local-name($arg?)`.
             if args.len() > 1 {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde_static(
+                    dfdl_types::SdeKind::ExpressionSyntax,
                     "Schema Definition Error: fn:local-name accepts at most 1 argument",
                 ));
             }
@@ -1223,8 +1229,8 @@ fn eval_expr_fn_call<'a>(
         (FnNamespace::Fn, "nilled") => {
             // XPath 2.0 F&O §2.5 requires exactly 1 argument (`fn:nilled($arg as node()?)`).
             if args.len() != 1 {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde_static(
+                    dfdl_types::SdeKind::ExpressionSyntax,
                     "Schema Definition Error: fn:nilled requires exactly 1 argument",
                 ));
             }
@@ -1271,7 +1277,7 @@ fn eval_expr_fn_call<'a>(
                     "Expression Evaluation Error: Element '{}' does not exist",
                     step_name
                 );
-                return Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg)
+                return Err(DFDLError::expr(dfdl_types::ExprKind::MissingNode, &msg)
                     .with_code(dfdl_types::error::DFDLErrorCode::MissingNode)
                     .into_suspension_retryable());
             }
@@ -1280,8 +1286,8 @@ fn eval_expr_fn_call<'a>(
         (FnNamespace::Fn, "namespace-uri") => {
             // Reject > 1 argument per XPath 2.0 `fn:namespace-uri($arg?)`.
             if args.len() > 1 {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde_static(
+                    dfdl_types::SdeKind::ExpressionSyntax,
                     "Schema Definition Error: fn:namespace-uri accepts at most 1 argument",
                 ));
             }
@@ -1294,8 +1300,8 @@ fn eval_expr_fn_call<'a>(
                         // Normalize against `current_path` while preserving self-only status.
                         Some((path.is_self_only(), normalize_fn_path(path, ctx)?))
                     } else {
-                        return Err(DFDLError::new_static(
-                            DFDLErrorKind::SchemaDefinition,
+                        return Err(DFDLError::sde_static(
+                            dfdl_types::SdeKind::ExpressionSyntax,
                             "Schema Definition Error: fn:namespace-uri argument is not an element",
                         ));
                     }
@@ -1374,8 +1380,8 @@ fn eval_expr_fn_call<'a>(
         (FnNamespace::Dfdl, "checkConstraints") => {
             // Reject > 1 argument per DFDL 1.0 §18.5.3 `dfdl:checkConstraints($arg?)`.
             if args.len() > 1 {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde_static(
+                    dfdl_types::SdeKind::InvalidFacetRestriction,
                     "Schema Definition Error: dfdl:checkConstraints requires at most 1 argument",
                 ));
             }
@@ -1391,8 +1397,7 @@ fn eval_expr_fn_call<'a>(
                     match target {
                         ExprAst::Path(path) => (Some(path), Some(target)),
                         _ => {
-                            return Err(DFDLError::new_static(
-                                    DFDLErrorKind::SchemaDefinition,
+                            return Err(DFDLError::sde_static(dfdl_types::SdeKind::ExpressionSyntax,
                                     "Schema Definition Error: dfdl:checkConstraints argument must be a path expression",
                                 ));
                         }
@@ -1423,8 +1428,7 @@ fn eval_expr_fn_call<'a>(
                         term.kind,
                         dfdl_sir::semantic::SemanticTermKind::ComplexElement { .. }
                     ) {
-                        return Err(DFDLError::new_static(
-                                DFDLErrorKind::SchemaDefinition,
+                        return Err(DFDLError::sde_static(dfdl_types::SdeKind::ExpressionSyntax,
                                 "Schema Definition Error: dfdl:checkConstraints cannot be applied to complex element",
                             ));
                     }
@@ -1477,7 +1481,7 @@ fn eval_expr_fn_call<'a>(
                         "Expression Evaluation Error: Self referencing element '{}' does not have a value",
                         elem_name
                     );
-                return Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg)
+                return Err(DFDLError::expr(dfdl_types::ExprKind::General, &msg)
                     .with_code(dfdl_types::error::DFDLErrorCode::NodeHasNoValue)
                     .into_suspension_retryable());
             };
@@ -1508,8 +1512,7 @@ fn eval_expr_fn_call<'a>(
                                     dfdl_sir::semantic::SemanticTermKind::ComplexElement { .. }
                                 )
                             }) {
-                                return Err(DFDLError::new(
-                                        DFDLErrorKind::SchemaDefinition,
+                                return Err(DFDLError::sde(dfdl_types::SdeKind::ExpressionSyntax,
                                         &alloc::format!(
                                             "Schema Definition Error: dfdl:{} cannot be applied to complex element",
                                             name.local_name
@@ -1784,5 +1787,5 @@ fn lookup_variable(name: &QName, ctx: &mut ExprContext) -> DFDLResult<DfdlValue>
     // No matching variable binding or standard DFDL variable found; report SDE.
     // Include the local name in the diagnostic to aid schema debugging.
     let msg = format!("Undefined expression variable: '${}'", name.local_name);
-    Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg))
+    Err(DFDLError::sde(dfdl_types::SdeKind::ExpressionSyntax, &msg))
 }

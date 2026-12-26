@@ -48,7 +48,7 @@ use core::fmt;
 use super::ExprContext;
 use dfdl_core::expr::fn_signatures::format_arity_error;
 use dfdl_infoset::value::DfdlValue;
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::error::{DFDLError, DFDLResult};
 use dfdl_types::types::QName;
 
 /// Trait for an individual user-defined DFDL expression function.
@@ -378,7 +378,7 @@ fn check_registered_arity(
                 name.local_name.clone()
             };
             let msg = format_arity_error(&display, min_args, max_args);
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(dfdl_types::SdeKind::ExpressionSyntax, &msg));
         }
     }
     Ok(())

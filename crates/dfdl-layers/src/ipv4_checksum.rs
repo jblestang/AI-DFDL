@@ -33,7 +33,7 @@
 extern crate alloc;
 use alloc::vec::Vec;
 
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::expr::variables::VariableMap;
 use dfdl_core::infoset::value::DfdlValue;
 use dfdl_core::kernel::layer::{Layer, LayerParseContext, LayerParseInput, LayerUnparseContext};
@@ -239,8 +239,8 @@ impl Layer for IPv4ChecksumLayer {
     ) -> DFDLResult<LayerParseInput> {
         // Fail with a DFDL parse error if fewer than 20 bytes remain for the base header.
         if raw_bytes.len() < 20 {
-            return Err(DFDLError::new(
-                DFDLErrorKind::Parse,
+            return Err(DFDLError::parse(
+                dfdl_core::ParseKind::LayerError,
                 "Parse Error: Insufficient data for IPv4 layer (expected 20 bytes)",
             ));
         }
@@ -291,7 +291,7 @@ impl Layer for IPv4ChecksumLayer {
                 "Unparse Error: IPv4Checksum layer requires at least 20 bytes, got {}",
                 buffer.len()
             );
-            return Err(DFDLError::new(DFDLErrorKind::Unparse, &msg));
+            return Err(DFDLError::unparse(dfdl_core::UnparseKind::LayerError, &msg));
         }
         // Calculate the checksum from the 20-byte header (bytes 10..12 are ignored) and store it.
         let chk = compute_ipv4_checksum(buffer.get(..20).unwrap_or(&[]));
@@ -314,6 +314,7 @@ impl Layer for IPv4ChecksumLayer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dfdl_core::error::DFDLErrorKind;
     use dfdl_core::infoset::value::DfdlSimpleType;
 
     /// Verifies that `IPv4ChecksumLayer::parse_wrap` binds the computed checksum

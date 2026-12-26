@@ -60,7 +60,7 @@ use crate::common::SimpleTypeFacets;
 use crate::types::{FailureType, NodeId, TestKind};
 use dfdl_core::pattern::DfdlRegex;
 use dfdl_infoset::{DfdlSimpleType, DfdlValue};
-use dfdl_types::error::{DFDLError, DFDLErrorKind};
+use dfdl_types::error::DFDLError;
 use dfdl_types::types::QName;
 
 /// Diagnostic severity policy for validation constraint failures.
@@ -749,7 +749,11 @@ pub fn push_facet_validation_errors_with(
             qname
         );
         // Track allocation failures without panicking on bounded or OOM environments.
-        if dfdl_core::util::try_push(out, DFDLError::new(DFDLErrorKind::Validation, &msg)).is_err()
+        if dfdl_core::util::try_push(
+            out,
+            DFDLError::validation(dfdl_types::ValidationKind::General, &msg),
+        )
+        .is_err()
         {
             dropped = dropped.saturating_add(1);
         }
@@ -760,8 +764,8 @@ pub fn push_facet_validation_errors_with(
         return Ok(0);
     };
     let val_disp = alloc::format!("{}", val);
-    // Collect every failing facet while propagating fatal regex VM limit aborts.
-    for detail in facets.try_validate_value_all(val)? {
+    // Collect every failing facet with its structured subtype while propagating fatal regex VM limit aborts.
+    for (vkind, detail) in facets.try_validate_value_all_typed(val)? {
         let msg = match byte_pos {
             Some(bp) => alloc::format!(
                 "Validation Error: element '{}' {} (Value '{}' of element '{}' is not valid) (at byte {})",
@@ -772,8 +776,7 @@ pub fn push_facet_validation_errors_with(
                 qname, detail, val_disp, qname
             ),
         };
-        if dfdl_core::util::try_push(out, DFDLError::new(DFDLErrorKind::Validation, &msg)).is_err()
-        {
+        if dfdl_core::util::try_push(out, DFDLError::validation(vkind, &msg)).is_err() {
             dropped = dropped.saturating_add(1);
         }
     }
@@ -834,7 +837,11 @@ pub fn push_fixed_value_validation_error_with(
         ),
     };
     // Return `false` only if pushing the diagnostic into `out` failed due to allocation limits.
-    dfdl_core::util::try_push(out, DFDLError::new(DFDLErrorKind::Validation, &msg)).is_ok()
+    dfdl_core::util::try_push(
+        out,
+        DFDLError::validation(dfdl_types::ValidationKind::FixedValue, &msg),
+    )
+    .is_ok()
 }
 
 /// Precomputed statement presence and point-of-uncertainty classification for a schema term.

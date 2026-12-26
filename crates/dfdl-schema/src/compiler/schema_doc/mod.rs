@@ -59,7 +59,7 @@ mod types;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::types::{QName, SourceLocation};
 use dfdl_hir::properties::PropertyStore;
 use dfdl_xml::{XmlEvent, XmlReader};
@@ -135,8 +135,8 @@ impl SchemaCompiler<'_> {
         {
             // Reject any value outside the two XML Schema boolean-style tokens.
             if !matches!(form_def, "qualified" | "unqualified") {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde(
+                    dfdl_core::SdeKind::MalformedSchemaXml,
                     &alloc::format!(
                         "Schema Definition Error: Invalid elementFormDefault value '{}'",
                         form_def
@@ -249,7 +249,7 @@ impl SchemaCompiler<'_> {
                     "Schema Definition Error: More than one definition for name: {}",
                     elem.name.local_name
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(dfdl_core::SdeKind::General, &msg));
             }
             // Allow a concrete element definition to replace an earlier `ref` entry;
             // if the incoming node is itself a `ref`, retain the existing slot.
@@ -312,8 +312,7 @@ impl SchemaCompiler<'_> {
             a.name.prefix.is_none()
                 && matches!(a.name.local_name, "minOccurs" | "maxOccurs" | "ref")
         }) {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidPropertyValue,
                 "Schema Definition Error: 'minOccurs', 'maxOccurs', and 'ref' are not allowed on a global xs:group definition",
             ));
         }
@@ -324,15 +323,15 @@ impl SchemaCompiler<'_> {
             .map(|a| a.value.trim())
             .filter(|n| !n.is_empty())
         else {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(
+                dfdl_core::SdeKind::InvalidPropertyValue,
                 "Schema Definition Error: Top-level xs:group requires a 'name' attribute",
             ));
         };
         // Enforce XML Schema `xs:NCName` lexical constraints on `name`.
         if !crate::annotation::is_valid_xml_ncname(group_name) {
-            return Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde(
+                dfdl_core::SdeKind::MalformedSchemaXml,
                 &alloc::format!(
                     "Schema Definition Error: Invalid NCName '{}' for xs:group/@name",
                     group_name
@@ -351,7 +350,10 @@ impl SchemaCompiler<'_> {
                 "Schema Definition Error: More than one definition for name: {}",
                 group_name
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(
+                dfdl_core::SdeKind::InvalidPropertyValue,
+                &msg,
+            ));
         }
         // Parse the inner `<xs:sequence>` or `<xs:choice>` content of the group.
         let seq = self.parse_group_definition(
@@ -403,8 +405,7 @@ impl SchemaCompiler<'_> {
     ) -> DFDLResult<()> {
         // Enforce DFDL-7-015R: at most one `<dfdl:format>` annotation on `<xs:schema>`.
         if schema.has_schema_format {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(dfdl_core::SdeKind::MalformedSchemaXml,
                 "Schema Definition Error: At most one dfdl:format annotation is allowed on xs:schema (DFDL-7-015R)",
             ));
         }
@@ -836,7 +837,7 @@ impl SchemaCompiler<'_> {
                                 local
                             )
                         };
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        return Err(DFDLError::sde(dfdl_core::SdeKind::General, &msg));
                     }
                     // Classify tag namespace after `schema.xsd_prefixes` is populated by root attrs.
                     let is_xsd = super::is_xsd_element_name(&name, &schema.xsd_prefixes);
@@ -892,8 +893,7 @@ impl SchemaCompiler<'_> {
                             == crate::compiler::MissingPropertyPolicy::StrictDfdl10
                     {
                         // GFD.240 §6.2: top-level DFDL annotations must be wrapped in `<xs:annotation><xs:appinfo>` (`AUD-15`).
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::SchemaDefinition,
+                        return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidPropertyValue,
                             &alloc::format!(
                                 "Schema Definition Error: Bare <dfdl:{local}> directly under <xs:schema> must be inside <xs:annotation><xs:appinfo> (GFD.240 §6.2)"
                             ),
@@ -910,8 +910,8 @@ impl SchemaCompiler<'_> {
                         )?;
                     } else if in_schema && is_dfdl && local == "setVariable" {
                         // `dfdl:setVariable` is only valid on schema components, not `<xs:schema>`.
-                        return Err(DFDLError::new_static(
-                            DFDLErrorKind::SchemaDefinition,
+                        return Err(DFDLError::sde_static(
+                            dfdl_core::SdeKind::InvalidAnnotationPlacement,
                             "Schema Definition Error: dfdl:setVariable is not allowed on xs:schema",
                         ));
                     } else if in_schema && is_dfdl && local == "format" {
@@ -982,8 +982,7 @@ impl SchemaCompiler<'_> {
                         )
                     {
                         // Reject XML Schema constructs explicitly excluded by the DFDL 1.0 subset.
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::SchemaDefinition,
+                        return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidPropertyValue,
                             &alloc::format!(
                                 "Schema Definition Error: XML Schema construct 'xs:{}' is not supported in DFDL",
                                 local
@@ -993,8 +992,7 @@ impl SchemaCompiler<'_> {
                         // Catch-all rejection for unsupported top-level `xs:*` (e.g. `xs:key`, `xs:unique`)
                         // and illegal top-level `dfdl:*` elements (e.g. `dfdl:assert`) (`AUD-H06`).
                         let ns_label = if is_dfdl { "dfdl" } else { "xs" };
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::SchemaDefinition,
+                        return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidPropertyValue,
                             &alloc::format!(
                                 "Schema Definition Error: Element '{}:{}' is not allowed directly under <xs:schema>",
                                 ns_label,
@@ -1015,7 +1013,7 @@ impl SchemaCompiler<'_> {
         // Surface aggregated validation errors when finishing the root schema document.
         if base_location.is_none() && !schema.validation_errors.is_empty() {
             let combined = schema.validation_errors.join("\n");
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &combined));
+            return Err(DFDLError::sde(dfdl_core::SdeKind::General, &combined));
         }
         // Populate O(1) secondary lookup indices across all parsed schema definitions.
         schema.rebuild_indices();

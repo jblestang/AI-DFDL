@@ -85,7 +85,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::types::QName;
 use dfdl_hir::properties::PropertyStore;
 use dfdl_xml::{Attribute, XmlEvent, XmlReader};
@@ -156,8 +156,8 @@ fn resolve_ref_qname_strict(
         });
         // Reject undeclared prefixes immediately instead of silently treating them as local.
         let Some(uri) = uri_opt else {
-            return Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde(
+                dfdl_core::SdeKind::General,
                 &alloc::format!(
                     "Schema Definition Error: Undeclared namespace prefix '{}' in {} '{}'",
                     p,
@@ -271,8 +271,7 @@ impl SchemaCompiler<'_> {
                         // Inner `<xs:group ref="...">` tags inside `<xs:sequence>` or `<xs:choice>` are
                         // consumed by `parse_sequence_node`/`parse_choice_node` and never reach here.
                         if depth == 1 && super::is_xsd_element_name(&name, xsd_prefixes) {
-                            return Err(DFDLError::new_static(
-                                DFDLErrorKind::SchemaDefinition,
+                            return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidPropertyValue,
                                 "Schema Definition Error: Global xs:group definition cannot contain a direct xs:group child",
                             ));
                         }
@@ -316,8 +315,7 @@ impl SchemaCompiler<'_> {
                         )
                     {
                         // DFDL §5.2 excludes unordered XSD `all`, wildcards, and attribute constructs.
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::SchemaDefinition,
+                        return Err(DFDLError::sde(dfdl_core::SdeKind::MalformedSchemaXml,
                             &alloc::format!(
                                 "Schema Definition Error: XML Schema construct 'xs:{}' is not supported in DFDL",
                                 local
@@ -326,8 +324,7 @@ impl SchemaCompiler<'_> {
                     } else if local == "sequence" {
                         // Enforce the XSD/DFDL constraint of a single top-level model group.
                         if model_group_count > 0 {
-                            return Err(DFDLError::new_static(
-                                DFDLErrorKind::SchemaDefinition,
+                            return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidPropertyValue,
                                 "Schema Definition Error: Global xs:group definition must contain exactly one model group (xs:sequence or xs:choice)",
                             ));
                         }
@@ -343,8 +340,7 @@ impl SchemaCompiler<'_> {
                         // Per DFDL §14.5, a named group's top-level sequence cannot itself be a
                         // `hiddenGroupRef`.
                         if seq.properties.get_property("hiddenGroupRef").is_some() {
-                            return Err(DFDLError::new_static(
-                                DFDLErrorKind::SchemaDefinition,
+                            return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidPropertyValue,
                                 "Schema Definition Error: The model group of a group definition cannot be a sequence with dfdl:hiddenGroupRef",
                             ));
                         }
@@ -353,8 +349,7 @@ impl SchemaCompiler<'_> {
                     } else if local == "choice" {
                         // Enforce the XSD/DFDL constraint of a single top-level model group.
                         if model_group_count > 0 {
-                            return Err(DFDLError::new_static(
-                                DFDLErrorKind::SchemaDefinition,
+                            return Err(DFDLError::sde_static(dfdl_core::SdeKind::General,
                                 "Schema Definition Error: Global xs:group definition must contain exactly one model group (xs:sequence or xs:choice)",
                             ));
                         }
@@ -385,8 +380,7 @@ impl SchemaCompiler<'_> {
         }
         // Reject empty `<xs:group>` definitions lacking any sequence or choice.
         if model_group_count == 0 {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidPropertyValue,
                 "Schema Definition Error: Global xs:group definition cannot be empty; expected xs:sequence or xs:choice",
             ));
         }
@@ -479,8 +473,8 @@ impl SchemaCompiler<'_> {
         {
             // Empty QName strings are invalid for `hiddenGroupRef`.
             if hgr.trim().is_empty() {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde_static(
+                    dfdl_core::SdeKind::InvalidPropertyValue,
                     "Schema Definition Error: Cannot be empty string QName for hiddenGroupRef",
                 ));
             }
@@ -526,8 +520,7 @@ impl SchemaCompiler<'_> {
                         )
                     {
                         // Reject unsupported XML Schema constructs within a sequence per DFDL §5.2.
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::SchemaDefinition,
+                        return Err(DFDLError::sde(dfdl_core::SdeKind::MalformedSchemaXml,
                             &alloc::format!(
                                 "Schema Definition Error: XML Schema construct 'xs:{}' is not supported in DFDL",
                                 local
@@ -559,8 +552,7 @@ impl SchemaCompiler<'_> {
                         )
                     {
                         // Guard against unsupported XSD constructs if reached after group branches.
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::SchemaDefinition,
+                        return Err(DFDLError::sde(dfdl_core::SdeKind::MalformedSchemaXml,
                             &alloc::format!(
                                 "Schema Definition Error: XML Schema construct 'xs:{}' is not supported in DFDL",
                                 local
@@ -612,7 +604,10 @@ impl SchemaCompiler<'_> {
                             "Schema Definition Error: Bare <dfdl:{}> is not allowed directly under <xs:sequence>; wrap it in <xs:annotation><xs:appinfo>",
                             local
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        return Err(DFDLError::sde(
+                            dfdl_core::SdeKind::InvalidPropertyValue,
+                            &msg,
+                        ));
                     }
                 }
                 // Stop once the balancing `</xs:sequence>` closes this model group.
@@ -629,15 +624,14 @@ impl SchemaCompiler<'_> {
                 let hg_trimmed = hg_val.trim();
                 // Reject whitespace-only or empty QName strings.
                 if hg_trimmed.is_empty() {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde_static(
+                        dfdl_core::SdeKind::EmptyNonEmptyStringLiteral,
                         "Schema Definition Error: Cannot be empty string QName for hiddenGroupRef",
                     ));
                 }
                 // A sequence carrying `hiddenGroupRef` must not contain explicit child terms.
                 if !members.is_empty() {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde_static(dfdl_core::SdeKind::IncompatiblePropertyForType,
                         "Schema Definition Error: A sequence with hiddenGroupRef cannot have children",
                     ));
                 }
@@ -668,8 +662,7 @@ impl SchemaCompiler<'_> {
                 || seq_props.get_property("discriminator").is_some()
                 || seq_props.get_property("dfdl:discriminator").is_some()
             {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde_static(dfdl_core::SdeKind::IncompatiblePropertyForType,
                     "Schema Definition Error: A sequence with dfdl:hiddenGroupRef cannot have DFDL statements (assert/discriminator/setVariable/newVariableInstance)",
                 ));
             }
@@ -691,16 +684,16 @@ impl SchemaCompiler<'_> {
         // Attribute-form `hiddenGroupRef` already pushed 1 synthetic `GroupRef`; any additional
         // parsed child term makes `members.len() > 1`, which violates DFDL §14.5.
         if seq_props.get_property("hiddenGroupRef").is_some() && members.len() > 1 {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(
+                dfdl_core::SdeKind::IncompatiblePropertyForType,
                 "Schema Definition Error: A sequence with hiddenGroupRef cannot have children",
             ));
         }
 
         // Per DFDL §14.3, an unordered sequence must have at least one member.
         if seq_props.get_property("sequenceKind") == Some("unordered") && members.is_empty() {
-            return Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde(
+                dfdl_core::SdeKind::IncompatiblePropertyForType,
                 "Schema Definition Error: Unordered sequences must not be empty",
             ));
         }
@@ -805,8 +798,7 @@ impl SchemaCompiler<'_> {
                         )
                     {
                         // Reject unsupported XML Schema constructs within `<xs:choice>` per DFDL §5.2.
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::SchemaDefinition,
+                        return Err(DFDLError::sde(dfdl_core::SdeKind::MalformedSchemaXml,
                             &alloc::format!(
                                 "Schema Definition Error: XML Schema construct 'xs:{}' is not supported in DFDL",
                                 local
@@ -838,8 +830,7 @@ impl SchemaCompiler<'_> {
                         )
                     {
                         // Guard against unsupported XSD constructs after group branch checks.
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::SchemaDefinition,
+                        return Err(DFDLError::sde(dfdl_core::SdeKind::MalformedSchemaXml,
                             &alloc::format!(
                                 "Schema Definition Error: XML Schema construct 'xs:{}' is not supported in DFDL",
                                 local
@@ -888,7 +879,10 @@ impl SchemaCompiler<'_> {
                             "Schema Definition Error: Bare <dfdl:{}> is not allowed directly under <xs:choice>; wrap it in <xs:annotation><xs:appinfo>",
                             local
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        return Err(DFDLError::sde(
+                            dfdl_core::SdeKind::InvalidPropertyValue,
+                            &msg,
+                        ));
                     }
                 }
                 // Stop once the balancing `</xs:choice>` closes this model group.
@@ -963,8 +957,7 @@ impl SchemaCompiler<'_> {
                 && (loc == "minOccurs" || loc == "maxOccurs")
                 && attr.value.trim() != "1"
             {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidAnnotationPlacement,
                     &alloc::format!(
                         "Schema Definition Error: Attribute '{}=\"{}\"' is not allowed on xs:group reference (only '1' is permitted per DFDL §5.1)",
                         loc,
@@ -981,8 +974,8 @@ impl SchemaCompiler<'_> {
             .find(|a| a.name.local_name == "ref")
             .map(|a| &a.value[..])
             .ok_or_else(|| {
-                DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
+                DFDLError::sde_static(
+                    dfdl_core::SdeKind::General,
                     "Schema Definition Error: xs:group reference must have a 'ref' attribute",
                 )
             })?;
@@ -1085,8 +1078,7 @@ impl SchemaCompiler<'_> {
     pub(crate) fn validate_choice_branches(options: &[XsdTerm]) -> DFDLResult<()> {
         // Per DFDL §15, an `<xs:choice>` with zero branches is a schema definition error.
         if options.is_empty() {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(dfdl_core::SdeKind::General,
                 "Schema Definition Error: A choice element must contain one or more branches (DFDL Section 15)",
             ));
         }
@@ -1104,8 +1096,7 @@ impl SchemaCompiler<'_> {
             // Per DFDL §15.1, `dfdl:inputValueCalc` is disallowed on all direct choice branches
             // (elements, sequences, nested choices, and group references).
             if opt_props.get_property("inputValueCalc").is_some() {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde(dfdl_core::SdeKind::IncompatiblePropertyForType,
                     &alloc::format!(
                         "Schema Definition Error: Branch of choice '{}' cannot have the dfdl:inputValueCalc property (DFDL §15.1)",
                         opt_name
@@ -1117,8 +1108,7 @@ impl SchemaCompiler<'_> {
             if let XsdTerm::Element(elem) = opt {
                 // Direct choice branch elements cannot be optional (`minOccurs="0"`).
                 if elem.min_occurs == 0 {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidPropertyValue,
                         &alloc::format!(
                             "Schema Definition Error: Branch of choice '{}' must be non-optional (minOccurs must not be 0)",
                             elem.name.local_name
@@ -1128,8 +1118,7 @@ impl SchemaCompiler<'_> {
                 // Arrays (`maxOccurs != Some(1)`, covering both finite `> 1` and `None` /
                 // `"unbounded"`) inside a choice cannot rely on a default value (DFDL §15.1.4).
                 if elem.default_value.is_some() && elem.max_occurs != Some(1) {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidPropertyValue,
                         &alloc::format!(
                             "Schema Definition Error: (subset) Default value on array choice branch '{}' is not implemented (DFDL §15.1.4: An array element cannot be defaultable for a choice)",
                             elem.name.local_name
@@ -1142,8 +1131,7 @@ impl SchemaCompiler<'_> {
                     elem.name.namespace.as_deref(),
                     elem.name.local_name.as_str(),
                 )) {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde(dfdl_core::SdeKind::General,
                         &alloc::format!(
                             "Schema Definition Error: Unique Particle Attribution violation: element '{}' appears more than once as branch of choice",
                             elem.name.local_name
@@ -1395,7 +1383,10 @@ impl SchemaCompiler<'_> {
                                 "Schema Definition Error: Hidden group circular reference detected on group '{}'",
                                 g_qname.local_name
                             );
-                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                            return Err(DFDLError::sde(
+                                dfdl_core::SdeKind::CircularReference,
+                                &msg,
+                            ));
                         }
                         // Match target group by exact `(namespace, local_name)` so distinct
                         // namespaces with identical local names do not collide, then recurse.
@@ -1505,7 +1496,10 @@ impl SchemaCompiler<'_> {
                                     "Schema Definition Error: Element '{}' in hidden choice must be defaultable or define dfdl:outputValueCalc (cannot be optional without dfdl:outputValueCalc)",
                                     first_name
                                 );
-                                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                                return Err(DFDLError::sde(
+                                    dfdl_core::SdeKind::InvalidPropertyValue,
+                                    &msg,
+                                ));
                             }
                         }
                         // Resolve named complex types by local name and validate their model group.
@@ -1552,8 +1546,8 @@ impl SchemaCompiler<'_> {
                                                 "Schema Definition Error: Element '{}' in hidden choice must be defaultable or define dfdl:outputValueCalc (cannot be optional without dfdl:outputValueCalc)",
                                                 first_name
                                             );
-                                            return Err(DFDLError::new(
-                                                DFDLErrorKind::SchemaDefinition,
+                                            return Err(DFDLError::sde(
+                                                dfdl_core::SdeKind::InvalidPropertyValue,
                                                 &msg,
                                             ));
                                         }
@@ -1596,7 +1590,10 @@ impl SchemaCompiler<'_> {
                                     "Schema Definition Error: Element(s) of hidden group must define dfdl:outputValueCalc, be defaultable, or be optional (Element '{}' in {} must be defaultable or define dfdl:outputValueCalc)",
                                     elem.name.local_name, group_kind
                                 );
-                                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                                return Err(DFDLError::sde(
+                                    dfdl_core::SdeKind::InvalidPropertyValue,
+                                    &msg,
+                                ));
                             }
                         }
                     }
@@ -1634,7 +1631,10 @@ impl SchemaCompiler<'_> {
                             "Schema Definition Error: Element '{}' in hidden choice must be defaultable or define dfdl:outputValueCalc (cannot be optional without dfdl:outputValueCalc)",
                             first_name
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        return Err(DFDLError::sde(
+                            dfdl_core::SdeKind::InvalidPropertyValue,
+                            &msg,
+                        ));
                     }
                 }
                 // Follow transitive group references inside the hidden group; unresolved names

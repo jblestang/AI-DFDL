@@ -41,7 +41,7 @@ use alloc::vec::Vec;
 
 use crate::events::{InfosetEvent, InfosetSource};
 use crate::state::ElementState;
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::error::{DFDLError, DFDLResult};
 use dfdl_types::util::try_push;
 
 use super::{InfosetDocument, InfosetElement, InfosetNode};
@@ -77,8 +77,8 @@ enum FlattenFrame<'a> {
 fn try_enqueue_event(queue: &mut VecDeque<InfosetEvent>, event: InfosetEvent) -> DFDLResult<()> {
     // Enforce panic-free growth: reserve one slot before pushing to the deque.
     queue.try_reserve(1).map_err(|_| {
-        DFDLError::new(
-            DFDLErrorKind::ImplementationLimit,
+        DFDLError::limit(
+            dfdl_types::LimitKind::OutOfMemory,
             "Out of memory buffering InfosetEvent",
         )
     })?;

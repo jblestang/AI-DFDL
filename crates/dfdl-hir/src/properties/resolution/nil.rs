@@ -35,7 +35,7 @@ pub use dfdl_core::expr::properties::{
 use alloc::string::String;
 
 use crate::ir::{DfdlProp, NilKind, NilValueDelimiterPolicy};
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::error::{DFDLError, DFDLResult};
 
 use super::super::keys::PropertyKey;
 use super::super::store::PropertyStore;
@@ -103,7 +103,10 @@ pub(super) fn resolve_nil(
                 "Schema Definition Error: Invalid value '{}' for property 'nilKind'. Must be 'literalValue', 'literalCharacter', or 'logicalValue'.",
                 other
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(
+                dfdl_types::SdeKind::InvalidPropertyValue,
+                &msg,
+            ));
         }
     };
 
@@ -119,8 +122,7 @@ pub(super) fn resolve_nil(
         if nil_kind == NilKind::LiteralValue
             && nil_value.as_deref().is_some_and(|s| s.trim().is_empty())
         {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(dfdl_types::SdeKind::EmptyNonEmptyStringLiteral,
                 "Schema Definition Error: nilValue cannot be empty string (DFDL-06-036R). When empty string is desired, %ES; must be used.",
             ));
         }
@@ -148,7 +150,10 @@ pub(super) fn resolve_nil(
                 "Schema Definition Error: Invalid value '{}' for property 'nilValueDelimiterPolicy'. Must be 'both', 'initiator', 'terminator', or 'none'.",
                 other
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(
+                dfdl_types::SdeKind::InvalidPropertyValue,
+                &msg,
+            ));
         }
     };
 
@@ -161,7 +166,10 @@ pub(super) fn resolve_nil(
                 "Schema Definition Error: Invalid value '{}' for property 'useNilForDefault'. Must be 'yes' or 'no'.",
                 other
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(
+                dfdl_types::SdeKind::InvalidPropertyValue,
+                &msg,
+            ));
         }
     };
 

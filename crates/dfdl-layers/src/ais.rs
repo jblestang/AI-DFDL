@@ -28,7 +28,7 @@
 extern crate alloc;
 use alloc::vec::Vec;
 
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::kernel::layer::{Layer, LayerParseContext, LayerParseInput, LayerUnparseContext};
 
 /// Maximum AIS armored payload input size accepted before decoding (`AUD-H22`).
@@ -62,8 +62,8 @@ const MAX_AIS_INPUT_BYTES: usize = 64 * 1024 * 1024;
 /// - [Apache Daffodil Layers](https://daffodil.apache.org/layers/)
 pub fn dearmor_ais_payload_with_bits(raw_bytes: &[u8]) -> DFDLResult<(Vec<u8>, usize)> {
     if raw_bytes.len() > MAX_AIS_INPUT_BYTES {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::ImplementationLimit,
+        return Err(DFDLError::limit_static(
+            dfdl_core::LimitKind::LayerBufferLen,
             "Implementation Limit: AIS armored payload exceeds maximum allowed size",
         ));
     }
@@ -72,8 +72,8 @@ pub fn dearmor_ais_payload_with_bits(raw_bytes: &[u8]) -> DFDLResult<(Vec<u8>, u
     let mut out = Vec::new();
     // Guard against unbounded allocation on oversized armored inputs.
     out.try_reserve_exact(out_cap).map_err(|_| {
-        DFDLError::new_static(
-            DFDLErrorKind::ImplementationLimit,
+        DFDLError::limit_static(
+            dfdl_core::LimitKind::OutOfMemory,
             "Implementation Limit: Memory allocation failed decoding AIS payload armor",
         )
     })?;
@@ -87,8 +87,8 @@ pub fn dearmor_ais_payload_with_bits(raw_bytes: &[u8]) -> DFDLResult<(Vec<u8>, u
             0x30..=0x57 => c.saturating_sub(48),
             0x60..=0x77 => c.saturating_sub(56),
             _ => {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::Parse,
+                return Err(DFDLError::parse_static(
+                    dfdl_core::ParseKind::LayerError,
                     "Parse Error: Invalid character in AIS 6-bit armored payload",
                 ));
             }
@@ -173,8 +173,8 @@ pub fn armor_ais_payload_bits(bytes: &[u8], bit_len: usize) -> DFDLResult<Vec<u8
     let mut out = Vec::new();
     // Pre-allocate exact target character count, failing cleanly on OOM.
     out.try_reserve_exact(target_chars).map_err(|_| {
-        DFDLError::new_static(
-            DFDLErrorKind::ImplementationLimit,
+        DFDLError::limit_static(
+            dfdl_core::LimitKind::OutOfMemory,
             "Implementation Limit: Memory allocation failed encoding AIS payload armor",
         )
     })?;

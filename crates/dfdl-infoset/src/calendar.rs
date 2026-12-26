@@ -730,8 +730,8 @@ impl CalendarDate {
     fn try_box_str(s: &str) -> dfdl_types::error::DFDLResult<Box<str>> {
         let mut out = String::new();
         out.try_reserve(s.len()).map_err(|_| {
-            dfdl_types::error::DFDLError::new_static(
-                dfdl_types::error::DFDLErrorKind::ImplementationLimit,
+            dfdl_types::error::DFDLError::limit_static(
+                dfdl_types::LimitKind::OutOfMemory,
                 "Out of memory storing raw calendar value",
             )
         })?;

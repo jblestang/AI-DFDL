@@ -43,7 +43,7 @@
 extern crate alloc;
 
 use dfdl_infoset::value::DfdlValue;
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::error::{DFDLError, DFDLResult};
 
 /// Best-effort conversion of a `DfdlValue` to a signed 64-bit integer (`i64`).
 ///
@@ -156,7 +156,10 @@ pub(crate) fn validate_bitwise_operand(val: &DfdlValue, fn_name: &str) -> DFDLRe
                 "Schema Definition Error: Arguments to dfdlx:{} must be xs:unsignedLong or xs:long or a subtype of those",
                 fn_name
             );
-            Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg))
+            Err(DFDLError::sde(
+                dfdl_types::SdeKind::IncompatiblePropertyForType,
+                &msg,
+            ))
         }
     }
 }
@@ -1182,8 +1185,8 @@ pub(crate) fn extract_date_str_in<'a>(
         // Accept `Date` only when `target_kind == "Date"`.
         DfdlValue::Date(cal) => {
             if target_kind != "Date" {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde(
+                    dfdl_types::SdeKind::ExpressionSyntax,
                     &alloc::format!(
                         "Schema Definition Error: Date cannot be converted to {}",
                         target_kind
@@ -1195,8 +1198,8 @@ pub(crate) fn extract_date_str_in<'a>(
         // Accept `DateTime` only when `target_kind == "DateTime"`.
         DfdlValue::DateTime(cal) => {
             if target_kind != "DateTime" {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde(
+                    dfdl_types::SdeKind::ExpressionSyntax,
                     &alloc::format!(
                         "Schema Definition Error: DateTime cannot be converted to {}",
                         target_kind
@@ -1208,8 +1211,8 @@ pub(crate) fn extract_date_str_in<'a>(
         // Accept `Time` only when `target_kind == "Time"`.
         DfdlValue::Time(cal) => {
             if target_kind != "Time" {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde(
+                    dfdl_types::SdeKind::ExpressionSyntax,
                     &alloc::format!(
                         "Schema Definition Error: Time cannot be converted to {}",
                         target_kind
@@ -1219,16 +1222,16 @@ pub(crate) fn extract_date_str_in<'a>(
             Ok(cal.as_str_in(buf))
         }
         // Reject raw strings explicitly per DFDL/XPath calendar type rules (no implicit string cast).
-        DfdlValue::String(_) => Err(DFDLError::new(
-            DFDLErrorKind::SchemaDefinition,
+        DfdlValue::String(_) => Err(DFDLError::sde(
+            dfdl_types::SdeKind::InvalidCalendarConfig,
             &alloc::format!(
                 "Schema Definition Error: String cannot be converted to {}",
                 target_kind
             ),
         )),
         // Reject all other value types with a descriptive `SchemaDefinition` error.
-        other => Err(DFDLError::new(
-            DFDLErrorKind::SchemaDefinition,
+        other => Err(DFDLError::sde(
+            dfdl_types::SdeKind::ExpressionSyntax,
             &alloc::format!(
                 "Schema Definition Error: cannot convert {} to {}",
                 other.type_name(),

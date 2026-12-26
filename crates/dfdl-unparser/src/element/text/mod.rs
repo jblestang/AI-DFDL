@@ -127,7 +127,7 @@ use alloc::string::String;
 
 use crate::element::validation::validate_text_number_rounding_sir;
 use crate::UnparserEngine;
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::infoset::value::DfdlValue;
 use dfdl_sir::semantic::{CalendarPlan, ExprOrigin, SemanticTerm};
 use dfdl_sir::types::{LengthKind, LengthUnits, TextNumberCheckPolicy, TextNumberRep};
@@ -308,8 +308,7 @@ impl<'a> UnparserEngine<'a> {
                     && text_number_rep != TextNumberRep::Zoned =>
             {
                 // Report schema definition error when binary float/double encounters non-decimal base.
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidZonedConfig,
                     &alloc::format!(
                         "Schema Definition Error: dfdl:textStandardBase=\"{}\" is not allowed for floating-point values",
                         text_standard_base
@@ -347,8 +346,7 @@ impl<'a> UnparserEngine<'a> {
                 if let Some(n) = val.as_i128() {
                     // DFDL §13.6: Non-base-10 text representations do not permit negative values.
                     if n < 0 {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::Unparse,
+                        return Err(DFDLError::unparse(dfdl_core::UnparseKind::ValueOutOfRange,
                             &alloc::format!(
                                 "Unparse Error: Unable to unparse negative value {} when textStandardBase=\"{}\"",
                                 n,
@@ -378,8 +376,7 @@ impl<'a> UnparserEngine<'a> {
                             || !ni.bytes().all(|b| b == b'0')
                             || !nf.bytes().all(|b| b == b'0')
                         {
-                            return Err(DFDLError::new(
-                                DFDLErrorKind::Unparse,
+                            return Err(DFDLError::unparse(dfdl_core::UnparseKind::ConversionFailed,
                                 &alloc::format!(
                                     "Unparse Error: Unable to unparse negative value {} when textStandardBase=\"{}\"",
                                     trimmed,
@@ -397,8 +394,7 @@ impl<'a> UnparserEngine<'a> {
                     let int_digits = if let Some((i, f)) = unsigned.split_once('.') {
                         // All fractional digits after `.` must be `'0'` (e.g. `42.00` is accepted as `42`).
                         if !f.bytes().all(|b| b == b'0') {
-                            return Err(DFDLError::new(
-                                DFDLErrorKind::Unparse,
+                            return Err(DFDLError::unparse(dfdl_core::UnparseKind::ConversionFailed,
                                 &alloc::format!(
                                     "Unparse Error: dfdl:textStandardBase=\"{}\" cannot unparse fractional value {}",
                                     text_standard_base, dec_str
@@ -412,8 +408,7 @@ impl<'a> UnparserEngine<'a> {
                     // Check if any character in `int_digits` is non-ASCII-digit (or if empty, e.g. `".0"`),
                     // rejecting malformed numeric strings before base conversion.
                     if int_digits.is_empty() || !int_digits.bytes().all(|b| b.is_ascii_digit()) {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::Unparse,
+                        return Err(DFDLError::unparse(dfdl_core::UnparseKind::EncodingError,
                             &alloc::format!(
                                 "Unparse Error: Value {} is not a valid integer for textStandardBase=\"{}\"",
                                 dec_str, text_standard_base
@@ -475,8 +470,7 @@ impl<'a> UnparserEngine<'a> {
                         eff_st,
                         dfdl_core::infoset::DfdlSimpleType::Float | dfdl_core::infoset::DfdlSimpleType::Double
                     ) {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::SchemaDefinition,
+                        return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidZonedConfig,
                             &alloc::format!(
                                 "Schema Definition Error: textNumberRep=\"zoned\" is not allowed for {:?}",
                                 eff_st
@@ -509,8 +503,7 @@ impl<'a> UnparserEngine<'a> {
                     if !eff_signed && check_policy == TextNumberCheckPolicy::Lax {
                         if let Some(pat) = num_pat_opt {
                             if !pat.starts_with('+') && !pat.ends_with('+') {
-                                return Err(DFDLError::new_static(
-                                    DFDLErrorKind::SchemaDefinition,
+                                return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidNumberPattern,
                                     "Schema Definition Error: textNumberPattern must have '+' at the beginning or end for unsigned numbers with textNumberRep='zoned' when textNumberCheckPolicy='lax'",
                                 ));
                             }
@@ -699,8 +692,7 @@ impl<'a> UnparserEngine<'a> {
                 if cal_opt.is_some_and(|c| {
                     c.pattern_kind_explicit && c.pattern_raw.as_deref().is_none_or(str::is_empty)
                 }) {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidCalendarConfig,
                         "Schema Definition Error: dfdl:calendarPattern must be specified when calendarPatternKind is 'explicit'",
                     ));
                 }

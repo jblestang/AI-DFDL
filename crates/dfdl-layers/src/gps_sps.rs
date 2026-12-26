@@ -27,7 +27,7 @@
 extern crate alloc;
 use alloc::vec::Vec;
 
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::kernel::layer::{Layer, LayerParseContext, LayerParseInput, LayerUnparseContext};
 
 /// Layer implementation stub for GPS-SPS 30-bit word parity decoding.
@@ -75,8 +75,8 @@ impl Layer for GpsSpsParityLayer {
         _ctx: &mut LayerParseContext<'_>,
     ) -> DFDLResult<LayerParseInput> {
         // Surface an explicit unsupported-layer schema definition error.
-        Err(DFDLError::new_static(
-            DFDLErrorKind::SchemaDefinition,
+        Err(DFDLError::sde_static(
+            dfdl_core::SdeKind::InvalidPropertyValue,
             "Schema Definition Error: GPS-SPS parity layer is not supported",
         ))
     }
@@ -92,8 +92,8 @@ impl Layer for GpsSpsParityLayer {
         _ctx: &mut LayerUnparseContext<'_>,
     ) -> DFDLResult<()> {
         // Surface an explicit unsupported-layer schema definition error.
-        Err(DFDLError::new_static(
-            DFDLErrorKind::SchemaDefinition,
+        Err(DFDLError::sde_static(
+            dfdl_core::SdeKind::InvalidPropertyValue,
             "Schema Definition Error: GPS-SPS parity layer unparsing is not supported",
         ))
     }
@@ -145,8 +145,8 @@ impl Layer for GpsSpsParityHowLayer {
         _ctx: &mut LayerParseContext<'_>,
     ) -> DFDLResult<LayerParseInput> {
         // Surface an explicit unsupported-layer schema definition error.
-        Err(DFDLError::new_static(
-            DFDLErrorKind::SchemaDefinition,
+        Err(DFDLError::sde_static(
+            dfdl_core::SdeKind::InvalidPropertyValue,
             "Schema Definition Error: GPS-SPS HOW parity layer is not supported",
         ))
     }
@@ -162,8 +162,8 @@ impl Layer for GpsSpsParityHowLayer {
         _ctx: &mut LayerUnparseContext<'_>,
     ) -> DFDLResult<()> {
         // Surface an explicit unsupported-layer schema definition error.
-        Err(DFDLError::new_static(
-            DFDLErrorKind::SchemaDefinition,
+        Err(DFDLError::sde_static(
+            dfdl_core::SdeKind::InvalidPropertyValue,
             "Schema Definition Error: GPS-SPS HOW parity layer unparsing is not supported",
         ))
     }

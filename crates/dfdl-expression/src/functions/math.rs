@@ -27,7 +27,7 @@ use super::FnCallCtx;
 use crate::helpers::value_to_f64;
 use dfdl_core::util::get_checked;
 use dfdl_infoset::value::DfdlValue;
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::error::{DFDLError, DFDLResult};
 
 /// Checks whether a finite `f64` is an exact integer, and whether it is odd, in `#![no_std]`.
 ///
@@ -328,8 +328,8 @@ pub(super) fn eval(call: &FnCallCtx<'_>, args: &[DfdlValue]) -> Option<DFDLResul
         "pow" => Some((|| {
             // Defensive arity check in case `eval` is invoked directly without dispatcher pre-check.
             if args.len() != 2 {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde_static(
+                    dfdl_types::SdeKind::ExpressionSyntax,
                     "Schema Definition Error: math:pow requires 2 arguments",
                 ));
             }
@@ -337,8 +337,8 @@ pub(super) fn eval(call: &FnCallCtx<'_>, args: &[DfdlValue]) -> Option<DFDLResul
             let a1 = get_checked(args, 1)?;
             // Reject non-numeric types (strings, booleans, hexBinary, etc.) per XPath `math:pow`.
             if !a0.simple_type().is_numeric() || !a1.simple_type().is_numeric() {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde_static(
+                    dfdl_types::SdeKind::ExpressionSyntax,
                     "Schema Definition Error: math:pow arguments must be numeric",
                 ));
             }

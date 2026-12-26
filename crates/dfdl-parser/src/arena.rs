@@ -100,7 +100,7 @@ use alloc::vec::Vec;
 use super::element;
 use super::{check_eof_leftover, ParserEngine};
 use crate::ValidationMode;
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::infoset::{
     ArenaElementState, ArenaNodeId, ArenaValue, CalendarDate, CalendarDateTime, CalendarTime,
     DfdlSimpleType, DfdlValue, InfosetArena,
@@ -218,8 +218,8 @@ fn resolve_parent_sibling_occurs_count(
 ) -> DFDLResult<usize> {
     // A `../<local>` expression requires an enclosing complex parent element.
     let Some(pid) = parent_id else {
-        return Err(DFDLError::new(
-            DFDLErrorKind::Parse,
+        return Err(DFDLError::parse(
+            dfdl_core::ParseKind::MissingNode,
             &alloc::format!(
                 "Parse Error: Missing parent element resolving occursCount '../{}'",
                 local
@@ -241,8 +241,8 @@ fn resolve_parent_sibling_occurs_count(
     }
     // Zero matches means the referenced sibling was not parsed before this array element.
     if match_count == 0 {
-        return Err(DFDLError::new(
-            DFDLErrorKind::Parse,
+        return Err(DFDLError::parse(
+            dfdl_core::ParseKind::MissingNode,
             &alloc::format!(
                 "Parse Error: Missing sibling '../{}' for occursCount",
                 local
@@ -251,8 +251,8 @@ fn resolve_parent_sibling_occurs_count(
     }
     // Unpredicated path expressions must resolve to a single node in DFDL.
     if match_count > 1 {
-        return Err(DFDLError::new(
-            DFDLErrorKind::SchemaDefinition,
+        return Err(DFDLError::sde(
+            dfdl_core::SdeKind::ExpressionSyntax,
             &alloc::format!(
                 "Schema Definition Error: Ambiguous unpredicated path '../{}' ({} matches)",
                 local,
@@ -264,22 +264,22 @@ fn resolve_parent_sibling_occurs_count(
     // Reject non-integer siblings with `Parse` and oversized `UnsignedLong` with `ImplementationLimit` (`AUD-M04`).
     match matched {
         Some(dfdl_core::infoset::ArenaValue::UnsignedLong(u)) => usize::try_from(u).map_err(|_| {
-            DFDLError::new_static(
-                DFDLErrorKind::ImplementationLimit,
+            DFDLError::limit_static(
+                dfdl_core::LimitKind::TunableLimit,
                 "Implementation Limit: occursCount exceeds platform usize limit",
             )
         }),
         Some(val) => arena_value_to_usize(val).ok_or_else(|| {
-            DFDLError::new(
-                DFDLErrorKind::Parse,
+            DFDLError::parse(
+                dfdl_core::ParseKind::ValueOutOfRange,
                 &alloc::format!(
                     "Parse Error: Invalid negative/non-integer occursCount in '../{}'",
                     local
                 ),
             )
         }),
-        None => Err(DFDLError::new(
-            DFDLErrorKind::Parse,
+        None => Err(DFDLError::parse(
+            dfdl_core::ParseKind::ConversionFailed,
             &alloc::format!(
                 "Parse Error: Invalid negative/non-integer occursCount in '../{}'",
                 local
@@ -765,8 +765,7 @@ impl<'a, 'v, B: ByteSource + ?Sized> DirectArenaParser<'a, 'v, B> {
     fn arena_consume_initiator(&mut self, term: &SemanticTerm) -> DFDLResult<()> {
         // Retrieve pre-validated single-token ASCII initiator bytes (empty slice when `None`).
         let Some(lit) = static_ascii_initiator(self.schema, term) else {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::InternalInvariant,
+            return Err(DFDLError::internal_invariant_static(
                 "Non-static initiator encountered on direct arena path",
             ));
         };
@@ -777,8 +776,8 @@ impl<'a, 'v, B: ByteSource + ?Sized> DirectArenaParser<'a, 'v, B> {
         // Zero-copy fast path when `ByteSource` exposes a contiguous slice of at least `len` bytes.
         if let Some(peeked) = self.reader.peek_bytes(len).filter(|p| p.len() == len) {
             if peeked != lit {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::Parse,
+                return Err(DFDLError::parse_static(
+                    dfdl_core::ParseKind::DelimiterMismatch,
                     "Parse Error: Expected static initiator did not match input",
                 ));
             }
@@ -790,15 +789,14 @@ impl<'a, 'v, B: ByteSource + ?Sized> DirectArenaParser<'a, 'v, B> {
         let mut stack = [0u8; 32];
         for chunk in lit.chunks(stack.len()) {
             let Some(buf) = stack.get_mut(..chunk.len()) else {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::InternalInvariant,
+                return Err(DFDLError::internal_invariant_static(
                     "Static initiator chunk slice invariant failed",
                 ));
             };
             self.reader.read_bytes(buf)?;
             if buf != chunk {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::Parse,
+                return Err(DFDLError::parse_static(
+                    dfdl_core::ParseKind::DelimiterMismatch,
                     "Parse Error: Expected static initiator did not match input",
                 ));
             }
@@ -848,8 +846,8 @@ impl<'a, 'v, B: ByteSource + ?Sized> DirectArenaParser<'a, 'v, B> {
         self.current_nesting_depth = self.current_nesting_depth.saturating_add(1);
         if self.current_nesting_depth > self.max_nesting_depth {
             self.current_nesting_depth = self.current_nesting_depth.saturating_sub(1);
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::ImplementationLimit,
+            return Err(DFDLError::limit_static(
+                dfdl_core::LimitKind::NestingDepth,
                 "Implementation Limit: maximum term nesting depth exceeded",
             ));
         }
@@ -867,8 +865,7 @@ impl<'a, 'v, B: ByteSource + ?Sized> DirectArenaParser<'a, 'v, B> {
     ) -> DFDLResult<()> {
         // Look up precompiled `SemanticTerm`; missing ID indicates a corrupt IR graph.
         let Some(term) = self.schema.semantic_term(term_id) else {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::InternalInvariant,
+            return Err(DFDLError::internal_invariant_static(
                 "Missing SemanticTerm during direct arena parse",
             ));
         };
@@ -925,8 +922,7 @@ impl<'a, 'v, B: ByteSource + ?Sized> DirectArenaParser<'a, 'v, B> {
                     ..
                 } = &ch.parse_dispatch
                 else {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::InternalInvariant,
+                    return Err(DFDLError::internal_invariant_static(
                         "Choice without lookahead dispatch on direct arena path",
                     ));
                 };
@@ -944,15 +940,13 @@ impl<'a, 'v, B: ByteSource + ?Sized> DirectArenaParser<'a, 'v, B> {
                     .lookahead_bits(la.offset_bits, usize::from(la.bit_count))?;
                 // Direct arena lookahead keys fit in `u64` (<= 64 bits).
                 let raw = u64::try_from(raw_u128).map_err(|_| {
-                    DFDLError::new_static(
-                        DFDLErrorKind::InternalInvariant,
+                    DFDLError::internal_invariant_static(
                         "Look-ahead dispatch width exceeded 64 bits",
                     )
                 })?;
                 // Map the extracted dispatch key against branch keys and range intervals.
                 let branch_id = la.lookup_u64(raw, key_ranges).ok_or_else(|| {
-                    DFDLError::new(
-                        DFDLErrorKind::Parse,
+                    DFDLError::parse(dfdl_core::ParseKind::ChoiceExhausted,
                         &alloc::format!(
                             "Parse Error: Choice dispatch key ({}) failed to match any of the branch keys",
                             raw
@@ -992,8 +986,8 @@ impl<'a, 'v, B: ByteSource + ?Sized> DirectArenaParser<'a, 'v, B> {
             };
             enc.peek_one_char_with_utf16_width(slice, err_pol, utf16_var)
                 .map_err(|_| {
-                    DFDLError::new_static(
-                        DFDLErrorKind::Parse,
+                    DFDLError::parse_static(
+                        dfdl_core::ParseKind::PatternMismatch,
                         "Parse Error: Malformed character data in pattern discriminator '.'",
                     )
                 })?
@@ -1041,8 +1035,8 @@ impl<'a, 'v, B: ByteSource + ?Sized> DirectArenaParser<'a, 'v, B> {
             };
             enc.peek_one_char_with_utf16_width(slice, err_pol, utf16_var)
                 .map_err(|_| {
-                    DFDLError::new_static(
-                        DFDLErrorKind::Parse,
+                    DFDLError::parse_static(
+                        dfdl_core::ParseKind::PatternMismatch,
                         "Parse Error: Malformed character data in pattern discriminator '.'",
                     )
                 })?
@@ -1062,15 +1056,15 @@ impl<'a, 'v, B: ByteSource + ?Sized> DirectArenaParser<'a, 'v, B> {
     fn arena_check_array_bounds(&self, count: usize) -> DFDLResult<()> {
         if let Some(bound) = self.schema.max_occurs_bounds() {
             if count > bound {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::ImplementationLimit,
+                return Err(DFDLError::limit_static(
+                    dfdl_core::LimitKind::ArrayOccurrences,
                     "Implementation Limit: maxOccursBounds exceeded",
                 ));
             }
         }
         if count > self.max_array_occurrences as usize {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::ImplementationLimit,
+            return Err(DFDLError::limit_static(
+                dfdl_core::LimitKind::ArrayOccurrences,
                 "Implementation Limit: max_array_occurrences exceeded",
             ));
         }
@@ -1131,8 +1125,7 @@ impl<'a, 'v, B: ByteSource + ?Sized> DirectArenaParser<'a, 'v, B> {
             ContentBoundary::Implicit => None,
             // Delimited/pattern/prefixed/endOfParent boundaries cannot execute on direct arena.
             _ => {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::InternalInvariant,
+                return Err(DFDLError::internal_invariant_static(
                     "Unsupported ContentBoundary on direct arena complex element",
                 ));
             }
@@ -1163,7 +1156,7 @@ impl<'a, 'v, B: ByteSource + ?Sized> DirectArenaParser<'a, 'v, B> {
                     };
                     if dfdl_core::util::try_push(
                         val_state.errors,
-                        DFDLError::new(DFDLErrorKind::Validation, &msg),
+                        DFDLError::validation(dfdl_core::ValidationKind::MinOccurs, &msg),
                     )
                     .is_err()
                     {
@@ -1186,8 +1179,7 @@ impl<'a, 'v, B: ByteSource + ?Sized> DirectArenaParser<'a, 'v, B> {
                     Ok(true) => {}
                     Ok(false) => {
                         if parsed_count < occ.min_occurs {
-                            return Err(DFDLError::new(
-                                DFDLErrorKind::Parse,
+                            return Err(DFDLError::parse(dfdl_core::ParseKind::DelimiterMismatch,
                                 &alloc::format!(
                                     "Parse Error: Discriminator pattern '.' failed at EOF or line terminator for element '{}'",
                                     term.name.local_name
@@ -1258,8 +1250,7 @@ impl<'a, 'v, B: ByteSource + ?Sized> DirectArenaParser<'a, 'v, B> {
                     let to_skip = target_bit.saturating_sub(cur);
                     // Fail with contextual element length error if stream ends mid-padding.
                     if self.reader.skip_bits(to_skip).is_err() {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::Parse,
+                        return Err(DFDLError::parse(dfdl_core::ParseKind::InsufficientData,
                             &alloc::format!(
                                 "Parse Error: Insufficient bits in data. Needed {} bit(s) for complex element '{}'",
                                 exp_bits, term.name.local_name
@@ -1268,8 +1259,8 @@ impl<'a, 'v, B: ByteSource + ?Sized> DirectArenaParser<'a, 'v, B> {
                     }
                 } else if cur > target_bit {
                     // Child content consumed beyond the explicit length ceiling.
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::Parse,
+                    return Err(DFDLError::parse_static(
+                        dfdl_core::ParseKind::General,
                         "Complex element child data exceeded explicit length",
                     ));
                 }
@@ -1330,8 +1321,7 @@ impl<'a, 'v, B: ByteSource + ?Sized> DirectArenaParser<'a, 'v, B> {
                 } else {
                     // Fixed/Implicit arrays on this path always have `min_occurs == max_occurs`.
                     occ.max_occurs.ok_or_else(|| {
-                        DFDLError::new_static(
-                            DFDLErrorKind::InternalInvariant,
+                        DFDLError::internal_invariant_static(
                             "Unbounded Fixed/Implicit array on direct arena path",
                         )
                     })
@@ -1352,15 +1342,13 @@ impl<'a, 'v, B: ByteSource + ?Sized> DirectArenaParser<'a, 'v, B> {
                     .term_expr_ast(term.id, ExprOrigin::OccursCount)
                     .ok_or_else(|| {
                         // Every non-constant `OccursCountKind::Expression` carries a lowered AST.
-                        DFDLError::new_static(
-                            DFDLErrorKind::InternalInvariant,
+                        DFDLError::internal_invariant_static(
                             "Missing occursCount AST on direct arena path",
                         )
                     })?;
                 let local = extract_parent_sibling_local(ast).ok_or_else(|| {
                     // Direct arena eligibility only accepts simple `../<local>` expressions.
-                    DFDLError::new_static(
-                        DFDLErrorKind::InternalInvariant,
+                    DFDLError::internal_invariant_static(
                         "Unsupported occursCount expression on direct arena path",
                     )
                 })?;
@@ -1368,8 +1356,7 @@ impl<'a, 'v, B: ByteSource + ?Sized> DirectArenaParser<'a, 'v, B> {
                 resolve_parent_sibling_occurs_count(arena, parent_id, local)
             }
             // `Parsed` and `StopValue` arrays cannot execute on the direct arena path.
-            _ => Err(DFDLError::new_static(
-                DFDLErrorKind::InternalInvariant,
+            _ => Err(DFDLError::internal_invariant_static(
                 "Unsupported OccursCountKind on direct arena path",
             )),
         }
@@ -1434,7 +1421,7 @@ impl<'a, 'v, B: ByteSource + ?Sized> DirectArenaParser<'a, 'v, B> {
                 // Track dropped diagnostics if the bounded error vector rejects insertion.
                 if dfdl_core::util::try_push(
                     val_state.errors,
-                    DFDLError::new(DFDLErrorKind::Validation, &msg),
+                    DFDLError::validation(dfdl_core::ValidationKind::MinOccurs, &msg),
                 )
                 .is_err()
                 {
@@ -1642,8 +1629,7 @@ impl<'a, 'v, B: ByteSource + ?Sized> DirectArenaParser<'a, 'v, B> {
                 let nbytes = bits / 8;
                 if let Some(max_hex) = self.schema.max_hex_binary_length_in_bytes() {
                     if nbytes > max_hex {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::Parse,
+                        return Err(DFDLError::parse(dfdl_core::ParseKind::ValueOutOfRange,
                             &alloc::format!(
                                 "Parse Error: xs:hexBinary length ({}) exceeds maximum allowed length of {} bytes",
                                 nbytes, max_hex
@@ -1780,15 +1766,15 @@ impl<'a, 'v, B: ByteSource + ?Sized> DirectArenaParser<'a, 'v, B> {
             }
             // Guard `ArenaBytesSpan` 32-bit offset and length invariants on 64-bit targets.
             let offset = u32::try_from(start).map_err(|_| {
-                DFDLError::new_static(
-                    DFDLErrorKind::ImplementationLimit,
+                DFDLError::limit_static(
+                    dfdl_core::LimitKind::TunableLimit,
                     "InfosetArena byte slab exceeded 4 GiB offset",
                 )
             })?;
             // Reject individual spans exceeding `u32::MAX` bytes.
             let len = u32::try_from(nbytes).map_err(|_| {
-                DFDLError::new_static(
-                    DFDLErrorKind::ImplementationLimit,
+                DFDLError::limit_static(
+                    dfdl_core::LimitKind::TunableLimit,
                     "InfosetArena byte span exceeded u32::MAX bytes",
                 )
             })?;
@@ -1991,8 +1977,7 @@ impl<'a, 'v, B: ByteSource + ?Sized> DirectArenaParser<'a, 'v, B> {
             .0
             .is_multiple_of(fb.required_alignment_bits)
         {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::InternalInvariant,
+            return Err(DFDLError::internal_invariant_static(
                 "Fused fixed-binary sequence entered at misaligned bit position",
             ));
         }
@@ -2352,8 +2337,8 @@ impl<'a, 'v, B: ByteSource + ?Sized> DirectArenaParser<'a, 'v, B> {
                     } => {
                         // Guard `u32 -> usize` narrowing on 16/32-bit targets before reading string.
                         let Ok(len_usize) = usize::try_from(byte_len) else {
-                            return Err(DFDLError::new_static(
-                                DFDLErrorKind::ImplementationLimit,
+                            return Err(DFDLError::limit_static(
+                                dfdl_core::LimitKind::TunableLimit,
                                 "Fixed ASCII field length exceeds addressable usize",
                             ));
                         };
@@ -2375,8 +2360,8 @@ impl<'a, 'v, B: ByteSource + ?Sized> DirectArenaParser<'a, 'v, B> {
                     } => {
                         // Guard `u32 -> usize` narrowing and decode packed-BCD calendar slice.
                         let Ok(len_usize) = usize::try_from(byte_len) else {
-                            return Err(DFDLError::new_static(
-                                DFDLErrorKind::ImplementationLimit,
+                            return Err(DFDLError::limit_static(
+                                dfdl_core::LimitKind::TunableLimit,
                                 "Fixed BCD calendar field length exceeds addressable usize",
                             ));
                         };
@@ -2438,7 +2423,7 @@ impl<'a, 'v, B: ByteSource + ?Sized> DirectArenaParser<'a, 'v, B> {
 #[allow(non_snake_case)]
 #[inline]
 const fn DFDL_INTERNAL_ERR(msg: &'static str) -> DFDLError {
-    DFDLError::new_static(DFDLErrorKind::InternalInvariant, msg)
+    DFDLError::internal_invariant_static(msg)
 }
 
 /// Unit tests verifying direct zero-allocation arena parsing parity, capacity reuse,

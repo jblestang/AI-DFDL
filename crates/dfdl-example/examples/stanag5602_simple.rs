@@ -163,8 +163,8 @@ fn main() -> DFDLResult<()> {
     println!("      Testing rejection of Packet C (tdlType = 1)...");
     match parse_simple_packet(&schema, &packet_invalid_tdl) {
         Ok(_) => {
-            return Err(dfdl_core::error::DFDLError::new_static(
-                dfdl_core::error::DFDLErrorKind::Parse,
+            return Err(dfdl_core::error::DFDLError::parse_static(
+                dfdl_core::ParseKind::General,
                 "Packet C should have been rejected",
             ));
         }

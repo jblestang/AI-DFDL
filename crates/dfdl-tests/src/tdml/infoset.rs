@@ -64,7 +64,7 @@ use alloc::format;
 use alloc::string::ToString;
 use alloc::vec::Vec;
 
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::infoset::state::ElementState;
 use dfdl_core::infoset::tree::{InfosetDocument, InfosetElement, InfosetNode};
 use dfdl_core::infoset::value::{DfdlSimpleType, DfdlValue};
@@ -1530,7 +1530,10 @@ impl TdmlRunner {
                                         "Unparse Error: xsi:nil value '{}' is not a valid boolean",
                                         other
                                     );
-                                    return Err(DFDLError::new(DFDLErrorKind::Unparse, &msg));
+                                    return Err(DFDLError::unparse(
+                                        dfdl_core::UnparseKind::InvalidBooleanLexical,
+                                        &msg,
+                                    ));
                                 }
                             }
                         } else if attr.name.local_name == "type"
@@ -1576,8 +1579,8 @@ impl TdmlRunner {
                                 })
                                 .is_empty()
                         {
-                            return Err(DFDLError::new_static(
-                                DFDLErrorKind::Unparse,
+                            return Err(DFDLError::unparse_static(
+                                dfdl_core::UnparseKind::NilMismatch,
                                 "Unparse Error: nilled simple element has content",
                             ));
                         }
@@ -1591,8 +1594,8 @@ impl TdmlRunner {
                     if let Some(top) = elem_stack.last() {
                         // Any non-empty CDATA inside a nilled element is an unparse error.
                         if top.state == ElementState::Nil && !content.is_empty() {
-                            return Err(DFDLError::new_static(
-                                DFDLErrorKind::Unparse,
+                            return Err(DFDLError::unparse_static(
+                                dfdl_core::UnparseKind::NilMismatch,
                                 "Unparse Error: nilled simple element has content",
                             ));
                         }
@@ -1610,8 +1613,8 @@ impl TdmlRunner {
                     if let Some(mut finished) = elem_stack.pop() {
                         // Nilled complex elements cannot contain child elements.
                         if finished.state == ElementState::Nil && !finished.children.is_empty() {
-                            return Err(DFDLError::new_static(
-                                DFDLErrorKind::Unparse,
+                            return Err(DFDLError::unparse_static(
+                                dfdl_core::UnparseKind::NilMismatch,
                                 "Unparse Error: nilled complex element has content",
                             ));
                         }
@@ -1710,8 +1713,8 @@ impl TdmlRunner {
 
         // Fail if the XML contained no root element.
         let mut root = root_elem.ok_or_else(|| {
-            DFDLError::new_static(
-                DFDLErrorKind::Parse,
+            DFDLError::parse_static(
+                dfdl_core::ParseKind::General,
                 "Failed to parse infoset XML into InfosetDocument",
             )
         })?;

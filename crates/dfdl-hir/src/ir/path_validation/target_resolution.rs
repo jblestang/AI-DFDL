@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 use crate::ir::schema::{CompiledSchema, CompiledTerm, TermKind};
 use dfdl_sir::common::NodeId;
 use dfdl_sir::semantic::expr_plan::unwrap_trace_ast;
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::error::{DFDLError, DFDLResult};
 
 use super::PathTargetResolution;
 
@@ -98,7 +98,10 @@ impl CompiledSchema {
                                 fn_local,
                                 path
                             );
-                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                            return Err(DFDLError::sde(
+                                dfdl_types::SdeKind::InvalidPropertyValue,
+                                &msg,
+                            ));
                         }
                     }
                 }
@@ -135,7 +138,7 @@ impl CompiledSchema {
                     fn_local,
                     ty_name
                 );
-                Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg))
+                Err(DFDLError::sde(dfdl_types::SdeKind::ExpressionSyntax, &msg))
             }
             _ => {
                 // Reject non-path expressions (e.g., `FnCall`, `Binary`, `Unary`, `Variable`).
@@ -143,7 +146,7 @@ impl CompiledSchema {
                     "Schema Definition Error: dfdl:{} Expected a path expression, not xs:string",
                     fn_local
                 );
-                Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg))
+                Err(DFDLError::sde(dfdl_types::SdeKind::ExpressionSyntax, &msg))
             }
         }
     }
@@ -236,7 +239,7 @@ impl CompiledSchema {
                         "Schema Definition Error: Path step '{}' is ambiguous: can be an array or a non-array element",
                         step_raw
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(dfdl_types::SdeKind::General, &msg));
                 }
                 match self.resolve_path_target_from(path, context_stack, in_scope_namespaces) {
                     // Reject absolute paths whose leading step does not match the schema root.
@@ -245,7 +248,10 @@ impl CompiledSchema {
                             "Schema Definition Error: No element corresponding to step {} found",
                             missing
                         );
-                        Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg))
+                        Err(DFDLError::sde(
+                            dfdl_types::SdeKind::InvalidPropertyValue,
+                            &msg,
+                        ))
                     }
                     PathTargetResolution::Resolved {
                         matches,
@@ -253,8 +259,7 @@ impl CompiledSchema {
                     } => {
                         // A step with `[idx]` selects at most one node, which is not an array.
                         if has_predicate {
-                            return Err(DFDLError::new_static(
-                                DFDLErrorKind::SchemaDefinition,
+                            return Err(DFDLError::sde_static(dfdl_types::SdeKind::ExpressionSyntax,
                                 "Schema Definition Error: The argument to fn:count must be an array",
                             ));
                         }
@@ -295,14 +300,13 @@ impl CompiledSchema {
                                 "Schema Definition Error: Path step '{}' is ambiguous: can be an array or a non-array element",
                                 step_raw
                             );
-                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                            return Err(DFDLError::sde(dfdl_types::SdeKind::General, &msg));
                         }
                         // Reject required scalar targets when neither locally nor globally optional.
                         // Checking `!mult_summary.1` allows shared paths that are optional (`0..1`)
                         // in another context when they are not mixed with arrays.
                         if !has_array && !has_optional && !mult_summary.1 {
-                            return Err(DFDLError::new_static(
-                                DFDLErrorKind::SchemaDefinition,
+                            return Err(DFDLError::sde_static(dfdl_types::SdeKind::InvalidPropertyValue,
                                 "Schema Definition Error: The argument to fn:count must be an array",
                             ));
                         }
@@ -372,8 +376,7 @@ impl CompiledSchema {
                     // If both branches resolved deterministically, fail if either is not a strict array.
                     if let (Some(a), Some(b)) = (is_strict_array(p_then), is_strict_array(p_else)) {
                         if !a || !b {
-                            return Err(DFDLError::new_static(
-                                DFDLErrorKind::SchemaDefinition,
+                            return Err(DFDLError::sde_static(dfdl_types::SdeKind::InvalidPropertyValue,
                                 "Schema Definition Error: The argument to fn:count must be an array",
                             ));
                         }
@@ -399,8 +402,8 @@ impl CompiledSchema {
             }
             // Any non-path, non-conditional expression (e.g., literal or function call) cannot be
             // an infoset array argument to `fn:count`.
-            _ => Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            _ => Err(DFDLError::sde_static(
+                dfdl_types::SdeKind::ExpressionSyntax,
                 "Schema Definition Error: The argument to fn:count must be an array",
             )),
         }
@@ -763,8 +766,8 @@ impl CompiledSchema {
                     .is_some_and(contains_unquoted_at)
             {
                 // Return a static SchemaDefinition error identifying the unsupported axis.
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde_static(
+                    dfdl_types::SdeKind::ExpressionSyntax,
                     "Schema Definition Error: The 'attribute' axis is an unsupported axis",
                 ));
             }
@@ -842,8 +845,7 @@ impl CompiledSchema {
                 } else if context_stack.is_some() {
                     // Attempting `..` when already at the root of a known context stack escapes
                     // the infoset root and is a Schema Definition Error.
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde_static(dfdl_types::SdeKind::PastRootNavigation,
                         "Schema Definition Error: Relative path step '..' navigates past root element",
                     )
                     .with_code(dfdl_types::error::DFDLErrorCode::PastRootNavigation));
@@ -939,7 +941,7 @@ impl CompiledSchema {
                     "Schema Definition Error: Path step is ambiguous: '{}' can be to an array or a non-array element depending on context",
                     target_name
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(dfdl_types::SdeKind::ExpressionSyntax, &msg));
             }
             // Reject query-style unindexed references to array elements (`DFDL 1.0 §18.4`).
             if has_array && !has_predicate {
@@ -947,7 +949,7 @@ impl CompiledSchema {
                     "Schema Definition Error: Query-style paths not supported. Path step '{}' references array element without an index predicate",
                     target_name
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(dfdl_types::SdeKind::ExpressionSyntax, &msg));
             }
             // Reject index predicates applied to non-indexable required scalar elements (`1..1`).
             if !has_indexable && has_predicate {
@@ -956,7 +958,7 @@ impl CompiledSchema {
                     path,
                     step.to_segment_string()
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(dfdl_types::SdeKind::ExpressionSyntax, &msg));
             }
             // Warn when an unindexed step matches multiple distinct non-array elements (e.g.,
             // a wildcard `*` or same-named elements across choice branches).

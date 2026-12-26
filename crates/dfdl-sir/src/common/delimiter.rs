@@ -31,7 +31,7 @@ use alloc::vec::Vec;
 
 use dfdl_core::encoding::traits::Encoding;
 use dfdl_core::encoding::EncodingKind;
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::error::{DFDLError, DFDLResult};
 
 /// Returns `true` if `delimiter` is a non-empty literal ASCII delimiter with no
 /// whitespace alternatives, backslash escapes, or DFDL `%` entities.
@@ -184,8 +184,8 @@ pub fn parse_single_delim_tokens(s: &str) -> DFDLResult<Vec<DelimToken>> {
             RawEntityToken::Plain(text) => current_lit.extend_from_slice(text.as_bytes()),
             RawEntityToken::EscapedPercent => current_lit.push(b'%'),
             RawEntityToken::EscapedComma => {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde_static(
+                    dfdl_types::SdeKind::InvalidPropertyValue,
                     "Invalid DFDL entity '%,' in delimiter literal (use literal ',' or '%%')",
                 ));
             }
@@ -201,8 +201,8 @@ pub fn parse_single_delim_tokens(s: &str) -> DFDLResult<Vec<DelimToken>> {
                     tokens.push(DelimToken::CharRef(ch as u32));
                 } else {
                     // Reject invalid code points (e.g., surrogates, overflow, or uppercase `%#X...;`).
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde_static(
+                        dfdl_types::SdeKind::InvalidEscapeScheme,
                         "Invalid DFDL entity reference or unescaped '%' character",
                     ));
                 }
@@ -235,16 +235,16 @@ pub fn parse_single_delim_tokens(s: &str) -> DFDLResult<Vec<DelimToken>> {
                     current_lit.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
                 } else {
                     // Reject unrecognized `%NAME;` entities per DFDL schema definition rules.
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde_static(
+                        dfdl_types::SdeKind::InvalidEscapeScheme,
                         "Invalid DFDL entity reference or unescaped '%' character",
                     ));
                 }
             }
             // Any bare `%` not followed by `%`, `,`, or a valid `;`-terminated entity is a schema error.
             RawEntityToken::DanglingPercent { .. } => {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde_static(
+                    dfdl_types::SdeKind::InvalidEscapeScheme,
                     "Invalid DFDL entity reference or unescaped '%' character",
                 ));
             }

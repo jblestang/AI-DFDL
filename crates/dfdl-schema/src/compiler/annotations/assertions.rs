@@ -35,7 +35,7 @@
 //! - [DFDL 1.0 §7.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570088) (`dfdl:discriminator` statement)
 //! - [XPath 2.0](https://www.w3.org/TR/xpath20/) (expression syntax used when `testKind="expression"`)
 
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_hir::properties::PropertyStore;
 use dfdl_xml::{Attribute, XmlReader};
 
@@ -97,8 +97,7 @@ impl SchemaCompiler<'_> {
         };
         // DFDL forbids mixing assert and discriminator annotations on the same component.
         if !is_discriminator && store.get_property("discriminator").is_some() {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(dfdl_core::SdeKind::IncompatiblePropertyForType,
                 "Schema Definition Error: A component cannot have both a discriminator and an assert statement.",
             ));
         }

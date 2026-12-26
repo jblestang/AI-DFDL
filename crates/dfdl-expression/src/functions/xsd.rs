@@ -40,7 +40,7 @@
 //! - **Diagnostic codes**: Numeric/boolean constructors attach
 //!   `DFDLErrorCode::ConversionFailed` (or `ValueOutOfRange` inside `cast_to_int!`) for
 //!   runtime failures, whereas calendar string/format failures emit phase-prefixed
-//!   `DFDLError::new(proc_kind, ...)` errors matching Daffodil TDML expectations.
+//!   `DFDLError::from_class(dfdl_types::ErrorClass::Parse(dfdl_types::ParseKind::InvalidCalendarValue).project_to_kind(proc_kind), ...)` errors matching Daffodil TDML expectations.
 //! - **No exponent in `xs:decimal`**: Scientific notation produced when formatting finite
 //!   `f32`/`f64` values is expanded into plain decimal digits via
 //!   `rounding::expand_exponent_checked` with a `10_000`-digit cap.
@@ -275,8 +275,11 @@ pub(super) fn eval(
                         // Reject invalid lexical forms with a phase-specific `ConversionFailed` error,
                         // preserving the original untrimmed `s` in diagnostics for user clarity.
                         if !valid_lex {
-                            return Err(DFDLError::new(
-                                proc_kind,
+                            return Err(DFDLError::from_class(
+                                dfdl_types::ErrorClass::Expression(
+                                    dfdl_types::ExprKind::ConversionFailed,
+                                )
+                                .project_to_kind(proc_kind),
                                 &format!(
                                     "{}: Cannot convert '{}' from String (string) to xs:double",
                                     proc_pfx, s
@@ -288,8 +291,11 @@ pub(super) fn eval(
                         // saturate to `±INF` per XPath 2.0 / IEEE-754 rules).
                         // Catches numeric syntax errors without disallowed letters (e.g. `"1.2.3"`, `"1e"`).
                         let val = trimmed.parse::<f64>().map_err(|_| {
-                            DFDLError::new(
-                                proc_kind,
+                            DFDLError::from_class(
+                                dfdl_types::ErrorClass::Expression(
+                                    dfdl_types::ExprKind::ConversionFailed,
+                                )
+                                .project_to_kind(proc_kind),
                                 &format!(
                                     "{}: Cannot convert '{}' from String (string) to xs:double",
                                     proc_pfx, s
@@ -301,8 +307,8 @@ pub(super) fn eval(
                         Ok(DfdlValue::Double(val))
                     }
                     // Incompatible types (e.g., date, time, hexBinary) are static schema definition errors.
-                    _ => Err(DFDLError::new_static(
-                        DFDLErrorKind::SchemaDefinition,
+                    _ => Err(DFDLError::sde_static(
+                        dfdl_types::SdeKind::IncompatiblePropertyForType,
                         "cannot convert value to xs:double",
                     )),
                 }
@@ -348,8 +354,11 @@ pub(super) fn eval(
                         };
                         // Fail with `ConversionFailed` when lexical pre-validation fails.
                         if !valid_lex {
-                            return Err(DFDLError::new(
-                                proc_kind,
+                            return Err(DFDLError::from_class(
+                                dfdl_types::ErrorClass::Expression(
+                                    dfdl_types::ExprKind::ConversionFailed,
+                                )
+                                .project_to_kind(proc_kind),
                                 &format!(
                                     "{}: Cannot convert '{}' from String (string) to xs:float",
                                     proc_pfx, s
@@ -361,8 +370,11 @@ pub(super) fn eval(
                         // Catches malformed numeric literals without letters (e.g. `""` is caught above,
                         // while `"1..2"`, `"+"`, or `"1e+"` fail inside `f32::from_str`).
                         let val = trimmed.parse::<f32>().map_err(|_| {
-                            DFDLError::new(
-                                proc_kind,
+                            DFDLError::from_class(
+                                dfdl_types::ErrorClass::Expression(
+                                    dfdl_types::ExprKind::ConversionFailed,
+                                )
+                                .project_to_kind(proc_kind),
                                 &format!(
                                     "{}: Cannot convert '{}' from String (string) to xs:float",
                                     proc_pfx, s
@@ -374,8 +386,8 @@ pub(super) fn eval(
                         Ok(DfdlValue::Float(val))
                     }
                     // Incompatible types raise a static schema definition error.
-                    _ => Err(DFDLError::new_static(
-                        DFDLErrorKind::SchemaDefinition,
+                    _ => Err(DFDLError::sde_static(
+                        dfdl_types::SdeKind::IncompatiblePropertyForType,
                         "cannot convert value to xs:float",
                     )),
                 }
@@ -402,8 +414,11 @@ pub(super) fn eval(
                         let trimmed = s.trim();
                         // `parse_decimal_lexical` enforces optional sign, digits, and optional `.` fraction.
                         if parse_decimal_lexical(trimmed).is_none() {
-                            return Err(DFDLError::new(
-                                proc_kind,
+                            return Err(DFDLError::from_class(
+                                dfdl_types::ErrorClass::Expression(
+                                    dfdl_types::ExprKind::ConversionFailed,
+                                )
+                                .project_to_kind(proc_kind),
                                 &format!("{}: Cannot convert '{}' to xs:decimal", proc_pfx, s),
                             )
                             .with_code(dfdl_types::error::DFDLErrorCode::ConversionFailed));
@@ -419,14 +434,16 @@ pub(super) fn eval(
                     }
                     // Non-finite IEEE-754 floats (`NaN`, `INF`, `-INF`) have no `xs:decimal` representation.
                     // Checked before the generic `is_numeric()` guard below.
-                    DfdlValue::Float(f) if !f.is_finite() => Err(DFDLError::new(
-                        proc_kind,
+                    DfdlValue::Float(f) if !f.is_finite() => Err(DFDLError::from_class(
+                        dfdl_types::ErrorClass::Expression(dfdl_types::ExprKind::ValueOutOfRange)
+                            .project_to_kind(proc_kind),
                         &format!("{}: Cannot convert '{}' to xs:decimal", proc_pfx, f),
                     )
                     .with_code(dfdl_types::error::DFDLErrorCode::ConversionFailed)),
                     // Same non-finite guard for `f64` (`NaN`, `INF`, `-INF`).
-                    DfdlValue::Double(f) if !f.is_finite() => Err(DFDLError::new(
-                        proc_kind,
+                    DfdlValue::Double(f) if !f.is_finite() => Err(DFDLError::from_class(
+                        dfdl_types::ErrorClass::Expression(dfdl_types::ExprKind::ValueOutOfRange)
+                            .project_to_kind(proc_kind),
                         &format!("{}: Cannot convert '{}' to xs:decimal", proc_pfx, f),
                     )
                     .with_code(dfdl_types::error::DFDLErrorCode::ConversionFailed)),
@@ -451,8 +468,11 @@ pub(super) fn eval(
                             )
                             .ok_or_else(|| {
                                 // Map exponent expansion overflow or syntax error to `ConversionFailed`.
-                                DFDLError::new(
-                                    proc_kind,
+                                DFDLError::from_class(
+                                    dfdl_types::ErrorClass::Expression(
+                                        dfdl_types::ExprKind::ConversionFailed,
+                                    )
+                                    .project_to_kind(proc_kind),
                                     &format!(
                                         "{}: Cannot convert '{}' to xs:decimal",
                                         proc_pfx, canon
@@ -473,8 +493,8 @@ pub(super) fn eval(
                         Ok(DfdlValue::Decimal(String::from(if *b { "1" } else { "0" })))
                     }
                     // Any non-numeric, non-string, non-boolean source type is a schema definition error.
-                    _ => Err(DFDLError::new_static(
-                        DFDLErrorKind::SchemaDefinition,
+                    _ => Err(DFDLError::sde_static(
+                        dfdl_types::SdeKind::ExpressionSyntax,
                         "Schema Definition Error: cannot convert value to xs:decimal",
                     )),
                 }
@@ -493,8 +513,11 @@ pub(super) fn eval(
                     // Reject `NaN`/`INF`/`-INF` before formatting `f32`/`f64`.
                     DfdlValue::Float(f) => {
                         if !f.is_finite() {
-                            return Err(DFDLError::new(
-                                proc_kind,
+                            return Err(DFDLError::from_class(
+                                dfdl_types::ErrorClass::Expression(
+                                    dfdl_types::ExprKind::ValueOutOfRange,
+                                )
+                                .project_to_kind(proc_kind),
                                 &format!("{}: Cannot convert '{}' to {}", proc_pfx, f, target_name),
                             )
                             .with_code(dfdl_types::error::DFDLErrorCode::ConversionFailed));
@@ -505,8 +528,11 @@ pub(super) fn eval(
                     // Reject non-finite `f64` (`NaN`, `INF`, `-INF`) before formatting.
                     DfdlValue::Double(f) => {
                         if !f.is_finite() {
-                            return Err(DFDLError::new(
-                                proc_kind,
+                            return Err(DFDLError::from_class(
+                                dfdl_types::ErrorClass::Expression(
+                                    dfdl_types::ExprKind::ValueOutOfRange,
+                                )
+                                .project_to_kind(proc_kind),
                                 &format!("{}: Cannot convert '{}' to {}", proc_pfx, f, target_name),
                             )
                             .with_code(dfdl_types::error::DFDLErrorCode::ConversionFailed));
@@ -522,8 +548,8 @@ pub(super) fn eval(
                     _ if arg.simple_type().is_numeric() => format!("{}", arg),
                     // Non-numeric, non-string, non-boolean types are statically incompatible.
                     _ => {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::SchemaDefinition,
+                        return Err(DFDLError::sde(
+                            dfdl_types::SdeKind::ExpressionSyntax,
                             &format!(
                                 "Schema Definition Error: cannot convert value to xs:{}",
                                 target_name
@@ -535,8 +561,9 @@ pub(super) fn eval(
                 // while rejecting '.' in xs:nonNegativeInteger string literals (numeric/decimal inputs
                 // such as `xs:decimal("1.5")` still truncate toward zero below).
                 if is_non_neg && matches!(arg, DfdlValue::String(_)) && raw_str.contains('.') {
-                    return Err(DFDLError::new(
-                        proc_kind,
+                    return Err(DFDLError::from_class(
+                        dfdl_types::ErrorClass::Expression(dfdl_types::ExprKind::ValueOutOfRange)
+                            .project_to_kind(proc_kind),
                         &format!(
                             "{}: Cannot convert '{}' to {}",
                             proc_pfx, raw_str, target_name
@@ -548,8 +575,9 @@ pub(super) fn eval(
                 // Note: `parse_decimal_lexical` splits `(neg, int_part, frac_part)` for `[+-]?(\d+(\.\d*)?|\.\d+)`.
                 let Some((neg, int_part, _frac_part)) = parse_decimal_lexical(&raw_str) else {
                     // Reject strings with invalid characters, exponents, or empty mantissa.
-                    return Err(DFDLError::new(
-                        proc_kind,
+                    return Err(DFDLError::from_class(
+                        dfdl_types::ErrorClass::Expression(dfdl_types::ExprKind::ConversionFailed)
+                            .project_to_kind(proc_kind),
                         &format!(
                             "{}: Cannot convert '{}' to {}",
                             proc_pfx, raw_str, target_name
@@ -563,8 +591,9 @@ pub(super) fn eval(
                 // Enforce `>= 0` for `xs:nonNegativeInteger`; `-0` and negative fractions `(-1, 0)`
                 // truncate to `is_zero == true`, so they canonicalize to `"0"` without error.
                 if is_non_neg && neg && !is_zero {
-                    return Err(DFDLError::new(
-                        proc_kind,
+                    return Err(DFDLError::from_class(
+                        dfdl_types::ErrorClass::Expression(dfdl_types::ExprKind::ValueOutOfRange)
+                            .project_to_kind(proc_kind),
                         &format!(
                             "{}: Cannot convert '{}' to nonNegativeInteger",
                             proc_pfx, raw_str
@@ -715,18 +744,30 @@ pub(super) fn eval(
                                 "Cannot convert '{}' to xs:boolean: Must be one of 0, 1, true, or false",
                                 s
                             );
-                            // Attach `ConversionFailed` under the active `Parse`/`Unparse` kind.
-                            Err(DFDLError::new(proc_kind, &msg)
-                                .with_code(dfdl_types::error::DFDLErrorCode::ConversionFailed))
+                            // Emit typed `InvalidBooleanLexical` under the active `Parse`/`Unparse` kind.
+                            Err(match proc_kind {
+                                DFDLErrorKind::Unparse => DFDLError::unparse(
+                                    dfdl_types::UnparseKind::InvalidBooleanLexical,
+                                    &msg,
+                                ),
+                                _ => DFDLError::parse(
+                                    dfdl_types::ParseKind::InvalidBooleanLexical,
+                                    &msg,
+                                ),
+                            })
                         }
                     },
-                    // Calendar and hexBinary types cannot be converted to `xs:boolean`; emits
-                    // `ConversionFailed` under `proc_kind` to match Daffodil's `xs:boolean` diagnostics.
-                    _ => Err(DFDLError::new_static(
-                        proc_kind,
-                        "Cannot convert value to xs:boolean: Must be one of 0, 1, true, or false",
-                    )
-                    .with_code(dfdl_types::error::DFDLErrorCode::ConversionFailed)),
+                    // Calendar and hexBinary types cannot be converted to `xs:boolean`.
+                    _ => Err(match proc_kind {
+                        DFDLErrorKind::Unparse => DFDLError::unparse_static(
+                            dfdl_types::UnparseKind::InvalidBooleanLexical,
+                            "Cannot convert value to xs:boolean: Must be one of 0, 1, true, or false",
+                        ),
+                        _ => DFDLError::parse_static(
+                            dfdl_types::ParseKind::InvalidBooleanLexical,
+                            "Cannot convert value to xs:boolean: Must be one of 0, 1, true, or false",
+                        ),
+                    }),
                 }
             }
             // `xs:hexBinary($arg)`: delegates with `is_xsd = true` (only HexBinary/String allowed;
@@ -742,8 +783,7 @@ pub(super) fn eval(
                 let arg = get_checked(args, 0)?;
                 match arg {
                     // Casting `xs:time` to `xs:date` is statically disallowed by XPath/DFDL.
-                    DfdlValue::Time(_) => Err(DFDLError::new_static(
-                        DFDLErrorKind::SchemaDefinition,
+                    DfdlValue::Time(_) => Err(DFDLError::sde_static(dfdl_types::SdeKind::ExpressionSyntax,
                         "Schema Definition Error: Casting from xs:time to xs:date can never succeed",
                     )),
                     // Identity cast for `xs:date`.
@@ -757,8 +797,7 @@ pub(super) fn eval(
                         // Split ISO-8601 `'T'` separator between date and time+timezone portions.
                         let (date_part, time_part) = trimmed.split_once('T').ok_or_else(|| {
                             // Guard against malformed `DfdlValue::DateTime` payloads missing `'T'`.
-                            DFDLError::new(
-                                proc_kind,
+                            DFDLError::from_class(dfdl_types::ErrorClass::Parse(dfdl_types::ParseKind::InvalidCalendarValue).project_to_kind(proc_kind),
                                 &format!(
                                     "{}: Failed to parse xs:date from string: {}",
                                     proc_pfx, s
@@ -815,8 +854,7 @@ pub(super) fn eval(
                                     };
                                     // Emit specific `DAY_OF_MONTH` diagnostic for valid months with invalid day.
                                     if (1..=12).contains(&month) && (day == 0 || day > max_day) {
-                                        return Err(DFDLError::new(
-                                            proc_kind,
+                                        return Err(DFDLError::from_class(dfdl_types::ErrorClass::Parse(dfdl_types::ParseKind::InvalidCalendarValue).project_to_kind(proc_kind),
                                             &format!(
                                                 "{}: XSDate failed to convert \"{}\" to xs:date. DAY_OF_MONTH={}, valid range=1..{}",
                                                 proc_pfx, trimmed, day, max_day
@@ -827,8 +865,7 @@ pub(super) fn eval(
                             }
                         }
                         // Generic parse failure when syntax, year-0, leap-day, or timezone is invalid.
-                        Err(DFDLError::new(
-                            proc_kind,
+                        Err(DFDLError::from_class(dfdl_types::ErrorClass::Parse(dfdl_types::ParseKind::InvalidCalendarValue).project_to_kind(proc_kind),
                             &format!(
                                 "{}: Failed to parse xs:date from string: {}",
                                 proc_pfx, trimmed
@@ -836,8 +873,7 @@ pub(super) fn eval(
                         ))
                     }
                     // All other source types are statically incompatible with `xs:date`.
-                    _ => Err(DFDLError::new_static(
-                        DFDLErrorKind::SchemaDefinition,
+                    _ => Err(DFDLError::sde_static(dfdl_types::SdeKind::ExpressionSyntax,
                         "Schema Definition Error: cannot convert value to xs:date",
                     )),
                 }
@@ -849,8 +885,7 @@ pub(super) fn eval(
                 match arg {
                     // Casting `xs:time` to `xs:dateTime` is statically disallowed by XPath/DFDL.
                     DfdlValue::Time(_) => {
-                        return Err(DFDLError::new_static(
-                            DFDLErrorKind::SchemaDefinition,
+                        return Err(DFDLError::sde_static(dfdl_types::SdeKind::ExpressionSyntax,
                             "Schema Definition Error: Casting from xs:time to xs:dateTime can never succeed",
                         ));
                     }
@@ -875,8 +910,8 @@ pub(super) fn eval(
                     DfdlValue::String(_) => {}
                     // All other source types are statically incompatible with `xs:dateTime`.
                     _ => {
-                        return Err(DFDLError::new_static(
-                            DFDLErrorKind::SchemaDefinition,
+                        return Err(DFDLError::sde_static(
+                            dfdl_types::SdeKind::ExpressionSyntax,
                             "Schema Definition Error: cannot convert value to xs:dateTime",
                         ));
                     }
@@ -916,8 +951,9 @@ pub(super) fn eval(
                     ))
                 } else {
                     // Reject malformed `xs:dateTime` string literals with a phase-specific error.
-                    Err(DFDLError::new(
-                        proc_kind,
+                    Err(DFDLError::from_class(
+                        dfdl_types::ErrorClass::Parse(dfdl_types::ParseKind::InvalidCalendarValue)
+                            .project_to_kind(proc_kind),
                         &format!("{}: xs:dateTime from string '{}'", proc_pfx, s),
                     ))
                 }
@@ -928,8 +964,7 @@ pub(super) fn eval(
                 let arg = get_checked(args, 0)?;
                 match arg {
                     // Casting `xs:date` to `xs:time` is statically disallowed by XPath/DFDL.
-                    DfdlValue::Date(_) => Err(DFDLError::new_static(
-                        DFDLErrorKind::SchemaDefinition,
+                    DfdlValue::Date(_) => Err(DFDLError::sde_static(dfdl_types::SdeKind::ExpressionSyntax,
                         "Schema Definition Error: Casting from xs:date to xs:time can never succeed",
                     )),
                     // Identity cast for `xs:time`.
@@ -942,8 +977,7 @@ pub(super) fn eval(
                         // Locate the `'T'` separator to extract the time + timezone component.
                         let (_, time_part) = s.trim().split_once('T').ok_or_else(|| {
                             // Guard against malformed `DfdlValue::DateTime` payloads missing `'T'`.
-                            DFDLError::new(
-                                proc_kind,
+                            DFDLError::from_class(dfdl_types::ErrorClass::Parse(dfdl_types::ParseKind::InvalidCalendarValue).project_to_kind(proc_kind),
                                 &format!(
                                     "{}: Failed to parse xs:time from string: {}",
                                     proc_pfx, s
@@ -978,8 +1012,7 @@ pub(super) fn eval(
                             )))
                         } else {
                             // Reject invalid time syntax or out-of-range hour/minute/second/tz fields.
-                            Err(DFDLError::new(
-                                proc_kind,
+                            Err(DFDLError::from_class(dfdl_types::ErrorClass::Parse(dfdl_types::ParseKind::InvalidCalendarValue).project_to_kind(proc_kind),
                                 &format!(
                                     "{}: Failed to parse xs:time from string: {}",
                                     proc_pfx, trimmed
@@ -988,8 +1021,7 @@ pub(super) fn eval(
                         }
                     }
                     // All other source types are statically incompatible with `xs:time`.
-                    _ => Err(DFDLError::new_static(
-                        DFDLErrorKind::SchemaDefinition,
+                    _ => Err(DFDLError::sde_static(dfdl_types::SdeKind::ExpressionSyntax,
                         "Schema Definition Error: cannot convert value to xs:time",
                     )),
                 }

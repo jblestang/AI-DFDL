@@ -48,7 +48,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::types::QName;
 use dfdl_hir::properties::PropertyStore;
 use dfdl_xml::{XmlEvent, XmlReader};
@@ -116,8 +116,7 @@ impl SchemaCompiler<'_> {
                 && a.name.local_name == "mixed"
                 && matches!(a.value.trim(), "true" | "1")
         }) {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidPropertyValue,
                 "Schema Definition Error: mixed=\"true\" is not supported on xs:complexType in DFDL",
             ));
         }
@@ -132,15 +131,15 @@ impl SchemaCompiler<'_> {
             .map(|a| a.value.trim())
             .filter(|n| !n.is_empty())
         else {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(
+                dfdl_core::SdeKind::InvalidPropertyValue,
                 "Schema Definition Error: Top-level xs:complexType requires a 'name' attribute",
             ));
         };
         // Ensure `@name` conforms to XML `NCName` lexical rules (no colons or invalid characters).
         if !crate::annotation::is_valid_xml_ncname(ct_name) {
-            return Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde(
+                dfdl_core::SdeKind::MalformedSchemaXml,
                 &alloc::format!(
                     "Schema Definition Error: Invalid NCName '{}' for xs:complexType/@name",
                     ct_name
@@ -163,7 +162,7 @@ impl SchemaCompiler<'_> {
                 "Schema Definition Error: More than one definition for name: {}",
                 ct_qname.local_name
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(dfdl_core::SdeKind::General, &msg));
         }
         // Track whether a model group child (`sequence`, `choice`, or `group`) has been parsed,
         // and maintain nesting depth inside `<xs:annotation>` blocks so inner tags are ignored.
@@ -191,7 +190,10 @@ impl SchemaCompiler<'_> {
                                 "Schema Definition Error: DFDL annotation dfdl:{} is not allowed on xs:complexType",
                                 child_local
                             );
-                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                            return Err(DFDLError::sde(
+                                dfdl_core::SdeKind::InvalidAnnotationPlacement,
+                                &msg,
+                            ));
                         }
                         ct_ann_depth = ct_ann_depth.saturating_add(1);
                         continue;
@@ -216,8 +218,7 @@ impl SchemaCompiler<'_> {
                                 | "restriction"
                         )
                     {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::SchemaDefinition,
+                        return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidFacetRestriction,
                             &alloc::format!(
                                 "Schema Definition Error: XML Schema construct 'xs:{}' is not supported in DFDL",
                                 child_local
@@ -228,8 +229,7 @@ impl SchemaCompiler<'_> {
                     if child_is_xsd && matches!(child_local, "sequence" | "choice" | "group") {
                         // XML Schema allows at most one top-level content model particle per complexType.
                         if found_model_group {
-                            return Err(DFDLError::new(
-                                DFDLErrorKind::SchemaDefinition,
+                            return Err(DFDLError::sde(dfdl_core::SdeKind::General,
                                 &alloc::format!(
                                     "Schema Definition Error: xs:complexType '{}' may contain at most one model group",
                                     ct_qname.local_name
@@ -366,8 +366,8 @@ impl SchemaCompiler<'_> {
             .map(|a| a.value.trim())
             .filter(|n| !n.is_empty())
         else {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(
+                dfdl_core::SdeKind::MalformedSchemaXml,
                 "Schema Definition Error: Top-level xs:simpleType requires a 'name' attribute",
             ));
         };
@@ -379,8 +379,8 @@ impl SchemaCompiler<'_> {
         if !st_name.is_empty() {
             // Verify `@name` is a valid XML `NCName`.
             if !crate::annotation::is_valid_xml_ncname(st_name) {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde(
+                    dfdl_core::SdeKind::InvalidPropertyValue,
                     &alloc::format!(
                         "Schema Definition Error: Invalid NCName '{}' for xs:simpleType/@name",
                         st_name
@@ -402,7 +402,7 @@ impl SchemaCompiler<'_> {
                     "Schema Definition Error: More than one definition for name: {}",
                     st_qname.local_name
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(dfdl_core::SdeKind::General, &msg));
             }
             // Extract short-form DFDL attributes directly on `<xs:simpleType>` and snapshot the
             // active XML namespace prefix bindings for QName/XPath resolution.
@@ -445,8 +445,7 @@ impl SchemaCompiler<'_> {
                 if seen_rep_items.is_empty() {
                     let has_enums = st_props.bindings().iter().any(|b| b.key == "enumeration");
                     if !has_enums {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::SchemaDefinition,
+                        return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidFacetRestriction,
                             "Schema Definition Error: A type with dfdlx:repType must define at least one enumeration.",
                         ));
                     }

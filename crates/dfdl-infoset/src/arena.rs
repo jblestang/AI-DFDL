@@ -44,7 +44,7 @@ use super::calendar::{
 use super::state::ElementState;
 use super::tree::{InfosetDocument, InfosetElement, InfosetNode};
 use super::value::DfdlValue;
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::error::{DFDLError, DFDLResult};
 use dfdl_types::limits::ResourceLimits;
 use dfdl_types::util::{try_extend_from_slice, try_push};
 use dfdl_types::QName;
@@ -418,8 +418,8 @@ impl<'a> ArenaChildBatch<'a> {
     ) -> DFDLResult<ArenaNodeId> {
         // Guard against pushing past the capacity reserved in `begin_child_batch`.
         if (self.pushed as usize) >= self.max_count {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::ImplementationLimit,
+            return Err(DFDLError::limit_static(
+                dfdl_types::LimitKind::InfosetNodes,
                 "InfosetArena child batch capacity exceeded",
             ));
         }
@@ -623,8 +623,8 @@ impl InfosetArena {
         let mut arena = Self::new();
         arena.reserve_additional(nodes_cap, bytes_cap)?;
         arena.stack.try_reserve(8).map_err(|_| {
-            DFDLError::new_static(
-                DFDLErrorKind::ImplementationLimit,
+            DFDLError::limit_static(
+                dfdl_types::LimitKind::OutOfMemory,
                 "InfosetArena stack capacity allocation failed",
             )
         })?;
@@ -699,16 +699,16 @@ impl InfosetArena {
         // Only invoke `try_reserve` when a non-zero increment is requested.
         if extra_nodes > 0 {
             self.nodes.try_reserve(extra_nodes).map_err(|_| {
-                DFDLError::new_static(
-                    DFDLErrorKind::ImplementationLimit,
+                DFDLError::limit_static(
+                    dfdl_types::LimitKind::OutOfMemory,
                     "InfosetArena node capacity allocation failed",
                 )
             })?;
         }
         if extra_bytes > 0 {
             self.bytes.try_reserve(extra_bytes).map_err(|_| {
-                DFDLError::new_static(
-                    DFDLErrorKind::ImplementationLimit,
+                DFDLError::limit_static(
+                    dfdl_types::LimitKind::OutOfMemory,
                     "InfosetArena byte slab allocation failed",
                 )
             })?;
@@ -875,22 +875,22 @@ impl InfosetArena {
     pub fn push_bytes(&mut self, data: &[u8]) -> DFDLResult<ArenaBytesSpan> {
         // Guard slab offset against `u32::MAX` overflow before appending.
         let offset = u32::try_from(self.bytes.len()).map_err(|_| {
-            DFDLError::new_static(
-                DFDLErrorKind::ImplementationLimit,
+            DFDLError::limit_static(
+                dfdl_types::LimitKind::TunableLimit,
                 "InfosetArena byte slab offset exceeds u32::MAX",
             )
         })?;
         // Guard payload length against `u32::MAX` so `ArenaBytesSpan::len` stays lossless.
         let len = u32::try_from(data.len()).map_err(|_| {
-            DFDLError::new_static(
-                DFDLErrorKind::ImplementationLimit,
+            DFDLError::limit_static(
+                dfdl_types::LimitKind::TunableLimit,
                 "InfosetArena value byte length exceeds u32::MAX",
             )
         })?;
         // Ensure total slab length after append never exceeds `u32::MAX` on 64-bit targets.
         if offset.checked_add(len).is_none() {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::ImplementationLimit,
+            return Err(DFDLError::limit_static(
+                dfdl_types::LimitKind::TunableLimit,
                 "InfosetArena byte slab size exceeds u32::MAX",
             ));
         }
@@ -969,8 +969,8 @@ impl InfosetArena {
             let s = self.str_span(sp);
             let mut out = String::new();
             out.try_reserve(s.len()).map_err(|_| {
-                DFDLError::new_static(
-                    DFDLErrorKind::ImplementationLimit,
+                DFDLError::limit_static(
+                    dfdl_types::LimitKind::OutOfMemory,
                     "InfosetArena string materialization allocation failed",
                 )
             })?;
@@ -1196,21 +1196,21 @@ impl InfosetArena {
         // Compute total allocated node count including the pending insertion.
         let next_count = self.nodes.len().saturating_add(1);
         if !self.limits.check_infoset_nodes(next_count) {
-            return Err(DFDLError::new(
-                DFDLErrorKind::ImplementationLimit,
+            return Err(DFDLError::limit(
+                dfdl_types::LimitKind::InfosetNodes,
                 "Infoset node count limit exceeded",
             ));
         }
         // Ensure the index fits strictly below `ARENA_NONE` (`u32::MAX`) so sentinel cannot collide.
         if self.nodes.len() >= ARENA_NONE as usize {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::ImplementationLimit,
+            return Err(DFDLError::limit_static(
+                dfdl_types::LimitKind::InfosetNodes,
                 "InfosetArena node index exceeds ARENA_NONE sentinel bound",
             ));
         }
         u32::try_from(self.nodes.len()).map_err(|_| {
-            DFDLError::new_static(
-                DFDLErrorKind::ImplementationLimit,
+            DFDLError::limit_static(
+                dfdl_types::LimitKind::InfosetNodes,
                 "InfosetArena node index exceeds u32::MAX",
             )
         })
@@ -1249,8 +1249,8 @@ impl InfosetArena {
         let parent_raw = self.stack.last().map_or(ARENA_NONE, |id| id.0);
         // Reject a second top-level root element before allocating so `visible_nodes` stays exact.
         if parent_raw == ARENA_NONE && self.root.is_some() {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::Parse,
+            return Err(DFDLError::parse_static(
+                dfdl_types::ParseKind::InputSourceError,
                 "InfosetArena already has a root element",
             ));
         }
@@ -1340,15 +1340,15 @@ impl InfosetArena {
         // Enforce nesting depth before allocating the node or growing the open stack.
         let next_depth = self.stack.len().saturating_add(1);
         if !self.limits.check_nesting(next_depth) {
-            return Err(DFDLError::new(
-                DFDLErrorKind::ImplementationLimit,
+            return Err(DFDLError::limit(
+                dfdl_types::LimitKind::NestingDepth,
                 "Infoset nesting depth limit exceeded",
             ));
         }
         // Reserve stack slot BEFORE allocating/linking the node so OOM leaves arena state atomic.
         self.stack.try_reserve(1).map_err(|_| {
-            DFDLError::new_static(
-                DFDLErrorKind::ImplementationLimit,
+            DFDLError::limit_static(
+                dfdl_types::LimitKind::OutOfMemory,
                 "InfosetArena stack allocation failed",
             )
         })?;
@@ -1379,13 +1379,16 @@ impl InfosetArena {
     pub fn end_element(&mut self, expected_name: &QName) -> DFDLResult<ArenaNodeId> {
         // Pop top of stack; an empty stack indicates unbalanced `StartElement`/`EndElement` calls.
         let id = self.stack.pop().ok_or_else(|| {
-            DFDLError::new_static(DFDLErrorKind::Parse, "Unexpected EndElement event")
+            DFDLError::parse_static(
+                dfdl_types::ParseKind::InputSourceError,
+                "Unexpected EndElement event",
+            )
         })?;
         // Verify structural pairing against the expected `QName`.
         let matches = self.node(id).is_some_and(|n| &n.name == expected_name);
         if !matches {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::Parse,
+            return Err(DFDLError::parse_static(
+                dfdl_types::ParseKind::InputSourceError,
                 "Mismatched EndElement event QName",
             ));
         }
@@ -1468,8 +1471,8 @@ impl InfosetArena {
     ) -> DFDLResult<ArenaChildBatch<'_>> {
         // Require an open parent container so batch insertion never alters `self.root`.
         let parent_raw = self.stack.last().map(|id| id.0).ok_or_else(|| {
-            DFDLError::new_static(
-                DFDLErrorKind::Parse,
+            DFDLError::parse_static(
+                dfdl_types::ParseKind::InputSourceError,
                 "Cannot open InfosetArena child batch without an active parent",
             )
         })?;
@@ -1479,33 +1482,33 @@ impl InfosetArena {
             .len()
             .checked_add(expected_count)
             .ok_or_else(|| {
-                DFDLError::new_static(
-                    DFDLErrorKind::ImplementationLimit,
+                DFDLError::limit_static(
+                    dfdl_types::LimitKind::InfosetNodes,
                     "InfosetArena child batch size overflow",
                 )
             })?;
         if !self.limits.check_infoset_nodes(end_len) {
-            return Err(DFDLError::new(
-                DFDLErrorKind::ImplementationLimit,
+            return Err(DFDLError::limit(
+                dfdl_types::LimitKind::InfosetNodes,
                 "Infoset node count limit exceeded",
             ));
         }
         if end_len > ARENA_NONE as usize {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::ImplementationLimit,
+            return Err(DFDLError::limit_static(
+                dfdl_types::LimitKind::InfosetNodes,
                 "InfosetArena node index exceeds ARENA_NONE sentinel bound",
             ));
         }
         let base_raw_id = u32::try_from(self.nodes.len()).map_err(|_| {
-            DFDLError::new_static(
-                DFDLErrorKind::ImplementationLimit,
+            DFDLError::limit_static(
+                dfdl_types::LimitKind::InfosetNodes,
                 "InfosetArena node index exceeds u32::MAX",
             )
         })?;
         // Fallibly reserve all node slots before modifying or returning the batch guard.
         self.nodes.try_reserve(expected_count).map_err(|_| {
-            DFDLError::new_static(
-                DFDLErrorKind::ImplementationLimit,
+            DFDLError::limit_static(
+                dfdl_types::LimitKind::OutOfMemory,
                 "InfosetArena node allocation failed",
             )
         })?;
@@ -1806,10 +1809,7 @@ impl InfosetArena {
             }
         }
         root_id.ok_or_else(|| {
-            DFDLError::new_static(
-                DFDLErrorKind::InternalInvariant,
-                "InfosetArena ingest produced no root node",
-            )
+            DFDLError::internal_invariant_static("InfosetArena ingest produced no root node")
         })
     }
 
@@ -1852,10 +1852,7 @@ impl InfosetArena {
             match frame {
                 MatFrame::Enter(id) => {
                     let node = self.node(id).ok_or_else(|| {
-                        DFDLError::new_static(
-                            DFDLErrorKind::InternalInvariant,
-                            "InfosetArena node id out of bounds",
-                        )
+                        DFDLError::internal_invariant_static("InfosetArena node id out of bounds")
                     })?;
                     let state = match node.state {
                         ArenaElementState::Value(ref av) => {
@@ -1871,8 +1868,7 @@ impl InfosetArena {
                         children
                             .try_reserve(node.child_count as usize)
                             .map_err(|_| {
-                                DFDLError::new_static(
-                                    DFDLErrorKind::ImplementationLimit,
+                                DFDLError::limit_static(dfdl_types::LimitKind::OutOfMemory,
                                     "InfosetElement child allocation failed during arena materialization",
                                 )
                             })?;
@@ -1900,8 +1896,7 @@ impl InfosetArena {
                 }
                 MatFrame::Exit => {
                     let finished = built.pop().ok_or_else(|| {
-                        DFDLError::new_static(
-                            DFDLErrorKind::InternalInvariant,
+                        DFDLError::internal_invariant_static(
                             "InfosetArena materialization stack underflow",
                         )
                     })?;
@@ -1913,8 +1908,7 @@ impl InfosetArena {
                 }
             }
         }
-        Err(DFDLError::new_static(
-            DFDLErrorKind::InternalInvariant,
+        Err(DFDLError::internal_invariant_static(
             "InfosetArena materialization ended without root",
         ))
     }
@@ -1927,6 +1921,7 @@ impl InfosetArena {
 mod tests {
     use super::*;
     use core::mem::size_of;
+    use dfdl_types::error::DFDLErrorKind;
 
     /// Verifies compile-time type size budgets and zero-growth capacity reuse across `reset()`.
     #[test]

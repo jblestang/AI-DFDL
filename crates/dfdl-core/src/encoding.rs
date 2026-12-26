@@ -45,7 +45,7 @@ pub use dfdl_encodings::{
     ISO_8859_13, PACKED_5BIT_CHARS, UTF_16_BE, UTF_16_LE, UTF_32_BE, UTF_32_LE, UTF_8,
 };
 
-use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use crate::error::{DFDLError, DFDLResult};
 use crate::io::traits::{BitOrder, ByteOrder};
 
 /// Converts `dfdl-io`'s `ByteOrder` into `dfdl_encodings`'s `EncodingByteOrder`.
@@ -73,18 +73,18 @@ pub const fn from_encoding_bit_order(bit_order: EncodingBitOrder) -> BitOrder {
 #[must_use]
 pub fn encoding_error_to_dfdl(err: EncodingError) -> DFDLError {
     match err {
-        EncodingError::UnknownEncoding(name) => DFDLError::new(
-            DFDLErrorKind::SchemaDefinition,
+        EncodingError::UnknownEncoding(name) => DFDLError::sde(
+            crate::SdeKind::InvalidPropertyValue,
             &alloc::format!("Schema Definition Error: Unsupported encoding: {}", name),
         ),
         EncodingError::MalformedInput { .. } | EncodingError::UnmappableChar { .. } => {
-            DFDLError::new(
-                DFDLErrorKind::Parse,
+            DFDLError::parse(
+                crate::ParseKind::EncodingError,
                 &alloc::format!("Parse Error: {}", err),
             )
         }
-        EncodingError::AllocationFailed => DFDLError::new_static(
-            DFDLErrorKind::ImplementationLimit,
+        EncodingError::AllocationFailed => DFDLError::limit_static(
+            crate::LimitKind::OutOfMemory,
             "Implementation Limit Exceeded: Allocation failure in character encoding codec",
         ),
     }

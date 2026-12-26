@@ -55,7 +55,7 @@ use super::super::FnCallCtx;
 use crate::helpers::*;
 use dfdl_core::util::get_checked;
 use dfdl_infoset::value::DfdlValue;
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::error::{DFDLError, DFDLResult};
 
 /// Evaluates an XPath 2.0 numeric function in the `fn:` namespace.
 ///
@@ -104,8 +104,8 @@ pub(super) fn eval(call: &FnCallCtx<'_>, args: &[DfdlValue]) -> Option<DFDLResul
                 let num_arg = get_checked(args, 0)?;
                 // Reject non-numeric values (strings, booleans, dates, hexBinary) statically.
                 if !num_arg.simple_type().is_numeric() {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde(
+                        dfdl_types::SdeKind::ExpressionSyntax,
                         &format!(
                             "Schema Definition Error: Argument to fn:abs must be numeric, got {}",
                             num_arg.simple_type().display_name()
@@ -149,8 +149,8 @@ pub(super) fn eval(call: &FnCallCtx<'_>, args: &[DfdlValue]) -> Option<DFDLResul
                 let num_arg = get_checked(args, 0)?;
                 // Enforce numeric argument type at schema-definition level.
                 if !num_arg.simple_type().is_numeric() {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde(
+                        dfdl_types::SdeKind::ExpressionSyntax,
                         &format!(
                             "Schema Definition Error: Argument must be of numeric type but was {}.",
                             num_arg.simple_type().display_name()
@@ -161,8 +161,11 @@ pub(super) fn eval(call: &FnCallCtx<'_>, args: &[DfdlValue]) -> Option<DFDLResul
                     // DFDL disallows `NaN` in `fn:ceiling`; delegate finite/infinite `f32` to `xpath_ceil_f32`.
                     DfdlValue::Float(f) => {
                         if f.is_nan() {
-                            return Err(DFDLError::new(
-                                proc_kind,
+                            return Err(DFDLError::from_class(
+                                dfdl_types::ErrorClass::Expression(
+                                    dfdl_types::ExprKind::ValueOutOfRange,
+                                )
+                                .project_to_kind(proc_kind),
                                 &format!("{}: Cannot ceiling NaN", proc_pfx),
                             ));
                         }
@@ -171,8 +174,11 @@ pub(super) fn eval(call: &FnCallCtx<'_>, args: &[DfdlValue]) -> Option<DFDLResul
                     // Reject `f64::NaN`; `xpath_ceil_f64` preserves `±INF` and maps `(-1, -0.0]` to `-0.0`.
                     DfdlValue::Double(f) => {
                         if f.is_nan() {
-                            return Err(DFDLError::new(
-                                proc_kind,
+                            return Err(DFDLError::from_class(
+                                dfdl_types::ErrorClass::Expression(
+                                    dfdl_types::ExprKind::ValueOutOfRange,
+                                )
+                                .project_to_kind(proc_kind),
                                 &format!("{}: Cannot ceiling NaN", proc_pfx),
                             ));
                         }
@@ -182,8 +188,11 @@ pub(super) fn eval(call: &FnCallCtx<'_>, args: &[DfdlValue]) -> Option<DFDLResul
                     DfdlValue::Decimal(s) => {
                         // Malformed lexical decimals raise a phase-specific processing error.
                         let s_out = decimal_ceil(s).ok_or_else(|| {
-                            DFDLError::new(
-                                proc_kind,
+                            DFDLError::from_class(
+                                dfdl_types::ErrorClass::Expression(
+                                    dfdl_types::ExprKind::ConversionFailed,
+                                )
+                                .project_to_kind(proc_kind),
                                 &format!("{}: Invalid decimal '{}' for ceiling", proc_pfx, s),
                             )
                         })?;
@@ -199,8 +208,8 @@ pub(super) fn eval(call: &FnCallCtx<'_>, args: &[DfdlValue]) -> Option<DFDLResul
                 let num_arg = get_checked(args, 0)?;
                 // Enforce numeric argument type at schema-definition level.
                 if !num_arg.simple_type().is_numeric() {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde(
+                        dfdl_types::SdeKind::ExpressionSyntax,
                         &format!(
                             "Schema Definition Error: Argument must be of numeric type but was {}.",
                             num_arg.simple_type().display_name()
@@ -211,8 +220,11 @@ pub(super) fn eval(call: &FnCallCtx<'_>, args: &[DfdlValue]) -> Option<DFDLResul
                     // Reject `f32::NaN`; `xpath_floor_f32` handles `±0.0`, `±INF`, and `|x| >= 2^23`.
                     DfdlValue::Float(f) => {
                         if f.is_nan() {
-                            return Err(DFDLError::new(
-                                proc_kind,
+                            return Err(DFDLError::from_class(
+                                dfdl_types::ErrorClass::Expression(
+                                    dfdl_types::ExprKind::ValueOutOfRange,
+                                )
+                                .project_to_kind(proc_kind),
                                 &format!("{}: Cannot floor NaN", proc_pfx),
                             ));
                         }
@@ -221,8 +233,11 @@ pub(super) fn eval(call: &FnCallCtx<'_>, args: &[DfdlValue]) -> Option<DFDLResul
                     // Reject `f64::NaN`; `xpath_floor_f64` handles `±0.0`, `±INF`, and `|x| >= 2^52`.
                     DfdlValue::Double(f) => {
                         if f.is_nan() {
-                            return Err(DFDLError::new(
-                                proc_kind,
+                            return Err(DFDLError::from_class(
+                                dfdl_types::ErrorClass::Expression(
+                                    dfdl_types::ExprKind::ValueOutOfRange,
+                                )
+                                .project_to_kind(proc_kind),
                                 &format!("{}: Cannot floor NaN", proc_pfx),
                             ));
                         }
@@ -232,8 +247,11 @@ pub(super) fn eval(call: &FnCallCtx<'_>, args: &[DfdlValue]) -> Option<DFDLResul
                     DfdlValue::Decimal(s) => {
                         // Malformed lexical decimals raise a phase-specific processing error.
                         let s_out = decimal_floor(s).ok_or_else(|| {
-                            DFDLError::new(
-                                proc_kind,
+                            DFDLError::from_class(
+                                dfdl_types::ErrorClass::Expression(
+                                    dfdl_types::ExprKind::ConversionFailed,
+                                )
+                                .project_to_kind(proc_kind),
                                 &format!("{}: Invalid decimal '{}' for floor", proc_pfx, s),
                             )
                         })?;
@@ -249,8 +267,8 @@ pub(super) fn eval(call: &FnCallCtx<'_>, args: &[DfdlValue]) -> Option<DFDLResul
                 let num_arg = get_checked(args, 0)?;
                 // Reject non-numeric inputs before matching concrete numeric variants.
                 if !num_arg.simple_type().is_numeric() {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde(
+                        dfdl_types::SdeKind::ExpressionSyntax,
                         &format!(
                             "Schema Definition Error: Argument to fn:round must be numeric, got {}",
                             num_arg.simple_type().display_name()
@@ -261,8 +279,11 @@ pub(super) fn eval(call: &FnCallCtx<'_>, args: &[DfdlValue]) -> Option<DFDLResul
                     // Reject `f32::NaN`; `xpath_round_f32` rounds `-0.5` -> `-0.0` and `+0.5` -> `+1.0`.
                     DfdlValue::Float(f) => {
                         if f.is_nan() {
-                            return Err(DFDLError::new(
-                                proc_kind,
+                            return Err(DFDLError::from_class(
+                                dfdl_types::ErrorClass::Expression(
+                                    dfdl_types::ExprKind::ValueOutOfRange,
+                                )
+                                .project_to_kind(proc_kind),
                                 &format!("{}: Cannot round NaN", proc_pfx),
                             ));
                         }
@@ -271,8 +292,11 @@ pub(super) fn eval(call: &FnCallCtx<'_>, args: &[DfdlValue]) -> Option<DFDLResul
                     // Reject `f64::NaN`; `xpath_round_f64` resolves half-integers toward positive infinity.
                     DfdlValue::Double(f) => {
                         if f.is_nan() {
-                            return Err(DFDLError::new(
-                                proc_kind,
+                            return Err(DFDLError::from_class(
+                                dfdl_types::ErrorClass::Expression(
+                                    dfdl_types::ExprKind::ValueOutOfRange,
+                                )
+                                .project_to_kind(proc_kind),
                                 &format!("{}: Cannot round NaN", proc_pfx),
                             ));
                         }
@@ -282,8 +306,11 @@ pub(super) fn eval(call: &FnCallCtx<'_>, args: &[DfdlValue]) -> Option<DFDLResul
                     DfdlValue::Decimal(s) => {
                         // Malformed lexical decimals raise a phase-specific processing error.
                         let s_out = decimal_round(s).ok_or_else(|| {
-                            DFDLError::new(
-                                proc_kind,
+                            DFDLError::from_class(
+                                dfdl_types::ErrorClass::Expression(
+                                    dfdl_types::ExprKind::ConversionFailed,
+                                )
+                                .project_to_kind(proc_kind),
                                 &format!("{}: Invalid decimal '{}' for round", proc_pfx, s),
                             )
                         })?;

@@ -6,7 +6,7 @@ use super::{
 };
 use alloc::string::String;
 use alloc::vec::Vec;
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::infoset::value::DfdlSimpleType;
 use dfdl_core::types::QName;
 use dfdl_hir::properties::PropertyStore;
@@ -181,7 +181,10 @@ pub(crate) fn validate_simple_type_facets(
             "Schema Definition Error: Pattern restriction is only allowed on types derived from string on element '{}'",
             elem_name
         );
-        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+        return Err(DFDLError::sde(
+            dfdl_core::SdeKind::InvalidFacetRestriction,
+            &msg,
+        ));
     }
     // Canonical XSD local type name used in error diagnostics.
     let xsd_type_lower = match st {
@@ -227,7 +230,10 @@ pub(crate) fn validate_simple_type_facets(
                     "Schema Definition Error: Value '{}' is not facet-valid with respect to minInclusive '1' for type 'positiveInteger' (totalDigits facet must be a positive integer greater than 0) on element '{}'",
                     td_str, elem_name
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(
+                    dfdl_core::SdeKind::InvalidFacetRestriction,
+                    &msg,
+                ));
             }
             // Non-numeric literal cannot be parsed as positiveInteger.
             Err(_) => {
@@ -236,7 +242,10 @@ pub(crate) fn validate_simple_type_facets(
                     "Schema Definition Error: Value '{}' is not facet-valid with respect to minInclusive '1' for type 'positiveInteger' (totalDigits facet value '{}' is not a valid positive integer) on element '{}'",
                     td_str, td_str, elem_name
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(
+                    dfdl_core::SdeKind::InvalidFacetRestriction,
+                    &msg,
+                ));
             }
         }
     }
@@ -252,7 +261,10 @@ pub(crate) fn validate_simple_type_facets(
                     "Schema Definition Error: Value '{}' is not facet-valid with respect to minInclusive '0' for type 'nonNegativeInteger' (fractionDigits) on element '{}'",
                     fd_str, elem_name
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(
+                    dfdl_core::SdeKind::InvalidFacetRestriction,
+                    &msg,
+                ));
             }
             // Non-numeric literal cannot be parsed as integer.
             Err(_) => {
@@ -261,7 +273,10 @@ pub(crate) fn validate_simple_type_facets(
                     "Schema Definition Error: '{}' is not a valid value for 'integer' (fractionDigits) on element '{}'",
                     fd_str, elem_name
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(
+                    dfdl_core::SdeKind::InvalidFacetRestriction,
+                    &msg,
+                ));
             }
         }
     }
@@ -277,7 +292,10 @@ pub(crate) fn validate_simple_type_facets(
                 "Schema Definition Error: Facet 'length' is not valid for type '{:?}' on element '{}'",
                 st, elem_name
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(
+                dfdl_core::SdeKind::InvalidFacetRestriction,
+                &msg,
+            ));
         }
         // Lower character/octet bound (`minLength`) is invalid on numeric, boolean, and temporal types.
         if props.get_property("minLength").is_some() {
@@ -286,7 +304,10 @@ pub(crate) fn validate_simple_type_facets(
                 "Schema Definition Error: Facet 'minLength' is not valid for type '{:?}' (facets minLength and maxLength are not allowed on type derived from {}) on element '{}'",
                 st, xsd_type_lower, elem_name
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(
+                dfdl_core::SdeKind::InvalidFacetRestriction,
+                &msg,
+            ));
         }
         // Upper character/octet bound (`maxLength`) is invalid on numeric, boolean, and temporal types.
         if props.get_property("maxLength").is_some() {
@@ -295,7 +316,10 @@ pub(crate) fn validate_simple_type_facets(
                 "Schema Definition Error: Facet 'maxLength' is not valid for type '{:?}' (facets minLength and maxLength are not allowed on type derived from {}) on element '{}'",
                 st, xsd_type_lower, elem_name
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(
+                dfdl_core::SdeKind::InvalidFacetRestriction,
+                &msg,
+            ));
         }
     }
 
@@ -325,7 +349,10 @@ pub(crate) fn validate_simple_type_facets(
                 "Schema Definition Error: Facet 'fractionDigits' is not valid for type '{:?}' on element '{}'",
                 st, elem_name
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(
+                dfdl_core::SdeKind::InvalidFacetRestriction,
+                &msg,
+            ));
         }
         // Integer types implicitly fix fractionDigits to 0 per XSD Part 2 §3.3.13.
         if is_integer_kind && fd_str.trim().parse::<i64>() != Ok(0) {
@@ -334,7 +361,10 @@ pub(crate) fn validate_simple_type_facets(
                 "Schema Definition Error: Facet 'fractionDigits' is not valid for type '{:?}' with value '{}' (must be '0' for integer types) on element '{}'",
                 st, fd_str, elem_name
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(
+                dfdl_core::SdeKind::InvalidFacetRestriction,
+                &msg,
+            ));
         }
     }
 
@@ -358,7 +388,10 @@ pub(crate) fn validate_simple_type_facets(
                     "Schema Definition Error: Facet '{}' is not applicable to type '{:?}' on element '{}'",
                     ord_facet, st, elem_name
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(
+                    dfdl_core::SdeKind::InvalidFacetRestriction,
+                    &msg,
+                ));
             }
         }
     }
@@ -386,7 +419,10 @@ pub(crate) fn validate_simple_type_facets(
             "Schema Definition Error: Facet 'totalDigits' is not valid for type '{:?}' on element '{}'",
             st, elem_name
         );
-        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+        return Err(DFDLError::sde(
+            dfdl_core::SdeKind::InvalidFacetRestriction,
+            &msg,
+        ));
     }
 
     // 4. totalDigits vs fractionDigits relationship.
@@ -401,7 +437,10 @@ pub(crate) fn validate_simple_type_facets(
                     "Schema Definition Error: totalDigits facet must be a positive integer greater than 0 on element '{}'",
                     elem_name
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(
+                    dfdl_core::SdeKind::InvalidFacetRestriction,
+                    &msg,
+                ));
             }
             // Reject unparseable or out-of-range `u32` values.
             Err(_) => {
@@ -410,7 +449,10 @@ pub(crate) fn validate_simple_type_facets(
                     "Schema Definition Error: totalDigits facet value '{}' is not a valid positive integer on element '{}'",
                     td_str, elem_name
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(
+                    dfdl_core::SdeKind::InvalidFacetRestriction,
+                    &msg,
+                ));
             }
             Ok(td) => {
                 // Fractional digits cannot exceed total significant digits in decimal representation.
@@ -423,7 +465,10 @@ pub(crate) fn validate_simple_type_facets(
                                 "Schema Definition Error: FractionDigits facet must not exceed TotalDigits ({} > {}) on element '{}'",
                                 fd, td, elem_name
                             );
-                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                            return Err(DFDLError::sde(
+                                dfdl_core::SdeKind::InvalidFacetRestriction,
+                                &msg,
+                            ));
                         }
                     }
                 }
@@ -443,7 +488,10 @@ pub(crate) fn validate_simple_type_facets(
                         "Schema Definition Error: Value '{}' is not facet-valid with respect to minInclusive '0' for type 'nonNegativeInteger' ({}) on element '{}'",
                         raw_l, facet_key, elem_name
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(
+                        dfdl_core::SdeKind::InvalidFacetRestriction,
+                        &msg,
+                    ));
                 }
             } else {
                 // Non-integer literal in length facet.
@@ -451,7 +499,10 @@ pub(crate) fn validate_simple_type_facets(
                     "Schema Definition Error: '{}' is not a valid value for 'integer' ({}) on element '{}'",
                     raw_l, facet_key, elem_name
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(
+                    dfdl_core::SdeKind::InvalidFacetRestriction,
+                    &msg,
+                ));
             }
         }
     }
@@ -468,7 +519,10 @@ pub(crate) fn validate_simple_type_facets(
                     "Schema Definition Error: MinLength facet ({}) must be less than or equal to maxLength facet ({}) on element '{}'",
                     min_l, max_l, elem_name
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(
+                    dfdl_core::SdeKind::InvalidFacetRestriction,
+                    &msg,
+                ));
             }
         }
     }
@@ -483,7 +537,10 @@ pub(crate) fn validate_simple_type_facets(
             "Schema Definition Error: Facet restriction invalid due to length-minLength-maxLength: base or current restriction must not have a minLength facet if the current restriction has the minLength facet and the current restriction or base has the length facet on element '{}'",
             elem_name
         );
-        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+        return Err(DFDLError::sde(
+            dfdl_core::SdeKind::InvalidFacetRestriction,
+            &msg,
+        ));
     }
 
     // 6. Range facets cannot have value "NaN".
@@ -504,7 +561,10 @@ pub(crate) fn validate_simple_type_facets(
                     facet_name,
                     elem_name
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(
+                    dfdl_core::SdeKind::InvalidFacetRestriction,
+                    &msg,
+                ));
             }
         }
     }
@@ -568,7 +628,10 @@ pub(crate) fn validate_simple_type_facets(
                     "Schema Definition Error: Facet '{}' value '{}' does not fit in type '{:?}' on element '{}'",
                     facet_name, val_str, st, elem_name
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(
+                    dfdl_core::SdeKind::InvalidFacetRestriction,
+                    &msg,
+                ));
             }
         }
     }
@@ -583,7 +646,10 @@ pub(crate) fn validate_simple_type_facets(
                         "Schema Definition Error: Value '{}' is not facet-valid with respect to minInclusive '0' for type 'nonNegativeInteger' on element '{}'",
                         v, elem_name
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(
+                        dfdl_core::SdeKind::InvalidFacetRestriction,
+                        &msg,
+                    ));
                 }
             }
         }
@@ -598,7 +664,10 @@ pub(crate) fn validate_simple_type_facets(
             "Schema Definition Error: minInclusive and minExclusive cannot both be specified on element '{}'",
             elem_name
         );
-        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+        return Err(DFDLError::sde(
+            dfdl_core::SdeKind::InvalidFacetRestriction,
+            &msg,
+        ));
     }
     if props.get_property("maxInclusive").is_some() && props.get_property("maxExclusive").is_some()
     {
@@ -607,7 +676,10 @@ pub(crate) fn validate_simple_type_facets(
             "Schema Definition Error: maxInclusive and maxExclusive cannot both be specified on element '{}'",
             elem_name
         );
-        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+        return Err(DFDLError::sde(
+            dfdl_core::SdeKind::InvalidFacetRestriction,
+            &msg,
+        ));
     }
 
     // Cross-compare lower and upper range bounds in exact 128-bit integer arithmetic for integer
@@ -647,7 +719,10 @@ pub(crate) fn validate_simple_type_facets(
                     max_val,
                     elem_name
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(
+                    dfdl_core::SdeKind::InvalidFacetRestriction,
+                    &msg,
+                ));
             }
         }
     } else {
@@ -685,7 +760,10 @@ pub(crate) fn validate_simple_type_facets(
                     max_val,
                     elem_name
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(
+                    dfdl_core::SdeKind::InvalidFacetRestriction,
+                    &msg,
+                ));
             }
         }
     }
@@ -837,8 +915,7 @@ impl SchemaCompiler<'_> {
                         )
                     {
                         // Surface an immediate Schema Definition Error naming the unsupported `xs:` tag.
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::SchemaDefinition,
+                        return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidPropertyValue,
                             &alloc::format!(
                                 "Schema Definition Error: XML Schema construct 'xs:{}' is not supported in DFDL",
                                 child_local
@@ -918,7 +995,10 @@ impl SchemaCompiler<'_> {
                                     "Schema Definition Error: Failed to resolve base property reference for xs:restriction: '{}'",
                                     base
                                 );
-                                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                                return Err(DFDLError::sde(
+                                    dfdl_core::SdeKind::InvalidFacetRestriction,
+                                    &msg,
+                                ));
                             }
                             // Classify `@base` as built-in XSD simple type or named schema type.
                             let (parsed_st_type, is_xsd) =
@@ -944,7 +1024,10 @@ impl SchemaCompiler<'_> {
                                     "Schema Definition Error: Unknown base type for xs:restriction: '{}'",
                                     base
                                 );
-                                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                                return Err(DFDLError::sde(
+                                    dfdl_core::SdeKind::InvalidFacetRestriction,
+                                    &msg,
+                                ));
                             }
                             // Store resolved base type and raw QName string.
                             xsd_type = parsed_st_type;

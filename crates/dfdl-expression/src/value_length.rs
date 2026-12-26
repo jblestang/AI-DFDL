@@ -142,7 +142,7 @@ pub(super) fn eval_value_or_content_length<'a>(
             "Schema Definition Error: dfdl:{} requires 2 arguments (node, lengthUnits)",
             fn_name
         );
-        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+        return Err(DFDLError::sde(dfdl_types::SdeKind::ExpressionSyntax, &msg));
     }
 
     // Evaluate the `lengthUnits` argument first so invalid unit strings fail eagerly.
@@ -237,8 +237,7 @@ pub(super) fn eval_value_or_content_length<'a>(
             && (!elem.children.is_empty() || is_complex)
             && is_var_width
         {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(dfdl_types::SdeKind::ExpressionSyntax,
                 "Runtime Schema Definition Error: Length in 'characters' is not supported for complex elements with variable-width encoding",
             ));
         }
@@ -404,7 +403,7 @@ fn parse_requested_units<'a>(
                 "Schema Definition Error: Invalid lengthUnits '{}' for dfdl:{} (expected 'bits', 'bytes', or 'characters')",
                 units_str, fn_name
             );
-            Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg))
+            Err(DFDLError::sde(dfdl_types::SdeKind::ExpressionSyntax, &msg))
         }
     }
 }
@@ -630,9 +629,8 @@ fn check_enclosing_length_circularity(
                 "Runtime Schema Definition Error: Value length unknown: cannot evaluate dfdl:valueLength for element '{}' while evaluating its length expression",
                 current_name
             );
-            return Err(
-                DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg).into_suspension_retryable()
-            );
+            return Err(DFDLError::sde(dfdl_types::SdeKind::ExpressionSyntax, &msg)
+                .into_suspension_retryable());
         }
         // Any still-incomplete self-reference falls through to the enclosing-length error below.
         !is_completed
@@ -665,7 +663,7 @@ fn check_enclosing_length_circularity(
             current_name, kind_label, qname
         );
         return Err(
-            DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg).into_suspension_retryable()
+            DFDLError::sde(dfdl_types::SdeKind::ExpressionSyntax, &msg).into_suspension_retryable()
         );
     }
     Ok(())
@@ -1078,8 +1076,7 @@ fn measure_dynamic_element_length(
     {
         if let (Some(sch), Some(t)) = (ctx.schema, target.term) {
             if sch.term_content_depends_on_bit_offset(t.id) {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::Unparse,
+                return Err(DFDLError::unparse_static(dfdl_types::UnparseKind::General,
                     "Unparse Error: Forward contentLength/valueLength awaits target element start bit offset",
                 )
                 .into_suspension_retryable());

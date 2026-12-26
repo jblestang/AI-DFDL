@@ -323,8 +323,7 @@ impl<'a> ParserEngine<'a> {
         const MAX_VIRTUAL_DECIMAL_SCALE: usize = 1_048_576;
         let abs_scale = scale.unsigned_abs() as usize;
         if abs_scale > MAX_VIRTUAL_DECIMAL_SCALE {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::ImplementationLimit,
+            return Err(DFDLError::limit_static(dfdl_core::LimitKind::OutOfMemory,
                 "Implementation Limit: binaryDecimalVirtualPoint magnitude exceeds maximum supported scale",
             ));
         }
@@ -332,8 +331,8 @@ impl<'a> ParserEngine<'a> {
         let try_alloc_string = |cap: usize| -> DFDLResult<String> {
             let mut out = String::new();
             out.try_reserve_exact(cap).map_err(|_| {
-                DFDLError::new_static(
-                    DFDLErrorKind::ImplementationLimit,
+                DFDLError::limit_static(
+                    dfdl_core::LimitKind::OutOfMemory,
                     "Implementation Limit: Memory allocation failed formatting virtual decimal",
                 )
             })?;
@@ -374,8 +373,8 @@ impl<'a> ParserEngine<'a> {
                 .checked_add(abs_scale)
                 .and_then(|n| n.checked_add(usize::from(is_neg)))
                 .ok_or_else(|| {
-                    DFDLError::new_static(
-                        DFDLErrorKind::ImplementationLimit,
+                    DFDLError::limit_static(
+                        dfdl_core::LimitKind::TunableLimit,
                         "Implementation Limit: Virtual decimal length overflow",
                     )
                 })?;
@@ -395,8 +394,8 @@ impl<'a> ParserEngine<'a> {
                 .checked_add(2)
                 .and_then(|n| n.checked_add(sign_len))
                 .ok_or_else(|| {
-                    DFDLError::new_static(
-                        DFDLErrorKind::ImplementationLimit,
+                    DFDLError::limit_static(
+                        dfdl_core::LimitKind::TunableLimit,
                         "Implementation Limit: Virtual decimal length overflow",
                     )
                 })?;
@@ -421,8 +420,8 @@ impl<'a> ParserEngine<'a> {
                 .checked_add(1)
                 .and_then(|n| n.checked_add(sign_len))
                 .ok_or_else(|| {
-                    DFDLError::new_static(
-                        DFDLErrorKind::ImplementationLimit,
+                    DFDLError::limit_static(
+                        dfdl_core::LimitKind::TunableLimit,
                         "Implementation Limit: Virtual decimal length overflow",
                     )
                 })?;
@@ -510,8 +509,7 @@ impl<'a> ParserEngine<'a> {
             if eff_units == dfdl_sir::types::LengthUnits::Bits {
                 // Packed and BCD formats require a positive multiple of 4 bits (one nibble minimum).
                 if l == 0 {
-                    return Err(DFDLError::new(
-                        nibble_err_kind,
+                    return Err(DFDLError::from_class(dfdl_core::ErrorClass::Parse(dfdl_core::ParseKind::ValueOutOfRange).project_to_kind(nibble_err_kind),
                         &alloc::format!(
                             "{}: The given length in bits 0 out of range (must be greater than 0) when using packed binary formats",
                             nibble_err_prefix
@@ -519,8 +517,7 @@ impl<'a> ParserEngine<'a> {
                     ));
                 }
                 if !l.is_multiple_of(4) {
-                    return Err(DFDLError::new(
-                        nibble_err_kind,
+                    return Err(DFDLError::from_class(dfdl_core::ErrorClass::Parse(dfdl_core::ParseKind::ValueOutOfRange).project_to_kind(nibble_err_kind),
                         &alloc::format!(
                             "{}: The given length ({} bits) must be a multiple of 4 when using packed binary formats",
                             nibble_err_prefix, l
@@ -664,8 +661,8 @@ impl<'a> ParserEngine<'a> {
             let formatted = Self::format_virtual_decimal_str(&signed_str, eff_vp)?;
             // Enforce non-negativity invariant for `xs:nonNegativeInteger`.
             if simple_type == DfdlSimpleType::NonNegativeInteger && formatted.starts_with('-') {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Parse,
+                return Err(DFDLError::parse(
+                    dfdl_core::ParseKind::ValueOutOfRange,
                     &alloc::format!(
                         "{}Value {} is negative, out of range for type xs:nonNegativeInteger",
                         err_prefix,
@@ -681,8 +678,8 @@ impl<'a> ParserEngine<'a> {
                 if let Some((int_part, frac_part)) = formatted.split_once('.') {
                     // Reject any non-zero fractional digit for integer-typed elements.
                     if !frac_part.chars().all(|c| c == '0') {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::Parse,
+                        return Err(DFDLError::parse(
+                            dfdl_core::ParseKind::ConversionFailed,
                             &alloc::format!(
                                 "{}Value {} is not a valid {}",
                                 err_prefix,
@@ -716,8 +713,8 @@ impl<'a> ParserEngine<'a> {
         // Parse into `i128` first so signed narrow bounds checks emit consistent diagnostics.
         let parse_signed_i128 = || -> DFDLResult<i128> {
             signed_str.parse::<i128>().map_err(|_| {
-                DFDLError::new(
-                    DFDLErrorKind::Parse,
+                DFDLError::parse(
+                    dfdl_core::ParseKind::ValueOutOfRange,
                     &alloc::format!(
                         "{}Value {} out of range for type {}",
                         err_prefix,
@@ -730,8 +727,8 @@ impl<'a> ParserEngine<'a> {
         // Reject negative magnitudes before parsing into `u64` for unsigned XSD types.
         let parse_unsigned_u64 = || -> DFDLResult<u64> {
             if is_neg && digits != "0" {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Parse,
+                return Err(DFDLError::parse(
+                    dfdl_core::ParseKind::ValueOutOfRange,
                     &alloc::format!(
                         "{}Value {} is negative, out of range for type {}",
                         err_prefix,
@@ -741,8 +738,8 @@ impl<'a> ParserEngine<'a> {
                 ));
             }
             digits.parse::<u64>().map_err(|_| {
-                DFDLError::new(
-                    DFDLErrorKind::Parse,
+                DFDLError::parse(
+                    dfdl_core::ParseKind::ValueOutOfRange,
                     &alloc::format!(
                         "{}Value {} out of range for type {}",
                         err_prefix,
@@ -759,8 +756,8 @@ impl<'a> ParserEngine<'a> {
             DfdlSimpleType::Long => i64::try_from(parse_signed_i128()?)
                 .map(DfdlValue::Long)
                 .map_err(|_| {
-                    DFDLError::new(
-                        DFDLErrorKind::Parse,
+                    DFDLError::parse(
+                        dfdl_core::ParseKind::ValueOutOfRange,
                         &alloc::format!(
                             "{}Value {} out of range for type xs:long",
                             err_prefix,
@@ -772,8 +769,8 @@ impl<'a> ParserEngine<'a> {
             DfdlSimpleType::Int => i32::try_from(parse_signed_i128()?)
                 .map(DfdlValue::Int)
                 .map_err(|_| {
-                    DFDLError::new(
-                        DFDLErrorKind::Parse,
+                    DFDLError::parse(
+                        dfdl_core::ParseKind::ValueOutOfRange,
                         &alloc::format!(
                             "{}Value {} out of range for type xs:int",
                             err_prefix,
@@ -785,8 +782,8 @@ impl<'a> ParserEngine<'a> {
             DfdlSimpleType::Short => i16::try_from(parse_signed_i128()?)
                 .map(DfdlValue::Short)
                 .map_err(|_| {
-                    DFDLError::new(
-                        DFDLErrorKind::Parse,
+                    DFDLError::parse(
+                        dfdl_core::ParseKind::ValueOutOfRange,
                         &alloc::format!(
                             "{}Value {} out of range for type xs:short",
                             err_prefix,
@@ -798,8 +795,8 @@ impl<'a> ParserEngine<'a> {
             DfdlSimpleType::Byte => i8::try_from(parse_signed_i128()?)
                 .map(DfdlValue::Byte)
                 .map_err(|_| {
-                    DFDLError::new(
-                        DFDLErrorKind::Parse,
+                    DFDLError::parse(
+                        dfdl_core::ParseKind::ValueOutOfRange,
                         &alloc::format!(
                             "{}Value {} out of range for type xs:byte",
                             err_prefix,
@@ -813,8 +810,8 @@ impl<'a> ParserEngine<'a> {
             DfdlSimpleType::UnsignedInt => u32::try_from(parse_unsigned_u64()?)
                 .map(DfdlValue::UnsignedInt)
                 .map_err(|_| {
-                    DFDLError::new(
-                        DFDLErrorKind::Parse,
+                    DFDLError::parse(
+                        dfdl_core::ParseKind::ValueOutOfRange,
                         &alloc::format!(
                             "{}Value {} out of range for type xs:unsignedInt",
                             err_prefix,
@@ -826,8 +823,8 @@ impl<'a> ParserEngine<'a> {
             DfdlSimpleType::UnsignedShort => u16::try_from(parse_unsigned_u64()?)
                 .map(DfdlValue::UnsignedShort)
                 .map_err(|_| {
-                    DFDLError::new(
-                        DFDLErrorKind::Parse,
+                    DFDLError::parse(
+                        dfdl_core::ParseKind::ValueOutOfRange,
                         &alloc::format!(
                             "{}Value {} out of range for type xs:unsignedShort",
                             err_prefix,
@@ -839,8 +836,8 @@ impl<'a> ParserEngine<'a> {
             DfdlSimpleType::UnsignedByte => u8::try_from(parse_unsigned_u64()?)
                 .map(DfdlValue::UnsignedByte)
                 .map_err(|_| {
-                    DFDLError::new(
-                        DFDLErrorKind::Parse,
+                    DFDLError::parse(
+                        dfdl_core::ParseKind::ValueOutOfRange,
                         &alloc::format!(
                             "{}Value {} out of range for type xs:unsignedByte",
                             err_prefix,
@@ -852,8 +849,8 @@ impl<'a> ParserEngine<'a> {
             _ => i64::try_from(parse_signed_i128()?)
                 .map(DfdlValue::Long)
                 .map_err(|_| {
-                    DFDLError::new(
-                        DFDLErrorKind::Parse,
+                    DFDLError::parse(
+                        dfdl_core::ParseKind::ValueOutOfRange,
                         &alloc::format!("{}Value {} out of range", err_prefix, signed_str),
                     )
                 }),
@@ -1089,8 +1086,7 @@ impl<'a> ParserEngine<'a> {
                 LengthKind::Explicit | LengthKind::Prefixed
             )
         {
-            return Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidPropertyValue,
                 &alloc::format!(
                     "Schema Definition Error: dfdl:lengthUnits=\"characters\" is not allowed with representation=\"binary\" for {}",
                     simple_type.xsd_name()
@@ -1104,8 +1100,8 @@ impl<'a> ParserEngine<'a> {
                 DfdlSimpleType::String | DfdlSimpleType::HexBinary
             )
         {
-            return Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde(
+                dfdl_core::SdeKind::IncompatiblePropertyForType,
                 &alloc::format!(
                     "Schema Definition Error: lengthKind=\"pattern\" is not allowed for binary {}",
                     simple_type.xsd_name()
@@ -1127,8 +1123,8 @@ impl<'a> ParserEngine<'a> {
                 LengthKind::Delimited => "delimited",
                 _ => "endOfParent",
             };
-            return Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde(
+                dfdl_core::SdeKind::IncompatiblePropertyForType,
                 &alloc::format!(
                     "Schema Definition Error: lengthKind=\"{}\" is not allowed for binary {}",
                     lk_name,
@@ -1174,7 +1170,11 @@ impl<'a> ParserEngine<'a> {
                         "{}: unsigned binary integer: minimum length is 1 bit(s), but {} out of range",
                         int_len_err_prefix, bits
                     );
-                    return Err(DFDLError::new(int_len_err_kind, &msg));
+                    return Err(DFDLError::from_class(
+                        dfdl_core::ErrorClass::Parse(dfdl_core::ParseKind::ValueOutOfRange)
+                            .project_to_kind(int_len_err_kind),
+                        &msg,
+                    ));
                 }
                 // Signed integers require 2+ bits when 1-bit signed integers are disallowed by tunable.
                 if is_signed_int
@@ -1185,7 +1185,11 @@ impl<'a> ParserEngine<'a> {
                         "{}: signed binary integer: minimum length is 2 bit(s), but {} out of range",
                         int_len_err_prefix, bits
                     );
-                    return Err(DFDLError::new(int_len_err_kind, &msg));
+                    return Err(DFDLError::from_class(
+                        dfdl_core::ErrorClass::Parse(dfdl_core::ParseKind::ValueOutOfRange)
+                            .project_to_kind(int_len_err_kind),
+                        &msg,
+                    ));
                 }
 
                 // Maximum bit width per fixed-size XSD integer type (`0` max_bits skips check for unbounded types).
@@ -1211,7 +1215,11 @@ impl<'a> ParserEngine<'a> {
                             "{}: unsigned binary number: minimum length is 1 bit(s), but {} out of range",
                             int_len_err_prefix, bits
                         );
-                        return Err(DFDLError::new(int_len_err_kind, &msg));
+                        return Err(DFDLError::from_class(
+                            dfdl_core::ErrorClass::Parse(dfdl_core::ParseKind::ValueOutOfRange)
+                                .project_to_kind(int_len_err_kind),
+                            &msg,
+                        ));
                     }
                     // Signed arbitrary-width numbers require 2+ bits unless 1-bit signed is explicitly allowed.
                     if eff_signed
@@ -1222,7 +1230,11 @@ impl<'a> ParserEngine<'a> {
                             "{}: signed binary number: minimum length is 2 bit(s), but {} out of range",
                             int_len_err_prefix, bits
                         );
-                        return Err(DFDLError::new(int_len_err_kind, &msg));
+                        return Err(DFDLError::from_class(
+                            dfdl_core::ErrorClass::Parse(dfdl_core::ParseKind::ValueOutOfRange)
+                                .project_to_kind(int_len_err_kind),
+                            &msg,
+                        ));
                     }
                 }
                 // Reject fixed-width integer requests exceeding the target XSD type's bit capacity.
@@ -1232,7 +1244,11 @@ impl<'a> ParserEngine<'a> {
                         "{}: Length in bits {} out of range. Expected between {} and {} for {:?}",
                         int_len_err_prefix, bits, min_bits, max_bits, simple_type
                     );
-                    return Err(DFDLError::new(int_len_err_kind, &msg));
+                    return Err(DFDLError::from_class(
+                        dfdl_core::ErrorClass::Parse(dfdl_core::ParseKind::ValueOutOfRange)
+                            .project_to_kind(int_len_err_kind),
+                        &msg,
+                    ));
                 }
             }
         }
@@ -1241,8 +1257,9 @@ impl<'a> ParserEngine<'a> {
             if let Some(bits) = requested_bits_opt {
                 // Reject 0-bit or >32-bit binary booleans per DFDL 1.0 §13.10.
                 if bits == 0 || bits > 32 {
-                    return Err(DFDLError::new(
-                        rt_len_err_kind,
+                    return Err(DFDLError::from_class(
+                        dfdl_core::ErrorClass::Parse(dfdl_core::ParseKind::ValueOutOfRange)
+                            .project_to_kind(rt_len_err_kind),
                         &alloc::format!(
                             "Parse Error: binary xs:boolean length in bits must be 1..=32, got {}",
                             bits
@@ -1312,8 +1329,7 @@ impl<'a> ParserEngine<'a> {
         let virtual_point = bin_fmt.map_or(0, |b| b.binary_decimal_virtual_point);
         // Packed representations have no fixed implicit size in DFDL 1.0.
         if term.framing.length_kind == LengthKind::Implicit && dynamic_len.is_none() {
-            return Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidPropertyValue,
                 &alloc::format!(
                     "Schema Definition Error: lengthKind=\"implicit\" is not supported for {:?} {:?}",
                     bin_num_rep, simple_type
@@ -1347,8 +1363,7 @@ impl<'a> ParserEngine<'a> {
                 } else {
                     "Schema Definition Error"
                 };
-                return Err(DFDLError::new(
-                    rt_len_err_kind,
+                return Err(DFDLError::from_class(dfdl_core::ErrorClass::Parse(dfdl_core::ParseKind::ValueOutOfRange).project_to_kind(rt_len_err_kind),
                     &alloc::format!(
                         "{}: The given length in bits ({}) must be at least 8 bits (1 digit + sign nibble) for binaryNumberRep=\"packed\"",
                         rt_prefix, l
@@ -1366,8 +1381,8 @@ impl<'a> ParserEngine<'a> {
                 if neg && !eff_signed {
                     // Emit type-specific range error for unsigned XSD types vs `decimalSigned="no"`.
                     if is_unsigned_type {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::Parse,
+                        return Err(DFDLError::parse(
+                            dfdl_core::ParseKind::InvalidPackedNibble,
                             &alloc::format!(
                                 "Parse Error: Error in packed data: -{} out of range for type {}",
                                 digs,
@@ -1375,8 +1390,7 @@ impl<'a> ParserEngine<'a> {
                             ),
                         ));
                     }
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::Parse,
+                    return Err(DFDLError::parse(dfdl_core::ParseKind::InvalidPackedNibble,
                         "Parse Error: Packed binary data is negative, but dfdl:decimalSigned is 'no'",
                     ));
                 }
@@ -1397,8 +1411,8 @@ impl<'a> ParserEngine<'a> {
                         check_policy,
                         true,
                     ) {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::Parse,
+                        return Err(DFDLError::parse(
+                            dfdl_core::ParseKind::InvalidPackedNibble,
                             &alloc::format!(
                                 "Parse Error: Error in packed data: -{} out of range for type {}",
                                 digs,
@@ -1463,8 +1477,7 @@ impl<'a> ParserEngine<'a> {
     ) -> DFDLResult<DfdlValue> {
         // BCD numbers do not have an implicit length in DFDL 1.0.
         if term.framing.length_kind == LengthKind::Implicit && dynamic_len.is_none() {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidPropertyValue,
                 "Schema Definition Error: lengthKind=\"implicit\" is not supported for binaryNumberRep=\"bcd\"",
             ));
         }
@@ -1476,8 +1489,8 @@ impl<'a> ParserEngine<'a> {
         let bytes = self.read_nibble_bytes(dynamic_len, term, 0x00)?;
         // Reject empty delimited/endOfParent payloads since BCD requires at least one nibble.
         if bytes.is_empty() {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::Parse,
+            return Err(DFDLError::parse_static(
+                dfdl_core::ParseKind::InvalidPackedNibble,
                 "Parse Error: Cannot parse binaryNumberRep=\"bcd\" from empty input",
             ));
         }
@@ -1489,8 +1502,8 @@ impl<'a> ParserEngine<'a> {
             // Unlike packed decimal, BCD has no sign nibble: all nibbles must be 0..=9.
             if high > 9 || low > 9 {
                 let bad = if high > 9 { high } else { low };
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Parse,
+                return Err(DFDLError::parse(
+                    dfdl_core::ParseKind::InvalidPackedNibble,
                     &alloc::format!("Parse Error: Invalid BCD digit '{}' (must be 0-9)", bad),
                 ));
             }
@@ -1619,8 +1632,9 @@ impl<'a> ParserEngine<'a> {
         let bits = requested_bits_opt.unwrap_or(32);
         // Enforce valid binary boolean bit width (`1..=32` bits).
         if bits == 0 || bits > 32 {
-            return Err(DFDLError::new(
-                rt_len_err_kind,
+            return Err(DFDLError::from_class(
+                dfdl_core::ErrorClass::Parse(dfdl_core::ParseKind::ValueOutOfRange)
+                    .project_to_kind(rt_len_err_kind),
                 &alloc::format!(
                     "Parse Error: binary xs:boolean length in bits must be 1..=32, got {}",
                     bits
@@ -1645,8 +1659,7 @@ impl<'a> ParserEngine<'a> {
         // Reject ambiguous schemas where both boolean wire representations map to the same integer.
         if let (Some(t), Some(f)) = (true_rep, false_rep) {
             if t == f {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde_static(dfdl_core::SdeKind::General,
                     "Schema Definition Error: dfdl:binaryBooleanTrueRep and dfdl:binaryBooleanFalseRep must not be equal",
                 ));
             }
@@ -1726,7 +1739,10 @@ impl<'a> ParserEngine<'a> {
                     },
                     bits
                 );
-                return Err(DFDLError::new(rt_len_err_kind, &msg));
+                return Err(DFDLError::from_class(
+                    dfdl_core::ErrorClass::default_for(rt_len_err_kind),
+                    &msg,
+                ));
             }
             // Read 32 raw bits and normalize byte order before float bit reinterpretation.
             let val_u32 = self.read_binary_bits(bits)? as u32;
@@ -1753,7 +1769,10 @@ impl<'a> ParserEngine<'a> {
                     },
                     bits
                 );
-                return Err(DFDLError::new(rt_len_err_kind, &msg));
+                return Err(DFDLError::from_class(
+                    dfdl_core::ErrorClass::default_for(rt_len_err_kind),
+                    &msg,
+                ));
             }
             // Read 64 raw bits and normalize byte order before double bit reinterpretation.
             let val_u64 = self.read_binary_bits(bits)?;
@@ -1823,8 +1842,7 @@ impl<'a> ParserEngine<'a> {
         // `xs:hexBinary` with `lengthKind="implicit"` derives its byte length from XSD facets.
         let imp_byte_len = if term.framing.length_kind == LengthKind::Implicit {
             let Some(l) = term.facets().and_then(|f| f.max_length.or(f.length)) else {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidFacetRestriction,
                     "Schema Definition Error: xs:hexBinary with lengthKind='implicit' requires xs:length or xs:maxLength facet",
                 ));
             };
@@ -1844,8 +1862,7 @@ impl<'a> ParserEngine<'a> {
             };
             if let Some(exp_len) = expected_bytes {
                 if exp_len > max_len {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::Parse,
+                    return Err(DFDLError::parse(dfdl_core::ParseKind::ValueOutOfRange,
                         &alloc::format!(
                             "Parse Error: xs:hexBinary length ({}) exceeds maximum allowed length of {} bytes",
                             exp_len, max_len
@@ -1953,8 +1970,7 @@ impl<'a> ParserEngine<'a> {
         if let Some(max_len) = self.schema.max_hex_binary_length_in_bytes() {
             // Guard against unbounded memory growth on delimited/endOfParent payloads.
             if bytes.len() > max_len {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Parse,
+                return Err(DFDLError::parse(dfdl_core::ParseKind::ValueOutOfRange,
                     &alloc::format!(
                         "Parse Error: xs:hexBinary length ({}) exceeds maximum allowed length of {} bytes",
                         bytes.len(), max_len
@@ -2019,8 +2035,7 @@ impl<'a> ParserEngine<'a> {
                 if err_policy {
                     let Some(ch) = dfdl_core::encoding::decode_sub_byte_char_strict(val, eff_enc)
                     else {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::Parse,
+                        return Err(DFDLError::parse(dfdl_core::ParseKind::EncodingError,
                             &alloc::format!(
                                 "Parse Error: Unmapped sub-byte code {val} for encoding {eff_enc} with encodingErrorPolicy='error'"
                             ),
@@ -2164,8 +2179,7 @@ impl<'a> ParserEngine<'a> {
         if term.framing.encoding_error_policy_error
             && dfdl_core::encoding::has_malformed_input_with_utf16_width(&bytes, eff_enc, utf16_var)
         {
-            return Err(DFDLError::new(
-                DFDLErrorKind::Parse,
+            return Err(DFDLError::parse(dfdl_core::ParseKind::EncodingError,
                 &alloc::format!(
                     "Parse Error: Malformed input for encoding {eff_enc} with encodingErrorPolicy='error'"
                 ),
@@ -2241,8 +2255,7 @@ impl<'a> ParserEngine<'a> {
         let (eff_byte_order, int_byte_order) = byte_orders;
         // `xs:decimal`, `xs:integer`, and `xs:nonNegativeInteger` require an explicit or prefixed length.
         if term.framing.length_kind == LengthKind::Implicit && dynamic_len.is_none() {
-            return Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidPropertyValue,
                 &alloc::format!(
                     "Schema Definition Error: lengthKind=\"implicit\" is not supported for binary {}",
                     simple_type.xsd_name()
@@ -2279,8 +2292,7 @@ impl<'a> ParserEngine<'a> {
             // Wide path (`> 64` bits): assemble big-endian magnitude bytes in `raw_bytes`.
             // Guard against wire-driven multi-GiB preallocation before reading (`AUD-F04`).
             if bits > self.reader.available_bits() {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Parse,
+                return Err(DFDLError::parse(dfdl_core::ParseKind::InsufficientData,
                     &alloc::format!(
                         "Parse Error: Insufficient bits for binary numeric scalar (needed {}, available {})",
                         bits,
@@ -2373,8 +2385,7 @@ impl<'a> ParserEngine<'a> {
         };
         // Reject negative values targeting `xs:nonNegativeInteger`.
         if simple_type == DfdlSimpleType::NonNegativeInteger && raw_dec.starts_with('-') {
-            return Err(DFDLError::new(
-                DFDLErrorKind::Parse,
+            return Err(DFDLError::parse(dfdl_core::ParseKind::ValueOutOfRange,
                 &alloc::format!(
                     "Parse Error: Value {} is negative, out of range for type xs:nonNegativeInteger",
                     raw_dec
@@ -2389,8 +2400,8 @@ impl<'a> ParserEngine<'a> {
             if let Some((int_part, frac_part)) = raw_dec.split_once('.') {
                 // Non-zero fractional digits violate integer type constraints.
                 if !frac_part.chars().all(|c| c == '0') {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::Parse,
+                    return Err(DFDLError::parse(
+                        dfdl_core::ParseKind::ConversionFailed,
                         &alloc::format!(
                             "Parse Error: Value {} is not a valid {}",
                             raw_dec,
@@ -2483,8 +2494,8 @@ impl<'a> ParserEngine<'a> {
         ) {
             // Epoch second/millisecond calendars are defined solely for `xs:dateTime`.
             if simple_type != DfdlSimpleType::DateTime {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde(
+                    dfdl_core::SdeKind::InvalidCalendarConfig,
                     &alloc::format!(
                         "Schema Definition Error: {:?} is only allowed for xs:dateTime, not {}",
                         cal_rep,
@@ -2502,8 +2513,7 @@ impl<'a> ParserEngine<'a> {
                     LengthKind::EndOfParent => "endOfParent",
                     _ => "pattern",
                 };
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidCalendarConfig,
                     &alloc::format!(
                         "Schema Definition Error: lengthKind=\"{}\" is not allowed with binaryCalendarRep=\"{}\"",
                         lk_name,
@@ -2530,8 +2540,9 @@ impl<'a> ParserEngine<'a> {
                 };
                 // Reject any length mismatch using runtime or schema error kind.
                 if bits != expected_bits {
-                    return Err(DFDLError::new(
-                        rt_len_err_kind,
+                    return Err(DFDLError::from_class(
+                        dfdl_core::ErrorClass::Parse(dfdl_core::ParseKind::ValueOutOfRange)
+                            .project_to_kind(rt_len_err_kind),
                         &alloc::format!(
                             "{}: {:?} requires exact length of {} bits, got {} bits",
                             if runtime_or_prefixed_len {
@@ -2552,8 +2563,7 @@ impl<'a> ParserEngine<'a> {
         ) {
             // Packed/BCD calendars require an explicit `dfdl:calendarPattern` and non-implicit length.
             if !cal.is_some_and(|c| c.pattern_kind_explicit) {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidCalendarConfig,
                     &alloc::format!(
                         "Schema Definition Error: calendarPatternKind=\"implicit\" is not supported for binaryCalendarRep=\"{:?}\"",
                         cal_rep
@@ -2562,8 +2572,7 @@ impl<'a> ParserEngine<'a> {
             }
             // Nibble-encoded calendars have no fixed intrinsic length for `lengthKind="implicit"`.
             if term.framing.length_kind == LengthKind::Implicit && dynamic_len.is_none() {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidCalendarConfig,
                     &alloc::format!(
                         "Schema Definition Error: lengthKind=\"implicit\" is not supported for binaryCalendarRep=\"{:?}\"",
                         cal_rep
@@ -2618,8 +2627,9 @@ impl<'a> ParserEngine<'a> {
                 };
                 // Zero-length packed/BCD calendar fields cannot hold digits.
                 if l == 0 {
-                    return Err(DFDLError::new(
-                        rt_len_err_kind,
+                    return Err(DFDLError::from_class(
+                        dfdl_core::ErrorClass::Parse(dfdl_core::ParseKind::InvalidCalendarValue)
+                            .project_to_kind(rt_len_err_kind),
                         &alloc::format!(
                             "{}: Length in bits 0 out of range for packed/BCD calendar",
                             rt_prefix
@@ -2628,8 +2638,7 @@ impl<'a> ParserEngine<'a> {
                 }
                 // Bit-unit packed/BCD payloads must be nibble-aligned (multiples of 4 bits).
                 if eff_units == LengthUnits::Bits && !l.is_multiple_of(4) {
-                    return Err(DFDLError::new(
-                        rt_len_err_kind,
+                    return Err(DFDLError::from_class(dfdl_core::ErrorClass::Parse(dfdl_core::ParseKind::ValueOutOfRange).project_to_kind(rt_len_err_kind),
                         &alloc::format!(
                             "{}: The given length ({} bits) must be a multiple of 4 when using packed binary formats",
                             rt_prefix, l
@@ -2638,8 +2647,9 @@ impl<'a> ParserEngine<'a> {
                 }
                 // Comp-3 packed calendars require at least 1 digit nibble + 1 sign nibble (8 bits).
                 if eff_units == LengthUnits::Bits && cal_rep == BinaryCalendarRep::Packed && l < 8 {
-                    return Err(DFDLError::new(
-                        rt_len_err_kind,
+                    return Err(DFDLError::from_class(
+                        dfdl_core::ErrorClass::Parse(dfdl_core::ParseKind::InvalidCalendarValue)
+                            .project_to_kind(rt_len_err_kind),
                         &alloc::format!(
                             "{}: Packed binary calendar length ({} bits) must be at least 8 bits",
                             rt_prefix,
@@ -2786,8 +2796,8 @@ impl<'a> ParserEngine<'a> {
                     let digit_slice =
                         core::str::from_utf8(stack_digits.get(..digit_len).unwrap_or(&[]))
                             .map_err(|_| {
-                                DFDLError::new_static(
-                                    DFDLErrorKind::Parse,
+                                DFDLError::parse_static(
+                                    dfdl_core::ParseKind::InvalidPackedNibble,
                                     "Parse Error: Invalid ASCII BCD digit byte",
                                 )
                             })?;
@@ -2866,8 +2876,8 @@ impl<'a> ParserEngine<'a> {
     ) -> DFDLResult<String> {
         // Reject empty packed calendar byte slice upfront.
         if bytes.is_empty() {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::Parse,
+            return Err(DFDLError::parse_static(
+                dfdl_core::ParseKind::InvalidPackedNibble,
                 "Parse Error: Cannot parse calendar from empty packed bytes",
             ));
         }
@@ -2883,8 +2893,8 @@ impl<'a> ParserEngine<'a> {
                 // Final byte: high nibble is the last digit (unless 1-nibble `odd_nibbles`), low nibble is sign.
                 if !odd_nibbles || i > 0 {
                     if high > 9 {
-                        return Err(DFDLError::new_static(
-                            DFDLErrorKind::Parse,
+                        return Err(DFDLError::parse_static(
+                            dfdl_core::ParseKind::InvalidPackedNibble,
                             "Parse Error: Invalid high nibble in packed calendar sign byte",
                         ));
                     }
@@ -2898,14 +2908,14 @@ impl<'a> ParserEngine<'a> {
             } else {
                 // Non-final byte: both nibbles (except synthetic `bytes[0]` high nibble) are digits.
                 if (!odd_nibbles || i > 0) && high > 9 {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::Parse,
+                    return Err(DFDLError::parse_static(
+                        dfdl_core::ParseKind::InvalidPackedNibble,
                         "Parse Error: Invalid nibble in packed calendar data",
                     ));
                 }
                 if low > 9 {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::Parse,
+                    return Err(DFDLError::parse_static(
+                        dfdl_core::ParseKind::InvalidPackedNibble,
                         "Parse Error: Invalid nibble in packed calendar data",
                     ));
                 }
@@ -2925,8 +2935,8 @@ impl<'a> ParserEngine<'a> {
         }
         // Reject single-nibble payloads that carry only a sign nibble and no digits.
         if digits.is_empty() {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::Parse,
+            return Err(DFDLError::parse_static(
+                dfdl_core::ParseKind::InvalidPackedNibble,
                 "Parse Error: Packed binary calendar must contain at least one digit nibble",
             ));
         }
@@ -2941,8 +2951,8 @@ impl<'a> ParserEngine<'a> {
         // Calendar fields cannot represent negative packed magnitudes.
         if is_neg {
             let type_name = simple_type.xsd_name();
-            return Err(DFDLError::new(
-                DFDLErrorKind::Parse,
+            return Err(DFDLError::parse(
+                dfdl_core::ParseKind::InvalidPackedNibble,
                 &alloc::format!(
                     "Parse Error: Unable to parse {} from negative packed number",
                     type_name
@@ -3004,8 +3014,7 @@ impl<'a> ParserEngine<'a> {
                 if nib == 0x0F {
                     // `0xF` is valid only as leading padding before any digit nibble.
                     if saw_digits {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::Parse,
+                        return Err(DFDLError::parse(dfdl_core::ParseKind::InvalidPackedNibble,
                             &alloc::format!(
                                 "Parse Error: Unable to parse {} from IBM 4690 packed calendar: unexpected 0xF pad nibble after digits",
                                 type_name
@@ -3018,8 +3027,7 @@ impl<'a> ParserEngine<'a> {
                     digits.push(core::char::from_digit(u32::from(nib), 10).unwrap_or('0'));
                 } else {
                     // Reject sign or invalid nibbles (`0xA..=0xE`) in IBM 4690 calendar fields.
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::Parse,
+                    return Err(DFDLError::parse(dfdl_core::ParseKind::InvalidPackedNibble,
                         &alloc::format!(
                             "Parse Error: Unable to parse {} from IBM 4690 packed calendar: invalid nibble",
                             type_name
@@ -3030,8 +3038,7 @@ impl<'a> ParserEngine<'a> {
         }
         // Reject all-padding or empty IBM 4690 calendar inputs.
         if !saw_digits {
-            return Err(DFDLError::new(
-                DFDLErrorKind::Parse,
+            return Err(DFDLError::parse(dfdl_core::ParseKind::InvalidPackedNibble,
                 &alloc::format!(
                     "Parse Error: Unable to parse {} from IBM 4690 packed calendar: no digits found",
                     type_name
@@ -3080,8 +3087,8 @@ impl<'a> ParserEngine<'a> {
     ) -> DFDLResult<usize> {
         // Reject empty BCD byte slice upfront.
         if bytes.is_empty() {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::Parse,
+            return Err(DFDLError::parse_static(
+                dfdl_core::ParseKind::InvalidPackedNibble,
                 "Parse Error: Cannot parse calendar from empty BCD bytes",
             ));
         }
@@ -3092,8 +3099,8 @@ impl<'a> ParserEngine<'a> {
             let low = b & 0x0F;
             // Validate every active nibble against `0..=9`.
             if (!odd_nibbles || i > 0) && high > 9 {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Parse,
+                return Err(DFDLError::parse(
+                    dfdl_core::ParseKind::InvalidPackedNibble,
                     &alloc::format!(
                         "Parse Error: Unable to parse {} from packed data: Invalid high nibble",
                         simple_type.xsd_name()
@@ -3101,8 +3108,8 @@ impl<'a> ParserEngine<'a> {
                 ));
             }
             if low > 9 {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::Parse,
+                return Err(DFDLError::parse_static(
+                    dfdl_core::ParseKind::InvalidPackedNibble,
                     "Parse Error: Invalid low nibble",
                 ));
             }
@@ -3158,8 +3165,8 @@ impl<'a> ParserEngine<'a> {
     ) -> DFDLResult<String> {
         // Reject empty BCD byte slice upfront.
         if bytes.is_empty() {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::Parse,
+            return Err(DFDLError::parse_static(
+                dfdl_core::ParseKind::InvalidPackedNibble,
                 "Parse Error: Cannot parse calendar from empty BCD bytes",
             ));
         }
@@ -3169,8 +3176,8 @@ impl<'a> ParserEngine<'a> {
             let low = b & 0x0F;
             // Validate every active BCD nibble against `0..=9`.
             if (!odd_nibbles || i > 0) && high > 9 {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Parse,
+                return Err(DFDLError::parse(
+                    dfdl_core::ParseKind::InvalidPackedNibble,
                     &alloc::format!(
                         "Parse Error: Unable to parse {} from packed data: Invalid high nibble",
                         simple_type.xsd_name()
@@ -3178,8 +3185,8 @@ impl<'a> ParserEngine<'a> {
                 ));
             }
             if low > 9 {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::Parse,
+                return Err(DFDLError::parse_static(
+                    dfdl_core::ParseKind::InvalidPackedNibble,
                     "Parse Error: Invalid low nibble",
                 ));
             }

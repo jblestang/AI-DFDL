@@ -26,7 +26,7 @@
 //! - [DFDL 1.0 §16](https://daffodil.apache.org/docs/dfdl/#_Toc62570198) (Arrays and Optional Elements)
 
 use super::{ParserEngine, PointOfUncertainty, PouKind};
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::infoset::InfosetBuilder;
 
 /// Allocation-free composite checkpoint capturing parser backtracking state across bitstream
@@ -403,7 +403,7 @@ impl<'a> ParserEngine<'a> {
                 rewind_bytes,
                 self.limits.max_backtrack_bytes
             );
-            return Err(DFDLError::new(DFDLErrorKind::ImplementationLimit, &msg));
+            return Err(DFDLError::limit(dfdl_core::LimitKind::BacktrackBytes, &msg));
         }
         Ok(())
     }
@@ -431,7 +431,7 @@ impl<'a> ParserEngine<'a> {
                 rewind_bytes,
                 self.limits.max_backtrack_bytes
             );
-            return Err(DFDLError::new(DFDLErrorKind::ImplementationLimit, &msg));
+            return Err(DFDLError::limit(dfdl_core::LimitKind::BacktrackBytes, &msg));
         }
         Ok(())
     }

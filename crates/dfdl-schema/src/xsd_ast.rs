@@ -38,7 +38,7 @@ use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::infoset::value::DfdlSimpleType;
 use dfdl_core::types::QName;
 use dfdl_hir::properties::PropertyStore;
@@ -983,7 +983,10 @@ impl XsdSchema {
     pub fn merge(&mut self, other: Self) -> DFDLResult<()> {
         self.merge_collecting_conflicts(other);
         if let Some((_, msg, _)) = self.duplicate_defs.first() {
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, msg));
+            return Err(DFDLError::sde(
+                dfdl_core::SdeKind::InvalidPropertyValue,
+                msg,
+            ));
         }
         Ok(())
     }

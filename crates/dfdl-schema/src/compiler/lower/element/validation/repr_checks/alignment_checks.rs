@@ -55,7 +55,7 @@
 
 use alloc::vec::Vec;
 
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::expr::PropertyKey;
 use dfdl_hir::ir::{CompiledType, ResolvedProperties};
 
@@ -160,16 +160,14 @@ impl SchemaCompiler<'_> {
                         let true_rep = elem_scope.get_property(PropertyKey::BinaryBooleanTrueRep);
                         if true_rep.is_none() {
                             // Missing `binaryBooleanTrueRep` cannot be recovered by default values in DFDL.
-                            return Err(DFDLError::new_static(
-                            DFDLErrorKind::SchemaDefinition,
+                            return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidPropertyValue,
                             "Schema Definition Error: Property binaryBooleanTrueRep is not defined.",
                         ));
                         }
                         let false_rep = elem_scope.get_property(PropertyKey::BinaryBooleanFalseRep);
                         if false_rep.is_none() {
                             // Missing `binaryBooleanFalseRep` leaves `false` representation undefined.
-                            return Err(DFDLError::new_static(
-                            DFDLErrorKind::SchemaDefinition,
+                            return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidPropertyValue,
                             "Schema Definition Error: Property binaryBooleanFalseRep is not defined.",
                         ));
                         }
@@ -191,15 +189,13 @@ impl SchemaCompiler<'_> {
                                     if !tr_t.is_empty() {
                                         // Parse as signed `i128` first so negative literals produce a dedicated message.
                                         let Ok(val) = tr_t.parse::<i128>() else {
-                                            return Err(DFDLError::new(
-                                            DFDLErrorKind::SchemaDefinition,
+                                            return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidPropertyValue,
                                             &alloc::format!("Schema Definition Error: Invalid binaryBooleanTrueRep '{}'", tr_raw),
                                         ));
                                         };
                                         // DFDL binary boolean representations are unsigned integers (`>= 0`).
                                         if val < 0 {
-                                            return Err(DFDLError::new(
-                                            DFDLErrorKind::SchemaDefinition,
+                                            return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidPropertyRange,
                                             &alloc::format!("Schema Definition Error: binaryBooleanTrueRep ({}) must be non-negative", tr_raw),
                                         ));
                                         }
@@ -216,8 +212,7 @@ impl SchemaCompiler<'_> {
                                                 && bits < 127
                                                 && (val as u128) >= (1u128 << bits)
                                             {
-                                                return Err(DFDLError::new(
-                                                DFDLErrorKind::SchemaDefinition,
+                                                return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidPropertyRange,
                                                 &alloc::format!("Schema Definition Error: binaryBooleanTrueRep ({}) exceeds width of {} bits", tr_raw, bits),
                                             ));
                                             }
@@ -242,15 +237,13 @@ impl SchemaCompiler<'_> {
                                     let fr_t = fr_lit.trim();
                                     // Unlike `trueRep`, an empty `falseRep` fails `parse::<i128>()` and is rejected.
                                     let Ok(val) = fr_t.parse::<i128>() else {
-                                        return Err(DFDLError::new(
-                                        DFDLErrorKind::SchemaDefinition,
+                                        return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidPropertyValue,
                                         &alloc::format!("Schema Definition Error: Invalid binaryBooleanFalseRep '{}'", fr_raw),
                                     ));
                                     };
                                     // Reject negative integer literals for `binaryBooleanFalseRep`.
                                     if val < 0 {
-                                        return Err(DFDLError::new(
-                                        DFDLErrorKind::SchemaDefinition,
+                                        return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidPropertyRange,
                                         &alloc::format!("Schema Definition Error: binaryBooleanFalseRep ({}) must be non-negative", fr_raw),
                                     ));
                                     }
@@ -267,8 +260,7 @@ impl SchemaCompiler<'_> {
                                             && bits < 127
                                             && (val as u128) >= (1u128 << bits)
                                         {
-                                            return Err(DFDLError::new(
-                                            DFDLErrorKind::SchemaDefinition,
+                                            return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidPropertyRange,
                                             &alloc::format!("Schema Definition Error: binaryBooleanFalseRep ({}) exceeds width of {} bits", fr_raw, bits),
                                         ));
                                         }
@@ -286,8 +278,7 @@ impl SchemaCompiler<'_> {
                         ) {
                             if t == f {
                                 // Equal true and false integer codes would make binary decoding ambiguous.
-                                return Err(DFDLError::new(
-                                DFDLErrorKind::SchemaDefinition,
+                                return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidPropertyValue,
                                 &alloc::format!(
                                     "Schema Definition Error: binaryBooleanTrueRep ({}) and binaryBooleanFalseRep ({}) cannot be equal",
                                     t, f
@@ -300,16 +291,14 @@ impl SchemaCompiler<'_> {
                         let true_rep = elem_scope.get_property(PropertyKey::TextBooleanTrueRep);
                         if true_rep.is_none() {
                             // Fail early if `textBooleanTrueRep` is absent from all enclosing scopes.
-                            return Err(DFDLError::new_static(
-                            DFDLErrorKind::SchemaDefinition,
+                            return Err(DFDLError::sde_static(dfdl_core::SdeKind::General,
                             "Schema Definition Error: Property textBooleanTrueRep is not defined.",
                         ));
                         }
                         let false_rep = elem_scope.get_property(PropertyKey::TextBooleanFalseRep);
                         if false_rep.is_none() {
                             // Fail early if `textBooleanFalseRep` is absent from all enclosing scopes.
-                            return Err(DFDLError::new_static(
-                            DFDLErrorKind::SchemaDefinition,
+                            return Err(DFDLError::sde_static(dfdl_core::SdeKind::General,
                             "Schema Definition Error: Property textBooleanFalseRep is not defined.",
                         ));
                         }
@@ -334,14 +323,12 @@ impl SchemaCompiler<'_> {
                             let fr_lit = fr_syn.as_literal();
                             // Literal DFDL whitespace-separated token lists must contain at least one token.
                             if tr_lit.is_some_and(|s| s.split_whitespace().next().is_none()) {
-                                return Err(DFDLError::new_static(
-                                DFDLErrorKind::SchemaDefinition,
+                                return Err(DFDLError::sde_static(dfdl_core::SdeKind::EmptyNonEmptyStringLiteral,
                                 "Schema Definition Error: dfdl:textBooleanTrueRep cannot be empty",
                             ));
                             }
                             if fr_lit.is_some_and(|s| s.split_whitespace().next().is_none()) {
-                                return Err(DFDLError::new_static(
-                                DFDLErrorKind::SchemaDefinition,
+                                return Err(DFDLError::sde_static(dfdl_core::SdeKind::EmptyNonEmptyStringLiteral,
                                 "Schema Definition Error: dfdl:textBooleanFalseRep cannot be empty",
                             ));
                             }
@@ -372,8 +359,7 @@ impl SchemaCompiler<'_> {
                                         };
                                         if overlap {
                                             // Ambiguous token appearing in both `trueRep` and `falseRep` lists.
-                                            return Err(DFDLError::new(
-                                            DFDLErrorKind::SchemaDefinition,
+                                            return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidPropertyValue,
                                             &alloc::format!(
                                                 "Schema Definition Error: dfdl:textBooleanTrueRep and dfdl:textBooleanFalseRep cannot contain identical token '{}'",
                                                 t_tok
@@ -413,8 +399,7 @@ impl SchemaCompiler<'_> {
                                         .first()
                                         .is_some_and(|first| all_lens.iter().any(|l| l != first))
                                     {
-                                        return Err(DFDLError::new_static(
-                                        DFDLErrorKind::SchemaDefinition,
+                                        return Err(DFDLError::sde_static(dfdl_core::SdeKind::General,
                                         "Schema Definition Error: dfdl:textBooleanTrueRep and dfdl:textBooleanFalseRep must have the same length",
                                     ));
                                     }
@@ -466,8 +451,7 @@ impl SchemaCompiler<'_> {
                         });
                         if !valid_align {
                             // Zero, negative, non-numeric, > 2^30, or non-power-of-two byte alignment.
-                            return Err(DFDLError::new(
-                                DFDLErrorKind::SchemaDefinition,
+                            return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidPropertyValue,
                                 &alloc::format!(
                                     "Schema Definition Error: dfdl:alignment '{}' must be 'implicit' or a power of 2 <= 2^30 on element '{}'",
                                     align_raw, elem.name.local_name
@@ -494,8 +478,8 @@ impl SchemaCompiler<'_> {
             && rep == "binary"
             && byte_order.is_none()
         {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(
+                dfdl_core::SdeKind::General,
                 "Schema Definition Error: Property byteOrder is not defined",
             ));
         }
@@ -512,8 +496,7 @@ impl SchemaCompiler<'_> {
             && enc_forbids_lsbf
             && resolved_props.bit_order == dfdl_core::io::traits::BitOrder::LeastSignificantBitFirst
         {
-            return Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidPropertyValue,
                 &alloc::format!(
                     "Schema Definition Error: dfdl:bitOrder='leastSignificantBitFirst' is not allowed with encoding '{}' on element '{}'",
                     resolved_props.encoding, elem.name.local_name
@@ -531,14 +514,14 @@ impl SchemaCompiler<'_> {
                         "Schema Definition Error: Tunable Limit Exceeded Error: Property binaryDecimalVirtualPoint {} is greater than limit 200",
                         bdvp
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(dfdl_core::SdeKind::General, &msg));
                 } else if bdvp < -200 {
                     // Negative virtual decimal shifts below -200 exceed supported precision bounds.
                     let msg = alloc::format!(
                         "Schema Definition Error: Tunable Limit Exceeded Error: Property binaryDecimalVirtualPoint {} is less than limit -200",
                         bdvp
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(dfdl_core::SdeKind::General, &msg));
                 }
             }
         }
@@ -628,7 +611,10 @@ impl SchemaCompiler<'_> {
                     mta_bits,
                     enc_upper
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(
+                    dfdl_core::SdeKind::InvalidPropertyValue,
+                    &msg,
+                ));
             }
         }
 
@@ -663,8 +649,7 @@ impl SchemaCompiler<'_> {
                             let _ = chars.next();
                             if pad_count > 1 {
                                 // At most one pad specifier is legal per subpattern in DFDL 1.0 §13.6.1.
-                                return Err(DFDLError::new_static(
-                                    DFDLErrorKind::SchemaDefinition,
+                                return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidNumberPattern,
                                     "Schema Definition Error: Invalid textNumberPattern: multiple pad specifiers",
                                 ));
                             }

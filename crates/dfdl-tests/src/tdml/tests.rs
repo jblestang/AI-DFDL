@@ -2853,26 +2853,27 @@ fn test_tdml_strict_diagnostics_bitstream_missing_model_and_twopass_unparser() {
 /// - Float/double comparisons enforce `<= 4` IEEE-754 ULPs rather than loose `1e-6`/`1e-14`.
 #[test]
 fn test_aud010_error_match_kind_guards_and_strict_infoset_tolerances() {
-    use dfdl_core::error::{DFDLError, DFDLErrorKind};
+    use dfdl_core::error::DFDLError;
+    use dfdl_core::{ParseKind, SdeKind, ValidationKind};
     // 1. SDE expectation must NOT match a Parse error (and vice versa).
-    let parse_tnp = DFDLError::new(
-        DFDLErrorKind::Parse,
+    let parse_tnp = DFDLError::parse(
+        ParseKind::NumberPatternMismatch,
         "Parse Error: textNumberPattern parse failed",
     );
     assert!(!TdmlRunner::matches_expected_error(
         &parse_tnp,
         &["symbol may not be used in textNumberPattern".to_string()],
     ));
-    let sde_sep = DFDLError::new(
-        DFDLErrorKind::SchemaDefinition,
+    let sde_sep = DFDLError::sde(
+        SdeKind::InvalidPropertyValue,
         "Schema Definition Error: invalid sep for sequence",
     );
     assert!(!TdmlRunner::matches_expected_error(
         &sde_sep,
         &["separator missing".to_string()],
     ));
-    let sde_bool = DFDLError::new(
-        DFDLErrorKind::SchemaDefinition,
+    let sde_bool = DFDLError::sde(
+        SdeKind::InvalidPropertyValue,
         "Schema Definition Error: cannot convert to xs:boolean",
     );
     assert!(!TdmlRunner::matches_expected_error(
@@ -2880,8 +2881,8 @@ fn test_aud010_error_match_kind_guards_and_strict_infoset_tolerances() {
         &["value is not a valid xs:boolean".to_string()],
     ));
     // 2. Unrelated Validation error must NOT match `length-valid-restriction`.
-    let val_enum = DFDLError::new(
-        DFDLErrorKind::Validation,
+    let val_enum = DFDLError::validation(
+        ValidationKind::FacetEnumeration,
         "Validation Error: value not in enumeration",
     );
     assert!(!TdmlRunner::matches_expected_error(
@@ -2889,8 +2890,8 @@ fn test_aud010_error_match_kind_guards_and_strict_infoset_tolerances() {
         &["length-valid-restriction".to_string()],
     ));
     // 3. Matching same-kind error still succeeds.
-    let sde_tnp = DFDLError::new(
-        DFDLErrorKind::SchemaDefinition,
+    let sde_tnp = DFDLError::sde(
+        SdeKind::InvalidNumberPattern,
         "Schema Definition Error: invalid textNumberPattern",
     );
     assert!(TdmlRunner::matches_expected_error(

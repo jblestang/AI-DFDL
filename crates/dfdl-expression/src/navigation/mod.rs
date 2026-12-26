@@ -184,8 +184,8 @@ pub(crate) fn normalize_infoset_path(
                         pred_str.contains('@') || pred_str.contains("attribute::")
                     };
                     if has_attr_axis {
-                        return Err(DFDLError::new_static(
-                            DFDLErrorKind::SchemaDefinition,
+                        return Err(DFDLError::sde_static(
+                            dfdl_types::SdeKind::ExpressionSyntax,
                             "Schema Definition Error: The 'attribute' axis is an unsupported axis",
                         ));
                     }
@@ -199,7 +199,7 @@ pub(crate) fn normalize_infoset_path(
                         "Schema Definition Error: Indexing is only allowed on arrays. Invalid index expression '{}'",
                         step.to_segment_string()
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(dfdl_types::SdeKind::ExpressionSyntax, &msg));
                 }
                 // Consult the schema to reject array indexing on strictly scalar (`1..1`) elements.
                 if let Some(schema) = ctx.schema {
@@ -233,7 +233,10 @@ pub(crate) fn normalize_infoset_path(
                                     pred_display,
                                     clean_head
                                 );
-                                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                                return Err(DFDLError::sde(
+                                    dfdl_types::SdeKind::ExpressionSyntax,
+                                    &msg,
+                                ));
                             }
                         }
                     }
@@ -249,8 +252,8 @@ pub(crate) fn normalize_infoset_path(
             } else if let Some(pred_str) = pred_opt {
                 // Dynamic predicate expression: guard recursion depth before evaluating.
                 if ctx.depth >= super::context::MAX_EVAL_DEPTH {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::ImplementationLimit,
+                    return Err(DFDLError::limit_static(
+                        dfdl_types::LimitKind::OutOfMemory,
                         "Implementation Limit: expression evaluation depth limit exceeded",
                     ));
                 }
@@ -267,8 +270,7 @@ pub(crate) fn normalize_infoset_path(
                 let val = eval_expr(ast, &mut sub_ctx)?;
                 // Diagnostic builder for predicate integers that exceed `usize` bounds.
                 let pred_overflow = |v_str: alloc::string::String| {
-                    DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
+                    DFDLError::sde(dfdl_types::SdeKind::InvalidPropertyRange,
                         &alloc::format!(
                             "Schema Definition Error: Path predicate '[{}]' index '{}' exceeds addressable usize range",
                             pred_str, v_str
@@ -343,8 +345,7 @@ pub(crate) fn normalize_infoset_path(
                         {
                             // Reject non-zero fractional digits (e.g. `1.5`) as SchemaDefinition.
                             if !frac_part.bytes().all(|b| b == b'0') {
-                                return Err(DFDLError::new(
-                                            DFDLErrorKind::SchemaDefinition,
+                                return Err(DFDLError::sde(dfdl_types::SdeKind::ExpressionSyntax,
                                             &alloc::format!(
                                                 "Schema Definition Error: Non-integer path predicate '[{}]' evaluated to fractional decimal '{}'",
                                                 pred_str, s
@@ -366,8 +367,7 @@ pub(crate) fn normalize_infoset_path(
                                 if i > 0 {
                                     (
                                                 Some(usize::try_from(i).map_err(|_| {
-                                                    DFDLError::new(
-                                                        DFDLErrorKind::SchemaDefinition,
+                                                    DFDLError::sde(dfdl_types::SdeKind::InvalidPropertyRange,
                                                         &alloc::format!(
                                                             "Schema Definition Error: Path predicate '[{}]' integer '{}' out of range",
                                                             pred_str, s
@@ -382,8 +382,7 @@ pub(crate) fn normalize_infoset_path(
                                 }
                             } else {
                                 // Integer magnitude overflows `i64` bounds.
-                                return Err(DFDLError::new(
-                                            DFDLErrorKind::SchemaDefinition,
+                                return Err(DFDLError::sde(dfdl_types::SdeKind::InvalidPropertyRange,
                                             &alloc::format!(
                                                 "Schema Definition Error: Path predicate '[{}]' integer '{}' out of range",
                                                 pred_str, s
@@ -392,8 +391,7 @@ pub(crate) fn normalize_infoset_path(
                             }
                         } else {
                             // Unparseable lexical decimal (e.g. NaN or malformed string).
-                            return Err(DFDLError::new(
-                                        DFDLErrorKind::SchemaDefinition,
+                            return Err(DFDLError::sde(dfdl_types::SdeKind::MalformedSchemaXml,
                                         &alloc::format!(
                                             "Schema Definition Error: Non-integer path predicate '[{}]' evaluated to '{}'",
                                             pred_str, s
@@ -403,8 +401,7 @@ pub(crate) fn normalize_infoset_path(
                     }
                     // All non-integer types (String, Boolean, Float, Double, Date, etc.) are invalid.
                     other => {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::SchemaDefinition,
+                        return Err(DFDLError::sde(dfdl_types::SdeKind::ExpressionSyntax,
                             &alloc::format!(
                                 "Schema Definition Error: Non-integer path predicate '[{}]' evaluated to {:?}",
                                 pred_str,
@@ -596,7 +593,7 @@ pub fn resolve_path(path: &InfosetPath, ctx: &ExprContext) -> DFDLResult<DfdlVal
             "No Infoset document provided for path resolution: '{}'",
             path
         );
-        return Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg));
+        return Err(DFDLError::expr(dfdl_types::ExprKind::General, &msg));
     }
 
     // Fast path: direct self `.` resolution in active InfosetBuilder (never bypass for sibling names).
@@ -663,7 +660,7 @@ pub fn resolve_path(path: &InfosetPath, ctx: &ExprContext) -> DFDLResult<DfdlVal
                     "Expression Evaluation Error: Self referencing element '{}' does not have a value",
                     elem_name
                 );
-                return Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg)
+                return Err(DFDLError::expr(dfdl_types::ExprKind::General, &msg)
                     .with_code(dfdl_types::error::DFDLErrorCode::NodeHasNoValue)
                     .into_suspension_retryable());
             }
@@ -694,7 +691,7 @@ pub fn resolve_path(path: &InfosetPath, ctx: &ExprContext) -> DFDLResult<DfdlVal
                 ctx.current_path, qname, elem_name, path
             );
             // Retryable suspension lets forward references succeed once later elements unparse.
-            return Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg)
+            return Err(DFDLError::expr(dfdl_types::ExprKind::Syntax, &msg)
                 .with_code(dfdl_types::error::DFDLErrorCode::MissingNode)
                 .into_suspension_retryable());
         }
@@ -758,7 +755,7 @@ pub fn resolve_path(path: &InfosetPath, ctx: &ExprContext) -> DFDLResult<DfdlVal
                     "Expression Evaluation Error: Complex element '{}' does not have a simple value",
                     elem_name
                 );
-                return Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg)
+                return Err(DFDLError::expr(dfdl_types::ExprKind::NotSimpleValue, &msg)
                     .with_code(dfdl_types::error::DFDLErrorCode::NotSimpleValue));
             }
             // Empty simple elements are only valid values for xs:string and xs:hexBinary.
@@ -771,7 +768,7 @@ pub fn resolve_path(path: &InfosetPath, ctx: &ExprContext) -> DFDLResult<DfdlVal
                             "Expression Evaluation Error: Complex element '{}' does not have a simple value",
                             elem_name
                         );
-                        Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg)
+                        Err(DFDLError::expr(dfdl_types::ExprKind::NotSimpleValue, &msg)
                             .with_code(dfdl_types::error::DFDLErrorCode::NotSimpleValue))
                     }
                     dfdl_sir::semantic::SemanticTermKind::SimpleElement { simple_type, .. } => {
@@ -791,7 +788,7 @@ pub fn resolve_path(path: &InfosetPath, ctx: &ExprContext) -> DFDLResult<DfdlVal
                                 "Expression Evaluation Error: Empty non-string element '{}' has no value",
                                 elem_name
                             );
-                                Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg))
+                                Err(DFDLError::expr(dfdl_types::ExprKind::NodeHasNoValue, &msg))
                             }
                         }
                     }
@@ -813,8 +810,10 @@ pub fn resolve_path(path: &InfosetPath, ctx: &ExprContext) -> DFDLResult<DfdlVal
                     ctx.current_path.last_step().map(|s| s.local_name()).unwrap_or(""),
                     elem_name
                 );
-                return Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg)
-                    .with_code(dfdl_types::error::DFDLErrorCode::CircularReference));
+                return Err(
+                    DFDLError::expr(dfdl_types::ExprKind::CircularReference, &msg)
+                        .with_code(dfdl_types::error::DFDLErrorCode::CircularReference),
+                );
             }
             // During unparsing, an unpopulated node may still resolve via `dfdl:outputValueCalc`.
             if let Some(val) = eval_ovc_for_path(ctx, &norm) {
@@ -826,7 +825,7 @@ pub fn resolve_path(path: &InfosetPath, ctx: &ExprContext) -> DFDLResult<DfdlVal
                     "Expression Evaluation Error: Complex element '{}' does not have a simple value",
                     elem_name
                 );
-                return Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg)
+                return Err(DFDLError::expr(dfdl_types::ExprKind::NotSimpleValue, &msg)
                     .with_code(dfdl_types::error::DFDLErrorCode::NotSimpleValue));
             }
             // Mark retryable so the unparser can suspend until the forward sibling is populated.
@@ -834,7 +833,7 @@ pub fn resolve_path(path: &InfosetPath, ctx: &ExprContext) -> DFDLResult<DfdlVal
                 "Expression Evaluation Error: Element '{}' does not have a value",
                 elem_name
             );
-            Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg)
+            Err(DFDLError::expr(dfdl_types::ExprKind::Syntax, &msg)
                 .with_code(dfdl_types::error::DFDLErrorCode::NodeHasNoValue)
                 .into_suspension_retryable())
         }
@@ -847,8 +846,10 @@ pub fn resolve_path(path: &InfosetPath, ctx: &ExprContext) -> DFDLResult<DfdlVal
                     ctx.current_path.last_step().map(|s| s.local_name()).unwrap_or(""),
                     elem_name
                 );
-                return Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg)
-                    .with_code(dfdl_types::error::DFDLErrorCode::CircularReference));
+                return Err(
+                    DFDLError::expr(dfdl_types::ExprKind::CircularReference, &msg)
+                        .with_code(dfdl_types::error::DFDLErrorCode::CircularReference),
+                );
             }
             // Check OVC fallback even on nilled placeholders during unparsing.
             if let Some(val) = eval_ovc_for_path(ctx, &norm) {
@@ -860,7 +861,7 @@ pub fn resolve_path(path: &InfosetPath, ctx: &ExprContext) -> DFDLResult<DfdlVal
                     "Expression Evaluation Error: Complex element '{}' does not have a simple value",
                     elem_name
                 );
-                return Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg)
+                return Err(DFDLError::expr(dfdl_types::ExprKind::NotSimpleValue, &msg)
                     .with_code(dfdl_types::error::DFDLErrorCode::NotSimpleValue));
             }
             // A confirmed `Nil` simple element will not later gain a value, so do not mark retryable.
@@ -868,7 +869,7 @@ pub fn resolve_path(path: &InfosetPath, ctx: &ExprContext) -> DFDLResult<DfdlVal
                 "Expression Evaluation Error: Element '{}' does not have a value",
                 elem_name
             );
-            Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg)
+            Err(DFDLError::expr(dfdl_types::ExprKind::General, &msg)
                 .with_code(dfdl_types::error::DFDLErrorCode::NodeHasNoValue))
         }
     }

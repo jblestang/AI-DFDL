@@ -3,7 +3,7 @@
 extern crate alloc;
 
 use crate::UnparserEngine;
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::infoset::value::DfdlValue;
 use dfdl_core::io::traits::ByteOrder;
 use dfdl_sir::semantic::SemanticTerm;
@@ -74,8 +74,7 @@ impl<'a> UnparserEngine<'a> {
         let eff_len_kind = self.eff_length_kind(term);
         // Binary xs:decimal/xs:integer has no fixed implicit width; require explicit or prefixed length.
         if eff_len_kind == LengthKind::Implicit && requested_bits_opt.is_none() {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidPropertyValue,
                 "Schema Definition Error: lengthKind=\"implicit\" is not supported for binary xs:decimal/xs:integer",
             ));
         }
@@ -149,8 +148,8 @@ impl<'a> UnparserEngine<'a> {
                 };
                 // Report overflow if any significant magnitude or sign bit would be lost.
                 if overflows {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::Unparse,
+                    return Err(DFDLError::unparse(
+                        dfdl_core::UnparseKind::ValueOutOfRange,
                         &alloc::format!(
                             "Unparse Error: Decimal value '{}' overflows {}-bit binary field",
                             s,
@@ -177,8 +176,8 @@ impl<'a> UnparserEngine<'a> {
         }
         // Compact <= 64-bit path: parse scaled magnitude into u128 and apply sign in i128.
         let abs_u128 = scaled_digits.parse::<u128>().map_err(|_| {
-            DFDLError::new(
-                DFDLErrorKind::Unparse,
+            DFDLError::unparse(
+                dfdl_core::UnparseKind::ValueOutOfRange,
                 &alloc::format!(
                     "Unparse Error: Decimal value '{}' overflows {}-bit binary field",
                     s,
@@ -188,8 +187,8 @@ impl<'a> UnparserEngine<'a> {
         })?;
         // Unsigned binary decimals cannot represent negative non-zero values.
         if !eff_signed && is_neg && abs_u128 > 0 {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::Unparse,
+            return Err(DFDLError::unparse_static(
+                dfdl_core::UnparseKind::ValueOutOfRange,
                 "Unparse Error: Negative value cannot be unparsed as unsigned binary decimal",
             ));
         }
@@ -198,8 +197,8 @@ impl<'a> UnparserEngine<'a> {
             .ok()
             .and_then(|v| if is_neg { v.checked_neg() } else { Some(v) })
             .ok_or_else(|| {
-                DFDLError::new(
-                    DFDLErrorKind::Unparse,
+                DFDLError::unparse(
+                    dfdl_core::UnparseKind::ValueOutOfRange,
                     &alloc::format!(
                         "Unparse Error: Decimal value '{}' overflows {}-bit binary field",
                         s,
@@ -231,8 +230,8 @@ impl<'a> UnparserEngine<'a> {
             val_i128 >= 0 && val_i128 <= max
         };
         if !fits {
-            return Err(DFDLError::new(
-                DFDLErrorKind::Unparse,
+            return Err(DFDLError::unparse(
+                dfdl_core::UnparseKind::ValueOutOfRange,
                 &alloc::format!(
                     "Unparse Error: Decimal value '{}' overflows {}-bit binary field",
                     s,
@@ -297,8 +296,8 @@ pub(super) fn val_to_scaled_decimal_parts(
             dfdl_core::util::scale_decimal_string_exact(s, virtual_point)
         }
         // Non-numeric values cannot be encoded as packed/BCD decimal digits.
-        _ => Err(DFDLError::new(
-            DFDLErrorKind::Unparse,
+        _ => Err(DFDLError::unparse(
+            dfdl_core::UnparseKind::ConversionFailed,
             &alloc::format!("Cannot unparse {:?} as {}", val, rep_label),
         )),
     }

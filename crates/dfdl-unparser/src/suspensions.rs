@@ -988,8 +988,8 @@ impl<'a> UnparserEngine<'a> {
                     if e.kind == DFDLErrorKind::SchemaDefinition || e.is_suspension_retryable() {
                         e
                     } else {
-                        DFDLError::new(
-                            DFDLErrorKind::SchemaDefinition,
+                        DFDLError::sde(
+                            dfdl_core::SdeKind::ExpressionSyntax,
                             &alloc::format!(
                                 "Schema Definition Error: Invalid expression in property '{}': {}",
                                 raw,

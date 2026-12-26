@@ -5,7 +5,7 @@ use alloc::string::String;
 
 use super::write_fill_padding;
 use crate::UnparserEngine;
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_sir::semantic::{SemanticSchema, SemanticTerm};
 
 /// Encoding, units, and width context passed to `UnparserEngine::resolve_prefix_raw_value_and_bounds`.
@@ -112,8 +112,7 @@ impl<'a> UnparserEngine<'a> {
                     Some(c) => c,
                     None if encoding_error_policy_error => {
                         // Fail immediately under `encodingErrorPolicy="error"` on unrepresentable chars.
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::Unparse,
+                        return Err(DFDLError::unparse(dfdl_core::UnparseKind::EncodingError,
                             &alloc::format!(
                                 "Unparse Error: UnmappableCharacterException: character '{}' (U+{:04X}) cannot be encoded in {}",
                                 ch,
@@ -162,8 +161,7 @@ impl<'a> UnparserEngine<'a> {
         // Validate every character against `eff_enc` before encoding when error policy is strict.
         if encoding_error_policy_error {
             if let Some(ch) = dfdl_core::encoding::find_unmappable_char(s, eff_enc) {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Unparse,
+                return Err(DFDLError::unparse(dfdl_core::UnparseKind::EncodingError,
                     &alloc::format!(
                         "Unparse Error: UnmappableCharacterException: character '{}' (U+{:04X}) cannot be encoded in {}",
                         ch,
@@ -420,8 +418,8 @@ impl<'a> UnparserEngine<'a> {
                     let fill = eff_fill?;
                     write_fill_padding(self.writer, fill, ab.saturating_sub(rem))?;
                 } else {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::Unparse,
+                    return Err(DFDLError::unparse(
+                        dfdl_core::UnparseKind::General,
                         &alloc::format!(
                             "Unparse Error: prefix length alignment not satisfied at bit {}",
                             pos.saturating_add(1)
@@ -468,8 +466,8 @@ impl<'a> UnparserEngine<'a> {
                         self.writer.set_bit_order(prev_bit_order);
                     }
                     // DFDL diagnostics report 1-based bit positions (`pos + 1`).
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::Unparse,
+                    return Err(DFDLError::unparse(
+                        dfdl_core::UnparseKind::General,
                         &alloc::format!(
                             "Unparse Error: charset not byte aligned: current bit position is {}",
                             pos.saturating_add(1)
@@ -603,8 +601,7 @@ impl<'a> UnparserEngine<'a> {
                 dfdl_sir::types::LengthUnits::Bytes => {
                     // `prefixIncludesPrefixLength="yes"` requires a whole-byte prefix when parent units are bytes.
                     if !bits.is_multiple_of(8) {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::SchemaDefinition,
+                        return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidPropertyValue,
                             &alloc::format!(
                                 "Schema Definition Error: dfdl:prefixIncludesPrefixLength=\"yes\" requires prefix length ({} bits) to be a multiple of 8 bits for dfdl:lengthUnits=\"bytes\" (prefixLengthType '{}')",
                                 bits, desc.name
@@ -616,8 +613,7 @@ impl<'a> UnparserEngine<'a> {
                 dfdl_sir::types::LengthUnits::Characters => {
                     // `prefixIncludesPrefixLength="yes"` requires an exact multiple of the parent character width.
                     if parent_cb == 0 || !bits.is_multiple_of(parent_cb) {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::SchemaDefinition,
+                        return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidPropertyValue,
                             &alloc::format!(
                                 "Schema Definition Error: dfdl:prefixIncludesPrefixLength=\"yes\" requires prefix length ({} bits) to be a multiple of character width ({} bits) for dfdl:lengthUnits=\"characters\" (prefixLengthType '{}')",
                                 bits, parent_cb, desc.name
@@ -733,8 +729,7 @@ impl<'a> UnparserEngine<'a> {
                 }
                 // Guard against pathological patterns/charsets that oscillate across digit counts.
                 if !converged {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::Unparse,
+                    return Err(DFDLError::unparse(dfdl_core::UnparseKind::General,
                         &alloc::format!(
                             "Unparse Error: Non-convergent prefixIncludesPrefixLength='yes' length for prefixLengthType '{}'",
                             desc.name
@@ -763,7 +758,7 @@ impl<'a> UnparserEngine<'a> {
                 let msg = alloc::format!(
                     "Unparse Error: failed check {name} ({raw_val}) facet maxInclusive ({max})"
                 );
-                return Err(DFDLError::new(DFDLErrorKind::Unparse, &msg));
+                return Err(DFDLError::unparse(dfdl_core::UnparseKind::General, &msg));
             }
         }
         // Enforce XSD `minInclusive` facet if declared on the `prefixLengthType` simpleType.
@@ -779,7 +774,7 @@ impl<'a> UnparserEngine<'a> {
                 let msg = alloc::format!(
                     "Unparse Error: failed check {name} ({raw_val}) facet minInclusive ({min})"
                 );
-                return Err(DFDLError::new(DFDLErrorKind::Unparse, &msg));
+                return Err(DFDLError::unparse(dfdl_core::UnparseKind::General, &msg));
             }
         }
         // All bounds and self-inclusion fixed points satisfied.
@@ -838,7 +833,7 @@ impl<'a> UnparserEngine<'a> {
                     "Unparse Error: Nested dfdl:lengthKind='prefixed' is not supported (prefixLengthType '{}')",
                     desc.name
                 );
-                return Err(DFDLError::new(DFDLErrorKind::Unparse, &msg));
+                return Err(DFDLError::unparse(dfdl_core::UnparseKind::General, &msg));
             }
             if is_text {
                 let prefix_text = Self::format_prefix_text(raw_val, desc, self.schema, term);
@@ -849,8 +844,7 @@ impl<'a> UnparserEngine<'a> {
                         if let Some(ch) = prefix_text.chars().find(|&c| {
                             dfdl_core::encoding::strict_sub_byte_code(c, eff_enc).is_none()
                         }) {
-                            return Err(DFDLError::new(
-                                DFDLErrorKind::Unparse,
+                            return Err(DFDLError::unparse(dfdl_core::UnparseKind::EncodingError,
                                 &alloc::format!(
                                     "Unparse Error: UnmappableCharacterException: character '{}' (U+{:04X}) cannot be encoded in {}",
                                     ch,
@@ -863,8 +857,7 @@ impl<'a> UnparserEngine<'a> {
                         dfdl_core::encoding::find_unmappable_char(&prefix_text, eff_enc)
                     {
                         // Byte-aligned encodings validate via `find_unmappable_char`.
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::Unparse,
+                        return Err(DFDLError::unparse(dfdl_core::UnparseKind::EncodingError,
                             &alloc::format!(
                                 "Unparse Error: UnmappableCharacterException: character '{}' (U+{:04X}) cannot be encoded in {}",
                                 ch,
@@ -913,8 +906,7 @@ impl<'a> UnparserEngine<'a> {
                     dfdl_sir::types::LengthUnits::Bytes => {
                         // Byte-measured binary outer prefixes must have a multiple-of-8 bit width.
                         if !prefix_bits.is_multiple_of(8) {
-                            return Err(DFDLError::new(
-                                DFDLErrorKind::SchemaDefinition,
+                            return Err(DFDLError::sde(dfdl_core::SdeKind::NotByteAligned,
                                 &alloc::format!(
                                     "Schema Definition Error: Binary prefix length ({} bits) is not byte-aligned for dfdl:lengthUnits='bytes' (prefixLengthType '{}')",
                                     prefix_bits, desc.name
@@ -925,8 +917,7 @@ impl<'a> UnparserEngine<'a> {
                     }
                     dfdl_sir::types::LengthUnits::Characters => {
                         // Binary prefixes have no character width; `lengthUnits="characters"` is an SDE.
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::SchemaDefinition,
+                        return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidPropertyValue,
                             &alloc::format!(
                                 "Schema Definition Error: Binary prefixLengthType '{}' cannot use dfdl:lengthUnits='characters'",
                                 desc.name

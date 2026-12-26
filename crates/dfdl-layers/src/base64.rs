@@ -32,7 +32,7 @@
 extern crate alloc;
 use alloc::vec::Vec;
 
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::kernel::layer::{Layer, LayerParseContext, LayerParseInput, LayerUnparseContext};
 
 /// Maximum decoded output size permitted from a single MIME Base64 layer (64 MiB).
@@ -80,8 +80,8 @@ pub fn decode_base64_mime_checked(input: &[u8], max_bytes: usize) -> DFDLResult<
     let init_cap = (input.len().saturating_mul(3) / 4).min(4096).min(max_bytes);
     let mut decoded = Vec::new();
     decoded.try_reserve(init_cap).map_err(|_| {
-        DFDLError::new_static(
-            DFDLErrorKind::ImplementationLimit,
+        DFDLError::limit_static(
+            dfdl_core::LimitKind::OutOfMemory,
             "Implementation Limit: Memory allocation failed decoding base64_MIME layer",
         )
     })?;
@@ -104,8 +104,8 @@ pub fn decode_base64_mime_checked(input: &[u8], max_bytes: usize) -> DFDLResult<
         if b == b'=' {
             // Positions 0 and 1 cannot carry '=' because at least 2 symbols (12 bits) are needed for 1 byte.
             if q_len < 2 {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::Parse,
+                return Err(DFDLError::parse_static(
+                    dfdl_core::ParseKind::LayerError,
                     "Parse Error: Invalid Base64 padding '=' at start of quantum",
                 ));
             }
@@ -136,8 +136,8 @@ pub fn decode_base64_mime_checked(input: &[u8], max_bytes: usize) -> DFDLResult<
                 }
                 // Reject dangling single '=' at quantum position 2 without a matching 4th '='.
                 if q_len != 4 {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::Parse,
+                    return Err(DFDLError::parse_static(
+                        dfdl_core::ParseKind::LayerError,
                         "Parse Error: Incomplete Base64 padding (expected '==')",
                     ));
                 }
@@ -152,8 +152,8 @@ pub fn decode_base64_mime_checked(input: &[u8], max_bytes: usize) -> DFDLResult<
             let out_len = if quantum.get(2).copied() == Some(0xFE) {
                 // RFC 4648 §3.5: non-zero trailing pad bits in `xx==` are invalid (`AUD-20`).
                 if (d1 & 0x0F) != 0 {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::Parse,
+                    return Err(DFDLError::parse_static(
+                        dfdl_core::ParseKind::LayerError,
                         "Parse Error: Non-zero Base64 trailing padding bits (RFC 4648 §3.5)",
                     ));
                 }
@@ -162,8 +162,8 @@ pub fn decode_base64_mime_checked(input: &[u8], max_bytes: usize) -> DFDLResult<
                 let d2 = quantum.get(2).copied().unwrap_or(0) as u32;
                 // RFC 4648 §3.5: non-zero trailing pad bits in `xxx=` are invalid (`AUD-20`).
                 if (d2 & 0x03) != 0 {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::Parse,
+                    return Err(DFDLError::parse_static(
+                        dfdl_core::ParseKind::LayerError,
                         "Parse Error: Non-zero Base64 trailing padding bits (RFC 4648 §3.5)",
                     ));
                 }
@@ -171,14 +171,14 @@ pub fn decode_base64_mime_checked(input: &[u8], max_bytes: usize) -> DFDLResult<
             };
             // Enforce decoded byte limit and reserve fallibly before pushing final partial quantum bytes.
             if decoded.len().saturating_add(out_len) > max_bytes {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::ImplementationLimit,
+                return Err(DFDLError::limit_static(
+                    dfdl_core::LimitKind::LayerBufferLen,
                     "Implementation Limit: Base64 decoded output exceeded maximum limit",
                 ));
             }
             decoded.try_reserve(out_len).map_err(|_| {
-                DFDLError::new_static(
-                    DFDLErrorKind::ImplementationLimit,
+                DFDLError::limit_static(
+                    dfdl_core::LimitKind::OutOfMemory,
                     "Implementation Limit: Memory allocation failed decoding base64_MIME layer",
                 )
             })?;
@@ -201,8 +201,8 @@ pub fn decode_base64_mime_checked(input: &[u8], max_bytes: usize) -> DFDLResult<
             b'+' => 62,
             b'/' => 63,
             _ => {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::Parse,
+                return Err(DFDLError::parse_static(
+                    dfdl_core::ParseKind::LayerError,
                     "Parse Error: Invalid non-Base64 character in base64_MIME layer",
                 ));
             }
@@ -220,14 +220,14 @@ pub fn decode_base64_mime_checked(input: &[u8], max_bytes: usize) -> DFDLResult<
         if q_len == 4 {
             // Check output limit and reserve fallibly before writing 3 bytes.
             if decoded.len().saturating_add(3) > max_bytes {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::ImplementationLimit,
+                return Err(DFDLError::limit_static(
+                    dfdl_core::LimitKind::LayerBufferLen,
                     "Implementation Limit: Base64 decoded output exceeded maximum limit",
                 ));
             }
             decoded.try_reserve(3).map_err(|_| {
-                DFDLError::new_static(
-                    DFDLErrorKind::ImplementationLimit,
+                DFDLError::limit_static(
+                    dfdl_core::LimitKind::OutOfMemory,
                     "Implementation Limit: Memory allocation failed decoding base64_MIME layer",
                 )
             })?;
@@ -245,8 +245,8 @@ pub fn decode_base64_mime_checked(input: &[u8], max_bytes: usize) -> DFDLResult<
 
     // Any leftover 1..=3 unpadded symbols at EOF represent a truncated Base64 stream.
     if q_len != 0 {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::Parse,
+        return Err(DFDLError::parse_static(
+            dfdl_core::ParseKind::InsufficientData,
             "Parse Error: Truncated incomplete quantum in base64_MIME layer",
         ));
     }
@@ -308,8 +308,8 @@ pub fn try_encode_base64_mime(input: &[u8]) -> DFDLResult<Vec<u8>> {
         b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     // Compute exact MIME output length including `\r\n` wraps after every 76 Base64 chars.
     let b64_len = input.len().div_ceil(3).checked_mul(4).ok_or_else(|| {
-        DFDLError::new_static(
-            DFDLErrorKind::ImplementationLimit,
+        DFDLError::limit_static(
+            dfdl_core::LimitKind::LayerBufferLen,
             "Implementation Limit: base64_MIME encoded length overflow",
         )
     })?;
@@ -322,16 +322,16 @@ pub fn try_encode_base64_mime(input: &[u8]) -> DFDLResult<Vec<u8>> {
         .checked_mul(2)
         .and_then(|c| b64_len.checked_add(c))
         .ok_or_else(|| {
-            DFDLError::new_static(
-                DFDLErrorKind::ImplementationLimit,
+            DFDLError::limit_static(
+                dfdl_core::LimitKind::LayerBufferLen,
                 "Implementation Limit: base64_MIME encoded length overflow",
             )
         })?;
     let mut out = Vec::new();
     // Guard against OOM panic and avoid unchecked reallocations during encoding.
     out.try_reserve_exact(exact_cap).map_err(|_| {
-        DFDLError::new_static(
-            DFDLErrorKind::ImplementationLimit,
+        DFDLError::limit_static(
+            dfdl_core::LimitKind::OutOfMemory,
             "Implementation Limit: Memory allocation failed encoding base64_MIME layer",
         )
     })?;
@@ -492,6 +492,7 @@ impl Layer for Base64MimeLayer {
 mod tests {
     use super::*;
 
+    use dfdl_core::error::DFDLErrorKind;
     /// Regression test for `AUD-009`: whitespace-only Base64 input must not allocate
     /// proportional to input length, and exact-capacity encoding requires zero reallocs.
     #[test]

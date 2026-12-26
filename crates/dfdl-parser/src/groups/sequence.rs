@@ -105,7 +105,7 @@ type SequenceDelimiterPair<'a> = (Option<Cow<'a, str>>, Option<Cow<'a, str>>);
 // Parser engine, error/result types, infoset builder, element separator context, and SIR schema types.
 use super::super::ParserEngine;
 use crate::element;
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::infoset::InfosetBuilder;
 use dfdl_sir::semantic::{DelimiterKind, SemanticTerm, SemanticTermKind, SequencePlan};
 use dfdl_sir::types::{
@@ -394,8 +394,7 @@ impl<'a> ParserEngine<'a> {
             Some(sd) => {
                 // Initiated content cannot discriminate branches with an empty-matching initiator.
                 if parent_initiated_content && sd.can_match_empty {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde_static(dfdl_core::SdeKind::RuntimeSde,
                         "Runtime Schema Definition Error: Sequence initiator evaluated to empty under dfdl:initiatedContent='yes'",
                     ));
                 }
@@ -419,8 +418,7 @@ impl<'a> ParserEngine<'a> {
                         .split_whitespace()
                         .any(Self::delim_token_matches_empty);
                 if parent_initiated_content && is_empty_init {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde_static(dfdl_core::SdeKind::EmptyNonEmptyStringLiteral,
                         "Runtime Schema Definition Error: Sequence initiator evaluated to empty under dfdl:initiatedContent='yes'",
                     ));
                 }
@@ -441,7 +439,7 @@ impl<'a> ParserEngine<'a> {
                 } else {
                     "Schema Definition Error: Sequence under dfdl:initiatedContent='yes' must define dfdl:initiator"
                 };
-                return Err(DFDLError::new_static(DFDLErrorKind::SchemaDefinition, msg));
+                return Err(DFDLError::sde_static(dfdl_core::SdeKind::RuntimeSde, msg));
             }
             // No initiator defined and parent does not require initiated content.
             None => (None, true),
@@ -516,8 +514,7 @@ impl<'a> ParserEngine<'a> {
             Some(sd) => {
                 // Static separator composed solely of DFDL whitespace list separators is illegal.
                 if sd.is_whitespace_only {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde(dfdl_core::SdeKind::EmptyNonEmptyStringLiteral,
                         "Schema Definition Error: Property separator cannot be empty string (Non-empty string required)",
                     ));
                 }
@@ -529,8 +526,7 @@ impl<'a> ParserEngine<'a> {
                 // Dynamic separator expression: validate non-empty after trimming list-separating whitespace.
                 let evaluated = self.evaluate_delim_sir_cow(term, "separator", None, builder)?;
                 if evaluated.trim().is_empty() {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde(dfdl_core::SdeKind::EmptyNonEmptyStringLiteral,
                         "Schema Definition Error: Property separator cannot be empty string (Non-empty string required)",
                     ));
                 }
@@ -628,8 +624,7 @@ impl<'a> ParserEngine<'a> {
         {
             match self.peek_one_or_more_separators_to_group_end(sep) {
                 Ok(true) => {
-                    *inner_seq_res = Err(DFDLError::new_static(
-                        DFDLErrorKind::Parse,
+                    *inner_seq_res = Err(DFDLError::parse_static(dfdl_core::ParseKind::SeparatorMismatch,
                         "Parse Error: Trailing separators found with trailingEmptyStrict separatorSuppressionPolicy",
                     ));
                 }
@@ -839,8 +834,8 @@ impl<'a> ParserEngine<'a> {
             let member_id = mp.member_id;
             // Resolve the child `SemanticTerm`; missing IDs indicate a compiler/SIR lowering bug.
             let member_term = self.schema.semantic_term(member_id).ok_or_else(|| {
-                DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
+                DFDLError::sde_static(
+                    dfdl_core::SdeKind::InvalidPropertyValue,
                     "Sequence member NodeId missing from compiled schema graph",
                 )
             })?;
@@ -1159,8 +1154,8 @@ impl<'a> ParserEngine<'a> {
                             if e.is_fatal() {
                                 return e;
                             }
-                            DFDLError::new(
-                                DFDLErrorKind::Parse,
+                            DFDLError::parse(
+                                dfdl_core::ParseKind::DelimiterMismatch,
                                 &alloc::format!("seq prefix/infix sep failed: {}", e),
                             )
                         })?;
@@ -1173,15 +1168,13 @@ impl<'a> ParserEngine<'a> {
                     } else if sep_ctx.sep_policy == SeparatorSuppressionPolicy::Never {
                         // Under `never`, a missing or terminator-blocked separator is immediately fatal to this sequence.
                         if longer_term_blocks_sep {
-                            return Err(DFDLError::new_static(
-                                DFDLErrorKind::Parse,
+                            return Err(DFDLError::parse_static(dfdl_core::ParseKind::SeparatorMismatch,
                                 "Delimiter mismatch: in-scope terminator matches longer than separator",
                             ));
                         }
                         // Render `%SP;` as a literal space in user-facing diagnostic text.
                         let disp_sep = if sep == "%SP;" { " " } else { sep };
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::Parse,
+                        return Err(DFDLError::parse(dfdl_core::ParseKind::SeparatorMismatch,
                             &alloc::format!(
                                 "Parse Error: Separator '{}' not found (seq prefix/infix sep failed: [Parse]: Delimiter mismatch in bitstream: delimiter='{}'; Schema context: sequence)",
                                 disp_sep, sep
@@ -1234,8 +1227,7 @@ impl<'a> ParserEngine<'a> {
         {
             // Roll back the matched separator and any scope changes before reporting the strict parse error.
             self.rollback_state(builder, &pre_cp)?;
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::Parse,
+            return Err(DFDLError::parse_static(dfdl_core::ParseKind::SeparatorMismatch,
                 "Parse Error: Trailing separator found with empty group member under trailingEmptyStrict separatorSuppressionPolicy",
             ));
         }
@@ -1252,8 +1244,7 @@ impl<'a> ParserEngine<'a> {
             self.rollback_state(builder, &pre_cp)?;
             let sep_str = sep_ctx.sep_opt.unwrap_or_default();
             let disp_sep = if sep_str == "%SP;" { " " } else { sep_str };
-            return Err(DFDLError::new(
-                DFDLErrorKind::Parse,
+            return Err(DFDLError::parse(dfdl_core::ParseKind::SeparatorMismatch,
                 &alloc::format!(
                     "Parse Error: Separator '{}' not found (seq prefix/infix sep failed: [Parse]: Delimiter mismatch in bitstream: delimiter='{}'; Schema context: sequence)",
                     disp_sep, sep_str
@@ -1334,8 +1325,7 @@ impl<'a> ParserEngine<'a> {
                         // Enforce DFDL §12.2 longest-delimiter rule against active terminators.
                         if let Some(sep_len) = self.peek_delimiter_match_length(sep) {
                             if self.is_in_scope_terminator_longer(sep_len) {
-                                return Err(DFDLError::new_static(
-                                    DFDLErrorKind::Parse,
+                                return Err(DFDLError::parse_static(dfdl_core::ParseKind::SeparatorMismatch,
                                     "Delimiter mismatch: in-scope terminator matches longer than separator",
                                 ));
                             }
@@ -1347,8 +1337,8 @@ impl<'a> ParserEngine<'a> {
                             if e.is_fatal() {
                                 return e;
                             }
-                            DFDLError::new(
-                                DFDLErrorKind::Parse,
+                            DFDLError::parse(
+                                dfdl_core::ParseKind::DelimiterMismatch,
                                 &alloc::format!("seq postfix sep failed: {}", e),
                             )
                         })?;
@@ -1536,9 +1526,7 @@ impl<'a> ParserEngine<'a> {
                             Some(t) => Some(t),
                             None => {
                                 // Missing compiled term violates SIR construction invariants.
-                                slice_err = Some(DFDLError::new_static(
-                                    DFDLErrorKind::InternalInvariant,
-                                    "Internal Semantic IR invariant violation: missing SemanticTerm for validation step",
+                                slice_err = Some(DFDLError::internal_invariant_static("Internal Semantic IR invariant violation: missing SemanticTerm for validation step",
                                 ));
                                 break 'aligned_steps;
                             }
@@ -1554,8 +1542,7 @@ impl<'a> ParserEngine<'a> {
                         // Extract the exact `occ_bytes` window for this scalar or array element.
                         let Some(occ_slice) = wire.get(off..off.saturating_add(occ_bytes)) else {
                             // Unreachable when `total_bytes` matches the sum of `step.repeat_count * occ_bytes`.
-                            slice_err = Some(DFDLError::new_static(
-                                DFDLErrorKind::InternalInvariant,
+                            slice_err = Some(DFDLError::internal_invariant_static(
                                 "Fixed-binary aligned wire slice out of bounds",
                             ));
                             break 'aligned_steps;
@@ -1571,8 +1558,7 @@ impl<'a> ParserEngine<'a> {
                                 let Some(v) =
                                     decode_aligned_int_slice(occ_slice, simple_type, byte_order)
                                 else {
-                                    slice_err = Some(DFDLError::new_static(
-                                        DFDLErrorKind::InternalInvariant,
+                                    slice_err = Some(DFDLError::internal_invariant_static(
                                         "Fixed-binary aligned integer slice width mismatch",
                                     ));
                                     break 'aligned_steps;
@@ -1583,8 +1569,7 @@ impl<'a> ParserEngine<'a> {
                                 // Decode IEEE 754 single-precision binary float (4 bytes) in configured byte order.
                                 let Ok(arr): Result<[u8; 4], _> = occ_slice.try_into() else {
                                     // Compiled `Float32` step must have `bits_per_occ == 32` (4 bytes).
-                                    slice_err = Some(DFDLError::new_static(
-                                        DFDLErrorKind::InternalInvariant,
+                                    slice_err = Some(DFDLError::internal_invariant_static(
                                         "Fixed-binary aligned Float32 slice width mismatch",
                                     ));
                                     break 'aligned_steps;
@@ -1602,8 +1587,7 @@ impl<'a> ParserEngine<'a> {
                                 // Decode IEEE 754 double-precision binary float (8 bytes) in configured byte order.
                                 let Ok(arr): Result<[u8; 8], _> = occ_slice.try_into() else {
                                     // Compiled `Float64` step must have `bits_per_occ == 64` (8 bytes).
-                                    slice_err = Some(DFDLError::new_static(
-                                        DFDLErrorKind::InternalInvariant,
+                                    slice_err = Some(DFDLError::internal_invariant_static(
                                         "Fixed-binary aligned Float64 slice width mismatch",
                                     ));
                                     break 'aligned_steps;
@@ -1628,8 +1612,7 @@ impl<'a> ParserEngine<'a> {
                                 let Some(raw_u64) = decode_aligned_raw_u64(occ_slice, byte_order)
                                 else {
                                     // Width > 8 bytes violates the precompiled binary boolean representation invariant.
-                                    slice_err = Some(DFDLError::new_static(
-                                        DFDLErrorKind::InternalInvariant,
+                                    slice_err = Some(DFDLError::internal_invariant_static(
                                         "Fixed-binary aligned boolean slice width mismatch",
                                     ));
                                     break 'aligned_steps;
@@ -1681,8 +1664,7 @@ impl<'a> ParserEngine<'a> {
                                     .and_then(|cal| cal.bcd_layout.as_ref())
                                 else {
                                     // `can_use_aligned_slice` already verified `bcd_layout.is_some()`.
-                                    slice_err = Some(DFDLError::new_static(
-                                        DFDLErrorKind::InternalInvariant,
+                                    slice_err = Some(DFDLError::internal_invariant_static(
                                         "Fixed-binary BCD layout missing after precheck",
                                     ));
                                     break 'aligned_steps;
@@ -1767,9 +1749,7 @@ impl<'a> ParserEngine<'a> {
             // Resolve validation term once per step rather than per array occurrence.
             let step_term_for_facets = if validate && step.has_facets {
                 Some(self.schema.semantic_term(step.term_id).ok_or_else(|| {
-                    DFDLError::new_static(
-                        DFDLErrorKind::InternalInvariant,
-                        "Internal Semantic IR invariant violation: missing SemanticTerm for validation step",
+                    DFDLError::internal_invariant_static("Internal Semantic IR invariant violation: missing SemanticTerm for validation step",
                     )
                 })?)
             } else {
@@ -1834,8 +1814,8 @@ impl<'a> ParserEngine<'a> {
                     } => {
                         // Guard against 32-bit platforms where `u64` byte length may exceed `usize::MAX`.
                         let Ok(len_usize) = usize::try_from(byte_len) else {
-                            return Err(DFDLError::new_static(
-                                DFDLErrorKind::ImplementationLimit,
+                            return Err(DFDLError::limit_static(
+                                dfdl_core::LimitKind::TunableLimit,
                                 "Fixed ASCII field length exceeds addressable usize",
                             ));
                         };
@@ -1847,8 +1827,8 @@ impl<'a> ParserEngine<'a> {
                         } else {
                             // Larger fixed-length ASCII fields reserve fallibly before zero-initializing (`AUD-H14`).
                             heap_buf.try_reserve_exact(len_usize).map_err(|_| {
-                                DFDLError::new_static(
-                                    DFDLErrorKind::ImplementationLimit,
+                                DFDLError::limit_static(
+                                    dfdl_core::LimitKind::OutOfMemory,
                                     "Implementation Limit: Fixed ASCII field allocation failed",
                                 )
                             })?;
@@ -1871,16 +1851,14 @@ impl<'a> ParserEngine<'a> {
                     } => {
                         // Guard against 32-bit platforms where `u64` byte length may exceed `usize::MAX`.
                         let Ok(len_usize) = usize::try_from(byte_len) else {
-                            return Err(DFDLError::new_static(
-                                DFDLErrorKind::ImplementationLimit,
+                            return Err(DFDLError::limit_static(
+                                dfdl_core::LimitKind::TunableLimit,
                                 "Fixed BCD calendar field length exceeds addressable usize",
                             ));
                         };
                         // Resolve the calendar element's `SemanticTerm` to access calendar properties/overrides.
                         let step_term = self.schema.semantic_term(step.term_id).ok_or_else(|| {
-                            DFDLError::new_static(
-                                DFDLErrorKind::InternalInvariant,
-                                "Internal Semantic IR invariant violation: missing SemanticTerm for BCD step",
+                            DFDLError::internal_invariant_static("Internal Semantic IR invariant violation: missing SemanticTerm for BCD step",
                             )
                         })?;
                         // Fall back to full binary calendar parser to support lenient policies and overrides.

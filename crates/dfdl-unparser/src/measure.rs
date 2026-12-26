@@ -76,7 +76,7 @@
 extern crate alloc;
 
 use super::UnparserEngine;
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::infoset::state::ElementState;
 use dfdl_core::infoset::tree::{InfosetDocument, InfosetElement};
 use dfdl_core::infoset::value::DfdlValue;
@@ -669,8 +669,8 @@ fn seed_measurement_active_delimiters<'a>(
                 }
             } else {
                 // An ancestor on the path must be a complex element with a model-group child.
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::Unparse,
+                return Err(DFDLError::unparse_static(
+                    dfdl_core::UnparseKind::DelimiterConflict,
                     "Unparse Error: Ancestor element along target path is not a complex element",
                 ));
             }
@@ -766,8 +766,8 @@ fn measure_element_content_core(
                 .and_then(|id| schema.semantic_term(id))
         })
         .ok_or_else(|| {
-            DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            DFDLError::sde_static(
+                dfdl_core::SdeKind::UnresolvedComponent,
                 "Term not found for measurement",
             )
         })?;
@@ -791,8 +791,8 @@ fn measure_element_content_core(
         .limits
         .check_nesting(unparser.current_nesting_depth.saturating_add(1))
     {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::ImplementationLimit,
+        return Err(DFDLError::limit_static(
+            dfdl_core::LimitKind::NestingDepth,
             "Implementation Limit: nesting depth exceeded during content length measurement",
         ));
     }
@@ -907,8 +907,7 @@ fn measure_element_content_core(
                         Some(evaled)
                     } else {
                         // Signal a retryable suspension so the caller can re-measure after forward references resolve.
-                        return Err(DFDLError::new_static(
-                            DFDLErrorKind::Unparse,
+                        return Err(DFDLError::unparse_static(dfdl_core::UnparseKind::DeadlockedSuspension,
                             "Unparse Error: Unresolved outputValueCalc value during length measurement",
                         )
                         .into_suspension_retryable());
@@ -1056,8 +1055,8 @@ fn measure_element_content_core(
                         nil_res?;
                     } else {
                         // A nilled element without a compiled `nilValue` violates schema definitions.
-                        return Err(DFDLError::new_static(
-                            DFDLErrorKind::Unparse,
+                        return Err(DFDLError::unparse_static(
+                            dfdl_core::UnparseKind::NilMismatch,
                             "Element in Nil state but nilValue property is not defined in schema",
                         ));
                     }
@@ -1153,8 +1152,8 @@ fn measure_element_content_core(
                         nil_res?;
                     } else {
                         // Missing `nilValue` on a nilled complex element is an unparse error.
-                        return Err(DFDLError::new_static(
-                            DFDLErrorKind::Unparse,
+                        return Err(DFDLError::unparse_static(
+                            dfdl_core::UnparseKind::NilMismatch,
                             "Element in Nil state but nilValue property is not defined in schema",
                         ));
                     }
@@ -1331,8 +1330,8 @@ pub(crate) fn measure_element_content_bits_ex(req: &MeasurementRequest<'_>) -> D
                 .and_then(|id| schema.semantic_term(id))
         })
         .ok_or_else(|| {
-            DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            DFDLError::sde_static(
+                dfdl_core::SdeKind::UnresolvedComponent,
                 "Term not found for measurement",
             )
         })?;

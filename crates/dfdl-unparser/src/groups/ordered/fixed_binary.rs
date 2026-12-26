@@ -2,7 +2,7 @@
 
 use alloc::vec::Vec;
 
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::infoset::state::ElementState;
 use dfdl_core::infoset::tree::InfosetNode;
 
@@ -289,14 +289,12 @@ impl<'a> UnparserEngine<'a> {
             for _occ in 0..step.repeat_count {
                 // Re-fetch validated child; missing child or non-Value state violates pre-scan invariant.
                 let Some(InfosetNode::Element(ch)) = children.get(write_idx) else {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::InternalInvariant,
+                    return Err(DFDLError::internal_invariant_static(
                         "Fixed-binary sequence child disappeared after pre-scan",
                     ));
                 };
                 let ElementState::Value(ref val) = ch.state else {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::InternalInvariant,
+                    return Err(DFDLError::internal_invariant_static(
                         "Fixed-binary sequence child value disappeared after pre-scan",
                     ));
                 };
@@ -357,8 +355,8 @@ impl<'a> UnparserEngine<'a> {
                     ) => {
                         // Guard `u64` -> `usize` conversion on 32-bit targets.
                         let Ok(len_usize) = usize::try_from(byte_len) else {
-                            return Err(DFDLError::new_static(
-                                DFDLErrorKind::ImplementationLimit,
+                            return Err(DFDLError::limit_static(
+                                dfdl_core::LimitKind::TunableLimit,
                                 "Fixed ASCII field length exceeds addressable usize",
                             ));
                         };
@@ -377,8 +375,7 @@ impl<'a> UnparserEngine<'a> {
                             };
                             // Pre-scan guaranteed valid padding; failure indicates an internal bug.
                             if !encode_fixed_ascii_padded(dst, s, pad_byte, justification) {
-                                return Err(DFDLError::new_static(
-                                    DFDLErrorKind::InternalInvariant,
+                                return Err(DFDLError::internal_invariant_static(
                                     "Fixed-binary ASCII padding rejected after pre-scan",
                                 ));
                             }
@@ -391,8 +388,8 @@ impl<'a> UnparserEngine<'a> {
                     ) => {
                         // Look up compiled term metadata for calendar pattern/timezone properties.
                         let Some(step_term) = self.schema.semantic_term(step.term_id) else {
-                            return Err(DFDLError::new_static(
-                                DFDLErrorKind::SchemaDefinition,
+                            return Err(DFDLError::sde_static(
+                                dfdl_core::SdeKind::InvalidCalendarConfig,
                                 "Term NodeId missing from compiled schema graph",
                             ));
                         };
@@ -408,8 +405,7 @@ impl<'a> UnparserEngine<'a> {
                     }
                     _ => {
                         // Unreachable if `fixed_binary_value_fits_codec` stayed aligned with arms above.
-                        return Err(DFDLError::new_static(
-                            DFDLErrorKind::InternalInvariant,
+                        return Err(DFDLError::internal_invariant_static(
                             "Fixed-binary sequence value variant mismatch after pre-scan",
                         ));
                     }

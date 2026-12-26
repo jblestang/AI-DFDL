@@ -40,7 +40,7 @@
 extern crate alloc;
 
 use super::super::ParserEngine;
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::infoset::InfosetBuilder;
 use dfdl_sir::semantic::SemanticTerm;
 use dfdl_sir::types::{AlignmentKind, NodeId};
@@ -117,8 +117,7 @@ impl<'a> ParserEngine<'a> {
                 // under `initiatedContent="yes"`, reject it with Runtime SDE (`AUD-M04`).
                 Some(sd) if sd.is_whitespace_only => {
                     if parent_initiated_content {
-                        return Err(DFDLError::new_static(
-                            DFDLErrorKind::SchemaDefinition,
+                        return Err(DFDLError::sde_static(dfdl_core::SdeKind::EmptyNonEmptyStringLiteral,
                             "Runtime Schema Definition Error: GroupRef initiator evaluated to empty under dfdl:initiatedContent='yes'",
                         ));
                     }
@@ -127,8 +126,7 @@ impl<'a> ParserEngine<'a> {
                 Some(sd) => {
                     // DFDL §14.3: Under `initiatedContent="yes"`, an initiator must not match empty.
                     if parent_initiated_content && sd.can_match_empty {
-                        return Err(DFDLError::new_static(
-                        DFDLErrorKind::SchemaDefinition,
+                        return Err(DFDLError::sde_static(dfdl_core::SdeKind::RuntimeSde,
                         "Runtime Schema Definition Error: GroupRef initiator evaluated to empty under dfdl:initiatedContent='yes'",
                     ));
                     }
@@ -153,8 +151,7 @@ impl<'a> ParserEngine<'a> {
                             .any(Self::delim_token_matches_empty);
                     // Reject dynamic empty-capable initiators when parent expects initiated content.
                     if parent_initiated_content && is_empty_init {
-                        return Err(DFDLError::new_static(
-                        DFDLErrorKind::SchemaDefinition,
+                        return Err(DFDLError::sde_static(dfdl_core::SdeKind::EmptyNonEmptyStringLiteral,
                         "Runtime Schema Definition Error: GroupRef initiator evaluated to empty under dfdl:initiatedContent='yes'",
                     ));
                     }

@@ -9,7 +9,7 @@ use crate::ir::schema::{CompiledSchema, CompiledType, TermKind};
 use dfdl_infoset::value::DfdlValue;
 use dfdl_sir::common::{NodeId, TestKind};
 use dfdl_sir::semantic::expr_plan::{unwrap_trace_ast, ExprOrigin};
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::error::{DFDLError, DFDLResult};
 
 use super::PathTargetResolution;
 
@@ -97,7 +97,10 @@ impl CompiledSchema {
                             "Schema Definition Error: Complex element '{}' cannot be converted to xs:unsignedLong",
                             elem_name
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        return Err(DFDLError::sde(
+                            dfdl_types::SdeKind::InvalidPropertyValue,
+                            &msg,
+                        ));
                     }
                     // Any relative path in `dfdl:occursCount` must step up out of the current
                     // uninstantiated array element via `..` first (e.g. `../count` or `../../n`).
@@ -108,7 +111,7 @@ impl CompiledSchema {
                             elem_name,
                             path
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        return Err(DFDLError::sde(dfdl_types::SdeKind::ExpressionSyntax, &msg));
                     }
                 }
                 // Recursively validate any predicate expressions embedded on path steps;
@@ -686,7 +689,7 @@ impl CompiledSchema {
                             t_ty,
                             e_ty
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        return Err(DFDLError::sde(dfdl_types::SdeKind::ExpressionSyntax, &msg));
                     }
                 }
                 // Recursively validate condition, then-branch, and else-branch expressions.
@@ -760,8 +763,8 @@ impl CompiledSchema {
 
                 // Explicitly reject `fn:adjust-date-to-timezone` as unsupported in DFDL.
                 if is_xpath && local == "adjust-date-to-timezone" {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde_static(
+                        dfdl_types::SdeKind::InvalidCalendarConfig,
                         "Schema Definition Error: Unsupported function: fn:adjust-date-to-timezone",
                     ));
                 }
@@ -779,7 +782,7 @@ impl CompiledSchema {
                         let msg = dfdl_core::expr::fn_signatures::format_arity_error(
                             &display, min_args, max_args,
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        return Err(DFDLError::sde(dfdl_types::SdeKind::General, &msg));
                     }
                 }
 
@@ -807,7 +810,7 @@ impl CompiledSchema {
                                 "Schema Definition Error: dfdl:{} lengthUnits 'characters' is not yet supported",
                                 local
                             );
-                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                            return Err(DFDLError::sde(dfdl_types::SdeKind::General, &msg));
                         }
                         // Reject any unrecognized `lengthUnits` value (case-insensitive check).
                         if !units.eq_ignore_ascii_case("bits")
@@ -817,7 +820,10 @@ impl CompiledSchema {
                                 "Schema Definition Error: Unknown value for lengthUnits property: '{}'",
                                 units
                             );
-                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                            return Err(DFDLError::sde(
+                                dfdl_types::SdeKind::InvalidPropertyValue,
+                                &msg,
+                            ));
                         }
                     }
                 }
@@ -848,8 +854,7 @@ impl CompiledSchema {
                                     )
                                 }) {
                                     // `xs:hexBinary` has no numeric ordering or rounding semantics.
-                                    return Err(DFDLError::new_static(
-                                        DFDLErrorKind::SchemaDefinition,
+                                    return Err(DFDLError::sde_static(dfdl_types::SdeKind::InvalidPropertyValue,
                                         "Schema Definition Error: Argument must be of numeric type but was HexBinary",
                                     ));
                                 }
@@ -900,8 +905,8 @@ impl CompiledSchema {
                                             "Schema Definition Error: No element corresponding to step {} found",
                                             step_raw
                                         );
-                                        return Err(DFDLError::new(
-                                            DFDLErrorKind::SchemaDefinition,
+                                        return Err(DFDLError::sde(
+                                            dfdl_types::SdeKind::InvalidPropertyValue,
                                             &msg,
                                         ));
                                     }
@@ -953,8 +958,8 @@ impl CompiledSchema {
                                             qdesc,
                                             matches.len()
                                         );
-                                        return Err(DFDLError::new(
-                                            DFDLErrorKind::SchemaDefinition,
+                                        return Err(DFDLError::sde(
+                                            dfdl_types::SdeKind::ExpressionSyntax,
                                             &msg,
                                         ));
                                     }

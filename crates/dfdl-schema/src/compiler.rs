@@ -1100,7 +1100,7 @@ impl<'a> SchemaCompiler<'a> {
         if self.escalate_warnings {
             if let Some((first_warn, rest)) = semantic.warnings().split_first() {
                 return (
-                    Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, first_warn)),
+                    Err(DFDLError::sde(dfdl_core::SdeKind::General, first_warn)),
                     rest.to_vec(),
                 );
             }
@@ -1220,7 +1220,7 @@ impl<'a> SchemaCompiler<'a> {
         if self.escalate_warnings {
             if let Some((first_warn, rest)) = compiled.warnings().split_first() {
                 return (
-                    Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, first_warn)),
+                    Err(DFDLError::sde(dfdl_core::SdeKind::General, first_warn)),
                     rest.to_vec(),
                 );
             }
@@ -1290,7 +1290,10 @@ impl<'a> SchemaCompiler<'a> {
                         "Schema Definition Error: Extension element '{}' is disallowed when disallow_extensions is enabled",
                         name.local_name
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(
+                        dfdl_core::SdeKind::DisallowedExtension,
+                        &msg,
+                    ));
                 }
                 // Reject built-in extension/layer `<xs:import>` when `disallow_extensions` is enabled (`AUD-H05`).
                 if name.local_name == "import" {
@@ -1307,8 +1310,7 @@ impl<'a> SchemaCompiler<'a> {
                         n.starts_with("urn:org.apache.daffodil.layers.") || is_ext_ns(Some(n), None)
                     }) || imp_loc.starts_with("/org/apache/daffodil/layers/xsd/")
                     {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::SchemaDefinition,
+                        return Err(DFDLError::sde(dfdl_core::SdeKind::DisallowedExtension,
                             "Schema Definition Error: Extension/layer xs:import is disallowed when disallow_extensions is enabled",
                         ));
                     }
@@ -1319,7 +1321,10 @@ impl<'a> SchemaCompiler<'a> {
                             "Schema Definition Error: Extension attribute '{}' is disallowed when disallow_extensions is enabled",
                             attr.name.local_name
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        return Err(DFDLError::sde(
+                            dfdl_core::SdeKind::DisallowedExtension,
+                            &msg,
+                        ));
                     }
                     // Reject `<dfdl:property name="dfdlx:...">` / custom-prefixed extension URIs (`AUD-H05`).
                     if name.local_name == "property"
@@ -1333,7 +1338,10 @@ impl<'a> SchemaCompiler<'a> {
                                     "Schema Definition Error: Extension property '{}' is disallowed when disallow_extensions is enabled",
                                     attr.value
                                 );
-                                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                                return Err(DFDLError::sde(
+                                    dfdl_core::SdeKind::DisallowedExtension,
+                                    &msg,
+                                ));
                             }
                         }
                     }
@@ -1345,7 +1353,10 @@ impl<'a> SchemaCompiler<'a> {
                             "Schema Definition Error: Extension attribute '{}' on '{}' is disallowed when disallow_extensions is enabled",
                             attr.name.local_name, name.local_name
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        return Err(DFDLError::sde(
+                            dfdl_core::SdeKind::DisallowedExtension,
+                            &msg,
+                        ));
                     }
                 }
             }
@@ -1403,7 +1414,7 @@ impl<'a> SchemaCompiler<'a> {
                 self.max_schema_bytes
             );
             return (
-                Err(DFDLError::new(DFDLErrorKind::ImplementationLimit, &msg)),
+                Err(DFDLError::limit(dfdl_core::LimitKind::SchemaBytes, &msg)),
                 Vec::new(),
             );
         }
@@ -1435,7 +1446,7 @@ impl<'a> SchemaCompiler<'a> {
                 let with_kind = if e.kind == DFDLErrorKind::Parse {
                     let msg =
                         alloc::format!("Schema Definition Error: XML parsing error: {}", e.message);
-                    let mut wrapped = DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg);
+                    let mut wrapped = DFDLError::sde(dfdl_core::SdeKind::MalformedSchemaXml, &msg);
                     if let Some(loc) = e.location {
                         wrapped = wrapped.with_location(loc);
                     }
@@ -1447,11 +1458,7 @@ impl<'a> SchemaCompiler<'a> {
                 let final_err = if let Some(ref src) = self.source_name {
                     if !with_kind.message.as_str().contains(src.as_str()) {
                         let msg = alloc::format!("{} in '{}'", with_kind.message.as_str(), src);
-                        let mut wrapped = DFDLError::new(with_kind.kind, &msg);
-                        if let Some(loc) = with_kind.location {
-                            wrapped = wrapped.with_location(loc);
-                        }
-                        wrapped
+                        with_kind.wrap_message(msg)
                     } else {
                         with_kind
                     }

@@ -28,7 +28,7 @@ extern crate alloc;
 use alloc::vec::Vec;
 
 use crate::io::traits::ByteSink;
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::error::{DFDLError, DFDLResult};
 use dfdl_types::util::{checked_add_usize, try_extend_from_slice, try_push};
 use dfdl_types::BitOffset;
 
@@ -81,8 +81,8 @@ impl<'a> ByteSink for FixedSliceByteSink<'a> {
             Ok(())
         } else {
             // Backing fixed slice has no remaining capacity for another byte.
-            Err(DFDLError::new(
-                DFDLErrorKind::ImplementationLimit,
+            Err(DFDLError::limit(
+                dfdl_types::LimitKind::OutputBufferBytes,
                 "Output buffer capacity exhausted in fixed slice sink",
             ))
         }
@@ -106,8 +106,8 @@ impl<'a> ByteSink for FixedSliceByteSink<'a> {
             Ok(())
         } else {
             // Target range `position..end` extends past the fixed slice boundary.
-            Err(DFDLError::new(
-                DFDLErrorKind::ImplementationLimit,
+            Err(DFDLError::limit(
+                dfdl_types::LimitKind::OutputBufferBytes,
                 "Output buffer capacity exhausted writing byte block",
             ))
         }
@@ -137,7 +137,10 @@ impl<'a> ByteSink for FixedSliceByteSink<'a> {
         let byte_pos = pos
             .to_byte_offset()
             .ok_or_else(|| {
-                DFDLError::new(DFDLErrorKind::Unparse, "Sink position must be byte-aligned")
+                DFDLError::unparse(
+                    dfdl_types::UnparseKind::OutputSinkError,
+                    "Sink position must be byte-aligned",
+                )
             })?
             .0;
 
@@ -147,8 +150,8 @@ impl<'a> ByteSink for FixedSliceByteSink<'a> {
             Ok(())
         } else {
             // Seeking past `buf.len()` is invalid for a fixed-capacity slice sink.
-            Err(DFDLError::new(
-                DFDLErrorKind::Unparse,
+            Err(DFDLError::unparse(
+                dfdl_types::UnparseKind::OutputSinkError,
                 "Attempted to set sink position past buffer bounds",
             ))
         }
@@ -265,8 +268,8 @@ impl ByteSink for VecByteSink {
         // Enforce optional `max_output_bytes` ceiling before mutating buffer (`AUD-F09`).
         if let Some(limit) = self.max_bytes {
             if self.buf.len().saturating_add(1) > limit {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::ImplementationLimit,
+                return Err(DFDLError::limit_static(
+                    dfdl_types::LimitKind::OutputBufferBytes,
                     "Implementation Limit: VecByteSink output exceeded max_bytes",
                 ));
             }
@@ -290,8 +293,8 @@ impl ByteSink for VecByteSink {
         // Enforce optional `max_output_bytes` ceiling before mutating buffer (`AUD-F09`).
         if let Some(limit) = self.max_bytes {
             if self.buf.len().saturating_add(bytes.len()) > limit {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::ImplementationLimit,
+                return Err(DFDLError::limit_static(
+                    dfdl_types::LimitKind::OutputBufferBytes,
                     "Implementation Limit: VecByteSink output exceeded max_bytes",
                 ));
             }
@@ -320,7 +323,10 @@ impl ByteSink for VecByteSink {
         let byte_pos = pos
             .to_byte_offset()
             .ok_or_else(|| {
-                DFDLError::new(DFDLErrorKind::Unparse, "Sink position must be byte-aligned")
+                DFDLError::unparse(
+                    dfdl_types::UnparseKind::ValueOutOfRange,
+                    "Sink position must be byte-aligned",
+                )
             })?
             .0;
 
@@ -329,8 +335,8 @@ impl ByteSink for VecByteSink {
             self.buf.truncate(byte_pos);
             Ok(())
         } else {
-            Err(DFDLError::new(
-                DFDLErrorKind::Unparse,
+            Err(DFDLError::unparse(
+                dfdl_types::UnparseKind::OutputSinkError,
                 "Cannot extend vector sink via set_position",
             ))
         }

@@ -140,7 +140,7 @@ use alloc::vec::Vec;
 use super::OccurrenceFrameState;
 use crate::delimiters::split_delimiter_alternatives;
 use crate::ParserEngine;
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::infoset::events::InfosetEvent;
 use dfdl_core::infoset::{DfdlSimpleType, DfdlValue, InfosetBuilder};
 use dfdl_core::util::try_push;
@@ -227,8 +227,7 @@ impl<'a> ParserEngine<'a> {
         if term.complex_child_id().is_some() {
             // Complex types cannot match typed logical values or repeated literal characters.
             if nil_plan.nil_kind != NilKind::LiteralValue {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidPropertyValue,
                     &alloc::format!(
                         "Schema Definition Error: Complex nillable element '{}' only supports nilKind='literalValue'",
                         term.name.local_name
@@ -238,8 +237,7 @@ impl<'a> ParserEngine<'a> {
             // Only `%ES;` (empty representation) is permitted as the nil value for complex elements.
             if let Some(nv) = nil_plan.nil_value.as_deref() {
                 if nv.trim() != "%ES;" {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde(dfdl_core::SdeKind::General,
                         &alloc::format!(
                             "Schema Definition Error: Complex nillable element '{}' only supports nilValue='%ES;', found '{}'",
                             term.name.local_name,
@@ -323,8 +321,7 @@ impl<'a> ParserEngine<'a> {
         dfdl_core::expr::properties::validate_logical_value_nil_value(nil_raw)?;
         // Logical nil comparison requires an XSD simple type; complex types have no typed value.
         let Some(st) = term.simple_type() else {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidAnnotationPlacement,
                 "Schema Definition Error: nilKind='logicalValue' cannot be used on complex elements",
             ));
         };
@@ -346,8 +343,7 @@ impl<'a> ParserEngine<'a> {
                     }
                     // Other XSD simple types have no valid empty logical value.
                     _ => {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::SchemaDefinition,
+                        return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidPropertyValue,
                             &alloc::format!(
                                 "Schema Definition Error: nilValue '{}' cannot be converted to element type for nilKind='logicalValue'",
                                 alt
@@ -370,8 +366,7 @@ impl<'a> ParserEngine<'a> {
                         positive_int,
                     )
                 else {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidPropertyValue,
                         &alloc::format!(
                             "Schema Definition Error: nilValue '{}' cannot be converted to element type for nilKind='logicalValue'",
                             alt
@@ -554,8 +549,7 @@ impl<'a> ParserEngine<'a> {
             && term.framing.length_kind == LengthKind::Implicit
             && implicit_str_len.is_none()
         {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidFacetRestriction,
                 "Schema Definition Error: xs:string with dfdl:lengthKind='implicit' requires xs:length or xs:maxLength facet (DFDL-12-054R)",
             ));
         }
@@ -1465,8 +1459,7 @@ impl<'a> ParserEngine<'a> {
             )
         };
         if raw_malformed {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::Parse,
+            return Err(DFDLError::parse_static(dfdl_core::ParseKind::EncodingError,
                 "Parse Error: Malformed character data in nil value under encodingErrorPolicy='error'",
             ));
         }
@@ -2027,7 +2020,7 @@ impl<'a> ParserEngine<'a> {
                             term.name.local_name,
                             init
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        return Err(DFDLError::sde(dfdl_core::SdeKind::RuntimeSde, &msg));
                     }
                     // Apply mandatory text alignment before matching non-empty initiators,
                     // rolling back alignment if the delimiter matched zero bits (e.g., `%WSP*;`).

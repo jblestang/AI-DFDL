@@ -245,8 +245,7 @@ impl<'a> ParserEngine<'a> {
                                     let _ = self.reader.rollback(cp);
                                     // Fewer than `l` UTF-8 characters available before EOF.
                                     if !ok {
-                                        return Err(DFDLError::new_static(
-                                    DFDLErrorKind::Parse,
+                                        return Err(DFDLError::parse_static(dfdl_core::ParseKind::EncodingError,
                                     "Insufficient data for complex element character length",
                                 ));
                                     }
@@ -255,8 +254,7 @@ impl<'a> ParserEngine<'a> {
                                     if term.framing.encoding_error_policy_error
                                         && dfdl_core::encoding::has_malformed_input(&dummy, eff_enc)
                                     {
-                                        return Err(DFDLError::new_static(
-                                    DFDLErrorKind::Parse,
+                                        return Err(DFDLError::parse_static(dfdl_core::ParseKind::InsufficientData,
                                     "Parse Error: Malformed character data under encodingErrorPolicy='error'",
                                 ));
                                     }
@@ -371,8 +369,7 @@ impl<'a> ParserEngine<'a> {
                                     let _ = self.reader.rollback(cp);
                                     // Fewer than `l` UTF-16 code points were present before EOF.
                                     if !ok {
-                                        return Err(DFDLError::new_static(
-                                    DFDLErrorKind::Parse,
+                                        return Err(DFDLError::parse_static(dfdl_core::ParseKind::EncodingError,
                                     "Insufficient data for complex element character length",
                                 ));
                                     }
@@ -383,8 +380,7 @@ impl<'a> ParserEngine<'a> {
                                             &scanned, eff_enc,
                                         )
                                     {
-                                        return Err(DFDLError::new_static(
-                                    DFDLErrorKind::Parse,
+                                        return Err(DFDLError::parse_static(dfdl_core::ParseKind::EncodingError,
                                     "Parse Error: Malformed character data under encodingErrorPolicy='error'",
                                 ));
                                     }
@@ -399,8 +395,8 @@ impl<'a> ParserEngine<'a> {
                                 eff_enc,
                                 term.name.local_name
                             );
-                                    return Err(DFDLError::new(
-                                        DFDLErrorKind::SchemaDefinition,
+                                    return Err(DFDLError::sde(
+                                        dfdl_core::SdeKind::RuntimeSde,
                                         &msg,
                                     )
                                     .with_element_context());
@@ -455,13 +451,11 @@ impl<'a> ParserEngine<'a> {
                             // Distinguish explicit `%ES;` from other zero-width tokens like `%WSP*;`
                             // to produce spec-aligned Schema Definition diagnostics.
                             if evaluated.split_whitespace().any(|t| t == "%ES;") {
-                                return Err(DFDLError::new_static(
-                            DFDLErrorKind::SchemaDefinition,
+                                return Err(DFDLError::sde_static(dfdl_core::SdeKind::EmptyNonEmptyStringLiteral,
                             "Schema Definition Error: dfdl:terminator cannot contain %ES; when dfdl:lengthKind=\"delimited\" (ES entity cannot appear on its own)",
                         ));
                             }
-                            return Err(DFDLError::new_static(
-                        DFDLErrorKind::SchemaDefinition,
+                            return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidPropertyValue,
                         "Schema Definition Error: dfdl:terminator cannot match empty string when dfdl:lengthKind=\"delimited\" (%WSP*; can match empty string)",
                     ));
                         }
@@ -613,13 +607,13 @@ impl<'a> ParserEngine<'a> {
                                     current_bit.saturating_sub(start_bit).saturating_add(avail),
                                     term.name.local_name
                                 );
-                                return Err(DFDLError::new(DFDLErrorKind::Parse, &msg)
+                                return Err(DFDLError::parse(dfdl_core::ParseKind::General, &msg)
                                     .with_shortage_bits(exp_bits));
                             }
                         } else if current_bit > target_bit {
                             // Guard invariant: children must never consume past the bounded region.
-                            return Err(DFDLError::new_static(
-                                DFDLErrorKind::Parse,
+                            return Err(DFDLError::parse_static(
+                                dfdl_core::ParseKind::General,
                                 "Complex element child data exceeded explicit length",
                             ));
                         }

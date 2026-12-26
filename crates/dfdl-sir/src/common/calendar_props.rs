@@ -24,7 +24,7 @@ extern crate alloc;
 use pest::Parser;
 
 use dfdl_infoset::iso_calendar::{days_in_month, is_valid_tz_hm_range};
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::error::{DFDLError, DFDLResult};
 
 /// Private Pest parser wrapper generated from `common/calendar_props.pest`.
 ///
@@ -750,8 +750,8 @@ pub fn validate_calendar_language_syntax(lang: &str) -> DFDLResult<()> {
     };
     // Emit a DFDL schema definition error on any syntactic mismatch.
     if !valid {
-        return Err(DFDLError::new(
-            DFDLErrorKind::SchemaDefinition,
+        return Err(DFDLError::sde(
+            dfdl_types::SdeKind::InvalidCalendarConfig,
             &alloc::format!(
                 "Schema Definition Error: dfdl:calendarLanguage property syntax error: '{}'",
                 trimmed
@@ -915,8 +915,8 @@ pub fn validate_calendar_time_zone(tz: &str) -> DFDLResult<()> {
     }
     // Lazily construct the schema definition error only on failure paths.
     let err = || {
-        DFDLError::new(
-            DFDLErrorKind::SchemaDefinition,
+        DFDLError::sde(
+            dfdl_types::SdeKind::InvalidCalendarConfig,
             &alloc::format!("Schema Definition Error: Invalid calendarTimeZone '{}'", tz),
         )
     };

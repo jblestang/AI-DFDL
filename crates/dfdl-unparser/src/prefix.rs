@@ -60,7 +60,7 @@
 extern crate alloc;
 use alloc::vec::Vec;
 
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::io::bitstream::BitWriter;
 use dfdl_core::io::traits::ByteSink;
 use dfdl_core::io::VecByteSink;
@@ -486,8 +486,7 @@ impl<'a> UnparserEngine<'a> {
                 // with a fallible invariant error instead of panicking in debug builds (`AUD-C04`).
                 let actual_bits = self.writer.position().0.saturating_sub(body_start);
                 if actual_bits != payload_bits {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::InternalInvariant,
+                    return Err(DFDLError::internal_invariant_static(
                         "Prefixed direct-emit bit count diverged from constant TermAnalysis width",
                     ));
                 }
@@ -681,8 +680,8 @@ impl<'a> UnparserEngine<'a> {
 
         // Exhausted `MAX_PASSES` without stabilizing prefix width/alignment; abort unparse.
         self.raw_stop_bytes_override = raw_stop_snap;
-        Err(DFDLError::new_static(
-            DFDLErrorKind::Unparse,
+        Err(DFDLError::unparse_static(
+            dfdl_core::UnparseKind::General,
             "Unparse Error: Nested prefix length alignment failed to converge",
         ))
     }

@@ -37,7 +37,7 @@ use crate::ir::{
     CompiledEscapeScheme, EscapeCharacterPolicy, EscapeKind, GenerateEscapeBlock,
     TextJustification, TextPadKind, TextTrimKind,
 };
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::error::{DFDLError, DFDLResult};
 
 use super::super::entities::decode_dfdl_character_entities;
 use super::super::keys::PropertyKey;
@@ -81,7 +81,10 @@ pub(super) fn parse_justification(prop_name: &str, val_str: &str) -> DFDLResult<
         _ => {
             // Surface the offending property name and value as a Schema Definition Error.
             let msg = alloc::format!("Invalid {} property: {}", prop_name, val_str);
-            Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg))
+            Err(DFDLError::sde(
+                dfdl_types::SdeKind::InvalidPropertyValue,
+                &msg,
+            ))
         }
     }
 }
@@ -161,8 +164,8 @@ pub(super) fn resolve_text_common(
         "no" => {}
         // Explicit `"yes"` is rejected rather than silently ignored to prevent silent data corruption.
         "yes" => {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(
+                dfdl_types::SdeKind::InvalidPropertyValue,
                 "Schema Definition Error: textBidi='yes' is not supported",
             ));
         }
@@ -172,7 +175,10 @@ pub(super) fn resolve_text_common(
                 "Schema Definition Error: Invalid value '{}' for property 'textBidi'. Must be 'yes' or 'no'.",
                 other
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(
+                dfdl_types::SdeKind::InvalidPropertyValue,
+                &msg,
+            ));
         }
     }
 
@@ -189,7 +195,10 @@ pub(super) fn resolve_text_common(
                 "Schema Definition Error: Invalid textTrimKind property: {}",
                 ttk_str
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(
+                dfdl_types::SdeKind::InvalidPropertyValue,
+                &msg,
+            ));
         }
     };
 
@@ -204,7 +213,10 @@ pub(super) fn resolve_text_common(
             _ => {
                 // Invalid pad mode cannot be handled during unparsing; emit Schema Definition Error.
                 let msg = alloc::format!("Invalid textPadKind property: {}", s);
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(
+                    dfdl_types::SdeKind::InvalidPropertyValue,
+                    &msg,
+                ));
             }
         }
     };
@@ -214,8 +226,8 @@ pub(super) fn resolve_text_common(
         match store.get_property_or_inherited(PropertyKey::TextOutputMinLength, parent) {
             Some(raw) => raw.trim().parse::<usize>().map_err(|_| {
                 // Non-integer or negative values violate xs:nonNegativeInteger domain.
-                dfdl_types::error::DFDLError::new(
-                    dfdl_types::error::DFDLErrorKind::SchemaDefinition,
+                dfdl_types::error::DFDLError::sde(
+                    dfdl_types::SdeKind::InvalidFacetRestriction,
                     &alloc::format!(
                         "Schema Definition Error: Invalid textOutputMinLength value: {}",
                         raw
@@ -284,8 +296,7 @@ pub(super) fn resolve_text_common(
                 if (escape_block_start.is_some() || escape_char.is_some())
                     && escape_kind_str.is_none()
                 {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde_static(dfdl_types::SdeKind::InvalidEscapeScheme,
                         "Schema Definition Error: escapeKind must be specified in dfdl:escapeScheme",
                     ));
                 }
@@ -300,7 +311,10 @@ pub(super) fn resolve_text_common(
                             "Schema Definition Error: Invalid value '{}' for property 'escapeKind'. Must be 'escapeCharacter' or 'escapeBlock'.",
                             other
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        return Err(DFDLError::sde(
+                            dfdl_types::SdeKind::InvalidEscapeScheme,
+                            &msg,
+                        ));
                     }
                 };
                 // Closure distinguishing `{ expr }` runtime DFDL expressions from static character-entity literals
@@ -362,8 +376,7 @@ pub(super) fn resolve_text_common(
                         EscapeKind::EscapeCharacter => {
                             // Single-character escaping requires a non-empty `escapeCharacter`.
                             if escape_character.as_deref().is_none_or(str::is_empty) {
-                                return Err(DFDLError::new_static(
-                                    DFDLErrorKind::SchemaDefinition,
+                                return Err(DFDLError::sde_static(dfdl_types::SdeKind::InvalidEscapeScheme,
                                     "Schema Definition Error: escapeCharacter must be defined and non-empty when escapeKind='escapeCharacter'",
                                 ));
                             }
@@ -373,8 +386,7 @@ pub(super) fn resolve_text_common(
                             if escape_block_start.as_deref().is_none_or(str::is_empty)
                                 || escape_block_end.as_deref().is_none_or(str::is_empty)
                             {
-                                return Err(DFDLError::new_static(
-                                    DFDLErrorKind::SchemaDefinition,
+                                return Err(DFDLError::sde_static(dfdl_types::SdeKind::InvalidEscapeScheme,
                                     "Schema Definition Error: escapeBlockStart and escapeBlockEnd must be defined and non-empty when escapeKind='escapeBlock'",
                                 ));
                             }
@@ -385,8 +397,7 @@ pub(super) fn resolve_text_common(
                 if escape_character_ast.is_none() {
                     if let Some(ref ec) = escape_character {
                         if !ec.is_empty() && ec.chars().count() != 1 {
-                            return Err(DFDLError::new(
-                                DFDLErrorKind::SchemaDefinition,
+                            return Err(DFDLError::sde(dfdl_types::SdeKind::InvalidEscapeScheme,
                                 &alloc::format!(
                                     "Schema Definition Error: dfdl:escapeCharacter must be a single character, found '{}'",
                                     ec
@@ -398,8 +409,7 @@ pub(super) fn resolve_text_common(
                 if escape_escape_character_ast.is_none() {
                     if let Some(ref eec) = escape_escape_character {
                         if eec.chars().count() != 1 {
-                            return Err(DFDLError::new(
-                                DFDLErrorKind::SchemaDefinition,
+                            return Err(DFDLError::sde(dfdl_types::SdeKind::InvalidEscapeScheme,
                                 &alloc::format!(
                                     "Schema Definition Error: dfdl:escapeEscapeCharacter must be a single character, found '{}'",
                                     eec
@@ -420,8 +430,7 @@ pub(super) fn resolve_text_common(
                             continue;
                         };
                         if chars.next().is_some() {
-                            return Err(DFDLError::new(
-                                DFDLErrorKind::SchemaDefinition,
+                            return Err(DFDLError::sde(dfdl_types::SdeKind::InvalidEscapeScheme,
                                 &alloc::format!(
                                     "Schema Definition Error: dfdl:extraEscapedCharacters token '{}' must be a single character",
                                     item
@@ -445,7 +454,10 @@ pub(super) fn resolve_text_common(
                             "Schema Definition Error: Invalid value '{}' for property 'escapeCharacterPolicy'. Must be 'all' or 'delimiters'.",
                             other
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        return Err(DFDLError::sde(
+                            dfdl_types::SdeKind::InvalidEscapeScheme,
+                            &msg,
+                        ));
                     }
                 };
                 // Resolve `dfdl:generateEscapeBlock` (Compat-mode fallback `"whenNeeded"`; required under `StrictDfdl10`).
@@ -462,7 +474,10 @@ pub(super) fn resolve_text_common(
                             "Schema Definition Error: Invalid value '{}' for property 'generateEscapeBlock'. Must be 'always' or 'whenNeeded'.",
                             other
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        return Err(DFDLError::sde(
+                            dfdl_types::SdeKind::InvalidEscapeScheme,
+                            &msg,
+                        ));
                     }
                 };
                 // Assemble the immutable compiled escape scheme IR node.

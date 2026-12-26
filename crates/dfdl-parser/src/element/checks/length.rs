@@ -443,8 +443,9 @@ impl<'a> ParserEngine<'a> {
                     }
                     _ => DFDLErrorKind::SchemaDefinition,
                 };
-                DFDLError::new(
-                    kind,
+                DFDLError::from_class(
+                    dfdl_core::ErrorClass::SchemaDefinition(dfdl_core::SdeKind::InvalidRegex)
+                        .project_to_kind(kind),
                     &alloc::format!("Invalid lengthPattern regex '{}': {}", lp_str, err),
                 )
             })?;
@@ -510,8 +511,8 @@ impl<'a> ParserEngine<'a> {
                         self.limits.max_regex_steps,
                     )
                     .map_err(|err| {
-                        DFDLError::new(
-                            DFDLErrorKind::ImplementationLimit,
+                        DFDLError::limit(
+                            dfdl_core::LimitKind::RegexSteps,
                             &alloc::format!(
                                 "Implementation Limit: dfdl:lengthPattern evaluation aborted: {}",
                                 err
@@ -523,7 +524,7 @@ impl<'a> ParserEngine<'a> {
                     "Implementation Limit: dfdl:lengthPattern lookahead exceeded maximum buffer window ({} bytes)",
                     MAX_PATTERN_LOOKAHEAD_BYTES
                 );
-                    return Err(DFDLError::new(DFDLErrorKind::ImplementationLimit, &msg));
+                    return Err(DFDLError::limit(dfdl_core::LimitKind::BacktrackBytes, &msg));
                 }
                 (sub_byte_text, Vec::new(), Vec::new(), m_opt, exceeded)
             } else {
@@ -560,8 +561,7 @@ impl<'a> ParserEngine<'a> {
                                     if switched_bo {
                                         self.reader.set_bit_order(prev_bo);
                                     }
-                                    return Err(DFDLError::new_static(
-                                    DFDLErrorKind::ImplementationLimit,
+                                    return Err(DFDLError::limit_static(dfdl_core::LimitKind::OutOfMemory,
                                     "Implementation Limit: Memory allocation failed while buffering dfdl:lengthPattern lookahead",
                                 ));
                                 }
@@ -599,8 +599,8 @@ impl<'a> ParserEngine<'a> {
                             if switched_bo {
                                 self.reader.set_bit_order(prev_bo);
                             }
-                            DFDLError::new(
-                                DFDLErrorKind::ImplementationLimit,
+                            DFDLError::limit(
+                                dfdl_core::LimitKind::RegexSteps,
                                 &alloc::format!(
                                 "Implementation Limit: dfdl:lengthPattern evaluation aborted: {}",
                                 err
@@ -625,7 +625,7 @@ impl<'a> ParserEngine<'a> {
                         "Implementation Limit: dfdl:lengthPattern lookahead exceeded maximum buffer window ({} bytes)",
                         MAX_PATTERN_LOOKAHEAD_BYTES
                     );
-                        return Err(DFDLError::new(DFDLErrorKind::ImplementationLimit, &msg));
+                        return Err(DFDLError::limit(dfdl_core::LimitKind::BacktrackBytes, &msg));
                     }
                 }
                 if switched_bo {
@@ -679,8 +679,7 @@ impl<'a> ParserEngine<'a> {
                         )
                     };
                     if has_malformed {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::Parse,
+                        return Err(DFDLError::parse(dfdl_core::ParseKind::EncodingError,
                             &alloc::format!(
                                 "Parse Error: Malformed input for encoding {} with encodingErrorPolicy 'error'",
                                 eff_encoding
@@ -719,8 +718,7 @@ impl<'a> ParserEngine<'a> {
                     false
                 };
                 if first_char_malformed {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::Parse,
+                    return Err(DFDLError::parse(dfdl_core::ParseKind::EncodingError,
                         &alloc::format!(
                             "Parse Error: Malformed input for encoding {} with encodingErrorPolicy 'error'",
                             eff_encoding

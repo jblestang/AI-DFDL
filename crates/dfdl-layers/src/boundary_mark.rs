@@ -33,7 +33,7 @@ extern crate alloc;
 use alloc::vec::Vec;
 
 use dfdl_core::encoding::{encode_text_string, EncodingKind};
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::expr::variables::VariableMap;
 use dfdl_core::infoset::value::DfdlValue;
 use dfdl_core::kernel::layer::{Layer, LayerParseContext, LayerParseInput, LayerUnparseContext};
@@ -73,8 +73,7 @@ fn resolve_boundary_mark_bytes(
     let mark = match mark_val.as_ref() {
         Some(DfdlValue::String(s)) if !s.is_empty() => s.as_str(),
         _ => {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidPropertyValue,
                 "Schema Definition Error: boundaryMark layer requires non-empty boundaryMark variable",
             ));
         }
@@ -85,8 +84,7 @@ fn resolve_boundary_mark_bytes(
     let enc = match enc_val.as_ref() {
         Some(DfdlValue::String(enc_name)) if !enc_name.trim().is_empty() => {
             EncodingKind::try_parse_name(enc_name).ok_or_else(|| {
-                DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                DFDLError::sde(dfdl_core::SdeKind::InvalidPropertyValue,
                     &alloc::format!(
                         "Schema Definition Error: Unknown layerEncoding '{}' for boundaryMark layer",
                         enc_name
@@ -96,23 +94,21 @@ fn resolve_boundary_mark_bytes(
         }
         Some(DfdlValue::String(_)) | None => EncodingKind::Utf8,
         Some(_) => {
-            return Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidPropertyValue,
                 "Schema Definition Error: layerEncoding for boundaryMark layer must be a string",
             ));
         }
     };
     // Align scan stride to the fixed code-unit width; sub-byte encodings are unsupported.
     let code_unit_bytes = enc.code_unit_bytes().ok_or_else(|| {
-        DFDLError::new(
-            DFDLErrorKind::SchemaDefinition,
+        DFDLError::sde(
+            dfdl_core::SdeKind::InvalidPropertyValue,
             "Schema Definition Error: boundaryMark layer does not support sub-byte layerEncoding",
         )
     })?;
     // Reject boundaryMark characters unrepresentable in `layerEncoding` instead of lossy `'?'` substitution (`AUD-14`).
     if let Some(ch) = dfdl_core::encoding::find_unmappable_char(mark, enc) {
-        return Err(DFDLError::new(
-            DFDLErrorKind::SchemaDefinition,
+        return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidPropertyValue,
             &alloc::format!(
                 "Schema Definition Error: boundaryMark character '{}' (U+{:04X}) cannot be encoded in layerEncoding '{}'",
                 ch, ch as u32, enc
@@ -122,8 +118,8 @@ fn resolve_boundary_mark_bytes(
     // Encode the delimiter string to wire bytes and guard against zero-length encodings.
     let bytes = encode_text_string(mark, enc);
     if bytes.is_empty() {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::SchemaDefinition,
+        return Err(DFDLError::sde_static(
+            dfdl_core::SdeKind::InvalidPropertyValue,
             "Schema Definition Error: boundaryMark encoded to 0 bytes",
         ));
     }
@@ -180,14 +176,14 @@ impl Layer for BoundaryMarkLayer {
             {
                 // Limit inner sequence to [0..offset*8) bits and skip the marker bits afterward.
                 let bit_limit = offset.checked_mul(8).ok_or_else(|| {
-                    DFDLError::new_static(
-                        DFDLErrorKind::ImplementationLimit,
+                    DFDLError::limit_static(
+                        dfdl_core::LimitKind::SkipLength,
                         "Implementation Limit: boundaryMark bit limit overflow",
                     )
                 })?;
                 let post_skip_bits = mark_bytes.len().checked_mul(8).ok_or_else(|| {
-                    DFDLError::new_static(
-                        DFDLErrorKind::ImplementationLimit,
+                    DFDLError::limit_static(
+                        dfdl_core::LimitKind::SkipLength,
                         "Implementation Limit: boundaryMark skip bit length overflow",
                     )
                 })?;
@@ -200,8 +196,8 @@ impl Layer for BoundaryMarkLayer {
         }
 
         // Fail if the input stream ends before encountering the expected boundary mark.
-        Err(DFDLError::new_static(
-            DFDLErrorKind::Parse,
+        Err(DFDLError::parse_static(
+            dfdl_core::ParseKind::DelimiterMismatch,
             "Parse Error: Expected boundaryMark delimiter not found in input stream",
         ))
     }
@@ -220,8 +216,7 @@ impl Layer for BoundaryMarkLayer {
         // (which would otherwise truncate prematurely on re-parse).
         let (mark_bytes, code_unit_bytes) = resolve_boundary_mark_bytes(ctx.variable_map, false)?;
         if !buffer.len().is_multiple_of(code_unit_bytes) {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::Unparse,
+            return Err(DFDLError::unparse_static(dfdl_core::UnparseKind::DelimiterConflict,
                 "Unparse Error: boundaryMark payload length is not aligned to layerEncoding code unit width",
             ));
         }
@@ -230,16 +225,16 @@ impl Layer for BoundaryMarkLayer {
             if buffer.get(offset..offset.saturating_add(mark_bytes.len()))
                 == Some(mark_bytes.as_slice())
             {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::Unparse,
+                return Err(DFDLError::unparse_static(
+                    dfdl_core::UnparseKind::DelimiterConflict,
                     "Unparse Error: boundaryMark payload contains the boundaryMark delimiter",
                 ));
             }
             offset = offset.saturating_add(code_unit_bytes);
         }
         buffer.try_reserve(mark_bytes.len()).map_err(|_| {
-            DFDLError::new_static(
-                DFDLErrorKind::ImplementationLimit,
+            DFDLError::limit_static(
+                dfdl_core::LimitKind::OutOfMemory,
                 "Implementation Limit: Memory allocation failed appending boundaryMark",
             )
         })?;
@@ -251,6 +246,7 @@ impl Layer for BoundaryMarkLayer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dfdl_core::error::DFDLErrorKind;
     use dfdl_core::infoset::value::DfdlSimpleType;
     use dfdl_core::types::QName;
 

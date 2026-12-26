@@ -35,7 +35,7 @@ use alloc::vec::Vec;
 
 use crate::ir::{ParseUnparsePolicy, SimpleTypeFacets};
 use dfdl_infoset::value::DfdlSimpleType;
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::error::{DFDLError, DFDLResult};
 
 use super::super::keys::PropertyKey;
 use super::super::store::PropertyStore;
@@ -234,7 +234,10 @@ pub(super) fn resolve_extensions(
                 "Schema Definition Error: Invalid parseUnparsePolicy '{}'",
                 pup_str
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(
+                dfdl_types::SdeKind::InvalidPropertyValue,
+                &msg,
+            ));
         }
     };
 
@@ -251,7 +254,7 @@ pub(super) fn resolve_extensions(
                     "Schema Definition Error: Incompatible parseUnparsePolicy: parent is '{}' and child is '{}'",
                     p_policy, pup_str
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(dfdl_types::SdeKind::General, &msg));
             }
         }
     }

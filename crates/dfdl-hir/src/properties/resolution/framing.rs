@@ -66,7 +66,7 @@ use crate::ir::{
 };
 use dfdl_core::encoding::traits::Encoding;
 use dfdl_io::io::traits::{BitOrder, ByteOrder};
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::error::{DFDLError, DFDLResult};
 use dfdl_types::limits::ResourceLimits;
 
 use super::super::keys::PropertyKey;
@@ -103,8 +103,8 @@ pub fn parse_byte_order(value: &str) -> DFDLResult<ByteOrder> {
         // Little-endian byte order (least significant byte first).
         "littleEndian" => Ok(ByteOrder::LittleEndian),
         // Any other token violates the DFDL byteOrder enumeration facet.
-        other => Err(DFDLError::new(
-            DFDLErrorKind::SchemaDefinition,
+        other => Err(DFDLError::sde(
+            dfdl_types::SdeKind::InvalidFacetRestriction,
             &alloc::format!(
                 "Schema Definition Error: Unknown value for byteOrder property: {}",
                 other
@@ -286,7 +286,10 @@ pub(super) fn resolve_framing(
                 "Schema Definition Error: Value '{}' is not facet-valid with respect to enumeration '[text, binary]'. It must be a value from the enumeration. (Invalid representation property: {})",
                 rep_str, rep_str
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(
+                dfdl_types::SdeKind::InvalidFacetRestriction,
+                &msg,
+            ));
         }
     };
 
@@ -313,7 +316,10 @@ pub(super) fn resolve_framing(
         // Reject unknown bitOrder enumeration tokens with a Schema Definition Error.
         _ => {
             let msg = alloc::format!("Invalid bitOrder property: {}", bit_str);
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(
+                dfdl_types::SdeKind::InvalidFacetRestriction,
+                &msg,
+            ));
         }
     };
     // DFDL §11.3: leastSignificantBitFirst is only valid with littleEndian byteOrder.
@@ -323,8 +329,7 @@ pub(super) fn resolve_framing(
         if byte_order_explicit
             && matches!(byte_order_prop, DfdlProp::Constant(ByteOrder::BigEndian))
         {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(dfdl_types::SdeKind::InvalidPropertyValue,
                 "Schema Definition Error: byteOrder 'bigEndian' is not allowed when bitOrder is 'leastSignificantBitFirst'",
             ));
         }
@@ -339,15 +344,14 @@ pub(super) fn resolve_framing(
     let encoding_prop = DfdlProp::parse_with(encoding_raw, |raw| {
         // Reject empty or whitespace-only encoding literals statically.
         if raw.trim().is_empty() {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(
+                dfdl_types::SdeKind::EmptyNonEmptyStringLiteral,
                 "Schema Definition Error: Property 'encoding' cannot be empty",
             ));
         }
         // Per GFD-R-P.240 §11 (pp. 79–80), `dfdl:byteOrder` never affects text encodings.
         dfdl_core::encoding::EncodingKind::parse_name(raw).map_err(|_| {
-            DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            DFDLError::sde(dfdl_types::SdeKind::InvalidPropertyValue,
                 &alloc::format!(
                     "Schema Definition Error: Unsupported encoding: {}. Supported encodings: UTF-8, UTF-16BE, UTF-16LE, UTF-32BE, UTF-32LE, US-ASCII, ISO-8859-1, ISO-8859-13, CP1252, EBCDIC-CP-US",
                     raw
@@ -373,7 +377,10 @@ pub(super) fn resolve_framing(
                 "Schema Definition Error: Invalid value '{}' for property 'utf16Width'. Must be 'fixed' or 'variable'.",
                 other
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(
+                dfdl_types::SdeKind::InvalidFacetRestriction,
+                &msg,
+            ));
         }
     };
 
@@ -394,7 +401,10 @@ pub(super) fn resolve_framing(
                 "Schema Definition Error: Invalid value '{}' for property 'encodingErrorPolicy'. Must be 'replace' or 'error'.",
                 other
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(
+                dfdl_types::SdeKind::InvalidPropertyValue,
+                &msg,
+            ));
         }
     };
 
@@ -405,8 +415,7 @@ pub(super) fn resolve_framing(
     let output_new_line_prop = if let Some(ref onl) = output_new_line {
         // An explicit empty string is disallowed because outputNewLine must denote 1 or 2 chars.
         if onl.is_empty() {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(dfdl_types::SdeKind::InvalidPropertyValue,
                 "Schema Definition Error: dfdl:outputNewLine cannot be empty string (length of string must be 1 character, or 2 characters for CRLF)",
             ));
         }
@@ -435,8 +444,7 @@ pub(super) fn resolve_framing(
                     "\r" | "\n" | "\r\n" | "\u{0085}" | "\u{2028}"
                 );
             if !is_valid {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde(dfdl_types::SdeKind::InvalidPropertyValue,
                     &alloc::format!(
                         "Schema Definition Error: Invalid value '{}' for property 'outputNewLine'. Must be %CR;, %LF;, %CR;%LF;, %NEL;, or %LS;.",
                         onl
@@ -459,7 +467,10 @@ pub(super) fn resolve_framing(
                 "Schema Definition Error: Invalid value '{}' for property 'ignoreCase'. Must be 'yes' or 'no'.",
                 other
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(
+                dfdl_types::SdeKind::InvalidPropertyValue,
+                &msg,
+            ));
         }
     };
 
@@ -474,7 +485,10 @@ pub(super) fn resolve_framing(
                 "Schema Definition Error: Value '{}' is not facet-valid with respect to enumeration '[bits, bytes]'. It must be a value from the enumeration. (Invalid alignmentUnits property: {})",
                 au_str, au_str
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(
+                dfdl_types::SdeKind::InvalidFacetRestriction,
+                &msg,
+            ));
         }
     };
 
@@ -522,7 +536,10 @@ pub(super) fn resolve_framing(
                         align_str
                     )
                 };
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(
+                    dfdl_types::SdeKind::InvalidPropertyValue,
+                    &msg,
+                ));
             }
             // Non-integer string (and not "implicit").
             _ => {
@@ -530,7 +547,10 @@ pub(super) fn resolve_framing(
                     "Schema Definition Error: Invalid value '{}' for property 'alignment'. Must be 'implicit' or a positive integer.",
                     align_str
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(
+                    dfdl_types::SdeKind::InvalidPropertyValue,
+                    &msg,
+                ));
             }
         }
     };
@@ -547,7 +567,10 @@ pub(super) fn resolve_framing(
                 "Schema Definition Error: Invalid value '{}' for property 'alignmentKind'. Must be 'automatic' or 'manual'.",
                 other
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(
+                dfdl_types::SdeKind::InvalidPropertyValue,
+                &msg,
+            ));
         }
     };
 
@@ -556,12 +579,15 @@ pub(super) fn resolve_framing(
     // Reject negative values explicitly before unsigned integer parsing so diagnostics stay uniform.
     let leading_skip = if leading_skip_str.starts_with('-') {
         let msg = alloc::format!("Invalid leadingSkip property: {}", leading_skip_str);
-        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+        return Err(DFDLError::sde(
+            dfdl_types::SdeKind::InvalidPropertyValue,
+            &msg,
+        ));
     } else {
         // Parse non-negative skip count in units of `alignment_units`.
         leading_skip_str.parse::<usize>().map_err(|_| {
-            DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            DFDLError::sde(
+                dfdl_types::SdeKind::InvalidPropertyValue,
                 &alloc::format!("Invalid leadingSkip property: {}", leading_skip_str),
             )
         })?
@@ -579,7 +605,10 @@ pub(super) fn resolve_framing(
             leading_skip_bytes,
             max_skip_limit
         );
-        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+        return Err(DFDLError::sde(
+            dfdl_types::SdeKind::InvalidPropertyRange,
+            &msg,
+        ));
     }
 
     // --- 13. Trailing skip (DFDL §12.1.3, local only / non-inherited, default 0) ---
@@ -587,12 +616,15 @@ pub(super) fn resolve_framing(
     // Reject negative values explicitly before unsigned integer parsing so diagnostics stay uniform.
     let trailing_skip = if trailing_skip_str.starts_with('-') {
         let msg = alloc::format!("Invalid trailingSkip property: {}", trailing_skip_str);
-        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+        return Err(DFDLError::sde(
+            dfdl_types::SdeKind::InvalidPropertyValue,
+            &msg,
+        ));
     } else {
         // Parse non-negative skip count in units of `alignment_units`.
         trailing_skip_str.parse::<usize>().map_err(|_| {
-            DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            DFDLError::sde(
+                dfdl_types::SdeKind::InvalidPropertyValue,
                 &alloc::format!("Invalid trailingSkip property: {}", trailing_skip_str),
             )
         })?
@@ -609,7 +641,10 @@ pub(super) fn resolve_framing(
             trailing_skip_bytes,
             max_skip_limit
         );
-        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+        return Err(DFDLError::sde(
+            dfdl_types::SdeKind::InvalidPropertyRange,
+            &msg,
+        ));
     }
 
     // --- 14. Fill byte for alignment/skip padding (DFDL §12.1.3, inherited, optional) ---
@@ -618,8 +653,8 @@ pub(super) fn resolve_framing(
     let fill_byte = if let Some(fb) = fill_byte_raw {
         // An explicit empty fillByte attribute cannot represent a byte or character.
         if fb.is_empty() {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(
+                dfdl_types::SdeKind::InvalidPropertyValue,
                 "Schema Definition Error: fillByte property cannot be empty",
             ));
         }
@@ -636,8 +671,8 @@ pub(super) fn resolve_framing(
             // Character path: must decode to exactly one Unicode scalar value.
             let decoded = dfdl_core::expr::properties::entities::decode_dfdl_character_entities(fb);
             if decoded.chars().count() != 1 {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde(
+                    dfdl_types::SdeKind::InvalidPropertyValue,
                     &alloc::format!(
                         "Schema Definition Error: fillByte '{}' must be 1 character or byte",
                         fb
@@ -650,8 +685,7 @@ pub(super) fn resolve_framing(
             } else {
                 // Sub-byte encodings (e.g., 4-bit/6-bit) cannot define a single-byte character fillByte.
                 if encoding.is_sub_byte() {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde(dfdl_types::SdeKind::ExpressionSyntax,
                         &alloc::format!(
                             "Schema Definition Error: fillByte property requires a single-byte character for encoding '{}', but '{}' is not a byte-sized encoding",
                             encoding.as_str(),
@@ -666,8 +700,7 @@ pub(super) fn resolve_framing(
                     // Encode the single character and verify it occupies exactly 1 byte in `encoding`.
                     let encoded = encoding.encode_text_string(&decoded);
                     if encoded.len() != 1 {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::SchemaDefinition,
+                        return Err(DFDLError::sde(dfdl_types::SdeKind::InvalidPropertyValue,
                             &alloc::format!(
                                 "Schema Definition Error: fillByte must be a single-byte character for encoding '{}', but '{}' takes {} bytes",
                                 encoding.as_str(),
@@ -706,7 +739,10 @@ pub(super) fn resolve_framing(
                 "Schema Definition Error: Invalid value '{}' for property 'documentFinalTerminatorCanBeMissing'. Must be 'yes' or 'no'.",
                 other
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(
+                dfdl_types::SdeKind::InvalidPropertyValue,
+                &msg,
+            ));
         }
     };
 
@@ -729,7 +765,10 @@ pub(super) fn resolve_framing(
                     "Schema Definition Error: Invalid value '{}' for property 'emptyValueDelimiterPolicy'. Must be 'none', 'initiator', 'terminator', or 'both'.",
                     other
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(
+                    dfdl_types::SdeKind::InvalidPropertyValue,
+                    &msg,
+                ));
             }
         },
         // Default DFDL policy when omitted is `Both`.
@@ -751,7 +790,10 @@ pub(super) fn resolve_framing(
                     "Schema Definition Error: Invalid value '{}' for property 'emptyElementParsePolicy'. Must be 'treatAsEmpty' or 'treatAsAbsent'.",
                     other
                 );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(
+                dfdl_types::SdeKind::InvalidPropertyValue,
+                &msg,
+            ));
         }
     };
 

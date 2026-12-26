@@ -29,14 +29,14 @@
 extern crate alloc;
 use alloc::string::String;
 
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::error::{DFDLError, DFDLResult};
 
 /// Appends `ch` to `out` using fallible `try_reserve` to guarantee panic-free growth.
 #[inline]
 fn try_push_char(out: &mut String, ch: char) -> DFDLResult<()> {
     out.try_reserve(ch.len_utf8()).map_err(|_| {
-        DFDLError::new_static(
-            DFDLErrorKind::ImplementationLimit,
+        DFDLError::limit_static(
+            dfdl_types::LimitKind::OutOfMemory,
             "Out of memory during PUA character remapping",
         )
     })?;

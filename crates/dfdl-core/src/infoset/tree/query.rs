@@ -26,7 +26,7 @@ extern crate alloc;
 use alloc::vec::Vec;
 
 use super::{InfosetDocument, InfosetElement, InfosetNode};
-use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use crate::error::{DFDLError, DFDLResult};
 use crate::types::{InfosetPath, StepTarget};
 use dfdl_types::util::try_push;
 
@@ -486,7 +486,7 @@ fn check_index_bounds(
             clean_step,
             match_len
         );
-        return Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg)
+        return Err(DFDLError::expr(crate::ExprKind::ArrayIndexOutOfRange, &msg)
             .with_code(crate::error::DFDLErrorCode::ArrayIndexOutOfRange));
     }
     // Safe cast: `idx_i64 > 0` and `<= match_len` (which fits in `usize`).
@@ -543,7 +543,7 @@ fn resolve_step_index(
                 trimmed,
                 clean_step
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(crate::SdeKind::ExpressionSyntax, &msg));
         };
         let Some(checked) = check_index_bounds(idx_i64, match_len, allow_multi_final, clean_step)?
         else {
@@ -799,7 +799,7 @@ pub fn find_elements_in_tree_impl<'a>(
                 clean_step,
                 matches.len()
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(crate::SdeKind::ExpressionSyntax, &msg));
         }
 
         // Select the concrete element to descend into for the next step (or final return):

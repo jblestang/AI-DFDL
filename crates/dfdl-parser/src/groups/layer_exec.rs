@@ -41,7 +41,7 @@ extern crate alloc;
 use alloc::vec::Vec;
 
 use super::super::ParserEngine;
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::infoset::InfosetBuilder;
 use dfdl_sir::semantic::{
     SemanticSchema, SemanticTerm, SemanticTermKind, SequenceMemberPlan, SequencePlan,
@@ -205,8 +205,8 @@ impl<'a> ParserEngine<'a> {
         let sep_pos = seq.separator_position;
         // Resolve the layer plug-in before touching reader state.
         let Some(layer) = self.find_layer(layer_name) else {
-            return Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde(
+                dfdl_core::SdeKind::General,
                 &alloc::format!(
                     "Schema Definition Error: Layer '{}' is not registered",
                     layer_name
@@ -232,8 +232,8 @@ impl<'a> ParserEngine<'a> {
         // Enforce caller-configured schema/layer buffer limit to prevent unbounded allocations (`AUD-F09`).
         let max_layer_bytes = self.limits.max_schema_bytes;
         if rem_bytes > max_layer_bytes {
-            return Err(DFDLError::new(
-                DFDLErrorKind::ImplementationLimit,
+            return Err(DFDLError::limit(
+                dfdl_core::LimitKind::OutOfMemory,
                 &alloc::format!(
                     "Implementation Limit: Layer buffer {} bytes exceeds limit ({} bytes)",
                     rem_bytes,
@@ -297,8 +297,8 @@ impl<'a> ParserEngine<'a> {
                 // Pre-reserve exact capacity and return `ImplementationLimit` on OOM instead of aborting.
                 let mut raw_bytes = Vec::new();
                 if raw_bytes.try_reserve_exact(rem_bytes).is_err() {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::ImplementationLimit,
+                    return Err(DFDLError::limit_static(
+                        dfdl_core::LimitKind::OutOfMemory,
                         "Implementation Limit: Memory allocation failed buffering layer input",
                     ));
                 }
@@ -328,8 +328,8 @@ impl<'a> ParserEngine<'a> {
                 // Enforce byte alignment for octet-oriented transformed layers to match
                 // `UnparserEngine::unparse_layered_sequence_term` (`AUD-M12`).
                 if !current_position.is_multiple_of(8) {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::Parse,
+                    return Err(DFDLError::parse_static(
+                        dfdl_core::ParseKind::LayerError,
                         "Parse Error: Layer input requires byte-aligned stream position",
                     )
                     .with_code(dfdl_core::error::DFDLErrorCode::NotByteAligned));

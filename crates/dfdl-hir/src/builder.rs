@@ -114,7 +114,7 @@ use alloc::vec::Vec;
 
 use crate::ir::{CompiledSchema, CompiledTerm, NodeId, ResolvedProperties, TermKind};
 use dfdl_core::util::try_push;
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::error::{DFDLError, DFDLResult};
 use dfdl_types::QName;
 
 /// Programmatic builder for [`CompiledSchema`] intermediate representations.
@@ -411,8 +411,8 @@ impl SchemaBuilder {
         let id = NodeId(self.next_id);
         // Guard against u32 wrap-around so NodeIds remain strictly unique within the graph.
         self.next_id = self.next_id.checked_add(1).ok_or_else(|| {
-            DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            DFDLError::sde_static(
+                dfdl_types::SdeKind::General,
                 "Schema Definition Error: Schema term NodeId space exhausted (u32::MAX)",
             )
         })?;
@@ -562,8 +562,7 @@ impl SchemaBuilder {
         match (properties.length, properties.length_prop.as_ref()) {
             // Both populated with differing constant numbers indicates a broken caller invariant.
             (Some(len), Some(crate::ir::DfdlProp::Constant(prop_len))) if len != *prop_len => {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::InternalInvariant,
+                return Err(DFDLError::internal_invariant_static(
                     "Internal HIR invariant error: conflicting constant length and length_prop",
                 ));
             }
@@ -714,7 +713,7 @@ impl SchemaBuilder {
                                             "Schema Definition Error: Cannot convert on element '{}': {}",
                                             name.local_name, err.message
                                         );
-                                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                                        return Err(DFDLError::sde(dfdl_types::SdeKind::InvalidPropertyValue, &msg));
                                     }
                                 }
                             }
@@ -738,10 +737,7 @@ impl SchemaBuilder {
                                         name.local_name,
                                         err.message
                                     );
-                                    return Err(DFDLError::new(
-                                        DFDLErrorKind::SchemaDefinition,
-                                        &msg,
-                                    ));
+                                    return Err(DFDLError::sde(dfdl_types::SdeKind::General, &msg));
                                 }
                             }
                         }
@@ -779,7 +775,7 @@ impl SchemaBuilder {
                                 "Schema Definition Error: {} (from string to long)",
                                 err.message
                             );
-                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                            return Err(DFDLError::sde(dfdl_types::SdeKind::General, &msg));
                         }
                     }
                 }
@@ -815,8 +811,8 @@ impl SchemaBuilder {
                     if !lp.is_empty() {
                         // Compile using DFDL regex dialect (supporting DFDL character classes/escapes).
                         let re = dfdl_core::pattern::DfdlRegex::new(lp).map_err(|e| {
-                            DFDLError::new(
-                                DFDLErrorKind::SchemaDefinition,
+                            DFDLError::sde(
+                                dfdl_types::SdeKind::InvalidRegex,
                                 &alloc::format!(
                                     "Schema Definition Error: Invalid dfdl:lengthPattern '{}': {}",
                                     lp,
@@ -858,8 +854,7 @@ impl SchemaBuilder {
                     if assert_item.compiled_regex.is_none() {
                         let re = dfdl_core::pattern::DfdlRegex::new(&assert_item.test_expr).map_err(
                             |e| {
-                                DFDLError::new(
-                                    DFDLErrorKind::SchemaDefinition,
+                                DFDLError::sde(dfdl_types::SdeKind::InvalidRegex,
                                     &alloc::format!(
                                         "Schema Definition Error: Invalid regex pattern in dfdl:assert: '{}': {}",
                                         assert_item.test_expr, e
@@ -891,8 +886,7 @@ impl SchemaBuilder {
                         // Box compiled regex to keep `ResolvedProperties` stack footprint small.
                         if properties.discriminator_regex.is_none() {
                             let re = dfdl_core::pattern::DfdlRegex::new(disc).map_err(|e| {
-                                DFDLError::new(
-                                    DFDLErrorKind::SchemaDefinition,
+                                DFDLError::sde(dfdl_types::SdeKind::InvalidRegex,
                                     &alloc::format!(
                                         "Schema Definition Error: Invalid regex pattern in dfdl:discriminator: '{}': {}",
                                         disc, e
@@ -934,8 +928,7 @@ impl SchemaBuilder {
                         }
                         // DFDL §15.1 forbids plain string literals for dfdl:choiceDispatchKey.
                         dfdl_core::expr::PropertySyntax::Literal(_) => {
-                            return Err(DFDLError::new(
-                                DFDLErrorKind::SchemaDefinition,
+                            return Err(DFDLError::sde(dfdl_types::SdeKind::ExpressionSyntax,
                                 "Schema Definition Error: dfdl:choiceDispatchKey must be a DFDL expression '{...}'",
                             ));
                         }
@@ -1058,8 +1051,8 @@ impl SchemaBuilder {
     pub fn build(mut self) -> DFDLResult<CompiledSchema> {
         // Every compiled DFDL schema requires a distinguished global root element.
         let root_element_id = self.root_id.ok_or_else(|| {
-            DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            DFDLError::sde(
+                dfdl_types::SdeKind::InvalidPropertyValue,
                 "Cannot build schema IR without a root element",
             )
         })?;
@@ -1498,6 +1491,7 @@ mod tests {
     use super::*;
     use crate::ir::{CompiledElement, CompiledSequence, CompiledType, LengthKind};
     use dfdl_infoset::value::DfdlSimpleType;
+    use dfdl_types::error::DFDLErrorKind;
 
     /// Verifies basic single-element schema construction and root element binding.
     ///

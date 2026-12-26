@@ -40,7 +40,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::Cell;
 
-use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use crate::error::{DFDLError, DFDLResult};
 use dfdl_infoset::value::{DfdlSimpleType, DfdlValue};
 use dfdl_types::types::QName;
 
@@ -1049,7 +1049,7 @@ impl VariableMap {
                 "Schema Definition Error: Cannot set undefined variable '${}'",
                 local
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(crate::SdeKind::UndefinedVariable, &msg));
         };
         self.set_variable_at_index(var_idx, local, value, is_parsing)
     }
@@ -1084,7 +1084,7 @@ impl VariableMap {
             .map(|v| v.name.local_name.clone())
         else {
             let msg = format!("Schema Definition Error: Invalid variable slot {}", slot.0);
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg)
+            return Err(DFDLError::sde(crate::SdeKind::ExpressionSyntax, &msg)
                 .with_code(crate::error::DFDLErrorCode::UndefinedVariable));
         };
         self.set_variable_at_index(var_idx, &local, value, is_parsing)
@@ -1117,7 +1117,7 @@ impl VariableMap {
                 "Schema Definition Error: Cannot set undefined variable '${}'",
                 local
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(crate::SdeKind::UndefinedVariable, &msg));
         };
         // Ignore writes targeting variables restricted to the opposite processing direction.
         if is_parsing && var.direction == VariableDirection::UnparseOnly {
@@ -1128,8 +1128,7 @@ impl VariableMap {
         }
         // Coerce the incoming value to the declared DfdlSimpleType before mutating state.
         let value = var.var_type.coerce_value(&value).ok_or_else(|| {
-            DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            DFDLError::sde(crate::SdeKind::ExpressionSyntax,
                 &format!(
                     "Schema Definition Error: Cannot coerce value '{}' to type '{}' for variable '{}'",
                     value,
@@ -1147,7 +1146,7 @@ impl VariableMap {
                     "Schema Definition Error: Cannot set variable '{}' after reading the default value (or after it has been read). State was: VariableRead",
                     local
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(crate::SdeKind::ExpressionSyntax, &msg));
             }
             VariableState::Evaluating => {
                 // Re-entering a variable while its own default expression evaluates is a cycle.
@@ -1155,7 +1154,7 @@ impl VariableMap {
                     "Runtime Schema Definition Error: Variable ${} is part of a circular definition.",
                     local
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(crate::SdeKind::CircularReference, &msg));
             }
             VariableState::ReadDefault => {
                 // Setting after default-time read is a warning by default, or an error if escalated.
@@ -1164,7 +1163,7 @@ impl VariableMap {
                         "Schema Definition Warning Escalated Error: variableSet: Cannot set variable '{}' after reading the default value (or after it has been read). State was: VariableRead",
                         local
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(crate::SdeKind::ExpressionSyntax, &msg));
                 }
                 // Record non-fatal warning (truncated on rollback if inside a speculative branch).
                 self.warnings.push(format!(
@@ -1190,7 +1189,7 @@ impl VariableMap {
                     "Schema Definition Error: Cannot set variable '{}' twice. State was: VariableSet",
                     local
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(crate::SdeKind::ExpressionSyntax, &msg));
             }
             VariableState::Undefined | VariableState::Defined => {
                 // Normal assignment path: record undo entry and transition to Set.
@@ -1302,18 +1301,16 @@ impl VariableMap {
                 "Schema Definition Error: External variable '{}' is not defined in schema",
                 name
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(crate::SdeKind::UndefinedVariable, &msg));
         };
         let Some(var) = self.variables.get_mut(target_idx) else {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::InternalInvariant,
+            return Err(DFDLError::internal_invariant_static(
                 "External variable index out of bounds",
             ));
         };
         // Reject external overrides on schema variables where external="false".
         if !var.external {
-            return Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde(crate::SdeKind::ExpressionSyntax,
                 &format!(
                     "Schema Definition Error: External variable '{}' is not external (external='false')",
                     name
@@ -1323,8 +1320,7 @@ impl VariableMap {
         // Coerce string input to the declared simple type (e.g., Int, Boolean, String).
         let string_val = DfdlValue::String(alloc::string::ToString::to_string(value));
         let coerced = var.var_type.coerce_value(&string_val).ok_or_else(|| {
-            DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            DFDLError::sde(crate::SdeKind::ExpressionSyntax,
                 &format!(
                     "Schema Definition Error: Cannot coerce external variable '{}' value '{}' to type '{}'",
                     name,
@@ -1387,7 +1383,7 @@ impl VariableMap {
                 "Schema Definition Error: Variable '{}' in dfdl:newVariableInstance is not defined",
                 name.local_name
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(crate::SdeKind::UndefinedVariable, &msg));
         };
         self.new_variable_instance_at(var_idx, &name.local_name, value)
     }
@@ -1422,7 +1418,7 @@ impl VariableMap {
                 "Schema Definition Error: Invalid variable slot {} in dfdl:newVariableInstance",
                 slot.0
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg)
+            return Err(DFDLError::sde(crate::SdeKind::ExpressionSyntax, &msg)
                 .with_code(crate::error::DFDLErrorCode::UndefinedVariable));
         };
         self.new_variable_instance_at(var_idx, &local, default_value)
@@ -1452,8 +1448,7 @@ impl VariableMap {
         // Coerce explicit instance defaultValue before recording undo or mutating stack.
         let coerced_value = match value {
             Some(v) => Some(var.var_type.coerce_value(&v).ok_or_else(|| {
-                DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                DFDLError::sde(crate::SdeKind::ExpressionSyntax,
                     &format!(
                         "Schema Definition Error: Cannot coerce value '{}' to type '{}' for variable '{}'",
                         v,
@@ -1778,14 +1773,14 @@ impl VariableMap {
                 "Attempting to read variable '${}' marked as unparseOnly during parsing",
                 local
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(crate::SdeKind::ExpressionSyntax, &msg));
         }
         if !is_parsing && var.direction == VariableDirection::ParseOnly {
             let msg = format!(
                 "Attempting to read variable '${}' marked as parseOnly during unparsing",
                 local
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(crate::SdeKind::ExpressionSyntax, &msg));
         }
         Ok(())
     }
@@ -1832,7 +1827,7 @@ impl VariableMap {
                 "Runtime Schema Definition Error: Variable ${} is part of a circular definition.",
                 var.name.local_name
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(crate::SdeKind::CircularReference, &msg));
         }
         if var.state.get() != VariableState::Undefined || var.current_value.is_some() {
             return Ok(None);
@@ -1869,8 +1864,7 @@ impl VariableMap {
         raw_val: DfdlValue,
     ) -> DFDLResult<DfdlValue> {
         let Some(var) = self.variables.get(var_idx) else {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::InternalInvariant,
+            return Err(DFDLError::internal_invariant_static(
                 "Invalid variable slot in commit_lazy_default_read",
             ));
         };
@@ -1883,7 +1877,7 @@ impl VariableMap {
                     raw_val,
                     var.var_type
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(crate::SdeKind::ExpressionSyntax, &msg));
             }
         };
         let frame_idx = var.instance_stack.len().saturating_sub(1);
@@ -1929,8 +1923,8 @@ impl VariableMap {
     ) -> DFDLResult<DfdlValue> {
         // Guard against out-of-range slot/index access without panicking.
         let var = self.variables.get(var_idx).ok_or_else(|| {
-            DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            DFDLError::sde(
+                crate::SdeKind::ExpressionSyntax,
                 &format!("Undefined DFDL variable: '${}'", local),
             )
             .with_code(crate::error::DFDLErrorCode::UndefinedVariable)
@@ -1946,7 +1940,7 @@ impl VariableMap {
                     "Runtime Schema Definition Error: Variable map (runtime): variable {} (${}) has no value. It was not set, and has no default value.",
                     local, local
                 );
-                Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg)
+                Err(DFDLError::sde(crate::SdeKind::ExpressionSyntax, &msg)
                     .into_suspension_retryable())
             }
             VariableState::Evaluating => {
@@ -1955,7 +1949,7 @@ impl VariableMap {
                     "Runtime Schema Definition Error: Variable ${} is part of a circular definition.",
                     local
                 );
-                Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg))
+                Err(DFDLError::sde(crate::SdeKind::CircularReference, &msg))
             }
             VariableState::Defined | VariableState::ReadDefault | VariableState::Set => {
                 // First runtime read: log undo record and transition both variable and top frame to Read.
@@ -1977,7 +1971,7 @@ impl VariableMap {
                     "Runtime Schema Definition Error: Variable map (runtime): variable {} (${}) has no value. It was not set, and has no default value.",
                     local, local
                 );
-                Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg)
+                Err(DFDLError::sde(crate::SdeKind::ExpressionSyntax, &msg)
                     .into_suspension_retryable())
             }
             VariableState::Read => {
@@ -1999,7 +1993,7 @@ impl VariableMap {
                     "Runtime Schema Definition Error: Variable map (runtime): variable {} (${}) has no value. It was not set, and has no default value.",
                     local, local
                 );
-                Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg)
+                Err(DFDLError::sde(crate::SdeKind::ExpressionSyntax, &msg)
                     .into_suspension_retryable())
             }
         }
@@ -2053,7 +2047,7 @@ impl VariableMap {
         } else {
             // Report undefined variable with explicit error code for expression diagnostics.
             let msg = format!("Undefined DFDL variable: '${}'", clean_local);
-            Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg)
+            Err(DFDLError::sde(crate::SdeKind::UndefinedVariable, &msg)
                 .with_code(crate::error::DFDLErrorCode::UndefinedVariable))
         }
     }
@@ -2091,7 +2085,7 @@ impl VariableMap {
             self.validate_var_at(var_idx, local, is_parsing)
         } else {
             let msg = format!("Undefined DFDL variable: '${}'", local);
-            Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg)
+            Err(DFDLError::sde(crate::SdeKind::ExpressionSyntax, &msg)
                 .with_code(crate::error::DFDLErrorCode::UndefinedVariable))
         }
     }
@@ -2127,7 +2121,7 @@ impl VariableMap {
         } else {
             // Out-of-bounds slot returns UndefinedVariable schema definition error.
             let msg = format!("Undefined DFDL variable slot: {}", slot.0);
-            Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg)
+            Err(DFDLError::sde(crate::SdeKind::ExpressionSyntax, &msg)
                 .with_code(crate::error::DFDLErrorCode::UndefinedVariable))
         }
     }
@@ -2165,6 +2159,7 @@ impl VariableMap {
 mod tests {
     use super::*;
 
+    use crate::error::DFDLErrorKind;
     /// Verifies `VariableDirection` enforcement for `UnparseOnly` and `ParseOnly` variables:
     /// reading an `UnparseOnly` variable during parse fails while reading during unparse succeeds,
     /// and setting an `UnparseOnly` variable during parse is silently ignored per DFDL 1.0 §7.6.

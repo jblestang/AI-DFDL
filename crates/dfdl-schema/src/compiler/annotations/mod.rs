@@ -57,7 +57,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_hir::properties::PropertyStore;
 use dfdl_xml::{Attribute, XmlEvent, XmlReader};
 
@@ -141,7 +141,10 @@ impl SchemaCompiler<'_> {
         // Surface the earliest deferred annotation error (e.g., duplicate
         // property or invalid placement recorded on a non-schema component).
         if let Some(err) = props.deferred_schema_errors().first() {
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, err));
+            return Err(DFDLError::sde(
+                dfdl_core::SdeKind::InvalidAnnotationPlacement,
+                err,
+            ));
         }
         // DFDL §7.3 forbids combining assertions and discriminators on the same
         // schema component; check both structured counts and legacy property form.
@@ -149,20 +152,25 @@ impl SchemaCompiler<'_> {
             && (props.discriminator_count > 0 || props.get_property("discriminator").is_some())
         {
             let msg = "Schema Definition Error: A component cannot have both a discriminator and an assert statement.";
-            return Err(DFDLError::new_static(DFDLErrorKind::SchemaDefinition, msg));
+            return Err(DFDLError::sde_static(
+                dfdl_core::SdeKind::IncompatiblePropertyForType,
+                msg,
+            ));
         }
         // At most one discriminator statement is permitted per component.
         if props.discriminator_count > 1 {
             let msg = "Schema Definition Error: A component cannot have more than one discriminator statement.";
-            return Err(DFDLError::new_static(DFDLErrorKind::SchemaDefinition, msg));
+            return Err(DFDLError::sde_static(
+                dfdl_core::SdeKind::IncompatiblePropertyForType,
+                msg,
+            ));
         }
         // Every pattern-based assert must supply a non-empty regular expression.
         for assert in props.asserts() {
             if assert.test_kind == dfdl_sir::types::TestKind::Pattern
                 && assert.test_expr.trim().is_empty()
             {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidRegex,
                     "Schema Definition Error: The attribute testPattern must not be empty for testKind='pattern'",
                 ));
             }
@@ -173,8 +181,7 @@ impl SchemaCompiler<'_> {
             if props.get_property("discriminatorTestKind") == Some("pattern")
                 && disc.trim().is_empty()
             {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde_static(dfdl_core::SdeKind::General,
                     "Schema Definition Error: The attribute testPattern must not be empty for testKind='pattern'",
                 ));
             }
@@ -192,7 +199,10 @@ impl SchemaCompiler<'_> {
                     "Schema Definition Error: In the unparse direction, a default value cannot be used on newVariableInstance in combination with setVariable as it creates a race condition with forward referencing expression for variable '{}'",
                     nvi_qname.local_name
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(
+                    dfdl_core::SdeKind::InvalidAnnotationPlacement,
+                    &msg,
+                ));
             }
         }
         Ok(())
@@ -409,7 +419,10 @@ impl SchemaCompiler<'_> {
                     "Schema Definition Error: Attribute 'dfdl:{}' is not allowed on DFDL annotation element '<{}>'",
                     a.name.local_name, elem_label
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(
+                    dfdl_core::SdeKind::InvalidAnnotationPlacement,
+                    &msg,
+                ));
             }
         }
         Ok(())
@@ -463,7 +476,10 @@ impl SchemaCompiler<'_> {
                     "Schema Definition Error: Attribute '{}' is not allowed to appear in element '{}'",
                     full_name, elem_label
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(
+                    dfdl_core::SdeKind::InvalidAnnotationPlacement,
+                    &msg,
+                ));
             }
         }
         Ok(())
@@ -535,8 +551,8 @@ impl SchemaCompiler<'_> {
         // even if validation later fails or records a deferred error.
         let inner_text = Self::read_annotation_inner_text_static(reader, "property")?;
         let Some(raw_name) = name_opt.filter(|n| !n.trim().is_empty()) else {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(
+                dfdl_core::SdeKind::MissingRequiredProperty,
                 "Schema Definition Error: Missing required 'name' attribute on <dfdl:property>",
             ));
         };
@@ -555,7 +571,10 @@ impl SchemaCompiler<'_> {
                 "Schema Definition Error: Unknown property prefix in <dfdl:property name='{}'>",
                 raw_name
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(
+                dfdl_core::SdeKind::InvalidPropertyValue,
+                &msg,
+            ));
         } else {
             // Unprefixed `@name` inherits extension status when written inside `<dfdlx:property>` / `<daf:property>`.
             (
@@ -565,8 +584,7 @@ impl SchemaCompiler<'_> {
         };
         // `ref` is an annotation linkage attribute, never a `<dfdl:property>` value (DFDL-7-016R).
         if clean_key == "ref" {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(dfdl_core::SdeKind::General,
                 "Schema Definition Error: 'ref' is not a valid value for dfdl:property name. The ref property may only be specified as an attribute or in short form (DFDL-7-016R).",
             ));
         }
@@ -580,7 +598,7 @@ impl SchemaCompiler<'_> {
                     clean_key
                 );
                 if err_on_dup {
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(dfdl_core::SdeKind::General, &msg));
                 }
                 store.add_deferred_schema_error(&msg);
             } else {
@@ -593,7 +611,10 @@ impl SchemaCompiler<'_> {
                 "Schema Definition Error: Property '{}' is defined more than once in the same format annotation",
                 clean_key
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(
+                dfdl_core::SdeKind::InvalidPropertyValue,
+                &msg,
+            ));
         }
         // Detect conflicts between short-form attributes on the host XSD component
         // and this `<dfdl:property>` element.
@@ -742,7 +763,10 @@ impl SchemaCompiler<'_> {
                             prefix,
                             local
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        return Err(DFDLError::sde(
+                            dfdl_core::SdeKind::InvalidPropertyValue,
+                            &msg,
+                        ));
                     }
                     // Reject elements from foreign (non-XSD, non-DFDL) namespaces inside
                     // a validated DFDL `<xs:appinfo>` or `<xs:annotation>` container.
@@ -751,7 +775,10 @@ impl SchemaCompiler<'_> {
                             "Schema Definition Error: Invalid element '{}' in DFDL annotation",
                             local
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        return Err(DFDLError::sde(
+                            dfdl_core::SdeKind::InvalidPropertyValue,
+                            &msg,
+                        ));
                     }
                     // OGF GFD.240 §6.2 Table 10: `<dfdl:setVariable>` and `<dfdl:newVariableInstance>`
                     // are forbidden on `xs:complexType`/`xs:restriction`; non-variable DFDL annotations on
@@ -770,7 +797,10 @@ impl SchemaCompiler<'_> {
                                 local,
                                 component_tag.unwrap_or("component")
                             );
-                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                            return Err(DFDLError::sde(
+                                dfdl_core::SdeKind::InvalidAnnotationPlacement,
+                                &msg,
+                            ));
                         }
                         if component_tag == Some("xs:complexType") {
                             **has_format_annotation = true;
@@ -826,8 +856,8 @@ impl SchemaCompiler<'_> {
                                 // Schema-level misplacements fail immediately; component-level
                                 // misplacements defer the error after draining the subtree.
                                 if component_tag == Some("xs:schema") {
-                                    return Err(DFDLError::new(
-                                        DFDLErrorKind::SchemaDefinition,
+                                    return Err(DFDLError::sde(
+                                        dfdl_core::SdeKind::InvalidAnnotationPlacement,
                                         &msg,
                                     ));
                                 }
@@ -900,7 +930,10 @@ impl SchemaCompiler<'_> {
                                 component_tag.unwrap_or("this component")
                             );
                             if component_tag == Some("xs:schema") {
-                                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                                return Err(DFDLError::sde(
+                                    dfdl_core::SdeKind::InvalidAnnotationPlacement,
+                                    &msg,
+                                ));
                             }
                             Self::skip_element_subtree(reader, local)?;
                             store.add_deferred_schema_error(&msg);
@@ -917,7 +950,10 @@ impl SchemaCompiler<'_> {
                                 component_tag.unwrap_or("this component")
                             );
                             if component_tag == Some("xs:schema") {
-                                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                                return Err(DFDLError::sde(
+                                    dfdl_core::SdeKind::InvalidAnnotationPlacement,
+                                    &msg,
+                                ));
                             }
                             Self::skip_element_subtree(reader, local)?;
                             store.add_deferred_schema_error(&msg);
@@ -933,7 +969,10 @@ impl SchemaCompiler<'_> {
                                 component_tag.unwrap_or("unknown")
                             );
                             if component_tag == Some("xs:schema") {
-                                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                                return Err(DFDLError::sde(
+                                    dfdl_core::SdeKind::InvalidAnnotationPlacement,
+                                    &msg,
+                                ));
                             }
                             // Consume the body of the misplaced `<dfdl:property>` before continuing.
                             let _ = Self::read_annotation_inner_text_static(reader, "property")?;
@@ -1038,7 +1077,10 @@ impl SchemaCompiler<'_> {
                             "Schema Definition Error: Unknown DFDL annotation element 'dfdl:{}'",
                             local
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        return Err(DFDLError::sde(
+                            dfdl_core::SdeKind::InvalidPropertyValue,
+                            &msg,
+                        ));
                     }
                 }
                 XmlEvent::EndElement { name, .. } => {

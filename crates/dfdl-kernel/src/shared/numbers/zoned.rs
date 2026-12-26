@@ -54,7 +54,7 @@ extern crate alloc;
 use alloc::string::String;
 
 use super::pattern::{apply_virtual_decimal_and_scaling_kind, scale_decimal_str_pow10};
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::error::{DFDLError, DFDLResult};
 
 /// Decodes an EBCDIC alternate-negative overpunch character (`0xB0..=0xB9`) to `'0'..='9'`.
 ///
@@ -179,8 +179,8 @@ fn decode_ebcdic_zoned_digit(ch: char) -> DFDLResult<(char, Option<bool>)> {
             Ok((d, Some(true)))
         }
         // Reject unrecognized bytes (including EBCDIC 0xA0..=0xA9 lowercase ASCII letters).
-        _ => Err(DFDLError::new(
-            DFDLErrorKind::Parse,
+        _ => Err(DFDLError::parse(
+            dfdl_types::ParseKind::InvalidPackedNibble,
             &alloc::format!("Parse Error: Invalid zoned digit: {}", ch),
         )),
     }
@@ -235,8 +235,8 @@ pub fn decode_zoned_overpunch_digit(
                 let d = core::char::from_u32(('1' as u32).saturating_add(offset)).unwrap_or('1');
                 Ok((d, Some(true)))
             }
-            _ => Err(DFDLError::new(
-                DFDLErrorKind::Parse,
+            _ => Err(DFDLError::parse(
+                dfdl_types::ParseKind::InvalidZonedData,
                 &alloc::format!("Parse Error: Invalid zoned digit: {}", ch),
             )),
         },
@@ -255,8 +255,8 @@ pub fn decode_zoned_overpunch_digit(
                 let d = core::char::from_u32(('1' as u32).saturating_add(offset)).unwrap_or('1');
                 Ok((d, Some(true)))
             }
-            _ => Err(DFDLError::new(
-                DFDLErrorKind::Parse,
+            _ => Err(DFDLError::parse(
+                dfdl_types::ParseKind::InvalidZonedData,
                 &alloc::format!("Parse Error: Invalid zoned digit: {}", ch),
             )),
         },
@@ -269,8 +269,8 @@ pub fn decode_zoned_overpunch_digit(
                 let d = core::char::from_u32(('1' as u32).saturating_add(offset)).unwrap_or('1');
                 Ok((d, Some(true)))
             }
-            _ => Err(DFDLError::new(
-                DFDLErrorKind::Parse,
+            _ => Err(DFDLError::parse(
+                dfdl_types::ParseKind::InvalidZonedData,
                 &alloc::format!("Parse Error: Invalid zoned digit: {}", ch),
             )),
         },
@@ -283,8 +283,8 @@ pub fn decode_zoned_overpunch_digit(
                 let d = core::char::from_u32(('1' as u32).saturating_add(offset)).unwrap_or('1');
                 Ok((d, Some(true)))
             }
-            _ => Err(DFDLError::new(
-                DFDLErrorKind::Parse,
+            _ => Err(DFDLError::parse(
+                dfdl_types::ParseKind::InvalidZonedData,
                 &alloc::format!("Parse Error: Invalid zoned digit: {}", ch),
             )),
         },
@@ -356,8 +356,7 @@ pub fn validate_zoned_encoding(
             dfdl_core::encoding::EncodingKind::Ucs2Be | dfdl_core::encoding::EncodingKind::Ucs2Le
         )
     {
-        return Err(DFDLError::new(
-            DFDLErrorKind::SchemaDefinition,
+        return Err(DFDLError::sde(dfdl_types::SdeKind::InvalidZonedConfig,
             &alloc::format!(
                 "Schema Definition Error: dfdl:encoding='{}' is not supported for textNumberRep='zoned'",
                 enc
@@ -374,8 +373,7 @@ pub fn validate_zoned_encoding(
                 | dfdl_core::encoding::EncodingKind::Cp1252
         )
     {
-        return Err(DFDLError::new(
-            DFDLErrorKind::SchemaDefinition,
+        return Err(DFDLError::sde(dfdl_types::SdeKind::InvalidZonedConfig,
             &alloc::format!(
                 "Schema Definition Error: textZonedSignStyle='asciiTandemModified' requires ISO-8859-1 compatible encoding, found '{}'",
                 enc
@@ -407,8 +405,7 @@ pub fn validate_zoned_encoding(
 fn diagnose_invalid_zoned_pattern(pat: &str) -> DFDLError {
     // Zoned patterns allow only a single positive/signed subpattern; ';' negative subpatterns are invalid.
     if pat.contains(';') {
-        return DFDLError::new(
-            DFDLErrorKind::SchemaDefinition,
+        return DFDLError::sde(dfdl_types::SdeKind::InvalidNumberPattern,
             &alloc::format!(
                 "Schema Definition Error: textNumberPattern for zoned number cannot contain multiple subpatterns: '{}'",
                 pat
@@ -418,8 +415,7 @@ fn diagnose_invalid_zoned_pattern(pat: &str) -> DFDLError {
     // Optional '#' digits cannot follow 'V' because virtual fractional width must be fixed.
     if let Some((_, after_v)) = pat.split_once('V') {
         if after_v.trim_end_matches('+').contains('#') {
-            return DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            return DFDLError::sde(dfdl_types::SdeKind::InvalidNumberPattern,
                 &alloc::format!(
                     "Schema Definition Error: textNumberPattern for zoned format cannot contain '#' after 'V': '{}'",
                     pat
@@ -430,8 +426,8 @@ fn diagnose_invalid_zoned_pattern(pat: &str) -> DFDLError {
     // Delegate remaining syntax issues to the semantic validator or emit a fallback message.
     match validate_zoned_pattern_tokens(pat) {
         Err(e) => e,
-        Ok(()) => DFDLError::new(
-            DFDLErrorKind::SchemaDefinition,
+        Ok(()) => DFDLError::sde(
+            dfdl_types::SdeKind::InvalidNumberPattern,
             &alloc::format!(
                 "Schema Definition Error: Invalid textNumberPattern '{}'",
                 pat
@@ -569,16 +565,15 @@ pub fn parse_zoned_number_with_compiled(
     let is_trailing = zoned_meta.is_trailing;
     // Signed zoned decimals require '+' at either the start or end of `textNumberPattern`.
     if decimal_signed && !(is_leading || is_trailing) {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::SchemaDefinition,
+        return Err(DFDLError::sde_static(dfdl_types::SdeKind::InvalidNumberPattern,
             "Schema Definition Error: textNumberPattern must have '+' at the beginning or end for signed numbers with textNumberRep='zoned'",
         ));
     }
 
     let clean = input;
     if clean.is_empty() {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::Parse,
+        return Err(DFDLError::parse_static(
+            dfdl_types::ParseKind::InvalidZonedData,
             "Parse Error: Unable to parse empty string for zoned decimal",
         ));
     }
@@ -611,8 +606,8 @@ pub fn parse_zoned_number_with_compiled(
         } else {
             // All non-overpunch positions must be plain ASCII digits `'0'..='9'`.
             if !ch.is_ascii_digit() {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Parse,
+                return Err(DFDLError::parse(
+                    dfdl_types::ParseKind::InvalidZonedData,
                     &alloc::format!("Parse Error: Invalid zoned digit: {}", ch),
                 ));
             }
@@ -622,8 +617,8 @@ pub fn parse_zoned_number_with_compiled(
 
     // Negative values are always illegal when `dfdl:decimalSigned="no"`.
     if is_negative && !decimal_signed {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::Parse,
+        return Err(DFDLError::parse_static(
+            dfdl_types::ParseKind::InvalidZonedData,
             "Parse Error: signed zoned overpunch not allowed when dfdl:decimalSigned is 'no'",
         ));
     }
@@ -632,8 +627,8 @@ pub fn parse_zoned_number_with_compiled(
         && !decimal_signed
         && check_policy == dfdl_sir::types::TextNumberCheckPolicy::Strict
     {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::Parse,
+        return Err(DFDLError::parse_static(
+            dfdl_types::ParseKind::InvalidZonedData,
             "Parse Error: signed zoned overpunch not allowed when dfdl:decimalSigned is 'no'",
         ));
     }
@@ -644,8 +639,7 @@ pub fn parse_zoned_number_with_compiled(
         && check_policy == dfdl_sir::types::TextNumberCheckPolicy::Strict
         && (is_ebcdic || style == dfdl_sir::types::TextZonedSignStyle::AsciiTranslatedEbcdic)
     {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::Parse,
+        return Err(DFDLError::parse_static(dfdl_types::ParseKind::InvalidPackedNibble,
             "Parse Error: signed zoned number requires overpunch sign when dfdl:textNumberCheckPolicy='strict'",
         ));
     }
@@ -890,16 +884,15 @@ pub fn encode_zoned_number_with_compiled(
     let is_trailing = zoned_meta.is_trailing;
     // Signed zoned decimals require '+' at either the start or end of `textNumberPattern`.
     if decimal_signed && !(is_leading || is_trailing) {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::SchemaDefinition,
+        return Err(DFDLError::sde_static(dfdl_types::SdeKind::InvalidNumberPattern,
             "Schema Definition Error: textNumberPattern must have '+' at the beginning or end for signed numbers with textNumberRep='zoned'",
         ));
     }
 
     // Unsigned schemas (`dfdl:decimalSigned="no"`) cannot represent negative values.
     if is_negative && !decimal_signed {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::Unparse,
+        return Err(DFDLError::unparse_static(
+            dfdl_types::UnparseKind::InvalidZonedData,
             "Unparse Error: negative zoned decimal not allowed when dfdl:decimalSigned is 'no'",
         ));
     }
@@ -1067,6 +1060,7 @@ pub fn encode_zoned_number_with_compiled(
 mod tests {
     use super::*;
     use dfdl_sir::types::TextZonedSignStyle;
+    use dfdl_types::error::DFDLErrorKind;
 
     /// Verifies `AsciiCaRealiaModified` trailing space (`' '`) decodes as negative zero digit (`-0`)
     /// on a 10-digit trailing-sign pattern (`0000000000+`).

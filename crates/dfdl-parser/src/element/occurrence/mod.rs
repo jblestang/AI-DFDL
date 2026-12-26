@@ -74,7 +74,7 @@ extern crate alloc;
 use alloc::string::String;
 
 use crate::ParserEngine;
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::infoset::{DfdlSimpleType, InfosetBuilder};
 use dfdl_sir::semantic::{DelimiterKind, SemanticTerm, SemanticTermKind};
 use dfdl_sir::types::{
@@ -246,14 +246,12 @@ impl<'a> ParserEngine<'a> {
         {
             // Report `%ES;` distinctly because `%ES;` cannot appear as a standalone alternative here.
             if term_str.split_whitespace().any(|tok| tok == "%ES;") {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde_static(dfdl_core::SdeKind::EmptyNonEmptyStringLiteral,
                     "Schema Definition Error: dfdl:terminator cannot contain %ES; when dfdl:lengthKind=\"delimited\" (ES entity cannot appear on its own)",
                 ));
             }
             // Any remaining empty-matching token (e.g., `%WSP*;`) is also invalid for delimited scanning.
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidPropertyValue,
                 "Schema Definition Error: dfdl:terminator cannot match empty string when dfdl:lengthKind=\"delimited\" (%WSP*; can match empty string)",
             ));
         }
@@ -540,7 +538,7 @@ impl<'a> ParserEngine<'a> {
                     "Runtime Schema Definition Error: Initiator for element '{}' evaluated to empty under dfdl:initiatedContent='yes'",
                     term.name.local_name
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(dfdl_core::SdeKind::RuntimeSde, &msg));
             }
             if !init.is_empty() {
                 // DFDL §12.1.4: Align to mandatory text boundary before peeking delimiter.
@@ -628,8 +626,7 @@ impl<'a> ParserEngine<'a> {
                                 Some(byte) => alloc::format!("0x{:02X}", byte),
                                 None => String::from("EOF"),
                             };
-                        return Err(DFDLError::new(
-                                DFDLErrorKind::Parse,
+                        return Err(DFDLError::parse(dfdl_core::ParseKind::DelimiterMismatch,
                                 &alloc::format!(
                                     "Parse Error: Init('{}') - {}: Delimiter not found! Was looking for ({}) but found \"{}\" instead (Initiator '{}' not found for element '{}')",
                                     init,
@@ -657,7 +654,7 @@ impl<'a> ParserEngine<'a> {
                     term.name.local_name
                 )
             };
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(dfdl_core::SdeKind::General, &msg));
         }
 
         Ok(simple_term)
@@ -722,8 +719,7 @@ impl<'a> ParserEngine<'a> {
                     EmptyValueDelimiterPolicy::None | EmptyValueDelimiterPolicy::Terminator
                 )
             {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::Parse,
+                return Err(DFDLError::parse_static(dfdl_core::ParseKind::DelimiterMismatch,
                     "Parse Error: Initiator found on empty simple element where forbidden by emptyValueDelimiterPolicy",
                 ));
             }
@@ -913,14 +909,14 @@ impl<'a> ParserEngine<'a> {
                         "Schema Definition Error: Element '{}' under dfdl:initiatedContent='yes' must define dfdl:initiator",
                         term.name.local_name
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(dfdl_core::SdeKind::General, &msg));
                 }
                 DelimiterKind::None => {
                     let msg = alloc::format!(
                         "Runtime Schema Definition Error: Empty initiator for element '{}' under dfdl:initiatedContent='yes'",
                         term.name.local_name
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(dfdl_core::SdeKind::RuntimeSde, &msg));
                 }
                 DelimiterKind::Static(sd_id)
                     if self
@@ -932,7 +928,10 @@ impl<'a> ParserEngine<'a> {
                         "Runtime Schema Definition Error: Empty initiator for element '{}' under dfdl:initiatedContent='yes'",
                         term.name.local_name
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(
+                        dfdl_core::SdeKind::EmptyNonEmptyStringLiteral,
+                        &msg,
+                    ));
                 }
                 _ => {}
             }
@@ -948,7 +947,10 @@ impl<'a> ParserEngine<'a> {
                     "Schema Definition Error: nilValueDelimiterPolicy cannot be 'none' or 'terminator' on nillable element '{}' under dfdl:initiatedContent='yes'",
                     term.name.local_name
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(
+                    dfdl_core::SdeKind::InvalidPropertyValue,
+                    &msg,
+                ));
             }
         }
 

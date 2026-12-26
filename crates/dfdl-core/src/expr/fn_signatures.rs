@@ -8,7 +8,7 @@ extern crate alloc;
 use alloc::format;
 use alloc::string::String;
 
-use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use crate::error::{DFDLError, DFDLResult};
 use dfdl_types::types::QName;
 
 /// Standard XPath 2.0 Functions & Operators namespace URI (`fn:` / `xpath:`).
@@ -333,7 +333,7 @@ pub fn resolve_var_qname_in_scope(
                 "Schema Definition Error: Unbound namespace prefix '{}' in variable '${}:{}'",
                 pfx, pfx, name.local_name
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(crate::SdeKind::ExpressionSyntax, &msg));
         }
         if pfx == "dfdl" {
             return Ok((

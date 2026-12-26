@@ -61,7 +61,7 @@ use alloc::collections::BTreeSet;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::expr::PropertyKey;
 use dfdl_core::infoset::value::DfdlSimpleType;
 use dfdl_core::types::QName;
@@ -333,8 +333,7 @@ impl SchemaCompiler<'_> {
                         // before comparing element signatures.
                         if let Some(raw_tn) = elem.type_name.as_deref() {
                             if raw_tn.matches(':').count() > 1 {
-                                return Err(DFDLError::new(
-                                    DFDLErrorKind::SchemaDefinition,
+                                return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidPropertyValue,
                                     &alloc::format!(
                                         "Schema Definition Error: Error loading schema: '{}' is not a valid value for 'QName'",
                                         raw_tn
@@ -352,8 +351,7 @@ impl SchemaCompiler<'_> {
                         // signatures are allowed by `cos-element-consistent`.
                         if let Some(prev_sig) = seen.get(&key) {
                             if prev_sig != &sig {
-                                return Err(DFDLError::new(
-                                    DFDLErrorKind::SchemaDefinition,
+                                return Err(DFDLError::sde(dfdl_core::SdeKind::General,
                                     &alloc::format!(
                                         "Schema Definition Error: Multiple elements with name '{}', with different types, appear in the model group",
                                         elem.name.local_name
@@ -552,8 +550,7 @@ impl SchemaCompiler<'_> {
     ) -> DFDLResult<NodeId> {
         // Hard recursion cap preventing stack overflow on pathological nesting.
         if depth >= 128 {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(dfdl_core::SdeKind::CircularReference,
                 "Schema Definition Error: Maximum schema nesting depth exceeded (possible circular reference)",
             ));
         }
@@ -604,8 +601,8 @@ impl SchemaCompiler<'_> {
             let clean_layer = layer.trim();
             // Reject blank or whitespace-only layer transform names.
             if clean_layer.is_empty() {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde(
+                    dfdl_core::SdeKind::EmptyNonEmptyStringLiteral,
                     "Schema Definition Error: layerTransform property cannot be empty",
                 ));
             }
@@ -620,8 +617,7 @@ impl SchemaCompiler<'_> {
                     .get_property("dfdl:separator")
                     .is_some_and(|s| !s.is_empty())
             {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidPropertyValue,
                     "Schema Definition Error: A sequence with a layer cannot specify dfdl:separator",
                 ));
             }
@@ -631,7 +627,10 @@ impl SchemaCompiler<'_> {
                     "Schema Definition Error: Unsupported layer transform '{}'",
                     clean_layer
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(
+                    dfdl_core::SdeKind::InvalidPropertyValue,
+                    &msg,
+                ));
             }
         }
 
@@ -649,8 +648,7 @@ impl SchemaCompiler<'_> {
         if effective_props.get_property("separatorPolicy").is_some()
             && self.missing_property_policy == crate::compiler::MissingPropertyPolicy::StrictDfdl10
         {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidPropertyValue,
                 "Schema Definition Error: Deprecated property 'separatorPolicy' is not allowed under StrictDfdl10; use 'separatorSuppressionPolicy'.",
             ));
         }
@@ -964,7 +962,10 @@ impl SchemaCompiler<'_> {
                     "Schema Definition Error: occursCountKind='implicit' with unbounded maxOccurs only allowed for last element of a positional sequence or when terminated by a discriminator: '{}'",
                     elem.name.local_name
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(
+                    dfdl_core::SdeKind::IncompatiblePropertyForType,
+                    &msg,
+                ));
             }
         }
         Ok(())
@@ -1021,8 +1022,8 @@ impl SchemaCompiler<'_> {
     ) -> DFDLResult<()> {
         // DFDL §14.3 forbids empty unordered sequences.
         if seq.members.is_empty() {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(
+                dfdl_core::SdeKind::General,
                 "Schema Definition Error: Unordered sequences must not be empty",
             ));
         }
@@ -1040,8 +1041,7 @@ impl SchemaCompiler<'_> {
             // Unordered sequences cannot contain nested sequences, choices, or
             // group references directly.
             let XsdTerm::Element(elem) = member else {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidPropertyValue,
                     "Schema Definition Error: Members of an unordered sequence must be an element declaration or element reference",
                 ));
             };
@@ -1056,8 +1056,7 @@ impl SchemaCompiler<'_> {
                     resolved_global_format,
                 )?;
                 if ock != "parsed" {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde_static(dfdl_core::SdeKind::General,
                         "Schema Definition Error: Optional or array elements in an unordered sequence must have dfdl:occursCountKind='parsed'",
                     ));
                 }
@@ -1068,8 +1067,7 @@ impl SchemaCompiler<'_> {
                 elem.name.local_name.as_str(),
             );
             if seen_names.contains(&key) {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde_static(dfdl_core::SdeKind::IncompatiblePropertyForType,
                     "Schema Definition Error: Two or more members of an unordered sequence cannot have the same name and the same namespace",
                 ));
             }
@@ -1144,8 +1142,7 @@ impl SchemaCompiler<'_> {
     ) -> DFDLResult<NodeId> {
         // Hard recursion cap preventing stack overflow on pathological nesting.
         if depth >= 128 {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(dfdl_core::SdeKind::CircularReference,
                 "Schema Definition Error: Maximum schema nesting depth exceeded (possible circular reference)",
             ));
         }
@@ -1204,8 +1201,7 @@ impl SchemaCompiler<'_> {
         if resolved_props.choice_length_kind == dfdl_sir::types::LengthKind::Explicit
             && resolved_props.choice_length.is_none()
         {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidPropertyValue,
                 "Schema Definition Error: Property choiceLength is not defined when choiceLengthKind='explicit'",
             ));
         }
@@ -1216,7 +1212,10 @@ impl SchemaCompiler<'_> {
                 "Schema Definition Error: Attribute '{}' is not allowed to appear in element 'xs:choice'",
                 bad_attr
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(
+                dfdl_core::SdeKind::InvalidPropertyValue,
+                &msg,
+            ));
         }
         // Enforce XSD `cos-element-consistent` and DFDL branch restrictions
         // (e.g. non-optional/non-array direct branch elements) before lowering.
@@ -1236,8 +1235,7 @@ impl SchemaCompiler<'_> {
             // `choiceDispatchKey` must be a runtime expression `{...}`, never a literal.
             let Some(inner) = dfdl_core::expr::PropertySyntax::parse(raw_cdk).as_expression()
             else {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde(dfdl_core::SdeKind::ExpressionSyntax,
                     &alloc::format!(
                         "Schema Definition Error: dfdl:choiceDispatchKey must be a DFDL expression '{{...}}', got '{}'",
                         raw_cdk
@@ -1246,8 +1244,7 @@ impl SchemaCompiler<'_> {
             };
             // Verify the inner XPath expression parses cleanly at compile time.
             dfdl_core::expr::parse_expr(inner).map_err(|e| {
-                DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                DFDLError::sde(dfdl_core::SdeKind::ExpressionSyntax,
                     &alloc::format!(
                         "Schema Definition Error: Invalid expression '{}' in dfdl:choiceDispatchKey: {}",
                         raw_cdk, e
@@ -1259,8 +1256,8 @@ impl SchemaCompiler<'_> {
         // Direct dispatch (`choiceDispatchKey`) and initiated choice resolution
         // (`initiatedContent="yes"`) are mutually exclusive in DFDL §15.1.2.
         if has_dispatch_key && resolved_props.initiated_content {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(
+                dfdl_core::SdeKind::General,
                 "Schema Definition Error: choiceDispatchKey is defined with initiatedContent='yes'",
             ));
         }
@@ -1314,13 +1311,16 @@ impl SchemaCompiler<'_> {
                     "Schema Definition Error: Every branch of a choice must have choiceBranchKey or choiceBranchKeyRanges defined when choiceDispatchKey is defined (missing on {} '{}')",
                     missing_kind, branch_label
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(
+                    dfdl_core::SdeKind::InvalidPropertyValue,
+                    &msg,
+                ));
             }
             if let Some(key_str) = key_opt {
                 // Reject empty or whitespace-only `choiceBranchKey` values.
                 if key_str.split_whitespace().next().is_none() {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde(
+                        dfdl_core::SdeKind::EmptyNonEmptyStringLiteral,
                         &alloc::format!(
                             "Schema Definition Error: choiceBranchKey cannot be empty on {} '{}'",
                             missing_kind,
@@ -1334,8 +1334,7 @@ impl SchemaCompiler<'_> {
                     let k = dfdl_core::expr::properties::decode_dfdl_character_entities(raw_k);
                     // Guard against entity sequences that decode to empty text.
                     if k.is_empty() {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::SchemaDefinition,
+                        return Err(DFDLError::sde(dfdl_core::SdeKind::EmptyNonEmptyStringLiteral,
                             &alloc::format!(
                                 "Schema Definition Error: choiceBranchKey cannot decode to empty string on {} '{}'",
                                 missing_kind, branch_label
@@ -1346,8 +1345,7 @@ impl SchemaCompiler<'_> {
                     if let Some((_, existing_branch)) =
                         branch_keys.iter().find(|(existing_k, _)| existing_k == &k)
                     {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::SchemaDefinition,
+                        return Err(DFDLError::sde(dfdl_core::SdeKind::General,
                             &alloc::format!(
                                 "Schema Definition Error: choiceBranchKey value '{}' is not unique among branches '{}' and '{}'",
                                 k, existing_branch, branch_label
@@ -1359,8 +1357,7 @@ impl SchemaCompiler<'_> {
                     if let Ok(key_num) = k.parse::<i64>() {
                         for &(r_min, r_max) in &branch_ranges {
                             if key_num >= r_min && key_num <= r_max {
-                                return Err(DFDLError::new(
-                                    DFDLErrorKind::SchemaDefinition,
+                                return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidPropertyValue,
                                     &alloc::format!(
                                         "Schema Definition Error: dfdl:choiceBranchKey '{}' conflicts with dfdlx:choiceBranchKeyRanges",
                                         k
@@ -1377,8 +1374,7 @@ impl SchemaCompiler<'_> {
                 // pairs as whitespace-separated `i64` tokens.
                 let tokens: Vec<&str> = range_str.split_whitespace().collect();
                 if !tokens.len().is_multiple_of(2) {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde_static(dfdl_core::SdeKind::General,
                         "Schema Definition Error: Integer range for dfdlx:choiceBranchKeyRanges must contain an even number of values",
                     ));
                 }
@@ -1388,21 +1384,18 @@ impl SchemaCompiler<'_> {
                     };
                     // Parse inclusive lower and upper bounds as signed 64-bit ints.
                     let r_min = c0.parse::<i64>().map_err(|_| {
-                        DFDLError::new_static(
-                            DFDLErrorKind::SchemaDefinition,
+                        DFDLError::sde_static(dfdl_core::SdeKind::General,
                             "Schema Definition Error: Failed to parse integer in dfdlx:choiceBranchKeyRanges",
                         )
                     })?;
                     let r_max = c1.parse::<i64>().map_err(|_| {
-                        DFDLError::new_static(
-                            DFDLErrorKind::SchemaDefinition,
+                        DFDLError::sde_static(dfdl_core::SdeKind::General,
                             "Schema Definition Error: Failed to parse integer in dfdlx:choiceBranchKeyRanges",
                         )
                     })?;
                     // Reject inverted `[r_min, r_max]` intervals.
                     if r_min > r_max {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::SchemaDefinition,
+                        return Err(DFDLError::sde(dfdl_core::SdeKind::General,
                             &alloc::format!(
                                 "Schema Definition Error: Integer range min value ({}) is greater than max value ({}) in dfdlx:choiceBranchKeyRanges",
                                 r_min, r_max
@@ -1413,8 +1406,7 @@ impl SchemaCompiler<'_> {
                     for (k, _) in &branch_keys {
                         if let Ok(k_num) = k.parse::<i64>() {
                             if k_num >= r_min && k_num <= r_max {
-                                return Err(DFDLError::new(
-                                    DFDLErrorKind::SchemaDefinition,
+                                return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidPropertyValue,
                                     &alloc::format!(
                                         "Schema Definition Error: dfdl:choiceBranchKey '{}' conflicts with dfdlx:choiceBranchKeyRanges",
                                         k
@@ -1430,8 +1422,7 @@ impl SchemaCompiler<'_> {
                             || (r_max >= ex_min && r_max <= ex_max)
                             || (ex_min >= r_min && ex_min <= r_max)
                         {
-                            return Err(DFDLError::new_static(
-                                DFDLErrorKind::SchemaDefinition,
+                            return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidPropertyValue,
                                 "Schema Definition Error: dfdlx:choiceBranchKeyRanges conflicts with another range",
                             ));
                         }
@@ -1558,8 +1549,7 @@ impl SchemaCompiler<'_> {
             XsdTerm::GroupRef(qname, group_props) => {
                 // Enforce the global 128-level nesting cap on group expansion.
                 if depth >= 128 {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde_static(dfdl_core::SdeKind::CircularReference,
                         "Schema Definition Error: Maximum schema nesting depth exceeded (possible circular reference)",
                     ));
                 }
@@ -1574,8 +1564,8 @@ impl SchemaCompiler<'_> {
                 // Reject direct or indirect recursive `<xs:group ref="..."/>`
                 // chains before expanding the target group body.
                 if rec_state.active_groups.contains(&group_key) {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde(
+                        dfdl_core::SdeKind::CircularReference,
                         &alloc::format!(
                             "Schema Definition Error: Circular group reference detected: '{}'",
                             qname.local_name
@@ -1590,8 +1580,7 @@ impl SchemaCompiler<'_> {
                         .iter()
                         .find(|(n, _)| group_matches_qname(n))
                         .ok_or_else(|| {
-                            DFDLError::new(
-                                DFDLErrorKind::SchemaDefinition,
+                            DFDLError::sde(dfdl_core::SdeKind::UnresolvedComponent,
                                 &alloc::format!(
                                     "Schema Definition Error: Referenced group definition not found: {} (Schema context: group reference)",
                                     qname.local_name
@@ -1643,8 +1632,7 @@ impl SchemaCompiler<'_> {
                                 || c.properties.get_property("choiceBranchKeyRanges").is_some()
                         })
                     {
-                        return Err(DFDLError::new_static(
-                            DFDLErrorKind::SchemaDefinition,
+                        return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidPropertyValue,
                             "Schema Definition Error: choiceBranchKey or choiceBranchKeyRanges cannot be defined on the sequence or choice child of a global group definition",
                         ));
                     }
@@ -1693,8 +1681,7 @@ impl SchemaCompiler<'_> {
                                 .as_ref()
                                 .is_some_and(|cp| cp.get_property(k).is_some());
                         if def_has {
-                            return Err(DFDLError::new(
-                                DFDLErrorKind::SchemaDefinition,
+                            return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidPropertyValue,
                                 &alloc::format!(
                                     "Schema Definition Error: Property Overlap is not allowed: property '{}' is defined on both group reference '{}' and its referenced group sequence",
                                     k, qname.local_name
@@ -1791,7 +1778,10 @@ impl SchemaCompiler<'_> {
                         "Schema Definition Error: Referenced group definition not found: {} (Schema context: group reference)",
                         qname.local_name
                     );
-                    Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg).with_schema_context())
+                    Err(
+                        DFDLError::sde(dfdl_core::SdeKind::UnresolvedComponent, &msg)
+                            .with_schema_context(),
+                    )
                 }
             }
         }
@@ -2351,8 +2341,7 @@ fn validate_sequence_delimiter_encodings(
                 // A terminating separator cannot be scanned reliably if its
                 // character encoding differs from the element it terminates.
                 if separator_terminates_child && !child_encoding.is_compatible_with(seq_encoding) {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidPropertyValue,
                         "Schema Definition Error: encoding of separator does not match element encoding: terminating delimiter does not have the same encoding as the content preceding it",
                     ));
                 }
@@ -2364,8 +2353,7 @@ fn validate_sequence_delimiter_encodings(
                     .is_some_and(|t| !t.is_empty())
                     && !child_encoding.is_compatible_with(seq_encoding)
                 {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde_static(dfdl_core::SdeKind::General,
                         "Schema Definition Error: encoding of terminator does not match element encoding: terminating delimiter does not have the same encoding as the content preceding it",
                     ));
                 }
@@ -2395,8 +2383,7 @@ fn validate_sequence_delimiter_encodings(
                             if next_is_delimited_text
                                 && !child_encoding.is_compatible_with(next_enc)
                             {
-                                return Err(DFDLError::new_static(
-                                    DFDLErrorKind::SchemaDefinition,
+                                return Err(DFDLError::sde_static(dfdl_core::SdeKind::General,
                                     "Schema Definition Error: encoding of separator does not match element encoding: terminating delimiter does not have the same encoding as the content preceding it",
                                 ));
                             }

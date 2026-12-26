@@ -27,7 +27,7 @@
 //! - [DFDL 1.0 §12.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570150) (Explicit Lengths)
 
 use crate::io::traits::ByteSource;
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::error::{DFDLError, DFDLResult};
 use dfdl_types::util::{checked_add_usize, get_checked, get_slice_checked};
 use dfdl_types::BitOffset;
 
@@ -75,8 +75,8 @@ impl<'a> ByteSource for SliceByteSource<'a> {
     fn read_byte(&mut self) -> DFDLResult<u8> {
         // Perform checked single-byte lookup before advancing the cursor.
         let b = *get_checked(self.data, self.position).map_err(|_| {
-            DFDLError::new(
-                DFDLErrorKind::Parse,
+            DFDLError::parse(
+                dfdl_types::ParseKind::ValueOutOfRange,
                 "Unexpected end of data in slice byte source",
             )
         })?;
@@ -97,8 +97,8 @@ impl<'a> ByteSource for SliceByteSource<'a> {
     fn read_bytes(&mut self, buf: &mut [u8]) -> DFDLResult<()> {
         // Validate the entire `[position .. position + buf.len()]` span before copying.
         let sub = get_slice_checked(self.data, self.position, buf.len()).map_err(|_| {
-            DFDLError::new(
-                DFDLErrorKind::Parse,
+            DFDLError::parse(
+                dfdl_types::ParseKind::ValueOutOfRange,
                 "Unexpected end of data reading byte block",
             )
         })?;
@@ -129,8 +129,8 @@ impl<'a> ByteSource for SliceByteSource<'a> {
     fn set_position(&mut self, pos: BitOffset) -> DFDLResult<()> {
         // Require whole-byte alignment (`pos.0 % 8 == 0`).
         let byte_pos = pos.to_byte_offset().ok_or_else(|| {
-            DFDLError::new(
-                DFDLErrorKind::Parse,
+            DFDLError::parse(
+                dfdl_types::ParseKind::InputSourceError,
                 "Byte source position must be byte-aligned",
             )
         })?;
@@ -140,8 +140,8 @@ impl<'a> ByteSource for SliceByteSource<'a> {
             self.position = byte_pos.0;
             Ok(())
         } else {
-            Err(DFDLError::new(
-                DFDLErrorKind::Parse,
+            Err(DFDLError::parse(
+                dfdl_types::ParseKind::InputSourceError,
                 "Attempted to seek past end of slice byte source",
             ))
         }
@@ -228,8 +228,8 @@ impl<S: ByteSource> BoundedSource<S> {
             .position()
             .to_byte_offset()
             .ok_or_else(|| {
-                DFDLError::new(
-                    DFDLErrorKind::Parse,
+                DFDLError::parse(
+                    dfdl_types::ParseKind::InputSourceError,
                     "BoundedSource requires byte-aligned start position",
                 )
             })?
@@ -259,25 +259,22 @@ impl<S: ByteSource> ByteSource for BoundedSource<S> {
             .position()
             .to_byte_offset()
             .ok_or_else(|| {
-                DFDLError::new(
-                    DFDLErrorKind::Parse,
+                DFDLError::parse(
+                    dfdl_types::ParseKind::InputSourceError,
                     "Position not byte aligned in BoundedSource",
                 )
             })?
             .0;
 
         // Detect external/invariant violation if `inner` is positioned before `start_pos`.
-        let elapsed = current_pos.checked_sub(self.start_pos).ok_or_else(|| {
-            DFDLError::new(
-                DFDLErrorKind::InternalInvariant,
-                "BoundedSource position underflow",
-            )
-        })?;
+        let elapsed = current_pos
+            .checked_sub(self.start_pos)
+            .ok_or_else(|| DFDLError::internal_invariant("BoundedSource position underflow"))?;
 
         // Refuse to read once `max_bytes` have already been consumed from `start_pos`.
         if elapsed >= self.max_bytes {
-            return Err(DFDLError::new(
-                DFDLErrorKind::Parse,
+            return Err(DFDLError::parse(
+                dfdl_types::ParseKind::InsufficientData,
                 "Bounded region limit exceeded in byte source",
             ));
         }
@@ -301,33 +298,30 @@ impl<S: ByteSource> ByteSource for BoundedSource<S> {
             .position()
             .to_byte_offset()
             .ok_or_else(|| {
-                DFDLError::new(
-                    DFDLErrorKind::Parse,
+                DFDLError::parse(
+                    dfdl_types::ParseKind::ValueOutOfRange,
                     "Position not byte aligned in BoundedSource",
                 )
             })?
             .0;
 
         // Compute how many bytes into the bounded region have already been consumed.
-        let elapsed = current_pos.checked_sub(self.start_pos).ok_or_else(|| {
-            DFDLError::new(
-                DFDLErrorKind::InternalInvariant,
-                "BoundedSource position underflow",
-            )
-        })?;
+        let elapsed = current_pos
+            .checked_sub(self.start_pos)
+            .ok_or_else(|| DFDLError::internal_invariant("BoundedSource position underflow"))?;
 
         // Guard against `usize` wraparound when adding `buf.len()`.
         let new_elapsed = elapsed.checked_add(buf.len()).ok_or_else(|| {
-            DFDLError::new(
-                DFDLErrorKind::ImplementationLimit,
+            DFDLError::limit(
+                dfdl_types::LimitKind::General,
                 "Integer overflow checking region bounds",
             )
         })?;
 
         // Enforce strict upper bound so partial overrun reads never touch `inner`.
         if new_elapsed > self.max_bytes {
-            return Err(DFDLError::new(
-                DFDLErrorKind::Parse,
+            return Err(DFDLError::parse(
+                dfdl_types::ParseKind::ValueOutOfRange,
                 "Bounded region limit exceeded reading bytes",
             ));
         }
@@ -355,13 +349,18 @@ impl<S: ByteSource> ByteSource for BoundedSource<S> {
         // Require whole-byte target alignment.
         let byte_pos = pos
             .to_byte_offset()
-            .ok_or_else(|| DFDLError::new(DFDLErrorKind::Parse, "Position must be byte-aligned"))?
+            .ok_or_else(|| {
+                DFDLError::parse(
+                    dfdl_types::ParseKind::ValueOutOfRange,
+                    "Position must be byte-aligned",
+                )
+            })?
             .0;
 
         // Reject seeking before the bounded window's origin.
         let elapsed = byte_pos.checked_sub(self.start_pos).ok_or_else(|| {
-            DFDLError::new(
-                DFDLErrorKind::Parse,
+            DFDLError::parse(
+                dfdl_types::ParseKind::InputSourceError,
                 "Cannot seek before start of bounded region",
             )
         })?;
@@ -370,8 +369,8 @@ impl<S: ByteSource> ByteSource for BoundedSource<S> {
         if elapsed <= self.max_bytes {
             self.inner.set_position(pos)
         } else {
-            Err(DFDLError::new(
-                DFDLErrorKind::Parse,
+            Err(DFDLError::parse(
+                dfdl_types::ParseKind::InputSourceError,
                 "Cannot seek past end of bounded region",
             ))
         }

@@ -53,7 +53,7 @@
 //! - [DFDL 1.0 §13.6.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570167) (Text number rounding)
 //! - [DFDL 1.0 §13.9](https://daffodil.apache.org/docs/dfdl/#_Toc62570171) (Zoned text numbers)
 
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::expr::PropertyKey;
 use dfdl_hir::ir::{CompiledType, ResolvedProperties};
 
@@ -134,7 +134,7 @@ impl SchemaCompiler<'_> {
                             st,
                             elem.name.local_name
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidZonedConfig, &msg));
                     }
                 } else {
                     // Zoned overpunch embeds the sign in a single 8-bit character unit;
@@ -148,7 +148,7 @@ impl SchemaCompiler<'_> {
                             "Schema Definition Error: textNumberRep='zoned' requires an 8-bit fixed-width encoding, not '{}' on element '{}'",
                             resolved_props.encoding, elem.name.local_name
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidZonedConfig, &msg));
                     }
                     // Verify zoned sign placement in `textNumberPattern`: the '+' marker
                     // identifies which end (leading or trailing digit) carries the overpunched sign.
@@ -166,8 +166,7 @@ impl SchemaCompiler<'_> {
                                 .unwrap_or("");
                             // Reject non-empty signed zoned patterns missing leading/trailing '+'.
                             if !pat.is_empty() && !pat.starts_with('+') && !pat.ends_with('+') {
-                                return Err(DFDLError::new_static(
-                                    DFDLErrorKind::SchemaDefinition,
+                                return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidNumberPattern,
                                     "Schema Definition Error: textNumberPattern must have '+' at the beginning or end for signed numbers with textNumberRep='zoned'",
                                 ));
                             }
@@ -191,8 +190,7 @@ impl SchemaCompiler<'_> {
                                 && !pat.starts_with('+')
                                 && !pat.ends_with('+')
                             {
-                                return Err(DFDLError::new_static(
-                                    DFDLErrorKind::SchemaDefinition,
+                                return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidNumberPattern,
                                     "Schema Definition Error: textNumberPattern must have '+' at the beginning or end for unsigned numbers with textNumberRep='zoned'",
                                 ));
                             }
@@ -246,7 +244,10 @@ impl SchemaCompiler<'_> {
                             "Schema Definition Error: Property textStandardDecimalSeparator is not defined for element '{}'",
                             elem.name.local_name
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        return Err(DFDLError::sde(
+                            dfdl_core::SdeKind::MissingRequiredProperty,
+                            &msg,
+                        ));
                     }
                 }
 
@@ -291,7 +292,7 @@ impl SchemaCompiler<'_> {
                     if exp_rep.is_none() {
                         let msg =
                             "Schema Definition Error: Property textStandardExponentRep is not defined.";
-                        return Err(DFDLError::new_static(DFDLErrorKind::SchemaDefinition, msg));
+                        return Err(DFDLError::sde_static(dfdl_core::SdeKind::General, msg));
                     }
                 }
                 // IEEE floating-point text representations must define non-empty Infinity and NaN tokens.
@@ -305,8 +306,7 @@ impl SchemaCompiler<'_> {
                         .get_property(PropertyKey::TextStandardInfinityRep)
                         .is_none_or(|s| s.is_empty())
                     {
-                        return Err(DFDLError::new_static(
-                            DFDLErrorKind::SchemaDefinition,
+                        return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidPropertyValue,
                             "Schema Definition Error: Property textStandardInfinityRep is not defined.",
                         ));
                     }
@@ -315,8 +315,8 @@ impl SchemaCompiler<'_> {
                         .get_property(PropertyKey::TextStandardNaNRep)
                         .is_none_or(|s| s.is_empty())
                     {
-                        return Err(DFDLError::new_static(
-                            DFDLErrorKind::SchemaDefinition,
+                        return Err(DFDLError::sde_static(
+                            dfdl_core::SdeKind::InvalidPropertyValue,
                             "Schema Definition Error: Property textStandardNaNRep is not defined.",
                         ));
                     }
@@ -338,8 +338,7 @@ impl SchemaCompiler<'_> {
                             .is_ok_and(|v| v >= 0.0 && v.is_finite());
                         if !valid_inc {
                             // Surface the unparsed raw `inc_str` and element name in the error.
-                            return Err(DFDLError::new(
-                                DFDLErrorKind::SchemaDefinition,
+                            return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidPropertyValue,
                                 &alloc::format!(
                                     "Schema Definition Error: Invalid textNumberRoundingIncrement '{}' on element '{}'",
                                     inc_str, elem.name.local_name

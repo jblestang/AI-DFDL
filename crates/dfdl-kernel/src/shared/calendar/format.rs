@@ -80,7 +80,7 @@ use super::tz::effective_tz_offset_minutes_at_hms;
 use crate::shared::iso_calendar::{days_to_ymd, ymd_to_days};
 use dfdl_sir::semantic::{CalendarPatternToken, CompiledCalendarPattern};
 use dfdl_sir::types::CalendarFirstDayOfWeek;
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::error::{DFDLError, DFDLResult};
 
 /// Maps a `CalendarFirstDayOfWeek` enum variant to its 1-based ISO-8601 weekday number.
 ///
@@ -434,8 +434,8 @@ pub fn format_calendar_with_compiled_opts(
 
     // Shared unparse error factory for malformed Infoset date/time lexical values.
     let invalid_cal_err = || {
-        DFDLError::new(
-            DFDLErrorKind::Unparse,
+        DFDLError::unparse(
+            dfdl_types::UnparseKind::InvalidCalendarValue,
             &alloc::format!("Unparse Error: Invalid calendar value '{}'", infoset_str),
         )
     };
@@ -839,8 +839,7 @@ pub fn format_calendar_with_compiled_opts(
                     'z' | 'v' | 'O' => {
                         // Fail unparse when the value has no timezone and no `dfdl:calendarTimeZone` fallback.
                         let Some(total_mins) = tz_offset_mins else {
-                            return Err(DFDLError::new_static(
-                            DFDLErrorKind::Unparse,
+                            return Err(DFDLError::unparse_static(dfdl_types::UnparseKind::InvalidCalendarValue,
                             "Unparse Error: Cannot format timezone symbol for calendar value without timezone",
                         ));
                         };
@@ -868,8 +867,7 @@ pub fn format_calendar_with_compiled_opts(
                     // Time zone ID (`V`): `V` short ID, `VV` IANA/Etc-GMT ID, `VVV`/`VVVV` localized GMT fallback.
                     'V' => {
                         let Some(total_mins) = tz_offset_mins else {
-                            return Err(DFDLError::new_static(
-                            DFDLErrorKind::Unparse,
+                            return Err(DFDLError::unparse_static(dfdl_types::UnparseKind::InvalidCalendarValue,
                             "Unparse Error: Cannot format timezone symbol for calendar value without timezone",
                         ));
                         };
@@ -938,8 +936,7 @@ pub fn format_calendar_with_compiled_opts(
                     // Timezone offset (`Z`): `Z`..`ZZZ` => `[+-]HHMM`, `ZZZZ` => `GMT[+-]HH:MM`, `ZZZZZ` => `Z` or `[+-]HH:MM`.
                     'Z' => {
                         let Some(total_mins) = tz_offset_mins else {
-                            return Err(DFDLError::new_static(
-                            DFDLErrorKind::Unparse,
+                            return Err(DFDLError::unparse_static(dfdl_types::UnparseKind::InvalidCalendarValue,
                             "Unparse Error: Cannot format timezone symbol for calendar value without timezone",
                         ));
                         };
@@ -966,8 +963,7 @@ pub fn format_calendar_with_compiled_opts(
                     // ISO-8601 offset with `'Z'` for UTC (`X`): `X` (`[+-]HH[MM]`), `XX`/`XXXX` (`[+-]HHMM`), `XXX`/`XXXXX` (`[+-]HH:MM`).
                     'X' => {
                         let Some(total_mins) = tz_offset_mins else {
-                            return Err(DFDLError::new_static(
-                            DFDLErrorKind::Unparse,
+                            return Err(DFDLError::unparse_static(dfdl_types::UnparseKind::InvalidCalendarValue,
                             "Unparse Error: Cannot format timezone symbol for calendar value without timezone",
                         ));
                         };
@@ -999,8 +995,7 @@ pub fn format_calendar_with_compiled_opts(
                     // ISO-8601 offset without `'Z'` for UTC (`x`): always emits explicit numeric `[+-]...` offset.
                     'x' => {
                         let Some(total_mins) = tz_offset_mins else {
-                            return Err(DFDLError::new_static(
-                            DFDLErrorKind::Unparse,
+                            return Err(DFDLError::unparse_static(dfdl_types::UnparseKind::InvalidCalendarValue,
                             "Unparse Error: Cannot format timezone symbol for calendar value without timezone",
                         ));
                         };

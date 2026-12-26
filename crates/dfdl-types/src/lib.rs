@@ -19,7 +19,10 @@ pub mod types;
 /// Panic-free checked arithmetic, slice indexing, stack formatters, and fallible `Vec` helpers.
 pub mod util;
 
-pub use error::{DFDLError, DFDLErrorCode, DFDLErrorKind, DFDLResult, ErrorMessage};
+pub use error::{
+    DFDLError, DFDLErrorCode, DFDLErrorKind, DFDLResult, ErrorClass, ErrorMessage, ExprKind,
+    LimitKind, ParseKind, RecoverableKind, SdeKind, TypeErrorKind, UnparseKind, ValidationKind,
+};
 pub use limits::{ResourceLimits, DEFAULT_MAX_SKIP_LENGTH_IN_BYTES};
 pub use types::{
     resolve_prefix_namespace, BinaryNumberCheckPolicy, BitOffset, ByteOffset, Namespace, QName,

@@ -31,7 +31,7 @@ extern crate alloc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::error::{DFDLError, DFDLResult};
 
 /// Converts an arbitrary-precision non-negative base-10 integer digit string into `radix` (2..=36).
 ///
@@ -82,8 +82,8 @@ pub fn decimal_digits_to_twos_complement_bytes(
 ) -> DFDLResult<Vec<u8>> {
     let is_zero = digits.bytes().all(|b| b == b'0');
     if !signed && is_neg && !is_zero {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::Unparse,
+        return Err(DFDLError::unparse_static(
+            dfdl_types::UnparseKind::ValueOutOfRange,
             "Unparse Error: Negative xs:decimal cannot be unparsed when decimalSigned='no'",
         ));
     }
@@ -153,8 +153,8 @@ pub fn decimal_digits_to_twos_complement_bytes(
                 dropped.iter().all(|&b| b == 0x00)
             };
             if !fits {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Unparse,
+                return Err(DFDLError::unparse(
+                    dfdl_types::UnparseKind::ValueOutOfRange,
                     &alloc::format!(
                         "Unparse Error: Decimal value '{}' overflows {} bytes",
                         digits,
@@ -215,8 +215,8 @@ pub fn scale_decimal_string_exact(
     // Strip surrounding whitespace before checking sign and digit grammar.
     let trimmed = s.trim();
     if trimmed.is_empty() {
-        return Err(DFDLError::new(
-            DFDLErrorKind::Unparse,
+        return Err(DFDLError::unparse(
+            dfdl_types::UnparseKind::NumberPatternMismatch,
             &alloc::format!("Invalid decimal: {}", s),
         ));
     }
@@ -235,8 +235,8 @@ pub fn scale_decimal_string_exact(
         || !int_part.bytes().all(|b| b.is_ascii_digit())
         || !frac_part.bytes().all(|b| b.is_ascii_digit())
     {
-        return Err(DFDLError::new(
-            DFDLErrorKind::Unparse,
+        return Err(DFDLError::unparse(
+            dfdl_types::UnparseKind::OutputSinkError,
             &alloc::format!("Invalid decimal: {}", s),
         ));
     }
@@ -262,8 +262,7 @@ pub fn scale_decimal_string_exact(
         }
         // Reject leftover non-zero fractional digits beyond binaryDecimalVirtualPoint.
         if frac_chars.any(|c| c != '0') {
-            return Err(DFDLError::new(
-                DFDLErrorKind::Unparse,
+            return Err(DFDLError::unparse(dfdl_types::UnparseKind::OutputSinkError,
                 &alloc::format!(
                     "Unparse Error: Decimal value '{}' has fractional digits beyond binaryDecimalVirtualPoint {}",
                     s, scale
@@ -273,8 +272,7 @@ pub fn scale_decimal_string_exact(
     } else {
         // Negative scale divides by 10^|scale|: any non-zero fractional digit cannot be represented.
         if frac_part.bytes().any(|b| b != b'0') {
-            return Err(DFDLError::new(
-                DFDLErrorKind::Unparse,
+            return Err(DFDLError::unparse(dfdl_types::UnparseKind::ValueOutOfRange,
                 &alloc::format!(
                     "Unparse Error: Decimal value '{}' has fractional digits incompatible with negative binaryDecimalVirtualPoint {}",
                     s, scale
@@ -286,8 +284,7 @@ pub fn scale_decimal_string_exact(
         let keep = int_part.len().saturating_sub(drop_cnt);
         let dropped = int_part.get(keep..).unwrap_or(int_part);
         if dropped.bytes().any(|b| b != b'0') {
-            return Err(DFDLError::new(
-                DFDLErrorKind::Unparse,
+            return Err(DFDLError::unparse(dfdl_types::UnparseKind::ValueOutOfRange,
                 &alloc::format!(
                     "Unparse Error: Decimal value '{}' loses non-zero integer digits under negative binaryDecimalVirtualPoint {}",
                     s, scale

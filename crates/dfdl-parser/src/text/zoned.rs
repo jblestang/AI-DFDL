@@ -98,8 +98,8 @@ pub(super) fn parse_zoned_text_scalar(
     // DFDL §13.6 restricts `textNumberRep="zoned"` to decimal and integer types;
     // binary IEEE floating-point types have no zoned representation.
     if matches!(simple_type, DfdlSimpleType::Float | DfdlSimpleType::Double) {
-        return Err(DFDLError::new(
-            DFDLErrorKind::SchemaDefinition,
+        return Err(DFDLError::sde(
+            dfdl_core::SdeKind::InvalidZonedConfig,
             &alloc::format!(
                 "Schema Definition Error: textNumberRep=\"zoned\" is not allowed for {:?}",
                 simple_type
@@ -121,8 +121,7 @@ pub(super) fn parse_zoned_text_scalar(
     if !effective_signed && check_policy == TextNumberCheckPolicy::Lax {
         if let Some(pat) = pattern_opt {
             if !pat.starts_with('+') && !pat.ends_with('+') {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidNumberPattern,
                     "Schema Definition Error: textNumberPattern must have '+' at the beginning or end for unsigned numbers with textNumberRep='zoned' when textNumberCheckPolicy='lax'",
                 ));
             }
@@ -148,8 +147,8 @@ pub(super) fn parse_zoned_text_scalar(
         if e.kind == DFDLErrorKind::SchemaDefinition {
             e
         } else {
-            DFDLError::new(
-                DFDLErrorKind::Parse,
+            DFDLError::parse(
+                dfdl_core::ParseKind::InvalidZonedData,
                 &alloc::format!(
                     "Parse Error: Unable to parse zoned xs:decimal from text '{}': {}",
                     val_str,
@@ -183,8 +182,8 @@ pub(super) fn parse_zoned_text_scalar(
             // Reject values with non-zero fractional digits because integer
             // types cannot silently truncate fractional precision.
             if !frac_part.bytes().all(|b| b == b'0') {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Parse,
+                return Err(DFDLError::parse(
+                    dfdl_core::ParseKind::InvalidZonedData,
                     &alloc::format!(
                         "Parse Error: Unable to parse {} from zoned value '{}'",
                         simple_type.xsd_name(),
@@ -213,8 +212,8 @@ pub(super) fn parse_zoned_text_scalar(
             // `xs:nonNegativeInteger` forbids negative values (`< 0`); `"-0"`
             // has already been normalized to `"0"` above.
             if simple_type == DfdlSimpleType::NonNegativeInteger && int_str.starts_with('-') {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Parse,
+                return Err(DFDLError::parse(
+                    dfdl_core::ParseKind::InvalidZonedData,
                     &alloc::format!(
                         "Parsed value {} is negative, out of range for type xs:nonNegativeInteger",
                         int_str
@@ -229,8 +228,8 @@ pub(super) fn parse_zoned_text_scalar(
         DfdlSimpleType::Int => {
             let int_s = parse_zoned_int_slice(&zoned_str, simple_type)?;
             let v = int_s.parse::<i32>().map_err(|_| {
-                DFDLError::new(
-                    DFDLErrorKind::Parse,
+                DFDLError::parse(
+                    dfdl_core::ParseKind::InvalidZonedData,
                     &alloc::format!("Parsed value {} out of range for xs:int", zoned_str),
                 )
             })?;
@@ -240,8 +239,8 @@ pub(super) fn parse_zoned_text_scalar(
         DfdlSimpleType::Long => {
             let int_s = parse_zoned_int_slice(&zoned_str, simple_type)?;
             let v = int_s.parse::<i64>().map_err(|_| {
-                DFDLError::new(
-                    DFDLErrorKind::Parse,
+                DFDLError::parse(
+                    dfdl_core::ParseKind::InvalidZonedData,
                     &alloc::format!("Parsed value {} out of range for xs:long", zoned_str),
                 )
             })?;
@@ -251,8 +250,8 @@ pub(super) fn parse_zoned_text_scalar(
         DfdlSimpleType::Short => {
             let int_s = parse_zoned_int_slice(&zoned_str, simple_type)?;
             let v = int_s.parse::<i16>().map_err(|_| {
-                DFDLError::new(
-                    DFDLErrorKind::Parse,
+                DFDLError::parse(
+                    dfdl_core::ParseKind::InvalidZonedData,
                     &alloc::format!("Parsed value {} out of range for xs:short", zoned_str),
                 )
             })?;
@@ -262,8 +261,8 @@ pub(super) fn parse_zoned_text_scalar(
         DfdlSimpleType::Byte => {
             let int_s = parse_zoned_int_slice(&zoned_str, simple_type)?;
             let v = int_s.parse::<i8>().map_err(|_| {
-                DFDLError::new(
-                    DFDLErrorKind::Parse,
+                DFDLError::parse(
+                    dfdl_core::ParseKind::InvalidZonedData,
                     &alloc::format!("Parsed value {} out of range for xs:byte", zoned_str),
                 )
             })?;
@@ -273,8 +272,8 @@ pub(super) fn parse_zoned_text_scalar(
         DfdlSimpleType::UnsignedInt => {
             let int_s = parse_zoned_int_slice(&zoned_str, simple_type)?;
             let v = int_s.parse::<u32>().map_err(|_| {
-                DFDLError::new(
-                    DFDLErrorKind::Parse,
+                DFDLError::parse(
+                    dfdl_core::ParseKind::InvalidZonedData,
                     &alloc::format!("Parsed value {} out of range for xs:unsignedInt", zoned_str),
                 )
             })?;
@@ -284,8 +283,8 @@ pub(super) fn parse_zoned_text_scalar(
         DfdlSimpleType::UnsignedLong => {
             let int_s = parse_zoned_int_slice(&zoned_str, simple_type)?;
             let v = int_s.parse::<u64>().map_err(|_| {
-                DFDLError::new(
-                    DFDLErrorKind::Parse,
+                DFDLError::parse(
+                    dfdl_core::ParseKind::InvalidZonedData,
                     &alloc::format!(
                         "Parsed value {} out of range for xs:unsignedLong",
                         zoned_str
@@ -298,8 +297,8 @@ pub(super) fn parse_zoned_text_scalar(
         DfdlSimpleType::UnsignedShort => {
             let int_s = parse_zoned_int_slice(&zoned_str, simple_type)?;
             let v = int_s.parse::<u16>().map_err(|_| {
-                DFDLError::new(
-                    DFDLErrorKind::Parse,
+                DFDLError::parse(
+                    dfdl_core::ParseKind::InvalidZonedData,
                     &alloc::format!(
                         "Parsed value {} out of range for xs:unsignedShort",
                         zoned_str
@@ -312,8 +311,8 @@ pub(super) fn parse_zoned_text_scalar(
         DfdlSimpleType::UnsignedByte => {
             let int_s = parse_zoned_int_slice(&zoned_str, simple_type)?;
             let v = int_s.parse::<u8>().map_err(|_| {
-                DFDLError::new(
-                    DFDLErrorKind::Parse,
+                DFDLError::parse(
+                    dfdl_core::ParseKind::InvalidZonedData,
                     &alloc::format!(
                         "Parsed value {} out of range for xs:unsignedByte",
                         zoned_str
@@ -324,8 +323,8 @@ pub(super) fn parse_zoned_text_scalar(
         }
         // Reject any other simple type (e.g., string, boolean, calendar, hexBinary)
         // since `textNumberRep="zoned"` applies only to numeric decimal/integer types.
-        _ => Err(DFDLError::new(
-            DFDLErrorKind::SchemaDefinition,
+        _ => Err(DFDLError::sde(
+            dfdl_core::SdeKind::InvalidZonedConfig,
             &alloc::format!(
                 "Schema Definition Error: textNumberRep=\"zoned\" is not supported for {:?}",
                 simple_type

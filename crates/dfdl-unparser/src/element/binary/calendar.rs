@@ -274,8 +274,7 @@ impl<'a> UnparserEngine<'a> {
         let pat_raw = cal_opt.and_then(|c| c.pattern_raw.as_deref());
         // Require a non-empty `calendarPattern` when `calendarPatternKind="explicit"`.
         if cal_opt.is_some_and(|c| c.pattern_kind_explicit) && pat_raw.is_none_or(str::is_empty) {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidCalendarConfig,
                 "Schema Definition Error: dfdl:calendarPattern must be specified when calendarPatternKind is 'explicit'",
             ));
         }
@@ -357,8 +356,8 @@ impl<'a> UnparserEngine<'a> {
                 let digits = [h1, h2, m1, m2, s1, s2];
                 // Reject non-digit characters early before arithmetic.
                 if !digits.iter().all(u8::is_ascii_digit) {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::Unparse,
+                    return Err(DFDLError::unparse(
+                        dfdl_core::UnparseKind::InvalidCalendarValue,
                         &alloc::format!("Unparse Error: Invalid calendar value '{}'", s_val),
                     ));
                 }
@@ -377,8 +376,8 @@ impl<'a> UnparserEngine<'a> {
                     .saturating_add(s2.saturating_sub(b'0'));
                 // Enforce valid ISO wall-clock component bounds (00..23, 00..59, 00..59).
                 if hh >= 24 || mm >= 60 || ss >= 60 {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::Unparse,
+                    return Err(DFDLError::unparse(
+                        dfdl_core::UnparseKind::InvalidCalendarValue,
                         &alloc::format!("Unparse Error: Invalid calendar value '{}'", s_val),
                     ));
                 }
@@ -421,8 +420,7 @@ impl<'a> UnparserEngine<'a> {
         )?;
         // Binary nibble calendars cannot encode separators, letters, or empty outputs.
         if formatted.is_empty() || !formatted.bytes().all(|b| b.is_ascii_digit()) {
-            return Err(DFDLError::new(
-                DFDLErrorKind::Unparse,
+            return Err(DFDLError::unparse(dfdl_core::UnparseKind::InvalidCalendarValue,
                 &alloc::format!(
                     "Unparse Error: Binary calendar formatted value '{}' contains non-digit characters",
                     formatted
@@ -500,8 +498,7 @@ impl<'a> UnparserEngine<'a> {
         if term.framing.length_units == LengthUnits::Characters
             && matches!(eff_len_kind, LengthKind::Explicit | LengthKind::Prefixed)
         {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidCalendarConfig,
                 "Schema Definition Error: dfdl:lengthUnits=\"characters\" is not allowed for binary calendar",
             ));
         }
@@ -526,8 +523,7 @@ impl<'a> UnparserEngine<'a> {
         };
         // lengthKind="pattern" is disallowed for binary calendar representations.
         if eff_len_kind == LengthKind::Pattern {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidCalendarConfig,
                 "Schema Definition Error: lengthKind=\"pattern\" is not allowed for binary calendar",
             ));
         }
@@ -538,8 +534,7 @@ impl<'a> UnparserEngine<'a> {
         ) {
             // Implicit calendar patterns are only allowed for text/binarySeconds/binaryMilliseconds.
             if !cal_opt.is_some_and(|c| c.pattern_kind_explicit) {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidCalendarConfig,
                     &alloc::format!(
                         "Schema Definition Error: calendarPatternKind=\"implicit\" is not supported for binaryCalendarRep=\"{:?}\"",
                         cal_rep
@@ -548,8 +543,7 @@ impl<'a> UnparserEngine<'a> {
             }
             // Reject lengthKind="implicit" when no explicit length could be resolved.
             if eff_len_kind == LengthKind::Implicit && explicit_len_opt.is_none() {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidCalendarConfig,
                     &alloc::format!(
                         "Schema Definition Error: lengthKind=\"implicit\" is not supported for binaryCalendarRep=\"{:?}\"",
                         cal_rep
@@ -567,8 +561,9 @@ impl<'a> UnparserEngine<'a> {
             ) {
                 // Zero-length packed/BCD calendar fields cannot hold even a single digit or sign nibble.
                 if len == 0 {
-                    return Err(DFDLError::new(
-                        rt_len_err_kind,
+                    return Err(DFDLError::from_class(
+                        dfdl_core::ErrorClass::Parse(dfdl_core::ParseKind::InvalidCalendarValue)
+                            .project_to_kind(rt_len_err_kind),
                         &alloc::format!(
                             "{}: packed/BCD calendar explicit length must be non-zero",
                             rt_len_prefix
@@ -580,8 +575,7 @@ impl<'a> UnparserEngine<'a> {
                     LengthUnits::Bits => {
                         // Packed binary calendar requires at least one digit nibble + one sign nibble (8 bits).
                         if cal_rep == BinaryCalendarRep::Packed && len < 8 {
-                            return Err(DFDLError::new(
-                                rt_len_err_kind,
+                            return Err(DFDLError::from_class(dfdl_core::ErrorClass::Parse(dfdl_core::ParseKind::InvalidCalendarValue).project_to_kind(rt_len_err_kind),
                                 &alloc::format!(
                                     "{}: Packed binary calendar length ({} bits) must be at least 8 bits",
                                     rt_len_prefix, len
@@ -590,8 +584,7 @@ impl<'a> UnparserEngine<'a> {
                         }
                         // All nibble-packed representations require bit lengths divisible by 4.
                         if !len.is_multiple_of(4) {
-                            return Err(DFDLError::new(
-                                rt_len_err_kind,
+                            return Err(DFDLError::from_class(dfdl_core::ErrorClass::Expression(dfdl_core::ExprKind::ValueOutOfRange).project_to_kind(rt_len_err_kind),
                                 &alloc::format!(
                                     "{}: The given length ({} bits) must be a multiple of 4 when using packed binary formats",
                                     rt_len_prefix, len
@@ -620,8 +613,7 @@ impl<'a> UnparserEngine<'a> {
                 // Check explicit nibble capacity and calculate required left-padding nibbles.
                 let pad_count = if let Some(req_nibs) = requested_nibbles {
                     if digits.len() > req_nibs {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::Unparse,
+                        return Err(DFDLError::unparse(dfdl_core::UnparseKind::InvalidCalendarValue,
                             &alloc::format!(
                                 "Unparse Error: Binary calendar digit count ({}) exceeds explicit length ({} nibbles)",
                                 digits.len(),
@@ -675,8 +667,7 @@ impl<'a> UnparserEngine<'a> {
                 // Validate packed nibble count against explicit width and left-pad with 0x00 nibbles.
                 let pad_count = if let Some(req_nibs) = requested_nibbles {
                     if digits.len() > req_nibs {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::Unparse,
+                        return Err(DFDLError::unparse(dfdl_core::UnparseKind::InvalidCalendarValue,
                             &alloc::format!(
                                 "Unparse Error: Packed calendar nibble count ({}) exceeds explicit length ({} nibbles)",
                                 digits.len(),
@@ -697,8 +688,8 @@ impl<'a> UnparserEngine<'a> {
                 let is_sec = cal_rep == BinaryCalendarRep::BinarySeconds;
                 // DFDL §13.11.2 restricts binarySeconds/binaryMilliseconds strictly to xs:dateTime.
                 if !matches!(val, DfdlValue::DateTime(_)) {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde(
+                        dfdl_core::SdeKind::InvalidCalendarConfig,
                         &alloc::format!(
                             "Schema Definition Error: {:?} is only allowed for xs:dateTime",
                             cal_rep
@@ -715,8 +706,7 @@ impl<'a> UnparserEngine<'a> {
                         LengthKind::EndOfParent => "endOfParent",
                         _ => "pattern",
                     };
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidPropertyValue,
                         &alloc::format!(
                             "Schema Definition Error: lengthKind=\"{}\" is not allowed with binarySeconds/binaryMilliseconds",
                             lk_name
@@ -732,8 +722,9 @@ impl<'a> UnparserEngine<'a> {
                         _ => len.saturating_mul(8),
                     };
                     if bits != expected_bits {
-                        return Err(DFDLError::new(
-                            rt_len_err_kind,
+                        return Err(DFDLError::from_class(
+                            dfdl_core::ErrorClass::Parse(dfdl_core::ParseKind::ValueOutOfRange)
+                                .project_to_kind(rt_len_err_kind),
                             &alloc::format!(
                                 "{}: {:?} requires exact length of {} bits, got {} bits",
                                 rt_len_prefix,
@@ -751,7 +742,12 @@ impl<'a> UnparserEngine<'a> {
                     .unwrap_or("1970-01-01T00:00:00+00:00");
                 let (epoch_wall_ms, epoch_tz) =
                     dfdl_kernel::shared::calendar::parse_xs_date_time_wall_ms(epoch_str).map_err(
-                        |e| DFDLError::new(DFDLErrorKind::SchemaDefinition, e.message.as_str()),
+                        |e| {
+                            DFDLError::sde(
+                                dfdl_core::SdeKind::InvalidCalendarConfig,
+                                e.message.as_str(),
+                            )
+                        },
                     )?;
                 // Convert optional epoch timezone suffix to signed minutes east of UTC.
                 let epoch_off = if epoch_tz.is_empty() {
@@ -759,8 +755,7 @@ impl<'a> UnparserEngine<'a> {
                 } else {
                     dfdl_kernel::shared::calendar::parse_tz_offset_minutes(epoch_tz).ok_or_else(
                         || {
-                            DFDLError::new(
-                                DFDLErrorKind::SchemaDefinition,
+                            DFDLError::sde(dfdl_core::SdeKind::InvalidCalendarConfig,
                                 &alloc::format!(
                                     "Schema Definition Error: Invalid binaryCalendarEpoch timezone '{}'",
                                     epoch_tz
@@ -772,7 +767,12 @@ impl<'a> UnparserEngine<'a> {
                 // Parse runtime xs:dateTime wall-clock milliseconds and optional timezone offset.
                 let (val_wall_ms, val_tz) =
                     dfdl_kernel::shared::calendar::parse_xs_date_time_wall_ms(s_val.trim())
-                        .map_err(|e| DFDLError::new(DFDLErrorKind::Unparse, e.message.as_str()))?;
+                        .map_err(|e| {
+                            DFDLError::unparse(
+                                dfdl_core::UnparseKind::InvalidCalendarValue,
+                                e.message.as_str(),
+                            )
+                        })?;
                 // Convert optional runtime timezone suffix to signed minutes east of UTC.
                 // When the runtime value is unzoned, resolve its offset from effective
                 // `dfdl:calendarTimeZone`, falling back to `epoch_off` when empty/unset (`AUD-H10`).
@@ -788,8 +788,8 @@ impl<'a> UnparserEngine<'a> {
                             let Some(off) =
                                 dfdl_kernel::shared::calendar::parse_tz_offset_minutes(tz_str)
                             else {
-                                return Err(DFDLError::new(
-                                    DFDLErrorKind::SchemaDefinition,
+                                return Err(DFDLError::sde(
+                                    dfdl_core::SdeKind::InvalidCalendarConfig,
                                     &alloc::format!(
                                         "Schema Definition Error: Invalid calendarTimeZone '{}'",
                                         tz_str
@@ -803,8 +803,8 @@ impl<'a> UnparserEngine<'a> {
                 } else {
                     let off = dfdl_kernel::shared::calendar::parse_tz_offset_minutes(val_tz)
                         .ok_or_else(|| {
-                            DFDLError::new(
-                                DFDLErrorKind::Unparse,
+                            DFDLError::unparse(
+                                dfdl_core::UnparseKind::InvalidCalendarValue,
                                 &alloc::format!(
                                     "Unparse Error: Invalid timezone '{}' in binary calendar value",
                                     val_tz
@@ -824,8 +824,8 @@ impl<'a> UnparserEngine<'a> {
                     epoch_wall_ms
                         .checked_sub(i64::from(epoch_off).saturating_mul(60_000))
                         .ok_or_else(|| {
-                            DFDLError::new_static(
-                                DFDLErrorKind::Unparse,
+                            DFDLError::unparse_static(
+                                dfdl_core::UnparseKind::InvalidCalendarValue,
                                 "Unparse Error: binary calendar epoch timestamp overflow",
                             )
                         })?
@@ -837,16 +837,16 @@ impl<'a> UnparserEngine<'a> {
                     val_wall_ms
                         .checked_sub(i64::from(val_off).saturating_mul(60_000))
                         .ok_or_else(|| {
-                            DFDLError::new_static(
-                                DFDLErrorKind::Unparse,
+                            DFDLError::unparse_static(
+                                dfdl_core::UnparseKind::InvalidCalendarValue,
                                 "Unparse Error: binary calendar timestamp overflow",
                             )
                         })?
                 };
                 // Subtract epoch UTC ms from value UTC ms with overflow protection.
                 let diff_ms = val_utc_ms.checked_sub(epoch_utc_ms).ok_or_else(|| {
-                    DFDLError::new_static(
-                        DFDLErrorKind::Unparse,
+                    DFDLError::unparse_static(
+                        dfdl_core::UnparseKind::InvalidCalendarValue,
                         "Unparse Error: binary calendar difference exceeds 64-bit range",
                     )
                 })?;
@@ -855,8 +855,7 @@ impl<'a> UnparserEngine<'a> {
                 let raw_val = if is_sec {
                     let secs = diff_ms / 1000;
                     if i32::try_from(secs).is_err() {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::Unparse,
+                        return Err(DFDLError::unparse(dfdl_core::UnparseKind::ValueOutOfRange,
                             &alloc::format!(
                                 "Unparse Error: binarySeconds value {} overflows signed 32-bit integer range",
                                 secs

@@ -48,7 +48,7 @@
 extern crate alloc;
 use alloc::vec::Vec;
 
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::error::{DFDLError, DFDLResult};
 
 /// Parses and validates a 4-token `dfdl:binaryPackedSignCodes` string into
 /// `(positive, negative, unsigned, zero)` nibble values.
@@ -94,8 +94,7 @@ pub fn parse_packed_sign_codes(
     // DFDL requires exactly 4 whitespace-delimited tokens: positive, negative, unsigned, zero.
     let parts: Vec<&str> = sc.split_whitespace().collect();
     let [p_str, n_str, u_str, z_str] = parts.as_slice() else {
-        return Err(DFDLError::new(
-            DFDLErrorKind::SchemaDefinition,
+        return Err(DFDLError::sde(dfdl_types::SdeKind::InvalidPropertyValue,
             &alloc::format!(
                 "Schema Definition Error: Invalid dfdl:binaryPackedSignCodes '{}' (must have 4 whitespace-separated nibbles)",
                 sc
@@ -109,8 +108,7 @@ pub fn parse_packed_sign_codes(
         "E" => 0x0E,
         "F" => 0x0F,
         _ => {
-            return Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde(dfdl_types::SdeKind::InvalidPropertyValue,
                 &alloc::format!(
                     "Schema Definition Error: Invalid positive code '{}' in dfdl:binaryPackedSignCodes '{}' (must be uppercase A, C, E, or F)",
                     p_str, sc
@@ -123,8 +121,7 @@ pub fn parse_packed_sign_codes(
         "B" => 0x0B,
         "D" => 0x0D,
         _ => {
-            return Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde(dfdl_types::SdeKind::InvalidPropertyValue,
                 &alloc::format!(
                     "Schema Definition Error: Invalid negative code '{}' in dfdl:binaryPackedSignCodes '{}' (must be uppercase B or D)",
                     n_str, sc
@@ -136,8 +133,7 @@ pub fn parse_packed_sign_codes(
     let u = match *u_str {
         "F" => 0x0F,
         _ => {
-            return Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde(dfdl_types::SdeKind::InvalidPropertyValue,
                 &alloc::format!(
                     "Schema Definition Error: Invalid unsigned code '{}' in dfdl:binaryPackedSignCodes '{}' (must be uppercase F)",
                     u_str, sc
@@ -153,8 +149,7 @@ pub fn parse_packed_sign_codes(
         "F" => 0x0F,
         "0" => 0x00,
         _ => {
-            return Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde(dfdl_types::SdeKind::InvalidPropertyValue,
                 &alloc::format!(
                     "Schema Definition Error: Invalid zero code '{}' in dfdl:binaryPackedSignCodes '{}' (must be uppercase A, C, E, F, or 0)",
                     z_str, sc
@@ -222,8 +217,7 @@ pub fn validate_packed_sign_nibble(
                 if sign_nibble == u {
                     false
                 } else {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::Parse,
+                    return Err(DFDLError::parse(dfdl_types::ParseKind::InvalidPackedNibble,
                         &alloc::format!(
                             "Parse Error: Strict packed sign nibble 0x{:X} invalid for unsigned decimal (expected 0x{:X})",
                             sign_nibble, u
@@ -237,8 +231,7 @@ pub fn validate_packed_sign_nibble(
                 } else if sign_nibble == n {
                     true
                 } else {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::Parse,
+                    return Err(DFDLError::parse(dfdl_types::ParseKind::InvalidPackedNibble,
                         &alloc::format!(
                             "Parse Error: Strict packed sign nibble 0x{:X} invalid for zero value (expected 0x{:X}, 0x{:X}, or 0x{:X})",
                             sign_nibble, z, p, n
@@ -252,8 +245,8 @@ pub fn validate_packed_sign_nibble(
                 // Signed non-zero strict mode: positive nibble matches `p`.
                 false
             } else {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Parse,
+                return Err(DFDLError::parse(
+                    dfdl_types::ParseKind::InvalidPackedNibble,
                     "Parse Error: Invalid sign nibble in packed decimal",
                 ));
             }
@@ -272,8 +265,8 @@ pub fn validate_packed_sign_nibble(
                 } else if matches!(sign_nibble, 0x0A | 0x0C | 0x0E | 0x0F) {
                     false
                 } else {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::Parse,
+                    return Err(DFDLError::parse(
+                        dfdl_types::ParseKind::InvalidPackedNibble,
                         "Parse Error: Invalid sign nibble in packed decimal",
                     ));
                 }
@@ -284,8 +277,8 @@ pub fn validate_packed_sign_nibble(
                     0x0D | 0x0B => true,
                     0x0C | 0x0A | 0x0E | 0x0F => false,
                     _ => {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::Parse,
+                        return Err(DFDLError::parse(
+                            dfdl_types::ParseKind::InvalidPackedNibble,
                             "Parse Error: Invalid sign nibble in packed decimal",
                         ));
                     }
@@ -295,8 +288,8 @@ pub fn validate_packed_sign_nibble(
     };
     // Even under Lax policy, a negative sign nibble violates dfdl:decimalSigned="no".
     if is_negative && !decimal_signed {
-        return Err(DFDLError::new(
-            DFDLErrorKind::Parse,
+        return Err(DFDLError::parse(
+            dfdl_types::ParseKind::InvalidPackedNibble,
             "Parse Error: Packed binary data is negative, but dfdl:decimalSigned is 'no'",
         ));
     }
@@ -344,8 +337,8 @@ pub fn decode_packed_decimal_checked(
     use alloc::string::String;
     // A packed decimal requires at least 1 byte (1 digit nibble + 1 sign nibble).
     if bytes.is_empty() {
-        return Err(DFDLError::new(
-            DFDLErrorKind::Parse,
+        return Err(DFDLError::parse(
+            dfdl_types::ParseKind::InvalidPackedNibble,
             "Parse Error: Length in bits 0 out of range (Cannot decode empty packed decimal bytes)",
         ));
     }
@@ -365,14 +358,14 @@ pub fn decode_packed_decimal_checked(
         if idx.saturating_add(1) < len {
             // Non-final byte: both nibbles must encode decimal digits 0..=9.
             if high_nibble > 9 {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Parse,
+                return Err(DFDLError::parse(
+                    dfdl_types::ParseKind::InvalidPackedNibble,
                     "Invalid high nibble in packed decimal",
                 ));
             }
             if low_nibble > 9 {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Parse,
+                return Err(DFDLError::parse(
+                    dfdl_types::ParseKind::InvalidPackedNibble,
                     "Invalid low nibble in packed decimal",
                 ));
             }
@@ -384,8 +377,8 @@ pub fn decode_packed_decimal_checked(
         } else {
             // Final byte: high nibble is the least-significant digit; low nibble is the sign.
             if high_nibble > 9 {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Parse,
+                return Err(DFDLError::parse(
+                    dfdl_types::ParseKind::InvalidPackedNibble,
                     "Invalid high nibble in packed decimal sign byte",
                 ));
             }
@@ -454,8 +447,7 @@ pub fn decode_packed_decimal_with_signs(
         if let Some((p, n, u, z)) = parse_packed_sign_codes(Some(sc))? {
             // Check empty input before inspecting the trailing sign nibble directly.
             if bytes.is_empty() {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Parse,
+                return Err(DFDLError::parse(dfdl_types::ParseKind::InvalidPackedNibble,
                     "Parse Error: Length in bits 0 out of range (Cannot decode empty packed decimal bytes)",
                 ));
             }
@@ -473,8 +465,8 @@ pub fn decode_packed_decimal_with_signs(
             } else if last == p || last == u || (base_digits == "0" && last == z) {
                 (false, base_digits)
             } else {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Parse,
+                return Err(DFDLError::parse(
+                    dfdl_types::ParseKind::InvalidPackedNibble,
                     "Parse Error: Invalid sign nibble in packed decimal",
                 ));
             }
@@ -596,8 +588,7 @@ pub fn encode_bcd_digits(digits: &str, min_bytes: Option<usize>) -> DFDLResult<V
     if let Some(target_len) = min_bytes {
         // Reject values that cannot fit in the requested fixed byte width.
         if bytes.len() > target_len {
-            return Err(DFDLError::new(
-                DFDLErrorKind::Unparse,
+            return Err(DFDLError::unparse(dfdl_types::UnparseKind::ValueOutOfRange,
                 &alloc::format!(
                     "Unparse Error: Value {} ({} bytes in BCD) exceeds specified length of {} bytes",
                     digits,
@@ -692,8 +683,8 @@ pub fn encode_packed_decimal_with_signs(
     let is_zero = digits_str == "0";
     // Unsigned decimal elements cannot serialize non-zero negative magnitudes.
     if is_neg && !is_zero && !decimal_signed {
-        return Err(DFDLError::new(
-            DFDLErrorKind::Unparse,
+        return Err(DFDLError::unparse(
+            dfdl_types::UnparseKind::ValueOutOfRange,
             "Unparse Error: Negative value cannot be unparsed when dfdl:decimalSigned is 'no'",
         ));
     }
@@ -796,8 +787,7 @@ pub fn decode_ibm4690_packed_str(bytes: &[u8]) -> DFDLResult<(bool, alloc::strin
     use alloc::string::String;
     // Empty input has 0 bits and cannot contain any IBM 4690 digit nibbles.
     if bytes.is_empty() {
-        return Err(DFDLError::new(
-            DFDLErrorKind::Parse,
+        return Err(DFDLError::parse(dfdl_types::ParseKind::InsufficientData,
             "Parse Error: Length in bits 0 out of range (Insufficient binary data for IBM 4690 packed decimal)",
         ));
     }
@@ -814,16 +804,16 @@ pub fn decode_ibm4690_packed_str(bytes: &[u8]) -> DFDLResult<(bool, alloc::strin
             if nibble == 0x0F {
                 // Leading 0xF before digits/sign is IBM 4690 filler padding.
                 if saw_digits || is_negative {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::Parse,
+                    return Err(DFDLError::parse(
+                        dfdl_types::ParseKind::InvalidPackedNibble,
                         "Unexpected 0xF pad nibble after digits in IBM 4690 packed decimal",
                     ));
                 }
             } else if nibble == 0x0D {
                 // Leading 0xD denotes negative and may appear at most once before digits.
                 if saw_digits || is_negative {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::Parse,
+                    return Err(DFDLError::parse(
+                        dfdl_types::ParseKind::InvalidPackedNibble,
                         "Unexpected 0xD sign nibble in IBM 4690 packed decimal",
                     ));
                 }
@@ -834,8 +824,8 @@ pub fn decode_ibm4690_packed_str(bytes: &[u8]) -> DFDLResult<(bool, alloc::strin
                 digits.push(core::char::from_digit(u32::from(nibble), 10).unwrap_or('0'));
             } else {
                 // Nibbles 0xA, 0xB, 0xC, and 0xE are illegal in IBM 4690 packed format.
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Parse,
+                return Err(DFDLError::parse(
+                    dfdl_types::ParseKind::InvalidPackedNibble,
                     "Invalid nibble in IBM 4690 packed decimal",
                 ));
             }
@@ -844,8 +834,8 @@ pub fn decode_ibm4690_packed_str(bytes: &[u8]) -> DFDLResult<(bool, alloc::strin
 
     // DFDL §13.7.1.3 / T2-P0-5: All-0xF filler without any digit nibble is invalid.
     if !saw_digits {
-        return Err(DFDLError::new(
-            DFDLErrorKind::Parse,
+        return Err(DFDLError::parse(
+            dfdl_types::ParseKind::InvalidPackedNibble,
             "Parse Error: No digits found in IBM 4690 packed decimal",
         ));
     }

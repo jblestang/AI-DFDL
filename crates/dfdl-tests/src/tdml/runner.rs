@@ -240,7 +240,7 @@ impl TdmlRunner {
                 &tc.name,
                 suite_path,
                 UpstreamDefectKind::MissingFixture,
-                &DFDLError::new(DFDLErrorKind::SchemaDefinition, msg),
+                &DFDLError::sde(dfdl_core::SdeKind::InvalidPropertyValue, msg),
             ) {
                 report.add_xfailed();
             } else {
@@ -1285,8 +1285,7 @@ impl TdmlRunner {
             }
             if distinct_bos.len() > 1 {
                 // Reject ambiguous mixed-bitOrder documents with a SchemaDefinition error per TDML spec.
-                Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                Err(DFDLError::sde(dfdl_core::SdeKind::General,
                     "Error: Must specify bitOrder on document element when parts have a mixture of bit orders",
                 ))
             } else {
@@ -1647,8 +1646,8 @@ impl TdmlRunner {
             let root_term = schema.semantic_term(schema.root_element_id())?;
             match (&root_elem.name.namespace, &root_term.name.namespace) {
                 (Some(actual_ns), expected_ns) if expected_ns.as_ref() != Some(actual_ns) => {
-                    Some(DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
+                    Some(DFDLError::sde(
+                        dfdl_core::SdeKind::UnresolvedComponent,
                         &format!(
                             "Schema Definition Error: No global element {{{}}}{}",
                             actual_ns.as_str(),

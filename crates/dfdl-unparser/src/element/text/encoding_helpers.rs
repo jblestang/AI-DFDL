@@ -5,7 +5,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::UnparserEngine;
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::infoset::value::DfdlValue;
 use dfdl_sir::semantic::{SemanticSchema, SemanticTerm};
 use dfdl_sir::types::{TextJustification, Utf16Width};
@@ -46,8 +46,7 @@ pub(crate) fn check_unmappable_text(
     // substitutes the encoding's replacement character automatically.
     if policy_error {
         if let Some(ch) = dfdl_core::encoding::find_unmappable_char(text, eff_encoding) {
-            return Err(DFDLError::new(
-                DFDLErrorKind::Unparse,
+            return Err(DFDLError::unparse(dfdl_core::UnparseKind::EncodingError,
                 &alloc::format!(
                     "Unparse Error: UnmappableCharacterException: character '{}' (U+{:04X}) cannot be encoded in {}",
                     ch,
@@ -767,8 +766,7 @@ pub(super) fn sub_byte_pad_code(
     match dfdl_core::encoding::strict_sub_byte_code(pad_ch, eff_enc) {
         Some(c) => Ok(c),
         // Under `encodingErrorPolicy="error"`, unmappable pad characters abort unparsing.
-        None if encoding_error_policy_error => Err(DFDLError::new(
-            DFDLErrorKind::Unparse,
+        None if encoding_error_policy_error => Err(DFDLError::unparse(dfdl_core::UnparseKind::EncodingError,
             &alloc::format!(
                 "Unparse Error: UnmappableCharacterException: character '{}' (U+{:04X}) cannot be encoded in {}",
                 pad_ch,

@@ -43,7 +43,7 @@ extern crate alloc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_sir::types::TextTrimKind;
 
 /// Strips outer whitespace, commas, and a single leading currency/prefix symbol for
@@ -1636,8 +1636,8 @@ pub(crate) fn convert_big_radix_to_dec(digits: &str, base: u32) -> DFDLResult<St
     let mut dec_digits: Vec<u8> = alloc::vec![0];
     for ch in digits.chars() {
         let d = ch.to_digit(base).ok_or_else(|| {
-            DFDLError::new(
-                DFDLErrorKind::Parse,
+            DFDLError::parse(
+                dfdl_core::ParseKind::ConversionFailed,
                 &alloc::format!("Invalid digit '{}' for base {}", ch, base),
             )
         })?;

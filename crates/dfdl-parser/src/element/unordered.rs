@@ -96,7 +96,7 @@
 extern crate alloc;
 
 use super::super::{ParserEngine, ValidationMode};
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::infoset::InfosetBuilder;
 use dfdl_sir::semantic::{
     EffectFlags, SemanticSchema, SemanticTerm, SemanticTermKind, SequencePlan,
@@ -593,8 +593,8 @@ impl<'a> ParserEngine<'a> {
                                             "Tunable Limit Exceeded Error: maxOccursBounds limit of {} exceeded for element '{}'",
                                             bound, member_term.name.local_name
                                         );
-                                        return Err(DFDLError::new(
-                                            DFDLErrorKind::ImplementationLimit,
+                                        return Err(DFDLError::limit(
+                                            dfdl_core::LimitKind::ArrayOccurrences,
                                             &msg,
                                         ));
                                     }
@@ -608,8 +608,8 @@ impl<'a> ParserEngine<'a> {
                                         self.limits.max_array_occurrences,
                                         member_term.name.local_name
                                     );
-                                    return Err(DFDLError::new(
-                                        DFDLErrorKind::ImplementationLimit,
+                                    return Err(DFDLError::limit(
+                                        dfdl_core::LimitKind::ArrayOccurrences,
                                         &msg,
                                     ));
                                 }
@@ -771,8 +771,7 @@ impl<'a> ParserEngine<'a> {
                         && sep_pos != SeparatorPosition::Postfix
                         && self.peek_outer_in_scope_delimiter(outer_delims_len);
                     if !allow_outer_sep {
-                        return Err(DFDLError::new_static(
-                            DFDLErrorKind::Parse,
+                        return Err(DFDLError::parse_static(dfdl_core::ParseKind::SeparatorMismatch,
                             "Parse Error: Trailing separators found with trailingEmptyStrict separatorSuppressionPolicy",
                         ));
                     }
@@ -898,8 +897,7 @@ impl<'a> ParserEngine<'a> {
                             // Require `consumed_bits > 0` so a zero-width match does not falsely trigger
                             // a duplicate scalar error.
                             Ok(_) if consumed_bits > 0 => {
-                                return Err(DFDLError::new(
-                                    DFDLErrorKind::Parse,
+                                return Err(DFDLError::parse(dfdl_core::ParseKind::UnorderedScalarMultiplicity,
                                     &alloc::format!(
                                         "Parse Error: Scalar Element Error: Multiple instances detected for scalar element '{}'",
                                         member_term.name.local_name
@@ -950,8 +948,8 @@ impl<'a> ParserEngine<'a> {
                                     min_occurs
                                 );
                                 // Record validation diagnostic and track dropped count on overflow (`AUD-F20`).
-                                self.push_validation_error(DFDLError::new(
-                                    DFDLErrorKind::Validation,
+                                self.push_validation_error(DFDLError::validation(
+                                    dfdl_core::ValidationKind::MinOccurs,
                                     &msg,
                                 ));
                             }
@@ -961,7 +959,10 @@ impl<'a> ParserEngine<'a> {
                                 "Unordered sequence member '{}' failed to meet minOccurs constraint: parsed {} < minOccurs {}",
                                 member_term.name.local_name, parsed_cnt, min_occurs
                             );
-                            return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
+                            return Err(DFDLError::parse(
+                                dfdl_core::ParseKind::MinOccursViolation,
+                                &msg,
+                            ));
                         }
                     }
                     // When validation is active, also check whether `OccursCountKind::Parsed`
@@ -984,8 +985,8 @@ impl<'a> ParserEngine<'a> {
                                     max_occ
                                 );
                                 // Record validation diagnostic without aborting parse execution (`AUD-F20`).
-                                self.push_validation_error(DFDLError::new(
-                                    DFDLErrorKind::Validation,
+                                self.push_validation_error(DFDLError::validation(
+                                    dfdl_core::ValidationKind::MinOccurs,
                                     &msg,
                                 ));
                             }
@@ -1002,7 +1003,7 @@ impl<'a> ParserEngine<'a> {
                             "Parse Error: Required unordered sequence group member '{}' did not occur",
                             member_term.name.local_name
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
+                        return Err(DFDLError::parse(dfdl_core::ParseKind::General, &msg));
                     }
                 }
             }

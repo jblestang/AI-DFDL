@@ -108,7 +108,7 @@ use crate::types::{
     TextZonedSignStyle,
 };
 use dfdl_core::expr::properties::keys::PropertyKey;
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::error::{DFDLError, DFDLResult};
 
 use super::expr_plan::ExprOrigin;
 use super::framing::DelimiterKind;
@@ -375,7 +375,7 @@ impl SemanticSchema {
                 "Schema Definition Error: Property '{}' is not defined on this schema component",
                 prop_name
             );
-            DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg)
+            DFDLError::sde(dfdl_types::SdeKind::General, &msg)
         };
         // Format boolean flags as DFDL's canonical `"yes"` / `"no"` string tokens.
         let yes_no = |b: bool| Cow::Borrowed(if b { "yes" } else { "no" });

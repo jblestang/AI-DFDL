@@ -42,7 +42,7 @@ use alloc::string::String;
 use crate::ir::{
     BinaryCalendarRep, CalendarCheckPolicy, CalendarFirstDayOfWeek, DfdlProp, TextJustification,
 };
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::error::{DFDLError, DFDLResult};
 
 use super::super::entities::decode_pad_character;
 use super::super::keys::PropertyKey;
@@ -157,8 +157,8 @@ pub(super) fn resolve_calendar(
         "implicit" => None,
         // Reject unrecognized `calendarPatternKind` keywords.
         other => {
-            return Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde(
+                dfdl_types::SdeKind::InvalidCalendarConfig,
                 &alloc::format!(
                     "Schema Definition Error: Invalid calendarPatternKind property: {}",
                     other
@@ -175,8 +175,8 @@ pub(super) fn resolve_calendar(
             }
             // Explicit mode with an empty `calendarPattern=""` provides zero pattern letters.
             Some(_) => {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde_static(
+                    dfdl_types::SdeKind::InvalidCalendarConfig,
                     "Schema Definition Error: dfdl:calendarPattern contains no pattern letters",
                 ));
             }
@@ -225,8 +225,8 @@ pub(super) fn resolve_calendar(
         "bcd" => BinaryCalendarRep::Bcd,
         // Reject unknown binary calendar representation keywords.
         other => {
-            return Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde(
+                dfdl_types::SdeKind::InvalidCalendarConfig,
                 &alloc::format!(
                     "Schema Definition Error: Invalid binaryCalendarRep property: {}",
                     other
@@ -259,7 +259,10 @@ pub(super) fn resolve_calendar(
                     epoch_str
                 )
             };
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(
+                dfdl_types::SdeKind::InvalidCalendarConfig,
+                &msg,
+            ));
         }
     }
 
@@ -273,8 +276,7 @@ pub(super) fn resolve_calendar(
         "yes" => true,
         "no" => false,
         other => {
-            return Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde(dfdl_types::SdeKind::InvalidCalendarConfig,
                 &alloc::format!(
                     "Schema Definition Error: Invalid calendarObserveDST property '{}' (must be 'yes' or 'no')",
                     other
@@ -288,8 +290,8 @@ pub(super) fn resolve_calendar(
         "strict" => CalendarCheckPolicy::Strict,
         "lax" => CalendarCheckPolicy::Lax,
         other => {
-            return Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde(
+                dfdl_types::SdeKind::InvalidCalendarConfig,
                 &alloc::format!(
                     "Schema Definition Error: Invalid calendarCheckPolicy property: {}",
                     other
@@ -309,8 +311,8 @@ pub(super) fn resolve_calendar(
             "Saturday" => CalendarFirstDayOfWeek::Saturday,
             "Sunday" => CalendarFirstDayOfWeek::Sunday,
             other => {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde(
+                    dfdl_types::SdeKind::InvalidCalendarConfig,
                     &alloc::format!(
                         "Schema Definition Error: Invalid calendarFirstDayOfWeek property: {}",
                         other
@@ -332,8 +334,8 @@ pub(super) fn resolve_calendar(
         .ok()
         .filter(|v| (1..=7).contains(v))
         .ok_or_else(|| {
-            DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            DFDLError::sde(
+                dfdl_types::SdeKind::InvalidCalendarConfig,
                 &alloc::format!(
                     "Schema Definition Error: Invalid calendarDaysInFirstWeek '{}' (must be 1..=7)",
                     cdfw_raw
@@ -349,8 +351,8 @@ pub(super) fn resolve_calendar(
         .ok()
         .filter(|v| *v <= 99)
         .ok_or_else(|| {
-            DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            DFDLError::sde(
+                dfdl_types::SdeKind::InvalidCalendarConfig,
                 &alloc::format!(
                     "Schema Definition Error: Invalid calendarCenturyStart '{}' (must be 0..=99)",
                     ccs_raw

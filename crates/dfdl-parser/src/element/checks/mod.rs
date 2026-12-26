@@ -185,9 +185,7 @@ impl<'a> ParserEngine<'a> {
     ) -> DFDLResult<(DfdlValue, usize)> {
         // Every lowered simple element must carry a compiled `PhysicalCodecPlan` in the schema.
         let Some(codec) = self.schema.codec_plan(term.id) else {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::InternalInvariant,
-                "Internal Semantic IR invariant violation: missing PhysicalCodecPlan for simple element",
+            return Err(DFDLError::internal_invariant_static("Internal Semantic IR invariant violation: missing PhysicalCodecPlan for simple element",
             ));
         };
         // Unwrap `RepType` so length evaluation and wire decoding operate on the physical type's plan.
@@ -311,8 +309,10 @@ impl<'a> ParserEngine<'a> {
                         "Schema Definition Error: dfdl:lengthKind='pattern' requires ISO-8859-1 encoding for xs:hexBinary or representation='text' (DFDL-12-088R) on element '{}'",
                         target_name
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg)
-                        .with_element_context());
+                    return Err(
+                        DFDLError::sde(dfdl_core::SdeKind::InvalidPropertyValue, &msg)
+                            .with_element_context(),
+                    );
                 }
             }
             // Record the exact 0-based start bit of the value payload after prefix/alignment advancement.
@@ -512,8 +512,7 @@ impl<'a> ParserEngine<'a> {
                     == dfdl_core::io::traits::BitOrder::LeastSignificantBitFirst
                     && parsed_bo == ByteOrder::BigEndian
                 {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde_static(dfdl_core::SdeKind::RuntimeSde,
                         "Runtime Schema Definition Error: byteOrder 'bigEndian' is not allowed when bitOrder is 'leastSignificantBitFirst'",
                     ));
                 }
@@ -530,7 +529,7 @@ impl<'a> ParserEngine<'a> {
                             "Runtime Schema Definition Error: Unsupported encoding: {}",
                             dyn_encoding
                         );
-                        DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg)
+                        DFDLError::sde(dfdl_core::SdeKind::RuntimeSde, &msg)
                     })?;
                 // Sub-byte encodings (e.g. 5-bit/7-bit packed character sets) cannot be selected dynamically.
                 if parsed_kind.is_sub_byte() {
@@ -538,7 +537,7 @@ impl<'a> ParserEngine<'a> {
                         "Runtime Schema Definition Error: Only encodings with byte-sized code units can be computed via expressions. The encoding '{}' must be specified as a literal encoding name in the DFDL schema.",
                         dyn_encoding
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(dfdl_core::SdeKind::ExpressionSyntax, &msg));
                 }
                 overrides.encoding = Some(parsed_kind);
             }

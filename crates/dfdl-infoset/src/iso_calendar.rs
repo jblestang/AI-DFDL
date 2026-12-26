@@ -28,7 +28,7 @@ extern crate alloc;
 use alloc::string::String;
 
 use crate::simple_type::DfdlSimpleType;
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::error::{DFDLError, DFDLResult};
 
 /// Parsed XSD `xs:date` components extracted from a validated lexical representation.
 ///
@@ -728,8 +728,8 @@ fn parsed_datetime_to_wall_ms(
             .ok()
             .and_then(|d| d.parse::<i64>().ok())
             .ok_or_else(|| {
-                DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
+                DFDLError::sde_static(
+                    dfdl_types::SdeKind::InvalidCalendarConfig,
                     "Invalid millisecond fraction in xs:dateTime epoch",
                 )
             })?
@@ -740,8 +740,8 @@ fn parsed_datetime_to_wall_ms(
     // (so `-0001` becomes `0`, immediately preceding `0001`).
     let astro_year = if !allow_year_zero && date.year < 0 {
         date.year.checked_add(1).ok_or_else(|| {
-            DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            DFDLError::sde_static(
+                dfdl_types::SdeKind::InvalidCalendarConfig,
                 "Year overflow in xs:dateTime",
             )
         })?
@@ -750,8 +750,8 @@ fn parsed_datetime_to_wall_ms(
     };
     // Convert calendar date to checked days since `0001-01-01`.
     let days = checked_ymd_to_days(astro_year, date.month, date.day).ok_or_else(|| {
-        DFDLError::new_static(
-            DFDLErrorKind::SchemaDefinition,
+        DFDLError::sde_static(
+            dfdl_types::SdeKind::InvalidCalendarConfig,
             "Date overflow in xs:dateTime epoch",
         )
     })?;
@@ -762,8 +762,8 @@ fn parsed_datetime_to_wall_ms(
         .and_then(|sec| sec.checked_add(i64::from(time.minute).checked_mul(60)?))
         .and_then(|sec| sec.checked_add(i64::from(time.second)))
         .ok_or_else(|| {
-            DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            DFDLError::sde_static(
+                dfdl_types::SdeKind::InvalidCalendarConfig,
                 "Timestamp seconds overflow in xs:dateTime epoch",
             )
         })?;
@@ -772,8 +772,8 @@ fn parsed_datetime_to_wall_ms(
         .checked_mul(1_000)
         .and_then(|ms| ms.checked_add(frac_ms))
         .ok_or_else(|| {
-            DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            DFDLError::sde_static(
+                dfdl_types::SdeKind::InvalidCalendarConfig,
                 "Timestamp milliseconds overflow in xs:dateTime epoch",
             )
         })
@@ -788,7 +788,10 @@ fn parse_xs_date_time_wall_ms_with_policy(
     allow_year_zero: bool,
 ) -> DFDLResult<(i64, &str)> {
     let dt = parse_xsd_datetime_str(s, allow_year_zero).ok_or_else(|| {
-        DFDLError::new_static(DFDLErrorKind::SchemaDefinition, "Invalid xs:dateTime epoch")
+        DFDLError::sde_static(
+            dfdl_types::SdeKind::InvalidCalendarConfig,
+            "Invalid xs:dateTime epoch",
+        )
     })?;
     let total_ms = parsed_datetime_to_wall_ms(dt.date, dt.time, allow_year_zero)?;
     Ok((total_ms, dt.tz.unwrap_or("")))
@@ -940,8 +943,8 @@ pub fn calendar_to_utc_instant(s: &str, kind: DfdlSimpleType) -> Option<(i128, u
 /// Returns `DFDLErrorKind::ImplementationLimit` if allocating the output string fails.
 pub fn try_truncate_iso_datetime_to_millis(s: &str) -> DFDLResult<String> {
     let alloc_err = |_| {
-        DFDLError::new_static(
-            DFDLErrorKind::ImplementationLimit,
+        DFDLError::limit_static(
+            dfdl_types::LimitKind::OutOfMemory,
             "Out of memory truncating xs:dateTime",
         )
     };

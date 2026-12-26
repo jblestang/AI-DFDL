@@ -66,7 +66,7 @@ use dfdl_core::infoset::InfosetDocumentQueryExt;
 use dfdl_core::util::get_checked;
 use dfdl_infoset::state::ElementState;
 use dfdl_infoset::value::DfdlValue;
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::error::{DFDLError, DFDLResult};
 
 /// Extracts the ISO-8601 / XML Schema timezone suffix from a lexical calendar string.
 ///
@@ -142,8 +142,7 @@ pub(super) fn parse_length_units(units: &str) -> DFDLResult<&'static str> {
         "bits" => Ok("bits"),
         "bytes" => Ok("bytes"),
         "characters" => Ok("characters"),
-        _ => Err(DFDLError::new(
-            DFDLErrorKind::SchemaDefinition,
+        _ => Err(DFDLError::sde(dfdl_types::SdeKind::ExpressionSyntax,
             &format!(
                 "Schema Definition Error: Invalid units '{}'; expected 'bits', 'bytes', or 'characters'",
                 units
@@ -201,8 +200,8 @@ fn eval_dfdl_property(args: &[DfdlValue], ctx: &ExprContext) -> DFDLResult<DfdlV
     const MAX_PROPERTY_EVAL_DEPTH: usize = 16;
     // Reject wrong-arity direct calls even if invoked bypassing `arity()`.
     if args.len() != 1 {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::SchemaDefinition,
+        return Err(DFDLError::sde_static(
+            dfdl_types::SdeKind::ExpressionSyntax,
             "Schema Definition Error: dfdl:property requires 1 argument",
         ));
     }
@@ -210,8 +209,8 @@ fn eval_dfdl_property(args: &[DfdlValue], ctx: &ExprContext) -> DFDLResult<DfdlV
     let prop_name = match get_checked(args, 0)? {
         DfdlValue::String(s) => s.as_str(),
         _ => {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(
+                dfdl_types::SdeKind::ExpressionSyntax,
                 "Schema Definition Error: dfdl:property argument must be xs:string",
             ));
         }
@@ -223,8 +222,8 @@ fn eval_dfdl_property(args: &[DfdlValue], ctx: &ExprContext) -> DFDLResult<DfdlV
     while let Some(frame) = cur {
         active_depth = active_depth.saturating_add(1);
         if frame.name == prop_name || active_depth >= MAX_PROPERTY_EVAL_DEPTH {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(
+                dfdl_types::SdeKind::CircularReference,
                 "Schema Definition Error: Circular dfdl:property reference",
             ));
         }
@@ -303,8 +302,8 @@ fn eval_dfdl_property(args: &[DfdlValue], ctx: &ExprContext) -> DFDLResult<DfdlV
         }
     }
     // Neither a compiled schema term nor test property context was available.
-    Err(DFDLError::new_static(
-        DFDLErrorKind::SchemaDefinition,
+    Err(DFDLError::sde_static(
+        dfdl_types::SdeKind::ExpressionSyntax,
         "Schema Definition Error: No schema component properties in scope for dfdl:property",
     ))
 }
@@ -524,8 +523,8 @@ pub(super) fn eval(
             "valueLength" | "contentLength" => {
                 // Defensive arity check in case `eval` is invoked directly without `arity()` gating.
                 if args.len() != 2 {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde(
+                        dfdl_types::SdeKind::ExpressionSyntax,
                         &alloc::format!(
                         "Schema Definition Error: dfdl:{} requires 2 arguments (node, lengthUnits)",
                         name.local_name
@@ -536,8 +535,8 @@ pub(super) fn eval(
                 let val = get_checked(args, 0)?;
                 let units = format!("{}", get_checked(args, 1)?);
                 let _unit_kind = parse_length_units(&units)?;
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde(
+                    dfdl_types::SdeKind::ExpressionSyntax,
                     &format!(
                         "Schema Definition Error: expected a path expression for dfdl:{}, got {}",
                         name.local_name,
@@ -550,8 +549,8 @@ pub(super) fn eval(
             "decodeDFDLEntities" => {
                 let arg = get_checked(args, 0)?;
                 let DfdlValue::String(s) = arg else {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::TypeError,
+                    return Err(DFDLError::type_error_static(
+                        dfdl_types::TypeErrorKind::ArityMismatch,
                         "Type Error: dfdl:decodeDFDLEntities argument must be xs:string",
                     ));
                 };
@@ -568,14 +567,14 @@ pub(super) fn eval(
                 const MAX_ENCODED_ENTITY_BYTES: usize = 16 * 1024 * 1024;
                 let arg = get_checked(args, 0)?;
                 let DfdlValue::String(s) = arg else {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::TypeError,
+                    return Err(DFDLError::type_error_static(
+                        dfdl_types::TypeErrorKind::ArityMismatch,
                         "Type Error: dfdl:encodeDFDLEntities argument must be xs:string",
                     ));
                 };
                 if s.len() > MAX_ENCODED_ENTITY_BYTES {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::ImplementationLimit,
+                    return Err(DFDLError::limit_static(
+                        dfdl_types::LimitKind::ExpressionWork,
                         "Implementation Limit: dfdl:encodeDFDLEntities input exceeds 16 MiB",
                     ));
                 }
@@ -590,8 +589,7 @@ pub(super) fn eval(
             "checkConstraints" => {
                 // Match `lib.rs:1374`: 1-arg scalar non-path calls are SDEs (`AUD-F20`).
                 if !args.is_empty() {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde_static(dfdl_types::SdeKind::InvalidFacetRestriction,
                         "Schema Definition Error: dfdl:checkConstraints argument must be a path expression",
                     ));
                 }
@@ -620,7 +618,7 @@ pub(super) fn eval(
                     "Expression Evaluation Error: Self referencing element '{}' does not have a value",
                     elem_name
                 );
-                    return Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg)
+                    return Err(DFDLError::expr(dfdl_types::ExprKind::General, &msg)
                         .with_code(dfdl_types::error::DFDLErrorCode::NodeHasNoValue)
                         .into_suspension_retryable());
                 };
@@ -654,8 +652,7 @@ pub(super) fn eval(
             "occursIndex" => {
                 // DFDL §18.5.3 forbids calling `dfdl:occursIndex()` outside an array context.
                 if !ctx.in_array_context {
-                    return Err(DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde_static(dfdl_types::SdeKind::ExpressionSyntax,
                     "Schema Definition Error: dfdl:occursIndex() cannot be called outside an array",
                 ));
                 }
@@ -680,7 +677,7 @@ pub(super) fn eval(
                     a1.type_name(),
                     a2.type_name()
                 );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(dfdl_types::SdeKind::ExpressionSyntax, &msg));
                 }
                 // Delegate comparisons to `operators::eval_cmp` so cross-type numeric promotion
                 // (e.g., `Int` vs `Decimal` vs `Double`) matches standard DFDL comparison rules.
@@ -716,8 +713,8 @@ pub(super) fn eval(
             "containsDFDLEntities" => {
                 let arg = get_checked(args, 0)?;
                 let DfdlValue::String(s) = arg else {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::TypeError,
+                    return Err(DFDLError::type_error_static(
+                        dfdl_types::TypeErrorKind::ArityMismatch,
                         "Type Error: dfdl:containsDFDLEntities argument must be xs:string",
                     ));
                 };
@@ -833,8 +830,8 @@ pub(super) fn eval(
             "testBit" => {
                 // Defensive arity check when `eval` is called outside `arity()` pre-validation.
                 if args.len() != 2 {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde_static(
+                        dfdl_types::SdeKind::ExpressionSyntax,
                         "Schema Definition Error: dfdl:testBit requires 2 arguments",
                     ));
                 }
@@ -856,8 +853,7 @@ pub(super) fn eval(
                 // `xs:integer` / `xs:decimal` values without fractional points parse as `i128`.
                 DfdlValue::Decimal(s) if !s.trim().contains('.') => {
                     s.trim().parse::<i128>().map_err(|_| {
-                        DFDLError::new(
-                            DFDLErrorKind::SchemaDefinition,
+                        DFDLError::sde(dfdl_types::SdeKind::ExpressionSyntax,
                             &format!(
                                 "Schema Definition Error: dfdl:testBit argument 1 '{}' must be an integer",
                                 s
@@ -867,8 +863,7 @@ pub(super) fn eval(
                 }
                 // Non-integer types (`String`, `Float`, `Double`, fractional `Decimal`, etc.) are SDEs.
                 other => {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde(dfdl_types::SdeKind::IncompatiblePropertyForType,
                         &format!(
                             "Schema Definition Error: dfdl:testBit argument 1 must be an integer, got {}",
                             other.simple_type().display_name()
@@ -880,8 +875,7 @@ pub(super) fn eval(
                 let byte_u8 = if (0..=255).contains(&data_i128) {
                     data_i128 as u8
                 } else {
-                    return Err(DFDLError::new(
-                    proc_kind,
+                    return Err(DFDLError::from_class(dfdl_types::ErrorClass::default_for(proc_kind),
                     &format!(
                         "{}: dfdl:testBit argument 1 value {} is out of unsignedByte range (0..=255)",
                         proc_pfx, data_i128
@@ -906,15 +900,14 @@ pub(super) fn eval(
                     _ => pos_arg.as_i128(),
                 }
                 .ok_or_else(|| {
-                    DFDLError::new_static(
-                        DFDLErrorKind::SchemaDefinition,
+                    DFDLError::sde_static(
+                        dfdl_types::SdeKind::IncompatiblePropertyForType,
                         "Schema Definition Error: dfdl:testBit $bitPos must be an integer",
                     )
                 })?;
                 // Enforce 1-based single-byte bit position bounds `[1..=8]`.
                 if !(1..=8).contains(&pos) {
-                    return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde(dfdl_types::SdeKind::InvalidPropertyRange,
                     &format!(
                         "Schema Definition Error: dfdl:testBit $bitPos must be between 1 and 8 (inclusive). Was {}",
                         pos
@@ -931,8 +924,8 @@ pub(super) fn eval(
             "setBits" => {
                 // Defensive arity check when `eval` is called outside `arity()` pre-validation.
                 if args.len() != 8 {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde_static(
+                        dfdl_types::SdeKind::ExpressionSyntax,
                         "Schema Definition Error: dfdl:setBits requires 8 arguments",
                     ));
                 }
@@ -955,24 +948,22 @@ pub(super) fn eval(
                     // Integral `Decimal` strings without `'.'` are parsed as `i128`.
                     DfdlValue::Decimal(s) if !s.trim().contains('.') => {
                         s.trim().parse::<i128>().map_err(|_| {
-                            DFDLError::new_static(
-                                DFDLErrorKind::SchemaDefinition,
+                            DFDLError::sde_static(dfdl_types::SdeKind::ExpressionSyntax,
                                 "Schema Definition Error: dfdl:setBits bit argument must be an integer",
                             )
                         })?
                     }
                     // Reject non-integer arguments as a schema definition error.
                     _ => {
-                        return Err(DFDLError::new_static(
-                            DFDLErrorKind::SchemaDefinition,
+                        return Err(DFDLError::sde_static(dfdl_types::SdeKind::ExpressionSyntax,
                             "Schema Definition Error: dfdl:setBits bit argument must be an integer",
                         ));
                     }
                 };
                     // Enforce `{0, 1}` domain per bit argument (diagnostics report 1-based bit index).
                     if b != 0 && b != 1 {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::SchemaDefinition,
+                        return Err(DFDLError::sde(
+                            dfdl_types::SdeKind::ExpressionSyntax,
                             &format!(
                             "Schema Definition Error: dfdl:setBits bit {} must be 0 or 1, got {}",
                             idx.saturating_add(1),

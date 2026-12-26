@@ -85,7 +85,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::infoset::value::DfdlValue;
 use dfdl_core::types::QName;
 use dfdl_hir::builder::SchemaBuilder;
@@ -266,8 +266,7 @@ impl SchemaCompiler<'_> {
                 .get_property("outputValueCalc")
                 .is_some()
         {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(dfdl_core::SdeKind::NonScopingProperty,
                 "Schema Definition Error: inputValueCalc/outputValueCalc is not allowed in dfdl:format",
             ));
         }
@@ -297,7 +296,7 @@ impl SchemaCompiler<'_> {
                         "Schema Definition Error: Non-scoping property '{}' is not allowed in {}",
                         prop, where_lbl
                     );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        return Err(DFDLError::sde(dfdl_core::SdeKind::NonScopingProperty, &msg));
                     }
                 }
                 Ok(())
@@ -310,8 +309,7 @@ impl SchemaCompiler<'_> {
             if fmt.get_property("inputValueCalc").is_some()
                 || fmt.get_property("outputValueCalc").is_some()
             {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde_static(dfdl_core::SdeKind::NonScopingProperty,
                     "Schema Definition Error: inputValueCalc/outputValueCalc is not allowed in dfdl:format",
                 ));
             }
@@ -342,8 +340,7 @@ impl SchemaCompiler<'_> {
             if doc_fmt.get_property("inputValueCalc").is_some()
                 || doc_fmt.get_property("outputValueCalc").is_some()
             {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde_static(dfdl_core::SdeKind::NonScopingProperty,
                     "Schema Definition Error: inputValueCalc/outputValueCalc is not allowed in dfdl:format",
                 ));
             }
@@ -644,7 +641,7 @@ impl SchemaCompiler<'_> {
                     "Schema Definition Error: Invalid DFDL expression '{}' in defaultValue of variable '{}': {}",
                     def_str, var_def.name.local_name, e
                 );
-                DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg)
+                DFDLError::sde(dfdl_core::SdeKind::ExpressionSyntax, &msg)
             })?;
             // Mark `var_idx` as active on the DFS stack before descending into dependencies.
             visiting.push(var_idx);
@@ -657,7 +654,7 @@ impl SchemaCompiler<'_> {
                         "Schema Definition Error: Undefined variable '{}' referenced in defaultValue of variable '{}'",
                         dep.local_name, var_def.name.local_name
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(dfdl_core::SdeKind::UndefinedVariable, &msg));
                 };
                 if let Some(fail) = inspect_var_dep(dep_idx, schema, visiting, done)? {
                     return Ok(Some(fail));
@@ -781,8 +778,8 @@ impl SchemaCompiler<'_> {
                                             "Runtime Schema Definition Error: Variable '{}' has no value. It was not set, and has no default value.",
                                             unset_name
                                         );
-                                        return Err(DFDLError::new(
-                                            DFDLErrorKind::SchemaDefinition,
+                                        return Err(DFDLError::sde(
+                                            dfdl_core::SdeKind::RuntimeSde,
                                             &msg,
                                         ));
                                     }
@@ -792,8 +789,8 @@ impl SchemaCompiler<'_> {
                                             "Runtime Schema Definition Error: Variable ${} is part of a circular definition.",
                                             var_def.name.local_name
                                         );
-                                        return Err(DFDLError::new(
-                                            DFDLErrorKind::SchemaDefinition,
+                                        return Err(DFDLError::sde(
+                                            dfdl_core::SdeKind::CircularReference,
                                             &msg,
                                         ));
                                     }
@@ -805,7 +802,7 @@ impl SchemaCompiler<'_> {
                                 def_str,
                                 var_def.var_type
                             );
-                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                            return Err(DFDLError::sde(dfdl_core::SdeKind::General, &msg));
                         }
                         // Unclosed `{` expression delimiter in `defaultValue`.
                         dfdl_core::expr::PropertySyntax::UnterminatedExpression(u) => {
@@ -819,7 +816,7 @@ impl SchemaCompiler<'_> {
                                 def_str,
                                 var_def.var_type
                             );
-                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                            return Err(DFDLError::sde(dfdl_core::SdeKind::General, &msg));
                         }
                     }
                 }
@@ -967,7 +964,10 @@ impl SchemaCompiler<'_> {
                                 "Schema Definition Error: Attribute '{}' is not allowed to appear in element 'xs:choice'",
                                 bad_attr
                             );
-                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                            return Err(DFDLError::sde(
+                                dfdl_core::SdeKind::InvalidPropertyValue,
+                                &msg,
+                            ));
                         }
                     }
                     // When global elements exist but none match the requested explicit root,
@@ -978,7 +978,10 @@ impl SchemaCompiler<'_> {
                             "Schema Definition Error: No global element found matching root '{}'",
                             r_name
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        return Err(DFDLError::sde(
+                            dfdl_core::SdeKind::UnresolvedComponent,
+                            &msg,
+                        ));
                     }
                     // Distinguish no-namespace schemas with zero global elements when an
                     // explicit root name was supplied.
@@ -987,13 +990,16 @@ impl SchemaCompiler<'_> {
                             "Schema Definition Error: Root element '{}' not found in no namespace (No top-level element found in XSD schema)",
                             clean_r
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        return Err(DFDLError::sde(
+                            dfdl_core::SdeKind::UnresolvedComponent,
+                            &msg,
+                        ));
                     }
                 }
                 // Fallback diagnostic when no global elements exist in a namespaced schema
                 // or no `target_root` was provided.
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde_static(
+                    dfdl_core::SdeKind::UnresolvedComponent,
                     "Schema Definition Error: No top-level element found in XSD schema",
                 ));
             }
@@ -1011,7 +1017,10 @@ impl SchemaCompiler<'_> {
                 .iter()
                 .find(|(name, _, _)| reachable.iter().any(|r| r == name))
             {
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, msg));
+                return Err(DFDLError::sde(
+                    dfdl_core::SdeKind::InvalidPropertyValue,
+                    msg,
+                ));
             }
             // Otherwise report non-format duplicates unconditionally, or format duplicates
             // when compiling the entire schema without a specific `target_root`.
@@ -1020,7 +1029,10 @@ impl SchemaCompiler<'_> {
                 .iter()
                 .find(|(_, _, is_fmt)| !is_fmt || target_root.is_none())
             {
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, msg));
+                return Err(DFDLError::sde(
+                    dfdl_core::SdeKind::InvalidPropertyValue,
+                    msg,
+                ));
             }
         }
 
@@ -1035,8 +1047,7 @@ impl SchemaCompiler<'_> {
                 .get_property("choiceBranchKeyRanges")
                 .is_some()
         {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidPropertyValue,
                 "Schema Definition Error: choiceBranchKey or choiceBranchKeyRanges cannot be defined on a global element declaration",
             ));
         }
@@ -1246,7 +1257,10 @@ impl SchemaCompiler<'_> {
                                         mterm.name.local_name
                                     )
                                 };
-                                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                                return Err(DFDLError::sde(
+                                    dfdl_core::SdeKind::InvalidPropertyValue,
+                                    &msg,
+                                ));
                             }
                         }
                     }
@@ -1309,7 +1323,7 @@ impl SchemaCompiler<'_> {
                     "Schema Definition Warning Escalated Error: appinfoDFDLSourceWrong: The xs:appinfo source attribute is '{}', but should be 'http://www.ogf.org/dfdl/'",
                     src
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(dfdl_core::SdeKind::General, &msg));
             }
             // Otherwise record the non-fatal warning for caller inspection.
             warnings.push(alloc::format!(
@@ -1321,8 +1335,7 @@ impl SchemaCompiler<'_> {
         if props.meta().appinfo_missing_source_warning {
             // Escalate missing-source warning when strict warning escalation is enabled.
             if self.escalate_warnings {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidPropertyValue,
                     "Schema Definition Warning Escalated Error: Schema Definition Warning: xs:appinfo without source attribute",
                 ));
             }

@@ -43,7 +43,7 @@ extern crate alloc;
 use alloc::vec::Vec;
 
 use dfdl_infoset::{DfdlSimpleType, DfdlValue};
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::error::{DFDLError, DFDLResult};
 
 /// Returns the canonical diagnostic type name for a runtime `DfdlValue` variant.
 ///
@@ -221,7 +221,7 @@ pub fn validate_expression_result_coercion(raw: &DfdlValue, st: &DfdlSimpleType)
         "Schema Definition Error: The expression result type '{}' must be manually cast to '{}' when allowExpressionResultCoercion is false",
         raw_name, target_name
     );
-    Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg))
+    Err(DFDLError::sde(dfdl_types::SdeKind::ExpressionSyntax, &msg))
 }
 
 /// Constructs a `DFDLErrorKind::Parse` error tagged with `ValueOutOfRange`.
@@ -243,7 +243,7 @@ pub fn validate_expression_result_coercion(raw: &DfdlValue, st: &DfdlSimpleType)
 /// - [DFDL 1.0 §2](https://daffodil.apache.org/docs/dfdl/#_Toc62570045) — Processing Errors
 #[inline]
 fn out_of_range_parse(msg: &str) -> DFDLError {
-    DFDLError::new(DFDLErrorKind::Parse, msg)
+    DFDLError::parse(dfdl_types::ParseKind::ValueOutOfRange, msg)
         .with_code(dfdl_types::error::DFDLErrorCode::ValueOutOfRange)
 }
 
@@ -294,8 +294,8 @@ fn parse_hex_binary_str(
         }
         Ok(DfdlValue::HexBinary(bytes))
     } else {
-        Err(DFDLError::new(
-            DFDLErrorKind::Parse,
+        Err(DFDLError::parse(
+            dfdl_types::ParseKind::ConversionFailed,
             &alloc::format!(
                 "Parse Error: Cannot convert '{}' to xs:hexBinary",
                 raw_for_err
@@ -333,8 +333,8 @@ fn check_positive_integer_facet(
     is_non_pos: bool,
 ) -> DFDLResult<()> {
     if is_positive_int && is_non_pos {
-        return Err(DFDLError::new(
-            DFDLErrorKind::Parse,
+        return Err(DFDLError::parse(
+            dfdl_types::ParseKind::ConversionFailed,
             &alloc::format!(
                 "Parse Error: Cannot convert '{}' to PositiveInteger",
                 raw_for_err
@@ -414,8 +414,8 @@ fn range_parse_err(raw_for_err: &dyn core::fmt::Display, st: &DfdlSimpleType) ->
 ///
 /// - [DFDL 1.0 §5.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570059) — Type Compatibility
 fn cannot_convert_err(raw_for_err: &dyn core::fmt::Display, st: &DfdlSimpleType) -> DFDLError {
-    DFDLError::new(
-        DFDLErrorKind::Parse,
+    DFDLError::parse(
+        dfdl_types::ParseKind::ConversionFailed,
         &alloc::format!(
             "Parse Error: Cannot convert '{}' to {}",
             raw_for_err,
@@ -464,8 +464,8 @@ fn coerce_ivc_from_primitive_int(
         DfdlSimpleType::Boolean => match val_num {
             1 => Ok(DfdlValue::Boolean(true)),
             0 => Ok(DfdlValue::Boolean(false)),
-            _ => Err(DFDLError::new(
-                DFDLErrorKind::Parse,
+            _ => Err(DFDLError::parse(
+                dfdl_types::ParseKind::InvalidBooleanLexical,
                 &alloc::format!("Parse Error: Cannot convert '{}' to xs:boolean", raw_val),
             )),
         },
@@ -514,8 +514,8 @@ fn coerce_ivc_from_primitive_int(
         DfdlSimpleType::NonNegativeInteger => {
             // Reject negative inputs before checking the optional positive-integer facet.
             if val_num < 0 || is_neg {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Parse,
+                return Err(DFDLError::parse(
+                    dfdl_types::ParseKind::ConversionFailed,
                     &alloc::format!(
                         "Parse Error: Cannot convert '{}' to NonNegativeInteger",
                         val_num
@@ -627,8 +627,8 @@ fn coerce_ivc_from_decimal_str(
         // NonNegativeInteger allows `"-0.5"` (truncates to `"0"`), rejects `<= -1`, and checks `> 0` if positive.
         DfdlSimpleType::NonNegativeInteger => {
             if normalized_trunc.starts_with('-') {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Parse,
+                return Err(DFDLError::parse(
+                    dfdl_types::ParseKind::ConversionFailed,
                     &alloc::format!(
                         "Parse Error: Cannot convert '{}' to NonNegativeInteger",
                         clean
@@ -804,8 +804,8 @@ fn coerce_ivc_from_string(
         DfdlSimpleType::Date => {
             // Reject invalid calendar field ranges (e.g. month 13) before wrapping.
             if !dfdl_infoset::value::is_valid_xsd_date(clean) {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Parse,
+                return Err(DFDLError::parse(
+                    dfdl_types::ParseKind::InvalidCalendarValue,
                     &alloc::format!(
                         "Parse Error: Failed to parse xs:date from text: '{}'",
                         clean
@@ -819,8 +819,8 @@ fn coerce_ivc_from_string(
         DfdlSimpleType::Time => {
             // Reject invalid time components (hours > 24, minutes > 59, etc.).
             if !dfdl_infoset::value::is_valid_xsd_time(clean) {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Parse,
+                return Err(DFDLError::parse(
+                    dfdl_types::ParseKind::InvalidCalendarValue,
                     &alloc::format!(
                         "Parse Error: Failed to parse xs:time from text: '{}'",
                         clean
@@ -834,8 +834,8 @@ fn coerce_ivc_from_string(
         DfdlSimpleType::DateTime => {
             // Validate combined date + 'T' + time + optional timezone lexical grammar.
             if !dfdl_infoset::value::is_valid_xsd_datetime(clean) {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Parse,
+                return Err(DFDLError::parse(
+                    dfdl_types::ParseKind::InvalidCalendarValue,
                     &alloc::format!(
                         "Parse Error: Failed to parse xs:dateTime from text: '{}'",
                         clean
@@ -849,8 +849,8 @@ fn coerce_ivc_from_string(
         // Arbitrary-precision decimal: reject scientific exponents and canonicalize leading zeros.
         DfdlSimpleType::Decimal => {
             if !is_valid_decimal_lexical(clean, false) {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Parse,
+                return Err(DFDLError::parse(
+                    dfdl_types::ParseKind::InvalidCalendarValue,
                     &alloc::format!("Parse Error: Cannot convert '{}' to xs:decimal", clean),
                 ));
             }
@@ -860,8 +860,8 @@ fn coerce_ivc_from_string(
         // (fractional digits are rejected) plus optional `xs:positiveInteger` facet check.
         DfdlSimpleType::Integer => {
             if !is_valid_integer_lexical(clean) {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Parse,
+                return Err(DFDLError::parse(
+                    dfdl_types::ParseKind::ConversionFailed,
                     &alloc::format!("Parse Error: Cannot convert '{}' to xs:integer", clean),
                 ));
             }
@@ -877,8 +877,8 @@ fn coerce_ivc_from_string(
         // and enforces the `xs:positiveInteger` (`> 0`) facet when `is_positive_int` is set.
         DfdlSimpleType::NonNegativeInteger => {
             if !is_valid_integer_lexical(clean) {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Parse,
+                return Err(DFDLError::parse(
+                    dfdl_types::ParseKind::ConversionFailed,
                     &alloc::format!(
                         "Parse Error: Cannot convert '{}' to NonNegativeInteger",
                         clean
@@ -887,8 +887,8 @@ fn coerce_ivc_from_string(
             }
             let canon = canonicalize_integer_lexical(clean);
             if canon.starts_with('-') {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Parse,
+                return Err(DFDLError::parse(
+                    dfdl_types::ParseKind::ConversionFailed,
                     &alloc::format!(
                         "Parse Error: Cannot convert '{}' to NonNegativeInteger",
                         clean
@@ -909,8 +909,8 @@ fn coerce_ivc_from_string(
             // W3C XSD xs:boolean lexical space admits only lowercase "true"/"false" and "1"/"0".
             "true" | "1" => Ok(DfdlValue::Boolean(true)),
             "false" | "0" => Ok(DfdlValue::Boolean(false)),
-            _ => Err(DFDLError::new(
-                DFDLErrorKind::Parse,
+            _ => Err(DFDLError::parse(
+                dfdl_types::ParseKind::InvalidBooleanLexical,
                 &alloc::format!("Parse Error: Cannot convert '{}' to xs:boolean", raw_val),
             )),
         },
@@ -1011,8 +1011,8 @@ pub fn coerce_and_validate_ivc_value_with_positive(
         (DfdlSimpleType::Decimal, DfdlValue::Double(v)) => {
             // XSD xs:decimal has no NaN or infinity representations.
             if !v.is_finite() {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Parse,
+                return Err(DFDLError::parse(
+                    dfdl_types::ParseKind::ValueOutOfRange,
                     &alloc::format!("Parse Error: Cannot convert '{}' to xs:decimal", v),
                 ));
             }
@@ -1026,8 +1026,8 @@ pub fn coerce_and_validate_ivc_value_with_positive(
         (DfdlSimpleType::Decimal, DfdlValue::Float(f)) => {
             // XSD xs:decimal has no NaN or infinity representations.
             if !f.is_finite() {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Parse,
+                return Err(DFDLError::parse(
+                    dfdl_types::ParseKind::ConversionFailed,
                     &alloc::format!("Parse Error: Cannot convert '{}' to xs:decimal", f),
                 ));
             }
@@ -1053,8 +1053,8 @@ pub fn coerce_and_validate_ivc_value_with_positive(
         }
         (DfdlSimpleType::NonNegativeInteger, DfdlValue::Long(v)) => {
             if *v < 0 {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Parse,
+                return Err(DFDLError::parse(
+                    dfdl_types::ParseKind::ConversionFailed,
                     &alloc::format!("Parse Error: Cannot convert '{}' to NonNegativeInteger", v),
                 ));
             }
@@ -1065,8 +1065,8 @@ pub fn coerce_and_validate_ivc_value_with_positive(
         }
         (DfdlSimpleType::NonNegativeInteger, DfdlValue::Int(v)) => {
             if *v < 0 {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Parse,
+                return Err(DFDLError::parse(
+                    dfdl_types::ParseKind::ConversionFailed,
                     &alloc::format!("Parse Error: Cannot convert '{}' to NonNegativeInteger", v),
                 ));
             }
@@ -1256,14 +1256,14 @@ fn coerce_float_to_integer_decimal(
     // Truncate fractional bits toward zero in no_std environments.
     let t = dfdl_infoset::value::trunc_f64_no_std(v);
     if st == DfdlSimpleType::NonNegativeInteger && t < 0.0 {
-        return Err(DFDLError::new(
-            DFDLErrorKind::Parse,
+        return Err(DFDLError::parse(
+            dfdl_types::ParseKind::ValueOutOfRange,
             &alloc::format!("Parse Error: Cannot convert '{}' to NonNegativeInteger", v),
         ));
     }
     if is_positive_int && t <= 0.0 {
-        return Err(DFDLError::new(
-            DFDLErrorKind::Parse,
+        return Err(DFDLError::parse(
+            dfdl_types::ParseKind::ConversionFailed,
             &alloc::format!("Parse Error: Cannot convert '{}' to PositiveInteger", v),
         ));
     }
@@ -1541,8 +1541,8 @@ pub fn implicit_binary_nil_bytes_core(
 /// - [DFDL 1.0 §18.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570222) — Expression Evaluation
 pub fn coerce_length_expr_value(val: &DfdlValue) -> DFDLResult<usize> {
     let make_err = |detail: &str| {
-        DFDLError::new(
-            DFDLErrorKind::SchemaDefinition,
+        DFDLError::sde(
+            dfdl_types::SdeKind::ExpressionSyntax,
             &alloc::format!("Runtime Schema Definition Error: {}", detail),
         )
     };

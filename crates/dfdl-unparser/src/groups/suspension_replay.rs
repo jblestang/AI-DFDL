@@ -105,7 +105,7 @@
 extern crate alloc;
 use alloc::vec::Vec;
 
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::infoset::tree::InfosetElement;
 use dfdl_core::infoset::value::DfdlValue;
 use dfdl_core::io::bitstream::BitWriter;
@@ -1862,8 +1862,8 @@ impl<'a> UnparserEngine<'a> {
     ) -> DFDLResult<()> {
         // Charge one step directly against the live engine-global suspension replay budget (`AUD-16`).
         if self.suspension_replay_budget == 0 {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::ImplementationLimit,
+            return Err(DFDLError::limit_static(
+                dfdl_core::LimitKind::NestingDepth,
                 "Implementation Limit: unparser suspension replay budget exceeded",
             ));
         }
@@ -2050,8 +2050,7 @@ impl<'a> UnparserEngine<'a> {
         if any_width_mismatch {
             // Guard against unbounded recursive replay across nested dynamic-length chains.
             if replay_depth >= max_replays {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::Unparse,
+                return Err(DFDLError::unparse_static(dfdl_core::UnparseKind::ValueOutOfRange,
                     match mode {
                         ReplayMode::Unordered => {
                             "Unparse Error: Exceeded maximum suspension replay passes in unordered sequence"
@@ -2085,8 +2084,8 @@ impl<'a> UnparserEngine<'a> {
                 for _fp_iter in 0..max_replays {
                     // Charge every fixed-point iteration directly against the live engine-global budget (`AUD-16`).
                     if self.suspension_replay_budget == 0 {
-                        return Err(DFDLError::new_static(
-                            DFDLErrorKind::ImplementationLimit,
+                        return Err(DFDLError::limit_static(
+                            dfdl_core::LimitKind::SuspensionReplays,
                             "Implementation Limit: unparser suspension replay budget exceeded",
                         ));
                     }
@@ -2313,8 +2312,7 @@ impl<'a> UnparserEngine<'a> {
                     last_seg0_var_snapshot = snapshot_var_values(post_vmap.as_ref());
                 }
                 // Exhausted `max_replays` iterations without reaching a fixed point.
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::Unparse,
+                return Err(DFDLError::unparse_static(dfdl_core::UnparseKind::General,
                     match mode {
                         ReplayMode::Unordered => {
                             "Unparse Error: Variable-width suspended unordered outputValueCalc did not converge to a fixed point"
@@ -2409,8 +2407,7 @@ impl<'a> UnparserEngine<'a> {
             if let Some(err) = last_err {
                 return err.into_suspension_retryable();
             }
-            return DFDLError::new_static(
-                DFDLErrorKind::Unparse,
+            return DFDLError::unparse_static(dfdl_core::UnparseKind::General,
                 match mode {
                     ReplayMode::Unordered => {
                         "Unparse Error: Suspended unordered element awaits enclosing sequence sibling"
@@ -2433,11 +2430,10 @@ impl<'a> UnparserEngine<'a> {
                 },
                 err.message.as_str()
             );
-            return DFDLError::new(DFDLErrorKind::Unparse, &msg);
+            return DFDLError::unparse(dfdl_core::UnparseKind::DeadlockedSuspension, &msg);
         }
         // Fallback deadlock error when no concrete `last_err` was captured.
-        DFDLError::new_static(
-            DFDLErrorKind::Unparse,
+        DFDLError::unparse_static(dfdl_core::UnparseKind::DeadlockedSuspension,
             match mode {
                 ReplayMode::Unordered => {
                     "Unparse Error: Unresolvable suspension deadlock in unordered sequence"

@@ -50,7 +50,7 @@ extern crate alloc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::infoset::events::{InfosetEvent, InfosetEventSink};
 use dfdl_core::infoset::{DfdlValue, InfosetBuilder, InfosetDocument};
 use dfdl_core::io::bitstream::BitReader;
@@ -225,7 +225,7 @@ pub(crate) fn preserve_fatal_or_parse(
     if err.is_fatal() {
         err
     } else {
-        DFDLError::new(DFDLErrorKind::Parse, &build_msg(&err))
+        DFDLError::parse(dfdl_core::ParseKind::InputSourceError, &build_msg(&err))
     }
 }
 
@@ -473,7 +473,7 @@ pub(crate) fn check_eof_leftover<B: ByteSource + ?Sized>(
             dump_preview
         )
     };
-    Err(DFDLError::new(DFDLErrorKind::Parse, &msg))
+    Err(DFDLError::parse(dfdl_core::ParseKind::LeftoverData, &msg))
 }
 
 impl<'a> ParserEngine<'a> {
@@ -1320,7 +1320,11 @@ impl<'a> ParserEngine<'a> {
                 if let Some(pos) = s.rfind("(at byte ") {
                     let prefix = s.get(..pos).unwrap_or(s);
                     let updated = alloc::format!("{}{}", prefix, suffix);
-                    *err = DFDLError::new(DFDLErrorKind::Validation, &updated);
+                    let prev = core::mem::replace(
+                        err,
+                        DFDLError::validation_static(dfdl_core::ValidationKind::General, ""),
+                    );
+                    *err = prev.wrap_message(updated);
                 }
             }
         }
@@ -1435,8 +1439,8 @@ impl<'a> ParserEngine<'a> {
         self.recursion_depth = self.recursion_depth.saturating_add(1);
         if !self.limits.check_nesting(self.recursion_depth) {
             self.recursion_depth = self.recursion_depth.saturating_sub(1);
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::ImplementationLimit,
+            return Err(DFDLError::limit_static(
+                dfdl_core::LimitKind::NestingDepth,
                 "Implementation Limit: maximum term nesting depth exceeded",
             ));
         }
@@ -1543,8 +1547,7 @@ impl<'a> ParserEngine<'a> {
                     == dfdl_core::io::traits::BitOrder::LeastSignificantBitFirst
                     && parsed_bo == dfdl_core::io::traits::ByteOrder::BigEndian
                 {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde_static(dfdl_core::SdeKind::RuntimeSde,
                         "Runtime Schema Definition Error: byteOrder 'bigEndian' is not allowed when bitOrder is 'leastSignificantBitFirst'",
                     ));
                 }
@@ -1559,7 +1562,7 @@ impl<'a> ParserEngine<'a> {
                         "Runtime Schema Definition Error: Unsupported encoding: {}",
                         dyn_encoding
                     );
-                    DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg)
+                    DFDLError::sde(dfdl_core::SdeKind::RuntimeSde, &msg)
                 })?;
             // DFDL §11.2: sub-byte encodings cannot be computed at runtime via expressions.
             if parsed_kind.is_sub_byte() {
@@ -1567,7 +1570,7 @@ impl<'a> ParserEngine<'a> {
                     "Runtime Schema Definition Error: Only encodings with byte-sized code units can be computed via expressions. The encoding '{}' must be specified as a literal encoding name in the DFDL schema.",
                     dyn_encoding
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(dfdl_core::SdeKind::ExpressionSyntax, &msg));
             }
             self.delim_scope.encoding = parsed_kind;
             self.dynamic_overrides.encoding = Some(parsed_kind);
@@ -1864,24 +1867,22 @@ impl<'a> ParserEngine<'a> {
         let msg = alloc::format!("{}", e);
         let src_opt = self.schema.source_name();
         match (line_opt, src_opt) {
-            (Some(line), Some(src)) => DFDLError::new(
-                e.kind,
-                &alloc::format!(
-                    "{} in {} (Location line {} in {})",
-                    msg,
-                    stmt_name,
-                    line,
-                    src
-                ),
-            ),
-            (Some(line), None) => DFDLError::new(
-                e.kind,
-                &alloc::format!("{} in {} (Location line {})", msg, stmt_name, line),
-            ),
-            (None, Some(src)) => DFDLError::new(
-                e.kind,
-                &alloc::format!("{} in {} (in {})", msg, stmt_name, src),
-            ),
+            (Some(line), Some(src)) => e.wrap_message(alloc::format!(
+                "{} in {} (Location line {} in {})",
+                msg,
+                stmt_name,
+                line,
+                src
+            )),
+            (Some(line), None) => e.wrap_message(alloc::format!(
+                "{} in {} (Location line {})",
+                msg,
+                stmt_name,
+                line
+            )),
+            (None, Some(src)) => {
+                e.wrap_message(alloc::format!("{} in {} (in {})", msg, stmt_name, src))
+            }
             (None, None) => e,
         }
     }
@@ -2271,8 +2272,7 @@ impl<'a> ParserEngine<'a> {
         id: NodeId,
     ) -> DFDLResult<dfdl_sir::semantic::FramingPlan> {
         self.schema.framing_plan(id).copied().ok_or_else(|| {
-            DFDLError::new_static(
-                DFDLErrorKind::InternalInvariant,
+            DFDLError::internal_invariant_static(
                 "Internal Semantic IR invariant violation: missing FramingPlan for term",
             )
         })
@@ -2297,8 +2297,7 @@ impl<'a> ParserEngine<'a> {
         id: NodeId,
     ) -> DFDLResult<&dfdl_sir::semantic::OccurrencePlan> {
         self.schema.occurrence_plan(id).ok_or_else(|| {
-            DFDLError::new_static(
-                DFDLErrorKind::InternalInvariant,
+            DFDLError::internal_invariant_static(
                 "Internal Semantic IR invariant violation: missing OccurrencePlan for element",
             )
         })
@@ -2323,9 +2322,7 @@ impl<'a> ParserEngine<'a> {
         id: NodeId,
     ) -> DFDLResult<&dfdl_sir::semantic::CompiledValidationPlan> {
         self.schema.validation_plan(id).ok_or_else(|| {
-            DFDLError::new_static(
-                DFDLErrorKind::InternalInvariant,
-                "Internal Semantic IR invariant violation: missing CompiledValidationPlan for element",
+            DFDLError::internal_invariant_static("Internal Semantic IR invariant violation: missing CompiledValidationPlan for element",
             )
         })
     }
@@ -2349,8 +2346,7 @@ impl<'a> ParserEngine<'a> {
         id: NodeId,
     ) -> DFDLResult<&dfdl_sir::semantic::StatementPlan> {
         self.schema.statement_plan(id).ok_or_else(|| {
-            DFDLError::new_static(
-                DFDLErrorKind::InternalInvariant,
+            DFDLError::internal_invariant_static(
                 "Internal Semantic IR invariant violation: missing StatementPlan for term",
             )
         })
@@ -2440,13 +2436,12 @@ impl<'a> ParserEngine<'a> {
     ) -> DFDLResult<()> {
         let term = self.schema.semantic_term(id).ok_or_else(|| {
             if self.schema.has_term_slot(id) {
-                DFDLError::new_static(
-                    DFDLErrorKind::InternalInvariant,
+                DFDLError::internal_invariant_static(
                     "Internal Semantic IR invariant violation: missing SemanticTerm for term",
                 )
             } else {
-                DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
+                DFDLError::sde_static(
+                    dfdl_core::SdeKind::InvalidPropertyValue,
                     "Term NodeId missing from compiled schema graph",
                 )
             }

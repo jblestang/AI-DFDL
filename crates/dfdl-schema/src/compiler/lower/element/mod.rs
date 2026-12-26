@@ -61,7 +61,7 @@ mod type_resolution;
 /// Pre-resolution and post-resolution static Schema Definition validations for elements.
 pub(in crate::compiler::lower) mod validation;
 
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::infoset::value::DfdlSimpleType;
 use dfdl_hir::builder::SchemaBuilder;
 use dfdl_hir::ir::{CompiledElement, CompiledType, TermKind};
@@ -169,8 +169,7 @@ impl SchemaCompiler<'_> {
     ) -> DFDLResult<NodeId> {
         // Hard depth cap prevents stack overflow on deeply nested anonymous or mixed chains.
         if depth >= 128 {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(dfdl_core::SdeKind::CircularReference,
                 "Schema Definition Error: Maximum schema nesting depth exceeded (possible circular reference)",
             ));
         }
@@ -184,10 +183,8 @@ impl SchemaCompiler<'_> {
                 if msg.contains(&elem.name.local_name) {
                     e
                 } else {
-                    DFDLError::new(
-                        e.kind,
-                        &alloc::format!("{} on element '{}'", msg, elem.name.local_name),
-                    )
+                    let msg = alloc::format!("{} on element '{}'", msg, elem.name.local_name);
+                    e.wrap_message(msg)
                 }
             })?;
         // Drain resolution warnings into the builder before entering type lowering.
@@ -211,8 +208,8 @@ impl SchemaCompiler<'_> {
         };
         if let Some(ref key) = elem_ref_key {
             if rec_state.active_element_refs.contains(key) {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde(
+                    dfdl_core::SdeKind::CircularReference,
                     &alloc::format!(
                         "Schema Definition Error: Circular element reference detected for '{}'",
                         key.1
@@ -293,10 +290,8 @@ impl SchemaCompiler<'_> {
                     if msg.contains(&elem.name.local_name) {
                         e
                     } else {
-                        DFDLError::new(
-                            e.kind,
-                            &alloc::format!("{} on element '{}'", msg, elem.name.local_name),
-                        )
+                        let msg = alloc::format!("{} on element '{}'", msg, elem.name.local_name);
+                        e.wrap_message(msg)
                     }
                 })?;
 

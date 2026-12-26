@@ -26,7 +26,7 @@
 //! - [XPath 2.0](https://www.w3.org/TR/xpath20/) (Expression syntax and type semantics)
 //! - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/) (Built-in simple datatypes)
 
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::expr::PropertyKey;
 use dfdl_core::infoset::value::DfdlSimpleType;
 use dfdl_hir::ir::CompiledType;
@@ -110,7 +110,10 @@ impl SchemaCompiler<'_> {
                     expr_trimmed,
                     elem.name.local_name
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(
+                    dfdl_core::SdeKind::InvalidFacetRestriction,
+                    &msg,
+                ));
             }
         }
 
@@ -122,7 +125,10 @@ impl SchemaCompiler<'_> {
                 "Schema Definition Error: dfdl:inputValueCalc cannot be used alongside XSD default or fixed on element '{}'",
                 elem.name.local_name
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(
+                dfdl_core::SdeKind::InvalidPropertyValue,
+                &msg,
+            ));
         }
 
         // Check 3: Validate expression framing, XPath syntax, and static result type hints for
@@ -139,13 +145,12 @@ impl SchemaCompiler<'_> {
                         "Schema Definition Error: Value '{}' of property 'dfdl:{}' on element '{}' must be a DFDL expression enclosed in braces '{{...}}'",
                         trimmed, calc_prop_name, elem.name.local_name
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(dfdl_core::SdeKind::ExpressionSyntax, &msg));
                 };
                 // Parse the stripped inner expression text into an `ExprAst` to catch syntax errors at compile time.
                 let ast = dfdl_core::expr::parse_expr(inner).map_err(|e| {
                     // Wrap parser diagnostics as a `SchemaDefinition` error identifying property and element.
-                    DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
+                    DFDLError::sde(dfdl_core::SdeKind::ExpressionSyntax,
                         &alloc::format!(
                             "Schema Definition Error: Invalid / Unable to parse expression '{}' in dfdl:{} on element '{}': {}",
                             trimmed, calc_prop_name, elem.name.local_name, e
@@ -249,7 +254,7 @@ impl SchemaCompiler<'_> {
                                 "Schema Definition Error: Expression result type String must be manually cast to Boolean on element '{}'",
                                 elem.name.local_name
                             );
-                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                            return Err(DFDLError::sde(dfdl_core::SdeKind::ExpressionSyntax, &msg));
                         }
                         // Reject implicit `Int -> String` coercion when coercion is disabled.
                         Some(ExprResultHint::Int)
@@ -259,7 +264,7 @@ impl SchemaCompiler<'_> {
                                 "Schema Definition Error: Expression result type Int must be manually cast to String on element '{}'",
                                 elem.name.local_name
                             );
-                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                            return Err(DFDLError::sde(dfdl_core::SdeKind::ExpressionSyntax, &msg));
                         }
                         // Unconditionally reject implicit `Double -> integer` narrowing regardless of coercion settings,
                         // preventing silent fractional truncation across all signed and unsigned integer simple types.
@@ -280,7 +285,10 @@ impl SchemaCompiler<'_> {
                                 "Schema Definition Error: Expression result type Double must be manually cast to Int on element '{}'",
                                 elem.name.local_name
                             );
-                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                            return Err(DFDLError::sde(
+                                dfdl_core::SdeKind::IncompatiblePropertyForType,
+                                &msg,
+                            ));
                         }
                         // Reject narrowing `Double -> Float` coercion when coercion is disabled.
                         Some(ExprResultHint::Double)
@@ -290,7 +298,10 @@ impl SchemaCompiler<'_> {
                                 "Schema Definition Error: Expression result type Double must be manually cast to Float on element '{}'",
                                 elem.name.local_name
                             );
-                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                            return Err(DFDLError::sde(
+                                dfdl_core::SdeKind::IncompatiblePropertyForType,
+                                &msg,
+                            ));
                         }
                         // Compatible types or expressions without a static hint pass pre-resolution validation.
                         _ => {}
@@ -322,7 +333,10 @@ impl SchemaCompiler<'_> {
                     "Schema Definition Error: {} cannot be defined on complexType elements.",
                     calc_prop
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(
+                    dfdl_core::SdeKind::InvalidPropertyValue,
+                    &msg,
+                ));
             }
             // Reject array elements (`maxOccurs != 1` or `unbounded`), preserving OVC/IVC-specific messages.
             if is_array {
@@ -337,7 +351,10 @@ impl SchemaCompiler<'_> {
                         calc_prop
                     )
                 };
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(
+                    dfdl_core::SdeKind::InvalidPropertyValue,
+                    &msg,
+                ));
             }
             // Reject optional elements (`minOccurs="0"`), preserving OVC/IVC-specific messages.
             if is_optional {
@@ -352,7 +369,10 @@ impl SchemaCompiler<'_> {
                         calc_prop
                     )
                 };
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(
+                    dfdl_core::SdeKind::InvalidPropertyValue,
+                    &msg,
+                ));
             }
         }
 

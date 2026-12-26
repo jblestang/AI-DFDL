@@ -168,7 +168,7 @@ pub(super) fn eval_fn_call_with_resolved(
         if !(min_args..=max_args).contains(&args.len()) {
             let display = format_fn_display_name(name, ns);
             let msg = format_arity_error(&display, min_args, max_args);
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(dfdl_types::SdeKind::ExpressionSyntax, &msg));
         }
     }
 
@@ -196,7 +196,10 @@ pub(super) fn eval_fn_call_with_resolved(
                     "Schema Definition Error: Extension function '{}' is disallowed when disallow_extensions is enabled",
                     name.local_name
                 );
-                Some(Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg)))
+                Some(Err(DFDLError::sde(
+                    dfdl_types::SdeKind::DisallowedExtension,
+                    &msg,
+                )))
             } else {
                 dfdlx::eval(&call, args, ctx)
             }
@@ -218,5 +221,5 @@ pub(super) fn eval_fn_call_with_resolved(
         "Schema Definition Error: Unsupported function: {}",
         func_name
     );
-    Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg))
+    Err(DFDLError::sde(dfdl_types::SdeKind::ExpressionSyntax, &msg))
 }

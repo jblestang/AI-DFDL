@@ -3,7 +3,7 @@
 extern crate alloc;
 use alloc::string::String;
 use alloc::vec::Vec;
-use dfdl_types::error::{DFDLError, DFDLErrorKind};
+use dfdl_types::error::DFDLError;
 
 use super::*;
 
@@ -27,8 +27,8 @@ use super::*;
 /// - [DFDL 1.0 §13.6.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570167)
 #[inline]
 pub(super) fn sde_invalid(pat: &str, detail: &str) -> DFDLError {
-    DFDLError::new(
-        DFDLErrorKind::SchemaDefinition,
+    DFDLError::sde(
+        dfdl_types::SdeKind::InvalidNumberPattern,
         &alloc::format!(
             "Schema Definition Error: Invalid textNumberPattern '{}': {}",
             pat,

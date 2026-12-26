@@ -123,7 +123,7 @@
 extern crate alloc;
 use alloc::vec::Vec;
 
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::infoset::state::ElementState;
 use dfdl_core::infoset::tree::{InfosetElement, InfosetNode};
 use dfdl_sir::semantic::{DelimiterKind, EffectFlags};
@@ -1076,7 +1076,10 @@ impl<'a> UnparserEngine<'a> {
                         "Unparse Error: Required unordered element '{}' (minOccurs={}) has only {} occurrence(s)",
                         m_term.name.clark_notation(), min_occ, cnt
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::Unparse, &msg));
+                    return Err(DFDLError::unparse(
+                        dfdl_core::UnparseKind::MinOccursViolation,
+                        &msg,
+                    ));
                 }
                 // Synthesize missing occurrences in `[cnt..target_min)` for non-expression count kinds.
                 // `OccursCountKind::Expression` never synthesizes missing occurrences even when `0 < cnt < target_min`.
@@ -1442,7 +1445,7 @@ impl<'a> UnparserEngine<'a> {
                             // Bounded push ignores capacity overflow in `validation_errors`.
                             let _ = dfdl_core::util::try_push(
                                 &mut self.diagnostics.errors,
-                                DFDLError::new(DFDLErrorKind::Validation, &msg),
+                                DFDLError::validation(dfdl_core::ValidationKind::MinOccurs, &msg),
                             );
                         }
                         // Record non-fatal validation error if count exceeds finite `maxOccurs`.
@@ -1455,7 +1458,10 @@ impl<'a> UnparserEngine<'a> {
                                 // Bounded push ignores capacity overflow in `validation_errors`.
                                 let _ = dfdl_core::util::try_push(
                                     &mut self.diagnostics.errors,
-                                    DFDLError::new(DFDLErrorKind::Validation, &msg),
+                                    DFDLError::validation(
+                                        dfdl_core::ValidationKind::MinOccurs,
+                                        &msg,
+                                    ),
                                 );
                             }
                         }
@@ -1469,7 +1475,10 @@ impl<'a> UnparserEngine<'a> {
                             "Unparse Error: Element '{}' occurrence count {} exceeds maxOccurs {}",
                             m_term.name.clark_notation(), cnt, max
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::Unparse, &msg));
+                        return Err(DFDLError::unparse(
+                            dfdl_core::UnparseKind::ValueOutOfRange,
+                            &msg,
+                        ));
                     }
                 }
             } else if self.validation_mode != dfdl_core::kernel::ValidationMode::Off {
@@ -1485,7 +1494,7 @@ impl<'a> UnparserEngine<'a> {
                     // Bounded push ignores capacity overflow in `validation_errors`.
                     let _ = dfdl_core::util::try_push(
                         &mut self.diagnostics.errors,
-                        DFDLError::new(DFDLErrorKind::Validation, &msg),
+                        DFDLError::validation(dfdl_core::ValidationKind::MinOccurs, &msg),
                     );
                 }
                 if let Some(max) = m_term.max_occurs() {
@@ -1498,7 +1507,7 @@ impl<'a> UnparserEngine<'a> {
                         // Bounded push ignores capacity overflow in `validation_errors`.
                         let _ = dfdl_core::util::try_push(
                             &mut self.diagnostics.errors,
-                            DFDLError::new(DFDLErrorKind::Validation, &msg),
+                            DFDLError::validation(dfdl_core::ValidationKind::MinOccurs, &msg),
                         );
                     }
                 }

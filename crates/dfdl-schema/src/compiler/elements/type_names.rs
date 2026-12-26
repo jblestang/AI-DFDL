@@ -5,7 +5,7 @@ use crate::annotation::is_dfdlx_ns;
 use crate::xsd_ast::XsdType;
 use alloc::string::String;
 use alloc::vec::Vec;
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::infoset::value::DfdlSimpleType;
 use dfdl_core::types::QName;
 use dfdl_hir::properties::PropertyStore;
@@ -318,8 +318,8 @@ pub(crate) fn parse_and_validate_enumeration_rep_attributes(
         // Range specifications consist of `[low, high]` pairs, so token count must be even.
         if !tokens.len().is_multiple_of(2) {
             // An odd number of tokens leaves an unpaired lower bound.
-            return Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde(
+                dfdl_core::SdeKind::EmptyNonEmptyStringLiteral,
                 "Schema Definition Error: dfdlx:repValueRanges must have an even number of values",
             ));
         }
@@ -331,23 +331,20 @@ pub(crate) fn parse_and_validate_enumeration_rep_attributes(
             };
             // Parse lower bound as signed 64-bit integer.
             let low: i64 = c0.parse().map_err(|_| {
-                DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                DFDLError::sde(dfdl_core::SdeKind::General,
                     "Schema Definition Error: Could not parse value in dfdlx:repValueRanges as integer",
                 )
             })?;
             // Parse upper bound as signed 64-bit integer.
             let high: i64 = c1.parse().map_err(|_| {
-                DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                DFDLError::sde(dfdl_core::SdeKind::General,
                     "Schema Definition Error: Could not parse value in dfdlx:repValueRanges as integer",
                 )
             })?;
             // Closed interval must be non-empty (`low <= high`).
             if low > high {
                 // Inverted intervals such as `"10 5"` are invalid per DFDLX repValueRanges semantics.
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidPropertyValue,
                     "Schema Definition Error: In dfdlx:repValueRanges, low value must be less than or equal to high value",
                 ));
             }
@@ -364,7 +361,10 @@ pub(crate) fn parse_and_validate_enumeration_rep_attributes(
                                 "Schema Definition Error: Overlapping dfdlx:repValueRanges '{}' and dfdlx:repValues '{}'",
                                 range_str, raw
                             );
-                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                            return Err(DFDLError::sde(
+                                dfdl_core::SdeKind::InvalidPropertyValue,
+                                &msg,
+                            ));
                         }
                     }
                     // Closed-interval overlap check against `[el, eh]`: `low <= eh && high >= el`.
@@ -375,7 +375,7 @@ pub(crate) fn parse_and_validate_enumeration_rep_attributes(
                                 "Schema Definition Error: Overlapping dfdlx:repValueRanges '{}' and dfdlx:repValueRanges '{}'",
                                 range_str, raw
                             );
-                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                            return Err(DFDLError::sde(dfdl_core::SdeKind::General, &msg));
                         }
                     }
                 }
@@ -404,8 +404,8 @@ pub(crate) fn parse_and_validate_enumeration_rep_attributes(
             has_token = true;
             // Parse discrete representation value as signed 64-bit integer.
             let v: i64 = tok.parse().map_err(|_| {
-                DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                DFDLError::sde(
+                    dfdl_core::SdeKind::EmptyNonEmptyStringLiteral,
                     "Schema Definition Error: Could not parse value in dfdlx:repValues as integer",
                 )
             })?;
@@ -420,7 +420,10 @@ pub(crate) fn parse_and_validate_enumeration_rep_attributes(
                                 "Schema Definition Error: Overlapping dfdlx:repValues '{}' and dfdlx:repValues '{}'",
                                 tok, raw
                             );
-                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                            return Err(DFDLError::sde(
+                                dfdl_core::SdeKind::InvalidPropertyValue,
+                                &msg,
+                            ));
                         }
                     }
                     // Containment check against an earlier closed `[el, eh]` interval.
@@ -431,7 +434,10 @@ pub(crate) fn parse_and_validate_enumeration_rep_attributes(
                                 "Schema Definition Error: Overlapping dfdlx:repValueRanges '{}' and dfdlx:repValues '{}'",
                                 raw, tok
                             );
-                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                            return Err(DFDLError::sde(
+                                dfdl_core::SdeKind::InvalidPropertyValue,
+                                &msg,
+                            ));
                         }
                     }
                 }
@@ -445,8 +451,7 @@ pub(crate) fn parse_and_validate_enumeration_rep_attributes(
         // Empty `dfdlx:repValues=""` violates DFDL's NonEmptyList requirement.
         if !has_token {
             // Whitespace-only or empty `repValues` attribute is rejected even when no integer parse failed.
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(dfdl_core::SdeKind::EmptyNonEmptyStringLiteral,
                 "Schema Definition Error: '' is not a valid value for 'NonEmptyListofDFDLStringLiteralOrNonEmptyListOfInteger'",
             ));
         }

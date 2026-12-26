@@ -48,7 +48,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::types::QName;
 use dfdl_hir::properties::PropertyStore;
 use dfdl_xml::{XmlEvent, XmlReader};
@@ -159,39 +159,37 @@ impl SchemaCompiler<'_> {
         if local == "include" {
             // `<xs:include>` shares the enclosing targetNamespace and must never specify `namespace`.
             if ns_opt.is_some() {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde_static(
+                    dfdl_core::SdeKind::InvalidAnnotationPlacement,
                     "Schema Definition Error: Attribute 'namespace' is not allowed on xs:include",
                 ));
             }
             // `<xs:include>` has no meaning without a non-empty `schemaLocation` target.
             if location_opt.is_none_or(|l| l.trim().is_empty()) {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde_static(
+                    dfdl_core::SdeKind::InvalidAnnotationPlacement,
                     "Schema Definition Error: xs:include requires a 'schemaLocation' attribute",
                 ));
             }
         } else if let Some(ns_val) = ns_opt {
             // `<xs:import namespace="...">` must name a non-empty namespace distinct from parent TNS.
             if ns_val.trim().is_empty() {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde_static(
+                    dfdl_core::SdeKind::InvalidPropertyValue,
                     "Schema Definition Error: xs:import 'namespace' attribute cannot be empty",
                 ));
             }
             // Importing the enclosing schema's own `targetNamespace` is invalid in W3C XSD §4.2.2;
             // schemas in the same namespace must be combined via `<xs:include>`.
             if Some(ns_val) == schema.target_namespace.as_deref() {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidPropertyValue,
                     "Schema Definition Error: xs:import cannot specify the enclosing schema's own targetNamespace; use xs:include instead",
                 ));
             }
         } else if schema.target_namespace.is_none() {
             // Omitting `namespace` on `<xs:import>` imports a no-namespace schema, which is
             // illegal when the enclosing schema itself has no targetNamespace (`xs:include` must be used).
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidPropertyValue,
                 "Schema Definition Error: xs:import without namespace is not allowed in a no-namespace schema; use xs:include",
             ));
         }
@@ -266,7 +264,7 @@ impl SchemaCompiler<'_> {
                             next_total,
                             self.max_schema_bytes
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::ImplementationLimit, &msg));
+                        return Err(DFDLError::limit(dfdl_core::LimitKind::SchemaBytes, &msg));
                     }
                     **total_schema_bytes = next_total;
                     // Warn on Daffodil classpath-relative `org/apache/daffodil/xsd/...` locations
@@ -303,12 +301,11 @@ impl SchemaCompiler<'_> {
                                     ns_opt, actual_ns
                                 ),
                             };
-                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                            return Err(DFDLError::sde(dfdl_core::SdeKind::General, &msg));
                         }
                         // Defensive re-check in case `ns_opt` was resolved or validated out-of-band.
                         if ns_opt.is_some() && ns_opt == schema.target_namespace.as_deref() {
-                            return Err(DFDLError::new_static(
-                                DFDLErrorKind::SchemaDefinition,
+                            return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidPropertyValue,
                                 "Schema Definition Error: xs:import cannot specify the enclosing schema's own targetNamespace; use xs:include instead",
                             ));
                         }
@@ -385,10 +382,9 @@ impl SchemaCompiler<'_> {
                             if err_str.contains(loc_filename) {
                                 return Err(err);
                             }
-                            return Err(DFDLError::new(
-                                err.kind,
-                                &alloc::format!("{} at location '{}'", err_str, resolved_loc),
-                            ));
+                            let wrapped =
+                                alloc::format!("{} at location '{}'", err_str, resolved_loc);
+                            return Err(err.wrap_message(wrapped));
                         }
                     };
                     // Also ignore parsed non-DFDL schemas that declare no DFDL formats, variables,
@@ -434,7 +430,7 @@ impl SchemaCompiler<'_> {
                             "Schema Definition Error: Included schema targetNamespace {:?} does not match enclosing schema targetNamespace {:?}",
                             imported_schema.target_namespace, schema.target_namespace
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        return Err(DFDLError::sde(dfdl_core::SdeKind::General, &msg));
                     } else if local == "include"
                         && schema.target_namespace.is_some()
                         && imported_schema.target_namespace.is_none()
@@ -456,7 +452,10 @@ impl SchemaCompiler<'_> {
                         "Schema Definition Error: Failed to include schema at Include Location '{}'",
                         resolved_loc
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(
+                        dfdl_core::SdeKind::InvalidPropertyValue,
+                        &msg,
+                    ));
                 } else if !is_builtin_unfetched_import(ns_opt, location) {
                     // Unresolved `<xs:import>` is fatal unless the target is a built-in runtime
                     // namespace (Daffodil layers, XML 1998, or Daffodil extension namespace).
@@ -465,7 +464,7 @@ impl SchemaCompiler<'_> {
                         "Schema Definition Error: Failed to import schema at location '{}'",
                         resolved_loc
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(dfdl_core::SdeKind::General, &msg));
                 }
             }
         }

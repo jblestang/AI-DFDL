@@ -29,7 +29,7 @@
 extern crate alloc;
 use alloc::vec::Vec;
 
-use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use crate::error::{DFDLError, DFDLResult};
 use crate::infoset::events::{InfosetEvent, InfosetEventSink};
 use crate::infoset::state::ElementState;
 use crate::infoset::DfdlValue;
@@ -560,8 +560,8 @@ impl InfosetBuilder {
             .limits
             .check_infoset_nodes(self.doc.total_nodes.saturating_add(1))
         {
-            return Err(DFDLError::new(
-                DFDLErrorKind::ImplementationLimit,
+            return Err(DFDLError::limit(
+                crate::LimitKind::InfosetNodes,
                 "Infoset node count limit exceeded",
             ));
         }
@@ -891,16 +891,16 @@ impl InfosetBuilder {
             InfosetEvent::StartElement { name, is_nil } => {
                 // Reject opening a second root element once a root has already been closed (`AUD-H15`).
                 if self.stack.is_empty() && self.doc.root.is_some() {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::Parse,
+                    return Err(DFDLError::parse_static(
+                        crate::ParseKind::NilMismatch,
                         "Unexpected second root element in InfosetDocument",
                     ));
                 }
                 // Enforce 1-based nesting depth limit before pushing the new open container.
                 let current_depth = self.stack.len().saturating_add(1);
                 if !self.limits.check_nesting(current_depth) {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::ImplementationLimit,
+                    return Err(DFDLError::limit(
+                        crate::LimitKind::NestingDepth,
                         "Infoset nesting depth limit exceeded",
                     ));
                 }
@@ -959,21 +959,25 @@ impl InfosetBuilder {
     /// does not match `expected_name`, or propagates `try_add_child` allocation errors.
     pub fn end_element(&mut self, expected_name: &QName) -> DFDLResult<()> {
         // Validate top element QName before popping so errors preserve `stack` and `total_nodes` (`AUD-H15`).
-        let top = self
-            .stack
-            .last()
-            .ok_or_else(|| DFDLError::new(DFDLErrorKind::Parse, "Unexpected EndElement event"))?;
+        let top = self.stack.last().ok_or_else(|| {
+            DFDLError::parse(
+                crate::ParseKind::InputSourceError,
+                "Unexpected EndElement event",
+            )
+        })?;
         if &top.name != expected_name {
-            return Err(DFDLError::new(
-                DFDLErrorKind::Parse,
+            return Err(DFDLError::parse(
+                crate::ParseKind::InputSourceError,
                 "Mismatched EndElement event QName",
             ));
         }
 
-        let elem = self
-            .stack
-            .pop()
-            .ok_or_else(|| DFDLError::new(DFDLErrorKind::Parse, "Unexpected EndElement event"))?;
+        let elem = self.stack.pop().ok_or_else(|| {
+            DFDLError::parse(
+                crate::ParseKind::InputSourceError,
+                "Unexpected EndElement event",
+            )
+        })?;
 
         if let Some(parent) = self.stack.last_mut() {
             // Attach closed complex element to its enclosing parent container.

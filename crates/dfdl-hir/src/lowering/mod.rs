@@ -48,7 +48,7 @@ use dfdl_sir::types::{
     BinaryBooleanRep, BinaryCalendarRep, BinaryFloatRep, DfdlProp, NodeId, OccursCountKind,
     SequenceKind,
 };
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::error::{DFDLError, DFDLResult};
 use dfdl_types::limits::{MAX_COMPILE_GRAPH_DEPTH, MAX_COMPILE_SCHEMA_TERMS};
 use dfdl_types::UnqualifiedPathStepPolicy;
 
@@ -170,8 +170,7 @@ pub fn try_lower_with_context(
     };
     // Reject oversized schemas or sparse `NodeId` tables before allocating per-slot vectors.
     if terms.len() > MAX_COMPILE_SCHEMA_TERMS || slot_len > MAX_COMPILE_SCHEMA_TERMS {
-        return Err(DFDLError::new_static(
-                DFDLErrorKind::ImplementationLimit,
+        return Err(DFDLError::limit_static(dfdl_types::LimitKind::SchemaBytes,
                 "Implementation Limit Exceeded: compiled schema term count exceeded MAX_COMPILE_SCHEMA_TERMS",
             ));
     }
@@ -186,8 +185,7 @@ pub fn try_lower_with_context(
             (term.properties.length, term.properties.length_prop.as_ref())
         {
             if len != *prop_len {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::InternalInvariant,
+                return Err(DFDLError::internal_invariant_static(
                     "Internal HIR invariant error: conflicting constant length and length_prop",
                 ));
             }
@@ -500,15 +498,15 @@ pub fn try_lower_with_context(
         // Reuse slot 0 (`&[]`) or any identical previously interned namespace binding list.
         if let Some(pos) = pool.iter().position(|existing| existing.as_slice() == ns) {
             return u32::try_from(pos).map(NamespaceEnvId).map_err(|_| {
-                DFDLError::new_static(
-                    DFDLErrorKind::ImplementationLimit,
+                DFDLError::limit_static(
+                    dfdl_types::LimitKind::CompileGraphCap,
                     "Implementation Limit Exceeded: namespace environment pool index overflow",
                 )
             });
         }
         let idx = u32::try_from(pool.len()).map_err(|_| {
-            DFDLError::new_static(
-                DFDLErrorKind::ImplementationLimit,
+            DFDLError::limit_static(
+                dfdl_types::LimitKind::TunableLimit,
                 "Implementation Limit Exceeded: namespace environment pool index overflow",
             )
         })?;
@@ -521,14 +519,12 @@ pub fn try_lower_with_context(
         let slot = term.id.0 as usize;
         // Take or clone precomputed per-slot analysis and framing plans; missing slots are bugs.
         let Some(analysis) = analyses.get(slot).cloned() else {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::InternalInvariant,
+            return Err(DFDLError::internal_invariant_static(
                 "Internal SIR lowering error: missing TermAnalysis slot",
             ));
         };
         let Some(mut framing) = framings.get_mut(slot).and_then(Option::take) else {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::InternalInvariant,
+            return Err(DFDLError::internal_invariant_static(
                 "Internal SIR lowering error: missing FramingPlan slot",
             ));
         };
@@ -700,20 +696,17 @@ pub fn try_lower_with_context(
         // Extract the precomputed `StatementPlan` and `TermExprPlan` for this `NodeId` slot.
         // Variable bindings and codec `ExprId`s were already finalized in Phase 2.
         let Some(statements) = statements.get_mut(slot).and_then(Option::take) else {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::InternalInvariant,
+            return Err(DFDLError::internal_invariant_static(
                 "Internal SIR lowering error: missing StatementPlan slot",
             ));
         };
         let Some(expr_plan) = expr_plans.get(slot).cloned() else {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::InternalInvariant,
+            return Err(DFDLError::internal_invariant_static(
                 "Internal SIR lowering error: missing TermExprPlan slot",
             ));
         };
         let Some(suspension) = suspensions.get(slot).cloned() else {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::InternalInvariant,
+            return Err(DFDLError::internal_invariant_static(
                 "Internal SIR lowering error: missing SuspensionPlan slot",
             ));
         };
@@ -723,14 +716,12 @@ pub fn try_lower_with_context(
             TermKind::Element(elem) => {
                 // Take precomputed occurrence and validation plans for this element slot.
                 let Some(occurrence) = occurrences.get_mut(slot).and_then(Option::take) else {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::InternalInvariant,
+                    return Err(DFDLError::internal_invariant_static(
                         "Internal SIR lowering error: missing OccurrencePlan slot",
                     ));
                 };
                 let Some(validation) = validations.get_mut(slot).and_then(Option::take) else {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::InternalInvariant,
+                    return Err(DFDLError::internal_invariant_static(
                         "Internal SIR lowering error: missing CompiledValidationPlan slot",
                     ));
                 };
@@ -738,9 +729,7 @@ pub fn try_lower_with_context(
                     // Simple element: physical wire codec already carries concrete `ExprId` handles.
                     CompiledType::Simple(st) => {
                         let Some(codec) = codecs.get_mut(slot).and_then(Option::take) else {
-                            return Err(DFDLError::new_static(
-                                    DFDLErrorKind::InternalInvariant,
-                                    "Internal SIR lowering error: missing PhysicalCodecPlan for simple element",
+                            return Err(DFDLError::internal_invariant_static("Internal SIR lowering error: missing PhysicalCodecPlan for simple element",
                                 ));
                         };
                         SemanticTermKind::SimpleElement {
@@ -765,8 +754,7 @@ pub fn try_lower_with_context(
             TermKind::Sequence(_) => {
                 // Take pre-lowered `SequencePlan` (including any fused `FixedBinarySequencePlan`).
                 let Some(mut seq_plan) = sequences.get_mut(slot).and_then(Option::take) else {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::InternalInvariant,
+                    return Err(DFDLError::internal_invariant_static(
                         "Internal SIR lowering error: missing SequencePlan slot",
                     ));
                 };
@@ -777,8 +765,7 @@ pub fn try_lower_with_context(
             TermKind::Choice(_) => {
                 // Take pre-lowered `ChoicePlan` dispatch table.
                 let Some(choice_plan) = choices.get_mut(slot).and_then(Option::take) else {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::InternalInvariant,
+                    return Err(DFDLError::internal_invariant_static(
                         "Internal SIR lowering error: missing ChoicePlan slot",
                     ));
                 };
@@ -787,8 +774,7 @@ pub fn try_lower_with_context(
             TermKind::GroupRef(_) => {
                 // Take pre-resolved `ResolvedGroupRef` chain metadata.
                 let Some(gref_plan) = group_refs.get_mut(slot).and_then(Option::take) else {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::InternalInvariant,
+                    return Err(DFDLError::internal_invariant_static(
                         "Internal SIR lowering error: missing ResolvedGroupRef slot",
                     ));
                 };
@@ -815,8 +801,8 @@ pub fn try_lower_with_context(
         } else {
             // `TermExprPlan` uses `u32` pool indices directly without linear equality scan.
             let idx = u32::try_from(pooled_expr_plans.len()).map_err(|_| {
-                DFDLError::new_static(
-                    DFDLErrorKind::ImplementationLimit,
+                DFDLError::limit_static(
+                    dfdl_types::LimitKind::ExpressionWork,
                     "Implementation Limit Exceeded: expression plan pool index overflow",
                 )
             })?;
@@ -831,16 +817,16 @@ pub fn try_lower_with_context(
             // Reuse an existing identical `SuspensionPlan` entry when found within the first 128 slots.
             if let Some(pos) = pooled_suspensions.iter().position(|e| e == &suspension) {
                 let idx = u32::try_from(pos).map_err(|_| {
-                    DFDLError::new_static(
-                        DFDLErrorKind::ImplementationLimit,
+                    DFDLError::limit_static(
+                        dfdl_types::LimitKind::SuspensionReplays,
                         "Implementation Limit Exceeded: suspension plan pool index overflow",
                     )
                 })?;
                 Some(SuspensionPlanId(idx))
             } else {
                 let idx = u32::try_from(pooled_suspensions.len()).map_err(|_| {
-                    DFDLError::new_static(
-                        DFDLErrorKind::ImplementationLimit,
+                    DFDLError::limit_static(
+                        dfdl_types::LimitKind::SuspensionReplays,
                         "Implementation Limit Exceeded: suspension plan pool index overflow",
                     )
                 })?;
@@ -850,8 +836,8 @@ pub fn try_lower_with_context(
         } else {
             // Pool exceeded 128 unique plans: append unconditionally without linear deduplication.
             let idx = u32::try_from(pooled_suspensions.len()).map_err(|_| {
-                DFDLError::new_static(
-                    DFDLErrorKind::ImplementationLimit,
+                DFDLError::limit_static(
+                    dfdl_types::LimitKind::SuspensionReplays,
                     "Implementation Limit Exceeded: suspension plan pool index overflow",
                 )
             })?;

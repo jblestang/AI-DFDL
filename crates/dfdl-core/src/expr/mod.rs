@@ -49,7 +49,7 @@ pub mod path;
 pub mod properties;
 pub mod variables;
 
-use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use crate::error::{DFDLError, DFDLResult};
 
 pub use ast::{BinaryOp, ExprAst, UnaryOp};
 pub use fn_signatures::FnNamespace;
@@ -232,8 +232,7 @@ impl<'a> PropertySyntax<'a> {
     #[inline]
     #[must_use]
     pub fn unterminated_error(raw: &str) -> DFDLError {
-        DFDLError::new(
-            DFDLErrorKind::SchemaDefinition,
+        DFDLError::sde(crate::SdeKind::ExpressionSyntax,
             &alloc::format!(
                 "Schema Definition Error: '{}' is an unterminated expression (missing closing '}}')",
                 raw
@@ -366,8 +365,8 @@ fn validate_ast_namespaces(
                     .map(FnNamespace::from_uri)
                     == Some(FnNamespace::Fn);
             if is_fn_trace {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde(
+                    crate::SdeKind::DisallowedExtension,
                     "Schema Definition Error: Unsupported function: fn:trace",
                 ));
             }
@@ -464,7 +463,7 @@ fn check_prefix(
             target,
             raw_expr
         );
-        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+        return Err(DFDLError::sde(crate::SdeKind::ExpressionSyntax, &msg));
     }
     Ok(())
 }

@@ -36,7 +36,7 @@
 //! - [DFDL 1.0 §13.16](https://daffodil.apache.org/docs/dfdl/#_Toc62570180) (Default value processing)
 //! - [DFDL 1.0 §17](https://daffodil.apache.org/docs/dfdl/#_Toc62570212) (Calculated value properties: `inputValueCalc`)
 
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::expr::PropertyKey;
 use dfdl_core::infoset::value::DfdlSimpleType;
 use dfdl_hir::ir::CompiledType;
@@ -119,7 +119,10 @@ impl SchemaCompiler<'_> {
                             "Schema Definition Error: dfdl:useNilForDefault='yes' requires nillable='true' on element '{}'",
                             elem.name.local_name
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        return Err(DFDLError::sde(
+                            dfdl_core::SdeKind::InvalidPropertyValue,
+                            &msg,
+                        ));
                     }
                     // Complex elements cannot take a nil default value under DFDL 1.0 §13.15/§13.16.
                     if matches!(compiled_type, CompiledType::Complex(_)) {
@@ -127,7 +130,7 @@ impl SchemaCompiler<'_> {
                             "Schema Definition Error: dfdl:useNilForDefault='yes' is only valid on simple elements, not complex element '{}'",
                             elem.name.local_name
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        return Err(DFDLError::sde(dfdl_core::SdeKind::NotSimpleValue, &msg));
                     }
                 }
             }
@@ -153,7 +156,7 @@ impl SchemaCompiler<'_> {
                     "Schema Definition Error: Property dfdl:nilValue is required on nillable element '{}'",
                     elem.name.local_name
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(dfdl_core::SdeKind::General, &msg));
             }
             // Reject empty or whitespace-only `nilValue` strings, which cannot identify a valid nil token.
             // Empty-string nil matching must be written explicitly with the `%ES;` character entity.
@@ -163,7 +166,10 @@ impl SchemaCompiler<'_> {
                         "Schema Definition Error: Property dfdl:nilValue cannot be empty string on nillable element '{}'",
                         elem.name.local_name
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(
+                        dfdl_core::SdeKind::InvalidPropertyValue,
+                        &msg,
+                    ));
                 }
             }
             // Complex nillable elements only permit `nilKind="literalValue"` with `nilValue="%ES;"` (empty string).
@@ -174,7 +180,7 @@ impl SchemaCompiler<'_> {
                         "Schema Definition Error: Complex nillable element '{}' only supports nilKind='literalValue', not '{}'",
                         elem.name.local_name, nil_kind
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(dfdl_core::SdeKind::General, &msg));
                 }
                 // Complex nillable elements only become nil when their physical content region is empty (`%ES;`).
                 if let Some(nv) = nil_val_opt {
@@ -183,7 +189,7 @@ impl SchemaCompiler<'_> {
                             "Schema Definition Error: Complex nillable element '{}' only supports nilValue='%ES;', found '{}'",
                             elem.name.local_name, nv
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        return Err(DFDLError::sde(dfdl_core::SdeKind::General, &msg));
                     }
                 }
             }
@@ -204,7 +210,7 @@ impl SchemaCompiler<'_> {
                         "Schema Definition Error: nilKind='literalCharacter' cannot be used with lengthKind='{}' on element '{}'",
                         lk, elem.name.local_name
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidRegex, &msg));
                 }
             } else if nil_kind == "logicalValue" {
                 // `nilKind="logicalValue"` requires a static space-separated list of logical values (no DFDL expressions).
@@ -215,7 +221,10 @@ impl SchemaCompiler<'_> {
                             "Schema Definition Error: nilValue cannot be empty when nilKind='logicalValue' on element '{}'",
                             elem.name.local_name
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        return Err(DFDLError::sde(
+                            dfdl_core::SdeKind::EmptyNonEmptyStringLiteral,
+                            &msg,
+                        ));
                     }
                     // Parse `nilValue` syntax to reject DFDL `{...}` expressions and surface malformed braces early.
                     match dfdl_core::expr::PropertySyntax::parse(nil_val) {
@@ -225,7 +234,7 @@ impl SchemaCompiler<'_> {
                                 "Schema Definition Error: nilValue cannot be a DFDL expression when nilKind='logicalValue' on element '{}'",
                                 elem.name.local_name
                             );
-                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                            return Err(DFDLError::sde(dfdl_core::SdeKind::ExpressionSyntax, &msg));
                         }
                         // Propagate standardized diagnostic for unclosed `{` expression delimiters.
                         dfdl_core::expr::PropertySyntax::UnterminatedExpression(u) => {
@@ -250,8 +259,8 @@ impl SchemaCompiler<'_> {
                                             "Schema Definition Error: nilValue '{}' with nilKind='logicalValue' is not valid for type '{:?}' on element '{}'",
                                             tok, st, elem.name.local_name
                                         );
-                                        return Err(DFDLError::new(
-                                            DFDLErrorKind::SchemaDefinition,
+                                        return Err(DFDLError::sde(
+                                            dfdl_core::SdeKind::General,
                                             &msg,
                                         ));
                                     }
@@ -269,7 +278,10 @@ impl SchemaCompiler<'_> {
                             "Schema definition error: nilValue cannot be empty string when nilKind='literalValue' and representation='binary' on element '{}'",
                             elem.name.local_name
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        return Err(DFDLError::sde(
+                            dfdl_core::SdeKind::InvalidPropertyValue,
+                            &msg,
+                        ));
                     }
                     // Reject `%NL;`, `%WSP;`, `%WSP+;`, and `%WSP*;` entities, which are invalid in binary nil literals.
                     // Binary nil literals match fixed byte/character patterns rather than variable text whitespace classes.
@@ -282,7 +294,7 @@ impl SchemaCompiler<'_> {
                             "Schema definition error: nilValue contains disallowed entity (NL, WSP) when nilKind='literalValue' and representation='binary' on element '{}'",
                             elem.name.local_name
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        return Err(DFDLError::sde(dfdl_core::SdeKind::General, &msg));
                     }
                 }
             }
@@ -340,7 +352,10 @@ impl SchemaCompiler<'_> {
                         "Schema Definition Error: textNumberPattern with virtual decimal point 'V' is only valid for types xs:decimal, xs:float, xs:double, but element '{}' has type xs:byte/int/long",
                         elem.name.local_name
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(
+                        dfdl_core::SdeKind::InvalidNumberPattern,
+                        &msg,
+                    ));
                 }
             }
         }

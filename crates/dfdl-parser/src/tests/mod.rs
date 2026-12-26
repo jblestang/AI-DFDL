@@ -60,6 +60,7 @@ pub(super) use super::element::*;
 pub(super) use super::numbers::*;
 pub(super) use super::*;
 // Re-export infoset value/tree representations and byte-source/order I/O primitives.
+pub(super) use dfdl_core::error::DFDLErrorKind;
 pub(super) use dfdl_core::infoset::tree::InfosetNode;
 pub(super) use dfdl_core::infoset::{DfdlSimpleType, DfdlValue};
 pub(super) use dfdl_core::io::source::SliceByteSource;

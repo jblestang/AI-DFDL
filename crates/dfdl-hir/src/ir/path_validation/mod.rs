@@ -84,7 +84,7 @@ use crate::ir::properties::DfdlProp;
 use crate::ir::schema::{CompiledSchema, CompiledTerm, CompiledType, TermKind};
 use dfdl_sir::common::{NodeId, TestKind};
 use dfdl_sir::semantic::expr_plan::{unwrap_trace_ast, ExprOrigin};
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::error::{DFDLError, DFDLResult};
 
 /// Outcome of symbolically resolving an `InfosetPath` against the `CompiledSchema` term graph.
 ///
@@ -637,8 +637,7 @@ impl CompiledSchema {
                             .unwrap_or(inner)
                             .trim();
                         // Preserve `DFDLErrorCode::PastRootNavigation` on the wrapped error.
-                        Err(DFDLError::new(
-                            DFDLErrorKind::SchemaDefinition,
+                        Err(DFDLError::sde(dfdl_types::SdeKind::PastRootNavigation,
                             &alloc::format!(
                                 "Schema Definition Error: Relative path '{}' navigates past root element on element '{}'",
                                 inner,
@@ -924,7 +923,10 @@ impl CompiledSchema {
                                 "Schema Definition Error: Complex element '{}' in expression '{}' cannot be converted to xs:{}",
                                 elem_qname, inner, cast_ty
                             );
-                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                            return Err(DFDLError::sde(
+                                dfdl_types::SdeKind::ExpressionSyntax,
+                                &msg,
+                            ));
                         }
                     }
                 }

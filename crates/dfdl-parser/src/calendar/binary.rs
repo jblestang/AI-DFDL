@@ -60,7 +60,7 @@ use super::super::ParserEngine;
 use super::parse::{
     days_to_ymd, parse_calendar_with_compiled_opts, parse_xs_date_time_wall_ms, CalendarParseOpts,
 };
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::infoset::DfdlSimpleType;
 use dfdl_core::io::traits::ByteOrder;
 use dfdl_sir::semantic::{CalendarPlan, CompiledCalendarPattern, SemanticTerm};
@@ -172,8 +172,7 @@ impl<'a> ParserEngine<'a> {
         // DFDL §13.11 requires `dfdl:calendarPattern` to be non-empty whenever `calendarPatternKind="explicit"`.
         // Reject missing or empty patterns immediately before examining `digits` or fast paths.
         if pat_explicit && pat_raw.is_none_or(str::is_empty) {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidCalendarConfig,
                 "Schema Definition Error: dfdl:calendarPattern must be specified when calendarPatternKind is 'explicit'",
             ));
         }
@@ -379,8 +378,8 @@ impl<'a> ParserEngine<'a> {
                 .is_none()
             {
                 // Report unknown Olson IDs or out-of-range offsets as Schema Definition Errors.
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde(
+                    dfdl_core::SdeKind::InvalidCalendarConfig,
                     &alloc::format!("Schema Definition Error: Invalid calendarTimeZone '{}'", tz),
                 ));
             }
@@ -405,7 +404,10 @@ impl<'a> ParserEngine<'a> {
                 digits,
                 pattern
             );
-            Err(DFDLError::new(DFDLErrorKind::Parse, &msg))
+            Err(DFDLError::parse(
+                dfdl_core::ParseKind::PatternMismatch,
+                &msg,
+            ))
         }
     }
 
@@ -566,7 +568,7 @@ impl<'a> ParserEngine<'a> {
                     } else {
                         "Parse Error: milliseconds from the binaryCalendarEpoch is out of range of valid values: millis value greater than upper bounds for a Calendar"
                     };
-                    DFDLError::new_static(DFDLErrorKind::Parse, msg)
+                    DFDLError::parse_static(dfdl_core::ParseKind::CalendarYearOutOfRange, msg)
                 })?,
             // `BinaryMilliseconds` (or fallback) already expresses the offset directly in milliseconds.
             _ => i128::from(raw_val),
@@ -578,7 +580,12 @@ impl<'a> ParserEngine<'a> {
             cal.and_then(|c| c.binary_epoch.as_deref())
                 .unwrap_or("1970-01-01T00:00:00+00:00"),
         )
-        .map_err(|e| DFDLError::new(DFDLErrorKind::SchemaDefinition, e.message.as_str()))?;
+        .map_err(|e| {
+            DFDLError::sde(
+                dfdl_core::SdeKind::InvalidCalendarConfig,
+                e.message.as_str(),
+            )
+        })?;
         // Convert the epoch's timezone suffix (e.g., `+02:00`) into millisecond offset for UTC normalization.
         let epoch_tz_offset_ms = if tz_str.is_empty() {
             // Unzoned epochs carry no explicit UTC offset shift and emit unzoned infoset strings.
@@ -586,8 +593,8 @@ impl<'a> ParserEngine<'a> {
         } else {
             // Parse `Z` or `±HH:MM` into signed minutes and scale to milliseconds (`60_000` ms/min).
             let mins = super::parse_tz_offset_minutes(tz_str).ok_or_else(|| {
-                DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                DFDLError::sde(
+                    dfdl_core::SdeKind::InvalidCalendarConfig,
                     &alloc::format!(
                         "Schema Definition Error: Invalid binaryCalendarEpoch timezone '{}'",
                         tz_str
@@ -610,8 +617,7 @@ impl<'a> ParserEngine<'a> {
             .checked_sub(UNIX_EPOCH_WALL_MS)
             .and_then(|v| v.checked_sub(i128::from(epoch_tz_offset_ms)))
             .ok_or_else(|| {
-                DFDLError::new_static(
-                    DFDLErrorKind::Parse,
+                DFDLError::parse_static(dfdl_core::ParseKind::CalendarYearOutOfRange,
                     "Parse Error: milliseconds from the binaryCalendarEpoch is out of range of valid values",
                 )
             })?;
@@ -623,7 +629,7 @@ impl<'a> ParserEngine<'a> {
             } else {
                 "Parse Error: milliseconds from the binaryCalendarEpoch is out of range of valid values: millis value greater than upper bounds for a Calendar"
             };
-            DFDLError::new_static(DFDLErrorKind::Parse, msg)
+            DFDLError::parse_static(dfdl_core::ParseKind::CalendarYearOutOfRange, msg)
         })?;
 
         // Enforce upper and lower Unix-epoch millisecond bounds before converting back to wall-clock time.
@@ -637,12 +643,14 @@ impl<'a> ParserEngine<'a> {
                 "Parse Error: milliseconds from the binaryCalendarEpoch is out of range of valid values: millis value greater than upper bounds for a Calendar"
             };
             // Return the Daffodil-compatible bounds parse error without shifting back to wall time.
-            return Err(DFDLError::new_static(DFDLErrorKind::Parse, msg));
+            return Err(DFDLError::parse_static(
+                dfdl_core::ParseKind::CalendarYearOutOfRange,
+                msg,
+            ));
         }
         // Reject timestamps earlier than the lower ICU/Daffodil calendar millisecond limit.
         if target_unix_ms < LOWER_BOUND_MILLIS {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::Parse,
+            return Err(DFDLError::parse_static(dfdl_core::ParseKind::CalendarYearOutOfRange,
                 "Parse Error: milliseconds from the binaryCalendarEpoch is out of range of valid values: millis value less than lower bounds for a Calendar",
             ));
         }
@@ -652,15 +660,13 @@ impl<'a> ParserEngine<'a> {
             .checked_add(UNIX_EPOCH_WALL_MS)
             .and_then(|v| v.checked_add(i128::from(epoch_tz_offset_ms)))
             .ok_or_else(|| {
-                DFDLError::new_static(
-                    DFDLErrorKind::Parse,
+                DFDLError::parse_static(dfdl_core::ParseKind::InvalidCalendarValue,
                     "Parse Error: milliseconds from the binaryCalendarEpoch is out of range of valid values",
                 )
             })?;
         // Narrow to `i64` for Euclidean division; fail cleanly if wall-clock shifting ever exceeded `i64` range.
         let target_wall_ms = i64::try_from(target_wall_ms_i128).map_err(|_| {
-            DFDLError::new_static(
-                DFDLErrorKind::Parse,
+            DFDLError::parse_static(dfdl_core::ParseKind::InvalidCalendarValue,
                 "Parse Error: milliseconds from the binaryCalendarEpoch is out of range of valid values",
             )
         })?;
@@ -682,8 +688,7 @@ impl<'a> ParserEngine<'a> {
         // Emit fatal `ImplementationLimit` + `TunableLimitExceeded` to match text calendars (`AUD-17`),
         // preserving the message substring for TDML parity.
         if !(1..=9999).contains(&year) {
-            return Err(DFDLError::new(
-                DFDLErrorKind::ImplementationLimit,
+            return Err(DFDLError::limit(dfdl_core::LimitKind::CalendarYearBounds,
                 &alloc::format!(
                     "Parse Error: Tunable Limit Exceeded Error: Year {} is not within the limits of minValidYear (1) and maxValidYear (9999)",
                     year

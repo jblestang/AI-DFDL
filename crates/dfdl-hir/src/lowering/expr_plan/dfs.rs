@@ -8,7 +8,7 @@ use dfdl_core::expr::path::InfosetPath;
 use dfdl_core::expr::variables::VariableMap;
 use dfdl_sir::semantic::{BoundExprOp, DependencyDirection, Requirement, StaticExprType, VarSlot};
 use dfdl_sir::types::{AlignmentKind, NodeId, Representation, SequenceKind};
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::error::{DFDLError, DFDLResult};
 use dfdl_types::limits::{MAX_COMPILE_GRAPH_DEPTH, MAX_COMPILE_NODE_CONTEXTS};
 use dfdl_types::UnqualifiedPathStepPolicy;
 
@@ -276,8 +276,7 @@ fn collect_dfs_recursive(
 ) -> DFDLResult<()> {
     // Guard against cyclic or pathologically deep schema graphs exceeding `MAX_COMPILE_GRAPH_DEPTH`.
     if depth > MAX_COMPILE_GRAPH_DEPTH {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::ImplementationLimit,
+        return Err(DFDLError::limit_static(dfdl_types::LimitKind::NestingDepth,
             "Implementation Limit Exceeded: schema graph depth exceeded MAX_COMPILE_GRAPH_DEPTH during expression DFS",
         ));
     }

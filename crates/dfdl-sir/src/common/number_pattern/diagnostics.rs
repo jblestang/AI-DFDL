@@ -3,7 +3,7 @@
 extern crate alloc;
 use alloc::string::String;
 use alloc::vec::Vec;
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::error::{DFDLError, DFDLResult};
 use pest::Parser;
 
 use super::compile::{push_unescaped_quoted, sde_invalid};
@@ -478,13 +478,11 @@ pub(super) fn diagnose_invalid_pattern(pat: &str, is_zoned: bool) -> DFDLError {
     // Empty positive part (`;...`) is always invalid; zoned patterns also flag `'V'` presence.
     if pat.starts_with(';') {
         if is_zoned && pat.contains('V') {
-            return DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return DFDLError::sde_static(dfdl_types::SdeKind::InvalidNumberPattern,
                 "Schema Definition Error: Invalid textNumberPattern: A positive part is required in the pattern; zoned textNumberPattern must contain only digits 0-9",
             );
         }
-        return DFDLError::new_static(
-            DFDLErrorKind::SchemaDefinition,
+        return DFDLError::sde_static(dfdl_types::SdeKind::InvalidNumberPattern,
             "Schema Definition Error: Invalid textNumberPattern: A positive part is required in the pattern",
         );
     }
@@ -536,8 +534,7 @@ pub(super) fn diagnose_invalid_pattern(pat: &str, is_zoned: bool) -> DFDLError {
                 if pad_count > 1 {
                     return sde_invalid(pat, "multiple pad specifiers '*' are not allowed");
                 }
-                return DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                return DFDLError::sde(dfdl_types::SdeKind::InvalidNumberPattern,
                     &alloc::format!(
                         "Schema Definition Error: Invalid textNumberPattern: Malformed pattern: pad character missing after '*' in \"{}\"",
                         pat
@@ -588,8 +585,7 @@ pub(super) fn diagnose_invalid_pattern(pat: &str, is_zoned: bool) -> DFDLError {
     }
     // ICU forbids grouping separators alongside scientific exponent notation.
     if unquoted_full.contains('E') && unquoted_full.contains(',') {
-        return DFDLError::new(
-            DFDLErrorKind::SchemaDefinition,
+        return DFDLError::sde(dfdl_types::SdeKind::InvalidNumberPattern,
             &alloc::format!("Schema Definition Error: Invalid textNumberPattern: Cannot have grouping separator in scientific notation '{}'", pat),
         );
     }
@@ -660,8 +656,8 @@ pub fn validate_zoned_pattern(pat: &str) -> DFDLResult<()> {
     // Bound Pest input length and call budget before parsing (`AUD-F09`).
     const MAX_PEST_INPUT_BYTES: usize = 65_536;
     if pat.len() > MAX_PEST_INPUT_BYTES {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::ImplementationLimit,
+        return Err(DFDLError::limit_static(
+            dfdl_types::LimitKind::RegexSteps,
             "Implementation Limit: zoned textNumberPattern exceeds 65536 bytes",
         ));
     }

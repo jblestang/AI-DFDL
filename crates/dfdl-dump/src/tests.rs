@@ -59,6 +59,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use super::*;
+use dfdl_core::error::DFDLErrorKind;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Creates a unique temporary directory under the system temp root for an isolated test run.

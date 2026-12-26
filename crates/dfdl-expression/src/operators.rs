@@ -126,8 +126,8 @@ pub(crate) fn eval_unary(op: UnaryOp, val: DfdlValue) -> DFDLResult<DfdlValue> {
             | DfdlValue::Double(_)
             | DfdlValue::Decimal(_) => Ok(val),
             // Reject booleans, strings, calendars, hexBinary, and non-numeric types.
-            _ => Err(DFDLError::new_static(
-                DFDLErrorKind::TypeError,
+            _ => Err(DFDLError::type_error_static(
+                dfdl_types::TypeErrorKind::IncompatibleOperands,
                 "Invalid numeric type for unary plus",
             )),
         },
@@ -193,8 +193,8 @@ pub(crate) fn eval_unary(op: UnaryOp, val: DfdlValue) -> DFDLResult<DfdlValue> {
             DfdlValue::Float(f) => Ok(DfdlValue::Float(-f)),
             DfdlValue::Double(f) => Ok(DfdlValue::Double(-f)),
             // Reject non-numeric types (e.g. `Boolean`, `String`, `Date`, `HexBinary`).
-            _ => Err(DFDLError::new_static(
-                DFDLErrorKind::TypeError,
+            _ => Err(DFDLError::type_error_static(
+                dfdl_types::TypeErrorKind::IncompatibleOperands,
                 "Invalid numeric type for negation",
             )),
         },
@@ -202,8 +202,8 @@ pub(crate) fn eval_unary(op: UnaryOp, val: DfdlValue) -> DFDLResult<DfdlValue> {
         UnaryOp::Not => match val {
             DfdlValue::Boolean(b) => Ok(DfdlValue::Boolean(!b)),
             // Non-boolean operands cannot be implicitly EBV-coerced by unary `not` here.
-            _ => Err(DFDLError::new_static(
-                DFDLErrorKind::TypeError,
+            _ => Err(DFDLError::type_error_static(
+                dfdl_types::TypeErrorKind::IncompatibleOperands,
                 "Expected boolean for 'not' operator",
             )),
         },
@@ -753,7 +753,7 @@ fn proc_err(kind: DFDLErrorKind, detail: &str) -> DFDLError {
         "Parse Error"
     };
     let msg = alloc::format!("{}: {}", prefix, detail);
-    DFDLError::new(kind, &msg)
+    DFDLError::from_class(dfdl_types::ErrorClass::default_for(kind), &msg)
 }
 
 /// Test-only wrapper for `eval_binary_with_kind` defaulting `err_kind` to `DFDLErrorKind::Parse`.
@@ -840,7 +840,7 @@ pub(crate) fn eval_binary_with_kind(
                 op_sym,
                 bad
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(dfdl_types::SdeKind::ExpressionSyntax, &msg));
         }
     }
     // Widen bounded integers to `Long`; skip unnecessary matching when both operands are `String`.
@@ -876,8 +876,8 @@ pub(crate) fn eval_binary_with_kind(
         BinaryOp::And => match (left, right) {
             (DfdlValue::Boolean(a), DfdlValue::Boolean(b)) => Ok(DfdlValue::Boolean(a && b)),
             // Reject non-boolean operands rather than coercing EBV inside `eval_binary_with_kind`.
-            _ => Err(DFDLError::new_static(
-                DFDLErrorKind::TypeError,
+            _ => Err(DFDLError::type_error_static(
+                dfdl_types::TypeErrorKind::IncompatibleOperands,
                 "Logical AND requires boolean operands",
             )),
         },
@@ -885,8 +885,8 @@ pub(crate) fn eval_binary_with_kind(
         BinaryOp::Or => match (left, right) {
             (DfdlValue::Boolean(a), DfdlValue::Boolean(b)) => Ok(DfdlValue::Boolean(a || b)),
             // Reject non-boolean operands with `TypeError`.
-            _ => Err(DFDLError::new_static(
-                DFDLErrorKind::TypeError,
+            _ => Err(DFDLError::type_error_static(
+                dfdl_types::TypeErrorKind::IncompatibleOperands,
                 "Logical OR requires boolean operands",
             )),
         },
@@ -973,8 +973,8 @@ pub(crate) fn eval_add(left: DfdlValue, right: DfdlValue) -> DFDLResult<DfdlValu
                 i128_to_int_result(sum, "UnsignedLong addition overflow")
             } else {
                 // Non-integer operand (`other` is neither integer nor integral decimal).
-                Err(DFDLError::new_static(
-                    DFDLErrorKind::TypeError,
+                Err(DFDLError::type_error_static(
+                    dfdl_types::TypeErrorKind::InvalidCast,
                     "Type mismatch in addition",
                 ))
             }
@@ -993,8 +993,8 @@ pub(crate) fn eval_add(left: DfdlValue, right: DfdlValue) -> DFDLResult<DfdlValu
         (DfdlValue::Long(a), DfdlValue::Float(b)) => Ok(DfdlValue::Float(a as f32 + b)),
         (DfdlValue::Float(a), DfdlValue::Long(b)) => Ok(DfdlValue::Float(a + b as f32)),
         // Fallback for non-numeric or uncoerced operand combinations.
-        _ => Err(DFDLError::new_static(
-            DFDLErrorKind::TypeError,
+        _ => Err(DFDLError::type_error_static(
+            dfdl_types::TypeErrorKind::IncompatibleOperands,
             "Type mismatch in addition",
         )),
     }
@@ -1110,8 +1110,8 @@ pub(crate) fn eval_sub(left: DfdlValue, right: DfdlValue) -> DFDLResult<DfdlValu
                 i128_to_int_result(diff, "UnsignedLong subtraction overflow")
             } else {
                 // Reject non-integer RHS (`other`).
-                Err(DFDLError::new_static(
-                    DFDLErrorKind::TypeError,
+                Err(DFDLError::type_error_static(
+                    dfdl_types::TypeErrorKind::IncompatibleOperands,
                     "Type mismatch in subtraction",
                 ))
             }
@@ -1127,8 +1127,8 @@ pub(crate) fn eval_sub(left: DfdlValue, right: DfdlValue) -> DFDLResult<DfdlValu
                 i128_to_int_result(diff, "UnsignedLong subtraction overflow")
             } else {
                 // Reject non-integer LHS (`other`).
-                Err(DFDLError::new_static(
-                    DFDLErrorKind::TypeError,
+                Err(DFDLError::type_error_static(
+                    dfdl_types::TypeErrorKind::IncompatibleOperands,
                     "Type mismatch in subtraction",
                 ))
             }
@@ -1147,8 +1147,8 @@ pub(crate) fn eval_sub(left: DfdlValue, right: DfdlValue) -> DFDLResult<DfdlValu
         (DfdlValue::Long(a), DfdlValue::Float(b)) => Ok(DfdlValue::Float(a as f32 - b)),
         (DfdlValue::Float(a), DfdlValue::Long(b)) => Ok(DfdlValue::Float(a - b as f32)),
         // Fallback for non-numeric or uncoerced operand combinations.
-        _ => Err(DFDLError::new_static(
-            DFDLErrorKind::TypeError,
+        _ => Err(DFDLError::type_error_static(
+            dfdl_types::TypeErrorKind::IncompatibleOperands,
             "Type mismatch in subtraction",
         )),
     }
@@ -1248,8 +1248,8 @@ pub(crate) fn eval_mul(left: DfdlValue, right: DfdlValue) -> DFDLResult<DfdlValu
                 i128_to_int_result(prod, "UnsignedLong multiplication overflow")
             } else {
                 // Reject non-integer `other` operand.
-                Err(DFDLError::new_static(
-                    DFDLErrorKind::TypeError,
+                Err(DFDLError::type_error_static(
+                    dfdl_types::TypeErrorKind::IncompatibleOperands,
                     "Type mismatch in multiplication",
                 ))
             }
@@ -1268,8 +1268,8 @@ pub(crate) fn eval_mul(left: DfdlValue, right: DfdlValue) -> DFDLResult<DfdlValu
         (DfdlValue::Long(a), DfdlValue::Float(b)) => Ok(DfdlValue::Float(a as f32 * b)),
         (DfdlValue::Float(a), DfdlValue::Long(b)) => Ok(DfdlValue::Float(a * b as f32)),
         // Fallback for non-numeric or uncoerced operand combinations.
-        _ => Err(DFDLError::new_static(
-            DFDLErrorKind::TypeError,
+        _ => Err(DFDLError::type_error_static(
+            dfdl_types::TypeErrorKind::IncompatibleOperands,
             "Type mismatch in multiplication",
         )),
     }
@@ -1440,15 +1440,15 @@ pub(crate) fn eval_div_with_kind(
             // Extract exact 128-bit integer representations for both operands.
             let Some(a) = value_to_i128(a_val) else {
                 // Guards against unexpected numeric variants not representable as `i128`.
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::TypeError,
+                return Err(DFDLError::type_error_static(
+                    dfdl_types::TypeErrorKind::IncompatibleOperands,
                     "Type mismatch in division",
                 ));
             };
             let Some(b) = value_to_i128(b_val) else {
                 // Guards against unexpected numeric variants not representable as `i128`.
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::TypeError,
+                return Err(DFDLError::type_error_static(
+                    dfdl_types::TypeErrorKind::IncompatibleOperands,
                     "Type mismatch in division",
                 ));
             };
@@ -1471,8 +1471,8 @@ pub(crate) fn eval_div_with_kind(
             }
         }
         // Reject non-numeric operands.
-        _ => Err(DFDLError::new_static(
-            DFDLErrorKind::TypeError,
+        _ => Err(DFDLError::type_error_static(
+            dfdl_types::TypeErrorKind::IncompatibleOperands,
             "Type mismatch in division",
         )),
     }
@@ -1519,8 +1519,8 @@ pub(crate) fn eval_idiv_with_kind(
 ) -> DFDLResult<DfdlValue> {
     // Reject non-numeric operands immediately.
     if !left.simple_type().is_numeric() || !right.simple_type().is_numeric() {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::TypeError,
+        return Err(DFDLError::type_error_static(
+            dfdl_types::TypeErrorKind::IncompatibleOperands,
             "Type mismatch in idiv",
         ));
     }
@@ -1676,8 +1676,8 @@ pub(crate) fn eval_mod_with_kind(
 ) -> DFDLResult<DfdlValue> {
     // Reject non-numeric operands immediately.
     if !left.simple_type().is_numeric() || !right.simple_type().is_numeric() {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::TypeError,
+        return Err(DFDLError::type_error_static(
+            dfdl_types::TypeErrorKind::IncompatibleOperands,
             "Type mismatch in modulo",
         ));
     }
@@ -1795,16 +1795,18 @@ pub(crate) fn eval_cmp<F: Fn(core::cmp::Ordering) -> bool>(
             "Schema Definition Error: Unsupported operation '{}' on type hexBinary",
             op_name
         );
-        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+        return Err(DFDLError::sde(dfdl_types::SdeKind::ExpressionSyntax, &msg));
     }
     match (&left, &right) {
         // Booleans compare `false < true` and cannot be mixed with non-boolean types.
         (DfdlValue::Boolean(a), DfdlValue::Boolean(b)) => Ok(DfdlValue::Boolean(pred(a.cmp(b)))),
         // Reject ordering between `xs:boolean` and any non-boolean simple type.
-        (DfdlValue::Boolean(_), _) | (_, DfdlValue::Boolean(_)) => Err(DFDLError::new_static(
-            DFDLErrorKind::TypeError,
-            "Cannot compare boolean with non-boolean value",
-        )),
+        (DfdlValue::Boolean(_), _) | (_, DfdlValue::Boolean(_)) => {
+            Err(DFDLError::type_error_static(
+                dfdl_types::TypeErrorKind::IncompatibleOperands,
+                "Cannot compare boolean with non-boolean value",
+            ))
+        }
         // Strings compare by Unicode scalar code point (`str::cmp`).
         (DfdlValue::String(a), DfdlValue::String(b)) => Ok(DfdlValue::Boolean(pred(a.cmp(b)))),
         // Calendar types normalize timezones to UTC instants before ordering, with lexical fallback.
@@ -1921,8 +1923,8 @@ pub(crate) fn eval_cmp<F: Fn(core::cmp::Ordering) -> bool>(
             }
         }
         // Reject incompatible types such as `String` vs `Long` or `Date` vs `DateTime`.
-        _ => Err(DFDLError::new_static(
-            DFDLErrorKind::TypeError,
+        _ => Err(DFDLError::type_error_static(
+            dfdl_types::TypeErrorKind::IncompatibleOperands,
             "Cannot compare incompatible types",
         )),
     }
@@ -1959,8 +1961,8 @@ pub(crate) fn eval_eq(left: &DfdlValue, right: &DfdlValue) -> DFDLResult<bool> {
             return Ok(a == b);
         }
         // Mixing `xs:hexBinary` with any other type is a static Schema Definition Error.
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::SchemaDefinition,
+        return Err(DFDLError::sde_static(
+            dfdl_types::SdeKind::ExpressionSyntax,
             "Schema Definition Error: Cannot compare hexBinary with non-hexBinary value",
         ));
     }
@@ -1969,10 +1971,12 @@ pub(crate) fn eval_eq(left: &DfdlValue, right: &DfdlValue) -> DFDLResult<bool> {
         // Booleans compare strictly with booleans.
         (DfdlValue::Boolean(a), DfdlValue::Boolean(b)) => Ok(a == b),
         // Reject equality checks mixing `xs:boolean` with integers, strings, or other types.
-        (DfdlValue::Boolean(_), _) | (_, DfdlValue::Boolean(_)) => Err(DFDLError::new_static(
-            DFDLErrorKind::TypeError,
-            "Cannot compare boolean with non-boolean value",
-        )),
+        (DfdlValue::Boolean(_), _) | (_, DfdlValue::Boolean(_)) => {
+            Err(DFDLError::type_error_static(
+                dfdl_types::TypeErrorKind::IncompatibleOperands,
+                "Cannot compare boolean with non-boolean value",
+            ))
+        }
         // Strings compare by exact UTF-8 / code-point sequence equality.
         (DfdlValue::String(a), DfdlValue::String(b)) => Ok(a == b),
         // Calendar equality compares UTC instants so equivalent timezone offsets match.
@@ -2088,8 +2092,8 @@ pub(crate) fn eval_eq(left: &DfdlValue, right: &DfdlValue) -> DFDLResult<bool> {
             }
         }
         // Reject incompatible types (e.g., `String` vs `Long` or `Date` vs `Time`).
-        _ => Err(DFDLError::new_static(
-            DFDLErrorKind::TypeError,
+        _ => Err(DFDLError::type_error_static(
+            dfdl_types::TypeErrorKind::IncompatibleOperands,
             "Cannot compare incompatible types",
         )),
     }

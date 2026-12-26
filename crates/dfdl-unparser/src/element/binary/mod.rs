@@ -492,8 +492,7 @@ impl<'a> UnparserEngine<'a> {
                             }
                             let blob_bytes =
                                 read_file_blob_bytes(clean, cap).map_err(|err| match err {
-                                    BlobReadError::OpenFailed => DFDLError::new(
-                                        DFDLErrorKind::Unparse,
+                                    BlobReadError::OpenFailed => DFDLError::unparse(dfdl_core::UnparseKind::BlobReadFailed,
                                         &alloc::format!(
                                             "Unparse Error: Unable to open blob for reading: {}",
                                             clean
@@ -501,16 +500,14 @@ impl<'a> UnparserEngine<'a> {
                                     ),
                                     BlobReadError::TooLarge(observed) => {
                                         if cap_is_schema_limit {
-                                            DFDLError::new(
-                                                DFDLErrorKind::Unparse,
+                                            DFDLError::unparse(dfdl_core::UnparseKind::BlobReadFailed,
                                                 &alloc::format!(
                                                     "Unparse Error: Blob length (>= {} bytes) exceeds limit of {} bytes",
                                                     observed, cap
                                                 ),
                                             )
                                         } else {
-                                            DFDLError::new(
-                                                DFDLErrorKind::ImplementationLimit,
+                                            DFDLError::limit(dfdl_core::LimitKind::BlobSize,
                                                 &alloc::format!(
                                                     "Implementation Limit: Blob size (>= {} bytes) exceeds maximum read limit of {} bytes",
                                                     observed, cap
@@ -518,8 +515,7 @@ impl<'a> UnparserEngine<'a> {
                                             )
                                         }
                                     }
-                                    BlobReadError::OutOfMemory => DFDLError::new_static(
-                                        DFDLErrorKind::ImplementationLimit,
+                                    BlobReadError::OutOfMemory => DFDLError::limit_static(dfdl_core::LimitKind::OutOfMemory,
                                         "Implementation Limit: Out of memory while reading blob payload",
                                     ),
                                 })?;
@@ -531,8 +527,8 @@ impl<'a> UnparserEngine<'a> {
                         }
                         #[cfg(not(feature = "std"))]
                         {
-                            return Err(DFDLError::new(
-                                DFDLErrorKind::Unparse,
+                            return Err(DFDLError::unparse(
+                                dfdl_core::UnparseKind::BlobReadFailed,
                                 &alloc::format!(
                                     "Unparse Error: Unable to open blob for reading: {}",
                                     clean
@@ -644,8 +640,7 @@ impl<'a> UnparserEngine<'a> {
             && term.framing.length_units == LengthUnits::Characters
             && matches!(eff_len_kind, LengthKind::Explicit | LengthKind::Prefixed)
         {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidPropertyValue,
                 "Schema Definition Error: dfdl:lengthUnits=\"characters\" is not allowed with non-string binary representation",
             ));
         }
@@ -679,8 +674,7 @@ impl<'a> UnparserEngine<'a> {
                     LengthKind::Delimited => "delimited",
                     _ => "endOfParent",
                 };
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde(dfdl_core::SdeKind::IncompatiblePropertyForType,
                     &alloc::format!(
                         "Schema Definition Error: lengthKind=\"{}\" is not allowed for binary number/float/boolean",
                         lk_name
@@ -694,8 +688,7 @@ impl<'a> UnparserEngine<'a> {
             && !matches!(val, DfdlValue::HexBinary(_))
             && simple_type != Some(dfdl_core::infoset::DfdlSimpleType::HexBinary)
         {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(dfdl_core::SdeKind::IncompatiblePropertyForType,
                 "Schema Definition Error: lengthKind=\"pattern\" is not allowed for non-string/hexBinary binary representation",
             ));
         }
@@ -729,7 +722,11 @@ impl<'a> UnparserEngine<'a> {
                         "{}: unsigned binary number: minimum length is 1 bit(s), but {} out of range",
                         rt_len_prefix, bits
                     );
-                    return Err(DFDLError::new(rt_len_err_kind, &msg));
+                    return Err(DFDLError::from_class(
+                        dfdl_core::ErrorClass::Parse(dfdl_core::ParseKind::ValueOutOfRange)
+                            .project_to_kind(rt_len_err_kind),
+                        &msg,
+                    ));
                 }
 
                 // Signed binary numbers require >= 2 bits (sign + magnitude) unless 1-bit signed is allowed.
@@ -742,7 +739,11 @@ impl<'a> UnparserEngine<'a> {
                         rt_len_prefix,
                         bits
                     );
-                    return Err(DFDLError::new(rt_len_err_kind, &msg));
+                    return Err(DFDLError::from_class(
+                        dfdl_core::ErrorClass::Parse(dfdl_core::ParseKind::ValueOutOfRange)
+                            .project_to_kind(rt_len_err_kind),
+                        &msg,
+                    ));
                 }
 
                 // Fixed-width integer types cannot have an explicit bit length wider than their XSD type.
@@ -764,7 +765,10 @@ impl<'a> UnparserEngine<'a> {
                         max_bits,
                         type_name
                     );
-                    return Err(DFDLError::new(rt_len_err_kind, &msg));
+                    return Err(DFDLError::from_class(
+                        dfdl_core::ErrorClass::default_for(rt_len_err_kind),
+                        &msg,
+                    ));
                 }
 
                 // TDML parity (P0-13 preserved): outputValueCalc2.tdml::ovcIgnoreOVCElem and

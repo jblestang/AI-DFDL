@@ -43,7 +43,7 @@ use super::super::FnCallCtx;
 use crate::context::ExprContext;
 use dfdl_core::util::get_checked;
 use dfdl_infoset::value::DfdlValue;
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::error::{DFDLError, DFDLResult};
 
 /// Rounds `v` according to XPath 2.0 `fn:round` (half toward `+∞`) in `#![no_std]`.
 ///
@@ -168,8 +168,8 @@ pub(super) fn eval(
             "concat" => {
                 // XPath 2.0 requires at least two parameters for `fn:concat`.
                 if args.len() < 2 {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde_static(
+                        dfdl_types::SdeKind::ExpressionSyntax,
                         "Schema Definition Error: fn:concat requires at least 2 arguments",
                     ));
                 }
@@ -185,14 +185,13 @@ pub(super) fn eval(
                             let dot_zero: usize = if tmp.contains(['.', 'e', 'E']) { 0 } else { 2 };
                             let extra = tmp.len().saturating_add(dot_zero);
                             if res.len().saturating_add(extra) > MAX_CONCAT_BYTES {
-                                return Err(DFDLError::new_static(
-                                    DFDLErrorKind::ImplementationLimit,
+                                return Err(DFDLError::limit_static(dfdl_types::LimitKind::ExpressionWork,
                                     "Implementation Limit: fn:concat result exceeds maximum length (16 MiB)",
                                 ));
                             }
                             res.try_reserve(extra).map_err(|_| {
-                                DFDLError::new_static(
-                                    DFDLErrorKind::ImplementationLimit,
+                                DFDLError::limit_static(
+                                    dfdl_types::LimitKind::OutOfMemory,
                                     "Implementation Limit: fn:concat allocation failed",
                                 )
                             })?;
@@ -204,14 +203,13 @@ pub(super) fn eval(
                         _ => {
                             let tmp = format!("{}", arg);
                             if res.len().saturating_add(tmp.len()) > MAX_CONCAT_BYTES {
-                                return Err(DFDLError::new_static(
-                                    DFDLErrorKind::ImplementationLimit,
+                                return Err(DFDLError::limit_static(dfdl_types::LimitKind::ExpressionWork,
                                     "Implementation Limit: fn:concat result exceeds maximum length (16 MiB)",
                                 ));
                             }
                             res.try_reserve(tmp.len()).map_err(|_| {
-                                DFDLError::new_static(
-                                    DFDLErrorKind::ImplementationLimit,
+                                DFDLError::limit_static(
+                                    dfdl_types::LimitKind::OutOfMemory,
                                     "Implementation Limit: fn:concat allocation failed",
                                 )
                             })?;
@@ -249,15 +247,15 @@ pub(super) fn eval(
                     dfdl_value_to_f64_opt(start_arg)
                 }
                 .ok_or_else(|| {
-                    DFDLError::new_static(
-                        DFDLErrorKind::TypeError,
+                    DFDLError::type_error_static(
+                        dfdl_types::TypeErrorKind::IncompatibleOperands,
                         "Type Error: fn:substring start position must be numeric",
                     )
                 })?;
                 if let Some(la) = len_arg {
                     if matches!(la, DfdlValue::String(_)) || dfdl_value_to_f64_opt(la).is_none() {
-                        return Err(DFDLError::new_static(
-                            DFDLErrorKind::TypeError,
+                        return Err(DFDLError::type_error_static(
+                            dfdl_types::TypeErrorKind::IncompatibleOperands,
                             "Type Error: fn:substring length must be numeric",
                         ));
                     }
@@ -283,8 +281,8 @@ pub(super) fn eval(
                 let eff_start = if r_start < 1.0 { 1.0 } else { r_start };
                 let eff_end = if let Some(la) = len_arg {
                     let len_f64 = dfdl_value_to_f64_opt(la).ok_or_else(|| {
-                        DFDLError::new_static(
-                            DFDLErrorKind::TypeError,
+                        DFDLError::type_error_static(
+                            dfdl_types::TypeErrorKind::IncompatibleOperands,
                             "Type Error: fn:substring length must be numeric",
                         )
                     })?;
@@ -399,8 +397,8 @@ pub(super) fn eval(
 fn require_string_arg<'a>(val: &'a DfdlValue, fn_name: &str) -> DFDLResult<&'a str> {
     match val {
         DfdlValue::String(s) => Ok(s.as_str()),
-        _ => Err(DFDLError::new(
-            DFDLErrorKind::TypeError,
+        _ => Err(DFDLError::type_error(
+            dfdl_types::TypeErrorKind::ArityMismatch,
             &format!("Type Error: {} argument must be xs:string", fn_name),
         )),
     }

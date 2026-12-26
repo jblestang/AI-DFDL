@@ -12,7 +12,7 @@ use dfdl_sir::semantic::{
     ResolvedPathRef, StaticExprType, TermExprPlan, VarSlot,
 };
 use dfdl_sir::types::{DfdlProp, NodeId, TestKind};
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::error::{DFDLError, DFDLResult};
 use dfdl_types::limits::MAX_COMPILE_GRAPH_DEPTH;
 use dfdl_types::UnqualifiedPathStepPolicy;
 
@@ -59,8 +59,7 @@ pub(super) fn collect_subtree_ovc_and_writes(
 ) -> DFDLResult<()> {
     // Enforce schema graph depth cap to avoid stack overflow on cyclic/deep schemas.
     if depth > MAX_COMPILE_GRAPH_DEPTH {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::ImplementationLimit,
+        return Err(DFDLError::limit_static(dfdl_types::LimitKind::NestingDepth,
             "Implementation Limit Exceeded: schema graph depth exceeded MAX_COMPILE_GRAPH_DEPTH during subtree OVC collection",
         ));
     }

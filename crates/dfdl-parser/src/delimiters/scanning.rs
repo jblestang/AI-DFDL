@@ -56,7 +56,7 @@ extern crate alloc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::io::traits::ByteSource;
 use dfdl_sir::semantic::{
     parse_single_delim_tokens, split_delimiter_alternatives, CompiledDelimToken, CompiledDelimiter,
@@ -128,8 +128,8 @@ impl<'a> ParserEngine<'a> {
     ) -> DFDLResult<()> {
         // Sub-byte encodings require decoding UTF-8 expected bytes scalar-by-scalar.
         let Ok(expected_str) = core::str::from_utf8(expected_bytes) else {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::Parse,
+            return Err(DFDLError::parse_static(
+                dfdl_core::ParseKind::DelimiterMismatch,
                 "Delimiter mismatch in bitstream",
             ));
         };
@@ -138,8 +138,8 @@ impl<'a> ParserEngine<'a> {
             // Read the fixed-width bit code for the next character in the bitstream.
             let code = reader.read_bits(cb).map_err(|_| {
                 // Fewer than `cb` bits remain before EOF.
-                DFDLError::new_static(
-                    DFDLErrorKind::Parse,
+                DFDLError::parse_static(
+                    dfdl_core::ParseKind::DelimiterMismatch,
                     "Delimiter mismatch: end of data reached",
                 )
             })?;
@@ -147,8 +147,8 @@ impl<'a> ParserEngine<'a> {
             let Some(actual) =
                 dfdl_core::encoding::decode_sub_byte_char_strict(code, delim_encoding)
             else {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::Parse,
+                return Err(DFDLError::parse_static(
+                    dfdl_core::ParseKind::DelimiterMismatch,
                     "Delimiter mismatch in bitstream",
                 ));
             };
@@ -161,8 +161,8 @@ impl<'a> ParserEngine<'a> {
             };
             if !same {
                 // Caller retains its checkpoint and rolls back on failure.
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::Parse,
+                return Err(DFDLError::parse_static(
+                    dfdl_core::ParseKind::DelimiterMismatch,
                     "Delimiter mismatch in bitstream",
                 ));
             }
@@ -212,8 +212,8 @@ impl<'a> ParserEngine<'a> {
                         return if matched {
                             reader.skip_bits(slice.len().saturating_mul(8))
                         } else {
-                            Err(DFDLError::new_static(
-                                DFDLErrorKind::Parse,
+                            Err(DFDLError::parse_static(
+                                dfdl_core::ParseKind::DelimiterMismatch,
                                 "Delimiter mismatch in bitstream",
                             ))
                         };
@@ -225,8 +225,8 @@ impl<'a> ParserEngine<'a> {
         // `read_bits(8)` extracts each octet respecting the reader's active `BitOrder`.
         for &b in slice {
             let actual = reader.read_bits(8).map_err(|_| {
-                DFDLError::new_static(
-                    DFDLErrorKind::Parse,
+                DFDLError::parse_static(
+                    dfdl_core::ParseKind::DelimiterMismatch,
                     "Delimiter mismatch: end of data reached",
                 )
             })? as u8;
@@ -237,8 +237,8 @@ impl<'a> ParserEngine<'a> {
                 actual == b
             };
             if !matches {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::Parse,
+                return Err(DFDLError::parse_static(
+                    dfdl_core::ParseKind::DelimiterMismatch,
                     "Delimiter mismatch in bitstream",
                 ));
             }
@@ -284,8 +284,8 @@ impl<'a> ParserEngine<'a> {
         // Sub-byte bit-packed encodings decode one `cb`-bit code unit strictly.
         if let Some(cb) = dfdl_core::encoding::encoding_char_bits(delim_encoding) {
             let code = reader.read_bits(cb).map_err(|_| {
-                DFDLError::new_static(
-                    DFDLErrorKind::Parse,
+                DFDLError::parse_static(
+                    dfdl_core::ParseKind::DelimiterMismatch,
                     "Delimiter mismatch: end of data reached",
                 )
             })?;
@@ -294,8 +294,8 @@ impl<'a> ParserEngine<'a> {
             {
                 return Ok(());
             }
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::Parse,
+            return Err(DFDLError::parse_static(
+                dfdl_core::ParseKind::DelimiterMismatch,
                 "Delimiter mismatch in bitstream",
             ));
         }
@@ -312,16 +312,16 @@ impl<'a> ParserEngine<'a> {
             )
         {
             let b = reader.read_bits(8).map_err(|_| {
-                DFDLError::new_static(
-                    DFDLErrorKind::Parse,
+                DFDLError::parse_static(
+                    dfdl_core::ParseKind::DelimiterMismatch,
                     "Delimiter mismatch: end of data reached",
                 )
             })? as u8;
             if b == expected as u8 {
                 return Ok(());
             }
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::Parse,
+            return Err(DFDLError::parse_static(
+                dfdl_core::ParseKind::DelimiterMismatch,
                 "Delimiter mismatch in bitstream",
             ));
         }
@@ -331,8 +331,8 @@ impl<'a> ParserEngine<'a> {
         let ch_str = expected.encode_utf8(&mut buf);
         // Unmappable delimiter characters must fail matching rather than emitting substitution bytes.
         if dfdl_core::encoding::find_unmappable_char(ch_str, delim_encoding).is_some() {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::Parse,
+            return Err(DFDLError::parse_static(
+                dfdl_core::ParseKind::DelimiterMismatch,
                 "Delimiter mismatch in bitstream",
             ));
         }
@@ -536,8 +536,8 @@ impl<'a> ParserEngine<'a> {
             // Decode one character from the stream; restore checkpoint on EOF or decode error.
             let Some(actual_ch) = Self::read_one_char_on(reader, delim_encoding) else {
                 let _ = reader.rollback(cp);
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::Parse,
+                return Err(DFDLError::parse_static(
+                    dfdl_core::ParseKind::DelimiterMismatch,
                     "Delimiter mismatch in bitstream",
                 ));
             };
@@ -545,8 +545,8 @@ impl<'a> ParserEngine<'a> {
             if !actual_ch.to_lowercase().eq(exp_ch.to_lowercase()) {
                 // Mismatch after reading >= 1 character: roll back to `cp` before returning.
                 let _ = reader.rollback(cp);
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::Parse,
+                return Err(DFDLError::parse_static(
+                    dfdl_core::ParseKind::DelimiterMismatch,
                     "Delimiter mismatch in bitstream",
                 ));
             }
@@ -751,8 +751,8 @@ impl<'a> ParserEngine<'a> {
                     if let Some(res) = Self::peek_nl_bits_fast(reader, delim_encoding) {
                         return match res {
                             Some(bits) => reader.skip_bits(bits),
-                            None => Err(DFDLError::new_static(
-                                DFDLErrorKind::Parse,
+                            None => Err(DFDLError::parse_static(
+                                dfdl_core::ParseKind::DelimiterMismatch,
                                 "Delimiter mismatch in bitstream",
                             )),
                         };
@@ -775,8 +775,8 @@ impl<'a> ParserEngine<'a> {
                     if !matched {
                         // Restore entry cursor before reporting `%NL;` mismatch.
                         let _ = reader.rollback(cp);
-                        return Err(DFDLError::new_static(
-                            DFDLErrorKind::Parse,
+                        return Err(DFDLError::parse_static(
+                            dfdl_core::ParseKind::DelimiterMismatch,
                             "Delimiter mismatch in bitstream",
                         ));
                     }
@@ -858,8 +858,8 @@ impl<'a> ParserEngine<'a> {
                 if !matched {
                     // None of the encoding's `%NL;` byte sequences matched; roll back to entry point.
                     let _ = reader.rollback(cp);
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::Parse,
+                    return Err(DFDLError::parse_static(
+                        dfdl_core::ParseKind::DelimiterMismatch,
                         "Delimiter mismatch in bitstream",
                     ));
                 }
@@ -881,8 +881,8 @@ impl<'a> ParserEngine<'a> {
             DelimToken::WSP => {
                 // `%WSP;` requires exactly one DFDL whitespace character.
                 if !Self::consume_one_wsp_on(reader, delim_encoding) {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::Parse,
+                    return Err(DFDLError::parse_static(
+                        dfdl_core::ParseKind::DelimiterMismatch,
                         "Delimiter mismatch in bitstream",
                     ));
                 }
@@ -895,8 +895,8 @@ impl<'a> ParserEngine<'a> {
             DelimToken::WSPPlus => {
                 // `%WSP+;` requires at least one whitespace character, then consumes greedily.
                 if !Self::consume_one_wsp_on(reader, delim_encoding) {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::Parse,
+                    return Err(DFDLError::parse_static(
+                        dfdl_core::ParseKind::DelimiterMismatch,
                         "Delimiter mismatch in bitstream",
                     ));
                 }
@@ -906,14 +906,14 @@ impl<'a> ParserEngine<'a> {
                 // `%#rXX;` compares raw byte value independent of character encoding and works at
                 // any bit alignment.
                 let b = reader.read_bits(8).map_err(|_| {
-                    DFDLError::new_static(
-                        DFDLErrorKind::Parse,
+                    DFDLError::parse_static(
+                        dfdl_core::ParseKind::DelimiterMismatch,
                         "Delimiter mismatch: end of data reached",
                     )
                 })? as u8;
                 if b != *raw_b {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::Parse,
+                    return Err(DFDLError::parse_static(
+                        dfdl_core::ParseKind::DelimiterMismatch,
                         "Delimiter mismatch in bitstream",
                     ));
                 }
@@ -921,8 +921,8 @@ impl<'a> ParserEngine<'a> {
             DelimToken::CharRef(val) => {
                 // Validate that the numeric character reference is a valid Unicode scalar value.
                 let Some(ch) = char::from_u32(*val) else {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::Parse,
+                    return Err(DFDLError::parse_static(
+                        dfdl_core::ParseKind::DelimiterMismatch,
                         "Delimiter mismatch in bitstream",
                     ));
                 };
@@ -950,14 +950,14 @@ impl<'a> ParserEngine<'a> {
                 {
                     // Single-octet identity comparison avoids UTF-8 encoding and slice allocation.
                     let b = reader.read_bits(8).map_err(|_| {
-                        DFDLError::new_static(
-                            DFDLErrorKind::Parse,
+                        DFDLError::parse_static(
+                            dfdl_core::ParseKind::DelimiterMismatch,
                             "Delimiter mismatch: end of data reached",
                         )
                     })? as u8;
                     if b != *val as u8 {
-                        return Err(DFDLError::new_static(
-                            DFDLErrorKind::Parse,
+                        return Err(DFDLError::parse_static(
+                            dfdl_core::ParseKind::DelimiterMismatch,
                             "Delimiter mismatch in bitstream",
                         ));
                     }
@@ -1036,8 +1036,8 @@ impl<'a> ParserEngine<'a> {
                         })
                     {
                         // Literal contains a character unmappable in the target non-UTF-8 encoding.
-                        Err(DFDLError::new_static(
-                            DFDLErrorKind::Parse,
+                        Err(DFDLError::parse_static(
+                            dfdl_core::ParseKind::DelimiterMismatch,
                             "Delimiter mismatch in bitstream",
                         ))
                     } else if ignore_case
@@ -1186,8 +1186,8 @@ impl<'a> ParserEngine<'a> {
                     nl_candidates,
                 ),
                 // Compile-time unmappable character sentinel: always fails to match.
-                CompiledDelimToken::Unmatchable => Err(DFDLError::new_static(
-                    DFDLErrorKind::Parse,
+                CompiledDelimToken::Unmatchable => Err(DFDLError::parse_static(
+                    dfdl_core::ParseKind::DelimiterMismatch,
                     "Delimiter mismatch in bitstream",
                 )),
             };
@@ -1321,7 +1321,10 @@ impl<'a> ParserEngine<'a> {
                     "Delimiter not found! Was looking for ({}) but found \"{}\" instead (Delimiter mismatch in bitstream: delimiter='{}')",
                     delimiter, found, delimiter
                 );
-                return Err(DFDLError::new(DFDLErrorKind::Parse, &err_msg));
+                return Err(DFDLError::parse(
+                    dfdl_core::ParseKind::DelimiterMismatch,
+                    &err_msg,
+                ));
             }
         }
         // Byte-aligned fast-path for literal delimiter without % entities or whitespace alternatives.
@@ -1379,7 +1382,10 @@ impl<'a> ParserEngine<'a> {
                 "Delimiter not found! Was looking for ({}) but found \"{}\" instead (Delimiter mismatch in bitstream: delimiter='{}')",
                 delimiter, found, delimiter
             );
-            return Err(DFDLError::new(DFDLErrorKind::Parse, &err_msg));
+            return Err(DFDLError::parse(
+                dfdl_core::ParseKind::DelimiterMismatch,
+                &err_msg,
+            ));
         }
 
         // Split whitespace-separated DFDL delimiter alternatives while honoring `%...;` entities.
@@ -1413,7 +1419,10 @@ impl<'a> ParserEngine<'a> {
                         "Delimiter not found! Was looking for ({}) but found \"{}\" instead (Delimiter mismatch in bitstream: delimiter='{}')",
                         delimiter, found, delimiter
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::Parse, &err_msg));
+                    return Err(DFDLError::parse(
+                        dfdl_core::ParseKind::DelimiterMismatch,
+                        &err_msg,
+                    ));
                 }
             }
         }
@@ -1460,7 +1469,10 @@ impl<'a> ParserEngine<'a> {
             "Delimiter not found! Was looking for ({}) but found \"{}\" instead (Delimiter mismatch in bitstream: delimiter='{}')",
             delimiter, found, delimiter
         );
-        Err(DFDLError::new(DFDLErrorKind::Parse, &err_msg))
+        Err(DFDLError::parse(
+            dfdl_core::ParseKind::DelimiterMismatch,
+            &err_msg,
+        ))
     }
 
     /// Non-destructively probes a pre-compiled `CompiledDelimiter` at `reader`'s current position
@@ -1983,7 +1995,10 @@ impl<'a> ParserEngine<'a> {
                             "Parse Error: Terminator '{}' preempted by longer enclosing delimiter '{}'",
                             terminator, longer
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
+                        return Err(DFDLError::parse(
+                            dfdl_core::ParseKind::DelimiterMismatch,
+                            &msg,
+                        ));
                     }
                 }
             }
@@ -2157,8 +2172,7 @@ impl<'a> ParserEngine<'a> {
         while !self.reader.is_eof() {
             if self.reader.position().0.saturating_sub(start_bit) > max_bits {
                 let _ = self.reader.rollback(cp);
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::ImplementationLimit,
+                return Err(DFDLError::limit_static(dfdl_core::LimitKind::BacktrackBytes,
                     "Implementation Limit: Backtrack window exceeded while scanning trailing separators",
                 ));
             }

@@ -72,7 +72,7 @@ extern crate alloc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::infoset::InfosetBuilder;
 use dfdl_core::util::{try_extend_from_slice, try_push};
 use dfdl_sir::semantic::{SemanticTerm, TextFormatPlan};
@@ -360,8 +360,7 @@ impl<'a> ParserEngine<'a> {
             && term.framing.length_kind == dfdl_sir::types::LengthKind::Implicit
             && simple_type == dfdl_core::infoset::DfdlSimpleType::String
         {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidFacetRestriction,
                 "Schema Definition Error: xs:string with dfdl:lengthKind='implicit' requires xs:length or xs:maxLength facet (DFDL-12-054R)",
             ));
         }
@@ -703,14 +702,13 @@ impl<'a> ParserEngine<'a> {
                 };
                 // Reject wire-driven lengths exceeding available bits before preallocating (`AUD-F04`).
                 let Some(needed_bits) = num_chars.checked_mul(cb) else {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::Parse,
+                    return Err(DFDLError::parse_static(
+                        dfdl_core::ParseKind::ValueOutOfRange,
                         "Parse Error: Sub-byte text length overflow",
                     ));
                 };
                 if needed_bits > self.reader.available_bits() {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::Parse,
+                    return Err(DFDLError::parse(dfdl_core::ParseKind::InsufficientData,
                         &alloc::format!(
                             "Parse Error: Insufficient text data for explicit length scalar (needed {} bits, available {})",
                             needed_bits,
@@ -722,8 +720,7 @@ impl<'a> ParserEngine<'a> {
                 // Read exact count of `cb`-bit code units; fail fast if stream hits EOF early.
                 for _ in 0..num_chars {
                     if self.reader.is_eof() {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::Parse,
+                        return Err(DFDLError::parse(dfdl_core::ParseKind::InsufficientData,
                             &alloc::format!(
                                 "Parse Error: Insufficient text data for explicit length scalar (needed {})",
                                 num_chars
@@ -869,8 +866,7 @@ impl<'a> ParserEngine<'a> {
             if self.reader.is_byte_aligned() {
                 // Fast path: reserve exact capacity and bulk-copy aligned bytes from the reader.
                 bytes.try_reserve_exact(rem_bytes).map_err(|_| {
-                    DFDLError::new_static(
-                        DFDLErrorKind::ImplementationLimit,
+                    DFDLError::limit_static(dfdl_core::LimitKind::OutOfMemory,
                         "Implementation Limit: Memory allocation failed for endOfParent text scalar",
                     )
                 })?;
@@ -958,8 +954,7 @@ impl<'a> ParserEngine<'a> {
                         if got > 0 && !term.framing.encoding_error_policy_error {
                             break;
                         }
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::Parse,
+                        return Err(DFDLError::parse(dfdl_core::ParseKind::InsufficientData,
                             &alloc::format!(
                                 "Parse Error: Insufficient text data for explicit length scalar (needed {})",
                                 char_or_byte_len
@@ -1011,8 +1006,7 @@ impl<'a> ParserEngine<'a> {
                         if got > 0 && !term.framing.encoding_error_policy_error {
                             break;
                         }
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::Parse,
+                        return Err(DFDLError::parse(dfdl_core::ParseKind::InsufficientData,
                             &alloc::format!(
                                 "Parse Error: Insufficient text data for explicit length scalar (needed {})",
                                 char_or_byte_len
@@ -1027,8 +1021,7 @@ impl<'a> ParserEngine<'a> {
         } else if term.framing.length_units == LengthUnits::Bits {
             // Bit-length text: verify total bits upfront and record bit shortage for backtracking/diagnostics.
             if char_or_byte_len > self.reader.available_bits() {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Parse,
+                return Err(DFDLError::parse(dfdl_core::ParseKind::InsufficientData,
                     &alloc::format!(
                         "Parse Error: Insufficient text data for explicit length scalar (needed {}; Insufficient bits in data: Needed {} bit(s))",
                         char_or_byte_len,
@@ -1056,8 +1049,7 @@ impl<'a> ParserEngine<'a> {
             // and all `Bytes` fields.
             if len > self.reader.remaining_bytes() {
                 let needed_bits = len.saturating_mul(8);
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Parse,
+                return Err(DFDLError::parse(dfdl_core::ParseKind::InsufficientData,
                     &alloc::format!(
                         "Parse Error: Insufficient text data for explicit length scalar (needed {}; Insufficient bits in data: Needed {} bit(s))",
                         len,
@@ -1071,8 +1063,7 @@ impl<'a> ParserEngine<'a> {
                 // directly from the underlying aligned byte stream.
                 // `try_reserve_exact` prevents unbounded allocation panics on malformed explicit lengths.
                 bytes.try_reserve_exact(len).map_err(|_| {
-                    DFDLError::new_static(
-                        DFDLErrorKind::ImplementationLimit,
+                    DFDLError::limit_static(dfdl_core::LimitKind::OutOfMemory,
                         "Implementation Limit: Memory allocation failed for explicit length text scalar",
                     )
                 })?;
@@ -1083,8 +1074,7 @@ impl<'a> ParserEngine<'a> {
                 for _ in 0..len {
                     // Guard against truncated sub-byte remainder bits at stream end.
                     if self.reader.is_eof() {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::Parse,
+                        return Err(DFDLError::parse(dfdl_core::ParseKind::InsufficientData,
                             &alloc::format!(
                                 "Parse Error: Insufficient text data for explicit length scalar (needed {})",
                                 char_or_byte_len
@@ -1446,8 +1436,7 @@ impl<'a> ParserEngine<'a> {
                     // Reject invalid UTF-8 under `encodingErrorPolicy="error"`, else replace with U+FFFD
                     // using the borrowed byte slice recovered from `FromUtf8Error::as_bytes`.
                     if term.framing.encoding_error_policy_error {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::Parse,
+                        return Err(DFDLError::parse(dfdl_core::ParseKind::EncodingError,
                             &alloc::format!(
                                 "Parse Error: Malformed input for encoding {} with encodingErrorPolicy 'error'",
                                 eff_enc
@@ -1464,8 +1453,8 @@ impl<'a> ParserEngine<'a> {
         if term.framing.encoding_error_policy_error
             && dfdl_core::encoding::has_malformed_input_with_utf16_width(bytes, eff_enc, utf16_var)
         {
-            return Err(DFDLError::new(
-                DFDLErrorKind::Parse,
+            return Err(DFDLError::parse(
+                dfdl_core::ParseKind::EncodingError,
                 &alloc::format!(
                     "Parse Error: Malformed input for encoding {} with encodingErrorPolicy 'error'",
                     eff_enc

@@ -131,7 +131,7 @@ impl core::hash::Hash for CompiledEscapeScheme {
     }
 }
 
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::error::{DFDLError, DFDLResult};
 
 /// Computes the UTF-8 byte length of `delim` if it matches at the start of `text`.
 ///
@@ -389,8 +389,7 @@ impl CompiledEscapeScheme {
                         if should_escape_ec {
                             // Escaping `ec` requires `escapeEscapeCharacter` to be defined.
                             let Some(esc_prefix) = escape_escape else {
-                                return Err(DFDLError::new_static(
-                                    DFDLErrorKind::Unparse,
+                                return Err(DFDLError::unparse_static(dfdl_types::UnparseKind::EscapeSchemeError,
                                     "Unparse Error: Cannot escape dfdl:escapeCharacter when dfdl:escapeEscapeCharacter is not defined",
                                 ));
                             };
@@ -490,8 +489,7 @@ impl CompiledEscapeScheme {
                                     // Escaping a literal `escapeCharacter` inside a delimiter tail
                                     // requires `escapeEscapeCharacter` (`AUD-05`).
                                     let Some(esc_prefix) = escape_escape else {
-                                        return Err(DFDLError::new_static(
-                                            DFDLErrorKind::Unparse,
+                                        return Err(DFDLError::unparse_static(dfdl_types::UnparseKind::DelimiterConflict,
                                             "Unparse Error: Cannot escape dfdl:escapeCharacter when dfdl:escapeEscapeCharacter is not defined",
                                         ));
                                     };
@@ -582,8 +580,7 @@ impl CompiledEscapeScheme {
                     // Internal occurrence of `escapeBlockEnd` must be prefixed by `eec`.
                     if rest.starts_with(block_end) {
                         let Some(esc_prefix) = escape_escape else {
-                            return Err(DFDLError::new_static(
-                                DFDLErrorKind::Unparse,
+                            return Err(DFDLError::unparse_static(dfdl_types::UnparseKind::EscapeSchemeError,
                                 "Unparse Error: Cannot escape dfdl:escapeBlockEnd when dfdl:escapeEscapeCharacter is not defined",
                             ));
                         };
@@ -716,6 +713,7 @@ impl CompiledEscapeScheme {
 mod aud020_escape_tests {
     use super::*;
 
+    use dfdl_types::error::DFDLErrorKind;
     /// Verifies `EscapeCharacterPolicy::Delimiters` still escapes trailing
     /// `extraEscapedCharacters` and `escapeCharacter` inside multi-character delimiters.
     #[test]

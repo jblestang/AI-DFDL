@@ -36,7 +36,7 @@
 extern crate alloc;
 use alloc::vec::Vec;
 
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::io::traits::ByteSource;
 use dfdl_core::util::try_push;
 
@@ -645,16 +645,15 @@ impl<'a> ParserEngine<'a> {
         // Construct an explicit-length-aware EOF diagnostic lazily only when EOF is hit.
         let eof_err = || {
             if let Some(n) = needed_len {
-                DFDLError::new(
-                    DFDLErrorKind::Parse,
+                DFDLError::parse(dfdl_core::ParseKind::InsufficientData,
                     &alloc::format!(
                         "Parse Error: Insufficient text data for explicit length scalar (needed {})",
                         n
                     ),
                 )
             } else {
-                DFDLError::new_static(
-                    DFDLErrorKind::Parse,
+                DFDLError::parse_static(
+                    dfdl_core::ParseKind::InsufficientData,
                     "Parse Error: Insufficient text data for explicit length scalar",
                 )
             }
@@ -720,7 +719,7 @@ impl<'a> ParserEngine<'a> {
                     "Parse Error: charset not byte aligned: current bit position is {}",
                     bit_in_byte_1based
                 );
-                return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
+                return Err(DFDLError::parse(dfdl_core::ParseKind::General, &msg));
             }
         }
         Ok(())

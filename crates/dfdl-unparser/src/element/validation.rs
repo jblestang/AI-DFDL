@@ -87,7 +87,7 @@
 
 extern crate alloc;
 
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::infoset::value::DfdlValue;
 #[cfg(test)]
 use dfdl_hir::ir::ResolvedProperties;
@@ -512,8 +512,7 @@ pub fn validate_text_number_rounding_core(
             // Reject when increment rounding changed either the integer or fractional digits.
             if ri_norm != orig_i_norm || rf_norm != check_tf {
                 // Report both the original value and the explicit increment in the Unparse Error.
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Unparse,
+                return Err(DFDLError::unparse(dfdl_core::UnparseKind::NumberPatternMismatch,
                     &alloc::format!(
                         "Unparse Error: rounding is required for value '{}' with increment '{}' but textNumberRoundingMode is 'roundUnnecessary'",
                         val_str, inc
@@ -537,7 +536,10 @@ pub fn validate_text_number_rounding_core(
                     "Unparse Error: rounding is required for value '{}' with zoned pattern '+0' but textNumberRoundingMode is 'roundUnnecessary'",
                     val_str
                 );
-                return Err(DFDLError::new(DFDLErrorKind::Unparse, &msg));
+                return Err(DFDLError::unparse(
+                    dfdl_core::UnparseKind::InvalidZonedData,
+                    &msg,
+                ));
             }
             // Standard text numbers without a pattern impose no digit truncation.
             return Ok(());
@@ -688,7 +690,10 @@ pub fn validate_text_number_rounding_core(
             "Unparse Error: rounding is required for value '{}' with pattern '{}' but textNumberRoundingMode is 'roundUnnecessary'",
             val_str, pat
         );
-        return Err(DFDLError::new(DFDLErrorKind::Unparse, &msg));
+        return Err(DFDLError::unparse(
+            dfdl_core::UnparseKind::NumberPatternMismatch,
+            &msg,
+        ));
     }
     Ok(())
 }
@@ -1035,8 +1040,8 @@ fn validate_representation_preguards(
         && dfdl_core::util::is_binary_number_type(*st)
         && val.is_negative()
     {
-        return Err(DFDLError::new(
-            DFDLErrorKind::Unparse,
+        return Err(DFDLError::unparse(
+            dfdl_core::UnparseKind::BcdNegativeValue,
             &alloc::format!(
                 "Unparse Error: bcd only positive, cannot be negative: {}",
                 val
@@ -1061,8 +1066,8 @@ fn validate_representation_preguards(
                 _ => "Binary negative decimalSigned no",
             }
         };
-        return Err(DFDLError::new(
-            DFDLErrorKind::Unparse,
+        return Err(DFDLError::unparse(
+            dfdl_core::UnparseKind::ConversionFailed,
             &alloc::format!(
                 "Unparse Error: {}: cannot unparse negative value {} when decimalSigned is 'no'",
                 rep_msg,
@@ -1082,8 +1087,7 @@ fn validate_representation_preguards(
                 | dfdl_core::infoset::DfdlSimpleType::Double
                 | dfdl_core::infoset::DfdlSimpleType::Decimal
         ) {
-            return Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidZonedConfig,
                 &alloc::format!(
                     "Schema Definition Error: dfdl:textStandardBase=\"{}\" is only supported for integer types, not {}",
                     text_standard_base,
@@ -1116,7 +1120,10 @@ fn validate_representation_preguards(
                         val, text_standard_base
                     )
                 };
-                return Err(DFDLError::new(DFDLErrorKind::Unparse, &msg));
+                return Err(DFDLError::unparse(
+                    dfdl_core::UnparseKind::ConversionFailed,
+                    &msg,
+                ));
             }
             let is_valid_non_neg_int = if val.as_i128().is_some() {
                 true
@@ -1134,8 +1141,7 @@ fn validate_representation_preguards(
                 false
             };
             if !is_valid_non_neg_int {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Unparse,
+                return Err(DFDLError::unparse(dfdl_core::UnparseKind::ConversionFailed,
                     &alloc::format!(
                         "Unparse Error: Value {} is not a valid integer for textStandardBase=\"{}\"",
                         val, text_standard_base
@@ -1156,8 +1162,8 @@ where
 {
     if let Some(val_num) = val.as_i128() {
         T::try_from(val_num).map_err(|_| {
-            DFDLError::new(
-                DFDLErrorKind::Unparse,
+            DFDLError::unparse(
+                dfdl_core::UnparseKind::ConversionFailed,
                 &alloc::format!("Unparse Error: Value {} is not a valid {}", val, xsd_name),
             )
         })?;
@@ -1172,8 +1178,8 @@ where
         }
     };
     trimmed.parse::<T>().map_err(|_| {
-        DFDLError::new(
-            DFDLErrorKind::Unparse,
+        DFDLError::unparse(
+            dfdl_core::UnparseKind::ConversionFailed,
             &alloc::format!(
                 "Unparse Error: Value {} is not a valid {}",
                 trimmed,
@@ -1193,15 +1199,15 @@ where
     T: TryFrom<i128> + core::str::FromStr,
 {
     if val.is_negative() {
-        return Err(DFDLError::new(
-            DFDLErrorKind::Unparse,
+        return Err(DFDLError::unparse(
+            dfdl_core::UnparseKind::ValueOutOfRange,
             &alloc::format!("Unparse Error: Value {} is not a valid {}", val, xsd_name),
         ));
     }
     if let Some(val_num) = val.as_i128() {
         T::try_from(val_num).map_err(|_| {
-            DFDLError::new(
-                DFDLErrorKind::Unparse,
+            DFDLError::unparse(
+                dfdl_core::UnparseKind::ConversionFailed,
                 &alloc::format!("Unparse Error: Value {} is not a valid {}", val, xsd_name),
             )
         })?;
@@ -1225,8 +1231,8 @@ where
         trimmed
     };
     norm.parse::<T>().map_err(|_| {
-        DFDLError::new(
-            DFDLErrorKind::Unparse,
+        DFDLError::unparse(
+            dfdl_core::UnparseKind::ConversionFailed,
             &alloc::format!(
                 "Unparse Error: Value {} is not a valid {}",
                 trimmed,
@@ -1244,8 +1250,8 @@ fn validate_unparse_float_or_double(val: &DfdlValue, is_float: bool) -> DFDLResu
     match val {
         DfdlValue::Double(d) if is_float => {
             if d.is_finite() && (*d as f32).is_infinite() {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Unparse,
+                return Err(DFDLError::unparse(
+                    dfdl_core::UnparseKind::ValueOutOfRange,
                     &alloc::format!("Unparse Error: Value {} is out of range for xs:float", d),
                 ));
             }
@@ -1269,8 +1275,8 @@ fn validate_unparse_float_or_double(val: &DfdlValue, is_float: bool) -> DFDLResu
                 trimmed.parse::<f64>().is_ok()
             };
             if !dfdl_core::infoset::value::is_valid_xsd_float_lexical(trimmed) || !parses_ok {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Unparse,
+                return Err(DFDLError::unparse(
+                    dfdl_core::UnparseKind::ConversionFailed,
                     &alloc::format!(
                         "Unparse Error: Value {} is not a valid {}",
                         trimmed,
@@ -1280,8 +1286,8 @@ fn validate_unparse_float_or_double(val: &DfdlValue, is_float: bool) -> DFDLResu
             }
             Ok(())
         }
-        _ => Err(DFDLError::new_static(
-            DFDLErrorKind::Unparse,
+        _ => Err(DFDLError::unparse_static(
+            dfdl_core::UnparseKind::ConversionFailed,
             if is_float {
                 "Unparse Error: Value is not a valid xs:float"
             } else {
@@ -1445,8 +1451,7 @@ fn validate_unparse_hex_binary(
     let check_len = |data_bytes: usize| -> DFDLResult<()> {
         if let Some(max_len) = max_hex_binary_length_in_bytes {
             if data_bytes > max_len {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Unparse,
+                return Err(DFDLError::unparse(dfdl_core::UnparseKind::ValueOutOfRange,
                     &alloc::format!(
                         "Unparse Error: xs:hexBinary length ({}) exceeds maximum allowed length of {} bytes",
                         data_bytes, max_len
@@ -1466,8 +1471,7 @@ fn validate_unparse_hex_binary(
                     } else {
                         "xs:hexBinary calculated length"
                     };
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::Unparse,
+                    return Err(DFDLError::unparse(dfdl_core::UnparseKind::ValueOutOfRange,
                         &alloc::format!(
                             "Unparse Error: {} ({} bits) exceeds explicit length ({} bits) (is greater than explicit length)",
                             label, data_bytes.saturating_mul(8), exp_bits
@@ -1484,8 +1488,8 @@ fn validate_unparse_hex_binary(
             let clean = s.trim();
             if is_blob {
                 if clean.chars().any(|c| c.is_whitespace() || c == '\'') {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::Unparse,
+                    return Err(DFDLError::unparse(
+                        dfdl_core::UnparseKind::BlobUriInvalid,
                         &alloc::format!("Unparse Error: Illegal character in blob URI: {}", clean),
                     ));
                 }
@@ -1504,8 +1508,8 @@ fn validate_unparse_hex_binary(
                                 return Ok(true);
                             }
                         }
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::Unparse,
+                        return Err(DFDLError::unparse(
+                            dfdl_core::UnparseKind::BlobReadFailed,
                             &alloc::format!(
                                 "Unparse Error: Unable to open blob for reading: {}",
                                 clean
@@ -1515,14 +1519,14 @@ fn validate_unparse_hex_binary(
                         .chars()
                         .all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '-' || c == '.')
                     {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::Unparse,
+                        return Err(DFDLError::unparse(
+                            dfdl_core::UnparseKind::BlobUriInvalid,
                             &alloc::format!("Unparse Error: Blob URI must be a file: {}", clean),
                         ));
                     }
                 } else {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::Unparse,
+                    return Err(DFDLError::unparse(
+                        dfdl_core::UnparseKind::BlobUriInvalid,
                         &alloc::format!(
                             "Unparse Error: Unable to open blob for reading: {}",
                             clean
@@ -1531,8 +1535,7 @@ fn validate_unparse_hex_binary(
                 }
             }
             if clean.len() % 2 != 0 {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Unparse,
+                return Err(DFDLError::unparse(dfdl_core::UnparseKind::BlobReadFailed,
                     &alloc::format!(
                         "Unparse Error: Value {} is not a valid xs:hexBinary: even number of characters required",
                         clean
@@ -1540,8 +1543,8 @@ fn validate_unparse_hex_binary(
                 ));
             }
             if !clean.chars().all(|c| c.is_ascii_hexdigit()) {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Unparse,
+                return Err(DFDLError::unparse(
+                    dfdl_core::UnparseKind::ConversionFailed,
                     &alloc::format!(
                         "Unparse Error: Value {} is not a valid xs:hexBinary: invalid hex digits",
                         clean
@@ -1555,8 +1558,8 @@ fn validate_unparse_hex_binary(
             check_len(b.len())?;
             Ok(false)
         }
-        _ => Err(DFDLError::new_static(
-            DFDLErrorKind::Unparse,
+        _ => Err(DFDLError::unparse_static(
+            dfdl_core::UnparseKind::ConversionFailed,
             "Unparse Error: Value is not a valid xs:hexBinary",
         )),
     }
@@ -1571,8 +1574,8 @@ fn validate_unparse_boolean(val: &DfdlValue) -> DFDLResult<()> {
             if matches!(trimmed, "true" | "false" | "1" | "0") {
                 Ok(())
             } else {
-                Err(DFDLError::new(
-                    DFDLErrorKind::Unparse,
+                Err(DFDLError::unparse(
+                    dfdl_core::UnparseKind::InvalidBooleanLexical,
                     &alloc::format!(
                         "Unparse Error: Value '{}' is not a valid xs:boolean",
                         trimmed
@@ -1586,8 +1589,8 @@ fn validate_unparse_boolean(val: &DfdlValue) -> DFDLResult<()> {
             if matches!(trimmed, "true" | "false" | "1" | "0") {
                 Ok(())
             } else {
-                Err(DFDLError::new(
-                    DFDLErrorKind::Unparse,
+                Err(DFDLError::unparse(
+                    dfdl_core::UnparseKind::InvalidBooleanLexical,
                     &alloc::format!(
                         "Unparse Error: Value '{}' is not a valid xs:boolean",
                         trimmed
@@ -1618,22 +1621,22 @@ fn validate_unparse_calendar(
     let allow_year_zero = true;
     match st {
         dfdl_core::infoset::DfdlSimpleType::Time if !is_valid_xs_time(clean) => {
-            Err(DFDLError::new(
-                DFDLErrorKind::Unparse,
+            Err(DFDLError::unparse(
+                dfdl_core::UnparseKind::CalendarYearOutOfRange,
                 &alloc::format!("Unparse Error: Value '{}' is not a valid xs:time", clean),
             ))
         }
         dfdl_core::infoset::DfdlSimpleType::Date if !is_valid_xs_date(clean, allow_year_zero) => {
-            Err(DFDLError::new(
-                DFDLErrorKind::Unparse,
+            Err(DFDLError::unparse(
+                dfdl_core::UnparseKind::CalendarYearOutOfRange,
                 &alloc::format!("Unparse Error: Value '{}' is not a valid xs:date", clean),
             ))
         }
         dfdl_core::infoset::DfdlSimpleType::DateTime
             if !is_valid_xs_date_time(clean, allow_year_zero) =>
         {
-            Err(DFDLError::new(
-                DFDLErrorKind::Unparse,
+            Err(DFDLError::unparse(
+                dfdl_core::UnparseKind::CalendarYearOutOfRange,
                 &alloc::format!(
                     "Unparse Error: Value '{}' is not a valid xs:dateTime",
                     clean
@@ -1669,8 +1672,7 @@ fn validate_unparse_decimal_or_integer(
                     && !unsigned_body.is_empty()
                     && unsigned_body.chars().all(|c| c.is_ascii_digit()));
             if !ok {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Unparse,
+                return Err(DFDLError::unparse(dfdl_core::UnparseKind::ValueOutOfRange,
                     &alloc::format!(
                         "Unparse Error: Value {} is not a valid xs:nonNegativeInteger (out of range for type xs:nonNegativeInteger)",
                         trimmed
@@ -1688,8 +1690,8 @@ fn validate_unparse_decimal_or_integer(
                 || int_body.is_empty()
                 || !int_body.chars().all(|c| c.is_ascii_digit())
             {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Unparse,
+                return Err(DFDLError::unparse(
+                    dfdl_core::UnparseKind::ConversionFailed,
                     &alloc::format!("Unparse Error: Value {} is not a valid xs:integer", trimmed),
                 ));
             }
@@ -1697,8 +1699,8 @@ fn validate_unparse_decimal_or_integer(
         }
         _ => {
             if !dfdl_kernel::shared::coercion::is_valid_decimal_lexical(trimmed, true) {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Unparse,
+                return Err(DFDLError::unparse(
+                    dfdl_core::UnparseKind::ConversionFailed,
                     &alloc::format!("Unparse Error: Value {} is not a valid xs:decimal", trimmed),
                 ));
             }
@@ -1813,8 +1815,8 @@ fn check_explicit_binary_int_bit_bounds_core(
             // Parse the unsigned scaled integer magnitude; overflow beyond `u128` cannot fit in < 64 bits.
             let abs_u128 = scaled_digits.parse::<u128>().map_err(|_| {
                 // Report scaled decimal overflow against the target bit count.
-                DFDLError::new(
-                    DFDLErrorKind::Unparse,
+                DFDLError::unparse(
+                    dfdl_core::UnparseKind::ValueOutOfRange,
                     &alloc::format!(
                         "Unparse Error: Value {} cannot fit in binary number {} bit(s)",
                         val,
@@ -1829,8 +1831,8 @@ fn check_explicit_binary_int_bit_bounds_core(
                 .and_then(|v| if is_neg { v.checked_neg() } else { Some(v) })
                 .ok_or_else(|| {
                     // Reject values exceeding `i128` range (well past any `< 64`-bit field).
-                    DFDLError::new(
-                        DFDLErrorKind::Unparse,
+                    DFDLError::unparse(
+                        dfdl_core::UnparseKind::ValueOutOfRange,
                         &alloc::format!(
                             "Unparse Error: Value {} cannot fit in binary number {} bit(s)",
                             val,
@@ -1859,8 +1861,8 @@ fn check_explicit_binary_int_bit_bounds_core(
         let max_val = (1_i128 << bits).saturating_sub(1);
         if v_i128 < 0 || v_i128 > max_val {
             // Report unsigned binary bit-width violation.
-            return Err(DFDLError::new(
-                DFDLErrorKind::Unparse,
+            return Err(DFDLError::unparse(
+                dfdl_core::UnparseKind::General,
                 &alloc::format!(
                     "Unparse Error: Value {} cannot fit in unsigned binary number {} bit(s)",
                     val,
@@ -1873,8 +1875,8 @@ fn check_explicit_binary_int_bit_bounds_core(
         // without requiring a separate `has_output_value_calc` branch.
         if !(-1..=1).contains(&v_i128) {
             // Reject magnitudes outside `[-1, 1]` for a 1-bit signed field.
-            return Err(DFDLError::new(
-                DFDLErrorKind::Unparse,
+            return Err(DFDLError::unparse(
+                dfdl_core::UnparseKind::General,
                 &alloc::format!(
                     "Unparse Error: Value {} cannot fit in signed binary number {} bit(s)",
                     val,
@@ -1905,8 +1907,8 @@ fn check_explicit_binary_int_bit_bounds_core(
         // Reject values below `min_val` or above `max_val`.
         if v_i128 < min_val || v_i128 > max_val {
             // Report signed binary bit-width violation.
-            return Err(DFDLError::new(
-                DFDLErrorKind::Unparse,
+            return Err(DFDLError::unparse(
+                dfdl_core::UnparseKind::General,
                 &alloc::format!(
                     "Unparse Error: Value {} cannot fit in signed binary number {} bit(s)",
                     val,

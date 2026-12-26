@@ -32,7 +32,7 @@
 extern crate alloc;
 use alloc::vec::Vec;
 
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::expr::variables::VariableMap;
 use dfdl_core::infoset::value::DfdlValue;
 use dfdl_core::kernel::layer::{Layer, LayerParseContext, LayerParseInput, LayerUnparseContext};
@@ -56,8 +56,8 @@ fn parse_fixed_length_value(val: &DfdlValue) -> DFDLResult<usize> {
         DfdlValue::UnsignedLong(v) => i128::from(*v),
         other => {
             // Non-integer types (strings, floats, etc.) violate schema expectations.
-            return Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde(
+                dfdl_core::SdeKind::IncompatiblePropertyForType,
                 &alloc::format!(
                     "Schema Definition Error: fixedLength variable must be an integer, got {:?}",
                     other
@@ -67,8 +67,8 @@ fn parse_fixed_length_value(val: &DfdlValue) -> DFDLResult<usize> {
     };
     // Reject negative byte lengths as schema definition errors.
     if n_i128 < 0 {
-        return Err(DFDLError::new(
-            DFDLErrorKind::SchemaDefinition,
+        return Err(DFDLError::sde(
+            dfdl_core::SdeKind::InvalidPropertyValue,
             &alloc::format!(
                 "Schema Definition Error: fixedLength variable cannot be negative ({})",
                 n_i128
@@ -77,8 +77,8 @@ fn parse_fixed_length_value(val: &DfdlValue) -> DFDLResult<usize> {
     }
     // Guard against `u64` values exceeding 32-bit `usize::MAX` on 32-bit targets.
     usize::try_from(n_i128).map_err(|_| {
-        DFDLError::new_static(
-            DFDLErrorKind::ImplementationLimit,
+        DFDLError::limit_static(
+            dfdl_core::LimitKind::SchemaBytes,
             "Implementation Limit: fixedLength exceeds addressable size",
         )
     })
@@ -89,8 +89,7 @@ fn read_fixed_length_var(variable_map: &VariableMap, is_parsing: bool) -> DFDLRe
     let val = variable_map
         .read_variable_opt("fixedLength", is_parsing)?
         .ok_or_else(|| {
-            DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            DFDLError::sde_static(dfdl_core::SdeKind::InvalidPropertyRange,
                 "Schema Definition Error: fixedLength layer requires 'fixedLength' variable to be defined",
             )
         })?;
@@ -152,8 +151,8 @@ impl Layer for FixedLengthLayer {
     ) -> DFDLResult<LayerParseInput> {
         let fixed_len = read_fixed_length_var(ctx.variable_map, true)?;
         if fixed_len > crate::MAX_LAYER_BUFFER_LEN {
-            return Err(DFDLError::new(
-                DFDLErrorKind::ImplementationLimit,
+            return Err(DFDLError::limit(
+                dfdl_core::LimitKind::LayerBufferLen,
                 &alloc::format!(
                     "Implementation Limit: fixedLength {} exceeds maximum layer buffer size ({})",
                     fixed_len,
@@ -168,12 +167,12 @@ impl Layer for FixedLengthLayer {
                 fixed_len,
                 raw_bytes.len()
             );
-            return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
+            return Err(DFDLError::parse(dfdl_core::ParseKind::LayerError, &msg));
         }
         // Convert byte count to bits safely before applying the reader bit limit.
         let bit_limit = fixed_len.checked_mul(8).ok_or_else(|| {
-            DFDLError::new_static(
-                DFDLErrorKind::ImplementationLimit,
+            DFDLError::limit_static(
+                dfdl_core::LimitKind::LayerBufferLen,
                 "Implementation Limit: fixedLength bit limit overflow",
             )
         })?;
@@ -211,7 +210,7 @@ impl Layer for FixedLengthLayer {
                 "Implementation Limit: fixedLength {} exceeds maximum layer buffer size ({MAX_FIXED_LAYER_LEN})",
                 fixed_len
             );
-            return Err(DFDLError::new(DFDLErrorKind::ImplementationLimit, &msg));
+            return Err(DFDLError::limit(dfdl_core::LimitKind::OutOfMemory, &msg));
         }
         // Fail if the inner sequence emitted more bytes than the fixed frame allows.
         if buffer.len() > fixed_len {
@@ -220,15 +219,15 @@ impl Layer for FixedLengthLayer {
                 buffer.len(),
                 fixed_len
             );
-            return Err(DFDLError::new(DFDLErrorKind::Unparse, &msg));
+            return Err(DFDLError::unparse(dfdl_core::UnparseKind::LayerError, &msg));
         }
         // Right-pad shorter unparsed output with NUL bytes to fill the frame.
         if buffer.len() < fixed_len {
             let additional = fixed_len.saturating_sub(buffer.len());
             // Reserve fallibly before resizing to keep #![no_std] allocations safe.
             buffer.try_reserve(additional).map_err(|_| {
-                DFDLError::new_static(
-                    DFDLErrorKind::ImplementationLimit,
+                DFDLError::limit_static(
+                    dfdl_core::LimitKind::OutOfMemory,
                     "Implementation Limit: Memory allocation failed for fixedLength layer",
                 )
             })?;
@@ -242,6 +241,7 @@ impl Layer for FixedLengthLayer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dfdl_core::error::DFDLErrorKind;
     use dfdl_core::infoset::value::DfdlSimpleType;
     use dfdl_core::types::QName;
 

@@ -41,7 +41,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::types::QName;
 use dfdl_hir::properties::PropertyStore;
 use dfdl_xml::{Attribute, XmlEvent, XmlReader};
@@ -116,13 +116,16 @@ impl SchemaCompiler<'_> {
                         "Schema Definition Error: defineEscapeScheme name '{}' must be an NCName and cannot contain a colon",
                         n
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(
+                        dfdl_core::SdeKind::InvalidEscapeScheme,
+                        &msg,
+                    ));
                 }
                 n
             }
             _ => {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde(
+                    dfdl_core::SdeKind::InvalidEscapeScheme,
                     "Schema Definition Error: defineEscapeScheme requires a name attribute",
                 ));
             }
@@ -145,8 +148,7 @@ impl SchemaCompiler<'_> {
                     let sub_local = sub_n.local_name.as_str();
                     if sub_local == "defineEscapeScheme" {
                         // Nested `<dfdl:defineEscapeScheme>` is illegal per DFDL 1.0 §6.2 / §13.2.1 (`AUD-H06`).
-                        return Err(DFDLError::new_static(
-                            DFDLErrorKind::SchemaDefinition,
+                        return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidEscapeScheme,
                             "Schema Definition Error: Nested <dfdl:defineEscapeScheme> is not allowed",
                         ));
                     } else if sub_local == "escapeScheme"
@@ -154,8 +156,7 @@ impl SchemaCompiler<'_> {
                     {
                         // DFDL §7.3 allows at most one `<dfdl:escapeScheme>` inside `<dfdl:defineEscapeScheme>`.
                         if escape_scheme_count > 0 {
-                            return Err(DFDLError::new_static(
-                                DFDLErrorKind::SchemaDefinition,
+                            return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidEscapeScheme,
                                 "Schema Definition Error: <dfdl:defineEscapeScheme> must contain at most one <dfdl:escapeScheme> child element",
                             ));
                         }
@@ -181,7 +182,10 @@ impl SchemaCompiler<'_> {
                                     "Schema Definition Error: Property '{}' is not allowed on <dfdl:escapeScheme>",
                                     b.key
                                 );
-                                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                                return Err(DFDLError::sde(
+                                    dfdl_core::SdeKind::InvalidEscapeScheme,
+                                    &msg,
+                                ));
                             }
                             es_seen_keys.push(String::from(b.key.as_str()));
                         }
@@ -204,7 +208,10 @@ impl SchemaCompiler<'_> {
                             "Schema Definition Error: Unexpected child element '{}' inside <dfdl:defineEscapeScheme>",
                             sub_local
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        return Err(DFDLError::sde(
+                            dfdl_core::SdeKind::InvalidEscapeScheme,
+                            &msg,
+                        ));
                     }
                 }
                 XmlEvent::EndElement {
@@ -225,8 +232,7 @@ impl SchemaCompiler<'_> {
 
         // Enforce that `<dfdl:defineEscapeScheme>` contained the required `<dfdl:escapeScheme>` child.
         if escape_scheme_count != 1 {
-            return Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidEscapeScheme,
                 "Schema Definition Error: The content of element 'dfdl:defineEscapeScheme' is not complete. Expected 'dfdl:escapeScheme'",
             ));
         }
@@ -248,7 +254,10 @@ impl SchemaCompiler<'_> {
                     "Schema Definition Error: Property '{}' is not allowed on <dfdl:escapeScheme>",
                     b.key
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(
+                    dfdl_core::SdeKind::InvalidEscapeScheme,
+                    &msg,
+                ));
             }
         }
 
@@ -268,7 +277,10 @@ impl SchemaCompiler<'_> {
                 "Schema Definition Error: More than one definition for escapeScheme {}",
                 es_name
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(
+                dfdl_core::SdeKind::InvalidEscapeScheme,
+                &msg,
+            ));
         }
         // Construct the qualified scheme identifier and register its PropertyStore.
         let scheme_qname = match target_namespace {
@@ -385,8 +397,7 @@ impl SchemaCompiler<'_> {
             for alt in delim_lit.split_whitespace() {
                 let decoded_alt = dfdl_core::expr::properties::decode_dfdl_character_entities(alt);
                 if escapes.iter().any(|e| decoded_alt.starts_with(e.as_str())) {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidEscapeScheme,
                         "Schema Definition Error: dfdl:initiator, dfdl:terminator and dfdl:separator may not begin with the dfdl:escapeCharacter, dfdl:escapeBlockStart or dfdl:escapeEscapeCharacter: the escape character cannot be the same as the terminating markup",
                     ));
                 }
@@ -502,7 +513,7 @@ impl SchemaCompiler<'_> {
             if let Some((_, es_store)) = es_opt {
                 // Surface any deferred validation error recorded when the scheme was defined.
                 if let Some(err) = es_store.deferred_schema_errors().first() {
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, err));
+                    return Err(DFDLError::sde(dfdl_core::SdeKind::General, err));
                 }
                 // Atomically fill missing escape-scheme properties onto the element store.
                 store.try_extend(es_store)?;
@@ -511,7 +522,10 @@ impl SchemaCompiler<'_> {
                     "Schema Definition Error: Failed to resolve escapeSchemeRef '{}'",
                     es_ref
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(
+                    dfdl_core::SdeKind::InvalidEscapeScheme,
+                    &msg,
+                ));
             }
         }
         Ok(())

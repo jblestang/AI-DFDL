@@ -88,7 +88,7 @@ use alloc::string::String;
 
 use pest::Parser;
 
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::error::{DFDLError, DFDLResult};
 
 mod compile;
 mod diagnostics;
@@ -924,8 +924,8 @@ impl CompiledNumberPattern {
         // Bound Pest input length and call budget before parsing (`AUD-F09`).
         const MAX_PEST_INPUT_BYTES: usize = 65_536;
         if pat.len() > MAX_PEST_INPUT_BYTES {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::ImplementationLimit,
+            return Err(DFDLError::limit_static(
+                dfdl_types::LimitKind::RegexSteps,
                 "Implementation Limit: dfdl:textNumberPattern exceeds 65536 bytes",
             ));
         }
@@ -978,8 +978,7 @@ impl CompiledNumberPattern {
         if validate {
             // Grouping `,` cannot be combined with scientific notation `E` in either subpattern.
             if any_exp && any_grouping {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde(dfdl_types::SdeKind::InvalidNumberPattern,
                     &alloc::format!(
                         "Schema Definition Error: Invalid textNumberPattern: Cannot have grouping separator in scientific notation '{}'",
                         pat
@@ -988,8 +987,8 @@ impl CompiledNumberPattern {
             }
             // Significant-digit `@` patterns require `textStandardDecimalSeparator` to be defined.
             if any_at && !decimal_sep_explicit {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde_static(
+                    dfdl_types::SdeKind::InvalidNumberPattern,
                     "Schema Definition Error: Property textStandardDecimalSeparator is not defined",
                 ));
             }
@@ -1027,16 +1026,14 @@ impl CompiledNumberPattern {
                     || both_plus
                     || inner_plus
                 {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::SchemaDefinition,
+                    return Err(DFDLError::sde_static(dfdl_types::SdeKind::InvalidNumberPattern,
                         "Schema Definition Error: textNumberPattern for zoned number rep cannot contain '*', '@', 'E', 'e', ';', '.', ',', '%', '‰', or invalid '+'",
                     ));
                 }
             }
             // Presence of `,` in either subpattern requires `textStandardGroupingSeparator`.
             if any_grouping && !grouping_sep_explicit {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde_static(dfdl_types::SdeKind::InvalidNumberPattern,
                     "Schema Definition Error: Property textStandardGroupingSeparator is not defined",
                 ));
             }

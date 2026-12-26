@@ -55,7 +55,7 @@
 
 use alloc::vec::Vec;
 
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::infoset::value::DfdlValue;
 use dfdl_core::types::QName;
 use dfdl_hir::builder::SchemaBuilder;
@@ -117,15 +117,14 @@ impl SchemaCompiler<'_> {
             // Report the stricter child/attribute error first when the AST also carries illegal
             // members (> 1 synthetic/child entry) or used an unexpected non-attribute annotation form.
             if seq.members.len() > 1 || !seq.properties.meta().hidden_group_ref_attr {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde_static(
+                    dfdl_core::SdeKind::IncompatiblePropertyForType,
                     "Schema Definition Error: A sequence with hiddenGroupRef cannot have children",
                 ));
             }
             // Otherwise, the sequence itself is syntactically a valid hiddenGroupRef, which is
             // still illegal directly as a complexType's sole model group.
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::sde_static(dfdl_core::SdeKind::IncompatiblePropertyForType,
                 "Schema Definition Error: A complex type cannot have a sequence with a hiddenGroupRef as its model group",
             ));
         }
@@ -158,8 +157,7 @@ impl SchemaCompiler<'_> {
                     .is_some_and(|v| !v.is_empty());
             // Reject empty sequences that lack any length, binary, nil, or delimiter framing.
             if !has_explicit_lk && !is_binary && !is_nillable && !has_delimiter {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidPropertyValue,
                     "Schema Definition Error: A complex type's model group cannot be an empty sequence unless lengthKind is explicit or specified, or representation is binary (DFDL-14-007R).",
                 ));
             }
@@ -257,7 +255,10 @@ impl SchemaCompiler<'_> {
                                 "Schema Definition Error: Invalid value constraint value '{}' for element '{}'",
                                 s, elem.name.local_name
                             );
-                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                            return Err(DFDLError::sde(
+                                dfdl_core::SdeKind::InvalidPropertyValue,
+                                &msg,
+                            ));
                         }
                     }
                 } else {
@@ -275,7 +276,10 @@ impl SchemaCompiler<'_> {
                         "Schema Definition Error: 'default' or 'fixed' attribute is not allowed on complex element '{}'",
                         elem.name.local_name
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(
+                        dfdl_core::SdeKind::InvalidAnnotationPlacement,
+                        &msg,
+                    ));
                 }
                 // Check hiddenGroupRef and DFDL-14-007R empty-sequence rules before lowering children.
                 Self::validate_complex_inline_sequence(
@@ -305,7 +309,10 @@ impl SchemaCompiler<'_> {
                         "Schema Definition Error: 'default' or 'fixed' attribute is not allowed on complex element '{}'",
                         elem.name.local_name
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(
+                        dfdl_core::SdeKind::InvalidAnnotationPlacement,
+                        &msg,
+                    ));
                 }
                 // Lower all choice branches under `child_parent_props` at `depth + 1`.
                 let choice_id = self.lower_choice_to_ir_with_state(
@@ -321,8 +328,7 @@ impl SchemaCompiler<'_> {
             // Empty `<xs:complexType/>` without a model group is illegal in DFDL.
             XsdType::EmptyComplex => {
                 // Every reachable complexType must own a single sequence, choice, or group ref.
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
+                return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidPropertyValue,
                     "Schema Definition Error: A complex type must have exactly one model-group element child which is a sequence, choice, or group reference.",
                 ));
             }
@@ -360,8 +366,7 @@ impl SchemaCompiler<'_> {
                     while let XsdType::Complex(ref next_qname) = curr_type {
                         // Fail deterministically if the restriction chain exceeds 32 hops.
                         if type_depth >= 32 {
-                            return Err(DFDLError::new(
-                                DFDLErrorKind::SchemaDefinition,
+                            return Err(DFDLError::sde(dfdl_core::SdeKind::CircularReference,
                                 &alloc::format!(
                                     "Schema Definition Error: Circular or overly deep simpleType restriction chain involving '{}'",
                                     named_st.name.local_name
@@ -388,8 +393,7 @@ impl SchemaCompiler<'_> {
                             curr_ns_scope = next_st.local_props.in_scope_namespaces();
                         } else {
                             // Report unresolvable or non-simple base type on the named simpleType.
-                            return Err(DFDLError::new(
-                                DFDLErrorKind::SchemaDefinition,
+                            return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidPropertyValue,
                                 &alloc::format!(
                                     "Schema Definition Error: SimpleType '{}' references unknown or non-simple base type '{}'",
                                     named_st.name.local_name, next_qname.local_name
@@ -399,8 +403,7 @@ impl SchemaCompiler<'_> {
                     }
                     // Ensure the derivation chain ended at a primitive/built-in simple type.
                     let XsdType::Simple(st) = curr_type else {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::SchemaDefinition,
+                        return Err(DFDLError::sde(dfdl_core::SdeKind::General,
                             &alloc::format!(
                                 "Schema Definition Error: SimpleType '{}' does not resolve to a built-in DFDL simpleType",
                                 named_st.name.local_name
@@ -465,7 +468,10 @@ impl SchemaCompiler<'_> {
                                     "Schema Definition Error: Invalid value constraint value '{}' for element '{}'",
                                     s, elem.name.local_name
                                 );
-                                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                                return Err(DFDLError::sde(
+                                    dfdl_core::SdeKind::InvalidPropertyValue,
+                                    &msg,
+                                ));
                             }
                         }
                     } else {
@@ -483,7 +489,10 @@ impl SchemaCompiler<'_> {
                             "Schema Definition Error: 'default' or 'fixed' attribute is not allowed on complex element '{}'",
                             elem.name.local_name
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        return Err(DFDLError::sde(
+                            dfdl_core::SdeKind::InvalidAnnotationPlacement,
+                            &msg,
+                        ));
                     }
                     // Normalize the resolved complexType QName into `(Option<String>, String)` for
                     // cycle detection in `rec_state.active_complex_types`.
@@ -496,8 +505,7 @@ impl SchemaCompiler<'_> {
                     );
                     // Reject direct or mutually recursive complexType references immediately.
                     if rec_state.active_complex_types.contains(&ct_key) {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::SchemaDefinition,
+                        return Err(DFDLError::sde(dfdl_core::SdeKind::CircularReference,
                             &alloc::format!(
                                 "Schema Definition Error: Circular complexType reference detected: '{}'",
                                 ct_qname.local_name
@@ -537,8 +545,7 @@ impl SchemaCompiler<'_> {
                             Ok((CompiledType::Complex(choice_id), None))
                         }
                         // Named complexType without a model group is invalid in DFDL.
-                        XsdType::EmptyComplex => Err(DFDLError::new_static(
-                            DFDLErrorKind::SchemaDefinition,
+                        XsdType::EmptyComplex => Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidPropertyValue,
                             "Schema Definition Error: A complex type must have exactly one model-group element child which is a sequence, choice, or group reference.",
                         )),
                         // Fallback for non-model-group `XsdType` placeholders: lower an empty sequence
@@ -573,7 +580,10 @@ impl SchemaCompiler<'_> {
                         "Schema Definition Error: No type definition found for {}",
                         qtag
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(
+                        dfdl_core::SdeKind::UnresolvedComponent,
+                        &msg,
+                    ));
                 }
             }
         };

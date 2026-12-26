@@ -13,7 +13,7 @@ use dfdl_sir::types::{
     BinaryFloatRep, BinaryNumberRep, LengthKind, LengthUnits, Representation, TextPadKind,
     TextTrimKind,
 };
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::error::{DFDLError, DFDLResult};
 
 /// Classifies an element's `PhysicalCodecPlan` from its schema simple type, resolved
 /// properties, and pre-lowered expression plan, wrapping `dfdlx:repType` enumerations in
@@ -507,9 +507,7 @@ fn resolve_byte_order_prop(
 ) -> DFDLResult<RuntimeValue<ByteOrder>> {
     if props.byte_order_prop.is_expression() {
         let Some(eid) = expr_plan.byte_order_expr else {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::InternalInvariant,
-                "Internal SIR lowering error: dynamic byteOrder property missing TermExprPlan ExprId",
+            return Err(DFDLError::internal_invariant_static("Internal SIR lowering error: dynamic byteOrder property missing TermExprPlan ExprId",
             ));
         };
         Ok(RuntimeValue::Dynamic(eid))
@@ -535,9 +533,7 @@ fn resolve_encoding_prop(
 ) -> DFDLResult<RuntimeValue<EncodingKind>> {
     if props.encoding_prop.is_expression() {
         let Some(eid) = expr_plan.encoding_expr else {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::InternalInvariant,
-                "Internal SIR lowering error: dynamic encoding property missing TermExprPlan ExprId",
+            return Err(DFDLError::internal_invariant_static("Internal SIR lowering error: dynamic encoding property missing TermExprPlan ExprId",
             ));
         };
         Ok(RuntimeValue::Dynamic(eid))
@@ -564,9 +560,7 @@ fn resolve_float_rep_prop(
     match props.binary_float_rep_prop() {
         Some(prop) if prop.is_expression() => {
             let Some(eid) = expr_plan.binary_float_rep_expr else {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::InternalInvariant,
-                    "Internal SIR lowering error: dynamic binaryFloatRep property missing TermExprPlan ExprId",
+                return Err(DFDLError::internal_invariant_static("Internal SIR lowering error: dynamic binaryFloatRep property missing TermExprPlan ExprId",
                 ));
             };
             Ok(RuntimeValue::Dynamic(eid))

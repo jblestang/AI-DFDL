@@ -37,7 +37,7 @@ use super::ExprContext;
 use crate::helpers::{value_to_bool, value_to_f64, value_to_i64};
 use dfdl_core::util::get_checked;
 use dfdl_infoset::value::DfdlValue;
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::error::{DFDLError, DFDLResult};
 
 /// XML namespace URI for the Java string-function UDF fixture (`compare`, `replace`).
 const JAVA_STR_NS: &str = "urn:example:com:javaudfs:stringfunctions";
@@ -234,15 +234,15 @@ impl FunctionNamespaceProvider for ScalaIntUdfs {
                     DfdlValue::String(s) | DfdlValue::Decimal(s) => {
                         // Trim whitespace and require an exact integer lexical representation.
                         s.trim().parse::<i64>().map_err(|_| {
-                            DFDLError::new(
-                                DFDLErrorKind::SchemaDefinition,
+                            DFDLError::sde(
+                                dfdl_types::SdeKind::ExpressionSyntax,
                                 &format!("Cannot convert '{}' from String type to numeric", s),
                             )
                         })
                     }
                     // Reject booleans, floats, calendars, and complex values as parse-time type mismatches.
-                    _ => Err(DFDLError::new_static(
-                        DFDLErrorKind::Parse,
+                    _ => Err(DFDLError::parse_static(
+                        dfdl_types::ParseKind::InvalidBooleanLexical,
                         "Type mismatch in add function",
                     )),
                 }
@@ -358,8 +358,8 @@ impl FunctionNamespaceProvider for ScalaAllTypesUdfs {
 /// # Errors
 /// Always returns `Err(DFDLError)` with `DFDLErrorKind::SchemaDefinition`.
 fn unreachable_fallback() -> DFDLResult<DfdlValue> {
-    Err(DFDLError::new_static(
-        DFDLErrorKind::SchemaDefinition,
+    Err(DFDLError::sde_static(
+        dfdl_types::SdeKind::ExpressionSyntax,
         "Unknown test UDF function",
     ))
 }

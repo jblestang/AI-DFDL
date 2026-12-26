@@ -30,7 +30,7 @@
 
 extern crate alloc;
 
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 
 /// Validates that a string is well-formed XML for `dfdlx:runtimeProperties="stringAsXml=true"`.
 ///
@@ -99,7 +99,7 @@ pub(in crate::element) fn validate_string_as_xml(s: &str) -> DFDLResult<()> {
             } else {
                 alloc::format!("Parse Error: XML parsing error: {}", e)
             };
-            DFDLError::new(DFDLErrorKind::Parse, &msg)
+            DFDLError::parse(dfdl_core::ParseKind::General, &msg)
         })?;
         match token {
             // Record each opening tag's local name; `ElementEnd` determines whether
@@ -131,8 +131,7 @@ pub(in crate::element) fn validate_string_as_xml(s: &str) -> DFDLResult<()> {
                 xmlparser::ElementEnd::Close(_, local) => {
                     if let Some(top) = tag_stack.pop() {
                         if top != local.as_str() {
-                            return Err(DFDLError::new(
-                                DFDLErrorKind::Parse,
+                            return Err(DFDLError::parse(dfdl_core::ParseKind::General,
                                 &alloc::format!(
                                     "Parse Error: Mismatched closing tag: expected <{}>, found </{}>",
                                     top,
@@ -142,8 +141,8 @@ pub(in crate::element) fn validate_string_as_xml(s: &str) -> DFDLResult<()> {
                         }
                     } else {
                         // Closing tag encountered when no elements are currently open.
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::Parse,
+                        return Err(DFDLError::parse(
+                            dfdl_core::ParseKind::General,
                             &alloc::format!(
                                 "Parse Error: Unexpected closing tag </{}>",
                                 local.as_str()
@@ -159,15 +158,15 @@ pub(in crate::element) fn validate_string_as_xml(s: &str) -> DFDLResult<()> {
     }
     // Reject inputs where an opening tag was never closed before EOF.
     if !tag_stack.is_empty() {
-        return Err(DFDLError::new(
-            DFDLErrorKind::Parse,
+        return Err(DFDLError::parse(
+            dfdl_core::ParseKind::General,
             "Parse Error: XML document ended with unclosed tags",
         ));
     }
     // XML 1.0 requires at least one element; reject empty, whitespace-only, or prolog-only text.
     if element_count == 0 {
-        return Err(DFDLError::new(
-            DFDLErrorKind::Parse,
+        return Err(DFDLError::parse(
+            dfdl_core::ParseKind::General,
             "Parse Error: XML document must contain at least one element",
         ));
     }
@@ -215,8 +214,8 @@ fn check_xml_entities(text: &str) -> DFDLResult<()> {
                         && ent != "apos"
                         && !ent.starts_with('#')
                     {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::Parse,
+                        return Err(DFDLError::parse(
+                            dfdl_core::ParseKind::General,
                             &alloc::format!("Parse Error: Undeclared general entity \"{}\"", ent),
                         ));
                     }
@@ -225,8 +224,8 @@ fn check_xml_entities(text: &str) -> DFDLResult<()> {
                 rest = after_amp.get(semi_pos.saturating_add(1)..).unwrap_or("");
             } else {
                 // `'&'` lacks a closing `';'` within this attribute value or text node.
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Parse,
+                return Err(DFDLError::parse(
+                    dfdl_core::ParseKind::General,
                     "Parse Error: Unterminated entity reference",
                 ));
             }

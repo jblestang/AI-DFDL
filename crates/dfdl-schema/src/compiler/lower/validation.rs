@@ -64,7 +64,7 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::expr::{parse_expr, ExprAst};
 use dfdl_core::infoset::value::DfdlSimpleType;
 use dfdl_core::types::{InfosetPath, QName};
@@ -426,7 +426,10 @@ fn check_expr_vars(
                 "Schema Definition Error: Extension function '{}' in expression '{}' is disallowed when disallow_extensions is enabled{}",
                 ext_fn, raw, elem_ctx
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(
+                dfdl_core::SdeKind::DisallowedExtension,
+                &msg,
+            ));
         }
     }
     let mut vars = Vec::new();
@@ -452,7 +455,7 @@ fn check_expr_vars(
                     "Schema Definition Error: Undeclared namespace prefix '{}' in variable reference '${}:{}'{}",
                     pfx, pfx, vq.local_name, elem_ctx
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(dfdl_core::SdeKind::UndefinedVariable, &msg));
             };
             // Only the 4 normative GFD.240 §7.7.1 predefined DFDL variables bypass `defined_variables` (`AUD-08`).
             if is_dfdl_predefined_var(uri, &vq.local_name) {
@@ -481,7 +484,7 @@ fn check_expr_vars(
                 "Schema Definition Error: Undefined variable '{}' referenced in expression '{}'{}",
                 vq.local_name, raw, elem_ctx
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(dfdl_core::SdeKind::UndefinedVariable, &msg));
         }
     }
     Ok(())
@@ -536,7 +539,7 @@ fn validate_store_vars(
                 "Schema Definition Error: Variable '{}' referenced by dfdl:setVariable is not defined",
                 q.local_name
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(dfdl_core::SdeKind::UndefinedVariable, &msg));
         }
         // Check any `$var` references inside the `value` expression.
         check_expr_vars(val_expr, store, &merged_ns, ctx, elem_name)?;
@@ -552,7 +555,7 @@ fn validate_store_vars(
                 "Schema Definition Error: Variable '{}' referenced by dfdl:newVariableInstance is not defined",
                 q.local_name
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::sde(dfdl_core::SdeKind::UndefinedVariable, &msg));
         }
         // `defaultValue` is optional on `newVariableInstance`; validate only when present.
         if let Some(def) = def_expr {
@@ -928,7 +931,7 @@ impl SchemaCompiler<'_> {
                         "Schema Definition Error: Circular simpleType restriction detected for '{}'",
                         st.name.local_name
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(dfdl_core::SdeKind::CircularReference, &msg));
                 }
                 if let Some(base_st) = schema.find_named_simple_type(base_ns, &base_q.local_name) {
                     let base_enums: Vec<&str> = base_st
@@ -947,7 +950,10 @@ impl SchemaCompiler<'_> {
                                     "Schema Definition Error: Local enumerations must be a subset of base enumerations. Value '{}' on type '{}' is not present in base type '{}'",
                                     local_val, st.name.local_name, base_q.local_name
                                 );
-                                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                                return Err(DFDLError::sde(
+                                    dfdl_core::SdeKind::InvalidFacetRestriction,
+                                    &msg,
+                                ));
                             }
                         }
                         break;
@@ -1123,7 +1129,10 @@ impl SchemaCompiler<'_> {
                         set_var_suffix,
                         file_suffix
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &err_msg));
+                    return Err(DFDLError::sde(
+                        dfdl_core::SdeKind::ExpressionSyntax,
+                        &err_msg,
+                    ));
                 }
             }
         }
@@ -1810,7 +1819,7 @@ fn check_ast_for_ambiguous_steps(
                                 "Schema Definition Error: Path step is ambiguous: '{}' can be to an array or a non-array element depending on context",
                                 target
                             );
-                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                            return Err(DFDLError::sde(dfdl_core::SdeKind::General, &msg));
                         }
                     }
                 }

@@ -52,7 +52,7 @@ use alloc::vec::Vec;
 
 use crate::ir::CompiledAssert;
 use dfdl_core::util::try_push;
-use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_types::error::{DFDLError, DFDLResult};
 
 use super::entities::validate_dfdl_property_entities;
 use super::keys::{NsEnvId, PropertyBinding, PropertyKey, PropertyKeyName};
@@ -304,8 +304,8 @@ impl PropertyStore {
         // Reject insertions at or above the configured binding ceiling before mutating state.
         let max_bindings = self.effective_max_bindings();
         if self.bindings.len() >= max_bindings {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::ImplementationLimit,
+            return Err(DFDLError::limit_static(
+                dfdl_types::LimitKind::OutOfMemory,
                 "Resource Limit Error: PropertyStore binding capacity exceeded",
             ));
         }
@@ -341,8 +341,8 @@ impl PropertyStore {
         // Reuse an existing matching entry to keep `ns_envs` compact across imported schemas.
         if let Some(pos) = envs.iter().position(|existing| existing.as_slice() == ns) {
             let id_raw = u32::try_from(pos.saturating_add(1)).map_err(|_| {
-                DFDLError::new_static(
-                    DFDLErrorKind::ImplementationLimit,
+                DFDLError::limit_static(
+                    dfdl_types::LimitKind::TunableLimit,
                     "Resource Limit Error: PropertyStore namespace environment table overflow",
                 )
             })?;
@@ -351,8 +351,8 @@ impl PropertyStore {
         // Assign the next 1-based ID (`envs.len() + 1`), guarding against `u32` overflow.
         let next_idx = envs.len().saturating_add(1);
         let id_raw = u32::try_from(next_idx).map_err(|_| {
-            DFDLError::new_static(
-                DFDLErrorKind::ImplementationLimit,
+            DFDLError::limit_static(
+                dfdl_types::LimitKind::TunableLimit,
                 "Resource Limit Error: PropertyStore namespace environment table overflow",
             )
         })?;
@@ -1052,22 +1052,22 @@ impl PropertyStore {
             .len()
             .checked_add(new_binding_count)
             .ok_or_else(|| {
-                DFDLError::new_static(
-                    DFDLErrorKind::ImplementationLimit,
+                DFDLError::limit_static(
+                    dfdl_types::LimitKind::OutOfMemory,
                     "Resource Limit Error: PropertyStore binding count overflow",
                 )
             })?;
         if total_bindings > self.effective_max_bindings() {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::ImplementationLimit,
+            return Err(DFDLError::limit_static(
+                dfdl_types::LimitKind::CompileGraphCap,
                 "Resource Limit Error: PropertyStore binding capacity exceeded",
             ));
         }
 
         // Phase 2: Pre-reserve capacity for all mutated vectors to maintain transactional atomicity.
         let reserve_err = |_| {
-            DFDLError::new_static(
-                DFDLErrorKind::ImplementationLimit,
+            DFDLError::limit_static(
+                dfdl_types::LimitKind::OutOfMemory,
                 "Resource Limit Error: PropertyStore allocation failed",
             )
         };
@@ -1573,7 +1573,10 @@ impl PropertyStore {
                     "Schema Definition Error: Enumerations must be unique: duplicate value '{}'",
                     value
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::sde(
+                    dfdl_types::SdeKind::InvalidFacetRestriction,
+                    &msg,
+                ));
             }
         }
         self.push_binding_indexed(PropertyBinding::new(

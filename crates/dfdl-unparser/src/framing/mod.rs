@@ -81,7 +81,7 @@ extern crate alloc;
 use alloc::borrow::Cow;
 use alloc::string::String;
 
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::io::bitstream::BitWriter;
 use dfdl_core::io::traits::ByteSink;
 use dfdl_sir::semantic::{SemanticSchema, SemanticTerm};
@@ -140,7 +140,7 @@ pub(crate) fn fill_byte_value_core(
                         unmapped,
                         encoding.as_str()
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    return Err(DFDLError::sde(dfdl_core::SdeKind::General, &msg));
                 }
             }
         }
@@ -148,8 +148,8 @@ pub(crate) fn fill_byte_value_core(
         Ok(u64::from(fill_byte))
     } else {
         // Fill bytes are required lazily only when padding/alignment bits are actually emitted.
-        Err(DFDLError::new_static(
-            DFDLErrorKind::SchemaDefinition,
+        Err(DFDLError::sde_static(
+            dfdl_core::SdeKind::General,
             "Schema Definition Error: Property fillByte is not defined.",
         ))
     }
@@ -183,8 +183,8 @@ pub(crate) fn fill_byte_value_sir(schema: &SemanticSchema, term: &SemanticTerm) 
     let f = &term.framing;
     // Reject missing `dfdl:fillByte` at the point padding is required.
     if !f.fill_byte_defined {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::SchemaDefinition,
+        return Err(DFDLError::sde_static(
+            dfdl_core::SdeKind::InvalidPropertyValue,
             "Schema Definition Error: Property fillByte is not defined.",
         ));
     }
@@ -195,7 +195,7 @@ pub(crate) fn fill_byte_value_sir(schema: &SemanticSchema, term: &SemanticTerm) 
             unmapped,
             schema.encoding(f.encoding_id).as_str()
         );
-        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+        return Err(DFDLError::sde(dfdl_core::SdeKind::General, &msg));
     }
     // Return the pre-resolved byte promoted to `u64` for `BitWriter`.
     Ok(u64::from(f.fill_byte))

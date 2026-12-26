@@ -71,8 +71,8 @@ fn read_file_bounded(path: &Path, max_bytes: usize, label: &str) -> Result<Vec<u
             path.display(),
             max_bytes
         );
-        return Err(DumpError::Dfdl(DFDLError::new(
-            DFDLErrorKind::ImplementationLimit,
+        return Err(DumpError::Dfdl(DFDLError::limit(
+            dfdl_core::LimitKind::OutputBufferBytes,
             &msg,
         )));
     }
@@ -80,7 +80,7 @@ fn read_file_bounded(path: &Path, max_bytes: usize, label: &str) -> Result<Vec<u
 }
 use std::path::{Path, PathBuf};
 
-use dfdl_core::error::{DFDLError, DFDLErrorKind};
+use dfdl_core::error::DFDLError;
 use dfdl_core::infoset::events::{InfosetEvent, InfosetEventSink};
 use dfdl_core::infoset::state::ElementState;
 use dfdl_core::infoset::tree::{InfosetBuilder, InfosetDocument, InfosetElement, InfosetNode};
@@ -557,7 +557,7 @@ pub fn compile_schema_file(
 ///      `parse_term(root_id)` -> `EndDocument` manually and accepts strictly
 ///      `< 8` trailing bits iff every remaining bit is `0` (sub-byte zero padding).
 ///      Any remaining byte (`>= 8` bits) or non-zero trailing bit fails with
-///      [`DFDLErrorKind::Parse`].
+///      [`dfdl_core::DFDLErrorKind::Parse`].
 /// 5. Strips hidden DFDL groups (`dfdl:hiddenGroupRef`) before calling [`infoset_to_xml`].
 ///
 /// # Arguments
@@ -626,7 +626,10 @@ pub fn parse_bytes_to_xml_with_options(
                     "Parse Error: Left over data remaining after root element parse. Consumed {} bit(s).",
                     pos
                 );
-                return Err(DumpError::Dfdl(DFDLError::new(DFDLErrorKind::Parse, &msg)));
+                return Err(DumpError::Dfdl(DFDLError::parse(
+                    dfdl_core::ParseKind::LeftoverData,
+                    &msg,
+                )));
             }
         }
 
