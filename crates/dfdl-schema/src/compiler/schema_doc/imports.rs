@@ -329,7 +329,7 @@ impl SchemaCompiler<'_> {
                         // using the compiler's XML limits so malformed XML is still bounded.
                         let mut peek_reader = XmlReader::with_limits(&imported_xml, self.limits);
                         let mut non_dfdl_tns: Option<String> = None;
-                        while let Some(ev) = peek_reader.next_event()? {
+                        while let Some(ev) = crate::compiler::next_schema_event(&mut peek_reader)? {
                             if let XmlEvent::StartElement {
                                 name: ref n,
                                 attributes: ref attrs,

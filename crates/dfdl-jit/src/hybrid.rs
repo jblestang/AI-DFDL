@@ -361,21 +361,12 @@ impl<'a> HybridRuntime<'a> {
         let root_id = self.schema.root_element_id();
         // Fast path: root is JIT-compiled, flat-doc eligible, and wire input matches fixed record width.
         if let Some(Some(compiled)) = self.subtrees.get(root_id.0 as usize) {
-            let max_occ_ok = self
-                .schema
-                .max_occurs_bounds()
-                .is_none_or(|cap| compiled.decoder.arrays().iter().all(|a| a.count <= cap));
-            let max_hex_ok =
-                self.schema
-                    .max_hex_binary_length_in_bytes()
-                    .is_none_or(|cap| {
-                        compiled.decoder.fields().iter().all(|f| {
-                            f.simple_type != DfdlSimpleType::HexBinary || f.dst_size <= cap
-                        })
-                    });
+            let within_limits = !compiled.decoder.layout().exceeds_runtime_limits(
+                self.schema.max_occurs_bounds(),
+                self.schema.max_hex_binary_length_in_bytes(),
+            );
             if compiled.direct_doc_eligible
-                && max_occ_ok
-                && max_hex_ok
+                && within_limits
                 && input.len() == compiled.decoder.min_wire_bytes()
             {
                 if let Some(doc) =
@@ -418,7 +409,11 @@ impl<'a> HybridRuntime<'a> {
         let root_id = self.schema.root_element_id();
         // Fast path: root is JIT-compiled and `doc` matches the flat direct-packing contract.
         if let Some(Some(compiled)) = self.subtrees.get(root_id.0 as usize) {
-            if compiled.direct_doc_eligible {
+            let within_limits = !compiled.encoder.layout().exceeds_runtime_limits(
+                self.schema.max_occurs_bounds(),
+                self.schema.max_hex_binary_length_in_bytes(),
+            );
+            if compiled.direct_doc_eligible && within_limits {
                 if let Some(bytes) =
                     try_jit_unparse_flat_doc(self.schema, root_id, &compiled.encoder, doc)
                 {

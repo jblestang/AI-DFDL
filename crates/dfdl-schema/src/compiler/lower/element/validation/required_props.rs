@@ -534,7 +534,13 @@ impl SchemaCompiler<'_> {
             | DfdlSimpleType::NonNegativeInteger
             | DfdlSimpleType::Decimal => {
                 require(def, PropertyKey::BinaryNumberRep, kind, name)?;
-                require(def, PropertyKey::BinaryNumberCheckPolicy, kind, name)?;
+                // GFD.240 §13.7: `binaryNumberCheckPolicy` applies only to packed/BCD/IBM4690 reps (`AUD-M03`).
+                if matches!(
+                    resolved_props.binary_number_rep,
+                    BinaryNumberRep::Packed | BinaryNumberRep::Bcd | BinaryNumberRep::Ibm4690Packed
+                ) {
+                    require(def, PropertyKey::BinaryNumberCheckPolicy, kind, name)?;
+                }
                 require(def, PropertyKey::ByteOrder, kind, name)?;
                 // GFD.240 §13.7.1.3 requires `binaryPackedSignCodes` for packed binary numbers.
                 if resolved_props.binary_number_rep == BinaryNumberRep::Packed {

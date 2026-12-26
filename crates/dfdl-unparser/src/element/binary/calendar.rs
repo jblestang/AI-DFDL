@@ -774,11 +774,35 @@ impl<'a> UnparserEngine<'a> {
                     dfdl_kernel::shared::calendar::parse_xs_date_time_wall_ms(s_val.trim())
                         .map_err(|e| DFDLError::new(DFDLErrorKind::Unparse, e.message.as_str()))?;
                 // Convert optional runtime timezone suffix to signed minutes east of UTC.
-                let val_off = if val_tz.is_empty() {
-                    0
+                // When the runtime value is unzoned, resolve its offset from effective
+                // `dfdl:calendarTimeZone`, falling back to `epoch_off` when empty/unset (`AUD-H10`).
+                let (val_off, val_has_explicit_tz) = if val_tz.is_empty() {
+                    let cal_tz = self.eval_calendar_prop_opt(
+                        term,
+                        "calendarTimeZone",
+                        cal_opt.and_then(|c| c.time_zone_raw.as_deref()),
+                    )?;
+                    match cal_tz.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+                        Some("UTC") | Some("GMT") | Some("Z") => (0, true),
+                        Some(tz_str) => {
+                            let Some(off) =
+                                dfdl_kernel::shared::calendar::parse_tz_offset_minutes(tz_str)
+                            else {
+                                return Err(DFDLError::new(
+                                    DFDLErrorKind::SchemaDefinition,
+                                    &alloc::format!(
+                                        "Schema Definition Error: Invalid calendarTimeZone '{}'",
+                                        tz_str
+                                    ),
+                                ));
+                            };
+                            (off, true)
+                        }
+                        None => (epoch_off, false),
+                    }
                 } else {
-                    dfdl_kernel::shared::calendar::parse_tz_offset_minutes(val_tz).ok_or_else(
-                        || {
+                    let off = dfdl_kernel::shared::calendar::parse_tz_offset_minutes(val_tz)
+                        .ok_or_else(|| {
                             DFDLError::new(
                                 DFDLErrorKind::Unparse,
                                 &alloc::format!(
@@ -786,12 +810,14 @@ impl<'a> UnparserEngine<'a> {
                                     val_tz
                                 ),
                             )
-                        },
-                    )?
+                        })?;
+                    (off, true)
                 };
-                // When epoch and value share the exact same timezone token (including both unzoned),
-                // compare wall-clock times directly; otherwise normalize both to UTC milliseconds.
-                let epoch_utc_ms = if epoch_tz == val_tz {
+                // Normalize both epoch and value to UTC milliseconds unless both are unzoned with
+                // identical effective offsets or carry the exact same timezone token.
+                let same_tz = (!epoch_tz.is_empty() && epoch_tz == val_tz)
+                    || (epoch_tz.is_empty() && !val_has_explicit_tz && epoch_off == val_off);
+                let epoch_utc_ms = if same_tz {
                     epoch_wall_ms
                 } else {
                     // Subtract `offset_minutes * 60_000` to shift local wall time back to UTC.
@@ -804,7 +830,7 @@ impl<'a> UnparserEngine<'a> {
                             )
                         })?
                 };
-                let val_utc_ms = if epoch_tz == val_tz {
+                let val_utc_ms = if same_tz {
                     val_wall_ms
                 } else {
                     // Shift runtime wall-clock timestamp back to UTC milliseconds.
@@ -824,9 +850,10 @@ impl<'a> UnparserEngine<'a> {
                         "Unparse Error: binary calendar difference exceeds 64-bit range",
                     )
                 })?;
-                // Convert millisecond delta to floor-divided seconds for 32-bit `binarySeconds`.
+                // Convert millisecond delta to truncated-toward-zero seconds for 32-bit `binarySeconds`
+                // (`AUD-H10`, matching Daffodil / parser millisecond scaling).
                 let raw_val = if is_sec {
-                    let secs = diff_ms.div_euclid(1000);
+                    let secs = diff_ms / 1000;
                     if i32::try_from(secs).is_err() {
                         return Err(DFDLError::new(
                             DFDLErrorKind::Unparse,

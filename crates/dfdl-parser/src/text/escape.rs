@@ -1124,6 +1124,18 @@ impl<'a> ParserEngine<'a> {
                             }
                             continue;
                         }
+                        // Under `all` policy, consume any immediately following active delimiter verbatim
+                        // so multi-char delimiters are not split across escape handling (`AUD-H07`).
+                        if let Some(delim_bits) = self.peek_active_delim_bits(sep_str, term_str) {
+                            let delim_chars = delim_bits.checked_div(cb).unwrap_or(0);
+                            for _ in 0..delim_chars {
+                                if self.reader.available_bits() < cb {
+                                    break;
+                                }
+                                consume_sub_codes(self, 1, &mut codes)?;
+                            }
+                            continue;
+                        }
                         // Without an `escapeEscapeCharacter`, `ec + ec` escapes `ec` itself.
                         // Both `ec` occurrences remain in `codes` for post-decode reduction.
                         if eec.is_none() && peek_sub_str(self, ec_str) {
@@ -1767,6 +1779,16 @@ impl<'a> ParserEngine<'a> {
                             continue;
                         }
 
+                        // Under `all` policy, consume any immediately following active delimiter verbatim
+                        // so multi-char delimiters are not split across escape handling (`AUD-H07`).
+                        if let Some(delim_bits) = self.peek_active_delim_bits(sep_str, term_str) {
+                            let delim_bytes = delim_bits / 8;
+                            for _ in 0..delim_bytes {
+                                let b = self.reader.read_bits(8)? as u8;
+                                try_push(bytes, b)?;
+                            }
+                            continue;
+                        }
                         // Under `all` policy without `eec`, `ec + ec` escapes `ec` itself.
                         if eec_bytes_opt.is_none() && peek_bytes(self.reader, ec_bytes) {
                             consume_bytes(self.reader, ec_bytes.len())?;
@@ -2250,6 +2272,26 @@ pub(super) fn unescape_escape_character_text(raw: &str, opts: &EscapeCharTextOpt
                     out.push_str(ec_str);
                     rest = after_ec;
                     continue;
+                }
+                // Under `all` policy, match the longest active delimiter before single-char
+                // escaping so multi-char delimiters are not split across escape handling (`AUD-H07`).
+                let max_delim = delimiters
+                    .iter()
+                    .filter_map(|d| {
+                        crate::delimiters::match_delim_prefix_str_with_encoding(
+                            &d.text,
+                            after_ec,
+                            d.ignore_case,
+                            encoding,
+                        )
+                    })
+                    .max();
+                if let Some(dlen) = max_delim {
+                    if dlen > 0 {
+                        out.push_str(after_ec.get(..dlen).unwrap_or(""));
+                        rest = after_ec.get(dlen..).unwrap_or("");
+                        continue;
+                    }
                 }
                 // Under `all` policy without `eec`, `ec + ec` emits one literal `ec`.
                 // (When `eec` is defined, `eec + ec` was already handled in Step 1.)

@@ -797,12 +797,16 @@ pub(crate) fn simple_codec_supported(
                         .language
                         .as_deref()
                         .is_some_and(|s| s.trim_start().starts_with('{'));
+                    let lang_ok = c.language.as_deref().is_none_or(|l| {
+                        crate::common::validate_calendar_language_syntax(l).is_ok()
+                    });
                     c.check_policy == CalendarCheckPolicy::Strict
                         && c.time_zone
                             .as_deref()
                             .is_none_or(|tz| tz.is_empty() || tz == "UTC")
                         && !tz_dynamic
                         && !lang_dynamic
+                        && lang_ok
                         && c.bcd_layout
                             .is_some_and(|l| usize::from(l.byte_len).saturating_mul(8) == exp_bits)
                 })
@@ -991,6 +995,28 @@ fn check_term_direct_arena_inner(
                 .members
                 .iter()
                 .any(|mp| member_uses_unprefixed_parent_sibling(schema, mp.member_id, is_unparse));
+            // On unparse, reject `fn:count(../<local>)` when any sibling named `<local>` carries
+            // `outputValueCalc`, since omitted OVC nodes are miscounted by the arena fast path (`AUD-M06`).
+            if is_unparse {
+                for mp in &seq.members {
+                    if let Some(target_local) = schema
+                        .term_expr_ast(mp.member_id, ExprOrigin::OutputValueCalc)
+                        .and_then(extract_ovc_count_sibling_local)
+                    {
+                        let targets_ovc = seq.members.iter().any(|sib| {
+                            schema.semantic_term(sib.member_id).is_some_and(|st| {
+                                st.name.local_name == target_local
+                                    && schema
+                                        .expr_plan(sib.member_id)
+                                        .is_some_and(|ep| ep.ovc_expr.is_some())
+                            })
+                        });
+                        if targets_ovc {
+                            return false;
+                        }
+                    }
+                }
+            }
             for mp in &seq.members {
                 // Reject representationless/empty-sequence members that require general handling.
                 if !mp.has_representation

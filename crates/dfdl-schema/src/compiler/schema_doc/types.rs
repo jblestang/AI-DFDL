@@ -169,7 +169,7 @@ impl SchemaCompiler<'_> {
         // and maintain nesting depth inside `<xs:annotation>` blocks so inner tags are ignored.
         let mut found_model_group = false;
         let mut ct_ann_depth: usize = 0;
-        while let Some(sub_ev) = reader.next_event()? {
+        while let Some(sub_ev) = crate::compiler::next_schema_event(reader)? {
             match sub_ev {
                 XmlEvent::StartElement {
                     name: ref child_name,

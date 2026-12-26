@@ -135,7 +135,7 @@ impl SchemaCompiler<'_> {
         let mut in_escape_scheme = false;
         let mut es_seen_keys: Vec<String> = Vec::new();
         let mut depth: usize = 1;
-        while let Some(sub_ev) = reader.next_event()? {
+        while let Some(sub_ev) = crate::compiler::next_schema_event(reader)? {
             match sub_ev {
                 XmlEvent::StartElement {
                     name: ref sub_n,
@@ -144,8 +144,11 @@ impl SchemaCompiler<'_> {
                 } => {
                     let sub_local = sub_n.local_name.as_str();
                     if sub_local == "defineEscapeScheme" {
-                        // Guard depth counter against unexpected nested `defineEscapeScheme` tags.
-                        depth = depth.saturating_add(1);
+                        // Nested `<dfdl:defineEscapeScheme>` is illegal per DFDL 1.0 §6.2 / §13.2.1 (`AUD-H06`).
+                        return Err(DFDLError::new_static(
+                            DFDLErrorKind::SchemaDefinition,
+                            "Schema Definition Error: Nested <dfdl:defineEscapeScheme> is not allowed",
+                        ));
                     } else if sub_local == "escapeScheme"
                         && is_dfdl_ns(sub_n.namespace.as_deref(), sub_n.prefix.as_deref())
                     {
@@ -226,6 +229,27 @@ impl SchemaCompiler<'_> {
                 DFDLErrorKind::SchemaDefinition,
                 "Schema Definition Error: The content of element 'dfdl:defineEscapeScheme' is not complete. Expected 'dfdl:escapeScheme'",
             ));
+        }
+        // DFDL §13.2.1: validate ALL properties (both short-form attributes and `<dfdl:property>`
+        // child elements) against the 8 normative escape-scheme properties (`AUD-H06`).
+        for b in scheme_store.bindings() {
+            if !matches!(
+                b.key.as_str(),
+                "escapeKind"
+                    | "escapeCharacter"
+                    | "escapeBlockStart"
+                    | "escapeBlockEnd"
+                    | "escapeEscapeCharacter"
+                    | "escapeCharacterPolicy"
+                    | "extraEscapedCharacters"
+                    | "generateEscapeBlock"
+            ) {
+                let msg = alloc::format!(
+                    "Schema Definition Error: Property '{}' is not allowed on <dfdl:escapeScheme>",
+                    b.key
+                );
+                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            }
         }
 
         // Defer entity validation failures on `scheme_store` so they trigger if and when

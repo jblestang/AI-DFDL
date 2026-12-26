@@ -115,7 +115,7 @@ fn test_jit_choice_active_discriminant_guards_field_access() {
            xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/"
            xmlns:dfdlx="http://www.ogf.org/dfdl/dfdl-1.0/extensions">
     <dfdl:format byteOrder="bigEndian" alignment="1" representation="binary"
-                 lengthUnits="bytes" encoding="UTF-8" lengthKind="explicit"/>
+                 lengthUnits="bytes" encoding="ISO-8859-1" lengthKind="explicit"/>
     <xs:element name="ChoiceFrame">
         <xs:complexType>
             <xs:sequence>
@@ -221,7 +221,7 @@ fn test_non_power_of_two_field_alignment() {
     <xs:annotation>
         <xs:appinfo source="http://www.ogf.org/dfdl/">
             <dfdl:format representation="binary" byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
-                         lengthKind="explicit" lengthUnits="bytes" encoding="US-ASCII"
+                         lengthKind="explicit" lengthUnits="bytes" encoding="ISO-8859-1"
                          alignment="1" alignmentUnits="bytes" leadingSkip="0" trailingSkip="0"
                          textTrimKind="none" textPadKind="none"/>
         </xs:appinfo>
@@ -650,9 +650,9 @@ fn test_p1_jit_framing_fill_byte_group_alignment_and_fail_closed() {
                 <dfdl:format byteOrder="bigEndian" alignment="1" representation="binary" binaryFloatRep="ibm390Hex" lengthKind="explicit" lengthUnits="bytes"/>
                 <xs:element name="R"><xs:complexType><xs:sequence><xs:element name="f" type="xs:float" dfdl:length="4"/></xs:sequence></xs:complexType></xs:element>
             </xs:schema>"#,
-        // ISO-8859-1 raw bytes (requires Latin-1 to UTF-8 transcoding).
+        // UTF-8 with lengthUnits="bytes" (raw copy would bypass UTF-8 validation/U+FFFD replacement; `AUD-H04`).
         r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
-                <dfdl:format byteOrder="bigEndian" alignment="1" representation="text" encoding="ISO-8859-1" lengthKind="explicit" lengthUnits="bytes"/>
+                <dfdl:format byteOrder="bigEndian" alignment="1" representation="text" encoding="UTF-8" lengthKind="explicit" lengthUnits="bytes"/>
                 <xs:element name="R"><xs:complexType><xs:sequence><xs:element name="s" type="xs:string" dfdl:length="4"/></xs:sequence></xs:complexType></xs:element>
             </xs:schema>"#,
         // UTF-8 with lengthUnits="characters" (variable-width code points have non-constant byte length).
@@ -815,6 +815,7 @@ fn test_p0_jit_layout_validation_rejects_forged_oob_layouts() {
                 fields: vec![],
                 arrays: vec![],
                 min_wire_bytes: 1,
+                writes_tag_byte: true,
             }],
             record_size: 0,
             min_wire_bytes: 1,
@@ -833,6 +834,7 @@ fn test_p0_jit_layout_validation_rejects_forged_oob_layouts() {
                 fields: vec![],
                 arrays: vec![],
                 min_wire_bytes: 0,
+                writes_tag_byte: true,
             }],
             record_size: 8,
             min_wire_bytes: 0,

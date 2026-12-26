@@ -89,7 +89,7 @@ fn test_gate1_codec_plan_parity_and_non_jit_rejections() {
     // Uses little-endian byte order with implicit lengths for `b` (4B), `i` (4B), `f` (4B)
     // and explicit byte lengths for `s` (3B) and `h` (2B).
     let supported_xsd = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
-            <dfdl:format byteOrder="littleEndian" alignment="1" representation="binary" lengthKind="implicit" encoding="US-ASCII" binaryFloatRep="ieee" binaryBooleanTrueRep="" binaryBooleanFalseRep="0"/>
+            <dfdl:format byteOrder="littleEndian" alignment="1" representation="binary" lengthKind="implicit" encoding="ISO-8859-1" binaryFloatRep="ieee" binaryBooleanTrueRep="" binaryBooleanFalseRep="0"/>
             <xs:element name="Rec">
                 <xs:complexType><xs:sequence>
                     <xs:element name="b" type="xs:boolean"/>

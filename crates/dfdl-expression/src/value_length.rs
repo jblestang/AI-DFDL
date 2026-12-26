@@ -858,7 +858,16 @@ fn try_length_shortcut(target: &LengthTarget<'_>, ctx: &ExprContext<'_>) -> Opti
         .term
         .is_some_and(|t| t.framing.length_kind == LengthKind::Explicit);
     // Variable-width scalar character counts cannot be derived by dividing `bit_len` by `unit_bits`.
+    // For non-string scalars (numbers, booleans, calendars), Rust `Display` differs from formatted
+    // wire text, so defer to `ContentLengthMeasurer` when available (`AUD-H11`).
     if target.req_units == LengthUnits::Characters && target.is_var_width && !target.is_complex {
+        let is_non_string_val = matches!(
+            &elem.state,
+            ElementState::Value(v) if !matches!(v, DfdlValue::String(_))
+        );
+        if is_non_string_val && ctx.content_length_measurer.is_some() {
+            return None;
+        }
         return Some(DfdlValue::Long(measure_var_width_scalar_chars(
             target, bit_len, ctx,
         )));
@@ -890,13 +899,25 @@ fn try_length_shortcut(target: &LengthTarget<'_>, ctx: &ExprContext<'_>) -> Opti
         bit_len
     };
     // Explicit complex elements with children round partial trailing bits up to whole bytes.
-    let round_up = is_explicit_complex && !elem.children.is_empty();
+    let round_up = should_round_up_bytes(target, elem);
     Some(DfdlValue::Long(bits_to_requested_units(
         eff_bits,
         target.req_units,
         unit_bits,
         round_up,
     )))
+}
+
+/// Returns `true` when byte-unit length conversion should round trailing partial bits upward.
+///
+/// Shared by both `try_length_shortcut` and `measure_dynamic_element_length` so located and
+/// dynamically measured explicit-length complex elements agree on byte rounding (`AUD-H11`).
+#[inline]
+fn should_round_up_bytes(target: &LengthTarget<'_>, elem: &InfosetElement) -> bool {
+    target
+        .term
+        .is_some_and(|t| t.framing.length_kind == LengthKind::Explicit)
+        && !elem.children.is_empty()
 }
 
 /// Computes the character count of a variable-width scalar element from its infoset value
@@ -1105,11 +1126,12 @@ fn measure_dynamic_element_length(
                 nesting_depth: ctx.nesting_depth,
             }) {
                 Ok(bits) => {
+                    let round_up = should_round_up_bytes(target, elem);
                     return Ok(Some(DfdlValue::Long(bits_to_requested_units(
                         bits,
                         target.req_units,
                         unit_bits,
-                        false,
+                        round_up,
                     ))));
                 }
                 // Propagate suspensions and unparse errors; during parse, allow fallback to raw value bits.

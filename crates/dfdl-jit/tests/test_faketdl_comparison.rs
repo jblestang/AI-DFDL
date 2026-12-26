@@ -17,7 +17,7 @@ const JIT_FAKETDL_TRACK_XSD: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
            xmlns:dfdlx="http://www.ogf.org/dfdl/dfdl-1.0/extensions">
     <dfdl:format representation="binary" byteOrder="bigEndian" alignment="1"
                  alignmentUnits="bytes" leadingSkip="0" trailingSkip="0"
-                 encoding="US-ASCII" lengthUnits="bytes" binaryNumberRep="binary"
+                 encoding="ISO-8859-1" lengthUnits="bytes" binaryNumberRep="binary"
                  binaryFloatRep="ieee" binaryBooleanFalseRep="0" binaryBooleanTrueRep=""
                  fillByte="X" lengthKind="implicit"/>
     <xs:element name="fakeTDL">

@@ -426,7 +426,7 @@ impl SchemaCompiler<'_> {
             .collect();
         // Track nesting depth so an embedded `<dfdl:format>` end tag does not exit early.
         let mut depth: usize = 1;
-        while let Some(sub_ev) = reader.next_event()? {
+        while let Some(sub_ev) = crate::compiler::next_schema_event(reader)? {
             match sub_ev {
                 XmlEvent::StartElement {
                     name: ref sub_n,
@@ -511,7 +511,7 @@ impl SchemaCompiler<'_> {
         extract_dfdl_attributes(attributes, &mut dummy_store)?;
         // Drain the `<dfdl:escapeScheme>` subtree while validating nested properties.
         let mut depth: usize = 1;
-        while let Some(sub_ev) = reader.next_event()? {
+        while let Some(sub_ev) = crate::compiler::next_schema_event(reader)? {
             match sub_ev {
                 XmlEvent::StartElement {
                     name: ref sub_n,
@@ -810,7 +810,7 @@ impl SchemaCompiler<'_> {
         // Tracks whether the `<xs:schema>` root element has been opened.
         let mut in_schema = false;
 
-        while let Some(event) = reader.next_event()? {
+        while let Some(event) = crate::compiler::next_schema_event(reader)? {
             match event {
                 XmlEvent::StartElement {
                     name,
@@ -986,6 +986,18 @@ impl SchemaCompiler<'_> {
                             DFDLErrorKind::SchemaDefinition,
                             &alloc::format!(
                                 "Schema Definition Error: XML Schema construct 'xs:{}' is not supported in DFDL",
+                                local
+                            ),
+                        ));
+                    } else if in_schema && (is_xsd || is_dfdl) {
+                        // Catch-all rejection for unsupported top-level `xs:*` (e.g. `xs:key`, `xs:unique`)
+                        // and illegal top-level `dfdl:*` elements (e.g. `dfdl:assert`) (`AUD-H06`).
+                        let ns_label = if is_dfdl { "dfdl" } else { "xs" };
+                        return Err(DFDLError::new(
+                            DFDLErrorKind::SchemaDefinition,
+                            &alloc::format!(
+                                "Schema Definition Error: Element '{}:{}' is not allowed directly under <xs:schema>",
+                                ns_label,
                                 local
                             ),
                         ));

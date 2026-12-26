@@ -260,7 +260,7 @@ impl SchemaCompiler<'_> {
         // Tracks whether `<xs:annotation>/<xs:appinfo>` was placed on `<xs:group>` itself.
         let mut has_group_decl_annotation = false;
         // Stream child events until the balancing `</xs:group>` end tag lowers `depth` to 0.
-        while let Some(event) = reader.next_event()? {
+        while let Some(event) = crate::compiler::next_schema_event(reader)? {
             match event {
                 XmlEvent::StartElement {
                     name, attributes, ..
@@ -283,7 +283,7 @@ impl SchemaCompiler<'_> {
                         // a schema warning can be emitted later. Pure `<xs:documentation>` leaves
                         // `has_group_decl_annotation` false.
                         let mut ann_depth: usize = 1;
-                        while let Some(ann_ev) = reader.next_event()? {
+                        while let Some(ann_ev) = crate::compiler::next_schema_event(reader)? {
                             match ann_ev {
                                 XmlEvent::StartElement {
                                     name: ref ann_child,
@@ -498,7 +498,7 @@ impl SchemaCompiler<'_> {
         }
 
         // Consume child elements and annotations until the matching `</xs:sequence>` end tag.
-        while let Some(event) = reader.next_event()? {
+        while let Some(event) = crate::compiler::next_schema_event(reader)? {
             match event {
                 XmlEvent::StartElement {
                     name,
@@ -773,7 +773,7 @@ impl SchemaCompiler<'_> {
         let mut options = Vec::new();
 
         // Parse choice branches and annotations until the matching `</xs:choice>` end tag.
-        while let Some(event) = reader.next_event()? {
+        while let Some(event) = crate::compiler::next_schema_event(reader)? {
             match event {
                 XmlEvent::StartElement {
                     name,
@@ -990,7 +990,7 @@ impl SchemaCompiler<'_> {
         let qname = resolve_ref_qname_strict(reader, Some(&group_props), ref_val, "group ref")?;
 
         // Drain nested annotations (if any) until the matching `</xs:group>` end tag.
-        while let Some(event) = reader.next_event()? {
+        while let Some(event) = crate::compiler::next_schema_event(reader)? {
             match event {
                 XmlEvent::StartElement {
                     name, attributes, ..

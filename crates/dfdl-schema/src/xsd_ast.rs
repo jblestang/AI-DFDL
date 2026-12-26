@@ -1170,14 +1170,14 @@ impl XsdSchema {
             }
         }
 
-        // Merge `<xs:simpleType name="...">` definitions and inherit `other.global_format` into `effective_props`.
+        // Merge `<xs:simpleType name="...">` definitions and inherit `other.global_format` into `effective_props`
+        // while preserving per-binding namespace provenance (`ns_env`) and source locations (`AUD-M01`).
         for other_st in other.named_simple_types {
-            let mut eff_props = other_st.effective_props;
-            // Fill only missing properties from `other.global_format` so explicit simpleType bindings win.
-            for binding in other.global_format.bindings() {
-                if eff_props.get_property(&binding.key).is_none() {
-                    let _ = eff_props.set_property(&binding.key, &binding.value);
-                }
+            let mut eff_props = other_st.effective_props.clone();
+            // `try_extend` keeps `self` (explicit simpleType bindings) over `other` (`global_format`)
+            // while preserving per-binding provenance on inherited properties.
+            if eff_props.try_extend(&other.global_format).is_err() {
+                eff_props = other_st.effective_props;
             }
             if let Some((_, existing)) = self.named_simple_types_index.find_with_idx(
                 &self.named_simple_types,

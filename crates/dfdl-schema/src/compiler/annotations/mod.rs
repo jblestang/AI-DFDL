@@ -235,7 +235,7 @@ impl SchemaCompiler<'_> {
         target_tag: &str,
     ) -> DFDLResult<String> {
         let mut inner_text = String::new();
-        while let Some(sub_ev) = reader.next_event()? {
+        while let Some(sub_ev) = crate::compiler::next_schema_event(reader)? {
             match sub_ev {
                 XmlEvent::Text { content, .. } => {
                     // Trim indentation-wrapped multiline expressions outside `<dfdl:property>`,
@@ -301,7 +301,7 @@ impl SchemaCompiler<'_> {
         // Depth begins at 1 because the caller has already consumed the root `StartElement`.
         let mut depth: usize = 1;
         while depth > 0 {
-            match reader.next_event()? {
+            match crate::compiler::next_schema_event(reader)? {
                 Some(XmlEvent::StartElement { .. }) => {
                     depth = depth.saturating_add(1);
                 }
@@ -707,7 +707,7 @@ impl SchemaCompiler<'_> {
         // Variable QNames already bound by `setVariable` / `newVariableInstance` in this annotation.
         let mut set_refs: Vec<(Option<dfdl_core::Namespace>, String)> = Vec::new();
         let mut nvi_refs: Vec<(Option<dfdl_core::Namespace>, String)> = Vec::new();
-        while let Some(event) = reader.next_event()? {
+        while let Some(event) = crate::compiler::next_schema_event(reader)? {
             match event {
                 XmlEvent::StartElement {
                     name,
@@ -759,13 +759,11 @@ impl SchemaCompiler<'_> {
                     if matches!(component_tag, Some("xs:complexType" | "xs:restriction"))
                         && (is_dfdl || is_any_dfdl)
                     {
-                        let strict_restriction = component_tag == Some("xs:restriction")
-                            && matches!(
-                                self.missing_property_policy,
-                                crate::MissingPropertyPolicy::StrictDfdl10
-                            );
-                        if strict_restriction
-                            || matches!(local, "setVariable" | "newVariableInstance")
+                        let strict_illegal = matches!(
+                            self.missing_property_policy,
+                            crate::MissingPropertyPolicy::StrictDfdl10
+                        );
+                        if strict_illegal || matches!(local, "setVariable" | "newVariableInstance")
                         {
                             let msg = alloc::format!(
                                 "Schema Definition Error: <dfdl:{}> is not allowed on {}",

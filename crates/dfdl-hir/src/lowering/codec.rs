@@ -360,12 +360,13 @@ pub fn codec_from_text_simple_type(
         DfdlSimpleType::String => {
             // Compute fixed bit width for JIT/fast-path fixed-length string codecs.
             let fixed_bit_length = compute_fixed_text_bit_length(simple_type, props);
-            // Plain raw text eligibility requires static ASCII (or byte/bit-measured UTF-8)
-            // with no sub-byte char widths, trimming, padding, or specified-length truncation.
-            // `encodingErrorPolicy` is checked per backend via `FramingPlan::encoding_error_policy_error`
-            // so `PortableBinaryValidator` can support both `error` and `replace` while JIT declines `error`.
+            // Plain raw text eligibility requires static ASCII, ISO-8859-1 (byte-transparent
+            // for raw-copy JIT per `AUD-H04`), or byte/bit-measured UTF-8 with no sub-byte char
+            // widths, trimming, padding, or specified-length truncation.
+            // `encodingErrorPolicy` is checked per backend via `FramingPlan::encoding_error_policy_error`.
             let is_plain_raw_text = !props.encoding_prop.is_expression()
                 && (props.encoding == EncodingKind::Ascii
+                    || props.encoding == EncodingKind::Iso8859_1
                     || (props.encoding == EncodingKind::Utf8
                         && props.length_units != LengthUnits::Characters))
                 && props.encoding_char_bits.is_none()

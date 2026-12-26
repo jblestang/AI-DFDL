@@ -149,20 +149,29 @@ pub fn lower_choice_plan(
                     })
             } else if let Some(init) = b_term.properties.initiator_str() {
                 // Under Sequential dispatch (`!has_dispatch_key`), GFD.240 §15.1.2 ignores
-                // `choiceBranchKey`; only derive a 1-byte JIT tag from a 1-byte case-sensitive
-                // static initiator when the branch root has no leadingSkip and alignment <= 8 bits (`AUD-C05`).
+                // `choiceBranchKey`; encode `init` using the branch's static `dfdl:encoding`
+                // and accept only single-byte encoded tags (`AUD-H04`).
                 let align_bits = match b_term.properties.alignment_units {
                     crate::ir::AlignmentUnits::Bits => b_term.properties.alignment,
                     crate::ir::AlignmentUnits::Bytes => {
                         b_term.properties.alignment.saturating_mul(8)
                     }
                 };
+                let enc_opt = match b_term.properties.encoding_prop {
+                    crate::ir::DfdlProp::Constant(enc) => Some(enc),
+                    crate::ir::DfdlProp::Expression(_) => None,
+                };
                 let init_ok = !b_term.properties.ignore_case
                     && b_term.properties.leading_skip == 0
                     && align_bits <= 8;
                 if init_ok {
-                    if let (1, Some(&b)) = (init.len(), init.as_bytes().first()) {
-                        Some(b)
+                    if let Some(enc) = enc_opt {
+                        let encoded = dfdl_core::encoding::encode_text_string(init, enc);
+                        if encoded.len() == 1 {
+                            encoded.first().copied()
+                        } else {
+                            None
+                        }
                     } else {
                         None
                     }

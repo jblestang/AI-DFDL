@@ -383,6 +383,10 @@ pub struct JitBranchLayout {
     pub arrays: Vec<JitArrayMeta>,
     /// Minimum wire bytes required to decode or encode this branch (`>= tag_bit_offset / 8 + 1`).
     pub min_wire_bytes: usize,
+    /// `true` iff `JitEncoder` must emit `tag_value` as a sequential initiator byte at
+    /// `tag_bit_offset`. Always `false` for `dfdlx:lookAhead(0, 8)` choices so `leadingSkip`
+    /// fill bytes and loop-eligible arrays at byte 0 are never overwritten (`AUD-H05`).
+    pub writes_tag_byte: bool,
 }
 
 /// The complete lowered layout of a fixed-format binary record for the JIT compiler.
@@ -431,6 +435,35 @@ pub struct JitRecordLayout {
 }
 
 impl JitRecordLayout {
+    /// Returns `true` when this layout exceeds caller-configured `maxOccursBounds` or
+    /// `maxHexBinaryLengthInBytes` limits on any top-level or choice-branch field/array (`AUD-M07`).
+    #[must_use]
+    pub fn exceeds_runtime_limits(
+        &self,
+        max_occurs_bounds: Option<usize>,
+        max_hex_binary_length_in_bytes: Option<usize>,
+    ) -> bool {
+        let check_slice = |fields: &[JitFieldMeta], arrays: &[JitArrayMeta]| -> bool {
+            let occ_exceeded =
+                max_occurs_bounds.is_some_and(|cap| arrays.iter().any(|a| a.count > cap));
+            let hex_exceeded = max_hex_binary_length_in_bytes.is_some_and(|cap| {
+                fields
+                    .iter()
+                    .any(|f| f.simple_type == DfdlSimpleType::HexBinary && f.dst_size > cap)
+                    || arrays.iter().any(|a| {
+                        a.simple_type == DfdlSimpleType::HexBinary && a.dst_elem_stride > cap
+                    })
+            });
+            occ_exceeded || hex_exceeded
+        };
+        if check_slice(&self.fields, &self.arrays) {
+            return true;
+        }
+        self.choice_branches
+            .iter()
+            .any(|b| check_slice(&b.fields, &b.arrays))
+    }
+
     /// Returns the maximum wire byte requirement across all branches (or `min_wire_bytes` for
     /// flat sequential records).
     ///
@@ -1727,11 +1760,16 @@ impl JitRecordLayout {
                                 is_plain_raw_text,
                                 ..
                             } => {
-                                // Only plain raw fixed-length strings (no padding/trimming/justification/
-                                // escape schemes/error policy) with a static encoding bypass text normalization.
+                                // Only byte-transparent ISO-8859-1 raw fixed-length strings bypass
+                                // decoding / U+FFFD replacement safely in JIT under both
+                                // `encodingErrorPolicy="error"` and `"replace"` (`AUD-H04`).
                                 if !*is_plain_raw_text
-                                    || framing.encoding_error_policy_error
-                                    || !encoding.is_static()
+                                    || !matches!(
+                                        encoding,
+                                        RuntimeValue::Static(
+                                            dfdl_core::encoding::EncodingKind::Iso8859_1
+                                        )
+                                    )
                                 {
                                     return Err(JitError::UnsupportedSchema(format!(
                                         "string element '{}' text formatting/encoding requires interpreter",
@@ -2024,9 +2062,14 @@ impl JitRecordLayout {
                     let mut branch_wire_cursor = *wire_bit_cursor;
                     let mut branch_dst_cursor = *dst_byte_cursor;
 
-                    // Reject branch roots whose framing shifts or case-folds the 1-byte initiator (`AUD-C05`).
+                    // Reject branch roots whose framing shifts or case-folds the 1-byte initiator (`AUD-C05`),
+                    // and capture any static 1-byte initiator on the branch root for `writes_tag_byte` (`AUD-H05`).
+                    let mut branch_static_initiator_id = None;
                     if let Some(br_term) = schema.semantic_term(branch_plan.branch_id) {
                         let bf = &br_term.framing;
+                        if let dfdl_sir::semantic::DelimiterKind::Static(sd_id) = bf.initiator {
+                            branch_static_initiator_id = Some(sd_id);
+                        }
                         if matches!(
                             choice_plan.parse_dispatch,
                             dfdl_sir::semantic::ChoiceParseDispatch::Sequential { .. }
@@ -2077,6 +2120,29 @@ impl JitRecordLayout {
 
                     // Round total branch wire bits up to bytes and emit the branch layout.
                     let min_bytes = branch_wire_cursor.saturating_add(7) / 8;
+                    let writes_tag_byte = if matches!(
+                        choice_plan.parse_dispatch,
+                        dfdl_sir::semantic::ChoiceParseDispatch::Sequential { .. }
+                    ) {
+                        true
+                    } else if let Some(sd_id) = branch_static_initiator_id {
+                        // Direct-dispatch branch with a 1-byte static initiator must emit that
+                        // initiator byte at `tag_bit_offset`; reject mismatched key vs. initiator.
+                        let init_byte = schema.static_delim(sd_id).and_then(|sd| {
+                            (sd.raw.len() == 1)
+                                .then(|| sd.raw.as_bytes().first().copied())
+                                .flatten()
+                        });
+                        if init_byte.map(u64::from) != Some(tag_val) {
+                            return Err(JitError::UnsupportedSchema(
+                                "choice branch initiator byte does not match choiceBranchKey"
+                                    .to_string(),
+                            ));
+                        }
+                        true
+                    } else {
+                        false
+                    };
                     branches.push(JitBranchLayout {
                         discriminant: discriminant_counter,
                         tag_value: tag_val,
@@ -2085,6 +2151,7 @@ impl JitRecordLayout {
                         fields: branch_fields,
                         arrays: branch_arrays,
                         min_wire_bytes: min_bytes,
+                        writes_tag_byte,
                     });
 
                     // Advance schema branch index for the next branch in choice_plan.branches.

@@ -130,8 +130,9 @@ fn sign_extend_if_signed(
     reg_type: types::Type,
 ) -> Value {
     let reg_bits = reg_type.bits() as usize;
-    // Only narrow signed bitfields require sign bit propagation into upper register bits.
-    if field.is_signed && field.wire_bit_length < reg_bits {
+    // Only 2..(reg_bits-1) signed bitfields require sign-bit propagation; 1-bit signed values
+    // are not sign-extended (`1` -> `+1`), matching `dfdl_kernel::shared::binary_scalar::sign_extend` (`AUD-H08`).
+    if field.is_signed && field.wire_bit_length > 1 && field.wire_bit_length < reg_bits {
         // Shift the MSB of the `wire_bit_length`-bit field to the register sign bit, then
         // arithmetic-shift back down so `sshr` replicates the sign bit across the gap.
         let shift = reg_bits.saturating_sub(field.wire_bit_length) as i64;

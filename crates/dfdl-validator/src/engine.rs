@@ -791,11 +791,17 @@ fn exec_scalar(
         WireKind::Int { signed } => {
             // Read up to 64 wire bits in configured byte/bit order.
             let raw = read_bits_u64(input, abs_start, sc.bit_length, sc.byte_order, sc.bit_order);
-            // Sign-extend narrow (1..=64 bit) signed two's-complement values via left/arithmetic-right shift.
-            let val_i128 = if signed && sc.bit_length > 0 && sc.bit_length <= 64 {
-                // Shift the sign bit into bit 63, then arithmetic-shift right to sign-extend to `i64`.
-                let shift = 64usize.saturating_sub(sc.bit_length);
-                let signed_i64 = ((raw.wrapping_shl(shift as u32)) as i64) >> shift;
+            // Sign-extend narrow (2..=63 bit) signed two's-complement values via left/arithmetic-right
+            // shift; 1-bit signed values are not sign-extended (`1` -> `+1`) while remaining
+            // `CompactScalar::Signed`, matching `dfdl_kernel::shared::binary_scalar::sign_extend` (`AUD-H08`).
+            let val_i128 = if signed {
+                let signed_i64 = if sc.bit_length > 1 && sc.bit_length < 64 {
+                    // Shift the sign bit into bit 63, then arithmetic-shift right to sign-extend to `i64`.
+                    let shift = 64usize.saturating_sub(sc.bit_length);
+                    ((raw.wrapping_shl(shift as u32)) as i64) >> shift
+                } else {
+                    raw as i64
+                };
                 // Retain decoded signed integer if referenced by a downstream `choiceDispatchKey`.
                 if let Some(slot) = sc.retain_slot {
                     write_retained_slot(

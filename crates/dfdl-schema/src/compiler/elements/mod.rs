@@ -622,7 +622,7 @@ impl SchemaCompiler<'_> {
 
         // Stream child events until the matching `</xs:element>` end tag (or an unexpected sibling
         // event that must be pushed back for the caller).
-        while let Some(event) = reader.next_event()? {
+        while let Some(event) = crate::compiler::next_schema_event(reader)? {
             match event {
                 XmlEvent::StartElement {
                     ref name,
@@ -798,8 +798,19 @@ impl SchemaCompiler<'_> {
                             name.prefix.as_deref(),
                         )
                     {
-                        // Ignore stray asserts inside `<xs:complexType>`; otherwise record element-level `<dfdl:assert>`.
+                        // Illegal bare `<dfdl:assert>` inside `<xs:complexType>` (`AUD-H06`):
+                        // reject under `StrictDfdl10` or consume + warn under `Compat`.
                         if in_complex_type {
+                            if self.missing_property_policy
+                                == crate::MissingPropertyPolicy::StrictDfdl10
+                            {
+                                return Err(DFDLError::new_static(
+                                    DFDLErrorKind::SchemaDefinition,
+                                    "Schema Definition Error: <dfdl:assert> is not allowed on xs:complexType",
+                                ));
+                            }
+                            Self::skip_element_subtree(reader, local)?;
+                            local_props.meta_mut().complex_type_annotation_warn = true;
                             continue;
                         }
                         // Parse `test`, `testKind`, `message`, and `failureType` into `local_props`.
@@ -931,7 +942,7 @@ impl SchemaCompiler<'_> {
                         // Start at depth 1 (for the unrecognized start tag already consumed above).
                         let mut sub_depth: usize = 1;
                         while sub_depth > 0 {
-                            match reader.next_event()? {
+                            match crate::compiler::next_schema_event(reader)? {
                                 // Nested start tag increments remaining depth to consume.
                                 Some(XmlEvent::StartElement { .. }) => {
                                     sub_depth = sub_depth.saturating_add(1);

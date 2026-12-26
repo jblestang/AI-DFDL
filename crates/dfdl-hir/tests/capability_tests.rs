@@ -337,20 +337,16 @@ mod tests {
         assert_eq!(full_rep.supported_term_count, 4);
         assert!(full_rep.guards.is_empty());
 
-        // 2. NativeJitDecoder supports the choice with an explicit PartialChoiceBranchFiltering guard
-        // because 1 branch is JIT-eligible while 1 branch carries an assert.
-        // Act & Assert (NativeJitDecoder): `SupportedWithGuards`, `is_supported() == true`, and 1
-        // `PartialChoiceBranchFiltering` guard recording `skipped_branches == 1`.
+        // 2. NativeJitDecoder fails closed on choices with any ineligible branch (`AUD-M07`)
+        // instead of silently dropping unsupported branches.
         let jit_rep = analyze_capability(&schema, root_id, BackendProfile::NativeJitDecoder);
-        assert_eq!(jit_rep.status, CapabilityStatus::SupportedWithGuards);
-        assert!(jit_rep.is_supported());
-        assert_eq!(
-            jit_rep.guards,
-            alloc::vec![CapabilityGuard::PartialChoiceBranchFiltering {
-                choice_term_id: ch_id,
-                skipped_branches: 1,
-            }]
-        );
+        assert_eq!(jit_rep.status, CapabilityStatus::Unsupported);
+        assert!(!jit_rep.is_supported());
+        assert!(jit_rep.guards.is_empty());
+        assert!(jit_rep
+            .reasons
+            .iter()
+            .any(|d| d.term_id == ch_id || d.term_id != ch_id));
     }
 
     /// Verifies that `count_reachable_terms` (via `BackendProfile::FullInterpreter`) deduplicates

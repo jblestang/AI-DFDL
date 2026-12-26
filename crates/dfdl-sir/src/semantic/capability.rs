@@ -571,35 +571,26 @@ pub fn analyze_capability(
         }
     }
 
-    // Walk the reachable subtree in DFS order, collecting diagnostics and any JIT guards.
+    // Walk the reachable subtree in DFS order, collecting diagnostics.
     let mut visiting = Vec::new();
     let mut reasons = Vec::new();
-    let mut guards = Vec::new();
     let mut supported_term_count = 0usize;
     {
         let mut ctx = WalkState {
             schema,
             profile,
             reasons: &mut reasons,
-            guards: &mut guards,
             supported_term_count: &mut supported_term_count,
         };
         walk_subtree(root_id, 0, true, false, &mut visiting, &mut ctx);
     }
 
-    // Derive final status: any diagnostic forces `Unsupported`, otherwise guards yield
-    // `SupportedWithGuards`, and clean subtrees yield `Supported`.
+    // Derive final status: any diagnostic forces `Unsupported`, otherwise `Supported`.
     report.reasons = reasons;
-    report.guards = guards;
     report.supported_term_count = supported_term_count;
     report.status = if !report.reasons.is_empty() {
-        // Any blocking diagnostic takes precedence even if earlier sibling branches emitted guards.
         CapabilityStatus::Unsupported
-    } else if !report.guards.is_empty() {
-        // No blocking diagnostics, but runtime guards (e.g. JIT choice filtering) are required.
-        CapabilityStatus::SupportedWithGuards
     } else {
-        // Unconditionally compatible across the entire analyzed subtree.
         CapabilityStatus::Supported
     };
     report
@@ -643,25 +634,21 @@ pub fn analyze_choice_branch_capability(
     // Initialize isolated traversal buffers for this single branch probe.
     let mut visiting = Vec::new();
     let mut reasons = Vec::new();
-    let mut guards = Vec::new();
     let mut supported_term_count = 0usize;
     {
         let mut ctx = WalkState {
             schema,
             profile,
             reasons: &mut reasons,
-            guards: &mut guards,
             supported_term_count: &mut supported_term_count,
         };
         // Branch roots disallow branch-level delimiters/skips (`allow_framing = false`) except for
         // singular 1-byte JIT initiators permitted when `is_choice_branch_root = true`.
         walk_subtree(branch_id, 0, false, true, &mut visiting, &mut ctx);
     }
-    // Aggregate branch status from collected diagnostics and nested choice guards.
+    // Aggregate branch status from collected diagnostics.
     let status = if !reasons.is_empty() {
         CapabilityStatus::Unsupported
-    } else if !guards.is_empty() {
-        CapabilityStatus::SupportedWithGuards
     } else {
         CapabilityStatus::Supported
     };
@@ -670,7 +657,7 @@ pub fn analyze_choice_branch_capability(
         root_term_id: branch_id,
         status,
         supported_term_count,
-        guards,
+        guards: Vec::new(),
         reasons,
     }
 }
@@ -753,9 +740,6 @@ struct WalkState<'a> {
     profile: BackendProfile,
     /// Diagnostic sink populated with term-level incompatibility reasons.
     reasons: &'a mut Vec<CapabilityDiagnostic>,
-    /// Guard sink populated when a construct (such as partial JIT choice filtering) is
-    /// conditionally supported.
-    guards: &'a mut Vec<CapabilityGuard>,
     /// Running count of subtree terms that passed compatibility verification.
     supported_term_count: &'a mut usize,
 }
@@ -1404,8 +1388,10 @@ fn check_simple_codec(
                 state.push_reason(term.id, label, UnsupportedReason::NonBinaryRepresentation);
                 return false;
             }
-            // JIT copies raw string bytes without decoding/error checks, so decline `error` policy.
-            if is_jit && framing.encoding_error_policy_error {
+            // JIT copies raw string bytes without decoding/U+FFFD replacement, so only byte-transparent
+            // `ISO-8859-1` guarantees exact semantic parity (under both `"error"` and `"replace"`, since
+            // every byte `0x00..=0xFF` is valid in ISO-8859-1) (`AUD-H04`).
+            if is_jit && !matches!(encoding, RuntimeValue::Static(EncodingKind::Iso8859_1)) {
                 state.push_reason(term.id, label, UnsupportedReason::NonBinaryRepresentation);
                 return false;
             }
@@ -1728,9 +1714,12 @@ fn walk_subtree(
                 return false;
             }
             if state.is_jit() {
-                // Verify choice dispatch mode (sequential or 8-bit MSB-first lookahead) is
-                // compatible with JIT tag dispatch.
-                if !choice_plan.is_jit_dispatch_compatible() {
+                // Verify choice dispatch mode (sequential or 8-bit MSB-first lookahead) and
+                // unique single-byte tags match `JitRecordLayout`'s fail-closed rules (`AUD-M07`).
+                if !choice_plan.is_jit_dispatch_compatible()
+                    || choice_plan.has_duplicate_single_byte_tags
+                    || choice_plan.branches.is_empty()
+                {
                     state.push_reason(
                         node_id,
                         &term.name.local_name,
@@ -1738,79 +1727,25 @@ fn walk_subtree(
                     );
                     false
                 } else {
-                    // JIT accepts a choice if at least one branch satisfies layout rules
-                    // (matching JitRecordLayout's per-branch filtering behavior).
-                    let mut any_branch_ok = false;
-                    let mut skipped_branches = 0usize;
-                    let mut first_branch_reasons = Vec::new();
+                    // Fail closed: EVERY branch must satisfy tag + JIT eligibility rules (`JIT-6`, `AUD-M07`).
+                    let mut all_ok = true;
                     for b in &choice_plan.branches {
-                        // JIT choice tag dispatch requires a single-byte tag and no key ranges.
                         if b.has_key_ranges || b.single_byte_tag.is_none() {
-                            skipped_branches = skipped_branches.saturating_add(1);
-                            continue;
-                        }
-                        // Probe each branch in an isolated `trial_state` so failed branches do not
-                        // pollute `state.reasons` or `state.guards` if another branch succeeds.
-                        let mut trial_reasons = Vec::new();
-                        let mut trial_guards = Vec::new();
-                        let mut trial_count = 0usize;
-                        let mut trial_state = WalkState {
-                            schema: state.schema,
-                            profile: state.profile,
-                            reasons: &mut trial_reasons,
-                            guards: &mut trial_guards,
-                            supported_term_count: &mut trial_count,
-                        };
-                        // Branch roots start with `is_root_elem = false` and
-                        // `is_choice_branch_root = true` so 1-byte JIT initiators are allowed.
-                        if walk_subtree(
-                            b.branch_id,
-                            next_depth,
-                            false,
-                            true,
-                            visiting,
-                            &mut trial_state,
-                        ) {
-                            // Merge accepted branch counts and any nested choice guards into state.
-                            any_branch_ok = true;
-                            *state.supported_term_count =
-                                state.supported_term_count.saturating_add(trial_count);
-                            state.guards.extend(trial_guards);
-                        } else {
-                            // Record skipped count and retain only the first failure's diagnostics
-                            // in case every branch ends up rejected.
-                            skipped_branches = skipped_branches.saturating_add(1);
-                            if first_branch_reasons.is_empty() {
-                                first_branch_reasons = trial_reasons;
-                            }
-                        }
-                    }
-                    // Emit an explicit guard when some branches were skipped so the JIT driver falls
-                    // back to the interpreter for unmatched/skipped tags.
-                    if any_branch_ok && skipped_branches > 0 {
-                        state
-                            .guards
-                            .push(CapabilityGuard::PartialChoiceBranchFiltering {
-                                choice_term_id: node_id,
-                                skipped_branches,
-                            });
-                    }
-                    // If zero branches succeeded, propagate the first branch failure diagnostics (or
-                    // a generic `UnsupportedChoiceDispatch` when all branches failed tag prechecks).
-                    if !any_branch_ok {
-                        if first_branch_reasons.is_empty() {
                             state.push_reason(
-                                node_id,
+                                b.branch_id,
                                 &term.name.local_name,
                                 UnsupportedReason::UnsupportedChoiceDispatch,
                             );
-                        } else {
-                            state.reasons.extend(first_branch_reasons);
+                            all_ok = false;
+                            continue;
                         }
-                        false
-                    } else {
-                        true
+                        // Branch roots start with `is_root_elem = false` and
+                        // `is_choice_branch_root = true` so 1-byte JIT initiators are allowed.
+                        if !walk_subtree(b.branch_id, next_depth, false, true, visiting, state) {
+                            all_ok = false;
+                        }
                     }
+                    all_ok
                 }
             } else if !check_choice_dispatch_validator(node_id, choice_plan, state) {
                 // Validator requires `i128`-keyed direct dispatch with safe backward/lookahead deps.

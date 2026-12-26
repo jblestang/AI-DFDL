@@ -218,6 +218,14 @@ pub(crate) fn utf16_has_malformed(bytes: &[u8], is_big_endian: bool) -> bool {
 ///
 /// Disjoint from XML 1.0 control-char PUA remapping in `dfdl-infoset/src/pua.rs`
 /// (`U+E000..=U+E01F`, `U+E07F..=U+E09F`, `U+F0FE..=U+F0FF`) (`AUD-F10`).
+///
+/// # Collision Tradeoff
+///
+/// Because Rust `char` / UTF-8 cannot directly represent unpaired surrogate code units
+/// (`0xD800..=0xDFFF`), this mapping uses a documented PUA range (`U+E800..=U+EFFF`). If an
+/// input stream under `utf16Width="fixed"` legitimately contains literal code points in
+/// `U+E800..=U+EFFF`, unparsing via [`pua_to_lone_surrogate`] collides with those literal
+/// characters and cannot distinguish them from mapped lone surrogates (`AUD-M08`).
 pub const LONE_SURROGATE_PUA_OFFSET: u32 = 0x1000;
 
 /// Maps a lone UTF-16 surrogate code unit (`0xD800..=0xDFFF`) to its PUA scalar (`U+E800..=U+EFFF`).

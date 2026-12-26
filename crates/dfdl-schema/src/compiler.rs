@@ -1537,3 +1537,14 @@ impl<'a> SchemaCompiler<'a> {
         (Ok(compiled), warnings)
     }
 }
+
+/// Reads the next XML event during schema compilation, classifying any XML syntax error
+/// as `DFDLErrorKind::SchemaDefinition` immediately at the boundary (`AUD-L01`).
+#[inline]
+pub(crate) fn next_schema_event<'a>(
+    reader: &mut XmlReader<'a>,
+) -> DFDLResult<Option<dfdl_xml::XmlEvent<'a>>> {
+    reader
+        .next_event()
+        .map_err(DFDLError::from_xml_schema_error)
+}

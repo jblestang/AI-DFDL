@@ -749,17 +749,23 @@ impl<'a> XmlReader<'a> {
         Ok(())
     }
 
-    /// Appends one decoded character to `out` while enforcing `max_bytes` and fallible growth.
+    /// Appends one decoded entity character to `out` while charging only decoded entity bytes
+    /// against `max_bytes` and reserving memory fallibly (`AUD-M08`).
     #[inline]
-    fn try_push_char_bounded(out: &mut String, ch: char, max_bytes: usize) -> XmlResult<()> {
+    fn try_push_entity_char_bounded(
+        out: &mut String,
+        ch: char,
+        expanded_entity_bytes: &mut usize,
+        max_bytes: usize,
+    ) -> XmlResult<()> {
         let add = ch.len_utf8();
-        let new_len = out.len().checked_add(add).ok_or_else(|| {
+        let new_expanded = expanded_entity_bytes.checked_add(add).ok_or_else(|| {
             XmlError::new_static(
                 XmlErrorKind::LimitExceeded,
                 "XML entity expansion byte limit exceeded",
             )
         })?;
-        if new_len > max_bytes {
+        if new_expanded > max_bytes {
             return Err(XmlError::new_static(
                 XmlErrorKind::LimitExceeded,
                 "XML entity expansion byte limit exceeded",
@@ -772,11 +778,12 @@ impl<'a> XmlReader<'a> {
             )
         })?;
         out.push(ch);
+        *expanded_entity_bytes = new_expanded;
         Ok(())
     }
 
     /// Normalizes literal XML 1.0 §2.11 line endings (`\r\n` and `\r` -> `\n`) into `out`
-    /// while enforcing `max_bytes` and fallible string growth.
+    /// with fallible string growth.
     ///
     /// Applied to literal character data and CDATA text; numeric character references such as
     /// `&#xD;` are decoded separately and are not collapsed by this pass.
@@ -785,7 +792,6 @@ impl<'a> XmlReader<'a> {
     ///
     /// * `slice` - Raw literal XML text slice.
     /// * `out` - Destination buffer appended with EOL-normalized characters.
-    /// * `max_bytes` - Upper bound on `out.len()` in UTF-8 bytes.
     ///
     /// # Normative References
     ///
@@ -815,22 +821,26 @@ impl<'a> XmlReader<'a> {
     }
 
     /// Normalizes literal XML 1.0 §3.3.3 attribute whitespace (`\r\n`, `\r`, `\n`, `\t` -> `' '`) into `out`
-    /// while enforcing `max_bytes` and fallible string growth.
+    /// with fallible string growth.
     ///
-    /// Per XML 1.0 Attribute-Value Normalization, literal CR, LF, CRLF, and TAB characters in
-    /// attribute values are replaced by a single space (`#x20`), whereas character references
-    /// (`&#xA;`, `&#xD;`, `&#x9;`) are appended literally by the caller without normalization.
+    /// Literal attribute slices never expand byte length, so they are not charged against
+    /// `max_entity_expansion_bytes` (`AUD-M08`); only decoded entity bytes are counted.
     ///
     /// # Arguments
     ///
     /// * `slice` - Raw literal segment of an attribute value (containing no `&...;` references).
     /// * `out` - Destination buffer appended with whitespace-normalized characters.
-    /// * `max_bytes` - Upper bound on `out.len()` in UTF-8 bytes.
     ///
     /// # Normative References
     ///
     /// - [XML 1.0 (Fifth Edition)](https://www.w3.org/TR/xml/) (Section 3.3.3, Attribute-Value Normalization)
-    fn normalize_attr_whitespace(slice: &str, out: &mut String, max_bytes: usize) -> XmlResult<()> {
+    fn normalize_attr_whitespace(slice: &str, out: &mut String) -> XmlResult<()> {
+        out.try_reserve(slice.len()).map_err(|_| {
+            XmlError::new_static(
+                XmlErrorKind::LimitExceeded,
+                "Out of memory while normalizing XML attribute value",
+            )
+        })?;
         let mut chars = slice.chars().peekable();
         while let Some(ch) = chars.next() {
             match ch {
@@ -839,17 +849,17 @@ impl<'a> XmlReader<'a> {
                     if chars.peek() == Some(&'\n') {
                         let _ = chars.next();
                     }
-                    Self::try_push_char_bounded(out, ' ', max_bytes)?;
+                    out.push(' ');
                 }
-                '\t' | '\n' => Self::try_push_char_bounded(out, ' ', max_bytes)?,
-                other => Self::try_push_char_bounded(out, other, max_bytes)?,
+                '\t' | '\n' => out.push(' '),
+                other => out.push(other),
             }
         }
         Ok(())
     }
 
     /// Decodes one XML entity reference (`amp`, `lt`, `gt`, `quot`, `apos`, `#...`) into `out`
-    /// while enforcing `max_bytes` and fallible growth.
+    /// while charging only the expanded entity bytes against `max_bytes` and reserving fallibly.
     ///
     /// Custom/DTD named entities are rejected unconditionally because `<!DOCTYPE>` and
     /// `<!ENTITY>` declarations are prohibited.
@@ -858,7 +868,8 @@ impl<'a> XmlReader<'a> {
     ///
     /// * `entity_str` - Entity body between `&` and `;` (e.g. `"amp"`, `"#10"`, or `"#xA"`).
     /// * `out` - Destination string buffer appended with the decoded character.
-    /// * `max_bytes` - Upper bound on `out.len()` in UTF-8 bytes.
+    /// * `expanded_entity_bytes` - Running count of decoded entity UTF-8 bytes (`AUD-M08`).
+    /// * `max_bytes` - Upper bound on `expanded_entity_bytes`.
     ///
     /// # Errors
     ///
@@ -869,7 +880,12 @@ impl<'a> XmlReader<'a> {
     ///
     /// - [XML 1.0 (Fifth Edition)](https://www.w3.org/TR/xml/) (Section 4.1, Character and Entity References)
     /// - [XML 1.0 (Fifth Edition)](https://www.w3.org/TR/xml/) (Section 4.6, Predefined Entities)
-    fn push_decoded_entity(entity_str: &str, out: &mut String, max_bytes: usize) -> XmlResult<()> {
+    fn push_decoded_entity(
+        entity_str: &str,
+        out: &mut String,
+        expanded_entity_bytes: &mut usize,
+        max_bytes: usize,
+    ) -> XmlResult<()> {
         let ch = match entity_str {
             "amp" => '&',
             "lt" => '<',
@@ -889,7 +905,7 @@ impl<'a> XmlReader<'a> {
                 ));
             }
         };
-        Self::try_push_char_bounded(out, ch, max_bytes)
+        Self::try_push_entity_char_bounded(out, ch, expanded_entity_bytes, max_bytes)
     }
 
     /// Decodes XML entities and normalizes literal EOLs in character content.
@@ -909,8 +925,8 @@ impl<'a> XmlReader<'a> {
     /// # Errors
     ///
     /// Returns [`XmlErrorKind::Parse`] on unterminated `&...` references, invalid slices, or
-    /// disallowed/invalid entity codes, or [`XmlErrorKind::LimitExceeded`] when expanded text
-    /// exceeds `self.limits.max_entity_expansion_bytes`.
+    /// disallowed/invalid entity codes, or [`XmlErrorKind::LimitExceeded`] when decoded entity
+    /// bytes exceed `self.limits.max_entity_expansion_bytes`.
     ///
     /// # Normative References
     ///
@@ -923,6 +939,7 @@ impl<'a> XmlReader<'a> {
         }
 
         let mut out = String::new();
+        let mut expanded_entity_bytes = 0usize;
         let bytes = text.as_bytes();
         let mut idx = 0;
 
@@ -942,7 +959,12 @@ impl<'a> XmlReader<'a> {
                 let entity_str = text.get(entity_start..entity_end).ok_or_else(|| {
                     XmlError::new_static(XmlErrorKind::Parse, "Invalid entity slice")
                 })?;
-                Self::push_decoded_entity(entity_str, &mut out, max_bytes)?;
+                Self::push_decoded_entity(
+                    entity_str,
+                    &mut out,
+                    &mut expanded_entity_bytes,
+                    max_bytes,
+                )?;
 
                 idx = entity_end.saturating_add(1);
             } else {
@@ -978,7 +1000,7 @@ impl<'a> XmlReader<'a> {
     /// # Errors
     ///
     /// Returns [`XmlErrorKind::Parse`] on unterminated `&...` references or invalid entities,
-    /// or [`XmlErrorKind::LimitExceeded`] when expanded content exceeds
+    /// or [`XmlErrorKind::LimitExceeded`] when decoded entity bytes exceed
     /// `self.limits.max_entity_expansion_bytes`.
     ///
     /// # Normative References
@@ -992,6 +1014,7 @@ impl<'a> XmlReader<'a> {
         }
 
         let mut out = String::new();
+        let mut expanded_entity_bytes = 0usize;
         let mut idx = 0;
 
         while idx < text.len() {
@@ -999,7 +1022,7 @@ impl<'a> XmlReader<'a> {
                 // Normalize literal whitespace only on the slice preceding '&'.
                 let literal_end = idx.saturating_add(amp_rel);
                 if let Some(prefix_slice) = text.get(idx..literal_end) {
-                    Self::normalize_attr_whitespace(prefix_slice, &mut out, max_bytes)?;
+                    Self::normalize_attr_whitespace(prefix_slice, &mut out)?;
                 }
 
                 // Extract the entity name/code between '&' and ';'.
@@ -1019,13 +1042,18 @@ impl<'a> XmlReader<'a> {
                     XmlError::new_static(XmlErrorKind::Parse, "Invalid entity slice")
                 })?;
                 // Character references are appended verbatim without attribute whitespace normalization (XML 1.0 §3.3.3).
-                Self::push_decoded_entity(entity_str, &mut out, max_bytes)?;
+                Self::push_decoded_entity(
+                    entity_str,
+                    &mut out,
+                    &mut expanded_entity_bytes,
+                    max_bytes,
+                )?;
 
                 idx = entity_end.saturating_add(1);
             } else {
                 // Normalize any trailing literal segment after the final entity reference.
                 if let Some(remaining) = text.get(idx..) {
-                    Self::normalize_attr_whitespace(remaining, &mut out, max_bytes)?;
+                    Self::normalize_attr_whitespace(remaining, &mut out)?;
                 }
                 break;
             }

@@ -655,8 +655,11 @@ impl SchemaCompiler<'_> {
             ));
         }
 
-        // Enforce GFD.240 §10 required sequence properties under `StrictDfdl10`.
-        self.validate_strict_required_sequence_properties(&resolved_props)?;
+        // Enforce GFD.240 §10 required sequence properties under `StrictDfdl10`, skipping
+        // `hiddenGroupRef` sequences which delegate framing to the referenced group (`AUD-M03`).
+        if seq.properties.get_property("hiddenGroupRef").is_none() {
+            self.validate_strict_required_sequence_properties(&resolved_props)?;
+        }
 
         // Collect non-fatal Schema Definition Warnings for the sequence node.
         let mut seq_warnings: Vec<String> = Vec::new();

@@ -782,7 +782,7 @@ impl SchemaCompiler<'_> {
         let mut union_member_store: Option<PropertyStore> = None;
 
         // Stream child XML events until `depth` drops back to 0 on the matching `</xs:simpleType>`.
-        while let Some(sub_ev) = reader.next_event()? {
+        while let Some(sub_ev) = crate::compiler::next_schema_event(reader)? {
             match sub_ev {
                 XmlEvent::StartElement {
                     name: ref child_name,

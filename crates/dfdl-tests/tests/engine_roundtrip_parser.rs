@@ -796,9 +796,8 @@ fn test_wave_pu4b_binary_numbers_booleans_and_calendars() {
         parse_bin(&[0, 0, 0, 0], DfdlSimpleType::DateTime, &p_zsec, Some(4)).unwrap(),
         DfdlValue::DateTime("1970-01-01T00:00:00+02:00".into())
     );
-    // P1-27 Part 1: -500ms relative to 1970-01-01T00:00:00+00:00 floors to -1s via div_euclid.
-    // `-1` in 32-bit two's complement big-endian is `[255, 255, 255, 255]`.
-    // Note: truncating division (`-500 / 1000 == 0`) would erroneously round toward zero instead of flooring.
+    // `AUD-H10`: -500ms relative to 1970-01-01T00:00:00+00:00 truncates toward zero to 0s
+    // (`-500 / 1000 == 0`), matching JVM/Daffodil integer division semantics.
     assert_eq!(
         unparse_bin(
             &DfdlValue::DateTime("1969-12-31T23:59:59.500+00:00".into()),
@@ -806,7 +805,7 @@ fn test_wave_pu4b_binary_numbers_booleans_and_calendars() {
             &p_sec
         )
         .unwrap(),
-        [255, 255, 255, 255]
+        [0, 0, 0, 0]
     );
     // Invalid hour `99` in infoset `xs:dateTime` produces `DFDLErrorKind::Unparse`.
     assert_eq!(

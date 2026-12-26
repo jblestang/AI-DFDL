@@ -2300,7 +2300,7 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                     // Emit oversized step occurrences individually via the unbuffered step writer.
                     for _occ in 0..step.repeat_count {
                         let (_, node) = take_expected_step_node(arena, cursor, &step.name)?;
-                        let av = extract_arena_scalar(node, &step.name)?;
+                        let av = extract_arena_scalar_for_step(node, &step.codec, &step.name)?;
                         self.arena_write_unbuffered_step(
                             fb,
                             &step.codec,
@@ -2315,16 +2315,18 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                 for _occ in 0..step.repeat_count {
                     // Pop next child and confirm element QName + scalar state.
                     let (_, node) = take_expected_step_node(arena, cursor, &step.name)?;
-                    let av = extract_arena_scalar(node, &step.name)?;
+                    let av = extract_arena_scalar_for_step(node, &step.codec, &step.name)?;
                     // Enforce strict bit-width/ASCII/type invariants before staging into `stack_buf`.
-                    if !arena_value_fits_codec(&step.codec, av, bytes_slab) {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::Unparse,
-                            &alloc::format!(
-                                "Unparse Error: Value of '{}' out of range or wrong type for binary codec",
-                                step.name.local_name
-                            ),
-                        ));
+                    if let Some(v) = av {
+                        if !arena_value_fits_codec(&step.codec, v, bytes_slab) {
+                            return Err(DFDLError::new(
+                                DFDLErrorKind::Unparse,
+                                &alloc::format!(
+                                    "Unparse Error: Value of '{}' out of range or wrong type for binary codec",
+                                    step.name.local_name
+                                ),
+                            ));
+                        }
                     }
                     // Flush staging buffer when adding `occ_bytes` would exceed 256 bytes.
                     if off.saturating_add(occ_bytes) > stack_buf.len() {
@@ -2343,12 +2345,12 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                     let ok = match step.codec {
                         // Signed/unsigned integer written directly into aligned destination bytes.
                         FixedBinaryScalarCodec::Int { byte_order, .. } => {
-                            let raw_u64 = extract_arena_int_raw_u64(av).unwrap_or(0);
+                            let raw_u64 = av.and_then(extract_arena_int_raw_u64).unwrap_or(0);
                             encode_aligned_int_slice(dst, raw_u64, byte_order)
                         }
                         // 32-bit IEEE float serialized to big-endian staging bytes after optional swap.
                         FixedBinaryScalarCodec::Float32 { byte_order } => {
-                            if let ArenaValue::Float(f) = av {
+                            if let Some(ArenaValue::Float(f)) = av {
                                 let swap = needs_byte_swap_unparse(byte_order, fb.bit_order);
                                 let ordered = encode_ieee_float32_bits(f, swap);
                                 // 32-bit IEEE float requires a 4-byte aligned staging slice.
@@ -2366,7 +2368,7 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                         }
                         // 64-bit IEEE double serialized to big-endian staging bytes after optional swap.
                         FixedBinaryScalarCodec::Float64 { byte_order } => {
-                            if let ArenaValue::Double(d) = av {
+                            if let Some(ArenaValue::Double(d)) = av {
                                 let swap = needs_byte_swap_unparse(byte_order, fb.bit_order);
                                 let ordered = encode_ieee_float64_bits(d, swap);
                                 // 64-bit IEEE double requires an 8-byte aligned staging slice.
@@ -2389,7 +2391,7 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                             false_rep,
                             ..
                         } => {
-                            if let ArenaValue::Boolean(b) = av {
+                            if let Some(ArenaValue::Boolean(b)) = av {
                                 let raw = encode_binary_boolean_bits(
                                     b,
                                     step.bits_per_occ,
@@ -2403,14 +2405,19 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                             }
                         }
                         // Fixed-length ASCII string copied and padded directly into staging slice.
+                        // `None` denotes `ArenaElementState::Empty`, encoding identically to `""` (`AUD-M06`).
                         FixedBinaryScalarCodec::FixedAsciiString {
                             replace_invalid,
                             pad_byte,
                             justification,
                             ..
                         } => {
-                            if let ArenaValue::String(span) = av {
-                                let s = arena.str_span(span);
+                            let s_opt = match av {
+                                Some(ArenaValue::String(span)) => Some(arena.str_span(span)),
+                                None => Some(""),
+                                _ => None,
+                            };
+                            if let Some(s) = s_opt {
                                 encode_fixed_ascii_padded_with_policy(
                                     dst,
                                     s,
@@ -2424,13 +2431,16 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                             }
                         }
                         // Packed BCD calendar field encoded via schema's precompiled `BcdNumericLayout`.
-                        FixedBinaryScalarCodec::BinaryBcdCalendar { calendar_id, .. } => self
-                            .schema
-                            .calendar(calendar_id)
-                            .and_then(|cal| cal.bcd_layout.as_ref())
-                            .is_some_and(|layout| {
-                                encode_bcd_layout_arena(layout, &av, bytes_slab, dst)
-                            }),
+                        FixedBinaryScalarCodec::BinaryBcdCalendar { calendar_id, .. } => match av {
+                            Some(ref av_inner) => self
+                                .schema
+                                .calendar(calendar_id)
+                                .and_then(|cal| cal.bcd_layout.as_ref())
+                                .is_some_and(|layout| {
+                                    encode_bcd_layout_arena(layout, av_inner, bytes_slab, dst)
+                                }),
+                            None => false,
+                        },
                     };
                     // Convert any codec/variant/padding failure into a field-specific `Unparse` error.
                     if !ok {
@@ -2467,22 +2477,25 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                 None
             };
             for _occ in 0..step.repeat_count {
-                // Consume expected child node and verify it holds a scalar `ArenaValue`.
+                // Consume expected child node and verify it holds a scalar `ArenaValue`
+                // (or `Empty` on fixed ASCII strings, mapped to `None` -> `""`, `AUD-M06`).
                 let (_, node) = take_expected_step_node(arena, cursor, &step.name)?;
-                let av = extract_arena_scalar(node, &step.name)?;
-                // Verify bit width and scalar type compatibility even on the unbuffered path.
-                if !arena_value_fits_codec(&step.codec, av, bytes_slab) {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::Unparse,
-                        &alloc::format!(
-                            "Unparse Error: Value of '{}' out of range or wrong type for binary codec",
-                            step.name.local_name
-                        ),
-                    ));
-                }
-                // Run facet/`@fixed` validation diagnostics for constrained steps.
-                if let Some(sterm) = step_term {
-                    self.validate_unparse_scalar(sterm, arena, &av, &step.name)?;
+                let av = extract_arena_scalar_for_step(node, &step.codec, &step.name)?;
+                if let Some(av_inner) = av {
+                    // Verify bit width and scalar type compatibility even on the unbuffered path.
+                    if !arena_value_fits_codec(&step.codec, av_inner, bytes_slab) {
+                        return Err(DFDLError::new(
+                            DFDLErrorKind::Unparse,
+                            &alloc::format!(
+                                "Unparse Error: Value of '{}' out of range or wrong type for binary codec",
+                                step.name.local_name
+                            ),
+                        ));
+                    }
+                    // Run facet/`@fixed` validation diagnostics for constrained steps.
+                    if let Some(sterm) = step_term {
+                        self.validate_unparse_scalar(sterm, arena, &av_inner, &step.name)?;
+                    }
                 }
                 // Emit unbuffered scalar step at current bitstream alignment.
                 self.arena_write_unbuffered_step(fb, &step.codec, step.bits_per_occ, arena, av)?;
@@ -2518,7 +2531,7 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
         codec: &FixedBinaryScalarCodec,
         bits_per_occ: usize,
         arena: &InfosetArena,
-        av: ArenaValue,
+        av: Option<ArenaValue>,
     ) -> DFDLResult<()> {
         match *codec {
             FixedBinaryScalarCodec::Int {
@@ -2527,7 +2540,7 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                 // Widen `u16` bit count to `usize` for bit-writer calls.
                 let bits_usize = usize::from(bits);
                 let swap = needs_byte_swap_unparse(byte_order, fb.bit_order);
-                let raw_u64 = extract_arena_int_raw_u64(av).unwrap_or(0);
+                let raw_u64 = av.and_then(extract_arena_int_raw_u64).unwrap_or(0);
                 // Bypass byte-ordering helper for `<= 8`-bit fields.
                 if bits_usize <= 8 {
                     self.writer.write_bits(raw_u64, bits_usize)
@@ -2537,7 +2550,7 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
             }
             FixedBinaryScalarCodec::Float32 { byte_order } => {
                 // Extract 32-bit float and write IEEE-754 bits with sequence bit/byte order.
-                let ArenaValue::Float(f) = av else {
+                let Some(ArenaValue::Float(f)) = av else {
                     return Err(DFDLError::new_static(
                         DFDLErrorKind::Unparse,
                         "Expected float",
@@ -2549,7 +2562,7 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
             }
             FixedBinaryScalarCodec::Float64 { byte_order } => {
                 // Extract 64-bit double and write IEEE-754 bits with sequence bit/byte order.
-                let ArenaValue::Double(d) = av else {
+                let Some(ArenaValue::Double(d)) = av else {
                     return Err(DFDLError::new_static(
                         DFDLErrorKind::Unparse,
                         "Expected double",
@@ -2566,7 +2579,7 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                 false_rep,
             } => {
                 // Map boolean to `true_rep`/`false_rep` bit pattern and reorder bytes if needed.
-                let ArenaValue::Boolean(b) = av else {
+                let Some(ArenaValue::Boolean(b)) = av else {
                     return Err(DFDLError::new_static(
                         DFDLErrorKind::Unparse,
                         "Expected boolean",
@@ -2584,13 +2597,16 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                 justification,
                 ..
             } => {
-                let ArenaValue::String(span) = av else {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::Unparse,
-                        "Expected string",
-                    ));
+                let s = match av {
+                    Some(ArenaValue::String(span)) => arena.str_span(span),
+                    None => "",
+                    _ => {
+                        return Err(DFDLError::new_static(
+                            DFDLErrorKind::Unparse,
+                            "Expected string",
+                        ));
+                    }
                 };
-                let s = arena.str_span(span);
                 // Guard against `u32` lengths exceeding host `usize` (e.g., 16/32-bit targets).
                 let Ok(len_usize) = usize::try_from(byte_len) else {
                     return Err(DFDLError::new_static(
@@ -2668,7 +2684,13 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                         "Unparse Error: BCD length exceeds 8 bytes",
                     ));
                 };
-                if !encode_bcd_layout_arena(layout, &av, arena.bytes_slab(), dst) {
+                let Some(ref av_inner) = av else {
+                    return Err(DFDLError::new_static(
+                        DFDLErrorKind::Unparse,
+                        "Unparse Error: Missing BCD calendar value",
+                    ));
+                };
+                if !encode_bcd_layout_arena(layout, av_inner, arena.bytes_slab(), dst) {
                     return Err(DFDLError::new_static(
                         DFDLErrorKind::Unparse,
                         "Unparse Error: Invalid BCD calendar value",
@@ -2749,11 +2771,19 @@ fn take_expected_step_node<'a>(
 /// # Edge Cases
 /// - Nillable or absent nodes produce `DFDLErrorKind::Unparse` instead of substituting defaults.
 #[inline]
-fn extract_arena_scalar(node: &ArenaNode, expected_name: &QName) -> DFDLResult<ArenaValue> {
+fn extract_arena_scalar_for_step(
+    node: &ArenaNode,
+    codec: &FixedBinaryScalarCodec,
+    expected_name: &QName,
+) -> DFDLResult<Option<ArenaValue>> {
     match node.state {
-        // Return the stored scalar value directly without cloning or allocation.
-        ArenaElementState::Value(av) => Ok(av),
-        // Reject `Absent`, `Nil`, and `Complex` states in scalar positions.
+        ArenaElementState::Value(av) => Ok(Some(av)),
+        // Fixed-length ASCII steps treat `ArenaElementState::Empty` identically to `""` (`AUD-M06`).
+        ArenaElementState::Empty
+            if matches!(codec, FixedBinaryScalarCodec::FixedAsciiString { .. }) =>
+        {
+            Ok(None)
+        }
         _ => Err(DFDLError::new(
             DFDLErrorKind::Unparse,
             &alloc::format!(

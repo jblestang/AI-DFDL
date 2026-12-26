@@ -144,7 +144,7 @@ impl SchemaCompiler<'_> {
         let mut in_format = false;
         let mut format_seen_keys: Vec<String> = Vec::new();
         let mut depth: usize = 1;
-        while let Some(sub_ev) = reader.next_event()? {
+        while let Some(sub_ev) = crate::compiler::next_schema_event(reader)? {
             match sub_ev {
                 XmlEvent::StartElement {
                     name: ref sub_n,

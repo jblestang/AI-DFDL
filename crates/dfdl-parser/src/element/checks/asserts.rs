@@ -629,10 +629,11 @@ impl<'a> ParserEngine<'a> {
                     let b = self.reader.read_bits(8)? as u8;
                     push_stack(&mut stack, &mut buf_len, b);
                 }
-                // If the first code unit is a UTF-16 high surrogate (`0xD800..=0xDBFF`), also read
-                // the low-surrogate pair when at least 16 more bits remain. If fewer than 16 bits
-                // remain, leaving `buf_len == 2` lets `has_malformed_input` catch the lone surrogate.
-                if buf_len == 2 && self.reader.available_bits() >= 16 {
+                // Under `utf16Width="variable"`, if the first code unit is a UTF-16 high surrogate
+                // (`0xD800..=0xDBFF`), also read the low-surrogate pair when at least 16 more bits
+                // remain. Under `utf16Width="fixed"`, each 16-bit code unit is decoded independently
+                // without pairing surrogates (`AUD-M08`).
+                if is_utf16_variable_width && buf_len == 2 && self.reader.available_bits() >= 16 {
                     let is_be = *encoding == dfdl_core::encoding::EncodingKind::Utf16Be;
                     let u = if is_be {
                         u16::from_be_bytes([stack[0], stack[1]])

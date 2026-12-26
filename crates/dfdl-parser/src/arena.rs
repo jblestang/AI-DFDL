@@ -562,8 +562,11 @@ impl<'a> ParserEngine<'a> {
         self.diagnostics.errors.clear();
         self.diagnostics.errors_dropped = 0;
 
-        // Fall back up-front for schemas outside the static direct-arena subset.
-        if !schema_supports_direct_arena(self.schema) {
+        // Fall back up-front for schemas outside the static direct-arena subset,
+        // or when dynamic calendar overrides are active on a schema with BCD calendars (`AUD-M06`).
+        let has_calendar_overrides = self.dynamic_overrides.calendar_language.is_some()
+            || self.dynamic_overrides.calendar_time_zone.is_some();
+        if !schema_supports_direct_arena(self.schema) || has_calendar_overrides {
             // Run full general parser with diagnostics, then copy the tree into `arena`.
             let (doc, errs) = self.parse_document_with_diagnostics()?;
             arena.ingest_document(&doc)?;
@@ -571,9 +574,13 @@ impl<'a> ParserEngine<'a> {
         }
 
         let root_id = self.schema.root_element_id();
-        // Record whether runtime calendar overrides force general BCD calendar handling.
-        let has_calendar_overrides = self.dynamic_overrides.calendar_language.is_some()
-            || self.dynamic_overrides.calendar_time_zone.is_some();
+        // Enforce caller-configured `max_infoset_nodes` symmetrically with `ParserEngine` (`AUD-M06`).
+        let saved_arena_limits = arena.limits();
+        if self.limits.max_infoset_nodes < saved_arena_limits.max_infoset_nodes {
+            let mut eff_limits = saved_arena_limits;
+            eff_limits.max_infoset_nodes = self.limits.max_infoset_nodes;
+            arena.set_limits(eff_limits);
+        }
         // Borrow validation diagnostic buffers only when `ValidationMode` is active.
         let validation = if self.validation_mode != ValidationMode::Off {
             Some(DirectArenaParseValidation {
@@ -610,7 +617,8 @@ impl<'a> ParserEngine<'a> {
                 .saturating_add(runner.fused_sequence_hits);
             parse_res
         };
-        // Propagate parse errors before running EOF leftover checks and returning diagnostics.
+        // Restore caller's original arena limits and propagate parse errors before EOF checks.
+        arena.set_limits(saved_arena_limits);
         res?;
         self.finish_document_parse(root_id)
     }

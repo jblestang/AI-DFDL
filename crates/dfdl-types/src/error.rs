@@ -477,6 +477,33 @@ impl fmt::Display for DFDLError {
 
 impl core::error::Error for DFDLError {}
 
+impl DFDLError {
+    /// Converts a `dfdl_xml::XmlError` encountered during XSD/DFDL schema parsing into a
+    /// [`DFDLError`], classifying `XmlErrorKind::Parse` as `SchemaDefinition` rather than
+    /// backtrackable runtime `Parse` (`AUD-L01`).
+    #[must_use]
+    pub fn from_xml_schema_error(err: dfdl_xml::XmlError) -> Self {
+        let kind = match err.kind {
+            dfdl_xml::XmlErrorKind::LimitExceeded => DFDLErrorKind::ImplementationLimit,
+            dfdl_xml::XmlErrorKind::InternalInvariant => DFDLErrorKind::InternalInvariant,
+            _ => DFDLErrorKind::SchemaDefinition,
+        };
+        let message = match err.message {
+            dfdl_xml::XmlErrorMessage::Static(s) => ErrorMessage::Static(s),
+            dfdl_xml::XmlErrorMessage::Allocated(s) => ErrorMessage::Allocated(s),
+        };
+        Self {
+            kind,
+            code: None,
+            message,
+            location: err.location,
+            is_suspension_retryable: false,
+            context_flags: 0,
+            shortage_bits: None,
+        }
+    }
+}
+
 impl From<dfdl_xml::XmlError> for DFDLError {
     /// Converts a low-level `dfdl_xml::XmlError` into a `DFDLError`, mapping
     /// XML error categories to DFDL classifications while preserving the
