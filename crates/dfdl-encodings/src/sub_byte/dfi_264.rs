@@ -23,11 +23,6 @@
 //!
 //! Normative references (GFD-R-P.240): [DFDL 1.0 §11](https://daffodil.apache.org/docs/dfdl/#_Toc62570133), [DFDL 1.0 §11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570135), [DFDL 1.0 §12.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570144), [DFDL 1.0 §33 Appendix D](https://daffodil.apache.org/docs/dfdl/#_Toc62570252).
 
-extern crate alloc;
-use alloc::string::String;
-use alloc::vec::Vec;
-
-use crate::error::{try_push, try_push_char, try_reserve_string, try_reserve_vec, EncodingResult};
 use crate::traits::Encoding;
 
 /// Aviation DFI-264-DUI-001 character encoding handler (`X-DFDL-6-BIT-DFI-264-DUI-001`).
@@ -86,99 +81,7 @@ impl Encoding for Dfi264Dui001Encoding {
         "X-DFDL-6-BIT-DFI-264-DUI-001"
     }
 
-    /// Decodes unpacked code-unit bytes into DFI-264-DUI-001 characters.
-    ///
-    /// Each byte in `bytes` holds one unpacked code unit; unmapped code values (`>= 37`)
-    /// decode to the Unicode replacement character `'\u{FFFD}'`.
-    ///
-    /// # Arguments
-    ///
-    /// - `bytes`: Slice of unpacked per-character code-unit bytes.
-    ///
-    /// # Returns
-    ///
-    /// `DFDLResult<String>` containing the decoded Unicode characters.
-    ///
-    /// # Errors
-    ///
-    /// Always returns `Ok`; unmapped codes are substituted with `'\u{FFFD}'`.
-    ///
-    /// # Normative References
-    ///
-    /// - [DFDL 1.0 §11.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570134)
-    /// - [DFDL 1.0 §11.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570140)
-    fn decode_text_bytes(&self, bytes: &[u8]) -> EncodingResult<String> {
-        let mut out = String::new();
-        try_reserve_string(&mut out, bytes.len())?;
-        for &b in bytes {
-            try_push_char(&mut out, self.decode_sub_byte_char(u64::from(b)))?;
-        }
-        Ok(out)
-    }
-
-    /// Decodes unpacked code-unit bytes into text alongside 0-based byte offset mappings.
-    ///
-    /// On OOM, stops cleanly keeping `offsets` aligned with decoded characters.
-    fn decode_text_bytes_with_offsets(&self, bytes: &[u8]) -> (String, Vec<usize>) {
-        let mut text = String::new();
-        let mut offsets = Vec::new();
-        let _ = try_reserve_string(&mut text, bytes.len());
-        let _ = try_reserve_vec(&mut offsets, bytes.len().saturating_add(1));
-        for (i, &b) in bytes.iter().enumerate() {
-            if try_push(&mut offsets, i).is_err()
-                || try_push_char(&mut text, self.decode_sub_byte_char(u64::from(b))).is_err()
-            {
-                if offsets.len() > text.chars().count() {
-                    offsets.pop();
-                }
-                return (text, offsets);
-            }
-        }
-        let _ = try_push(&mut offsets, bytes.len());
-        (text, offsets)
-    }
-
-    /// Encodes characters into unpacked DFI-264-DUI-001 code-point bytes.
-    fn encode_text_string(&self, text: &str) -> Vec<u8> {
-        let mut out = Vec::new();
-        let _ = try_reserve_vec(&mut out, text.len());
-        for ch in text.chars() {
-            let (code, _) = self
-                .encode_sub_byte_char(ch)
-                .unwrap_or((self.sub_byte_replacement_code(), 8));
-            if try_push(&mut out, code as u8).is_err() {
-                break;
-            }
-        }
-        out
-    }
-
-    /// Returns `true` if any unpacked byte in `bytes` is unmapped in DFI-264-DUI-001.
-    #[inline]
-    fn has_malformed_input(&self, bytes: &[u8]) -> bool {
-        bytes
-            .iter()
-            .any(|&b| self.decode_sub_byte_char_strict(u64::from(b)).is_none())
-    }
-
-    /// Returns the first character in `text` that cannot be strictly encoded in DFI-264-DUI-001.
-    ///
-    /// # Arguments
-    ///
-    /// - `text`: Input string slice to validate against `'0'..='9'`, `' '`, and ASCII letters.
-    ///
-    /// # Returns
-    ///
-    /// `Option<char>` containing the first unmappable character, or `None` if all characters map.
-    ///
-    /// # Normative References
-    ///
-    /// - [DFDL 1.0 §11.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570134)
-    #[inline]
-    fn find_unmappable_char(&self, text: &str) -> Option<char> {
-        text.chars()
-            .find(|&c| self.strict_sub_byte_code(c).is_none())
-    }
+    crate::sub_byte::impl_sub_byte_common_encoding_methods!();
 
     /// Number of bits per character code unit (`Some(self.bit_width)`, typically 6 bits).
     ///

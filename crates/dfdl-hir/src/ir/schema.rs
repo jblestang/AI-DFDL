@@ -178,28 +178,8 @@ pub struct CompiledSchema {
     terms: Vec<CompiledTerm>,
     /// Table of schema-defined and predefined DFDL variables (`dfdl:defineVariable`, §7).
     variable_map: dfdl_core::expr::variables::VariableMap,
-    /// Inverse of the `allowSignedIntegerLength1Bit` tunable. Defaults to `false`, i.e. 1-bit
-    /// signed binary integers are allowed (they behave as unsigned); when `true` they are an error.
-    disallow_signed_integer_length_1bit: bool,
-    /// `maxOccursBounds` tunable: upper bound on array occurrences parsed; `None` means unlimited.
-    max_occurs_bounds: Option<usize>,
-    /// Policy for resolving unqualified path steps in expressions (§18.4).
-    unqualified_path_step_policy: dfdl_types::UnqualifiedPathStepPolicy,
-    /// `maxHexBinaryLengthInBytes` tunable: maximum allowed byte length for `xs:hexBinary` values (`None` = unlimited).
-    max_hex_binary_length_in_bytes: Option<usize>,
-    /// `maxSkipLengthInBytes` tunable: maximum allowed byte length for `leadingSkip` and `trailingSkip` (in bytes).
-    max_skip_length_in_bytes: usize,
-    /// Inverse of the `allowExpressionResultCoercion` tunable. Defaults to `false`, i.e.
-    /// automatic coercion of expression results to target types is allowed.
-    disallow_expression_result_coercion: bool,
-    /// Opt-in Daffodil/ICU compatibility tunable truncating `xs:dateTime` fractional seconds to millis.
-    truncate_datetime_to_millis: bool,
-    /// When `true`, rejects proprietary `dfdlx:*` / `daf:*` extension functions at runtime (`AUD-H05`).
-    disallow_extensions: bool,
-    /// When `true`, promotes `inputValueCalc` missing-node / out-of-range infoset errors to
-    /// fatal `SchemaDefinition` errors to match Apache Daffodil RSDE behavior (`Compat` policy).
-    /// When `false` (`StrictDfdl10`), those remain backtrackable `Parse` errors per GFD.240 §23.5.3.
-    compat_ivc_infoset_rsde: bool,
+    /// Schema-level runtime execution tunables shared with `SemanticSchema`.
+    tunables: dfdl_sir::semantic::RuntimeTunables,
     /// Schema Definition Warnings (SDW) accumulated during HIR construction.
     warnings: Vec<alloc::string::String>,
     /// Optional source file path or model identifier associated with this compiled schema.
@@ -215,24 +195,8 @@ pub(crate) struct CompiledSchemaParts {
     pub terms: Vec<CompiledTerm>,
     /// Schema variable definitions and initial default expressions (§7).
     pub variable_map: dfdl_core::expr::variables::VariableMap,
-    /// When `true`, rejects 1-bit signed binary integers as Schema Definition Errors.
-    pub disallow_signed_integer_length_1bit: bool,
-    /// Optional upper bound on parsed array occurrences (`maxOccursBounds` tunable).
-    pub max_occurs_bounds: Option<usize>,
-    /// Namespace resolution policy for unqualified XPath path steps (§18.4).
-    pub unqualified_path_step_policy: dfdl_types::UnqualifiedPathStepPolicy,
-    /// Optional maximum byte length allowed for `xs:hexBinary` payloads.
-    pub max_hex_binary_length_in_bytes: Option<usize>,
-    /// Maximum byte length permitted for `leadingSkip` and `trailingSkip` properties.
-    pub max_skip_length_in_bytes: usize,
-    /// When `true`, disallows implicit coercion of DFDL expression result types.
-    pub disallow_expression_result_coercion: bool,
-    /// When `true`, truncates parsed `xs:dateTime` fractional seconds to millisecond precision.
-    pub truncate_datetime_to_millis: bool,
-    /// When `true`, rejects proprietary `dfdlx:*` / `daf:*` extension functions at runtime (`AUD-H05`).
-    pub disallow_extensions: bool,
-    /// When `true`, promotes `inputValueCalc` missing-node / out-of-range infoset errors to RSDE (`R2-M04`).
-    pub compat_ivc_infoset_rsde: bool,
+    /// Schema-level runtime execution tunables shared with `SemanticSchema`.
+    pub tunables: dfdl_sir::semantic::RuntimeTunables,
     /// Accumulated Schema Definition Warnings emitted during schema construction.
     pub warnings: Vec<alloc::string::String>,
     /// Optional source file name or diagnostic identifier for this schema.
@@ -274,15 +238,7 @@ impl CompiledSchema {
             root_element_id: parts.root_element_id,
             terms: parts.terms,
             variable_map: parts.variable_map,
-            disallow_signed_integer_length_1bit: parts.disallow_signed_integer_length_1bit,
-            max_occurs_bounds: parts.max_occurs_bounds,
-            unqualified_path_step_policy: parts.unqualified_path_step_policy,
-            max_hex_binary_length_in_bytes: parts.max_hex_binary_length_in_bytes,
-            max_skip_length_in_bytes: parts.max_skip_length_in_bytes,
-            disallow_expression_result_coercion: parts.disallow_expression_result_coercion,
-            truncate_datetime_to_millis: parts.truncate_datetime_to_millis,
-            disallow_extensions: parts.disallow_extensions,
-            compat_ivc_infoset_rsde: parts.compat_ivc_infoset_rsde,
+            tunables: parts.tunables,
             warnings: parts.warnings,
             source_name: parts.source_name,
         })
@@ -302,15 +258,7 @@ impl CompiledSchema {
             root_element_id: self.root_element_id,
             terms: self.terms,
             variable_map: self.variable_map,
-            disallow_signed_integer_length_1bit: self.disallow_signed_integer_length_1bit,
-            max_occurs_bounds: self.max_occurs_bounds,
-            unqualified_path_step_policy: self.unqualified_path_step_policy,
-            max_hex_binary_length_in_bytes: self.max_hex_binary_length_in_bytes,
-            max_skip_length_in_bytes: self.max_skip_length_in_bytes,
-            disallow_expression_result_coercion: self.disallow_expression_result_coercion,
-            truncate_datetime_to_millis: self.truncate_datetime_to_millis,
-            disallow_extensions: self.disallow_extensions,
-            compat_ivc_infoset_rsde: self.compat_ivc_infoset_rsde,
+            tunables: self.tunables,
             warnings: self.warnings,
             source_name: self.source_name,
         }
@@ -342,15 +290,7 @@ impl CompiledSchema {
             root_element_id,
             terms,
             variable_map,
-            disallow_signed_integer_length_1bit: false,
-            max_occurs_bounds: None,
-            unqualified_path_step_policy: Default::default(),
-            max_hex_binary_length_in_bytes: None,
-            max_skip_length_in_bytes: dfdl_types::limits::DEFAULT_MAX_SKIP_LENGTH_IN_BYTES,
-            disallow_expression_result_coercion: false,
-            truncate_datetime_to_millis: false,
-            disallow_extensions: false,
-            compat_ivc_infoset_rsde: false,
+            tunables: dfdl_sir::semantic::RuntimeTunables::default(),
             warnings: Vec::new(),
             source_name: None,
         }
@@ -415,6 +355,13 @@ impl CompiledSchema {
         self.source_name.as_deref()
     }
 
+    /// Returns the shared [`RuntimeTunables`](dfdl_sir::semantic::RuntimeTunables) snapshot.
+    #[inline]
+    #[must_use]
+    pub const fn tunables(&self) -> dfdl_sir::semantic::RuntimeTunables {
+        self.tunables
+    }
+
     /// Returns `true` when 1-bit signed binary integers are disallowed (`allowSignedIntegerLength1Bit=false`).
     ///
     /// # Returns
@@ -423,7 +370,7 @@ impl CompiledSchema {
     #[inline]
     #[must_use]
     pub const fn disallow_signed_integer_length_1bit(&self) -> bool {
-        self.disallow_signed_integer_length_1bit
+        self.tunables.disallow_signed_integer_length_1bit
     }
 
     /// Returns the configured `maxOccursBounds` tunable (`None` means unlimited).
@@ -434,7 +381,7 @@ impl CompiledSchema {
     #[inline]
     #[must_use]
     pub const fn max_occurs_bounds(&self) -> Option<usize> {
-        self.max_occurs_bounds
+        self.tunables.max_occurs_bounds
     }
 
     /// Returns the policy for resolving unqualified path steps in expressions (§18.4).
@@ -449,7 +396,7 @@ impl CompiledSchema {
     #[inline]
     #[must_use]
     pub const fn unqualified_path_step_policy(&self) -> dfdl_types::UnqualifiedPathStepPolicy {
-        self.unqualified_path_step_policy
+        self.tunables.unqualified_path_step_policy
     }
 
     /// Returns the configured `maxHexBinaryLengthInBytes` tunable (`None` means unlimited).
@@ -460,7 +407,7 @@ impl CompiledSchema {
     #[inline]
     #[must_use]
     pub const fn max_hex_binary_length_in_bytes(&self) -> Option<usize> {
-        self.max_hex_binary_length_in_bytes
+        self.tunables.max_hex_binary_length_in_bytes
     }
 
     /// Returns the configured `maxSkipLengthInBytes` tunable.
@@ -471,7 +418,7 @@ impl CompiledSchema {
     #[inline]
     #[must_use]
     pub const fn max_skip_length_in_bytes(&self) -> usize {
-        self.max_skip_length_in_bytes
+        self.tunables.max_skip_length_in_bytes
     }
 
     /// Returns `true` when automatic expression result coercion is disallowed.
@@ -482,28 +429,28 @@ impl CompiledSchema {
     #[inline]
     #[must_use]
     pub const fn disallow_expression_result_coercion(&self) -> bool {
-        self.disallow_expression_result_coercion
+        self.tunables.disallow_expression_result_coercion
     }
 
     /// Returns `true` when `xs:dateTime` fractional seconds are truncated to milliseconds.
     #[inline]
     #[must_use]
     pub const fn truncate_datetime_to_millis(&self) -> bool {
-        self.truncate_datetime_to_millis
+        self.tunables.truncate_datetime_to_millis
     }
 
     /// Returns `true` when proprietary `dfdlx:*` / `daf:*` extensions are disallowed (`AUD-H05`).
     #[inline]
     #[must_use]
     pub const fn disallow_extensions(&self) -> bool {
-        self.disallow_extensions
+        self.tunables.disallow_extensions
     }
 
     /// Returns `true` when `inputValueCalc` missing-node / OOB infoset errors are promoted to RSDE (`R2-M04`).
     #[inline]
     #[must_use]
     pub const fn compat_ivc_infoset_rsde(&self) -> bool {
-        self.compat_ivc_infoset_rsde
+        self.tunables.compat_ivc_infoset_rsde
     }
 
     /// Consumes this schema and returns it with diagnostic warnings filtered by `keep`.

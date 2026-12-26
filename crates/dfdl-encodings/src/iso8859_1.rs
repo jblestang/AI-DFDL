@@ -27,7 +27,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::traits::Encoding;
-use crate::error::{try_push, try_push_char, try_reserve_string, try_reserve_vec, EncodingResult};
+use crate::error::EncodingResult;
 
 /// ISO-8859-1 (Latin-1) character encoding handler.
 ///
@@ -63,52 +63,32 @@ impl Encoding for Iso8859_1Encoding {
     ///
     /// # Errors
     /// Returns [`EncodingError::AllocationFailed`](crate::EncodingError::AllocationFailed) on OOM.
+    #[inline]
     fn decode_text_bytes(&self, bytes: &[u8]) -> EncodingResult<String> {
-        let mut out = String::new();
-        try_reserve_string(&mut out, bytes.len())?;
-        for &b in bytes {
-            // Identity mapping between ISO-8859-1 bytes and the first 256 Unicode code points.
-            try_push_char(&mut out, b as char)?;
-        }
-        Ok(out)
+        crate::single_byte::decode_single_byte_bytes(bytes, |b| b as char)
     }
 
     /// Decodes `bytes` as ISO-8859-1 and returns 1:1 character starting byte offsets.
-    ///
-    /// On OOM, stops cleanly keeping `offsets` aligned with decoded characters.
+    #[inline]
     fn decode_text_bytes_with_offsets(&self, bytes: &[u8]) -> (String, Vec<usize>) {
-        let mut text = String::new();
-        let mut offsets = Vec::new();
-        let _ = try_reserve_string(&mut text, bytes.len());
-        let _ = try_reserve_vec(&mut offsets, bytes.len().saturating_add(1));
-        for (i, &b) in bytes.iter().enumerate() {
-            if try_push(&mut offsets, i).is_err() || try_push_char(&mut text, b as char).is_err() {
-                if offsets.len() > text.chars().count() {
-                    offsets.pop();
-                }
-                return (text, offsets);
-            }
-        }
-        let _ = try_push(&mut offsets, bytes.len());
-        (text, offsets)
+        crate::single_byte::decode_single_byte_with_offsets(bytes, |b| b as char)
     }
 
-    /// Encodes a Unicode string into ISO-8859-1 bytes.
-    ///
-    /// Scalars in `U+0000..=U+00FF` are truncated to `u8`; scalars above
-    /// `U+00FF` are replaced with `b'?'` (`0x3F`, matching Apache Daffodil / JVM replacement).
+    /// Encodes a Unicode string into ISO-8859-1 bytes, replacing scalars above `U+00FF` with `b'?'`.
+    #[inline]
     fn encode_text_string(&self, text: &str) -> Vec<u8> {
-        let mut out = Vec::new();
-        let _ = try_reserve_vec(&mut out, text.len());
-        for ch in text.chars() {
-            let u = ch as u32;
-            // Only code points <= 255 exist in ISO-8859-1; higher code points fall back to '?'.
-            let b = if u <= 255 { u as u8 } else { b'?' };
-            if try_push(&mut out, b).is_err() {
-                break;
-            }
-        }
-        out
+        crate::single_byte::encode_single_byte_string(
+            text,
+            |ch| {
+                let u = ch as u32;
+                if u <= 255 {
+                    Some(u as u8)
+                } else {
+                    None
+                }
+            },
+            b'?',
+        )
     }
 
     /// Finds the first character in `text` outside `U+0000..=U+00FF`.
@@ -252,50 +232,21 @@ impl Encoding for Cp1252Encoding {
     /// # Errors
     /// Returns [`EncodingError::AllocationFailed`](crate::EncodingError::AllocationFailed) on OOM;
     /// callers enforcing strict error policy must check `has_malformed_input`.
+    #[inline]
     fn decode_text_bytes(&self, bytes: &[u8]) -> EncodingResult<String> {
-        let mut out = String::new();
-        try_reserve_string(&mut out, bytes.len())?;
-        for &b in bytes {
-            try_push_char(&mut out, Self::decode_byte(b))?;
-        }
-        Ok(out)
+        crate::single_byte::decode_single_byte_bytes(bytes, Self::decode_byte)
     }
 
     /// Decodes `bytes` as Windows-1252 and returns 1:1 character starting byte offsets.
-    ///
-    /// On OOM, stops cleanly keeping `offsets` aligned with decoded characters.
+    #[inline]
     fn decode_text_bytes_with_offsets(&self, bytes: &[u8]) -> (String, Vec<usize>) {
-        let mut text = String::new();
-        let mut offsets = Vec::new();
-        let _ = try_reserve_string(&mut text, bytes.len());
-        let _ = try_reserve_vec(&mut offsets, bytes.len().saturating_add(1));
-        for (i, &b) in bytes.iter().enumerate() {
-            if try_push(&mut offsets, i).is_err()
-                || try_push_char(&mut text, Self::decode_byte(b)).is_err()
-            {
-                if offsets.len() > text.chars().count() {
-                    offsets.pop();
-                }
-                return (text, offsets);
-            }
-        }
-        let _ = try_push(&mut offsets, bytes.len());
-        (text, offsets)
+        crate::single_byte::decode_single_byte_with_offsets(bytes, Self::decode_byte)
     }
 
-    /// Encodes a Unicode string into Windows-1252 bytes.
-    ///
-    /// Unmappable characters fall back to `b'?'` (`0x3F`, matching Apache Daffodil / JVM replacement).
+    /// Encodes a Unicode string into Windows-1252 bytes, replacing unmappable chars with `b'?'`.
+    #[inline]
     fn encode_text_string(&self, text: &str) -> Vec<u8> {
-        let mut out = Vec::new();
-        let _ = try_reserve_vec(&mut out, text.len());
-        for ch in text.chars() {
-            // Substitute unrepresentable scalars with '?' under replace semantics.
-            if try_push(&mut out, Self::encode_char(ch).unwrap_or(b'?')).is_err() {
-                break;
-            }
-        }
-        out
+        crate::single_byte::encode_single_byte_string(text, Self::encode_char, b'?')
     }
 
     /// Finds the first character in `text` that is unmappable in Windows-1252.

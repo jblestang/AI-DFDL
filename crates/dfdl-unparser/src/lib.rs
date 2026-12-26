@@ -81,8 +81,6 @@ pub(crate) mod groups;
 // Bit-length measurement helpers for `dfdl:contentLength` and `dfdl:valueLength`.
 pub(crate) mod measure;
 pub use measure::{MeasurementRequest, UnparserContentMeasurer, UNPARSER_CONTENT_MEASURER};
-// Prefixed-length (`dfdl:lengthKind="prefixed"`) sub-writer framing and bit emission.
-mod prefix;
 // Suspension records, variable/OVC rollback checkpoints, and `UndoMap`.
 pub(crate) mod suspensions;
 // Unit tests covering unparser semantics, framing, OVC, choices, and layers.

@@ -11,11 +11,6 @@
 //! - [DFDL 1.0 §12.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570144)
 //! - [DFDL 1.0 §33 Appendix D](https://daffodil.apache.org/docs/dfdl/#_Toc62570252)
 
-extern crate alloc;
-use alloc::string::String;
-use alloc::vec::Vec;
-
-use crate::error::{try_push, try_push_char, try_reserve_string, try_reserve_vec, EncodingResult};
 use crate::traits::Encoding;
 
 /// 8-bit packed character encoding handler (`X-DFDL-8-BIT-PACKED`).
@@ -36,86 +31,7 @@ impl Encoding for Packed8BitEncoding {
         "X-DFDL-8-BIT-PACKED"
     }
 
-    /// Decodes byte-aligned slices of 8-bit packed codes into a UTF-8 `String`.
-    ///
-    /// Every byte `0..=255` maps bijectively to `U+0000..=U+00FF`, so no byte value is
-    /// malformed.
-    ///
-    /// # Arguments
-    /// * `bytes` - Slice of 8-bit packed code units (already extracted to byte boundaries).
-    ///
-    /// # Returns
-    /// Decoded `String` containing one Unicode scalar per input byte.
-    ///
-    /// # Errors
-    /// Returns [`EncodingError::AllocationFailed`](crate::EncodingError::AllocationFailed) on OOM.
-    fn decode_text_bytes(&self, bytes: &[u8]) -> EncodingResult<String> {
-        let mut out = String::new();
-        try_reserve_string(&mut out, bytes.len())?;
-        for &b in bytes {
-            try_push_char(&mut out, self.decode_sub_byte_char(u64::from(b)))?;
-        }
-        Ok(out)
-    }
-
-    /// Decodes raw bytes into a `String` together with 0-based byte offsets per character.
-    ///
-    /// On OOM, stops cleanly keeping `offsets` aligned with decoded characters.
-    fn decode_text_bytes_with_offsets(&self, bytes: &[u8]) -> (String, Vec<usize>) {
-        let mut text = String::new();
-        let mut offsets = Vec::new();
-        let _ = try_reserve_string(&mut text, bytes.len());
-        let _ = try_reserve_vec(&mut offsets, bytes.len().saturating_add(1));
-        for (i, &b) in bytes.iter().enumerate() {
-            if try_push(&mut offsets, i).is_err()
-                || try_push_char(&mut text, self.decode_sub_byte_char(u64::from(b))).is_err()
-            {
-                if offsets.len() > text.chars().count() {
-                    offsets.pop();
-                }
-                return (text, offsets);
-            }
-        }
-        let _ = try_push(&mut offsets, bytes.len());
-        (text, offsets)
-    }
-
-    /// Encodes a Unicode string into 8-bit packed bytes.
-    ///
-    /// Characters above `U+00FF` fall back to `sub_byte_replacement_code()` (`0x3F`, `'?'`),
-    /// matching `Iso8859_1Encoding`.
-    fn encode_text_string(&self, text: &str) -> Vec<u8> {
-        let mut out = Vec::new();
-        let _ = try_reserve_vec(&mut out, text.len());
-        for ch in text.chars() {
-            let (code, _) = self
-                .encode_sub_byte_char(ch)
-                .unwrap_or((self.sub_byte_replacement_code(), 8));
-            if try_push(&mut out, code as u8).is_err() {
-                break;
-            }
-        }
-        out
-    }
-
-    /// Bijective 8-bit encoding: every byte `0..=255` is defined.
-    #[inline]
-    fn has_malformed_input(&self, _bytes: &[u8]) -> bool {
-        false
-    }
-
-    /// Returns the first character in `text` outside the 8-bit range `0..=255`.
-    ///
-    /// # Arguments
-    /// * `text` - UTF-8 string slice to check for strict representability.
-    ///
-    /// # Returns
-    /// `Some(ch)` for the first scalar `> U+00FF`, or `None` if all characters fit in 8 bits.
-    #[inline]
-    fn find_unmappable_char(&self, text: &str) -> Option<char> {
-        text.chars()
-            .find(|&c| self.strict_sub_byte_code(c).is_none())
-    }
+    crate::sub_byte::impl_sub_byte_common_encoding_methods!();
 
     /// Returns `Some(8)`, the bit width of each packed character code unit.
     #[inline]

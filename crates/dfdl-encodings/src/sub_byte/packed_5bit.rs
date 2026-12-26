@@ -19,11 +19,6 @@
 //!
 //! Normative references (GFD-R-P.240): [DFDL 1.0 §11](https://daffodil.apache.org/docs/dfdl/#_Toc62570133), [DFDL 1.0 §11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570135), [DFDL 1.0 §12.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570144), [DFDL 1.0 §33 Appendix D](https://daffodil.apache.org/docs/dfdl/#_Toc62570252).
 
-extern crate alloc;
-use alloc::string::String;
-use alloc::vec::Vec;
-
-use crate::error::{try_push, try_push_char, try_reserve_string, try_reserve_vec, EncodingResult};
 use crate::traits::Encoding;
 
 /// 32-character lookup table for `X-DFDL-5-BIT-PACKED` encoding.
@@ -62,91 +57,7 @@ impl Encoding for Packed5BitEncoding {
         "X-DFDL-5-BIT-PACKED"
     }
 
-    /// Decodes unpacked 5-bit code-unit bytes into characters via `PACKED_5BIT_CHARS`.
-    ///
-    /// Each byte in `bytes` holds one unpacked 5-bit code point (`0..=31`); codes
-    /// `>= 32` decode to `'?'`.
-    ///
-    /// # Arguments
-    /// - `bytes`: Slice of unpacked 5-bit code units (one code unit per byte).
-    ///
-    /// # Returns
-    /// Decoded `String` containing one ASCII character per input byte.
-    ///
-    /// # Errors
-    /// Never returns `Err`; out-of-range byte values produce `'?'`.
-    fn decode_text_bytes(&self, bytes: &[u8]) -> EncodingResult<String> {
-        let mut out = String::new();
-        try_reserve_string(&mut out, bytes.len())?;
-        for &b in bytes {
-            try_push_char(&mut out, self.decode_sub_byte_char(u64::from(b)))?;
-        }
-        Ok(out)
-    }
-
-    /// Decodes unpacked code-unit bytes into text alongside 0-based byte offsets.
-    ///
-    /// On OOM, stops cleanly keeping `offsets` aligned with decoded characters.
-    fn decode_text_bytes_with_offsets(&self, bytes: &[u8]) -> (String, Vec<usize>) {
-        let mut text = String::new();
-        let mut offsets = Vec::new();
-        let _ = try_reserve_string(&mut text, bytes.len());
-        let _ = try_reserve_vec(&mut offsets, bytes.len().saturating_add(1));
-        for (i, &b) in bytes.iter().enumerate() {
-            if try_push(&mut offsets, i).is_err()
-                || try_push_char(&mut text, self.decode_sub_byte_char(u64::from(b))).is_err()
-            {
-                if offsets.len() > text.chars().count() {
-                    offsets.pop();
-                }
-                return (text, offsets);
-            }
-        }
-        let _ = try_push(&mut offsets, bytes.len());
-        (text, offsets)
-    }
-
-    /// Encodes a Unicode string into unpacked 5-bit code-unit bytes.
-    fn encode_text_string(&self, text: &str) -> Vec<u8> {
-        let mut out = Vec::new();
-        let _ = try_reserve_vec(&mut out, text.len());
-        for ch in text.chars() {
-            let (code, _) = self
-                .encode_sub_byte_char(ch)
-                .unwrap_or((self.sub_byte_replacement_code(), 8));
-            if try_push(&mut out, code as u8).is_err() {
-                break;
-            }
-        }
-        out
-    }
-
-    /// Returns `true` if any unpacked byte in `bytes` is outside `0..=31`.
-    #[inline]
-    fn has_malformed_input(&self, bytes: &[u8]) -> bool {
-        bytes
-            .iter()
-            .any(|&b| self.decode_sub_byte_char_strict(u64::from(b)).is_none())
-    }
-
-    /// Finds the first character in `text` that has no 5-bit packed representation.
-    ///
-    /// Evaluates each character with `strict_sub_byte_code`; digits `'8'`, `'9'`,
-    /// punctuation, whitespace, and non-ASCII characters are reported as unmappable.
-    ///
-    /// # Arguments
-    /// - `text`: Input string slice to inspect.
-    ///
-    /// # Returns
-    /// `Some(ch)` for the first unmappable character, or `None` if all characters encode cleanly.
-    ///
-    /// # Normative References
-    /// - [DFDL 1.0 §11.2.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570136)
-    #[inline]
-    fn find_unmappable_char(&self, text: &str) -> Option<char> {
-        text.chars()
-            .find(|&c| self.strict_sub_byte_code(c).is_none())
-    }
+    crate::sub_byte::impl_sub_byte_common_encoding_methods!();
 
     /// Returns the fixed bit width of each 5-bit packed character (`Some(5)`).
     ///

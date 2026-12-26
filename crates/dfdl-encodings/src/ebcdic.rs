@@ -26,7 +26,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::traits::Encoding;
-use crate::error::{try_push, try_push_char, try_reserve_string, try_reserve_vec, EncodingResult};
+use crate::error::EncodingResult;
 
 /// Standard IBM037 / EBCDIC-US byte-to-Unicode mapping table (`0x00..=0xFF`).
 ///
@@ -155,53 +155,21 @@ impl Encoding for EbcdicEncoding {
     ///
     /// # Normative References
     /// - [DFDL 1.0 §11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570135)
+    #[inline]
     fn decode_text_bytes(&self, bytes: &[u8]) -> EncodingResult<String> {
-        let mut out = String::new();
-        try_reserve_string(&mut out, bytes.len())?;
-        for &b in bytes {
-            try_push_char(&mut out, Self::decode_byte(b))?;
-        }
-        Ok(out)
+        crate::single_byte::decode_single_byte_bytes(bytes, Self::decode_byte)
     }
 
     /// Decodes `bytes` as IBM037 and returns 1:1 character starting byte offsets.
-    ///
-    /// On OOM, stops cleanly keeping `offsets` aligned with decoded characters.
+    #[inline]
     fn decode_text_bytes_with_offsets(&self, bytes: &[u8]) -> (String, Vec<usize>) {
-        let mut text = String::new();
-        let mut offsets = Vec::new();
-        let _ = try_reserve_string(&mut text, bytes.len());
-        let _ = try_reserve_vec(&mut offsets, bytes.len().saturating_add(1));
-        for (i, &b) in bytes.iter().enumerate() {
-            if try_push(&mut offsets, i).is_err()
-                || try_push_char(&mut text, Self::decode_byte(b)).is_err()
-            {
-                if offsets.len() > text.chars().count() {
-                    offsets.pop();
-                }
-                return (text, offsets);
-            }
-        }
-        let _ = try_push(&mut offsets, bytes.len());
-        (text, offsets)
+        crate::single_byte::decode_single_byte_with_offsets(bytes, Self::decode_byte)
     }
 
-    /// Encodes a Unicode string into IBM037 EBCDIC bytes in O(N) time.
-    ///
-    /// Uses the O(1) `EBCDIC_IBM037_REVERSE` lookup table. Unmappable characters are
-    /// replaced with `0x6F` (IBM037 `'?'`, matching Apache Daffodil / JVM replacement
-    /// rather than ICU `0x3F` SUB).
+    /// Encodes a Unicode string into IBM037 EBCDIC bytes, replacing unmappable chars with `0x6F`.
+    #[inline]
     fn encode_text_string(&self, text: &str) -> Vec<u8> {
-        let mut out = Vec::new();
-        let _ = try_reserve_vec(&mut out, text.len());
-        for c in text.chars() {
-            // Unmappable characters substitute with EBCDIC '?' (0x6F) under replace semantics.
-            let b = Self::encode_char(c).unwrap_or(0x6F);
-            if try_push(&mut out, b).is_err() {
-                break;
-            }
-        }
-        out
+        crate::single_byte::encode_single_byte_string(text, Self::encode_char, 0x6F)
     }
 
     /// Finds the first character in `text` that cannot be represented in IBM037 (O(N)).

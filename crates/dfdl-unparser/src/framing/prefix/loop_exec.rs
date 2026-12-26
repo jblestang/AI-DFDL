@@ -65,7 +65,7 @@ use dfdl_core::io::bitstream::BitWriter;
 use dfdl_core::io::traits::ByteSink;
 use dfdl_core::io::VecByteSink;
 
-use super::{
+use crate::{
     is_nested_prefix_alignment_probe_err, suspensions, write_fill_padding, UnparserEngine,
 };
 use dfdl_sir::semantic::SemanticTerm;

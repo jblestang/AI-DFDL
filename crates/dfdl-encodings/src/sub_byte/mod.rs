@@ -58,8 +58,108 @@ extern crate alloc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::error::EncodingResult;
+use crate::error::{try_push, try_push_char, try_reserve_string, try_reserve_vec, EncodingResult};
 use crate::traits::Encoding;
+
+/// Shared `decode_text_bytes` implementation for sub-byte encodings over unpacked code bytes.
+#[inline]
+pub(crate) fn sub_byte_decode_text_bytes<E: Encoding>(
+    enc: &E,
+    bytes: &[u8],
+) -> EncodingResult<String> {
+    let mut out = String::new();
+    try_reserve_string(&mut out, bytes.len())?;
+    for &b in bytes {
+        try_push_char(&mut out, enc.decode_sub_byte_char(u64::from(b)))?;
+    }
+    Ok(out)
+}
+
+/// Shared `decode_text_bytes_with_offsets` implementation keeping `offsets` aligned on OOM.
+#[inline]
+pub(crate) fn sub_byte_decode_text_bytes_with_offsets<E: Encoding>(
+    enc: &E,
+    bytes: &[u8],
+) -> (String, Vec<usize>) {
+    let mut text = String::new();
+    let mut offsets = Vec::new();
+    let _ = try_reserve_string(&mut text, bytes.len());
+    let _ = try_reserve_vec(&mut offsets, bytes.len().saturating_add(1));
+    for (i, &b) in bytes.iter().enumerate() {
+        if try_push(&mut offsets, i).is_err()
+            || try_push_char(&mut text, enc.decode_sub_byte_char(u64::from(b))).is_err()
+        {
+            if offsets.len() > text.chars().count() {
+                offsets.pop();
+            }
+            return (text, offsets);
+        }
+    }
+    let _ = try_push(&mut offsets, bytes.len());
+    (text, offsets)
+}
+
+/// Shared `encode_text_string` implementation emitting unpacked per-character code-unit bytes.
+#[inline]
+pub(crate) fn sub_byte_encode_text_string<E: Encoding>(enc: &E, text: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    let _ = try_reserve_vec(&mut out, text.len());
+    for ch in text.chars() {
+        let (code, _) = enc
+            .encode_sub_byte_char(ch)
+            .unwrap_or((enc.sub_byte_replacement_code(), 8));
+        if try_push(&mut out, code as u8).is_err() {
+            break;
+        }
+    }
+    out
+}
+
+/// Implements the 5 boilerplate `Encoding` slice/validation methods by delegating to
+/// the shared `sub_byte_*` helpers in [`crate::sub_byte`].
+macro_rules! impl_sub_byte_common_encoding_methods {
+    () => {
+        /// Decodes unpacked per-character code-unit bytes using `decode_sub_byte_char`.
+        #[inline]
+        fn decode_text_bytes(
+            &self,
+            bytes: &[u8],
+        ) -> crate::error::EncodingResult<alloc::string::String> {
+            crate::sub_byte::sub_byte_decode_text_bytes(self, bytes)
+        }
+
+        /// Decodes unpacked code-unit bytes alongside 0-based byte offset mappings.
+        #[inline]
+        fn decode_text_bytes_with_offsets(
+            &self,
+            bytes: &[u8],
+        ) -> (alloc::string::String, alloc::vec::Vec<usize>) {
+            crate::sub_byte::sub_byte_decode_text_bytes_with_offsets(self, bytes)
+        }
+
+        /// Encodes characters into unpacked per-character code-unit bytes.
+        #[inline]
+        fn encode_text_string(&self, text: &str) -> alloc::vec::Vec<u8> {
+            crate::sub_byte::sub_byte_encode_text_string(self, text)
+        }
+
+        /// Returns `true` if any unpacked byte in `bytes` fails strict sub-byte decoding.
+        #[inline]
+        fn has_malformed_input(&self, bytes: &[u8]) -> bool {
+            bytes
+                .iter()
+                .any(|&b| self.decode_sub_byte_char_strict(u64::from(b)).is_none())
+        }
+
+        /// Returns the first character in `text` that cannot be strictly encoded.
+        #[inline]
+        fn find_unmappable_char(&self, text: &str) -> Option<char> {
+            text.chars()
+                .find(|&c| self.strict_sub_byte_code(c).is_none())
+        }
+    };
+}
+pub(crate) use impl_sub_byte_common_encoding_methods;
 
 // Concrete sub-byte and packed encoding submodules, ordered by category/width.
 pub mod base4;

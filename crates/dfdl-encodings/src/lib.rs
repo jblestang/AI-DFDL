@@ -176,6 +176,7 @@ pub static UTF_32_LE: Utf32Encoding = Utf32Encoding::LE;
 mod dispatch;
 mod encoding_impl;
 mod kind;
+mod single_byte;
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests;

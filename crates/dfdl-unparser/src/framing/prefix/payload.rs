@@ -4,7 +4,7 @@ extern crate alloc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::{write_fill_padding, NibblePackedSpec};
+use super::super::{write_fill_padding, NibblePackedSpec};
 use crate::UnparserEngine;
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::io::traits::ByteOrder;

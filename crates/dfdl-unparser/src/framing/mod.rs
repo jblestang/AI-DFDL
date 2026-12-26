@@ -73,7 +73,6 @@ mod delimiters;
 mod escapes;
 mod nibble_packed;
 mod prefix;
-mod prefix_payload;
 
 pub(crate) use nibble_packed::NibblePackedSpec;
 

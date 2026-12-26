@@ -977,26 +977,7 @@ pub fn try_lower_with_context(
 /// Snapshot of all global tunables copied onto `SemanticSchema`.
 #[inline]
 fn tunables_from_hir(hir: &CompiledSchema) -> RuntimeTunables {
-    RuntimeTunables {
-        // Preserve signed 1-bit binary integer prohibition tunable.
-        disallow_signed_integer_length_1bit: hir.disallow_signed_integer_length_1bit(),
-        // Preserve parsed array `maxOccursBounds` limit (`None` = unlimited).
-        max_occurs_bounds: hir.max_occurs_bounds(),
-        // Preserve unqualified step namespace resolution mode (§18.4).
-        unqualified_path_step_policy: hir.unqualified_path_step_policy(),
-        // Preserve `xs:hexBinary` byte-length cap (`None` = unlimited).
-        max_hex_binary_length_in_bytes: hir.max_hex_binary_length_in_bytes(),
-        // Preserve skip-region safety cap for `leadingSkip` / `trailingSkip`.
-        max_skip_length_in_bytes: hir.max_skip_length_in_bytes(),
-        // Preserve strict XPath expression result coercion toggle.
-        disallow_expression_result_coercion: hir.disallow_expression_result_coercion(),
-        // Preserve opt-in `xs:dateTime` millisecond truncation tunable.
-        truncate_datetime_to_millis: hir.truncate_datetime_to_millis(),
-        // Preserve strict `dfdlx:*` / `daf:*` extension blocking toggle (`AUD-H05`).
-        disallow_extensions: hir.disallow_extensions(),
-        // Preserve Daffodil RSDE promotion policy for `inputValueCalc` infoset errors (`R2-M04`).
-        compat_ivc_infoset_rsde: hir.compat_ivc_infoset_rsde(),
-    }
+    hir.tunables()
 }
 
 /// Explicit HIR-to-SIR lowering driver converting an HIR [`CompiledSchema`] into a standalone

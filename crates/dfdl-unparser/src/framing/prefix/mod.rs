@@ -1,5 +1,8 @@
 //! Prefixed-length framing, fixed-point width resolution, and nested prefix emission.
 
+mod loop_exec;
+mod payload;
+
 extern crate alloc;
 use alloc::string::String;
 

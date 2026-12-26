@@ -27,7 +27,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::traits::Encoding;
-use crate::error::{try_push, try_push_char, try_reserve_string, try_reserve_vec, EncodingResult};
+use crate::error::EncodingResult;
 
 /// Standard ISO-8859-13 / Latin-7 byte-to-Unicode lookup table for `[0xA0..=0xFF]`.
 ///
@@ -127,52 +127,21 @@ impl Encoding for Iso8859_13Encoding {
     /// # Normative References
     /// - [DFDL 1.0 §11](https://daffodil.apache.org/docs/dfdl/#_Toc62570133)
     /// - [DFDL 1.0 §11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570135)
+    #[inline]
     fn decode_text_bytes(&self, bytes: &[u8]) -> EncodingResult<String> {
-        let mut out = String::new();
-        try_reserve_string(&mut out, bytes.len())?;
-        for &b in bytes {
-            try_push_char(&mut out, Self::decode_byte(b))?;
-        }
-        Ok(out)
+        crate::single_byte::decode_single_byte_bytes(bytes, Self::decode_byte)
     }
 
     /// Decodes raw ISO-8859-13 bytes and computes character-to-byte offset mappings.
-    ///
-    /// On OOM, stops cleanly keeping `offsets` aligned with decoded characters.
+    #[inline]
     fn decode_text_bytes_with_offsets(&self, bytes: &[u8]) -> (String, Vec<usize>) {
-        let mut text = String::new();
-        let mut offsets = Vec::new();
-        let _ = try_reserve_string(&mut text, bytes.len());
-        let _ = try_reserve_vec(&mut offsets, bytes.len().saturating_add(1));
-        for (i, &b) in bytes.iter().enumerate() {
-            if try_push(&mut offsets, i).is_err()
-                || try_push_char(&mut text, Self::decode_byte(b)).is_err()
-            {
-                if offsets.len() > text.chars().count() {
-                    offsets.pop();
-                }
-                return (text, offsets);
-            }
-        }
-        let _ = try_push(&mut offsets, bytes.len());
-        (text, offsets)
+        crate::single_byte::decode_single_byte_with_offsets(bytes, Self::decode_byte)
     }
 
-    /// Encodes a UTF-8 `&str` into ISO-8859-13 bytes using replacement fallback.
-    ///
-    /// Characters outside the ISO-8859-13 repertoire are replaced with ASCII `'?'`
-    /// (`0x3F`, matching Apache Daffodil / JVM replacement rather than ICU `0x1A` SUB).
+    /// Encodes a UTF-8 `&str` into ISO-8859-13 bytes, replacing unmappable chars with `b'?'`.
+    #[inline]
     fn encode_text_string(&self, text: &str) -> Vec<u8> {
-        let mut out = Vec::new();
-        let _ = try_reserve_vec(&mut out, text.len());
-        for c in text.chars() {
-            // Unmappable Unicode scalar value: substitute ASCII '?' (0x3F).
-            let byte_val = Self::encode_char(c).unwrap_or(b'?');
-            if try_push(&mut out, byte_val).is_err() {
-                break;
-            }
-        }
-        out
+        crate::single_byte::encode_single_byte_string(text, Self::encode_char, b'?')
     }
 
     /// Scans `text` for the first character that cannot be represented in ISO-8859-13.
