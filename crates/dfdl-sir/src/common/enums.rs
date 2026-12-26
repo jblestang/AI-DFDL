@@ -309,21 +309,68 @@ impl PrefixLengthDescriptor {
                 .is_some_and(Self::inherits_binary_byte_order)
     }
 
-    /// Builds a binary fixed-width `PrefixLengthDescriptor` for a standard XSD built-in
-    /// integer type name (e.g., `"xs:unsignedShort"`, `"xs:int"`).
+    /// Builds a [`PrefixLengthDescriptor`] for a known built-in XSD numeric type.
     ///
-    /// Defaults to `Representation::Binary` and `LengthUnits::Bytes` with byte width
-    /// `1` (`byte`/`unsignedByte`), `2` (`short`/`unsignedShort` or unknown fallback),
-    /// `4` (`int`/`unsignedInt`), or `8` (`long`/`unsignedLong`/`integer`/`nonNegativeInteger`).
-    ///
-    /// # Arguments
-    /// - `type_name`: Prefixed or unprefixed XSD built-in type name (trimmed of surrounding whitespace).
-    ///
-    /// # Returns
-    /// A populated `PrefixLengthDescriptor` with `encoding`, `byte_order`, `bit_order`, and facets unset.
+    /// Returns `Err(SdeKind::InvalidPropertyValue)` when `type_name` does not match a supported
+    /// built-in XSD integer/decimal type (`SF-06`).
     ///
     /// # Normative References
     /// - [DFDL 1.0 §12.3.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570154)
+    pub fn try_for_builtin(type_name: &str) -> dfdl_types::error::DFDLResult<Self> {
+        let trimmed = type_name.trim();
+        let clean = trimmed.split(':').next_back().unwrap_or(trimmed);
+        let byte_len = match clean {
+            "byte" | "unsignedByte" => 1,
+            "short" | "unsignedShort" => 2,
+            "int" | "unsignedInt" => 4,
+            "long"
+            | "unsignedLong"
+            | "integer"
+            | "nonNegativeInteger"
+            | "positiveInteger"
+            | "negativeInteger"
+            | "nonPositiveInteger"
+            | "decimal" => 8,
+            other => {
+                return Err(dfdl_types::error::DFDLError::sde(
+                    dfdl_types::SdeKind::InvalidPropertyValue,
+                    &alloc::format!(
+                        "Schema Definition Error: Unknown built-in dfdl:prefixLengthType '{}'",
+                        other
+                    ),
+                ));
+            }
+        };
+        let is_signed = matches!(
+            clean,
+            "byte"
+                | "short"
+                | "int"
+                | "long"
+                | "integer"
+                | "negativeInteger"
+                | "nonPositiveInteger"
+                | "decimal"
+        );
+        Ok(Self {
+            name: String::from(trimmed),
+            representation: Representation::Binary,
+            length: Some(byte_len),
+            length_units: LengthUnits::Bytes,
+            min_inclusive: None,
+            max_inclusive: None,
+            pad_char: None,
+            is_signed,
+            encoding: None,
+            byte_order: None,
+            bit_order: None,
+            nested: None,
+            ..Default::default()
+        })
+    }
+
+    /// Builds a binary fixed-width `PrefixLengthDescriptor` for a standard XSD built-in
+    /// integer type name (e.g., `"xs:unsignedShort"`, `"xs:int"`).
     #[must_use]
     pub fn for_builtin(type_name: &str) -> Self {
         // Normalize whitespace and extract the local type name after any XML namespace prefix.

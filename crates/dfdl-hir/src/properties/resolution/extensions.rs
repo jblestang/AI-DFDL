@@ -72,6 +72,21 @@ pub(super) struct ExtensionProps {
     pub is_blob: bool,
 }
 
+/// Parses an unsigned integer XSD facet value strictly, rejecting malformed or negative input.
+fn parse_facet_usize(key: &str, value: &str) -> DFDLResult<usize> {
+    value.trim().parse::<usize>().map_err(|err| {
+        DFDLError::sde(
+            dfdl_types::SdeKind::InvalidFacetRestriction,
+            &alloc::format!(
+                "Schema Definition Error: Invalid value '{}' for facet '{}': {}",
+                value,
+                key,
+                err
+            ),
+        )
+    })
+}
+
 /// Recursively converts XSD constraining facets, `dfdlx:repValues` mappings, and `xs:union`
 /// member stores from a `PropertyStore` into a `SimpleTypeFacets` bundle.
 ///
@@ -92,7 +107,7 @@ pub(super) struct ExtensionProps {
 /// - [DFDL 1.0 §5.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570059) (Simple Types and Facets)
 /// - [Apache Daffodil Extensions](https://daffodil.apache.org/dfdl-extensions/) (`dfdlx:repValues`)
 /// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/) (Constraining Facets and `xs:union`)
-fn facets_from_store(store: &PropertyStore) -> SimpleTypeFacets {
+fn facets_from_store(store: &PropertyStore) -> DFDLResult<SimpleTypeFacets> {
     // Collect all `pattern` bindings on this store; the first becomes `pattern` / `compiled_pattern`,
     // while additional derivation-level patterns are retained in `extra_patterns` (AND-ed).
     let mut pattern_iter = store
@@ -101,28 +116,54 @@ fn facets_from_store(store: &PropertyStore) -> SimpleTypeFacets {
         .filter(|b| b.key == "pattern")
         .map(|b| b.value.as_str());
     let primary_pattern = pattern_iter.next().map(String::from);
-    // Pre-compile the primary XSD regex; `None` if compilation fails (fallback handled at runtime).
-    let compiled_pattern = primary_pattern.as_deref().and_then(|pat| {
-        dfdl_core::pattern::DfdlRegex::new_xsd_pattern(pat)
-            .ok()
-            .map(alloc::sync::Arc::new)
-    });
+    // Pre-compile the primary XSD regex; defer only `DisallowedConstruct` to runtime (`SF-05`).
+    let compiled_pattern = match primary_pattern.as_deref() {
+        Some(pat) => dfdl_core::pattern::compile_xsd_pattern_or_defer(pat)?
+            .map(alloc::sync::Arc::new),
+        None => None,
+    };
     // Pre-compile any additional `pattern` facets into a compact boxed slice.
+    let mut extra_vec = Vec::new();
+    for pat in pattern_iter {
+        let compiled = dfdl_core::pattern::compile_xsd_pattern_or_defer(pat)?
+            .map(alloc::sync::Arc::new);
+        extra_vec.push((String::from(pat), compiled));
+    }
     let extra_patterns: alloc::boxed::Box<
         [(
             String,
             Option<alloc::sync::Arc<dfdl_core::pattern::DfdlRegex>>,
         )],
-    > = pattern_iter
-        .map(|pat| {
-            let compiled = dfdl_core::pattern::DfdlRegex::new_xsd_pattern(pat)
-                .ok()
-                .map(alloc::sync::Arc::new);
-            (String::from(pat), compiled)
-        })
-        .collect::<Vec<_>>()
-        .into_boxed_slice();
-    SimpleTypeFacets {
+    > = extra_vec.into_boxed_slice();
+    // Parse string/hexBinary length bounds strictly (`SF-13`).
+    let min_length = store
+        .get_property("minLength")
+        .map(|s| parse_facet_usize("minLength", s))
+        .transpose()?;
+    let max_length = store
+        .get_property("maxLength")
+        .map(|s| parse_facet_usize("maxLength", s))
+        .transpose()?;
+    // Support both `xsdLength` (canonical key) and `facetLength` (legacy alias) for `xs:length`.
+    let length = store
+        .get_property_or_alternative("xsdLength", "facetLength")
+        .map(|s| parse_facet_usize("length", s))
+        .transpose()?;
+    // Parse decimal digit precision limits (`xs:totalDigits` and `xs:fractionDigits`).
+    let total_digits = store
+        .get_property("totalDigits")
+        .map(|s| parse_facet_usize("totalDigits", s))
+        .transpose()?;
+    let fraction_digits = store
+        .get_property("fractionDigits")
+        .map(|s| parse_facet_usize("fractionDigits", s))
+        .transpose()?;
+    // Recursively convert every `xs:union` member store into nested `SimpleTypeFacets`.
+    let mut union_members = Vec::with_capacity(store.union_members().len());
+    for member in store.union_members() {
+        union_members.push(facets_from_store(member)?);
+    }
+    Ok(SimpleTypeFacets {
         // Range facets stay as raw schema strings to avoid precision loss across numeric/calendar types.
         min_inclusive: store.get_property("minInclusive").map(String::from),
         max_inclusive: store.get_property("maxInclusive").map(String::from),
@@ -138,20 +179,11 @@ fn facets_from_store(store: &PropertyStore) -> SimpleTypeFacets {
             .filter(|b| b.key == "enumeration")
             .map(|b| b.value.clone())
             .collect(),
-        // Parse string/hexBinary length bounds (in chars or octets) as optional `usize`.
-        min_length: store.get_property("minLength").and_then(|s| s.parse().ok()),
-        max_length: store.get_property("maxLength").and_then(|s| s.parse().ok()),
-        // Support both `xsdLength` (canonical key) and `facetLength` (legacy alias) for `xs:length`.
-        length: store
-            .get_property_or_alternative("xsdLength", "facetLength")
-            .and_then(|s| s.parse().ok()),
-        // Parse decimal digit precision limits (`xs:totalDigits` and `xs:fractionDigits`).
-        total_digits: store
-            .get_property("totalDigits")
-            .and_then(|s| s.parse().ok()),
-        fraction_digits: store
-            .get_property("fractionDigits")
-            .and_then(|s| s.parse().ok()),
+        min_length,
+        max_length,
+        length,
+        total_digits,
+        fraction_digits,
         // Extract `repValue:<logical>` bindings into `(logical_value, wire_rep_string)` pairs.
         rep_values: store
             .bindings
@@ -181,13 +213,8 @@ fn facets_from_store(store: &PropertyStore) -> SimpleTypeFacets {
             num_vals.sort_by_key(|(n, _)| *n);
             num_vals
         },
-        // Recursively convert every `xs:union` member store into nested `SimpleTypeFacets`.
-        union_members: store
-            .union_members()
-            .iter()
-            .map(facets_from_store)
-            .collect(),
-    }
+        union_members,
+    })
 }
 
 /// Resolves XSD constraining facets, `dfdlx:parseUnparsePolicy` (with parent compatibility
@@ -221,7 +248,7 @@ pub(super) fn resolve_extensions(
     parent: Option<&PropertyStore>,
 ) -> DFDLResult<ExtensionProps> {
     // Extract XSD facets and `dfdlx:repValues` from the local store (facets do not inherit).
-    let facets = facets_from_store(store);
+    let facets = facets_from_store(store)?;
 
     // Resolve `dfdlx:parseUnparsePolicy` along local -> parent -> `"both"`.
     let pup_str = store.resolve_property(parent, PropertyKey::ParseUnparsePolicy, "both");

@@ -49,7 +49,7 @@ use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::infoset::InfosetBuilder;
 use dfdl_core::infoset::InfosetBuilderQueryExt;
 use dfdl_core::util::try_push;
-use dfdl_sir::semantic::{ExprOrigin, PrefixLengthDescriptor, SemanticTerm};
+use dfdl_sir::semantic::{ExprOrigin, SemanticTerm};
 use dfdl_sir::types::{LengthKind, LengthUnits, Representation, Utf16Width};
 
 impl<'a> ParserEngine<'a> {
@@ -213,15 +213,15 @@ impl<'a> ParserEngine<'a> {
         // omitted from the hot `FramingPlan` struct.
         let ext_framing = term.extended_framing(self.schema);
         if term.framing.length_kind == LengthKind::Prefixed {
-            // Fall back to `xs:unsignedShort` if the schema omitted an explicit `prefixLengthType`
-            // descriptor during lowering.
-            let owned_fallback;
-            let desc = if let Some(d) = ext_framing.and_then(|e| e.prefix_length_type.as_deref()) {
-                d
-            } else {
-                owned_fallback = PrefixLengthDescriptor::for_builtin("xs:unsignedShort");
-                &owned_fallback
-            };
+            // Require a compiled `prefixLengthType` descriptor instead of guessing `xs:unsignedShort` (`SF-06`).
+            let desc = ext_framing
+                .and_then(|e| e.prefix_length_type.as_deref())
+                .ok_or_else(|| {
+                    DFDLError::sde_static(
+                        dfdl_core::SdeKind::MissingRequiredProperty,
+                        "Schema Definition Error: lengthKind='prefixed' requires a resolved dfdl:prefixLengthType",
+                    )
+                })?;
             // Snapshot the parent's effective encoding so `read_prefix_length_desc` can convert
             // prefix-consumed bits/chars when `dfdl:prefixIncludesPrefixLength="yes"`.
             let parent_enc = *self.eff_encoding_ref_sir(term);

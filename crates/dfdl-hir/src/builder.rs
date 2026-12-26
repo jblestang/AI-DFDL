@@ -584,12 +584,10 @@ impl SchemaBuilder {
             &mut properties.output_value_calc_prop,
         ] {
             if let Some(crate::ir::DfdlProp::Constant(ref c)) = calc_slot {
-                // Only promote strings wrapped in `{ ... }`; invalid ASTs fall through cleanly
-                // so downstream SIR/expression checks can report context-specific errors.
+                // Only promote strings wrapped in `{ ... }`; reject malformed expressions (`SF-07`).
                 if let Some(inner) = dfdl_core::expr::PropertySyntax::parse_expression_body(c)? {
-                    if let Ok(ast) = dfdl_core::expr::parse_expr(inner) {
-                        *calc_slot = Some(crate::ir::DfdlProp::expression(c.clone(), ast));
-                    }
+                    let ast = dfdl_core::expr::parse_expr(inner)?;
+                    *calc_slot = Some(crate::ir::DfdlProp::expression(c.clone(), ast));
                 }
             }
         }
@@ -829,21 +827,16 @@ impl SchemaBuilder {
         // Stage 9: Precompile primary and extra `xs:pattern` facet regexes if not already compiled.
         if properties.facets.compiled_pattern.is_none() {
             if let Some(ref pat) = properties.facets.pattern {
-                // Leave uncompilable XSD xs:pattern facets (e.g. lookarounds rejected by XSD Part 2)
-                // uncompiled so dfdl:checkConstraints(.) fails at parse time per regexLookaheadFail2.
+                // Defer only `DisallowedConstruct` (e.g. lookarounds in `regexLookaheadFail2`);
+                // reject syntax/limit errors immediately as SDE (`SF-05`).
                 properties.facets.compiled_pattern =
-                    dfdl_core::pattern::DfdlRegex::new_xsd_pattern(pat)
-                        .ok()
-                        .map(Arc::new);
+                    dfdl_core::pattern::compile_xsd_pattern_or_defer(pat)?.map(Arc::new);
             }
         }
         // Precompile any additional inherited/restricted `xs:pattern` facet regexes.
         for (pat, compiled) in properties.facets.extra_patterns.iter_mut() {
             if compiled.is_none() {
-                // Match primary pattern semantics: defer invalid XSD patterns to runtime checks.
-                *compiled = dfdl_core::pattern::DfdlRegex::new_xsd_pattern(pat)
-                    .ok()
-                    .map(Arc::new);
+                *compiled = dfdl_core::pattern::compile_xsd_pattern_or_defer(pat)?.map(Arc::new);
             }
         }
         // Stage 10: Precompile `dfdl:assert` patterns or XPath test expressions depending on `testKind`.

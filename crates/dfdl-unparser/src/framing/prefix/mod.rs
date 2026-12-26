@@ -46,15 +46,14 @@ impl<'a> UnparserEngine<'a> {
     ) -> DFDLResult<()> {
         // Fetch `ExtendedFramingProps` carrying `prefixLengthType` and `prefixIncludesPrefixLength`.
         let ext_framing = self.schema.term_extended_framing(term.id);
-        let owned_fallback;
-        let desc = if let Some(d) = ext_framing.and_then(|e| e.prefix_length_type.as_deref()) {
-            d
-        } else {
-            // Default to `xs:unsignedShort` if no explicit `prefixLengthType` descriptor was compiled.
-            owned_fallback =
-                dfdl_sir::semantic::PrefixLengthDescriptor::for_builtin("xs:unsignedShort");
-            &owned_fallback
-        };
+        let desc = ext_framing
+            .and_then(|e| e.prefix_length_type.as_deref())
+            .ok_or_else(|| {
+                DFDLError::sde_static(
+                    dfdl_core::SdeKind::MissingRequiredProperty,
+                    "Schema Definition Error: lengthKind='prefixed' requires a resolved dfdl:prefixLengthType",
+                )
+            })?;
         // Snapshot the parent element's effective encoding and self-inclusion flag for unit conversion.
         let parent_enc = *self.eff_encoding_ref(term);
         let include_prefix_len = ext_framing.is_some_and(|e| e.prefix_includes_prefix_length);

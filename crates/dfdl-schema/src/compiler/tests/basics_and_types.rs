@@ -3065,3 +3065,87 @@ fn test_aud03_cumulative_max_schema_bytes_enforced_on_include() {
         dfdl_core::error::DFDLErrorKind::ImplementationLimit
     );
 }
+
+/// Regression tests for Category B silent-fallback remediations (`SF-05`, `SF-06`, `SF-07`, `SF-13`).
+#[test]
+fn test_category_b_no_silent_validation_fallbacks() {
+    use dfdl_core::error::DFDLErrorKind;
+    use dfdl_core::{ErrorClass, SdeKind};
+
+    let compiler = SchemaCompiler::compat();
+
+    // SF-05: invalid xs:pattern syntax fails at compile time with `SdeKind::InvalidRegex`.
+    let bad_pat_xsd = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+        <dfdl:format representation="text" lengthKind="delimited"/>
+        <xs:element name="e">
+            <xs:simpleType>
+                <xs:restriction base="xs:string">
+                    <xs:pattern value="[unclosed"/>
+                </xs:restriction>
+            </xs:simpleType>
+        </xs:element>
+    </xs:schema>"#;
+    let err = compiler.compile_str(bad_pat_xsd).unwrap_err();
+    assert_eq!(err.class(), ErrorClass::SchemaDefinition(SdeKind::InvalidRegex));
+
+    // SF-05: DisallowedConstruct (`(?=\d+)`) stays deferred to runtime facet validation.
+    let lookahead_xsd = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+        <dfdl:format representation="text" lengthKind="delimited"/>
+        <xs:element name="e">
+            <xs:simpleType>
+                <xs:restriction base="xs:string">
+                    <xs:pattern value="(?=\d+)abc"/>
+                </xs:restriction>
+            </xs:simpleType>
+        </xs:element>
+    </xs:schema>"#;
+    assert!(compiler.compile_str(lookahead_xsd).is_ok());
+
+    // SF-06: `try_for_builtin` rejects unknown built-in prefix types.
+    let plt_err = dfdl_sir::common::PrefixLengthDescriptor::try_for_builtin("xs:bogus")
+        .unwrap_err();
+    assert_eq!(
+        plt_err.class(),
+        ErrorClass::SchemaDefinition(SdeKind::InvalidPropertyValue)
+    );
+
+    // SF-06: invalid static encoding on a named `prefixLengthType` fails with SDE.
+    let bad_plt_enc = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+        <dfdl:format representation="text" lengthUnits="bytes"/>
+        <xs:simpleType name="pltEnc" dfdl:representation="text" dfdl:encoding="NO-SUCH-ENC" dfdl:lengthKind="explicit" dfdl:length="2">
+            <xs:restriction base="xs:unsignedShort"/>
+        </xs:simpleType>
+        <xs:element name="elem" type="xs:string" dfdl:lengthKind="prefixed" dfdl:prefixLengthType="pltEnc"/>
+    </xs:schema>"#;
+    let enc_err = compiler.compile_str(bad_plt_enc).unwrap_err();
+    assert_eq!(enc_err.kind, DFDLErrorKind::SchemaDefinition);
+
+    // SF-07: `validate_expression_namespaces` propagates malformed expression syntax.
+    let ns = alloc::vec![(
+        String::from("dfdl"),
+        String::from("http://www.ogf.org/dfdl/dfdl-1.0/")
+    )];
+    let syn_err = dfdl_core::expr::validate_expression_namespaces("{ 1 + }", &ns).unwrap_err();
+    assert_eq!(syn_err.kind, DFDLErrorKind::ExpressionError);
+    assert_eq!(
+        syn_err.class(),
+        ErrorClass::Expression(dfdl_core::ExprKind::Syntax)
+    );
+
+    // SF-13: non-numeric `minLength` facet fails at compile time with `InvalidFacetRestriction`.
+    let bad_facet_xsd = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+        <dfdl:format representation="text" lengthKind="delimited"/>
+        <xs:element name="e">
+            <xs:simpleType>
+                <xs:restriction base="xs:string">
+                    <xs:minLength value="abc"/>
+                </xs:restriction>
+            </xs:simpleType>
+        </xs:element>
+    </xs:schema>"#;
+    let facet_err = compiler.compile_str(bad_facet_xsd).unwrap_err();
+    assert_eq!(
+        facet_err.class(),
+        ErrorClass::SchemaDefinition(SdeKind::InvalidFacetRestriction)
+    );
+}

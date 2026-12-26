@@ -239,10 +239,12 @@ pub(super) fn resolve_length(
         }
     };
 
-    // Resolve optional `prefixLengthType` descriptor (defaults to built-in XSD integer sizing).
+    // Resolve optional `prefixLengthType` descriptor for built-in XSD numeric types.
+    // Non-built-in QNames (e.g. `tns:myPrefixType`) are intentionally left as `None` here
+    // because `dfdl-schema` resolves user-defined simpleTypes in a later pass (`SF-06`).
     let prefix_length_type = store
         .get_property("prefixLengthType")
-        .map(PrefixLengthDescriptor::for_builtin);
+        .and_then(|name| PrefixLengthDescriptor::try_for_builtin(name).ok());
 
     // Resolve whether the binary/text prefix length includes the prefix's own storage size.
     let prefix_includes_prefix_length = match store.resolve_property(

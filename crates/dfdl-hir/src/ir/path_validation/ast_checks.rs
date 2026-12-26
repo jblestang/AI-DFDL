@@ -122,11 +122,9 @@ impl CompiledSchema {
                         // Validate precompiled step predicate AST.
                         Self::validate_occurs_count_ast(pred_ast, elem_name, false)?;
                     } else if let Some(ref pred) = step.predicate_expr {
-                        // Fall back to parsing raw predicate text if precompiled AST is absent;
-                        // unparseable predicate syntax is diagnosed by expression parsing passes.
-                        if let Ok(pred_ast) = dfdl_core::expr::parse_expr(pred) {
-                            Self::validate_occurs_count_ast(&pred_ast, elem_name, false)?;
-                        }
+                        // Parse raw predicate text strictly so syntax errors surface as SDE (`SF-07`).
+                        let pred_ast = dfdl_core::expr::parse_expr(pred)?;
+                        Self::validate_occurs_count_ast(&pred_ast, elem_name, false)?;
                     }
                 }
                 Ok(())
@@ -584,16 +582,15 @@ impl CompiledSchema {
                             warnings,
                         )?;
                     } else if let Some(ref pred) = step.predicate_expr {
-                        // Parse raw predicate expression on demand if AST was not cached.
-                        if let Ok(pred_ast) = dfdl_core::expr::parse_expr(pred) {
-                            self.check_ast_query_paths(
-                                &pred_ast,
-                                context_stack,
-                                in_scope_namespaces,
-                                count_mults,
-                                warnings,
-                            )?;
-                        }
+                        // Parse raw predicate expression strictly if AST was not cached (`SF-07`).
+                        let pred_ast = dfdl_core::expr::parse_expr(pred)?;
+                        self.check_ast_query_paths(
+                            &pred_ast,
+                            context_stack,
+                            in_scope_namespaces,
+                            count_mults,
+                            warnings,
+                        )?;
                     }
                 }
             }
@@ -978,16 +975,15 @@ impl CompiledSchema {
                                             warnings,
                                         )?;
                                     } else if let Some(ref pred) = step.predicate_expr {
-                                        // Fallback parse when only raw predicate text is present.
-                                        if let Ok(pred_ast) = dfdl_core::expr::parse_expr(pred) {
-                                            self.check_ast_query_paths(
-                                                &pred_ast,
-                                                context_stack,
-                                                in_scope_namespaces,
-                                                count_mults,
-                                                warnings,
-                                            )?;
-                                        }
+                                        // Strict parse when only raw predicate text is present (`SF-07`).
+                                        let pred_ast = dfdl_core::expr::parse_expr(pred)?;
+                                        self.check_ast_query_paths(
+                                            &pred_ast,
+                                            context_stack,
+                                            in_scope_namespaces,
+                                            count_mults,
+                                            warnings,
+                                        )?;
                                     }
                                 }
                             } else {

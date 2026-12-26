@@ -110,7 +110,7 @@ fn find_disallowed_ext_fn_call(
     ast: &ExprAst,
     ns_bindings: &[(String, String)],
     schema: &XsdSchema,
-) -> Option<String> {
+) -> DFDLResult<Option<String>> {
     match ast {
         ExprAst::FnCall { name, args } => {
             let pfx_ext = matches!(name.prefix.as_deref(), Some("dfdlx" | "daf"));
@@ -136,45 +136,51 @@ fn find_disallowed_ext_fn_call(
                 )
             );
             if pfx_ext || ns_ext {
-                return Some(match name.prefix.as_deref() {
+                return Ok(Some(match name.prefix.as_deref() {
                     Some(p) => alloc::format!("{}:{}", p, name.local_name),
                     None => name.local_name.clone(),
-                });
+                }));
             }
             for a in args {
-                if let Some(hit) = find_disallowed_ext_fn_call(a, ns_bindings, schema) {
-                    return Some(hit);
+                if let Some(hit) = find_disallowed_ext_fn_call(a, ns_bindings, schema)? {
+                    return Ok(Some(hit));
                 }
             }
-            None
+            Ok(None)
         }
         ExprAst::IfThenElse {
             cond,
             then_expr,
             else_expr,
-        } => find_disallowed_ext_fn_call(cond, ns_bindings, schema)
-            .or_else(|| find_disallowed_ext_fn_call(then_expr, ns_bindings, schema))
-            .or_else(|| find_disallowed_ext_fn_call(else_expr, ns_bindings, schema)),
+        } => {
+            if let Some(hit) = find_disallowed_ext_fn_call(cond, ns_bindings, schema)? {
+                return Ok(Some(hit));
+            }
+            if let Some(hit) = find_disallowed_ext_fn_call(then_expr, ns_bindings, schema)? {
+                return Ok(Some(hit));
+            }
+            find_disallowed_ext_fn_call(else_expr, ns_bindings, schema)
+        }
         ExprAst::Unary { expr, .. } => find_disallowed_ext_fn_call(expr, ns_bindings, schema),
         ExprAst::Binary { left, right, .. } => {
-            find_disallowed_ext_fn_call(left, ns_bindings, schema)
-                .or_else(|| find_disallowed_ext_fn_call(right, ns_bindings, schema))
+            if let Some(hit) = find_disallowed_ext_fn_call(left, ns_bindings, schema)? {
+                return Ok(Some(hit));
+            }
+            find_disallowed_ext_fn_call(right, ns_bindings, schema)
         }
         ExprAst::Path(path) => {
             for step in path.steps() {
                 if let Some(ref pred_src) = step.predicate_expr {
-                    if let Ok(pred_ast) = parse_expr(pred_src) {
-                        if let Some(hit) =
-                            find_disallowed_ext_fn_call(&pred_ast, ns_bindings, schema)
-                        {
-                            return Some(hit);
-                        }
+                    let pred_ast = parse_expr(pred_src)?;
+                    if let Some(hit) = find_disallowed_ext_fn_call(&pred_ast, ns_bindings, schema)?
+                    {
+                        return Ok(Some(hit));
                     }
                 }
             }
-            None
+            Ok(None)
         }
-        _ => None,
+        _ => Ok(None),
     }
 }
 
@@ -192,7 +198,7 @@ fn find_disallowed_ext_fn_call(
 /// # Normative References
 ///
 /// - [DFDL 1.0 §18.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570217)
-fn collect_ast_variables(ast: &ExprAst, out: &mut Vec<QName>) {
+fn collect_ast_variables(ast: &ExprAst, out: &mut Vec<QName>) -> DFDLResult<()> {
     match ast {
         ExprAst::Variable(q) => out.push(q.clone()),
         // Recurse into all three branches of an `if ... then ... else ...` expression.
@@ -201,36 +207,36 @@ fn collect_ast_variables(ast: &ExprAst, out: &mut Vec<QName>) {
             then_expr,
             else_expr,
         } => {
-            collect_ast_variables(cond, out);
-            collect_ast_variables(then_expr, out);
-            collect_ast_variables(else_expr, out);
+            collect_ast_variables(cond, out)?;
+            collect_ast_variables(then_expr, out)?;
+            collect_ast_variables(else_expr, out)?;
         }
         // Recurse into the single subexpression of unary operators (e.g., `-` or `not`).
-        ExprAst::Unary { expr, .. } => collect_ast_variables(expr, out),
+        ExprAst::Unary { expr, .. } => collect_ast_variables(expr, out)?,
         // Traverse binary operands left-to-right to preserve source order in diagnostics.
         ExprAst::Binary { left, right, .. } => {
-            collect_ast_variables(left, out);
-            collect_ast_variables(right, out);
+            collect_ast_variables(left, out)?;
+            collect_ast_variables(right, out)?;
         }
         // Inspect every argument passed to XPath/DFDL function calls.
         ExprAst::FnCall { args, .. } => {
             for a in args {
-                collect_ast_variables(a, out);
+                collect_ast_variables(a, out)?;
             }
         }
         // Recurse into path step predicate expressions (e.g. `../arr[$undef]`, `AUD-08`).
         ExprAst::Path(path) => {
             for step in path.steps() {
                 if let Some(ref pred_src) = step.predicate_expr {
-                    if let Ok(pred_ast) = parse_expr(pred_src) {
-                        collect_ast_variables(&pred_ast, out);
-                    }
+                    let pred_ast = parse_expr(pred_src)?;
+                    collect_ast_variables(&pred_ast, out)?;
                 }
             }
         }
         // Literals and other leaf AST nodes cannot contain nested variable references.
         _ => {}
     }
+    Ok(())
 }
 
 /// Recursively collects every infoset path (`ExprAst::Path`) referenced inside an expression AST.
@@ -412,16 +418,15 @@ fn check_expr_vars(
         return Ok(());
     };
     // Defer malformed expression diagnostics to the dedicated expression-parsing pass.
-    let Ok(ast) = parse_expr(body) else {
-        return Ok(());
-    };
+    // Propagate expression syntax errors directly instead of skipping validation (`SF-07`).
+    let ast = parse_expr(body)?;
     // Format optional element context suffix once for both undeclared-prefix and undefined-var errors.
     let elem_ctx = elem_name
         .map(|n| alloc::format!(" on element '{}'", n))
         .unwrap_or_default();
     // Reject `dfdlx:*` / `daf:*` extension function calls when `disallow_extensions` is enabled (`AUD-04`).
     if ctx.disallow_extensions {
-        if let Some(ext_fn) = find_disallowed_ext_fn_call(&ast, ns_bindings, schema) {
+        if let Some(ext_fn) = find_disallowed_ext_fn_call(&ast, ns_bindings, schema)? {
             let msg = alloc::format!(
                 "Schema Definition Error: Extension function '{}' in expression '{}' is disallowed when disallow_extensions is enabled{}",
                 ext_fn, raw, elem_ctx
@@ -433,7 +438,7 @@ fn check_expr_vars(
         }
     }
     let mut vars = Vec::new();
-    collect_ast_variables(&ast, &mut vars);
+    collect_ast_variables(&ast, &mut vars)?;
     for vq in vars {
         let found = if let Some(ref pfx) = vq.prefix {
             // Search local/inherited bindings innermost-first (`rfind`), then global format bindings.
@@ -1214,9 +1219,8 @@ impl SchemaCompiler<'_> {
                 if let Some(inner) =
                     dfdl_core::expr::PropertySyntax::parse(&raw_expr).as_expression()
                 {
-                    if let Ok(ast) = parse_expr(inner) {
-                        check_ast_for_ambiguous_steps(&ast, &multiplicity)?;
-                    }
+                    let ast = parse_expr(inner)?;
+                    check_ast_for_ambiguous_steps(&ast, &multiplicity)?;
                 }
             }
         }

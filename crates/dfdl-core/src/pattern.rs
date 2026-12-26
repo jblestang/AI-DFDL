@@ -29,6 +29,29 @@ pub use dfdl_regex::{
     RegexErrorKind, RegexScratch, RegexWarning,
 };
 
+/// Compiles an XML Schema `xs:pattern` facet regex, deferring only `DisallowedConstruct` errors.
+///
+/// Constructs disallowed by the XSD Part 2 subset (such as lookarounds in `regexLookaheadFail2`
+/// or `\Q...\E` / `\h`) return `Ok(None)` so runtime `dfdl:checkConstraints(.)` / facet checks
+/// report `ValidationKind::FacetPattern` as expected by Daffodil TDML tests. Genuine syntax or
+/// compiler-limit errors fail immediately with `SdeKind::InvalidRegex` (`SF-05`).
+pub fn compile_xsd_pattern_or_defer(
+    pattern: &str,
+) -> dfdl_types::error::DFDLResult<Option<DfdlRegex>> {
+    match DfdlRegex::new_xsd_pattern(pattern) {
+        Ok(re) => Ok(Some(re)),
+        Err(err) if err.kind == RegexErrorKind::DisallowedConstruct => Ok(None),
+        Err(err) => Err(dfdl_types::error::DFDLError::sde(
+            dfdl_types::SdeKind::InvalidRegex,
+            &alloc::format!(
+                "Schema Definition Error: Invalid xs:pattern facet '{}': {}",
+                pattern,
+                err
+            ),
+        )),
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 /// Integration and regression tests verifying DFDL 1.0 Section 19 pattern semantics.

@@ -308,7 +308,7 @@ impl SimpleTypeFacets {
             let fallback_re;
             let compiled_re = if let Some(c) = cached {
                 Some(c.as_ref())
-            } else if let Ok(re) = dfdl_core::pattern::DfdlRegex::new_xsd_pattern(pat) {
+            } else if let Some(re) = dfdl_core::pattern::compile_xsd_pattern_or_defer(pat)? {
                 fallback_re = re;
                 Some(&fallback_re)
             } else {

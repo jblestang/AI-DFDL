@@ -309,11 +309,9 @@ pub fn validate_expression_namespaces(
         return Ok(());
     }
 
-    // Defer malformed expression syntax errors to `parse_expr` callers; validate any parsed AST.
-    if let Ok(ast) = parse_expr(trimmed) {
-        validate_ast_namespaces(&ast, raw_expr, in_scope_namespaces)?;
-    }
-    Ok(())
+    // Propagate expression syntax errors directly instead of silently skipping validation (`SF-07`).
+    let ast = parse_expr(trimmed)?;
+    validate_ast_namespaces(&ast, raw_expr, in_scope_namespaces)
 }
 
 /// Recursively walks an `ExprAst` tree to enforce in-scope namespace bindings and static
@@ -395,9 +393,8 @@ fn validate_ast_namespaces(
                 if let Some(pred_ast) = step.predicate_ast.as_deref() {
                     validate_ast_namespaces(pred_ast, raw_expr, in_scope_namespaces)?;
                 } else if let Some(ref pred_expr) = step.predicate_expr {
-                    if let Ok(pred_ast) = parse_expr(pred_expr) {
-                        validate_ast_namespaces(&pred_ast, raw_expr, in_scope_namespaces)?;
-                    }
+                    let pred_ast = parse_expr(pred_expr)?;
+                    validate_ast_namespaces(&pred_ast, raw_expr, in_scope_namespaces)?;
                 }
             }
             Ok(())
