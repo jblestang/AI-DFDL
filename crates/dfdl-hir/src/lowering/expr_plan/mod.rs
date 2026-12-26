@@ -468,6 +468,30 @@ pub fn lower_expr_and_suspension_plans(
                 variable_map,
             );
             // Record entry in unified inventory and wire O(1) handles onto `TermExprPlan`.
+            let parse_error = if parsed {
+                None
+            } else {
+                let raw = ovc_prop.as_str();
+                match dfdl_core::expr::PropertySyntax::parse(raw) {
+                    dfdl_core::expr::PropertySyntax::Expression(inner) => {
+                        dfdl_core::expr::parse_expr(inner)
+                            .err()
+                            .map(|e| alloc::boxed::Box::from(e.message.as_str()))
+                    }
+                    dfdl_core::expr::PropertySyntax::UnterminatedExpression(u) => {
+                        Some(alloc::boxed::Box::from(
+                            dfdl_core::expr::PropertySyntax::unterminated_error(u)
+                                .message
+                                .as_str(),
+                        ))
+                    }
+                    dfdl_core::expr::PropertySyntax::Literal(lit) => {
+                        dfdl_core::expr::parse_expr(lit.trim())
+                            .err()
+                            .map(|e| alloc::boxed::Box::from(e.message.as_str()))
+                    }
+                }
+            };
             expr_inventory.push(CompiledExprEntry {
                 id: eid,
                 owner: term.id,
@@ -476,6 +500,7 @@ pub fn lower_expr_and_suspension_plans(
                 bound_op,
                 deps: deps.clone(),
                 parsed,
+                parse_error,
                 ns_env: ns_override,
                 source_line,
             });
@@ -589,6 +614,7 @@ pub fn lower_expr_and_suspension_plans(
                 bound_op,
                 deps: deps.clone(),
                 parsed,
+                parse_error: None,
                 ns_env: None,
                 source_line,
             });
@@ -600,7 +626,7 @@ pub fn lower_expr_and_suspension_plans(
 
         // 3c. Lower all remaining dynamic properties, escape-scheme properties, and annotation statements.
         let collected = collect_term_dynamic_and_statement_exprs(term);
-        for (origin, ast_opt, parsed) in collected {
+        for (origin, ast_opt, parsed, parse_error) in collected {
             // Determine whether this origin executes during unparsing and resolve its lexical scope.
             let affects_unparse = origin.affects_unparse_suspension();
             let prop_key = origin.property_key_name();
@@ -707,6 +733,7 @@ pub fn lower_expr_and_suspension_plans(
                 bound_op,
                 deps,
                 parsed,
+                parse_error,
                 ns_env: ns_override,
                 source_line,
             });

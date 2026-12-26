@@ -248,6 +248,7 @@ version = "0.1.0"
 dependencies = [
  "dfdl-core",
  "dfdl-hir",
+ "dfdl-jit",
  "dfdl-parser",
  "dfdl-schema",
  "dfdl-sir",
@@ -325,6 +326,7 @@ dependencies = [
  "dfdl-hir",
  "dfdl-infoset",
  "dfdl-io",
+ "dfdl-kernel",
  "dfdl-sir",
  "dfdl-types",
 ]
@@ -374,6 +376,8 @@ dependencies = [
  "icu_locale_fallback",
  "icu_provider",
  "jiff",
+ "pest",
+ "pest_derive",
 ]
 
 [[package]]
@@ -440,8 +444,6 @@ dependencies = [
  "dfdl-infoset",
  "dfdl-io",
  "dfdl-types",
- "pest",
- "pest_derive",
 ]
 
 [[package]]

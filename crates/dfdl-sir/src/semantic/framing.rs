@@ -83,6 +83,19 @@ pub struct EscapeSchemeId(pub u16);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct NilPlanId(pub u16);
 
+/// Pre-decoded unparse cache for a static `dfdl:nilValue` first alternative (§13.15).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompiledNilUnparse {
+    /// First whitespace-separated alternative used for unparse emission.
+    pub first_alt: alloc::boxed::Box<str>,
+    /// `true` when [`Self::first_alt`] contains `%NL;`.
+    pub has_nl: bool,
+    /// `true` when [`Self::first_alt`] contains `%#r`.
+    pub has_raw_byte: bool,
+    /// Pre-decoded UTF-8 text when neither `%NL;` nor `%#r` is present.
+    pub decoded_text: Option<alloc::boxed::Box<str>>,
+}
+
 /// Lowered DFDL §13.15–§13.16 nil representation plan, pooled on [`SemanticSchema`](super::lowering::SemanticSchema).
 ///
 /// Captures all precomputed metadata needed by both parser and unparser to recognize or emit nil
@@ -123,6 +136,11 @@ pub struct NilPlan {
     /// Pre-tokenized static `nilValue` alternatives when `nil_value` is a literal (non-expression)
     /// string; empty when absent or dynamically evaluated.
     pub static_nil_alternatives: alloc::boxed::Box<[alloc::string::String]>,
+    /// Pre-parsed [`crate::common::DelimToken`] arrays aligned 1:1 with
+    /// [`Self::static_nil_alternatives`], eliminating runtime delimiter tokenization on static nils.
+    pub static_nil_tokens: alloc::boxed::Box<[alloc::boxed::Box<[crate::common::DelimToken]>]>,
+    /// Pre-decoded unparse cache for the first static `nilValue` alternative (`None` when dynamic).
+    pub unparse_cache: Option<alloc::boxed::Box<CompiledNilUnparse>>,
 }
 
 /// Compact index into `SemanticSchema`'s interned static delimiter table.
@@ -184,9 +202,15 @@ pub struct CompiledStaticDelimiter {
     pub unparse_has_raw_byte: bool,
     /// Pre-decoded unparse string when neither `%NL;` nor `%#rXX;` is present (`None` otherwise).
     pub unparse_decoded_text: Option<alloc::boxed::Box<str>>,
+    /// Pre-split unparse segments when `%#rXX;` is present without `%NL;`, eliminating runtime
+    /// `decode_unparse_delimiter_pieces` allocations on static raw-byte delimiters.
+    pub unparse_pieces: Option<alloc::boxed::Box<[crate::common::UnparseDelimPiece]>>,
     /// Pre-split non-empty, non-`%ES;` whitespace-separated alternatives for escape-scheme
     /// active-delimiter registration without runtime splitting or filtering.
     pub non_es_alternatives: alloc::boxed::Box<[alloc::boxed::Box<str>]>,
+    /// Pre-tokenized parser alternatives aligned with [`split_delimiter_alternatives`],
+    /// eliminating runtime splitting and token parsing on static delimiters.
+    pub parse_tokens: alloc::boxed::Box<[alloc::boxed::Box<[crate::common::DelimToken]>]>,
     /// Encoding for which [`Self::compiled_parse`] was precompiled, when the owning term uses a
     /// static encoding.
     pub compiled_encoding: Option<dfdl_core::encoding::EncodingKind>,
@@ -246,12 +270,25 @@ impl CompiledStaticDelimiter {
         };
         // Detect unescaped `%NL;` (depends on runtime `outputNewLine`) and `%#rXX;` raw bytes.
         let unparse_has_nl = contains_unescaped_nl_entity(first_alt);
-        let unparse_has_raw_byte = if !first_alt.contains("%#r") {
-            false
+        let decoded_pieces_opt = if !first_alt.contains("%#r") {
+            None
         } else {
-            decode_unparse_delimiter_pieces(first_alt, "\n")
-                .into_iter()
+            let pieces = decode_unparse_delimiter_pieces(first_alt, "\n");
+            if pieces
+                .iter()
                 .any(|p| matches!(p, UnparseDelimPiece::RawByte(_)))
+            {
+                Some(pieces)
+            } else {
+                None
+            }
+        };
+        let unparse_has_raw_byte = decoded_pieces_opt.is_some();
+        // Retain pre-decoded raw-byte pieces only when `%NL;` is absent so output stays static.
+        let unparse_pieces = if unparse_has_raw_byte && !unparse_has_nl {
+            decoded_pieces_opt.map(alloc::vec::Vec::into_boxed_slice)
+        } else {
+            None
         };
         // Pre-decode static unparse text only when neither `%NL;` nor raw-byte pieces are present.
         let unparse_decoded_text = if unparse_has_nl || unparse_has_raw_byte {
@@ -281,6 +318,21 @@ impl CompiledStaticDelimiter {
                 .as_deref()
                 .is_some_and(|lit| !lit.is_empty() && lit.is_ascii());
 
+        let parse_tokens: alloc::boxed::Box<[alloc::boxed::Box<[crate::common::DelimToken]>]> =
+            if raw.is_empty() {
+                alloc::vec::Vec::new().into_boxed_slice()
+            } else {
+                split_delimiter_alternatives(raw)
+                    .into_iter()
+                    .map(|alt| {
+                        crate::common::parse_single_delim_tokens(&alt)
+                            .unwrap_or_default()
+                            .into_boxed_slice()
+                    })
+                    .collect::<alloc::vec::Vec<_>>()
+                    .into_boxed_slice()
+            };
+
         Self {
             raw: alloc::boxed::Box::from(raw),
             is_empty,
@@ -291,9 +343,23 @@ impl CompiledStaticDelimiter {
             unparse_has_nl,
             unparse_has_raw_byte,
             unparse_decoded_text,
+            unparse_pieces,
             non_es_alternatives,
+            parse_tokens,
             compiled_encoding: None,
             compiled_parse: None,
+        }
+    }
+
+    /// Returns the raw ASCII bytes when this delimiter is a single non-empty, entity-resolved
+    /// 7-bit ASCII literal (`is_single_ascii_literal == true`).
+    #[inline]
+    #[must_use]
+    pub fn static_ascii_literal_bytes(&self) -> Option<&[u8]> {
+        if self.is_single_ascii_literal {
+            self.unparse_decoded_text.as_deref().map(str::as_bytes)
+        } else {
+            None
         }
     }
 
@@ -372,7 +438,7 @@ impl CompiledStaticDelimiter {
 /// # Normative References
 ///
 /// - [DFDL 1.0 §6.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570071) — `%%` escape and `%NL;` entity syntax
-fn contains_unescaped_nl_entity(s: &str) -> bool {
+pub fn contains_unescaped_nl_entity(s: &str) -> bool {
     let bytes = s.as_bytes();
     let mut i = 0;
     // Scan UTF-8 bytes left-to-right because `%` (`0x25`) cannot appear inside multi-byte sequences.

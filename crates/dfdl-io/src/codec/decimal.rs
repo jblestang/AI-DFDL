@@ -465,6 +465,197 @@ pub fn parse_non_neg_integral_decimal(s: &str) -> Option<usize> {
     }
 }
 
+/// Converts an unsigned big-endian byte slice of arbitrary width into a base-10 decimal string.
+///
+/// Packs bytes into base-2^32 limbs and repeatedly divides by 10^9 to emit decimal chunks
+/// without overflowing fixed-width integer primitives (`u128`). Leading zero bytes are skipped;
+/// empty or all-zero slices return `"0"`.
+///
+/// # Normative References
+///
+/// * [DFDL 1.0 §13.7.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570169)
+/// * [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/)
+pub fn bytes_to_decimal_string(bytes: &[u8]) -> String {
+    // Skip leading zero bytes to minimize the number of 32-bit limbs processed.
+    let start = bytes.iter().position(|&b| b != 0).unwrap_or(bytes.len());
+    let sig_bytes = bytes.get(start..).unwrap_or(&[]);
+    if sig_bytes.is_empty() {
+        return String::from("0");
+    }
+
+    // Pack big-endian bytes into base-2^32 limbs stored in little-endian limb order.
+    let mut limbs: Vec<u32> = Vec::new();
+    let mut rem_bytes = sig_bytes;
+    while !rem_bytes.is_empty() {
+        let chunk_len = rem_bytes.len().min(4);
+        let split_idx = rem_bytes.len().saturating_sub(chunk_len);
+        let mut limb = 0u32;
+        if let Some(chunk) = rem_bytes.get(split_idx..) {
+            for &b in chunk {
+                limb = (limb << 8) | (b as u32);
+            }
+        }
+        limbs.push(limb);
+        rem_bytes = rem_bytes.get(..split_idx).unwrap_or(&[]);
+    }
+
+    // Repeatedly divide the multi-limb integer by 10^9 to yield decimal chunks (LSD first).
+    let mut dec_chunks: Vec<u32> = Vec::new();
+    while !limbs.is_empty() {
+        let mut rem = 0u64;
+        for limb in limbs.iter_mut().rev() {
+            let cur = (rem << 32) | (*limb as u64);
+            *limb = (cur / 1_000_000_000) as u32;
+            rem = cur % 1_000_000_000;
+        }
+        dec_chunks.push(rem as u32);
+        while limbs.last() == Some(&0) {
+            limbs.pop();
+        }
+    }
+
+    // Format the most-significant chunk unpadded, then zero-pad all lower chunks to 9 digits.
+    let mut s = String::new();
+    if let Some(&highest) = dec_chunks.last() {
+        s.push_str(&alloc::format!("{}", highest));
+    }
+    for &chunk in dec_chunks.iter().rev().skip(1) {
+        s.push_str(&alloc::format!("{:09}", chunk));
+    }
+    if s.is_empty() {
+        String::from("0")
+    } else {
+        s
+    }
+}
+
+/// Applies a `dfdl:binaryDecimalVirtualPoint` scale exponent to an arbitrary-precision
+/// integer digit string.
+///
+/// Computes `val * 10^(-scale)` purely by string manipulation:
+/// - `scale > 0`: shifts the decimal point `scale` places left.
+/// - `scale < 0`: appends `|scale|` trailing zeros.
+/// - `scale == 0`: preserves the normalized integer string without a fractional part.
+/// - Zero magnitudes normalize without `"-"` (`"0"` for `scale <= 0`, `"0." + "0"*scale` for `scale > 0`).
+///
+/// # Errors
+///
+/// Returns `DFDLErrorKind::ImplementationLimit` if `|scale|` exceeds `MAX_VIRTUAL_DECIMAL_SCALE`
+/// or if fallible string allocation fails (`AUD-M07`).
+///
+/// # Normative References
+///
+/// * [DFDL 1.0 §13.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570168)
+pub fn format_virtual_decimal_str(
+    val_str: &str,
+    scale: i32,
+) -> dfdl_types::error::DFDLResult<String> {
+    // Bound zero padding so extreme `binaryDecimalVirtualPoint` values cannot OOM (`AUD-M07`).
+    const MAX_VIRTUAL_DECIMAL_SCALE: usize = 1_048_576;
+    let abs_scale = scale.unsigned_abs() as usize;
+    if abs_scale > MAX_VIRTUAL_DECIMAL_SCALE {
+        return Err(dfdl_types::error::DFDLError::new_static(
+            dfdl_types::error::DFDLErrorKind::ImplementationLimit,
+            "Implementation Limit: binaryDecimalVirtualPoint magnitude exceeds maximum supported scale",
+        ));
+    }
+    let try_alloc_string = |cap: usize| -> dfdl_types::error::DFDLResult<String> {
+        let mut out = String::new();
+        out.try_reserve_exact(cap).map_err(|_| {
+            dfdl_types::error::DFDLError::new_static(
+                dfdl_types::error::DFDLErrorKind::ImplementationLimit,
+                "Implementation Limit: Memory allocation failed formatting virtual decimal",
+            )
+        })?;
+        Ok(out)
+    };
+    let is_neg = val_str.starts_with('-');
+    let raw_digits = val_str.strip_prefix('-').unwrap_or(val_str);
+    let stripped = raw_digits.trim_start_matches('0');
+    let digits = if stripped.is_empty() { "0" } else { stripped };
+    if digits == "0" {
+        if scale <= 0 {
+            return Ok(String::from("0"));
+        }
+        let mut out = try_alloc_string(abs_scale.saturating_add(2))?;
+        out.push_str("0.");
+        out.extend(core::iter::repeat_n('0', abs_scale));
+        return Ok(out);
+    }
+    if scale == 0 {
+        let mut out = try_alloc_string(digits.len().saturating_add(usize::from(is_neg)))?;
+        if is_neg {
+            out.push('-');
+        }
+        out.push_str(digits);
+        return Ok(out);
+    }
+    if scale < 0 {
+        let cap = digits
+            .len()
+            .checked_add(abs_scale)
+            .and_then(|n| n.checked_add(usize::from(is_neg)))
+            .ok_or_else(|| {
+                dfdl_types::error::DFDLError::new_static(
+                    dfdl_types::error::DFDLErrorKind::ImplementationLimit,
+                    "Implementation Limit: Virtual decimal length overflow",
+                )
+            })?;
+        let mut out = try_alloc_string(cap)?;
+        if is_neg {
+            out.push('-');
+        }
+        out.push_str(digits);
+        out.extend(core::iter::repeat_n('0', abs_scale));
+        return Ok(out);
+    }
+    let sign_len = usize::from(is_neg);
+    if digits.len() <= abs_scale {
+        let cap = abs_scale
+            .checked_add(2)
+            .and_then(|n| n.checked_add(sign_len))
+            .ok_or_else(|| {
+                dfdl_types::error::DFDLError::new_static(
+                    dfdl_types::error::DFDLErrorKind::ImplementationLimit,
+                    "Implementation Limit: Virtual decimal length overflow",
+                )
+            })?;
+        let mut out = try_alloc_string(cap)?;
+        if is_neg {
+            out.push('-');
+        }
+        out.push_str("0.");
+        out.extend(core::iter::repeat_n(
+            '0',
+            abs_scale.saturating_sub(digits.len()),
+        ));
+        out.push_str(digits);
+        Ok(out)
+    } else {
+        let split_pos = digits.len().saturating_sub(abs_scale);
+        let head = digits.get(..split_pos).unwrap_or("");
+        let tail = digits.get(split_pos..).unwrap_or("");
+        let cap = digits
+            .len()
+            .checked_add(1)
+            .and_then(|n| n.checked_add(sign_len))
+            .ok_or_else(|| {
+                dfdl_types::error::DFDLError::new_static(
+                    dfdl_types::error::DFDLErrorKind::ImplementationLimit,
+                    "Implementation Limit: Virtual decimal length overflow",
+                )
+            })?;
+        let mut out = try_alloc_string(cap)?;
+        if is_neg {
+            out.push('-');
+        }
+        out.push_str(head);
+        out.push('.');
+        out.push_str(tail);
+        Ok(out)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -488,5 +679,32 @@ mod tests {
         assert_eq!(parse_non_neg_integral_decimal("-0.0"), Some(0));
         assert_eq!(parse_non_neg_integral_decimal("-00.00"), Some(0));
         assert_eq!(parse_non_neg_integral_decimal("-1"), None);
+    }
+
+    #[test]
+    fn test_bytes_to_decimal_string_and_virtual_decimal() {
+        assert_eq!(bytes_to_decimal_string(&[]), "0");
+        assert_eq!(bytes_to_decimal_string(&[0, 0, 0]), "0");
+        // 2^128 = 340282366920938463463374607431768211456
+        let mut two_128 = [0u8; 17];
+        two_128[0] = 1;
+        assert_eq!(
+            bytes_to_decimal_string(&two_128),
+            "340282366920938463463374607431768211456"
+        );
+        assert_eq!(format_virtual_decimal_str("12345", 2), Ok(String::from("123.45")));
+        assert_eq!(format_virtual_decimal_str("-42", 4), Ok(String::from("-0.0042")));
+        assert_eq!(format_virtual_decimal_str("42", -3), Ok(String::from("42000")));
+        assert_eq!(format_virtual_decimal_str("-000", 2), Ok(String::from("0.00")));
+        assert_eq!(format_virtual_decimal_str("-000", 0), Ok(String::from("0")));
+        assert_eq!(format_virtual_decimal_str("007", 0), Ok(String::from("7")));
+        assert_eq!(
+            format_virtual_decimal_str("12", i32::MAX).err().map(|e| e.kind),
+            Some(dfdl_types::error::DFDLErrorKind::ImplementationLimit)
+        );
+        assert_eq!(
+            format_virtual_decimal_str("12", i32::MIN).err().map(|e| e.kind),
+            Some(dfdl_types::error::DFDLErrorKind::ImplementationLimit)
+        );
     }
 }

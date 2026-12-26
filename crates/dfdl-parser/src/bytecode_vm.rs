@@ -27,28 +27,27 @@ use dfdl_sir::semantic::bytecode::{
     MAX_BYTECODE_VM_LOOPS, MAX_BYTECODE_VM_POUS,
 };
 use dfdl_sir::semantic::{
-    BoundExprOp, ChoiceParseDispatch, DelimiterKind, ExprId, SemanticSchema, SemanticTerm,
-    SemanticTermKind,
+    BoundExprOp, DelimiterKind, ExprId, SemanticSchema, SemanticTerm, SemanticTermKind,
 };
 use dfdl_sir::types::{NodeId, OccursCountKind};
 
 use super::arena::{push_arena_scalar_validation, DirectArenaParser};
 
-/// Active complex-element frame pushed by `ParseOp::EnterComplex`.
+/// Active complex-element frame pushed by `ParseOp::EnterComplex` (compact 32-byte layout).
 #[derive(Clone, Copy)]
 struct ParseComplexFrame {
-    /// Arena parent node that was active before entering this complex element.
-    prev_parent: Option<ArenaNodeId>,
-    /// Arena node allocated for this complex element.
-    elem_id: ArenaNodeId,
     /// Content start bit offset (after alignment and initiator).
     start_bit: usize,
-    /// Optional explicit-length content ceiling in bits (`u32::MAX` sentinel means implicit).
+    /// Outer `BitReader` bit limit value when `limit_state == 2`.
+    prev_limit_val: usize,
+    /// Arena parent node index active before entering this complex element (`ARENA_NONE` at root).
+    prev_parent: u32,
+    /// Arena node index allocated for this complex element.
+    elem_id: u32,
+    /// Optional explicit-length content ceiling in bits (`IMPLICIT_BITS` sentinel means implicit).
     expected_bits: u32,
-    /// Whether `EnterComplex` modified `BitReader`'s active bit limit and must restore it.
-    had_limit_override: bool,
-    /// Outer `BitReader` bit limit to restore on `ExitComplex`.
-    prev_limit: Option<usize>,
+    /// Bit-limit restoration tag: `0` = unchanged, `1` = restore `None`, `2` = restore `Some(prev_limit_val)`.
+    limit_state: u8,
     /// Effective bit order used for trailing explicit-frame fill skipping.
     bit_order: dfdl_core::io::traits::BitOrder,
 }
@@ -56,14 +55,20 @@ struct ParseComplexFrame {
 /// Sentinel encoding an implicit-length complex frame without `Option` tag overhead.
 const IMPLICIT_BITS: u32 = u32::MAX;
 
+/// Stack frame capacity for shallow PoU-free schemas (W1/W2a/W2b/W3/W4).
+const SHALLOW_VM_FRAMES: usize = 4;
+
+/// Loop frame capacity for shallow PoU-free schemas (W1/W2a/W2b/W3/W4).
+const SHALLOW_VM_LOOPS: usize = 2;
+
 /// Blank frame initializer keeping the VM stack compact without `Option` discriminants.
 const EMPTY_FRAME: ParseComplexFrame = ParseComplexFrame {
-    prev_parent: None,
-    elem_id: ArenaNodeId(0),
     start_bit: 0,
+    prev_limit_val: 0,
+    prev_parent: dfdl_core::infoset::ARENA_NONE,
+    elem_id: 0,
     expected_bits: IMPLICIT_BITS,
-    had_limit_override: false,
-    prev_limit: None,
+    limit_state: 0,
     bit_order: dfdl_core::io::traits::BitOrder::MostSignificantBitFirst,
 };
 
@@ -439,27 +444,299 @@ fn push_encoded_string_to_arena(
 }
 
 /// Executes a compiled `LinearBytecodePlan::parse_ops` tape directly into `arena`.
+///
+/// Dispatches PoU-free schemas to [`run_parse_bytecode_fast`] (no rollback frame stack, no
+/// per-opcode closure) and speculative `xs:choice` schemas to [`run_parse_bytecode_pou`].
+#[inline]
 pub(super) fn run_parse_bytecode<B: ByteSource + ?Sized>(
     runner: &mut DirectArenaParser<'_, '_, B>,
     plan: &LinearBytecodePlan,
     arena: &mut InfosetArena,
+    call_general: Option<&mut CallGeneralFn<'_, B>>,
+) -> DFDLResult<()> {
+    if plan.has_pous {
+        run_parse_bytecode_pou(runner, plan, arena, call_general)
+    } else {
+        run_parse_bytecode_fast(runner, plan, arena, call_general)
+    }
+}
+
+/// Cold error constructor for insufficient explicit complex-element bits in `ExitComplex`.
+#[cold]
+#[inline(never)]
+fn err_complex_insufficient_bits(
+    qnames: &[dfdl_core::QName],
+    qname_idx: u16,
+    exp_bits: usize,
+) -> DFDLError {
+    let local = qnames
+        .get(usize::from(qname_idx))
+        .map_or("<unknown>", |q| q.local_name.as_str());
+    DFDLError::new(
+        DFDLErrorKind::Parse,
+        &format!(
+            "Parse Error: Insufficient bits in data. Needed {} bit(s) for complex element '{}'",
+            exp_bits, local
+        ),
+    )
+}
+
+/// Cold handler for `ParseOp::ParseDelimitedScalar`, kept out of hot dispatch loops for I-cache density.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn handle_parse_delimited_scalar<B: ByteSource + ?Sized>(
+    runner: &mut DirectArenaParser<'_, '_, B>,
+    arena: &mut InfosetArena,
+    qname_idx: u16,
+    kind: BytecodeDelimScalarKind,
+    stop_byte: u8,
+    has_stop_byte: bool,
+    stop_on_nl: bool,
+    allow_eof: bool,
+) -> DFDLResult<ArenaNodeId> {
+    runner.arena_align_to(8)?;
+    let start_bit = runner.reader.position().0;
+    let avail_bytes = runner.reader.available_bits() / 8;
+    if let Some(slice) = runner
+        .reader
+        .peek_bytes(avail_bytes)
+        .filter(|s| s.len() == avail_bytes)
+    {
+        let mut end = slice.len();
+        let mut hit_delim = false;
+        for (idx, &b) in slice.iter().enumerate() {
+            if (has_stop_byte && b == stop_byte) || (stop_on_nl && (b == b'\n' || b == b'\r')) {
+                end = idx;
+                hit_delim = true;
+                break;
+            }
+        }
+        if !hit_delim && !allow_eof {
+            return Err(DFDLError::new_static(
+                DFDLErrorKind::Parse,
+                "Parse Error: Missing expected delimiter in bytecode VM",
+            ));
+        }
+        let field_bytes = slice.get(..end).unwrap_or(&[]);
+        let av = match kind {
+            BytecodeDelimScalarKind::String {
+                encoding,
+                replace_invalid,
+            } => push_encoded_string_to_arena(field_bytes, encoding, replace_invalid, arena)?,
+            BytecodeDelimScalarKind::TextInt {
+                simple_type,
+                lax,
+                grouping_size,
+                grouping_sep,
+                ..
+            } => parse_delim_text_int(field_bytes, simple_type, lax, grouping_size, grouping_sep)?,
+        };
+        let bit_len = end.saturating_mul(8);
+        if bit_len > 0 {
+            runner.reader.skip_bits(bit_len)?;
+        }
+        arena.push_simple_arena_value_id(
+            ArenaNameId(u32::from(qname_idx)),
+            av,
+            false,
+            Some((start_bit, bit_len)),
+        )
+    } else {
+        // Streaming byte-by-byte fallback for non-slice byte sources.
+        let mut buf: alloc::vec::Vec<u8> = alloc::vec::Vec::new();
+        let mut hit_delim = false;
+        while runner.reader.available_bits() >= 8 {
+            let Some(b) = runner.reader.peek_bytes(1).and_then(|s| s.first().copied()) else {
+                break;
+            };
+            if (has_stop_byte && b == stop_byte) || (stop_on_nl && (b == b'\n' || b == b'\r')) {
+                hit_delim = true;
+                break;
+            }
+            let mut one = [0u8; 1];
+            runner.reader.read_bytes(&mut one)?;
+            dfdl_core::util::try_push(&mut buf, b)?;
+        }
+        if !hit_delim && !allow_eof {
+            return Err(DFDLError::new_static(
+                DFDLErrorKind::Parse,
+                "Parse Error: Missing expected delimiter in bytecode VM",
+            ));
+        }
+        let av = match kind {
+            BytecodeDelimScalarKind::String {
+                encoding,
+                replace_invalid,
+            } => push_encoded_string_to_arena(&buf, encoding, replace_invalid, arena)?,
+            BytecodeDelimScalarKind::TextInt {
+                simple_type,
+                lax,
+                grouping_size,
+                grouping_sep,
+                ..
+            } => parse_delim_text_int(&buf, simple_type, lax, grouping_size, grouping_sep)?,
+        };
+        arena.push_simple_arena_value_id(
+            ArenaNameId(u32::from(qname_idx)),
+            av,
+            false,
+            Some((start_bit, buf.len().saturating_mul(8))),
+        )
+    }
+}
+
+/// Cold handler for `ParseOp::EvalInputValueCalc`.
+#[inline(never)]
+fn handle_eval_ivc<B: ByteSource + ?Sized>(
+    runner: &DirectArenaParser<'_, '_, B>,
+    arena: &mut InfosetArena,
+    parent_id: Option<ArenaNodeId>,
+    qname_idx: u16,
+    expr_id: ExprId,
+    simple_type: DfdlSimpleType,
+) -> DFDLResult<ArenaNodeId> {
+    let val = eval_compiled_on_arena(runner.schema, expr_id, arena, parent_id, None)?;
+    let av = coerce_dfdl_to_arena_scalar(&val, simple_type)?;
+    arena.push_simple_arena_value_id(ArenaNameId(u32::from(qname_idx)), av, false, None)
+}
+
+/// Cold handler for `ParseOp::ParseDynLenString`.
+#[inline(never)]
+fn handle_parse_dyn_len_string<B: ByteSource + ?Sized>(
+    runner: &mut DirectArenaParser<'_, '_, B>,
+    arena: &mut InfosetArena,
+    parent_id: Option<ArenaNodeId>,
+    qname_idx: u16,
+    length_expr_id: ExprId,
+    encoding: EncodingKind,
+    replace_invalid: bool,
+) -> DFDLResult<ArenaNodeId> {
+    runner.arena_align_to(8)?;
+    let len_val = eval_compiled_on_arena(runner.schema, length_expr_id, arena, parent_id, None)?;
+    let nbytes = dfdl_value_to_len_usize(&len_val)?;
+    let bit_len = nbytes.saturating_mul(8);
+    if runner.reader.available_bits() < bit_len {
+        return Err(DFDLError::new_static(
+            DFDLErrorKind::Parse,
+            "Parse Error: Insufficient bytes for dynamic-length string",
+        ));
+    }
+    let start_bit = runner.reader.position().0;
+    let av = if nbytes == 0 {
+        ArenaValue::String(dfdl_core::infoset::ArenaBytesSpan {
+            offset: arena.bytes_len() as u32,
+            len: 0,
+        })
+    } else if let Some(raw) = runner
+        .reader
+        .peek_bytes(nbytes)
+        .filter(|s| s.len() == nbytes)
+    {
+        let av = push_encoded_string_to_arena(raw, encoding, replace_invalid, arena)?;
+        runner.reader.skip_bits(bit_len)?;
+        av
+    } else {
+        let mut buf = alloc::vec![0u8; nbytes];
+        runner.reader.read_bytes(&mut buf)?;
+        push_encoded_string_to_arena(&buf, encoding, replace_invalid, arena)?
+    };
+    arena.push_simple_arena_value_id(
+        ArenaNameId(u32::from(qname_idx)),
+        av,
+        false,
+        Some((start_bit, bit_len)),
+    )
+}
+
+/// Cold handler for `ParseOp::CallGeneral`.
+#[inline(never)]
+fn handle_parse_call_general<B: ByteSource + ?Sized>(
+    runner: &mut DirectArenaParser<'_, '_, B>,
+    term_id: NodeId,
+    arena: &mut InfosetArena,
+    call_general: &mut Option<&mut CallGeneralFn<'_, B>>,
+) -> DFDLResult<()> {
+    let Some(cb) = call_general.as_deref_mut() else {
+        return Err(DFDLError::new_static(
+            DFDLErrorKind::InternalInvariant,
+            "Bytecode parse VM encountered CallGeneral without callback",
+        ));
+    };
+    cb(runner, term_id, arena)
+}
+
+/// Fast-path iterative VM dispatcher for PoU-free schemas with shallow vs deep stack sizing.
+#[inline(never)]
+fn run_parse_bytecode_fast<B: ByteSource + ?Sized>(
+    runner: &mut DirectArenaParser<'_, '_, B>,
+    plan: &LinearBytecodePlan,
+    arena: &mut InfosetArena,
+    call_general: Option<&mut CallGeneralFn<'_, B>>,
+) -> DFDLResult<()> {
+    if usize::from(plan.max_parse_frame_depth) <= SHALLOW_VM_FRAMES
+        && usize::from(plan.max_parse_loop_depth) <= SHALLOW_VM_LOOPS
+    {
+        let mut frames = [EMPTY_FRAME; SHALLOW_VM_FRAMES];
+        let mut loops = [EMPTY_LOOP; SHALLOW_VM_LOOPS];
+        run_parse_bytecode_inner::<B, false>(
+            runner,
+            plan,
+            arena,
+            call_general,
+            &mut frames,
+            &mut loops,
+            &mut [],
+        )
+    } else {
+        run_parse_bytecode_fast_deep(runner, plan, arena, call_general)
+    }
+}
+
+/// Cold deep-stack trampoline for PoU-free schemas exceeding shallow frame/loop budgets.
+#[cold]
+#[inline(never)]
+fn run_parse_bytecode_fast_deep<B: ByteSource + ?Sized>(
+    runner: &mut DirectArenaParser<'_, '_, B>,
+    plan: &LinearBytecodePlan,
+    arena: &mut InfosetArena,
+    call_general: Option<&mut CallGeneralFn<'_, B>>,
+) -> DFDLResult<()> {
+    let mut frames = [EMPTY_FRAME; MAX_BYTECODE_VM_FRAMES];
+    let mut loops = [EMPTY_LOOP; MAX_BYTECODE_VM_LOOPS];
+    run_parse_bytecode_inner::<B, false>(
+        runner,
+        plan,
+        arena,
+        call_general,
+        &mut frames,
+        &mut loops,
+        &mut [],
+    )
+}
+
+/// Shared iterative VM loop parameterized by `WITH_POU`.
+///
+/// When `WITH_POU` is `false`, LLVM constant-folds away PoU tracking and rollback so the
+/// fast path pays zero overhead and uses caller-sized `frames`/`loops` buffers.
+#[inline(never)]
+fn run_parse_bytecode_inner<B: ByteSource + ?Sized, const WITH_POU: bool>(
+    runner: &mut DirectArenaParser<'_, '_, B>,
+    plan: &LinearBytecodePlan,
+    arena: &mut InfosetArena,
     mut call_general: Option<&mut CallGeneralFn<'_, B>>,
+    frames: &mut [ParseComplexFrame],
+    loops: &mut [ParseLoopFrame],
+    pous: &mut [Option<ParsePoUFrame>],
 ) -> DFDLResult<()> {
     let ops = plan.parse_ops.as_ref();
     let qnames = plan.qnames.as_ref();
+    let track_loc = arena.tracks_locations();
 
     let mut pc: usize = 0;
     let mut parent_id: Option<ArenaNodeId> = None;
     let mut last_pushed_id: Option<ArenaNodeId> = None;
-
-    let mut frames = [EMPTY_FRAME; MAX_BYTECODE_VM_FRAMES];
     let mut fsp: usize = 0;
-
-    let mut loops = [EMPTY_LOOP; MAX_BYTECODE_VM_LOOPS];
     let mut lsp: usize = 0;
-
-    const EMPTY_POU: Option<ParsePoUFrame> = None;
-    let mut pous = [EMPTY_POU; MAX_BYTECODE_VM_POUS];
     let mut pou_sp: usize = 0;
 
     while let Some(op) = ops.get(pc) {
@@ -471,7 +748,13 @@ pub(super) fn run_parse_bytecode<B: ByteSource + ?Sized>(
                     pc = target as usize;
                 }
                 ParseOp::PushPoU { fail_pc } => {
-                    if pou_sp >= MAX_BYTECODE_VM_POUS {
+                    if !WITH_POU {
+                        return Err(DFDLError::new_static(
+                            DFDLErrorKind::InternalInvariant,
+                            "PoU instruction executed in PoU-free bytecode VM",
+                        ));
+                    }
+                    if pou_sp >= pous.len() {
                         return Err(DFDLError::new_static(
                             DFDLErrorKind::ImplementationLimit,
                             "Implementation Limit Exceeded: PoU stack overflow in bytecode parse VM",
@@ -494,6 +777,12 @@ pub(super) fn run_parse_bytecode<B: ByteSource + ?Sized>(
                     pou_sp = pou_sp.saturating_add(1);
                 }
                 ParseOp::PopPoU => {
+                    if !WITH_POU {
+                        return Err(DFDLError::new_static(
+                            DFDLErrorKind::InternalInvariant,
+                            "PoU instruction executed in PoU-free bytecode VM",
+                        ));
+                    }
                     let Some(next_sp) = pou_sp.checked_sub(1) else {
                         return Err(DFDLError::new_static(
                             DFDLErrorKind::InternalInvariant,
@@ -506,6 +795,12 @@ pub(super) fn run_parse_bytecode<B: ByteSource + ?Sized>(
                     }
                 }
                 ParseOp::FailChoice { choice_term_id } => {
+                    if !WITH_POU {
+                        return Err(DFDLError::new_static(
+                            DFDLErrorKind::InternalInvariant,
+                            "PoU instruction executed in PoU-free bytecode VM",
+                        ));
+                    }
                     return Err(DFDLError::new(
                         DFDLErrorKind::Parse,
                         &format!(
@@ -515,6 +810,12 @@ pub(super) fn run_parse_bytecode<B: ByteSource + ?Sized>(
                     ));
                 }
                 ParseOp::EvalDiscriminator { expr_id } => {
+                    if !WITH_POU {
+                        return Err(DFDLError::new_static(
+                            DFDLErrorKind::InternalInvariant,
+                            "PoU instruction executed in PoU-free bytecode VM",
+                        ));
+                    }
                     let val = eval_compiled_on_arena(
                         runner.schema,
                         expr_id,
@@ -566,7 +867,7 @@ pub(super) fn run_parse_bytecode<B: ByteSource + ?Sized>(
                     bit_order,
                     expected_bits,
                 } => {
-                    if fsp >= MAX_BYTECODE_VM_FRAMES
+                    if fsp >= frames.len()
                         || runner.current_nesting_depth >= runner.max_nesting_depth
                     {
                         return Err(DFDLError::new_static(
@@ -597,7 +898,7 @@ pub(super) fn run_parse_bytecode<B: ByteSource + ?Sized>(
                     let start_bit = runner.reader.position().0;
                     let elem_id =
                         arena.start_element_id(ArenaNameId(u32::from(qname_idx)), false, None)?;
-                    let (had_limit_override, prev_limit, frame_expected) =
+                    let (limit_state, prev_limit_val, frame_expected) =
                         if let Some(exp_bits_u32) = expected_bits {
                             let exp_bits = exp_bits_u32 as usize;
                             let prev = runner.reader.bit_limit();
@@ -608,21 +909,25 @@ pub(super) fn run_parse_bytecode<B: ByteSource + ?Sized>(
                             });
                             if new_limit != prev {
                                 runner.reader.set_bit_limit(new_limit);
-                                (true, prev, exp_bits_u32)
+                                match prev {
+                                    None => (1u8, 0usize, exp_bits_u32),
+                                    Some(pv) => (2u8, pv, exp_bits_u32),
+                                }
                             } else {
-                                (false, prev, exp_bits_u32)
+                                (0u8, 0usize, exp_bits_u32)
                             }
                         } else {
-                            (false, None, IMPLICIT_BITS)
+                            (0u8, 0usize, IMPLICIT_BITS)
                         };
                     if let Some(slot) = frames.get_mut(fsp) {
                         *slot = ParseComplexFrame {
-                            prev_parent: parent_id,
-                            elem_id,
                             start_bit,
+                            prev_limit_val,
+                            prev_parent: parent_id
+                                .map_or(dfdl_core::infoset::ARENA_NONE, |id| id.0),
+                            elem_id: elem_id.0,
                             expected_bits: frame_expected,
-                            had_limit_override,
-                            prev_limit,
+                            limit_state,
                             bit_order,
                         };
                     }
@@ -648,15 +953,11 @@ pub(super) fn run_parse_bytecode<B: ByteSource + ?Sized>(
                         ));
                     };
                     runner.current_nesting_depth = runner.current_nesting_depth.saturating_sub(1);
-                    if frame.had_limit_override {
-                        runner.reader.set_bit_limit(frame.prev_limit);
+                    match frame.limit_state {
+                        1 => runner.reader.set_bit_limit(None),
+                        2 => runner.reader.set_bit_limit(Some(frame.prev_limit_val)),
+                        _ => {}
                     }
-                    let Some(qname) = qnames.get(usize::from(qname_idx)) else {
-                        return Err(DFDLError::new_static(
-                            DFDLErrorKind::InternalInvariant,
-                            "Bytecode VM ExitComplex qname_idx out of bounds",
-                        ));
-                    };
                     if frame.expected_bits != IMPLICIT_BITS {
                         let exp_bits = frame.expected_bits as usize;
                         let cur = runner.reader.position().0;
@@ -665,12 +966,8 @@ pub(super) fn run_parse_bytecode<B: ByteSource + ?Sized>(
                             runner.ensure_bit_order(frame.bit_order)?;
                             let to_skip = target_bit.saturating_sub(cur);
                             if runner.reader.skip_bits(to_skip).is_err() {
-                                return Err(DFDLError::new(
-                                    DFDLErrorKind::Parse,
-                                    &format!(
-                                        "Parse Error: Insufficient bits in data. Needed {} bit(s) for complex element '{}'",
-                                        exp_bits, qname.local_name
-                                    ),
+                                return Err(err_complex_insufficient_bits(
+                                    qnames, qname_idx, exp_bits,
                                 ));
                             }
                         } else if cur > target_bit {
@@ -681,17 +978,20 @@ pub(super) fn run_parse_bytecode<B: ByteSource + ?Sized>(
                         }
                     }
                     arena.end_element_id(ArenaNameId(u32::from(qname_idx)))?;
-                    let end_bit = runner.reader.position().0;
-                    arena.set_node_location(
-                        frame.elem_id,
-                        frame.start_bit,
-                        end_bit.saturating_sub(frame.start_bit),
-                    );
+                    if track_loc {
+                        let end_bit = runner.reader.position().0;
+                        arena.set_node_location(
+                            ArenaNodeId(frame.elem_id),
+                            frame.start_bit,
+                            end_bit.saturating_sub(frame.start_bit),
+                        );
+                    }
                     if trailing_skip_bits > 0 {
                         runner.reader.skip_bits(trailing_skip_bits as usize)?;
                     }
-                    last_pushed_id = Some(frame.elem_id);
-                    parent_id = frame.prev_parent;
+                    if WITH_POU { last_pushed_id = Some(ArenaNodeId(frame.elem_id)); }
+                    parent_id = (frame.prev_parent != dfdl_core::infoset::ARENA_NONE)
+                        .then_some(ArenaNodeId(frame.prev_parent));
                 }
                 ParseOp::RunFixedBinarySeq {
                     seq_term_id,
@@ -715,9 +1015,14 @@ pub(super) fn run_parse_bytecode<B: ByteSource + ?Sized>(
                             "Bytecode VM RunFixedBinarySeq missing FixedBinarySequencePlan",
                         ));
                     };
+                    let tbl = usize::from(name_table_idx);
                     let step_name_ids = plan
                         .fixed_seq_name_ids
-                        .get(usize::from(name_table_idx))
+                        .get(tbl)
+                        .map(alloc::boxed::Box::as_ref);
+                    let fused_ops = plan
+                        .fixed_seq_fused_ops
+                        .get(tbl)
                         .map(alloc::boxed::Box::as_ref);
                     let within_array_bounds = !fb.has_array_steps
                         || fb.steps.iter().all(|s| {
@@ -732,7 +1037,12 @@ pub(super) fn run_parse_bytecode<B: ByteSource + ?Sized>(
                             .position()
                             .0
                             .is_multiple_of(fb.required_alignment_bits)
-                        && runner.arena_parse_fixed_binary_seq(fb, step_name_ids, arena)?
+                        && runner.arena_parse_fixed_binary_seq(
+                            fb,
+                            step_name_ids,
+                            fused_ops,
+                            arena,
+                        )?
                     {
                         runner.fused_sequence_hits = runner.fused_sequence_hits.saturating_add(1);
                     } else {
@@ -788,7 +1098,7 @@ pub(super) fn run_parse_bytecode<B: ByteSource + ?Sized>(
                         false,
                         Some((start_bit, bit_len)),
                     )?;
-                    last_pushed_id = Some(nid);
+                    if WITH_POU { last_pushed_id = Some(nid); }
                 }
                 ParseOp::ParseDelimitedScalar {
                     qname_idx,
@@ -799,127 +1109,19 @@ pub(super) fn run_parse_bytecode<B: ByteSource + ?Sized>(
                     allow_eof,
                     ..
                 } => {
-                    runner.arena_align_to(8)?;
-                    let start_bit = runner.reader.position().0;
-                    let avail_bytes = runner.reader.available_bits() / 8;
-                    let (arena_val, field_len) = if let Some(slice) = runner
-                        .reader
-                        .peek_bytes(avail_bytes)
-                        .filter(|s| s.len() == avail_bytes)
-                    {
-                        let mut end = slice.len();
-                        let mut hit_delim = false;
-                        for (idx, &b) in slice.iter().enumerate() {
-                            if (has_stop_byte && b == stop_byte)
-                                || (stop_on_nl && (b == b'\n' || b == b'\r'))
-                            {
-                                end = idx;
-                                hit_delim = true;
-                                break;
-                            }
-                        }
-                        if !hit_delim && !allow_eof {
-                            return Err(DFDLError::new_static(
-                                DFDLErrorKind::Parse,
-                                "Parse Error: Missing expected delimiter in bytecode VM",
-                            ));
-                        }
-                        let field_bytes = slice.get(..end).unwrap_or(&[]);
-                        let av = match kind {
-                            BytecodeDelimScalarKind::String {
-                                encoding,
-                                replace_invalid,
-                            } => push_encoded_string_to_arena(
-                                field_bytes,
-                                encoding,
-                                replace_invalid,
-                                arena,
-                            )?,
-                            BytecodeDelimScalarKind::TextInt {
-                                simple_type,
-                                lax,
-                                grouping_size,
-                                grouping_sep,
-                                ..
-                            } => parse_delim_text_int(
-                                field_bytes,
-                                simple_type,
-                                lax,
-                                grouping_size,
-                                grouping_sep,
-                            )?,
-                        };
-                        (av, end)
-                    } else {
-                        // Streaming byte-by-byte fallback for non-slice byte sources.
-                        let mut buf: alloc::vec::Vec<u8> = alloc::vec::Vec::new();
-                        let mut hit_delim = false;
-                        while runner.reader.available_bits() >= 8 {
-                            let Some(b) =
-                                runner.reader.peek_bytes(1).and_then(|s| s.first().copied())
-                            else {
-                                break;
-                            };
-                            if (has_stop_byte && b == stop_byte)
-                                || (stop_on_nl && (b == b'\n' || b == b'\r'))
-                            {
-                                hit_delim = true;
-                                break;
-                            }
-                            let mut one = [0u8; 1];
-                            runner.reader.read_bytes(&mut one)?;
-                            dfdl_core::util::try_push(&mut buf, b)?;
-                        }
-                        if !hit_delim && !allow_eof {
-                            return Err(DFDLError::new_static(
-                                DFDLErrorKind::Parse,
-                                "Parse Error: Missing expected delimiter in bytecode VM",
-                            ));
-                        }
-                        let av = match kind {
-                            BytecodeDelimScalarKind::String {
-                                encoding,
-                                replace_invalid,
-                            } => push_encoded_string_to_arena(
-                                &buf,
-                                encoding,
-                                replace_invalid,
-                                arena,
-                            )?,
-                            BytecodeDelimScalarKind::TextInt {
-                                simple_type,
-                                lax,
-                                grouping_size,
-                                grouping_sep,
-                                ..
-                            } => parse_delim_text_int(
-                                &buf,
-                                simple_type,
-                                lax,
-                                grouping_size,
-                                grouping_sep,
-                            )?,
-                        };
-                        let nid = arena.push_simple_arena_value_id(
-                            ArenaNameId(u32::from(qname_idx)),
-                            av,
-                            false,
-                            Some((start_bit, buf.len().saturating_mul(8))),
-                        )?;
-                        last_pushed_id = Some(nid);
-                        return Ok(());
-                    };
-                    let bit_len = field_len.saturating_mul(8);
-                    if bit_len > 0 {
-                        runner.reader.skip_bits(bit_len)?;
-                    }
-                    let nid = arena.push_simple_arena_value_id(
-                        ArenaNameId(u32::from(qname_idx)),
-                        arena_val,
-                        false,
-                        Some((start_bit, bit_len)),
+                    let nid = handle_parse_delimited_scalar(
+                        runner,
+                        arena,
+                        qname_idx,
+                        kind,
+                        stop_byte,
+                        has_stop_byte,
+                        stop_on_nl,
+                        allow_eof,
                     )?;
-                    last_pushed_id = Some(nid);
+                    if WITH_POU {
+                        last_pushed_id = Some(nid);
+                    }
                 }
                 ParseOp::ConsumeByte { byte } => {
                     if let Some(p) = runner.reader.peek_bytes(1).and_then(|s| s.first().copied()) {
@@ -942,52 +1144,7 @@ pub(super) fn run_parse_bytecode<B: ByteSource + ?Sized>(
                     }
                 }
                 ParseOp::ConsumeNl { can_be_missing } => {
-                    if runner.reader.available_bits() < 8 {
-                        if can_be_missing {
-                            return Ok(());
-                        }
-                        return Err(DFDLError::new_static(
-                            DFDLErrorKind::Parse,
-                            "Parse Error: Missing expected %NL; terminator at EOF",
-                        ));
-                    }
-                    let avail = (runner.reader.available_bits() / 8).min(2);
-                    let mut tmp = [0u8; 2];
-                    let b0_b1 = if let Some(p) = runner.reader.peek_bytes(avail) {
-                        (p.first().copied(), p.get(1).copied())
-                    } else {
-                        let dst = tmp.get_mut(..1).unwrap_or(&mut []);
-                        runner.reader.read_bytes(dst)?;
-                        match dst.first().copied() {
-                            Some(b'\n') => return Ok(()),
-                            Some(b'\r') => {
-                                if runner.reader.available_bits() >= 8 {
-                                    if let Some(b'\n') =
-                                        runner.reader.peek_bytes(1).and_then(|s| s.first().copied())
-                                    {
-                                        runner.reader.skip_bits(8)?;
-                                    }
-                                }
-                                return Ok(());
-                            }
-                            _ => {
-                                return Err(DFDLError::new_static(
-                                    DFDLErrorKind::Parse,
-                                    "Parse Error: Expected %NL; terminator",
-                                ));
-                            }
-                        }
-                    };
-                    match b0_b1 {
-                        (Some(b'\r'), Some(b'\n')) => runner.reader.skip_bits(16)?,
-                        (Some(b'\n'), _) | (Some(b'\r'), _) => runner.reader.skip_bits(8)?,
-                        _ => {
-                            return Err(DFDLError::new_static(
-                                DFDLErrorKind::Parse,
-                                "Parse Error: Expected %NL; terminator",
-                            ));
-                        }
-                    }
+                    consume_nl_helper(runner, can_be_missing)?;
                 }
                 ParseOp::EvalInputValueCalc {
                     qname_idx,
@@ -995,16 +1152,17 @@ pub(super) fn run_parse_bytecode<B: ByteSource + ?Sized>(
                     simple_type,
                     ..
                 } => {
-                    let val =
-                        eval_compiled_on_arena(runner.schema, expr_id, arena, parent_id, None)?;
-                    let av = coerce_dfdl_to_arena_scalar(&val, simple_type)?;
-                    let nid = arena.push_simple_arena_value_id(
-                        ArenaNameId(u32::from(qname_idx)),
-                        av,
-                        false,
-                        None,
+                    let nid = handle_eval_ivc(
+                        runner,
+                        arena,
+                        parent_id,
+                        qname_idx,
+                        expr_id,
+                        simple_type,
                     )?;
-                    last_pushed_id = Some(nid);
+                    if WITH_POU {
+                        last_pushed_id = Some(nid);
+                    }
                 }
                 ParseOp::ParseDynLenString {
                     qname_idx,
@@ -1013,124 +1171,31 @@ pub(super) fn run_parse_bytecode<B: ByteSource + ?Sized>(
                     replace_invalid,
                     ..
                 } => {
-                    runner.arena_align_to(8)?;
-                    let len_val = eval_compiled_on_arena(
-                        runner.schema,
-                        length_expr_id,
+                    let nid = handle_parse_dyn_len_string(
+                        runner,
                         arena,
                         parent_id,
-                        None,
+                        qname_idx,
+                        length_expr_id,
+                        encoding,
+                        replace_invalid,
                     )?;
-                    let nbytes = dfdl_value_to_len_usize(&len_val)?;
-                    let bit_len = nbytes.saturating_mul(8);
-                    if runner.reader.available_bits() < bit_len {
-                        return Err(DFDLError::new_static(
-                            DFDLErrorKind::Parse,
-                            "Parse Error: Insufficient bytes for dynamic-length string",
-                        ));
+                    if WITH_POU {
+                        last_pushed_id = Some(nid);
                     }
-                    let start_bit = runner.reader.position().0;
-                    let av = if nbytes == 0 {
-                        ArenaValue::String(dfdl_core::infoset::ArenaBytesSpan {
-                            offset: arena.bytes_len() as u32,
-                            len: 0,
-                        })
-                    } else if let Some(raw) = runner
-                        .reader
-                        .peek_bytes(nbytes)
-                        .filter(|s| s.len() == nbytes)
-                    {
-                        let av =
-                            push_encoded_string_to_arena(raw, encoding, replace_invalid, arena)?;
-                        runner.reader.skip_bits(bit_len)?;
-                        av
-                    } else {
-                        let mut buf = alloc::vec![0u8; nbytes];
-                        runner.reader.read_bytes(&mut buf)?;
-                        push_encoded_string_to_arena(&buf, encoding, replace_invalid, arena)?
-                    };
-                    let nid = arena.push_simple_arena_value_id(
-                        ArenaNameId(u32::from(qname_idx)),
-                        av,
-                        false,
-                        Some((start_bit, bit_len)),
-                    )?;
-                    last_pushed_id = Some(nid);
                 }
                 ParseOp::ChoiceLookAhead {
                     choice_term_id,
                     table_idx,
                 } => {
-                    let Some(term) = runner.schema.semantic_term(choice_term_id) else {
-                        return Err(DFDLError::new_static(
-                            DFDLErrorKind::InternalInvariant,
-                            "Bytecode VM missing ChoiceLookAhead term",
-                        ));
-                    };
-                    let SemanticTermKind::Choice(ch) = &term.kind else {
-                        return Err(DFDLError::new_static(
-                            DFDLErrorKind::InternalInvariant,
-                            "Bytecode VM ChoiceLookAhead expected choice",
-                        ));
-                    };
-                    let ChoiceParseDispatch::Direct {
-                        key_ranges,
-                        lookahead: Some(ref la),
-                        ..
-                    } = &ch.parse_dispatch
-                    else {
-                        return Err(DFDLError::new_static(
-                            DFDLErrorKind::InternalInvariant,
-                            "Bytecode VM ChoiceLookAhead missing lookahead plan",
-                        ));
-                    };
-                    if runner.reader.bit_order() != la.bit_order {
-                        runner.ensure_bit_order(la.bit_order)?;
-                    }
-                    if !la.cast_to_string && !runner.allow_expression_result_coercion {
-                        super::element::validate_expression_result_coercion(
-                            &DfdlValue::UnsignedLong(0),
-                            &DfdlSimpleType::String,
-                        )?;
-                    }
-                    let raw_val = runner
-                        .reader
-                        .lookahead_bits(la.offset_bits, usize::from(la.bit_count))?;
-                    let Some(raw_u64) = u64::try_from(raw_val).ok() else {
-                        return Err(DFDLError::new_static(
-                            DFDLErrorKind::Parse,
-                            "Parse Error: Choice dispatch lookahead exceeded 64 bits",
-                        ));
-                    };
-                    let Some(branch_id) = la.lookup_u64(raw_u64, key_ranges) else {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::Parse,
-                            &format!(
-                                "Parse Error: Choice dispatch key '{}' did not match any branch",
-                                raw_u64
-                            ),
-                        ));
-                    };
-                    let Some(tbl) = plan.lookahead_tables.get(usize::from(table_idx)) else {
-                        return Err(DFDLError::new_static(
-                            DFDLErrorKind::InternalInvariant,
-                            "Bytecode VM ChoiceLookAhead table out of bounds",
-                        ));
-                    };
-                    let Some(entry) = tbl.entries.iter().find(|e| e.branch_id == branch_id) else {
-                        return Err(DFDLError::new_static(
-                            DFDLErrorKind::InternalInvariant,
-                            "Bytecode VM ChoiceLookAhead target missing",
-                        ));
-                    };
-                    pc = entry.target_pc as usize;
+                    pc = dispatch_choice_lookahead(runner, plan, choice_term_id, table_idx)?;
                 }
                 ParseOp::LoopFixedBegin { count, end_pc } => {
                     if count == 0 {
                         pc = end_pc as usize;
                         return Ok(());
                     }
-                    if lsp >= MAX_BYTECODE_VM_LOOPS {
+                    if lsp >= loops.len() {
                         return Err(DFDLError::new_static(
                             DFDLErrorKind::ImplementationLimit,
                             "Implementation Limit Exceeded: loop stack overflow in bytecode parse VM",
@@ -1149,53 +1214,12 @@ pub(super) fn run_parse_bytecode<B: ByteSource + ?Sized>(
                     lsp = lsp.saturating_add(1);
                 }
                 ParseOp::LoopExprBegin { term_id, end_pc } => {
-                    let Some(term) = runner.schema.semantic_term(term_id) else {
-                        return Err(DFDLError::new_static(
-                            DFDLErrorKind::InternalInvariant,
-                            "Bytecode VM missing LoopExprBegin term",
-                        ));
-                    };
-                    let occ = match &term.kind {
-                        SemanticTermKind::SimpleElement { occurrence, .. }
-                        | SemanticTermKind::ComplexElement { occurrence, .. } => occurrence,
-                        _ => {
-                            return Err(DFDLError::new_static(
-                                DFDLErrorKind::InternalInvariant,
-                                "Bytecode VM LoopExprBegin expected element",
-                            ));
-                        }
-                    };
-                    let count = runner.arena_resolve_occurs_count(term, occ, arena, parent_id)?;
-                    if let Some(ref mut val_state) = runner.validation {
-                        if occ.occurs_count_kind == OccursCountKind::Expression
-                            && (count < occ.min_occurs || occ.max_occurs.is_some_and(|m| count > m))
-                        {
-                            let msg = match occ.max_occurs {
-                                Some(max) => format!(
-                                    "Validation Error: Invalid content: element '{}' occurs {} times, expected between '{}' and '{}'",
-                                    term.name.local_name, count, occ.min_occurs, max
-                                ),
-                                None => format!(
-                                    "Validation Error: Invalid content: element '{}' occurs {} times, less than minOccurs {}",
-                                    term.name.local_name, count, occ.min_occurs
-                                ),
-                            };
-                            if dfdl_core::util::try_push(
-                                val_state.errors,
-                                DFDLError::new(DFDLErrorKind::Validation, &msg),
-                            )
-                            .is_err()
-                            {
-                                *val_state.dropped = val_state.dropped.saturating_add(1);
-                            }
-                        }
-                    }
-                    let count_u32 = u32::try_from(count).unwrap_or(u32::MAX);
+                    let count_u32 = resolve_loop_expr_count(runner, term_id, arena, parent_id)?;
                     if count_u32 == 0 {
                         pc = end_pc as usize;
                         return Ok(());
                     }
-                    if lsp >= MAX_BYTECODE_VM_LOOPS {
+                    if lsp >= loops.len() {
                         return Err(DFDLError::new_static(
                             DFDLErrorKind::ImplementationLimit,
                             "Implementation Limit Exceeded: loop stack overflow in bytecode parse VM",
@@ -1230,7 +1254,7 @@ pub(super) fn run_parse_bytecode<B: ByteSource + ?Sized>(
                         pc = end_pc as usize;
                         return Ok(());
                     }
-                    if lsp >= MAX_BYTECODE_VM_LOOPS {
+                    if lsp >= loops.len() {
                         return Err(DFDLError::new_static(
                             DFDLErrorKind::ImplementationLimit,
                             "Implementation Limit Exceeded: loop stack overflow in bytecode parse VM",
@@ -1280,13 +1304,7 @@ pub(super) fn run_parse_bytecode<B: ByteSource + ?Sized>(
                     }
                 }
                 ParseOp::CallGeneral { term_id } => {
-                    let Some(cb) = call_general.as_deref_mut() else {
-                        return Err(DFDLError::new_static(
-                            DFDLErrorKind::InternalInvariant,
-                            "Bytecode parse VM encountered CallGeneral without callback",
-                        ));
-                    };
-                    cb(runner, term_id, arena)?;
+                    handle_parse_call_general(runner, term_id, arena, &mut call_general)?;
                 }
             }
             Ok(())
@@ -1296,7 +1314,7 @@ pub(super) fn run_parse_bytecode<B: ByteSource + ?Sized>(
             return Ok(());
         }
         if let Err(err) = step_res {
-            if !err.is_fatal() {
+            if WITH_POU && !err.is_fatal() {
                 if let Some(top_idx) = pou_sp.checked_sub(1) {
                     if let Some(Some(pou)) = pous.get(top_idx).copied() {
                         if !pou.discriminated {
@@ -1325,6 +1343,208 @@ pub(super) fn run_parse_bytecode<B: ByteSource + ?Sized>(
         DFDLErrorKind::InternalInvariant,
         "Bytecode parse VM reached end of instruction stream without Halt",
     ))
+}
+
+
+/// Resolves `%NL;` terminator bytes for `ParseOp::ConsumeNl`.
+#[inline]
+fn consume_nl_helper<B: ByteSource + ?Sized>(
+    runner: &mut DirectArenaParser<'_, '_, B>,
+    can_be_missing: bool,
+) -> DFDLResult<()> {
+    if runner.reader.available_bits() < 8 {
+        if can_be_missing {
+            return Ok(());
+        }
+        return Err(DFDLError::new_static(
+            DFDLErrorKind::Parse,
+            "Parse Error: Missing expected %NL; terminator at EOF",
+        ));
+    }
+    let avail = (runner.reader.available_bits() / 8).min(2);
+    let mut tmp = [0u8; 2];
+    let b0_b1 = if let Some(p) = runner.reader.peek_bytes(avail) {
+        (p.first().copied(), p.get(1).copied())
+    } else {
+        let dst = tmp.get_mut(..1).unwrap_or(&mut []);
+        runner.reader.read_bytes(dst)?;
+        match dst.first().copied() {
+            Some(b'\n') => return Ok(()),
+            Some(b'\r') => {
+                if runner.reader.available_bits() >= 8 {
+                    if let Some(b'\n') =
+                        runner.reader.peek_bytes(1).and_then(|s| s.first().copied())
+                    {
+                        runner.reader.skip_bits(8)?;
+                    }
+                }
+                return Ok(());
+            }
+            _ => {
+                return Err(DFDLError::new_static(
+                    DFDLErrorKind::Parse,
+                    "Parse Error: Expected %NL; terminator",
+                ));
+            }
+        }
+    };
+    match b0_b1 {
+        (Some(b'\r'), Some(b'\n')) => runner.reader.skip_bits(16),
+        (Some(b'\n'), _) | (Some(b'\r'), _) => runner.reader.skip_bits(8),
+        _ => Err(DFDLError::new_static(
+            DFDLErrorKind::Parse,
+            "Parse Error: Expected %NL; terminator",
+        )),
+    }
+}
+
+/// Evaluates `dfdlx:lookAhead` choice dispatch with a 1-byte `peek_bytes` fast path.
+#[inline]
+fn dispatch_choice_lookahead<B: ByteSource + ?Sized>(
+    runner: &mut DirectArenaParser<'_, '_, B>,
+    plan: &LinearBytecodePlan,
+    _choice_term_id: NodeId,
+    table_idx: u16,
+) -> DFDLResult<usize> {
+    let Some(tbl) = plan.lookahead_tables.get(usize::from(table_idx)) else {
+        return Err(DFDLError::new_static(
+            DFDLErrorKind::InternalInvariant,
+            "Bytecode VM ChoiceLookAhead table out of bounds",
+        ));
+    };
+    let Some(spec) = tbl.spec.as_ref() else {
+        return Err(DFDLError::new_static(
+            DFDLErrorKind::InternalInvariant,
+            "Bytecode VM ChoiceLookAhead missing self-contained spec",
+        ));
+    };
+    let la = &spec.lookahead;
+    let key_ranges = spec.key_ranges.as_ref();
+    if runner.reader.bit_order() != la.bit_order {
+        runner.ensure_bit_order(la.bit_order)?;
+    }
+    if !la.cast_to_string && !runner.allow_expression_result_coercion {
+        super::element::validate_expression_result_coercion(
+            &DfdlValue::UnsignedLong(0),
+            &DfdlSimpleType::String,
+        )?;
+    }
+    // Fast 1-byte peek path for byte-aligned 8-bit `dfdlx:lookAhead(0, 8)` keys (e.g., FakeTDL).
+    let raw_u64 = if la.offset_bits == 0 && la.bit_count == 8 && runner.reader.is_byte_aligned() {
+        if let Some(b) = runner.reader.peek_bytes(1).and_then(|s| s.first().copied()) {
+            u64::from(b)
+        } else {
+            let raw_val = runner.reader.lookahead_bits(0, 8)?;
+            u64::try_from(raw_val).map_err(|_| {
+                DFDLError::new_static(
+                    DFDLErrorKind::Parse,
+                    "Parse Error: Choice dispatch lookahead exceeded 64 bits",
+                )
+            })?
+        }
+    } else {
+        let raw_val = runner
+            .reader
+            .lookahead_bits(la.offset_bits, usize::from(la.bit_count))?;
+        u64::try_from(raw_val).map_err(|_| {
+            DFDLError::new_static(
+                DFDLErrorKind::Parse,
+                "Parse Error: Choice dispatch lookahead exceeded 64 bits",
+            )
+        })?
+    };
+    let Some(branch_id) = la.lookup_u64(raw_u64, key_ranges) else {
+        return Err(DFDLError::new(
+            DFDLErrorKind::Parse,
+            &format!(
+                "Parse Error: Choice dispatch key '{}' did not match any branch",
+                raw_u64
+            ),
+        ));
+    };
+    let Some(entry) = tbl.entries.iter().find(|e| e.branch_id == branch_id) else {
+        return Err(DFDLError::new_static(
+            DFDLErrorKind::InternalInvariant,
+            "Bytecode VM ChoiceLookAhead target missing",
+        ));
+    };
+    Ok(entry.target_pc as usize)
+}
+
+/// Evaluates `occursCount` and records validation diagnostics for `ParseOp::LoopExprBegin`.
+#[inline(never)]
+fn resolve_loop_expr_count<B: ByteSource + ?Sized>(
+    runner: &mut DirectArenaParser<'_, '_, B>,
+    term_id: NodeId,
+    arena: &InfosetArena,
+    parent_id: Option<ArenaNodeId>,
+) -> DFDLResult<u32> {
+    let Some(term) = runner.schema.semantic_term(term_id) else {
+        return Err(DFDLError::new_static(
+            DFDLErrorKind::InternalInvariant,
+            "Bytecode VM missing LoopExprBegin term",
+        ));
+    };
+    let occ = match &term.kind {
+        SemanticTermKind::SimpleElement { occurrence, .. }
+        | SemanticTermKind::ComplexElement { occurrence, .. } => occurrence,
+        _ => {
+            return Err(DFDLError::new_static(
+                DFDLErrorKind::InternalInvariant,
+                "Bytecode VM LoopExprBegin expected element",
+            ));
+        }
+    };
+    let count = runner.arena_resolve_occurs_count(term, occ, arena, parent_id)?;
+    if let Some(ref mut val_state) = runner.validation {
+        if occ.occurs_count_kind == OccursCountKind::Expression
+            && (count < occ.min_occurs || occ.max_occurs.is_some_and(|m| count > m))
+        {
+            let msg = match occ.max_occurs {
+                Some(max) => format!(
+                    "Validation Error: Invalid content: element '{}' occurs {} times, expected between '{}' and '{}'",
+                    term.name.local_name, count, occ.min_occurs, max
+                ),
+                None => format!(
+                    "Validation Error: Invalid content: element '{}' occurs {} times, less than minOccurs {}",
+                    term.name.local_name, count, occ.min_occurs
+                ),
+            };
+            if dfdl_core::util::try_push(
+                val_state.errors,
+                DFDLError::new(DFDLErrorKind::Validation, &msg),
+            )
+            .is_err()
+            {
+                *val_state.dropped = val_state.dropped.saturating_add(1);
+            }
+        }
+    }
+    Ok(u32::try_from(count).unwrap_or(u32::MAX))
+}
+
+/// Full speculative VM loop supporting `PushPoU` / `EvalDiscriminator` / `PopPoU` rollback.
+#[cold]
+#[inline(never)]
+fn run_parse_bytecode_pou<B: ByteSource + ?Sized>(
+    runner: &mut DirectArenaParser<'_, '_, B>,
+    plan: &LinearBytecodePlan,
+    arena: &mut InfosetArena,
+    call_general: Option<&mut CallGeneralFn<'_, B>>,
+) -> DFDLResult<()> {
+    let mut frames = [EMPTY_FRAME; MAX_BYTECODE_VM_FRAMES];
+    let mut loops = [EMPTY_LOOP; MAX_BYTECODE_VM_LOOPS];
+    const EMPTY_POU: Option<ParsePoUFrame> = None;
+    let mut pous = [EMPTY_POU; MAX_BYTECODE_VM_POUS];
+    run_parse_bytecode_inner::<B, true>(
+        runner,
+        plan,
+        arena,
+        call_general,
+        &mut frames,
+        &mut loops,
+        &mut pous,
+    )
 }
 
 /// Evaluates `testPattern="."` for a complex array iteration while preserving `min_occurs`.

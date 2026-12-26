@@ -227,10 +227,7 @@ impl<'a> ParserEngine<'a> {
         // When `occursStopValue` permits `%ES;`, an empty occurrence is a stop-value candidate
         // rather than a default/nil/absent trigger, so keep the raw empty value for stop matching.
         let stop_allows_es = state.check_stop_value
-            && crate::element::stop_value_allows_es(
-                term.extended_framing(self.schema)
-                    .and_then(|fe| fe.occurs_stop_value.as_deref()),
-            );
+            && crate::element::stop_value_allows_es_for_term(term, self.schema);
         // DFDL §13.15: `useNilForDefault="true"` turns empty representations of nillable elements
         // into nilled elements rather than substituting a schema `default` value.
         let use_nil_for_default = term.occurrence().is_some_and(|occ| occ.use_nil_for_default);
@@ -407,41 +404,23 @@ impl<'a> ParserEngine<'a> {
                 // Note: `SimpleParsed::Nil` bypasses this block because nilled elements carry no value.
                 if self.validation_mode != ValidationMode::Off {
                     // Fetch precompiled validation flags for this element term.
-                    let vplan = self.require_validation_plan(term.id)?;
-                    let check_facets = vplan.has_facet_constraints || vplan.string_as_xml;
-                    let check_fixed = vplan.has_fixed_constraint;
-                    if check_facets || check_fixed {
+                    let schema = self.schema;
+                    let vplan = self.require_validation_plan(term.id)?.clone();
+                    if dfdl_sir::semantic::SemanticSchema::plan_needs_scalar_validation(
+                        &vplan, false,
+                    ) {
                         // Validation diagnostics report the current 0-based byte offset.
                         let byte_pos = self.reader.position().0 / 8;
-                        if check_facets {
-                            // Check XSD facets (pattern, min/max, length, enumeration) and `stringAsXml`.
-                            let dropped = self.schema.push_facet_validation_errors(
-                                term,
-                                &value,
-                                &term.name,
-                                Some(byte_pos),
-                                &mut self.diagnostics.errors,
-                            )?;
-                            self.diagnostics.errors_dropped =
-                                self.diagnostics.errors_dropped.saturating_add(dropped);
-                        }
-                        // Validate against `xs:fixed` using the logical `DfdlSimpleType` (`st`) so typed
-                        // equality rules match DFDL schema semantics rather than raw string equality.
-                        if check_fixed
-                            && !self.schema.push_fixed_value_validation_error(
-                                term,
-                                &value,
-                                st,
-                                &term.name,
-                                Some(byte_pos),
-                                &mut self.diagnostics.errors,
-                            )
-                        {
-                            // Increment overflow counter when `validation_errors` could not accept
-                            // the `fixed`-value mismatch error.
-                            self.diagnostics.errors_dropped =
-                                self.diagnostics.errors_dropped.saturating_add(1);
-                        }
+                        schema.validate_term_with_plan(
+                            term,
+                            &vplan,
+                            &value,
+                            &term.name,
+                            Some(byte_pos),
+                            false,
+                            &mut self.diagnostics.errors,
+                            &mut self.diagnostics.errors_dropped,
+                        )?;
                     }
                 }
                 // Record the value along with its `[content_start_bit, bit_length]` span for

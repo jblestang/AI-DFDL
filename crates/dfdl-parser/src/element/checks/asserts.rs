@@ -40,7 +40,7 @@
 //!   a non-match), matching DFDL lazy decoding semantics. Trailing malformed bytes past the
 //!   matched token are left uninspected so later elements decide their own encoding validity,
 //!   while malformed bytes at index 0 on a mismatch always surface a `DFDLErrorKind::Parse` error.
-//! - **Missing-node divergence**: `DFDLErrorCode::MissingNode` on a `TestKind::Expression`
+//! - **Missing-node divergence**: `ProcessingKind::MissingNode` on a `TestKind::Expression`
 //!   discriminator evaluates the discriminator to `false` (allowing enclosing PoU branches to
 //!   backtrack), whereas `MissingNode` on a `FailureType::ProcessingError` expression assert
 //!   promotes to a fatal `DFDLErrorKind::SchemaDefinition` error per Daffodil TDML parity.
@@ -72,6 +72,7 @@ use alloc::vec::Vec;
 
 // Kernel parser engine, error/result types, infoset value/builder APIs, and lowered schema IR.
 use super::super::super::ParserEngine;
+use dfdl_core::infoset::InfosetBuilderQueryExt;
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::infoset::{DfdlSimpleType, InfosetBuilder};
 use dfdl_sir::semantic::SemanticTerm;
@@ -190,6 +191,7 @@ fn format_assertion_parse_error(msg: String) -> DFDLError {
         alloc::format!("Parse Error: Assertion failed: {}", msg)
     };
     DFDLError::new(DFDLErrorKind::Parse, &full_msg)
+        .with_processing_kind(dfdl_core::ProcessingKind::AssertionFailed)
 }
 
 // ParserEngine statement-evaluation methods:
@@ -783,7 +785,7 @@ impl<'a> ParserEngine<'a> {
             // Both `.` and `^.` require at least one non-line-terminator character at the current
             // bitstream offset, so peeking a single decoded character is exact and avoids 64 KiB
             // buffer allocation on high-frequency existence assertions.
-            if pat == "." || pat == "^." {
+            if assert_item.is_dot_pattern {
                 let first_ch =
                     self.peek_first_pattern_char(&enc_for_pattern, err_policy, utf16_var)?;
                 // DFDL regex `.` excludes LF, CR, NEL (U+0085), LS (U+2028), and PS (U+2029).
@@ -799,10 +801,10 @@ impl<'a> ParserEngine<'a> {
                     if assert_item.failure_type == FailureType::RecoverableError {
                         // Record validation diagnostic and track dropped count on overflow (`AUD-F20`).
                         let vmsg = alloc::format!("Validation Error: Assertion failed: {}", msg);
-                        self.push_validation_error(DFDLError::new(
-                            DFDLErrorKind::Validation,
-                            &vmsg,
-                        ));
+                        self.push_validation_error(
+                            DFDLError::new(DFDLErrorKind::Validation, &vmsg)
+                                .with_validation_kind(dfdl_core::ValidationKind::CheckConstraints),
+                        );
                         continue;
                     }
                     // ProcessingError failure aborts the current branch/parse immediately.
@@ -834,10 +836,15 @@ impl<'a> ParserEngine<'a> {
                         }
                         _ => DFDLErrorKind::SchemaDefinition,
                     };
-                    DFDLError::new(
+                    let err_out = DFDLError::new(
                         kind,
                         &alloc::format!("Invalid regex pattern '{}': {}", pat, err),
-                    )
+                    );
+                    if kind == DFDLErrorKind::SchemaDefinition {
+                        err_out.with_sde_kind(dfdl_core::SdeKind::InvalidRegex)
+                    } else {
+                        err_out
+                    }
                 })?;
                 self.evaluate_pattern_match(&re, &enc_for_pattern, err_policy, utf16_var)?
             };
@@ -852,7 +859,10 @@ impl<'a> ParserEngine<'a> {
                 // `try_push` bounds stored validation errors without aborting parse execution.
                 if assert_item.failure_type == FailureType::RecoverableError {
                     let vmsg = alloc::format!("Validation Error: Assertion failed: {}", msg);
-                    self.push_validation_error(DFDLError::new(DFDLErrorKind::Validation, &vmsg));
+                    self.push_validation_error(
+                        DFDLError::new(DFDLErrorKind::Validation, &vmsg)
+                            .with_validation_kind(dfdl_core::ValidationKind::CheckConstraints),
+                    );
                     continue;
                 }
                 return Err(format_assertion_parse_error(msg));
@@ -867,7 +877,7 @@ impl<'a> ParserEngine<'a> {
     /// - For `TestKind::Expression`, evaluates the precompiled expression entry (or dynamic AST),
     ///   optionally validates strict boolean coercion when `allow_expression_result_coercion` is
     ///   `false`, and derives truthiness via XPath 2.0 Effective Boolean Value (`eval_xpath_ebv`).
-    ///   Non-fatal expression errors (or `DFDLErrorCode::MissingNode`) cause the discriminator to
+    ///   Non-fatal expression errors (or `ProcessingKind::MissingNode`) cause the discriminator to
     ///   evaluate to `false` rather than aborting, enabling choice/array backtracking.
     /// - For `TestKind::Pattern`, matches directly against the unconsumed input bitstream.
     ///
@@ -918,13 +928,15 @@ impl<'a> ParserEngine<'a> {
             // the same `&ExprAst` lifetime for the rest of this block.
             let dynamic_ast;
             let ast_opt = if disc.test_kind == TestKind::Expression {
-                if let Some(a) = self
+                let disc_entry = self
                     .schema
-                    .term_expr_ast(term.id, dfdl_sir::semantic::ExprOrigin::Discriminator)
-                {
+                    .term_expr_entry(term.id, dfdl_sir::semantic::ExprOrigin::Discriminator);
+                if let Some(a) = disc_entry.and_then(|e| e.ast.as_ref()) {
                     Some(a)
+                } else if let Some(err_msg) = disc_entry.and_then(|e| e.parse_error.as_deref()) {
+                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, err_msg));
                 } else if !disc_expr.trim().is_empty() {
-                    // Runtime parse fallback when the schema lowering did not cache an AST.
+                    // Runtime parse fallback only when lowering created no inventory entry.
                     dynamic_ast = dfdl_core::expr::parse_expr(disc_expr)?;
                     Some(&dynamic_ast)
                 } else {
@@ -1088,8 +1100,8 @@ impl<'a> ParserEngine<'a> {
                             // turns a discriminator false so speculative PoU branches can backtrack.
                             Err(e)
                                 if e.is_fatal()
-                                    && e.code
-                                        != Some(dfdl_core::error::DFDLErrorCode::MissingNode) =>
+                                    && e.processing_kind()
+                                        != Some(dfdl_core::error::ProcessingKind::MissingNode) =>
                             {
                                 return Err(e);
                             }
@@ -1228,7 +1240,7 @@ impl<'a> ParserEngine<'a> {
     /// skipping pattern asserts (already evaluated by `Self::evaluate_pattern_asserts`).
     ///
     /// Enforces `allow_expression_result_coercion` when `false`, evaluates XPath Effective Boolean
-    /// Value via `eval_xpath_ebv`, and promotes `DFDLErrorCode::MissingNode` expression errors on
+    /// Value via `eval_xpath_ebv`, and promotes `ProcessingKind::MissingNode` expression errors on
     /// `FailureType::ProcessingError` asserts to a fatal `DFDLErrorKind::SchemaDefinition` error
     /// (matching Daffodil TDML `assertSDENotPE1`).
     ///
@@ -1288,12 +1300,13 @@ impl<'a> ParserEngine<'a> {
                 .schema
                 .term_expr_entry(term.id, dfdl_sir::semantic::ExprOrigin::Assert(assert_idx));
             let dynamic_ast;
-            let ast = match assert_entry.and_then(|e| e.ast.as_ref()) {
-                Some(a) => a,
-                None => {
-                    dynamic_ast = dfdl_core::expr::parse_expr(&assert_item.test_expr)?;
-                    &dynamic_ast
-                }
+            let ast = if let Some(a) = assert_entry.and_then(|e| e.ast.as_ref()) {
+                a
+            } else if let Some(msg) = assert_entry.and_then(|e| e.parse_error.as_deref()) {
+                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, msg));
+            } else {
+                dynamic_ast = dfdl_core::expr::parse_expr(&assert_item.test_expr)?;
+                &dynamic_ast
             };
             // Precompiled message entry (and its independent lexical `ns_env`), if any.
             let msg_entry = self.schema.term_expr_entry(
@@ -1359,7 +1372,8 @@ impl<'a> ParserEngine<'a> {
                             // assertions preserve the original `ExpressionError`.
                             if assert_item.failure_type != FailureType::RecoverableError
                                 && e.kind == DFDLErrorKind::ExpressionError
-                                && e.code == Some(dfdl_core::error::DFDLErrorCode::MissingNode)
+                                && e.processing_kind()
+                                    == Some(dfdl_core::error::ProcessingKind::MissingNode)
                             {
                                 // Daffodil TDML parity (discriminator.tdml::assertSDENotPE1): missing-node
                                 // ExpressionError on a ProcessingError assert is a fatal Runtime SDE, not PE.
@@ -1424,12 +1438,16 @@ impl<'a> ParserEngine<'a> {
                 // Bounded `try_push` avoids panicking or aborting if `validation_errors` is full.
                 if assert_item.failure_type == FailureType::RecoverableError {
                     let vmsg = alloc::format!("Validation Error: {}", with_elem);
-                    self.push_validation_error(DFDLError::new(DFDLErrorKind::Validation, &vmsg));
+                    self.push_validation_error(
+                        DFDLError::new(DFDLErrorKind::Validation, &vmsg)
+                            .with_validation_kind(dfdl_core::ValidationKind::CheckConstraints),
+                    );
                     continue;
                 }
                 // Non-recoverable assertion failure aborts the active parse branch with a Parse Error.
                 let full_msg = alloc::format!("Parse Error: {}", with_elem);
-                return Err(DFDLError::new(DFDLErrorKind::Parse, &full_msg));
+                return Err(DFDLError::new(DFDLErrorKind::Parse, &full_msg)
+                    .with_processing_kind(dfdl_core::ProcessingKind::AssertionFailed));
             }
         }
         Ok(())

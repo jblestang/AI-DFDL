@@ -784,48 +784,16 @@ mod tests {
         );
     }
 
-    /// Verifies that `dfdl_sir::common::calendar_props::{IANA_TIMEZONE_NAMES, CLDR_DFDL_TZ_ALIASES}`
-    /// stay strictly sorted and match `jiff`'s bundled TZDB and `resolve_tz_name`.
+    /// Verifies that `is_known_tz_name` enforces exact-case IANA matching and rejects `Etc/Unknown`.
     #[test]
-    fn sir_iana_tz_table_matches_jiff_bundled_tzdb() {
-        let mut expected: std::vec::Vec<std::string::String> = TimeZoneDatabase::bundled()
-            .available()
-            .filter_map(|name| {
-                let s = name.as_str();
-                lookup_bundled_iana(s).map(|_| std::string::String::from(s))
-            })
-            .collect();
-        expected.sort_unstable();
-        expected.dedup();
-
-        let sir_iana = dfdl_sir::common::calendar_props::IANA_TIMEZONE_NAMES;
-        assert!(sir_iana
-            .windows(2)
-            .all(|w| matches!((w.first(), w.get(1)), (Some(a), Some(b)) if a < b)));
-        assert_eq!(
-            sir_iana.len(),
-            expected.len(),
-            "IANA_TIMEZONE_NAMES length drifted from jiff bundled TZDB"
-        );
-        for (actual, exp) in sir_iana.iter().zip(expected.iter()) {
-            assert_eq!(*actual, exp.as_str());
-        }
-
-        let sir_aliases = dfdl_sir::common::calendar_props::CLDR_DFDL_TZ_ALIASES;
-        assert!(sir_aliases
-            .windows(2)
-            .all(|w| matches!((w.first(), w.get(1)), (Some(a), Some(b)) if a < b)));
-        for alias in sir_aliases {
-            assert!(
-                resolve_tz_name(alias).is_some(),
-                "CLDR_DFDL_TZ_ALIASES entry '{alias}' failed resolve_tz_name"
-            );
-        }
-
-        assert!(!dfdl_sir::common::is_known_tz_name("Etc/Unknown"));
-        assert!(!dfdl_sir::common::is_known_tz_name("america/new_york"));
-        assert!(dfdl_sir::common::is_known_tz_name("America/New_York"));
-        assert!(dfdl_sir::common::is_known_tz_name("Z"));
+    fn is_known_tz_name_uses_jiff_bundled_tzdb() {
+        assert!(!crate::shared::calendar::iso::is_known_tz_name("Etc/Unknown"));
+        assert!(!crate::shared::calendar::iso::is_known_tz_name("america/new_york"));
+        assert!(crate::shared::calendar::iso::is_known_tz_name("America/New_York"));
+        assert!(crate::shared::calendar::iso::is_known_tz_name("Z"));
+        assert!(crate::shared::calendar::iso::is_known_tz_name("EDT"));
+        assert!(crate::shared::calendar::iso::is_known_tz_name("Eastern Time"));
+        assert!(!crate::shared::calendar::iso::is_known_tz_name(" America/New_York"));
     }
 
     /// Verifies that `lookup_bundled_iana` rejects adversarial timezone inputs (`AUD-F18`).

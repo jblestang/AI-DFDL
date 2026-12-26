@@ -153,80 +153,6 @@ use crate::compiler::{InvalidRestrictionPolicy, SchemaCompiler};
 use crate::xsd_ast::{XsdElement, XsdSchema, XsdType};
 use dfdl_hir::builder::compute_type_implicit_alignment;
 
-/// Checks whether any `xs:enumeration` value on a string type violates length facets.
-///
-/// Compares the Unicode scalar value count (`str::chars().count()`) of every entry in
-/// `props.facets.enumeration` against `min_length`, `max_length`, and exact `length`
-/// constraints, appending a `Schema Definition Warning: FacetsContradict` message for
-/// each contradiction found.
-///
-/// This is reported as a warning rather than a hard schema definition error to match
-/// Apache Daffodil's `FacetsContradict` diagnostic behavior: the schema remains
-/// compilable, while runtime facet validation will reject any contradictory instance
-/// matching that enumeration value.
-///
-/// # Arguments
-///
-/// * `props` - Resolved element/simpleType properties containing compiled XSD facets.
-/// * `warnings` - Output buffer receiving human-readable `FacetsContradict` warnings.
-///
-/// # Behavior and Edge Cases
-///
-/// - Returns immediately without scanning if `facets.enumeration` is empty.
-/// - Measures length in Unicode scalar values (not UTF-8 byte length or UTF-16 code
-///   units) to match XML Schema Part 2 `string` length facet semantics.
-/// - Emits independent warnings if an enumeration value violates multiple facets
-///   simultaneously (for example, both `min_length` and `length`).
-/// - Assumes `props.facets` already reflects merged restriction facets when called
-///   for an element or named `simpleType`.
-///
-/// # Normative References
-///
-/// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/) (§4.3.1 `length`, §4.3.2 `minLength`, §4.3.3 `maxLength`, §4.3.5 `enumeration`)
-/// - [DFDL 1.0 §5.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570058) (Simple type restrictions)
-pub(crate) fn check_facets_contradict_warnings(
-    props: &ResolvedProperties,
-    warnings: &mut alloc::vec::Vec<alloc::string::String>,
-) {
-    let facets = &props.facets;
-    // Fast path: nothing to cross-check when no enumeration values are constrained.
-    if facets.enumeration.is_empty() {
-        return;
-    }
-    // Check each enumeration literal independently against all present length bounds.
-    for ev in &facets.enumeration {
-        // XML Schema string length facets count Unicode characters, not encoded bytes.
-        let ev_len = ev.chars().count();
-        if let Some(min_l) = facets.min_length {
-            // Enumeration literal shorter than `xs:minLength` can never satisfy both facets.
-            if ev_len < min_l {
-                warnings.push(alloc::format!(
-                    "Schema Definition Warning: FacetsContradict: Enumeration value '{}' contradicts facet minLength ({})",
-                    ev, min_l
-                ));
-            }
-        }
-        if let Some(max_l) = facets.max_length {
-            // Enumeration literal longer than `xs:maxLength` can never satisfy both facets.
-            if ev_len > max_l {
-                warnings.push(alloc::format!(
-                    "Schema Definition Warning: FacetsContradict: Enumeration value '{}' contradicts facet maxLength ({})",
-                    ev, max_l
-                ));
-            }
-        }
-        if let Some(exact_l) = facets.length {
-            // Enumeration literal whose character count differs from `xs:length` can never match.
-            if ev_len != exact_l {
-                warnings.push(alloc::format!(
-                    "Schema Definition Warning: FacetsContradict: Enumeration value '{}' contradicts facet length ({})",
-                    ev, exact_l
-                ));
-            }
-        }
-    }
-}
-
 impl SchemaCompiler<'_> {
     /// Applies `prefixLengthType` / `dfdlx:repType` inheritance and runs post-resolution validation.
     ///
@@ -492,19 +418,15 @@ impl SchemaCompiler<'_> {
                     // Resolve the base type's namespace using the current `simpleType` node's
                     // in-scope XML namespace declarations (each imported/included file can bind
                     // different prefixes).
-                    let next_ns = if let Some(ref pfx) = next_qname.prefix {
-                        curr_rep_ns
-                            .iter()
-                            .rfind(|(p, _)| p == pfx)
-                            .map(|(_, u)| u.as_str())
-                    } else {
-                        next_qname.namespace.as_deref().or_else(|| {
-                            curr_rep_ns
-                                .iter()
-                                .rfind(|(p, _)| p.is_empty())
-                                .map(|(_, u)| u.as_str())
-                        })
-                    };
+                    let next_ns = dfdl_core::types::resolve_prefix_namespace(
+                        next_qname.prefix.as_deref(),
+                        if next_qname.prefix.is_some() {
+                            None
+                        } else {
+                            next_qname.namespace.as_deref()
+                        },
+                        curr_rep_ns,
+                    );
                     let vkey = (
                         next_ns.map(alloc::string::String::from),
                         next_qname.local_name.clone(),
@@ -726,7 +648,7 @@ impl SchemaCompiler<'_> {
         } = args;
         // Run enumeration-vs-length-facet contradiction warnings on `xs:string` elements.
         if matches!(compiled_type, CompiledType::Simple(DfdlSimpleType::String)) {
-            check_facets_contradict_warnings(resolved_props, warnings);
+            dfdl_hir::ir::validation::check_facets_contradict_warnings(resolved_props, warnings);
         }
         // Warn when an explicit `dfdl:length` is shorter than `dfdl:textOutputMinLength`.
         // During unparsing `textOutputMinLength` enforces a minimum character/byte output width
@@ -871,18 +793,19 @@ impl SchemaCompiler<'_> {
                         _ => false,
                     }
                 }
-                // Parse `{ ... }` expression syntax and inspect the compiled XPath AST when valid;
-                // literal values or malformed expressions (validated elsewhere) are skipped quietly.
-                if let Some(inner) = dfdl_core::expr::PropertySyntax::parse(ivc).as_expression() {
-                    if let Ok(ast) = dfdl_core::expr::parse_expr(inner) {
-                        if ast_has_int_div(&ast)
-                            && !self.is_warning_suppressed("deprecatedExpressionResultCoercion")
-                        {
-                            warnings.push(alloc::format!(
-                                "Schema Definition Warning: Performing deprecated automatic conversion from xs:decimal to xs:float in expression '{}'",
-                                ivc
-                            ));
-                        }
+                // Inspect the pre-compiled AST stored on `input_value_calc_prop`.
+                if let Some(ast) = resolved_props
+                    .input_value_calc_prop
+                    .as_ref()
+                    .and_then(|p| p.expr_ast())
+                {
+                    if ast_has_int_div(ast)
+                        && !self.is_warning_suppressed("deprecatedExpressionResultCoercion")
+                    {
+                        warnings.push(alloc::format!(
+                            "Schema Definition Warning: Performing deprecated automatic conversion from xs:decimal to xs:float in expression '{}'",
+                            ivc
+                        ));
                     }
                 }
             }
@@ -1233,33 +1156,7 @@ fn validate_prefixed_and_implicit_lengths(
             let type_name = if !clean_type_name.is_empty() {
                 clean_type_name
             } else {
-                match st {
-                    // Arbitrary-precision decimal & integer family.
-                    dfdl_core::infoset::DfdlSimpleType::Decimal => "decimal",
-                    dfdl_core::infoset::DfdlSimpleType::Integer => "integer",
-                    dfdl_core::infoset::DfdlSimpleType::NonNegativeInteger => "nonNegativeInteger",
-                    // IEEE-754 floating-point types.
-                    dfdl_core::infoset::DfdlSimpleType::Double => "double",
-                    dfdl_core::infoset::DfdlSimpleType::Float => "float",
-                    // Signed fixed-width binary integer types.
-                    dfdl_core::infoset::DfdlSimpleType::Int => "int",
-                    dfdl_core::infoset::DfdlSimpleType::Long => "long",
-                    dfdl_core::infoset::DfdlSimpleType::Short => "short",
-                    dfdl_core::infoset::DfdlSimpleType::Byte => "byte",
-                    // Unsigned fixed-width binary integer types.
-                    dfdl_core::infoset::DfdlSimpleType::UnsignedLong => "unsignedLong",
-                    dfdl_core::infoset::DfdlSimpleType::UnsignedInt => "unsignedInt",
-                    dfdl_core::infoset::DfdlSimpleType::UnsignedShort => "unsignedShort",
-                    dfdl_core::infoset::DfdlSimpleType::UnsignedByte => "unsignedByte",
-                    // Character, opaque byte, and logical boolean types.
-                    dfdl_core::infoset::DfdlSimpleType::String => "string",
-                    dfdl_core::infoset::DfdlSimpleType::HexBinary => "hexBinary",
-                    dfdl_core::infoset::DfdlSimpleType::Boolean => "boolean",
-                    // ISO calendar / temporal types.
-                    dfdl_core::infoset::DfdlSimpleType::Date => "date",
-                    dfdl_core::infoset::DfdlSimpleType::Time => "time",
-                    dfdl_core::infoset::DfdlSimpleType::DateTime => "dateTime",
-                }
+                st.xsd_local_name()
             };
 
             if resolved_props.representation == dfdl_sir::types::Representation::Text {

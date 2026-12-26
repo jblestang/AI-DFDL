@@ -152,7 +152,7 @@ impl Layer for ByteSwapLayer {
     ///
     /// # Errors
     ///
-    /// - Returns `DFDLErrorKind::Parse` (with `DFDLErrorCode::TwoByteSwapOddLength`
+    /// - Returns `DFDLErrorKind::Parse` (with `ProcessingKind::TwoByteSwapOddLength`
     ///   for 2-byte mode) if `requireLengthInWholeWords` is `"yes"`/`"true"` and
     ///   `raw_bytes.len()` is not a multiple of `word_size`.
     /// - Returns `DFDLErrorKind::ImplementationLimit` if buffer allocation fails.
@@ -186,7 +186,7 @@ impl Layer for ByteSwapLayer {
             let mut err = DFDLError::new(DFDLErrorKind::Parse, &msg);
             // Attach the Daffodil-compatible diagnostic code for odd-length 2-byte swaps.
             if self.word_size == SwapWordSize::Two {
-                err = err.with_code(dfdl_core::DFDLErrorCode::TwoByteSwapOddLength);
+                err = err.with_processing_kind(dfdl_core::ProcessingKind::TwoByteSwapOddLength);
             }
             return Err(err);
         }
@@ -223,7 +223,7 @@ impl Layer for ByteSwapLayer {
     ///
     /// # Errors
     ///
-    /// Returns `DFDLErrorKind::Unparse` (with `DFDLErrorCode::TwoByteSwapOddLength`
+    /// Returns `DFDLErrorKind::Unparse` (with `ProcessingKind::TwoByteSwapOddLength`
     /// for 2-byte mode) if `requireLengthInWholeWords` is `"yes"`/`"true"` and
     /// `buffer.len()` is not a multiple of `word_size`.
     fn unparse_transform(
@@ -256,7 +256,7 @@ impl Layer for ByteSwapLayer {
             let mut err = DFDLError::new(DFDLErrorKind::Unparse, &msg);
             // Attach the Daffodil-compatible diagnostic code for odd-length 2-byte swaps.
             if self.word_size == SwapWordSize::Two {
-                err = err.with_code(dfdl_core::DFDLErrorCode::TwoByteSwapOddLength);
+                err = err.with_processing_kind(dfdl_core::ProcessingKind::TwoByteSwapOddLength);
             }
             return Err(err);
         }

@@ -57,70 +57,7 @@ use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 /// # Returns
 ///
 /// The rounded `f64` integer value. Preserves `NaN`, `±INF`, `±0.0`, and values with
-/// `|v| >= 2^52` (`4_503_599_627_370_496.0`), which have no fractional bits in IEEE 754 binary64.
-/// Half-way ties resolve toward `+∞` (e.g., `1.5 -> 2.0`, `-1.5 -> -1.0`, `-0.5 -> -0.0`).
-///
-/// # Normative References
-///
-/// - [XPath 2.0 Functions and Operators](https://www.w3.org/TR/xpath-functions/)
-#[inline]
-fn xpath_round(v: f64) -> f64 {
-    // Non-finite values, zeros, and |v| >= 2^52 are already exact or cannot be cast safely to `i64`.
-    if !v.is_finite() || v == 0.0 || v.abs() >= 4_503_599_627_370_496.0 {
-        return v;
-    }
-    // Truncate toward zero to isolate the signed fractional remainder in `(-1.0, 1.0)`.
-    let trunc = (v as i64) as f64;
-    let frac = v - trunc;
-    if v >= 0.0 {
-        // Positive ties (`frac == 0.5`) round away from zero toward `+∞`.
-        if frac >= 0.5 {
-            trunc + 1.0
-        } else {
-            trunc
-        }
-    } else if frac < -0.5 {
-        // Negative values strictly below `-0.5` round down; exact `-0.5` rounds toward `+∞` (`trunc`).
-        trunc - 1.0
-    } else {
-        trunc
-    }
-}
-
-/// Coerces a `DfdlValue` numeric or numeric-string operand to `f64` for `fn:substring`.
-///
-/// XPath `fn:substring` accepts `xs:double` (or values promotable to numeric) for its `start`
-/// and optional `length` parameters.
-///
-/// # Arguments
-///
-/// - `val`: Evaluated `DfdlValue` operand to convert.
-///
-/// # Returns
-///
-/// `Some(f64)` for numeric `DfdlValue` variants and whitespace-trimmed `Decimal`/`String` values
-/// that parse as IEEE 754 `f64`; `None` for non-numeric variants (such as `Boolean`, dates, or
-/// unparseable strings).
-fn dfdl_value_to_f64_opt(val: &DfdlValue) -> Option<f64> {
-    match val {
-        // Floating-point inputs convert directly or widen cleanly to `f64`.
-        DfdlValue::Double(d) => Some(*d),
-        DfdlValue::Float(f) => Some(*f as f64),
-        // Signed and unsigned integer variants convert to `f64` (exact up to 2^53).
-        DfdlValue::Int(n) => Some(*n as f64),
-        DfdlValue::Long(n) => Some(*n as f64),
-        DfdlValue::Short(n) => Some(*n as f64),
-        DfdlValue::Byte(n) => Some(*n as f64),
-        DfdlValue::UnsignedLong(n) => Some(*n as f64),
-        DfdlValue::UnsignedInt(n) => Some(*n as f64),
-        DfdlValue::UnsignedShort(n) => Some(*n as f64),
-        DfdlValue::UnsignedByte(n) => Some(*n as f64),
-        // Lexical decimals and untyped strings are trimmed and parsed as `f64`.
-        DfdlValue::Decimal(s) | DfdlValue::String(s) => s.trim().parse::<f64>().ok(),
-        // Non-numeric variants (e.g., `Boolean`, `HexBinary`, temporal types) fail type coercion.
-        _ => None,
-    }
-}
+use crate::helpers::{value_to_f64_opt, xpath_round_f64};
 
 /// Evaluates an XPath 2.0 string function in the `fn:` namespace.
 ///
@@ -246,7 +183,7 @@ pub(super) fn eval(
                 let start_f64 = if matches!(start_arg, DfdlValue::String(_)) {
                     None
                 } else {
-                    dfdl_value_to_f64_opt(start_arg)
+                    value_to_f64_opt(start_arg)
                 }
                 .ok_or_else(|| {
                     DFDLError::new_static(
@@ -255,7 +192,7 @@ pub(super) fn eval(
                     )
                 })?;
                 if let Some(la) = len_arg {
-                    if matches!(la, DfdlValue::String(_)) || dfdl_value_to_f64_opt(la).is_none() {
+                    if matches!(la, DfdlValue::String(_)) || value_to_f64_opt(la).is_none() {
                         return Err(DFDLError::new_static(
                             DFDLErrorKind::TypeError,
                             "Type Error: fn:substring length must be numeric",
@@ -270,7 +207,7 @@ pub(super) fn eval(
                 if char_count == 0 {
                     return Ok(Some(DfdlValue::String(String::new())));
                 }
-                let r_start = xpath_round(start_f64);
+                let r_start = xpath_round_f64(start_f64);
                 // `NaN` or `+INF` start positions never intersect finite character positions `[1..N]`.
                 if r_start.is_nan() || r_start == f64::INFINITY {
                     return Ok(Some(DfdlValue::String(String::new())));
@@ -282,13 +219,13 @@ pub(super) fn eval(
                 // un-clamped for computing `r_start + r_len` per XPath 2.0 rules.
                 let eff_start = if r_start < 1.0 { 1.0 } else { r_start };
                 let eff_end = if let Some(la) = len_arg {
-                    let len_f64 = dfdl_value_to_f64_opt(la).ok_or_else(|| {
+                    let len_f64 = value_to_f64_opt(la).ok_or_else(|| {
                         DFDLError::new_static(
                             DFDLErrorKind::TypeError,
                             "Type Error: fn:substring length must be numeric",
                         )
                     })?;
-                    let r_len = xpath_round(len_f64);
+                    let r_len = xpath_round_f64(len_f64);
                     // Non-positive or `NaN` lengths select zero characters.
                     if r_len.is_nan() || r_len <= 0.0 {
                         return Ok(Some(DfdlValue::String(String::new())));

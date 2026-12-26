@@ -427,7 +427,7 @@ impl<'a> UnparserEngine<'a> {
                             pos.saturating_add(1)
                         ),
                     )
-                    .with_code(dfdl_core::error::DFDLErrorCode::NotByteAligned));
+                    .with_processing_kind(dfdl_core::error::ProcessingKind::NotByteAligned));
                 }
             }
         }
@@ -475,7 +475,7 @@ impl<'a> UnparserEngine<'a> {
                             pos.saturating_add(1)
                         ),
                     )
-                    .with_code(dfdl_core::error::DFDLErrorCode::NotByteAligned));
+                    .with_processing_kind(dfdl_core::error::ProcessingKind::NotByteAligned));
                 }
             }
         }
@@ -590,56 +590,28 @@ impl<'a> UnparserEngine<'a> {
         } = *ctx;
         let is_text = desc.is_text();
         let parent_cb = dfdl_core::encoding::encoding_char_width_bits(parent_enc);
-        // Variable-width character encodings (`UTF-8`, variable `UTF-16`) must count characters
-        // directly when `parent_units == Characters` and the prefix shares `parent_enc`.
-        let parent_is_var_chars = parent_enc.is_variable_width()
-            || (parent_enc.is_utf16()
-                && term.framing.utf16_width == dfdl_sir::types::Utf16Width::Variable);
         // Converts a bit width to `parent_units`, rejecting non-exact byte or character multiples.
         let units_from_bits = |bits: usize| -> DFDLResult<usize> {
-            match parent_units {
-                // Bit-measured elements accept any bit count directly.
-                dfdl_sir::types::LengthUnits::Bits => Ok(bits),
-                dfdl_sir::types::LengthUnits::Bytes => {
-                    // `prefixIncludesPrefixLength="yes"` requires a whole-byte prefix when parent units are bytes.
-                    if !bits.is_multiple_of(8) {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::SchemaDefinition,
-                            &alloc::format!(
-                                "Schema Definition Error: dfdl:prefixIncludesPrefixLength=\"yes\" requires prefix length ({} bits) to be a multiple of 8 bits for dfdl:lengthUnits=\"bytes\" (prefixLengthType '{}')",
-                                bits, desc.name
-                            ),
-                        ));
-                    }
-                    Ok(bits / 8)
-                }
-                dfdl_sir::types::LengthUnits::Characters => {
-                    // `prefixIncludesPrefixLength="yes"` requires an exact multiple of the parent character width.
-                    if parent_cb == 0 || !bits.is_multiple_of(parent_cb) {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::SchemaDefinition,
-                            &alloc::format!(
-                                "Schema Definition Error: dfdl:prefixIncludesPrefixLength=\"yes\" requires prefix length ({} bits) to be a multiple of character width ({} bits) for dfdl:lengthUnits=\"characters\" (prefixLengthType '{}')",
-                                bits, parent_cb, desc.name
-                            ),
-                        ));
-                    }
-                    Ok(bits.checked_div(parent_cb).unwrap_or(0))
-                }
-            }
+            dfdl_kernel::shared::framing::prefix_bits_to_parent_units(
+                bits,
+                parent_units,
+                parent_enc,
+                term.framing.utf16_width,
+                &desc.name,
+                None,
+            )
         };
         // Uses exact character counts for variable-width charsets when encodings match; otherwise uses `units_from_bits`.
         let units_from_wire = |bits: usize, chars: Option<usize>| -> DFDLResult<usize> {
-            // In UTF-8 or variable UTF-16, a 2-byte character still counts as 1 unit under `Characters`.
-            if parent_units == dfdl_sir::types::LengthUnits::Characters
-                && parent_is_var_chars
-                && *eff_enc == *parent_enc
-            {
-                if let Some(ch) = chars {
-                    return Ok(ch);
-                }
-            }
-            units_from_bits(bits)
+            let exact = (*eff_enc == *parent_enc).then_some(chars).flatten();
+            dfdl_kernel::shared::framing::prefix_bits_to_parent_units(
+                bits,
+                parent_units,
+                parent_enc,
+                term.framing.utf16_width,
+                &desc.name,
+                exact,
+            )
         };
         let raw_val = if include_prefix_len {
             if let Some(ref nested_desc) = desc.nested {
@@ -750,38 +722,19 @@ impl<'a> UnparserEngine<'a> {
         } else {
             val_len as u64
         };
-        // Enforce XSD `maxInclusive` facet if declared on the `prefixLengthType` simpleType.
-        if let Some(max) = desc.max_inclusive {
-            if i128::from(raw_val) > i128::from(max) {
-                // Prefer the live runtime `path_stack` element name over static `current_path`.
-                let name = self
-                    .path_stack
-                    .last()
-                    .map(|(seg, _, _)| *seg)
-                    .or_else(|| self.current_path.last_step().map(|s| s.raw_target()))
-                    .unwrap_or("element");
-                let msg = alloc::format!(
-                    "Unparse Error: failed check {name} ({raw_val}) facet maxInclusive ({max})"
-                );
-                return Err(DFDLError::new(DFDLErrorKind::Unparse, &msg));
-            }
-        }
-        // Enforce XSD `minInclusive` facet if declared on the `prefixLengthType` simpleType.
-        if let Some(min) = desc.min_inclusive {
-            if i128::from(raw_val) < i128::from(min) {
-                // Prefer the live runtime `path_stack` element name over static `current_path`.
-                let name = self
-                    .path_stack
-                    .last()
-                    .map(|(seg, _, _)| *seg)
-                    .or_else(|| self.current_path.last_step().map(|s| s.raw_target()))
-                    .unwrap_or("element");
-                let msg = alloc::format!(
-                    "Unparse Error: failed check {name} ({raw_val}) facet minInclusive ({min})"
-                );
-                return Err(DFDLError::new(DFDLErrorKind::Unparse, &msg));
-            }
-        }
+        // Enforce XSD `maxInclusive` and `minInclusive` facets declared on `prefixLengthType`.
+        let elem_name = self
+            .path_stack
+            .last()
+            .map(|(seg, _, _)| *seg)
+            .or_else(|| self.current_path.last_step().map(|s| s.raw_target()))
+            .unwrap_or("element");
+        dfdl_kernel::shared::framing::check_prefix_length_facets(
+            i128::from(raw_val),
+            desc,
+            elem_name,
+            DFDLErrorKind::Unparse,
+        )?;
         // All bounds and self-inclusion fixed points satisfied.
         Ok(raw_val)
     }

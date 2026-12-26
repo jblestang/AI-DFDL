@@ -861,7 +861,7 @@ impl VariableMap {
     ///
     /// # Errors
     ///
-    /// Returns a `DFDLError` (`SchemaDefinition` with `DFDLErrorCode::UndefinedVariable`) if
+    /// Returns a `DFDLError` (`SchemaDefinition` with `SdeKind::UndefinedVariable`) if
     /// `slot` is out of bounds, or `SchemaDefinition` on coercion or state-transition errors.
     ///
     /// # Normative References
@@ -881,7 +881,7 @@ impl VariableMap {
         else {
             let msg = format!("Schema Definition Error: Invalid variable slot {}", slot.0);
             return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg)
-                .with_code(crate::error::DFDLErrorCode::UndefinedVariable));
+                .with_sde_kind(crate::error::SdeKind::UndefinedVariable));
         };
         self.set_variable_at_index(var_idx, &local, value, is_parsing)
     }
@@ -1196,7 +1196,7 @@ impl VariableMap {
     ///
     /// # Errors
     ///
-    /// Returns `DFDLError` (`SchemaDefinition` with `DFDLErrorCode::UndefinedVariable`) if `slot`
+    /// Returns `DFDLError` (`SchemaDefinition` with `SdeKind::UndefinedVariable`) if `slot`
     /// is out of bounds, or `SchemaDefinition` if `default_value` fails coercion.
     ///
     /// # Normative References
@@ -1218,7 +1218,7 @@ impl VariableMap {
                 slot.0
             );
             return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg)
-                .with_code(crate::error::DFDLErrorCode::UndefinedVariable));
+                .with_sde_kind(crate::error::SdeKind::UndefinedVariable));
         };
         self.new_variable_instance_at(var_idx, &local, default_value)
     }
@@ -1568,7 +1568,7 @@ impl VariableMap {
                 DFDLErrorKind::SchemaDefinition,
                 &format!("Undefined DFDL variable: '${}'", local),
             )
-            .with_code(crate::error::DFDLErrorCode::UndefinedVariable)
+            .with_sde_kind(crate::error::SdeKind::UndefinedVariable)
         })?;
         // Enforce parseOnly / unparseOnly read access constraints.
         if is_parsing && var.direction == VariableDirection::UnparseOnly {
@@ -1693,7 +1693,7 @@ impl VariableMap {
             // Report undefined variable with explicit error code for expression diagnostics.
             let msg = format!("Undefined DFDL variable: '${}'", clean_local);
             Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg)
-                .with_code(crate::error::DFDLErrorCode::UndefinedVariable))
+                .with_sde_kind(crate::error::SdeKind::UndefinedVariable))
         }
     }
 
@@ -1731,7 +1731,7 @@ impl VariableMap {
         } else {
             let msg = format!("Undefined DFDL variable: '${}'", local);
             Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg)
-                .with_code(crate::error::DFDLErrorCode::UndefinedVariable))
+                .with_sde_kind(crate::error::SdeKind::UndefinedVariable))
         }
     }
 
@@ -1767,7 +1767,7 @@ impl VariableMap {
             // Out-of-bounds slot returns UndefinedVariable schema definition error.
             let msg = format!("Undefined DFDL variable slot: {}", slot.0);
             Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg)
-                .with_code(crate::error::DFDLErrorCode::UndefinedVariable))
+                .with_sde_kind(crate::error::SdeKind::UndefinedVariable))
         }
     }
 
@@ -2408,26 +2408,26 @@ mod tests {
         // Act & Assert: out-of-range slot returns UndefinedVariable error across all slot APIs.
         let bad_slot = VarSlot(9999);
         assert!(map.get_var_by_slot(bad_slot).is_none());
-        // Verify validated read rejects invalid slot with UndefinedVariable error code.
+        // Verify validated read rejects invalid slot with UndefinedVariable subtype.
         assert_eq!(
             map.get_variable_validated_slot(bad_slot, true)
                 .unwrap_err()
-                .code,
-            Some(crate::error::DFDLErrorCode::UndefinedVariable)
+                .sde_kind(),
+            Some(crate::error::SdeKind::UndefinedVariable)
         );
-        // Verify validated set rejects invalid slot with UndefinedVariable error code.
+        // Verify validated set rejects invalid slot with UndefinedVariable subtype.
         assert_eq!(
             map.set_variable_validated_slot(bad_slot, DfdlValue::Int(1), true)
                 .unwrap_err()
-                .code,
-            Some(crate::error::DFDLErrorCode::UndefinedVariable)
+                .sde_kind(),
+            Some(crate::error::SdeKind::UndefinedVariable)
         );
-        // Verify new_variable_instance_slot rejects invalid slot with UndefinedVariable error code.
+        // Verify new_variable_instance_slot rejects invalid slot with UndefinedVariable subtype.
         assert_eq!(
             map.new_variable_instance_slot(bad_slot, None)
                 .unwrap_err()
-                .code,
-            Some(crate::error::DFDLErrorCode::UndefinedVariable)
+                .sde_kind(),
+            Some(crate::error::SdeKind::UndefinedVariable)
         );
     }
 

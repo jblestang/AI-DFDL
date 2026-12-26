@@ -17,11 +17,11 @@ pub mod entities;
 pub mod entity_parser;
 pub mod keys;
 pub mod parsers;
+pub mod syntax;
 
 pub use entities::{
-    decode_dfdl_character_entities, decode_pad_character, decode_tdml_dfdl_entities,
-    encode_dfdl_character_entities, has_dfdl_entities, parse_raw_byte_entity,
-    validate_decode_dfdl_entities,
+    decode_dfdl_character_entities, decode_pad_character, encode_dfdl_character_entities,
+    has_dfdl_entities, parse_raw_byte_entity, validate_decode_dfdl_entities,
 };
 pub use keys::{
     DefinedProperties, NsEnvId, PropertyBinding, PropertyKey, PropertyKeyName, PropertyNamespace,
@@ -30,3 +30,4 @@ pub use parsers::{
     parse_byte_order, validate_literal_character_nil_value, validate_logical_value_nil_value,
     validate_text_standard_distinctness, TextStandardDistinctness,
 };
+pub use syntax::PropertySyntax;

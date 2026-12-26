@@ -596,7 +596,8 @@ pub fn resolve_path(path: &InfosetPath, ctx: &ExprContext) -> DFDLResult<DfdlVal
             "No Infoset document provided for path resolution: '{}'",
             path
         );
-        return Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg));
+        return Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg)
+            .with_processing_kind(dfdl_types::error::ProcessingKind::MissingNode));
     }
 
     // Fast path: direct self `.` resolution in active InfosetBuilder (never bypass for sibling names).
@@ -645,9 +646,7 @@ pub fn resolve_path(path: &InfosetPath, ctx: &ExprContext) -> DFDLResult<DfdlVal
 
     // Detect self-references via syntactic `.`, normalized path equality (e.g. `../x`),
     // or QName/occurs equivalence (e.g. `x[1]` when `current_path` is `x` at `occurs_index == 1`).
-    let is_self_ref = path.is_self_only()
-        || norm == *ctx.current_path
-        || paths_refer_to_same_node(&norm, ctx.current_path, ctx);
+    let is_self_ref = is_self_reference(path.is_self_only(), &norm, ctx);
 
     let target_elem = match ctx.find_element_with_policy_checked(
         &norm,
@@ -664,7 +663,7 @@ pub fn resolve_path(path: &InfosetPath, ctx: &ExprContext) -> DFDLResult<DfdlVal
                     elem_name
                 );
                 return Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg)
-                    .with_code(dfdl_types::error::DFDLErrorCode::NodeHasNoValue)
+                    .with_processing_kind(dfdl_types::error::ProcessingKind::NodeHasNoValue)
                     .into_suspension_retryable());
             }
             // During unparsing, missing nodes may still be backed by an OVC schema expression.
@@ -695,7 +694,7 @@ pub fn resolve_path(path: &InfosetPath, ctx: &ExprContext) -> DFDLResult<DfdlVal
             );
             // Retryable suspension lets forward references succeed once later elements unparse.
             return Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg)
-                .with_code(dfdl_types::error::DFDLErrorCode::MissingNode)
+                .with_processing_kind(dfdl_types::error::ProcessingKind::MissingNode)
                 .into_suspension_retryable());
         }
     };
@@ -710,11 +709,7 @@ pub fn resolve_path(path: &InfosetPath, ctx: &ExprContext) -> DFDLResult<DfdlVal
                 if let DfdlValue::String(s) = val {
                     if let Some(sch) = ctx.schema {
                         // Resolve element's semantic term by path first, falling back to local name.
-                        let clean_target = norm.last_step().map(|st| st.local_name()).unwrap_or("");
-                        let term_opt = sch.find_term_by_path(&norm).or_else(|| {
-                            sch.find_term_by_name(clean_target)
-                                .and_then(|id| sch.semantic_term(id))
-                        });
+                        let term_opt = sch.find_term_by_path_or_local_name(&norm);
                         if let Some(term) = term_opt {
                             if let Some(st) = term.simple_type() {
                                 // Promote lexical strings to typed calendar `DfdlValue` variants
@@ -759,53 +754,25 @@ pub fn resolve_path(path: &InfosetPath, ctx: &ExprContext) -> DFDLResult<DfdlVal
                     elem_name
                 );
                 return Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg)
-                    .with_code(dfdl_types::error::DFDLErrorCode::NotSimpleValue));
+                    .with_processing_kind(dfdl_types::error::ProcessingKind::NotSimpleValue));
             }
             // Empty simple elements are only valid values for xs:string and xs:hexBinary.
-            match ctx.schema.and_then(|s| s.find_term_by_path(&norm)) {
-                Some(t) => match t.kind {
-                    // Complex schema term with 0 parsed children still cannot yield a simple value.
-                    dfdl_sir::semantic::SemanticTermKind::ComplexElement { .. } => {
-                        let elem_name = norm.last_step().map(|s| s.raw_target()).unwrap_or("");
-                        let msg = alloc::format!(
-                            "Expression Evaluation Error: Complex element '{}' does not have a simple value",
-                            elem_name
-                        );
-                        Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg)
-                            .with_code(dfdl_types::error::DFDLErrorCode::NotSimpleValue))
-                    }
-                    dfdl_sir::semantic::SemanticTermKind::SimpleElement { simple_type, .. } => {
-                        match simple_type {
-                            // Empty hexBinary yields 0 bytes; empty string yields `""`.
-                            dfdl_infoset::DfdlSimpleType::HexBinary => {
-                                Ok(DfdlValue::HexBinary(alloc::vec![]))
-                            }
-                            dfdl_infoset::DfdlSimpleType::String => {
-                                Ok(DfdlValue::String(String::new()))
-                            }
-                            // Empty numeric, boolean, or calendar elements have no logical value.
-                            _ => {
-                                let elem_name =
-                                    norm.last_step().map(|s| s.raw_target()).unwrap_or("");
-                                let msg = alloc::format!(
-                                "Expression Evaluation Error: Empty non-string element '{}' has no value",
-                                elem_name
-                            );
-                                Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg))
-                            }
-                        }
-                    }
-                    // Non-element terms default to empty string.
-                    _ => Ok(DfdlValue::String(String::new())),
-                },
-                // Without schema metadata, treat empty leaf element as an empty string.
-                None => Ok(DfdlValue::String(String::new())),
+            match resolve_empty_element_value(&norm, ctx)? {
+                Some(v) => Ok(v),
+                None => {
+                    let elem_name = norm.last_step().map(|s| s.raw_target()).unwrap_or("");
+                    let msg = alloc::format!(
+                        "Expression Evaluation Error: Complex element '{}' does not have a simple value",
+                        elem_name
+                    );
+                    Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg)
+                        .with_processing_kind(dfdl_types::error::ProcessingKind::NotSimpleValue))
+                }
             }
         }
-        ElementState::NoValue | ElementState::Absent => {
-            // Unpopulated node: self or ancestor references are non-retryable circular errors;
-            // forward/sibling references try OVC and otherwise suspend for retry.
-            // Checking circularity first prevents infinite unparser suspend/resume loops.
+        ElementState::NoValue | ElementState::Absent | ElementState::Nil => {
+            // Unpopulated or nilled node: check circularity first, then OVC fallback, then complex check.
+            let is_nil = matches!(target_elem.state, ElementState::Nil);
             let elem_name = norm.last_step().map(|s| s.raw_target()).unwrap_or("");
             if is_self_ref || is_ancestor_path(&norm, ctx.current_path, ctx) {
                 let msg = alloc::format!(
@@ -814,9 +781,9 @@ pub fn resolve_path(path: &InfosetPath, ctx: &ExprContext) -> DFDLResult<DfdlVal
                     elem_name
                 );
                 return Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg)
-                    .with_code(dfdl_types::error::DFDLErrorCode::CircularReference));
+                    .with_sde_kind(dfdl_types::error::SdeKind::CircularReference));
             }
-            // During unparsing, an unpopulated node may still resolve via `dfdl:outputValueCalc`.
+            // During unparsing, an unpopulated or nilled node may still resolve via `dfdl:outputValueCalc`.
             if let Some(val) = eval_ovc_for_path(ctx, &norm) {
                 return Ok(val);
             }
@@ -827,49 +794,85 @@ pub fn resolve_path(path: &InfosetPath, ctx: &ExprContext) -> DFDLResult<DfdlVal
                     elem_name
                 );
                 return Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg)
-                    .with_code(dfdl_types::error::DFDLErrorCode::NotSimpleValue));
+                    .with_processing_kind(dfdl_types::error::ProcessingKind::NotSimpleValue));
             }
-            // Mark retryable so the unparser can suspend until the forward sibling is populated.
+            // Confirmed `Nil` will not later gain a value; `NoValue`/`Absent` suspend for retry.
             let msg = alloc::format!(
                 "Expression Evaluation Error: Element '{}' does not have a value",
                 elem_name
             );
-            Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg)
-                .with_code(dfdl_types::error::DFDLErrorCode::NodeHasNoValue)
-                .into_suspension_retryable())
+            let err = DFDLError::new(DFDLErrorKind::ExpressionError, &msg)
+                .with_processing_kind(dfdl_types::error::ProcessingKind::NodeHasNoValue);
+            Err(if is_nil {
+                err
+            } else {
+                err.into_suspension_retryable()
+            })
         }
-        ElementState::Nil => {
-            // Nilled element has no scalar value (unless supplied by OVC); never suspension-retryable.
-            let elem_name = norm.last_step().map(|s| s.raw_target()).unwrap_or("");
-            if is_self_ref || is_ancestor_path(&norm, ctx.current_path, ctx) {
-                let msg = alloc::format!(
-                    "Expression Evaluation Error: Circular reference: element '{}' refers to itself or an enclosing ancestor '{}'",
-                    ctx.current_path.last_step().map(|s| s.local_name()).unwrap_or(""),
-                    elem_name
-                );
-                return Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg)
-                    .with_code(dfdl_types::error::DFDLErrorCode::CircularReference));
-            }
-            // Check OVC fallback even on nilled placeholders during unparsing.
-            if let Some(val) = eval_ovc_for_path(ctx, &norm) {
-                return Ok(val);
-            }
-            // Complex nilled element with children reports `NotSimpleValue`.
-            if !target_elem.children.is_empty() {
-                let msg = alloc::format!(
-                    "Expression Evaluation Error: Complex element '{}' does not have a simple value",
-                    elem_name
-                );
-                return Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg)
-                    .with_code(dfdl_types::error::DFDLErrorCode::NotSimpleValue));
-            }
-            // A confirmed `Nil` simple element will not later gain a value, so do not mark retryable.
-            let msg = alloc::format!(
-                "Expression Evaluation Error: Element '{}' does not have a value",
-                elem_name
-            );
-            Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg)
-                .with_code(dfdl_types::error::DFDLErrorCode::NodeHasNoValue))
+    }
+}
+
+/// Normalizes `path` via [`normalize_infoset_path`], propagating `SchemaDefinition` and
+/// suspension-retryable errors while falling back to syntactic normalization otherwise.
+#[inline]
+pub(crate) fn normalize_path_lenient(
+    path: &InfosetPath,
+    ctx: &ExprContext<'_>,
+) -> DFDLResult<InfosetPath> {
+    match normalize_infoset_path(path, ctx, ctx.doc) {
+        Ok(n) => Ok(n),
+        Err(e) if e.kind == DFDLErrorKind::SchemaDefinition || e.is_suspension_retryable() => {
+            Err(e)
         }
+        Err(_) => Ok(path.normalized_against(ctx.current_path)),
+    }
+}
+
+/// Returns `true` when `norm` targets the current evaluation context node `.`.
+#[inline]
+pub(crate) fn is_self_reference(
+    is_self_only: bool,
+    norm: &InfosetPath,
+    ctx: &ExprContext<'_>,
+) -> bool {
+    is_self_only || *norm == *ctx.current_path || paths_refer_to_same_node(norm, ctx.current_path, ctx)
+}
+
+/// Computes the logical value of an `ElementState::Empty` leaf element.
+///
+/// Returns `Ok(Some(value))` for `xs:string`, `xs:hexBinary`, non-element terms, or schema-less
+/// contexts; `Ok(None)` for complex elements (caller emits `NotSimpleValue`); and
+/// `Err(NodeHasNoValue)` for non-string/non-hexBinary simple types.
+pub(crate) fn resolve_empty_element_value(
+    norm: &InfosetPath,
+    ctx: &ExprContext<'_>,
+) -> DFDLResult<Option<DfdlValue>> {
+    match ctx.schema.and_then(|s| s.find_term_by_path(norm)) {
+        Some(t) => match t.kind {
+            dfdl_sir::semantic::SemanticTermKind::ComplexElement { .. } => Ok(None),
+            dfdl_sir::semantic::SemanticTermKind::SimpleElement { simple_type, .. } => {
+                match simple_type {
+                    dfdl_infoset::DfdlSimpleType::HexBinary => {
+                        Ok(Some(DfdlValue::HexBinary(alloc::vec![])))
+                    }
+                    dfdl_infoset::DfdlSimpleType::String => {
+                        Ok(Some(DfdlValue::String(String::new())))
+                    }
+                    _ => {
+                        let elem_name = norm.last_step().map(|s| s.raw_target()).unwrap_or("");
+                        let msg = alloc::format!(
+                            "Expression Evaluation Error: Empty non-string element '{}' has no value",
+                            elem_name
+                        );
+                        Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg)
+                            .with_processing_kind(
+                                dfdl_types::error::ProcessingKind::NodeHasNoValue,
+                            ))
+                    }
+                }
+            }
+            _ => Ok(Some(DfdlValue::String(String::new()))),
+        },
+        None => Ok(Some(DfdlValue::String(String::new()))),
     }
 }

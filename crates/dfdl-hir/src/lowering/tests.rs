@@ -8529,7 +8529,7 @@ fn test_pr5_validation_and_text_format_compaction() {
     // Populate out-of-line text number extras: ICU pattern, lenient compiled AST, zero literal.
     props.text_number_extras_mut().text_number_pattern = Some(alloc::string::String::from("#,##0"));
     props.text_number_extras_mut().compiled_number_pattern =
-        Some(crate::ir::CompiledNumberPattern::parse_lenient("#,##0"));
+        Some(dfdl_kernel::shared::numbers::parse_number_pattern_lenient("#,##0"));
     props.text_number_extras_mut().text_standard_zero_rep =
         Some(alloc::string::String::from("ZERO"));
 
@@ -10334,4 +10334,543 @@ fn test_gap6_nested_choice_table_indices() {
             }
         }
     }
+}
+
+/// Verifies Gaps A–E SIR lowerings:
+/// - `AlignedScalarOp::AsciiPadRight` / `AsciiTrimOnly` (`size_of == 4`, `FusedAlignedOp == 16`)
+/// - `classify_aligned_simple_term` (including 12h/24h BCD via `bcd_layout`)
+/// - `LoweredValidationConstraints::{typed_range, typed_enum}` (int/f32/f64/bool/hex/string)
+/// - `CompiledStaticDelimiter::{unparse_pieces, static_ascii_literal_bytes}`
+/// - `NilPlan::static_nil_tokens`
+/// - `ExtendedFramingPlan::prefix_compiled_number_pattern`
+/// - `LoweredAssert::is_dot_pattern`
+#[test]
+fn test_sir_lowering_gaps_a_to_e() {
+    use dfdl_core::encoding::EncodingKind;
+    use dfdl_io::io::traits::BitOrder;
+    use dfdl_sir::common::{DelimToken, PrefixLengthDescriptor, UnparseDelimPiece};
+    use dfdl_sir::semantic::bytecode::{
+        classify_aligned_simple_term, static_ascii_initiator_bytes, FusedAlignedOp,
+    };
+    use dfdl_sir::semantic::framing::CompiledStaticDelimiter;
+    use dfdl_sir::semantic::sequence::AlignedScalarOp;
+    use dfdl_sir::semantic::LoweredFacetConst;
+    use dfdl_sir::types::{
+        AlignmentKind, AlignmentUnits, BinaryCalendarRep, LengthKind, LengthUnits, NilKind,
+        OccursCountKind, SequenceKind, TestKind, TextJustification, TextPadKind, TextTrimKind,
+    };
+
+    // Layout size locks for compact fused ops.
+    assert_eq!(core::mem::size_of::<AlignedScalarOp>(), 4);
+    assert_eq!(core::mem::size_of::<FusedAlignedOp>(), 16);
+
+    // 1. Gap A: AsciiPadRight (no trim, pad='X') & AsciiTrimOnly (trim=' ', no pad).
+    let ascii_props = |trim: TextTrimKind, pad: TextPadKind, pad_ch: &str| ResolvedProperties {
+        representation: Representation::Text,
+        encoding: EncodingKind::Ascii,
+        encoding_prop: DfdlProp::Constant(EncodingKind::Ascii),
+        length_kind: LengthKind::Explicit,
+        length: Some(8),
+        length_prop: Some(DfdlProp::Constant(8)),
+        length_units: LengthUnits::Bytes,
+        text_trim_kind: trim,
+        text_pad_kind: pad,
+        text_string_justification: TextJustification::Left,
+        text_pad_char: String::from(pad_ch),
+        alignment: 1,
+        alignment_kind: AlignmentKind::Automatic,
+        alignment_units: AlignmentUnits::Bits,
+        bit_order: BitOrder::MostSignificantBitFirst,
+        occurs_count_kind: OccursCountKind::Implicit,
+        ..Default::default()
+    };
+    let e_pad = simple_elem_term(
+        1,
+        "pad_only",
+        DfdlSimpleType::String,
+        1,
+        Some(1),
+        false,
+        ascii_props(TextTrimKind::None, TextPadKind::PadChar, "X"),
+    );
+    let e_trim = simple_elem_term(
+        0,
+        "trim_only",
+        DfdlSimpleType::String,
+        1,
+        Some(1),
+        false,
+        ascii_props(TextTrimKind::PadChar, TextPadKind::None, " "),
+    );
+    let seq = CompiledTerm {
+        id: NodeId(0),
+        name: QName::local("s"),
+        kind: TermKind::Sequence(CompiledSequence {
+            members: alloc::vec![NodeId(1)],
+        }),
+        properties: alloc::sync::Arc::new(ResolvedProperties {
+            sequence_kind: SequenceKind::Ordered,
+            alignment_kind: AlignmentKind::Automatic,
+            alignment: 1,
+            alignment_units: AlignmentUnits::Bits,
+            bit_order: BitOrder::MostSignificantBitFirst,
+            ..Default::default()
+        }),
+    };
+    let sem = super::lower_terms(&[seq, e_pad]);
+    let fb = sem
+        .sequence_plan(NodeId(0))
+        .unwrap()
+        .fixed_binary
+        .as_ref()
+        .unwrap();
+    assert_eq!(
+        fb.aligned_ops[0].op,
+        AlignedScalarOp::AsciiPadRight {
+            pad: b'X',
+            replace_invalid: true,
+        }
+    );
+    // `AsciiTrimOnly` classifies cleanly for standalone elements via `classify_aligned_simple_term`.
+    let sem_trim = super::lower_terms(&[e_trim]);
+    assert_eq!(
+        classify_aligned_simple_term(&sem_trim, NodeId(0)),
+        Some((
+            AlignedScalarOp::AsciiTrimOnly {
+                trim_pad: b' ',
+                replace_invalid: true,
+            },
+            8
+        ))
+    );
+
+    // 2. Gap B: `classify_aligned_simple_term` (incl. 12h & 24h BCD via `bcd_layout`).
+    let bcd_time = |id: u32, pat: &str| {
+        let mut p = ResolvedProperties {
+            representation: Representation::Binary,
+            length_kind: LengthKind::Explicit,
+            length: Some(3),
+            length_prop: Some(DfdlProp::Constant(3)),
+            length_units: LengthUnits::Bytes,
+            alignment: 1,
+            alignment_kind: AlignmentKind::Automatic,
+            alignment_units: AlignmentUnits::Bits,
+            bit_order: BitOrder::MostSignificantBitFirst,
+            occurs_count_kind: OccursCountKind::Implicit,
+            ..Default::default()
+        };
+        let cal = p.calendar_mut();
+        cal.binary_calendar_rep = BinaryCalendarRep::Bcd;
+        cal.calendar_pattern_kind_explicit = true;
+        cal.calendar_pattern_prop = Some(DfdlProp::Constant(String::from(pat)));
+        p.byte_order = ByteOrder::BigEndian;
+        simple_elem_term(id, "t", DfdlSimpleType::Time, 1, Some(1), false, p)
+    };
+    let sem_bcd = super::lower_terms(&[bcd_time(0, "HHmmss"), bcd_time(1, "hhmmss")]);
+    assert_eq!(
+        classify_aligned_simple_term(&sem_bcd, NodeId(0)),
+        Some((AlignedScalarOp::BcdTimeHms { hour12: false }, 3))
+    );
+    assert_eq!(
+        classify_aligned_simple_term(&sem_bcd, NodeId(1)),
+        Some((AlignedScalarOp::BcdTimeHms { hour12: true }, 3))
+    );
+
+    // 3. Gap C: Pre-parsed `typed_range` & `typed_enum` on `LoweredValidationConstraints`.
+    let make_facet_elem = |id: u32, st: DfdlSimpleType, f: crate::ir::SimpleTypeFacets| {
+        let p = ResolvedProperties {
+            facets: f,
+            ..Default::default()
+        };
+        simple_elem_term(id, "f", st, 1, Some(1), false, p)
+    };
+    let f_int = crate::ir::SimpleTypeFacets {
+        min_inclusive: Some(String::from("-10")),
+        max_exclusive: Some(String::from("100")),
+        enumeration: alloc::vec![String::from("1"), String::from("42")],
+        ..Default::default()
+    };
+    let f_f32 = crate::ir::SimpleTypeFacets {
+        min_inclusive: Some(String::from("0.1")),
+        enumeration: alloc::vec![String::from("0.1")],
+        ..Default::default()
+    };
+    let f_f64 = crate::ir::SimpleTypeFacets {
+        max_inclusive: Some(String::from("3.5")),
+        ..Default::default()
+    };
+    let f_bool = crate::ir::SimpleTypeFacets {
+        enumeration: alloc::vec![String::from("true"), String::from("0")],
+        ..Default::default()
+    };
+    let f_hex = crate::ir::SimpleTypeFacets {
+        enumeration: alloc::vec![String::from("0A1b")],
+        ..Default::default()
+    };
+    let f_str = crate::ir::SimpleTypeFacets {
+        enumeration: alloc::vec![String::from("S"), String::from("W")],
+        ..Default::default()
+    };
+
+    let sem_f = super::lower_terms(&[
+        make_facet_elem(0, DfdlSimpleType::Int, f_int),
+        make_facet_elem(1, DfdlSimpleType::Float, f_f32),
+        make_facet_elem(2, DfdlSimpleType::Double, f_f64),
+        make_facet_elem(3, DfdlSimpleType::Boolean, f_bool),
+        make_facet_elem(4, DfdlSimpleType::HexBinary, f_hex),
+        make_facet_elem(5, DfdlSimpleType::String, f_str),
+    ]);
+    let tf_of = |id: u32| {
+        sem_f
+            .validation_plan(NodeId(id))
+            .unwrap()
+            .constraints
+            .as_deref()
+            .unwrap()
+            .typed_facets
+            .as_deref()
+            .unwrap()
+    };
+    let tf0 = tf_of(0);
+    assert_eq!(tf0.range.unwrap().min_i128_inc, Some(-10));
+    assert_eq!(tf0.range.unwrap().max_i128_exc, Some(100));
+    assert_eq!(
+        tf0.enumeration.as_deref(),
+        Some(&[LoweredFacetConst::Int(1), LoweredFacetConst::Int(42)][..])
+    );
+    let tf1 = tf_of(1);
+    // IEEE-754 f32 precision preserved (`0.1f32 as f64 != 0.1f64`).
+    assert_eq!(tf1.range.unwrap().min_f64_inc, Some(f64::from(0.1_f32)));
+    assert_eq!(
+        tf1.enumeration.as_deref(),
+        Some(&[LoweredFacetConst::Float(f64::from(0.1_f32))][..])
+    );
+    assert_eq!(tf_of(2).range.unwrap().max_f64_inc, Some(3.5));
+    assert_eq!(
+        tf_of(3).enumeration.as_deref(),
+        Some(
+            &[
+                LoweredFacetConst::Bool(true),
+                LoweredFacetConst::Bool(false)
+            ][..]
+        )
+    );
+    assert_eq!(
+        tf_of(4).enumeration.as_deref(),
+        Some(&[LoweredFacetConst::Bytes(Box::from(&[0x0A, 0x1B][..]))][..])
+    );
+    assert_eq!(
+        tf_of(5).enumeration.as_deref(),
+        Some(
+            &[
+                LoweredFacetConst::Text(Box::from(&b"S"[..])),
+                LoweredFacetConst::Text(Box::from(&b"W"[..])),
+            ][..]
+        )
+    );
+
+    // 4. Gap D: `CompiledStaticDelimiter::{unparse_pieces, static_ascii_literal_bytes}`,
+    //    `static_ascii_initiator_bytes`, and `NilPlan::static_nil_tokens`.
+    let raw_sd = CompiledStaticDelimiter::compile("A%#r0A;");
+    assert_eq!(
+        raw_sd.unparse_pieces.as_deref(),
+        Some(
+            &[
+                UnparseDelimPiece::Text(String::from("A")),
+                UnparseDelimPiece::RawByte(0x0A),
+            ][..]
+        )
+    );
+    assert_eq!(raw_sd.static_ascii_literal_bytes(), None);
+    let lit_sd = CompiledStaticDelimiter::compile("HDR");
+    assert_eq!(lit_sd.static_ascii_literal_bytes(), Some(&b"HDR"[..]));
+    assert!(lit_sd.unparse_pieces.is_none());
+
+    let mut init_p = ResolvedProperties {
+        encoding: EncodingKind::Ascii,
+        initiator_prop: Some(DfdlProp::Constant(String::from("T"))),
+        ..Default::default()
+    };
+    init_p.nil_kind = NilKind::LiteralValue;
+    init_p.nil_value_prop = Some(DfdlProp::Constant(String::from("%#r00; -")));
+    init_p.prefix_length_type = Some(Box::new(PrefixLengthDescriptor {
+        text_number_pattern: Some(String::from("000")),
+        ..Default::default()
+    }));
+    init_p.asserts.push(crate::ir::CompiledAssert {
+        test_kind: TestKind::Pattern,
+        test_expr: String::from("."),
+        test_ast: None,
+        compiled_regex: None,
+        failure_type: dfdl_sir::types::FailureType::ProcessingError,
+        message: None,
+    });
+    init_p.asserts.push(crate::ir::CompiledAssert {
+        test_kind: TestKind::Pattern,
+        test_expr: String::from("[A-Z]+"),
+        test_ast: None,
+        compiled_regex: None,
+        failure_type: dfdl_sir::types::FailureType::ProcessingError,
+        message: None,
+    });
+    let sem_d = super::lower_terms(&[simple_elem_term(
+        0,
+        "d",
+        DfdlSimpleType::String,
+        1,
+        Some(1),
+        true,
+        init_p,
+    )]);
+    assert_eq!(
+        static_ascii_initiator_bytes(&sem_d, NodeId(0)),
+        Some(&b"T"[..])
+    );
+    let np = sem_d
+        .semantic_term(NodeId(0))
+        .unwrap()
+        .nil_plan(&sem_d)
+        .unwrap();
+    assert_eq!(np.static_nil_tokens.len(), 2);
+    assert_eq!(
+        np.static_nil_tokens[0].as_ref(),
+        &[DelimToken::RawByte(0x00)]
+    );
+    assert_eq!(
+        np.static_nil_tokens[1].as_ref(),
+        &[DelimToken::Literal(alloc::vec![b'-'])]
+    );
+    // 5. Gap E: `ExtendedFramingPlan::prefix_compiled_number_pattern` & `LoweredAssert::is_dot_pattern`.
+    let ef = sem_d
+        .semantic_term(NodeId(0))
+        .unwrap()
+        .extended_framing(&sem_d)
+        .unwrap();
+    assert_eq!(
+        ef.prefix_compiled_number_pattern
+            .as_deref()
+            .map(|p| p.raw.as_str()),
+        Some("000")
+    );
+    let asserts = sem_d
+        .statement_plan(NodeId(0))
+        .unwrap()
+        .asserts
+        .as_deref()
+        .unwrap();
+    assert!(asserts[0].is_dot_pattern);
+    assert!(!asserts[1].is_dot_pattern);
+}
+
+#[test]
+fn test_sir_lowering_wave2_fixes_1_to_13() {
+    use dfdl_core::io::traits::BitOrder;
+    use dfdl_sir::common::{DecodedEscapeChars, StaticEscapeChar};
+    use dfdl_sir::semantic::static_layout::{
+        apply_static_alignment, check_static_bit_order_change, StaticAlignmentError,
+    };
+    use dfdl_sir::semantic::{
+        CompiledBinaryEpoch, CompiledStaticDelimiter, OutputNewLine, StaticSdeSlot,
+    };
+    use dfdl_sir::types::{
+        AlignmentKind, AlignmentUnits, BinaryCalendarRep, LengthKind, LengthUnits, Representation,
+        TextPadKind, TextTrimKind,
+    };
+
+    // #4 CompiledBinaryEpoch: valid UTC/offset epochs parse cleanly; invalid/IANA defer to runtime.
+    let ep_utc = CompiledBinaryEpoch::parse("1970-01-01T00:00:00+00:00").unwrap();
+    assert!(ep_utc.has_tz);
+    assert_eq!(ep_utc.tz_offset_ms, 0);
+    assert_eq!(ep_utc.tz_slice("1970-01-01T00:00:00+00:00"), "+00:00");
+    let ep_nz = CompiledBinaryEpoch::parse("2000-01-01T00:00:00").unwrap();
+    assert!(!ep_nz.has_tz);
+    assert_eq!(ep_nz.tz_slice("2000-01-01T00:00:00"), "");
+    assert!(CompiledBinaryEpoch::parse("not-a-date").is_none());
+    assert!(CompiledBinaryEpoch::parse("2000-01-01T00:00:00Europe/Zurich").is_none());
+
+    // #7 OutputNewLine: valid static literals map to enum; disallowed/invalid return None.
+    assert_eq!(OutputNewLine::try_from_raw("%LF;"), Some(OutputNewLine::Lf));
+    assert_eq!(
+        OutputNewLine::try_from_raw("%CR;%LF;"),
+        Some(OutputNewLine::CrLf)
+    );
+    assert_eq!(OutputNewLine::try_from_raw("%CR;"), Some(OutputNewLine::Cr));
+    assert_eq!(
+        OutputNewLine::try_from_raw("%NEL;"),
+        Some(OutputNewLine::Nel)
+    );
+    assert_eq!(OutputNewLine::try_from_raw("%LS;"), Some(OutputNewLine::Ls));
+    assert_eq!(OutputNewLine::try_from_raw("%NL;"), None);
+    assert_eq!(OutputNewLine::try_from_raw("INVALID"), None);
+
+    // #9 DecodedEscapeChars: static single char vs empty vs expression/unresolved.
+    let esc = dfdl_sir::common::CompiledEscapeScheme {
+        escape_character: Some(String::from("\\")),
+        escape_escape_character: Some(String::from("")),
+        ..Default::default()
+    };
+    let dec = DecodedEscapeChars::from_scheme(&esc);
+    assert_eq!(dec.escape_char, StaticEscapeChar::Char('\\'));
+    assert_eq!(dec.escape_escape_char, StaticEscapeChar::Empty);
+
+    // #10 CompiledStaticDelimiter::parse_tokens pre-tokenizes alternatives.
+    let sd = CompiledStaticDelimiter::compile(", ;");
+    assert_eq!(sd.parse_tokens.len(), 2);
+
+    // #3, #5, #6, #7, #8, #10 lowered on a single term through `super::lower_terms`.
+    let mut p = ResolvedProperties {
+        representation: Representation::Text,
+        length_kind: LengthKind::Explicit,
+        length_units: LengthUnits::Characters,
+        text_pad_kind: TextPadKind::None,
+        text_trim_kind: TextTrimKind::None,
+        ..Default::default()
+    };
+    let b = p.boolean_mut();
+    b.text_boolean_true_rep_prop = Some(DfdlProp::Constant(String::from("Y T")));
+    b.text_boolean_false_rep_prop = Some(DfdlProp::Constant(String::from("N F")));
+    p.text_number_extras_mut().text_standard_zero_rep = Some(String::from("0 %ES;"));
+    p.ext_mut().output_new_line_prop = Some(DfdlProp::Constant(String::from("%CR;%LF;")));
+    p.ext_mut().occurs_stop_value = Some(String::from("END %ES;"));
+    let sem_t = super::lower_terms(&[simple_elem_term(
+        0,
+        "t",
+        DfdlSimpleType::Boolean,
+        1,
+        Some(1),
+        false,
+        p,
+    )]);
+    let term_t = sem_t.semantic_term(NodeId(0)).unwrap();
+    let tf = term_t.text_format(&sem_t).unwrap();
+    let extras = tf.compiled_extras.as_deref().unwrap();
+    let breps = extras.static_boolean_reps.as_ref().unwrap();
+    assert_eq!(breps.true_tokens.len(), 2);
+    assert_eq!(breps.false_tokens.len(), 2);
+    assert!(breps.requires_equal_length);
+    assert!(extras.static_text_standard_distinct_ok);
+    assert_eq!(extras.static_zero_reps.as_deref().unwrap().len(), 2);
+    assert_eq!(extras.static_zero_first_alt.as_deref(), Some("0"));
+    let ef = term_t.extended_framing(&sem_t).unwrap();
+    assert_eq!(ef.static_output_new_line, Some(OutputNewLine::CrLf));
+    let csv = ef.compiled_stop_values.as_deref().unwrap();
+    assert!(csv.allows_es);
+    assert_eq!(csv.tokens.len(), 2);
+    assert_eq!(csv.unparse_decoded_text.as_deref(), Some("END"));
+
+    // #8 CalendarPlan language_valid & binary_pattern_valid (including invalid branch preservation).
+    let mut cal_p = ResolvedProperties {
+        representation: Representation::Binary,
+        length_kind: LengthKind::Explicit,
+        length_units: LengthUnits::Bytes,
+        length: Some(4),
+        length_prop: Some(DfdlProp::Constant(4)),
+        ..Default::default()
+    };
+    let cal = cal_p.calendar_mut();
+    cal.binary_calendar_rep = BinaryCalendarRep::Bcd;
+    cal.calendar_pattern_kind_explicit = true;
+    cal.calendar_pattern_prop = Some(DfdlProp::Constant(String::from("yyyyMMdd")));
+    cal.compiled_calendar_pattern =
+        dfdl_kernel::shared::calendar::compile_calendar_pattern("yyyyMMdd", Some(DfdlSimpleType::Date))
+            .ok();
+    cal.calendar_language_prop = Some(DfdlProp::Constant(String::from("en-US")));
+    let sem_cal = super::lower_terms(&[simple_elem_term(
+        0,
+        "d",
+        DfdlSimpleType::Date,
+        1,
+        Some(1),
+        false,
+        cal_p,
+    )]);
+    let cp = sem_cal
+        .semantic_term(NodeId(0))
+        .unwrap()
+        .calendar_plan(&sem_cal)
+        .unwrap();
+    assert!(cp.language_valid);
+    assert!(cp.binary_pattern_valid);
+    assert!(cp.compiled_binary_epoch.is_some());
+
+    // #11 static_term_sdes preserves unreached-branch SDEs without aborting lowering.
+    let sde_p = ResolvedProperties {
+        representation: Representation::Binary,
+        length_kind: LengthKind::Explicit,
+        length_units: LengthUnits::Characters,
+        ..Default::default()
+    };
+    let mut sem_sde = super::lower_terms(&[simple_elem_term(
+        0,
+        "bad",
+        DfdlSimpleType::Int,
+        1,
+        Some(1),
+        false,
+        sde_p,
+    )]);
+    let sdes = super::compute_static_term_sdes(&sem_sde);
+    assert_eq!(sdes.len(), 1);
+    sem_sde.set_static_term_sdes(sdes);
+    assert!(sem_sde
+        .static_term_sde(NodeId(0), StaticSdeSlot::BinaryLength)
+        .is_some());
+
+    // #12 Total expression lowering records parse_error for invalid unbraced assert expr.
+    let mut expr_p = ResolvedProperties::default();
+    expr_p.asserts.push(crate::ir::CompiledAssert {
+        test_kind: dfdl_sir::types::TestKind::Expression,
+        test_expr: String::from("((( invalid"),
+        test_ast: None,
+        compiled_regex: None,
+        failure_type: dfdl_sir::types::FailureType::ProcessingError,
+        message: None,
+    });
+    let sem_expr = super::lower_terms(&[simple_elem_term(
+        0,
+        "e",
+        DfdlSimpleType::String,
+        1,
+        Some(1),
+        false,
+        expr_p,
+    )]);
+    let ae = sem_expr
+        .term_expr_entry(NodeId(0), dfdl_sir::semantic::ExprOrigin::Assert(0))
+        .unwrap();
+    assert!(!ae.parsed);
+    assert!(ae.parse_error.is_some());
+
+    // #13 static_layout alignment and bitOrder checks.
+    let al_p = ResolvedProperties {
+        alignment: 8,
+        alignment_units: AlignmentUnits::Bits,
+        alignment_kind: AlignmentKind::Automatic,
+        ..Default::default()
+    };
+    let sem_al = super::lower_terms(&[simple_elem_term(
+        0,
+        "a",
+        DfdlSimpleType::UnsignedByte,
+        1,
+        Some(1),
+        false,
+        al_p,
+    )]);
+    let mut fr = sem_al.semantic_term(NodeId(0)).unwrap().framing;
+    let mut cursor = 3usize;
+    assert_eq!(apply_static_alignment(&mut cursor, &fr), Ok(5));
+    assert_eq!(cursor, 8);
+    fr.alignment_kind = AlignmentKind::Manual;
+    assert_eq!(apply_static_alignment(&mut cursor, &fr), Ok(0));
+    cursor = 9;
+    assert_eq!(
+        apply_static_alignment(&mut cursor, &fr),
+        Err(StaticAlignmentError::ManualUnaligned)
+    );
+    let mut bo = BitOrder::MostSignificantBitFirst;
+    fr.bit_order = BitOrder::LeastSignificantBitFirst;
+    assert!(!check_static_bit_order_change(&mut bo, &fr, 9));
+    assert!(check_static_bit_order_change(&mut bo, &fr, 16));
+    assert_eq!(bo, BitOrder::LeastSignificantBitFirst);
 }

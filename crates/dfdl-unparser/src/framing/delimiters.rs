@@ -384,25 +384,17 @@ impl<'a> UnparserEngine<'a> {
         {
             return self.resolve_output_new_line(term).map(Cow::Owned);
         }
-        // Fast path for the five DFDL-permitted static `outputNewLine` values (and default `%LF;`).
-        match self
-            .schema
-            .term_extended_framing(term.id)
-            .and_then(|e| e.output_new_line.as_deref())
-        {
-            // `%LF;` (and unspecified default) maps to Unix LF (U+000A).
-            Some("%LF;" | "\n") | None => Ok(Cow::Borrowed("\n")),
-            // `%CR;%LF;` maps to Windows/Internet CRLF.
-            Some("%CR;%LF;" | "\r\n") => Ok(Cow::Borrowed("\r\n")),
-            // `%CR;` maps to bare Carriage Return (U+000D).
-            Some("%CR;" | "\r") => Ok(Cow::Borrowed("\r")),
-            // `%NEL;` maps to EBCDIC/Unicode Next Line (U+0085).
-            Some("%NEL;" | "\u{0085}") => Ok(Cow::Borrowed("\u{0085}")),
-            // `%LS;` maps to Unicode Line Separator (U+2028).
-            Some("%LS;" | "\u{2028}") => Ok(Cow::Borrowed("\u{2028}")),
-            // Delegate non-canonical or invalid static literals to `resolve_output_new_line` for SDE reporting.
-            Some(_) => self.resolve_output_new_line(term).map(Cow::Owned),
+        // Fast path: reuse pre-validated SIR `OutputNewLine` when static and valid.
+        let ext = self.schema.term_extended_framing(term.id);
+        if let Some(onl) = ext.and_then(|e| e.static_output_new_line) {
+            return Ok(Cow::Borrowed(onl.as_str()));
         }
+        // Unspecified `outputNewLine` defaults to Unix LF (U+000A).
+        if ext.and_then(|e| e.output_new_line.as_deref()).is_none() {
+            return Ok(Cow::Borrowed("\n"));
+        }
+        // Delegate invalid static literals to `resolve_output_new_line` for SDE reporting.
+        self.resolve_output_new_line(term).map(Cow::Owned)
     }
 
     /// Resolves and validates the target newline string from `dfdl:outputNewLine`.
@@ -432,13 +424,16 @@ impl<'a> UnparserEngine<'a> {
             let mut ctx = self.try_make_expr_context_opt(ast.needs_full_current_path())?;
             let val = dfdl_expression::eval_expr(ast, &mut ctx)?;
             Cow::Owned(value_into_string(val))
-        } else if let Some(raw) = self
-            .schema
-            .term_extended_framing(term.id)
-            .and_then(|e| e.output_new_line.as_deref())
-        {
-            // Static `dfdl:outputNewLine` literal from extended framing metadata.
-            Cow::Borrowed(raw)
+        } else if let Some(ext) = self.schema.term_extended_framing(term.id) {
+            // Fast path: reuse pre-validated SIR `OutputNewLine` without entity decoding.
+            if let Some(onl) = ext.static_output_new_line {
+                return Ok(String::from(onl.as_str()));
+            }
+            if let Some(raw) = ext.output_new_line.as_deref() {
+                Cow::Borrowed(raw)
+            } else {
+                return Ok(String::from("\n"));
+            }
         } else {
             // DFDL §12.2 default when `outputNewLine` is unspecified: LF (`\n`).
             return Ok(String::from("\n"));
@@ -821,7 +816,29 @@ impl<'a> UnparserEngine<'a> {
                     let eff_char_bits = self.eff_encoding_char_bits(term);
                     return self.write_delimiter_text_bytes(decoded, term, eff_char_bits);
                 }
-                // Static delimiter contains `%NL;` or `%#rXX;`: decode at runtime with MTA enabled.
+                // Pre-tokenized static `%#rXX;` delimiter (no `%NL;`): emit directly with MTA,
+                // avoiding runtime `decode_unparse_delimiter_pieces` allocation.
+                if let Some(pieces) = sd.unparse_pieces.as_deref() {
+                    if pieces.is_empty() {
+                        return Ok(());
+                    }
+                    self.align_for_delimiter(term)?;
+                    self.ensure_bit_order(term.framing.bit_order)?;
+                    let eff_char_bits = self.eff_encoding_char_bits(term);
+                    for piece in pieces {
+                        match piece {
+                            UnparseDelimPiece::RawByte(b) => {
+                                self.writer.write_bits(u64::from(*b), 8)?;
+                            }
+                            UnparseDelimPiece::Text(t) if !t.is_empty() => {
+                                self.write_delimiter_text_bytes(t, term, eff_char_bits)?;
+                            }
+                            UnparseDelimPiece::Text(_) => {}
+                        }
+                    }
+                    return Ok(());
+                }
+                // Static delimiter contains `%NL;`: resolve runtime `outputNewLine` with MTA.
                 self.write_delimiter_first_alt_with_mta(&sd.unparse_first_alt, term, true)
             }
             DelimiterKind::Dynamic => {

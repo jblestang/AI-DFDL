@@ -1181,14 +1181,14 @@ fn test_wave_pu4b_calendar_symbols_strict_and_properties() {
 
     // P2-16: Binary BCD calendar patterns disallow non-digit delimiters (`-`) and allow compact `eMyy`.
     // Hyphens cannot be represented in packed BCD nibbles -> SchemaDefinition.
-    assert!(dfdl_sir::common::validate_binary_calendar_pattern(
+    assert!(dfdl_kernel::shared::calendar::validate_binary_calendar_pattern(
         "yyyy-MM-dd",
         DfdlSimpleType::Date,
         "bcd"
     )
     .is_err());
     // Compact numeric symbols `eMyy` are valid for BCD binary calendars.
-    assert!(dfdl_sir::common::validate_binary_calendar_pattern(
+    assert!(dfdl_kernel::shared::calendar::validate_binary_calendar_pattern(
         "eMyy",
         DfdlSimpleType::Date,
         "bcd"
@@ -2559,7 +2559,7 @@ fn test_wave_pu34_domain5_calendars() {
 
     // P2-17: `validate_binary_calendar_pattern` rejects `'r'` (related Gregorian year),
     // rejects time symbol `'H'` in `DfdlSimpleType::Date`, and accepts compact `"yyyyMMdd"` for `bcd`.
-    use dfdl_hir::properties::resolution::calendar::validate_binary_calendar_pattern;
+    use dfdl_hir::properties::validate_binary_calendar_pattern;
     // Related year `'r'` is unsupported in binary calendar patterns -> SchemaDefinition:
     // DFDL §13.13 excludes ICU `'r'` from valid binary calendar pattern symbols.
     assert_eq!(
@@ -3738,7 +3738,7 @@ fn test_bcd_hhmmss_fast_path_with_calendar_language() {
 }
 
 /// Verifies binary calendar out-of-range year (`<= 0` or `> 9999`) returns fatal
-/// `DFDLErrorKind::ImplementationLimit` with `DFDLErrorCode::TunableLimitExceeded`
+/// `DFDLErrorKind::ImplementationLimit` with `LimitKind::YearOutOfRange`
 /// matching text calendar error classification (`AUD-17`).
 #[test]
 fn test_aud17_binary_calendar_year_bounds_implementation_limit() {
@@ -3795,7 +3795,7 @@ fn test_aud17_binary_calendar_year_bounds_implementation_limit() {
         .unwrap_err();
     assert_eq!(err.kind, DFDLErrorKind::ImplementationLimit);
     assert_eq!(
-        err.code,
-        Some(dfdl_core::error::DFDLErrorCode::TunableLimitExceeded)
+        err.limit_kind(),
+        Some(dfdl_core::LimitKind::YearOutOfRange)
     );
 }

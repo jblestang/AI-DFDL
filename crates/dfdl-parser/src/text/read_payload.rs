@@ -728,7 +728,8 @@ impl<'a> ParserEngine<'a> {
                             needed_bits,
                             self.reader.available_bits()
                         ),
-                    ));
+                    )
+                    .with_processing_kind(dfdl_core::ProcessingKind::InsufficientData));
                 }
                 let mut codes: Vec<u64> = Vec::with_capacity(num_chars.min(1024));
                 // Read exact count of `cb`-bit code units; fail fast if stream hits EOF early.
@@ -740,7 +741,8 @@ impl<'a> ParserEngine<'a> {
                                 "Parse Error: Insufficient text data for explicit length scalar (needed {})",
                                 num_chars
                             ),
-                        ));
+                        )
+                        .with_processing_kind(dfdl_core::ProcessingKind::InsufficientData));
                     }
                     dfdl_core::util::try_push(&mut codes, self.reader.read_bits(cb)?)?;
                 }
@@ -976,7 +978,8 @@ impl<'a> ParserEngine<'a> {
                                 "Parse Error: Insufficient text data for explicit length scalar (needed {})",
                                 char_or_byte_len
                             ),
-                        ));
+                        )
+                        .with_processing_kind(dfdl_core::ProcessingKind::InsufficientData));
                     }
                     let b = self.reader.read_bits(8)? as u8;
                     *slot = b;
@@ -1029,7 +1032,8 @@ impl<'a> ParserEngine<'a> {
                                 "Parse Error: Insufficient text data for explicit length scalar (needed {})",
                                 char_or_byte_len
                             ),
-                        ));
+                        )
+                        .with_processing_kind(dfdl_core::ProcessingKind::InsufficientData));
                     }
                     let b = self.reader.read_bits(8)? as u8;
                     got = got.saturating_add(1);
@@ -1101,7 +1105,8 @@ impl<'a> ParserEngine<'a> {
                                 "Parse Error: Insufficient text data for explicit length scalar (needed {})",
                                 char_or_byte_len
                             ),
-                        ));
+                        )
+                        .with_processing_kind(dfdl_core::ProcessingKind::InsufficientData));
                     }
                     let b = self.reader.read_bits(8)? as u8;
                     try_push(bytes, b)?;

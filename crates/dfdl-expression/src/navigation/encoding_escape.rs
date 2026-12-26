@@ -5,6 +5,7 @@ use alloc::vec::Vec;
 use dfdl_core::expr::ast::ExprAst;
 use dfdl_core::expr::path::InfosetPath;
 use dfdl_infoset::DfdlValue;
+use dfdl_kernel::shared::{EscapeSchemeExt, EscapeTextOverrides};
 
 use crate::context::ExprContext;
 use crate::eval_expr;
@@ -411,7 +412,7 @@ pub fn apply_escape_scheme_for_elem(
     scheme
         .escape_text_with_encoding(
             s,
-            &dfdl_sir::common::EscapeTextOverrides {
+            &EscapeTextOverrides {
                 eval_ec: eval_ec.as_deref(),
                 eval_eec: eval_eec.as_deref(),
                 eval_bs,

@@ -184,33 +184,7 @@ pub(crate) fn validate_simple_type_facets(
         return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
     }
     // Canonical XSD local type name used in error diagnostics.
-    let xsd_type_lower = match st {
-        // String and character-data primitives.
-        DfdlSimpleType::String => "string",
-        // Signed two's-complement fixed-width integer types (32, 64, 16, 8 bits).
-        DfdlSimpleType::Int => "int",
-        DfdlSimpleType::Long => "long",
-        DfdlSimpleType::Short => "short",
-        DfdlSimpleType::Byte => "byte",
-        // Unsigned fixed-width integer types (32, 64, 16, 8 bits).
-        DfdlSimpleType::UnsignedInt => "unsignedInt",
-        DfdlSimpleType::UnsignedLong => "unsignedLong",
-        DfdlSimpleType::UnsignedShort => "unsignedShort",
-        DfdlSimpleType::UnsignedByte => "unsignedByte",
-        // Arbitrary-precision decimal and derived unbounded integer types.
-        DfdlSimpleType::Decimal => "decimal",
-        DfdlSimpleType::Integer => "integer",
-        DfdlSimpleType::NonNegativeInteger => "nonNegativeInteger",
-        // IEEE 754 binary floating-point types (32-bit and 64-bit).
-        DfdlSimpleType::Float => "float",
-        DfdlSimpleType::Double => "double",
-        // Logical boolean, raw octet sequence, and ISO 8601 temporal types.
-        DfdlSimpleType::Boolean => "boolean",
-        DfdlSimpleType::HexBinary => "hexBinary",
-        DfdlSimpleType::Date => "date",
-        DfdlSimpleType::Time => "time",
-        DfdlSimpleType::DateTime => "dateTime",
-    };
+    let xsd_type_lower = st.xsd_local_name();
 
     // Validate lexical totalDigits/fractionDigits values before type-applicability checks.
     // Running lexical validation first ensures `totalDigits="0"` or `fractionDigits="-1"` produces
@@ -483,7 +457,8 @@ pub(crate) fn validate_simple_type_facets(
             "Schema Definition Error: Facet restriction invalid due to length-minLength-maxLength: base or current restriction must not have a minLength facet if the current restriction has the minLength facet and the current restriction or base has the length facet on element '{}'",
             elem_name
         );
-        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg)
+            .with_sde_kind(dfdl_core::SdeKind::InvalidLengthFacetRestriction));
     }
 
     // 6. Range facets cannot have value "NaN".
@@ -568,7 +543,8 @@ pub(crate) fn validate_simple_type_facets(
                     "Schema Definition Error: Facet '{}' value '{}' does not fit in type '{:?}' on element '{}'",
                     facet_name, val_str, st, elem_name
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg)
+                    .with_sde_kind(dfdl_core::SdeKind::InvalidPropertyValue));
             }
         }
     }

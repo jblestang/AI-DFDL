@@ -1221,6 +1221,91 @@ pub fn run_qualification(warmup: usize, iterations: usize) -> Result<(), String>
         );
     }
     print!("{sep}");
+
+    // Stage [5b]: Cranelift `JitLinearCodec` comparison on fixed binary workloads (W1, W2a, W2b).
+    println!(
+        "\n[5b] Cranelift JitLinearCodec vs InfosetArena (W1, W2a, W2b, batched {iterations} ops):"
+    );
+    let jsep = "+------------------------------------------+-----------+-----------+-----------+-----------+-----------+\n";
+    print!("{jsep}");
+    println!("| Workload / Op                            | Arena     | JIT ns/op | Speedup   | Parse B   | Unparse B |");
+    print!("{jsep}");
+    let mut jit_arena = InfosetArena::with_capacity(256, 2048);
+    let mut jit_out = Vec::with_capacity(512);
+    for w in &workloads {
+        let is_jit_target = w.label.starts_with("W1 ")
+            || w.label.starts_with("W2a ")
+            || w.label.starts_with("W2b ");
+        if !is_jit_target {
+            continue;
+        }
+        let codec = dfdl_jit::JitLinearCodec::compile(&w.schema)
+            .map_err(|e| format!("JitLinearCodec compile {}: {e}", w.label))?;
+        let p_code_len = codec.parse_machine_code().len();
+        let u_code_len = codec.unparse_machine_code().len();
+        let Some(_) = codec.try_parse_jit_only(&w.input, &mut jit_arena) else {
+            return Err(format!("JitLinearCodec parse bailout on {}", w.label));
+        };
+        let Some(_) = codec.try_unparse_jit_only(&jit_arena, &mut jit_out) else {
+            return Err(format!("JitLinearCodec unparse bailout on {}", w.label));
+        };
+        if jit_out.as_slice() != w.input.as_slice() {
+            return Err(format!("JitLinearCodec wire mismatch on {}", w.label));
+        }
+        for _ in 0..warmup {
+            let _ = std::hint::black_box(codec.try_parse_jit_only(&w.input, &mut jit_arena));
+        }
+        let t0 = Instant::now();
+        for _ in 0..iterations {
+            let _ = std::hint::black_box(codec.try_parse_jit_only(&w.input, &mut jit_arena));
+        }
+        let p_ns = t0.elapsed().as_secs_f64() * 1e9 / (iterations as f64);
+        let t1 = Instant::now();
+        for _ in 0..iterations {
+            let _ = std::hint::black_box(codec.try_unparse_jit_only(&jit_arena, &mut jit_out));
+        }
+        let u_ns = t1.elapsed().as_secs_f64() * 1e9 / (iterations as f64);
+        let mut a_p_arena = InfosetArena::with_capacity(256, 2048);
+        let ta0 = Instant::now();
+        for _ in 0..iterations {
+            let mut reader = BitReader::new(
+                SliceByteSource::new(&w.input),
+                BitOrder::MostSignificantBitFirst,
+                ByteOrder::BigEndian,
+            );
+            let _ = std::hint::black_box(dfdl_parser::parse_into_arena(
+                &w.schema,
+                &mut reader,
+                &mut a_p_arena,
+            ));
+        }
+        let ap_ns = ta0.elapsed().as_secs_f64() * 1e9 / (iterations as f64);
+        let mut a_sink = VecByteSink::with_capacity(512);
+        let ta1 = Instant::now();
+        for _ in 0..iterations {
+            let _ = std::hint::black_box(unparse_arena_reused(&w.schema, &a_p_arena, &mut a_sink));
+        }
+        let au_ns = ta1.elapsed().as_secs_f64() * 1e9 / (iterations as f64);
+        println!(
+            "| {:<40} | {:>6.1} ns | {:>6.1} ns | {:>6.2}x   | {:>9} | {:>9} |",
+            format!("{} parse", w.label),
+            ap_ns,
+            p_ns,
+            ap_ns / p_ns.max(0.1),
+            p_code_len,
+            u_code_len,
+        );
+        println!(
+            "| {:<40} | {:>6.1} ns | {:>6.1} ns | {:>6.2}x   | {:>9} | {:>9} |",
+            format!("{} unparse", w.label),
+            au_ns,
+            u_ns,
+            au_ns / u_ns.max(0.1),
+            p_code_len,
+            u_code_len,
+        );
+    }
+    print!("{jsep}");
     Ok(())
 }
 

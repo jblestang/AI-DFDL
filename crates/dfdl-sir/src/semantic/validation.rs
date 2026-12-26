@@ -117,11 +117,64 @@ pub struct ValidationIssue {
 }
 
 /// Lowered XSD facet, fixed-value, and `dfdlx:repValues` payloads stored on `CompiledValidationPlan`
-/// only when an element declares constraints (zero heap allocation for unconstrained elements).
+/// Pre-parsed XSD numeric range bounds (`minInclusive`/`maxInclusive`/`minExclusive`/`maxExclusive`).
+///
+/// Populated once during HIR-to-SIR lowering so validators and runtime fast paths compare typed
+/// `i128` / `f64` values directly instead of re-parsing lexical facet strings.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct LoweredNumericRange {
+    /// Inclusive lower bound for integer simple types.
+    pub min_i128_inc: Option<i128>,
+    /// Inclusive upper bound for integer simple types.
+    pub max_i128_inc: Option<i128>,
+    /// Exclusive lower bound for integer simple types.
+    pub min_i128_exc: Option<i128>,
+    /// Exclusive upper bound for integer simple types.
+    pub max_i128_exc: Option<i128>,
+    /// Inclusive lower bound for IEEE-754 floating-point simple types.
+    pub min_f64_inc: Option<f64>,
+    /// Inclusive upper bound for IEEE-754 floating-point simple types.
+    pub max_f64_inc: Option<f64>,
+    /// Exclusive lower bound for IEEE-754 floating-point simple types.
+    pub min_f64_exc: Option<f64>,
+    /// Exclusive upper bound for IEEE-754 floating-point simple types.
+    pub max_f64_exc: Option<f64>,
+}
+
+/// Pre-parsed XSD `xs:enumeration` member constant lowered during HIR-to-SIR compilation.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LoweredFacetConst {
+    /// Parsed integer enumeration value (`xs:byte`..`xs:unsignedLong` / `xs:integer`).
+    Int(i128),
+    /// Parsed floating-point enumeration value (`xs:float` rounded via `f32`, or `xs:double`).
+    Float(f64),
+    /// Parsed boolean enumeration value (`"true"`/`"1"` or `"false"`/`"0"`).
+    Bool(bool),
+    /// Hex-decoded raw octet sequence (`xs:hexBinary`).
+    Bytes(Box<[u8]>),
+    /// Exact untrimmed lexical bytes (`xs:string`).
+    Text(Box<[u8]>),
+}
+
+/// Boxed container for pre-parsed XSD numeric range and enumeration facets.
+///
+/// Grouping both caches behind a single `Option<Box<_>>` keeps [`LoweredValidationConstraints`]
+/// within its 64-byte PR 5 memory budget while allocating at most once per constrained element.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct LoweredTypedFacets {
+    /// Pre-parsed numeric range facet bounds when element type is numeric and all bounds parse cleanly.
+    pub range: Option<LoweredNumericRange>,
+    /// Pre-parsed enumeration members when element type is supported and all entries parse cleanly.
+    pub enumeration: Option<Box<[LoweredFacetConst]>>,
+}
+
+/// Lowered XSD validation constraints and `dfdlx:repValues` metadata, boxed on
+/// `CompiledValidationPlan` only when an element declares constraints (zero heap allocation
+/// for unconstrained elements).
 ///
 /// Precomputes boolean capability flags (`has_pattern`, `has_string_length_facets`,
-/// `has_digit_facets`, `has_union_members`) alongside boxed facet/fixed data so
-/// fast-path validators and JIT backends can detect unsupported facets in O(1) time.
+/// `has_digit_facets`, `has_union_members`) alongside typed range/enum caches and boxed
+/// facet/fixed data so fast-path validators and JIT backends avoid re-parsing strings.
 ///
 /// # Normative References
 ///
@@ -140,6 +193,8 @@ pub struct LoweredValidationConstraints {
     pub has_union_members: bool,
     /// Declared XSD `xs:element/@fixed` logical value for element equality validation, or `None` if absent.
     pub fixed_value: Option<DfdlValue>,
+    /// Pre-parsed numeric range and enumeration caches boxed together to keep this struct `<= 64 B`.
+    pub typed_facets: Option<Box<LoweredTypedFacets>>,
     /// Boxed XSD simple-type restriction facets and `dfdlx:repValues` mappings lowered when any
     /// facet or `repValues` entry is present; `None` if only `fixed_value` was declared.
     pub facets: Option<Box<SimpleTypeFacets>>,
@@ -678,6 +733,8 @@ pub struct LoweredAssert {
     pub test_expr: String,
     /// Pre-compiled DFDL regular expression when `test_kind` is `TestKind::Pattern`; `None` for expression tests.
     pub compiled_regex: Option<DfdlRegex>,
+    /// `true` when `test_kind == TestKind::Pattern` and the pattern is `"."` or `"^."` (single non-EOL char fast path).
+    pub is_dot_pattern: bool,
     /// Failure severity raised when the assertion evaluates to `false` (`ProcessingError` or `RecoverableError`).
     pub failure_type: FailureType,
     /// Optional raw failure diagnostic message (literal string or `{ ... }` expression).
@@ -1005,4 +1062,104 @@ pub fn validate_runtime_text_standard_distinctness_for_term(
             ignore_case: term.framing.ignore_case,
         },
     )
+}
+
+/// Validates `target_val` against `term`'s XSD facets, `fixed` value, and primitive integer
+/// bounds/integrality (backing `dfdl:checkConstraints`).
+///
+/// # Errors
+///
+/// Propagates fatal regex VM resource limits from facet evaluation.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §18.5.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570225)
+/// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/)
+pub fn check_term_constraints(
+    term: &super::SemanticTerm,
+    target_val: &dfdl_infoset::DfdlValue,
+) -> dfdl_types::error::DFDLResult<bool> {
+    use dfdl_infoset::{DfdlSimpleType, DfdlValue};
+
+    // Stage 1: Validate XSD restricting facets, propagating fatal regex VM limits.
+    let mut is_valid = match term.validation() {
+        Some(v) => v.try_validate_facets(target_val)?,
+        None => true,
+    };
+    if is_valid {
+        if let Some(st) = term.simple_type() {
+            // Stage 2: Enforce XSD `fixed` attribute via logical equality.
+            if let Some(expected_fixed) = term.fixed_value() {
+                if !crate::common::dfdl_values_logically_equal(
+                    target_val,
+                    expected_fixed,
+                    st,
+                    false,
+                ) {
+                    is_valid = false;
+                }
+            }
+            // Stage 3: Enforce primitive XSD integer type bounds and integrality.
+            if is_valid {
+                if let Some(v) = target_val.as_i128() {
+                    let is_neg = target_val.is_negative();
+                    match st {
+                        DfdlSimpleType::Int => is_valid = i32::try_from(v).is_ok(),
+                        DfdlSimpleType::Long => is_valid = i64::try_from(v).is_ok(),
+                        DfdlSimpleType::Short => is_valid = i16::try_from(v).is_ok(),
+                        DfdlSimpleType::Byte => is_valid = i8::try_from(v).is_ok(),
+                        DfdlSimpleType::UnsignedInt => {
+                            is_valid = !is_neg && u32::try_from(v).is_ok();
+                        }
+                        DfdlSimpleType::UnsignedShort => {
+                            is_valid = !is_neg && u16::try_from(v).is_ok();
+                        }
+                        DfdlSimpleType::UnsignedByte => {
+                            is_valid = !is_neg && u8::try_from(v).is_ok();
+                        }
+                        DfdlSimpleType::UnsignedLong => {
+                            is_valid = !is_neg && u64::try_from(v).is_ok();
+                        }
+                        DfdlSimpleType::NonNegativeInteger => {
+                            is_valid = !is_neg && v >= 0;
+                        }
+                        _ => {}
+                    }
+                } else if matches!(
+                    st,
+                    DfdlSimpleType::Int
+                        | DfdlSimpleType::Long
+                        | DfdlSimpleType::Short
+                        | DfdlSimpleType::Byte
+                        | DfdlSimpleType::UnsignedInt
+                        | DfdlSimpleType::UnsignedShort
+                        | DfdlSimpleType::UnsignedByte
+                        | DfdlSimpleType::UnsignedLong
+                ) {
+                    is_valid = false;
+                } else if matches!(
+                    st,
+                    DfdlSimpleType::Integer | DfdlSimpleType::NonNegativeInteger
+                ) {
+                    if let DfdlValue::Decimal(s) = target_val {
+                        let trimmed = s.trim();
+                        let has_non_zero_frac = trimmed
+                            .split_once('.')
+                            .is_some_and(|(_, f)| f.chars().any(|c| c != '0'));
+                        let is_neg_nonzero = trimmed.starts_with('-')
+                            && trimmed
+                                .bytes()
+                                .skip(1)
+                                .any(|b| b.is_ascii_digit() && b != b'0');
+                        if has_non_zero_frac
+                            || (st == DfdlSimpleType::NonNegativeInteger && is_neg_nonzero)
+                        {
+                            is_valid = false;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(is_valid)
 }

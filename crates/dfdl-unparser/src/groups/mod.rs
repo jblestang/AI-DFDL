@@ -1028,19 +1028,29 @@ impl<'a> UnparserEngine<'a> {
                 }
             }
         } else {
-            // Decode standard DFDL entities (including `%NL;` -> active `outputNewLine`) into stop text.
-            // Only query `resolve_output_new_line` when `%NL;` is actually present to avoid unnecessary lookup.
-            let nl = if first_tok.contains("%NL;") {
-                self.resolve_output_new_line(m_term)?
-            } else {
-                alloc::string::String::from("\n")
-            };
-            let mut stop_str = alloc::string::String::new();
-            for piece in super::framing::decode_unparse_delimiter_pieces(first_tok, &nl) {
-                if let super::framing::UnparseDelimPiece::Text(t) = piece {
-                    stop_str.push_str(&t);
-                }
-            }
+            // Reuse pre-decoded SIR `CompiledStopValues` unparse text when free of `%NL;` and `%#r`.
+            let pre_stop = m_term
+                .extended_framing(self.schema)
+                .and_then(|e| e.compiled_stop_values.as_deref())
+                .filter(|c| c.unparse_first_alt.as_ref() == first_tok);
+            let stop_str =
+                if let Some(decoded) = pre_stop.and_then(|c| c.unparse_decoded_text.as_deref()) {
+                    alloc::string::String::from(decoded)
+                } else {
+                    // Only query `resolve_output_new_line` when `%NL;` is actually present to avoid unnecessary lookup.
+                    let nl = if first_tok.contains("%NL;") {
+                        self.resolve_output_new_line(m_term)?
+                    } else {
+                        alloc::string::String::from("\n")
+                    };
+                    let mut s = alloc::string::String::new();
+                    for piece in super::framing::decode_unparse_delimiter_pieces(first_tok, &nl) {
+                        if let super::framing::UnparseDelimPiece::Text(t) = piece {
+                            s.push_str(&t);
+                        }
+                    }
+                    s
+                };
             // Coerce decoded stop text into the element's declared `DfdlSimpleType`.
             match m_simple_type {
                 Some(st) => match st {

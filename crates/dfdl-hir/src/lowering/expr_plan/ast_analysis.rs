@@ -813,97 +813,137 @@ pub(super) fn parse_optional_braced_expr(raw: &str) -> Option<(Option<ExprAst>, 
 /// - [DFDL 1.0 §7.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570086) (`dfdl:assert`) and [DFDL 1.0 §7.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570088) (`dfdl:discriminator`)
 /// - [DFDL 1.0 §7.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570090) (`dfdl:newVariableInstance`)
 /// - [DFDL 1.0 §15.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570194) (`dfdl:choiceDispatchKey`) and [DFDL 1.0 §16.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570199) (`dfdl:occursCount`)
+///
+/// Collected expression descriptor tuple carrying optional pre-parsed AST, validity flag, and
+/// any precomputed syntax error message for unreached-branch SDE preservation.
+pub(super) type CollectedTermExpr = (
+    ExprOrigin,
+    Option<ExprAst>,
+    bool,
+    Option<alloc::boxed::Box<str>>,
+);
+
+/// Parses an optional raw `{ expr }` string while capturing any syntax error message.
+pub(super) fn parse_optional_braced_expr_with_err(
+    raw: &str,
+) -> Option<(Option<ExprAst>, bool, Option<alloc::boxed::Box<str>>)> {
+    match dfdl_core::expr::PropertySyntax::parse(raw) {
+        dfdl_core::expr::PropertySyntax::Expression(body) => {
+            match dfdl_core::expr::parse_expr(body) {
+                Ok(ast) => Some((Some(ast), true, None)),
+                Err(e) => Some((
+                    None,
+                    false,
+                    Some(alloc::boxed::Box::from(e.message.as_str())),
+                )),
+            }
+        }
+        dfdl_core::expr::PropertySyntax::UnterminatedExpression(u) => {
+            let err = dfdl_core::expr::PropertySyntax::unterminated_error(u);
+            Some((
+                None,
+                false,
+                Some(alloc::boxed::Box::from(err.message.as_str())),
+            ))
+        }
+        dfdl_core::expr::PropertySyntax::Literal(_) => None,
+    }
+}
+
+/// Parses an inner (unbraced) expression body (used for `dfdl:assert`/`dfdl:discriminator`
+/// `testKind="expression"` when no pre-compiled AST exists), capturing any syntax error message.
+fn parse_inner_expr_with_err(raw: &str) -> (Option<ExprAst>, bool, Option<alloc::boxed::Box<str>>) {
+    match dfdl_core::expr::parse_expr(raw) {
+        Ok(ast) => (Some(ast), true, None),
+        Err(e) => (
+            None,
+            false,
+            Some(alloc::boxed::Box::from(e.message.as_str())),
+        ),
+    }
+}
+
 pub(super) fn collect_term_dynamic_and_statement_exprs(
     term: &CompiledTerm,
-) -> Vec<(ExprOrigin, Option<ExprAst>, bool)> {
+) -> Vec<CollectedTermExpr> {
     let props = &term.properties;
-    let mut out: Vec<(ExprOrigin, Option<ExprAst>, bool)> = Vec::new();
+    let mut out: Vec<CollectedTermExpr> = Vec::new();
 
     // Core representation, length, occurrence, delimiter, and nil properties.
     if let Some(a) = props.encoding_prop.expr_ast() {
-        // Dynamic character encoding (`dfdl:encoding="{ ... }"`).
         out.push((
             ExprOrigin::DynamicProperty("encoding"),
             Some(a.clone()),
             true,
+            None,
         ));
     }
     if let Some(a) = props.byte_order_prop.expr_ast() {
-        // Dynamic endianness (`dfdl:byteOrder="{ ... }"`).
         out.push((
             ExprOrigin::DynamicProperty("byteOrder"),
             Some(a.clone()),
             true,
+            None,
         ));
     }
     if let Some(a) = props.length_prop.as_ref().and_then(DfdlProp::expr_ast) {
-        // Dynamic explicit length expression (`dfdl:length="{ ... }"`).
-        out.push((ExprOrigin::Length, Some(a.clone()), true));
+        out.push((ExprOrigin::Length, Some(a.clone()), true, None));
     }
     if let Some(a) = props
         .occurs_count_prop
         .as_ref()
         .and_then(DfdlProp::expr_ast)
     {
-        // Dynamic array occurrence count (`dfdl:occursCount="{ ... }"`).
-        out.push((ExprOrigin::OccursCount, Some(a.clone()), true));
+        out.push((ExprOrigin::OccursCount, Some(a.clone()), true, None));
     }
-    // Delimiter expressions (`initiator`, `terminator`, `separator`) and `nilValue`.
     if let Some(a) = props.initiator_prop.as_ref().and_then(DfdlProp::expr_ast) {
-        // Dynamic leading markup delimiter (`dfdl:initiator`).
         out.push((
             ExprOrigin::DynamicProperty("initiator"),
             Some(a.clone()),
             true,
+            None,
         ));
     }
     if let Some(a) = props.terminator_prop.as_ref().and_then(DfdlProp::expr_ast) {
-        // Dynamic trailing markup delimiter (`dfdl:terminator`).
         out.push((
             ExprOrigin::DynamicProperty("terminator"),
             Some(a.clone()),
             true,
+            None,
         ));
     }
     if let Some(a) = props.separator_prop.as_ref().and_then(DfdlProp::expr_ast) {
-        // Dynamic sequence element separator (`dfdl:separator`).
         out.push((
             ExprOrigin::DynamicProperty("separator"),
             Some(a.clone()),
             true,
+            None,
         ));
     }
     if let Some(a) = props.nil_value_prop.as_ref().and_then(DfdlProp::expr_ast) {
-        // Dynamic nil representation marker (`dfdl:nilValue`).
         out.push((
             ExprOrigin::DynamicProperty("nilValue"),
             Some(a.clone()),
             true,
+            None,
         ));
     }
-    // Extended dynamic text-number, boolean, newline, and calendar formatting properties.
     for (prop_name, prop_opt) in [
-        // Line-ending token expansion (`%NL;`) during text unparsing.
         ("outputNewLine", props.output_new_line_prop()),
-        // Locale-independent text number decimal point character(s).
         (
             "textStandardDecimalSeparator",
             props.text_standard_decimal_separator_prop(),
         ),
-        // Text number thousands/grouping separator character(s).
         (
             "textStandardGroupingSeparator",
             props.text_standard_grouping_separator_prop(),
         ),
-        // Scientific-notation exponent indicator string (e.g. `E`).
         (
             "textStandardExponentRep",
             props.text_standard_exponent_rep_prop(),
         ),
-        // Text representation tokens for boolean `true` and `false`.
         ("textBooleanTrueRep", props.text_boolean_true_rep_prop()),
         ("textBooleanFalseRep", props.text_boolean_false_rep_prop()),
-        // ICU-style calendar format pattern, locale language, and time zone.
         ("calendarPattern", props.calendar_pattern_prop()),
         ("calendarLanguage", props.calendar_language_prop()),
         ("calendarTimeZone", props.calendar_time_zone_prop()),
@@ -913,31 +953,30 @@ pub(super) fn collect_term_dynamic_and_statement_exprs(
                 ExprOrigin::DynamicProperty(prop_name),
                 Some(a.clone()),
                 true,
+                None,
             ));
         }
     }
-    // Dynamic floating-point representation (`ieee`, `ibm390Hex`, etc.).
     if let Some(a) = props.binary_float_rep_prop().and_then(DfdlProp::expr_ast) {
         out.push((
             ExprOrigin::DynamicProperty("binaryFloatRep"),
             Some(a.clone()),
             true,
+            None,
         ));
     }
-    // `dfdl:inputValueCalc` (parse-only calculated value; may be raw or pre-compiled AST).
     if let Some(ref ivc) = props.input_value_calc_prop {
         if let Some(a) = ivc.expr_ast() {
-            // Pre-compiled `DfdlProp::Expression` AST.
-            out.push((ExprOrigin::InputValueCalc, Some(a.clone()), true));
-        } else if let Some((ast_opt, ok)) = parse_optional_braced_expr(ivc.as_str()) {
-            // Uncompiled braced `{ expr }` string.
-            out.push((ExprOrigin::InputValueCalc, ast_opt, ok));
+            out.push((ExprOrigin::InputValueCalc, Some(a.clone()), true, None));
+        } else if let Some((ast_opt, ok, err)) = parse_optional_braced_expr_with_err(ivc.as_str()) {
+            out.push((ExprOrigin::InputValueCalc, ast_opt, ok, err));
         } else if let Some(ast) = parse_ovc_ast(ivc) {
-            // Bare literal fallback (e.g. `dfdl:inputValueCalc="0"`).
-            out.push((ExprOrigin::InputValueCalc, Some(ast), true));
+            out.push((ExprOrigin::InputValueCalc, Some(ast), true, None));
+        } else if !ivc.as_str().trim().is_empty() {
+            let (ast_opt, ok, err) = parse_inner_expr_with_err(ivc.as_str().trim());
+            out.push((ExprOrigin::InputValueCalc, ast_opt, ok, err));
         }
     }
-    // Dynamic escape-scheme character expressions (`escapeCharacter` / `escapeEscapeCharacter`).
     if let Some(ref es) = props.escape_scheme {
         for (esc_name, raw_opt) in [
             ("escapeCharacter", es.escape_character.as_deref()),
@@ -947,72 +986,71 @@ pub(super) fn collect_term_dynamic_and_statement_exprs(
             ),
         ] {
             if let Some(raw) = raw_opt {
-                // Only braced `{ expr }` escape properties emit inventory entries; static chars skip.
-                if let Some((ast_opt, ok)) = parse_optional_braced_expr(raw) {
-                    out.push((ExprOrigin::EscapeScheme(esc_name), ast_opt, ok));
+                if let Some((ast_opt, ok, err)) = parse_optional_braced_expr_with_err(raw) {
+                    out.push((ExprOrigin::EscapeScheme(esc_name), ast_opt, ok, err));
                 }
             }
         }
     }
-    // Choice dispatch key expression (`dfdl:choiceDispatchKey` on `xs:choice`).
     if let Some(ref cdk_ast) = props.choice_dispatch_key_ast {
-        // Prefer pre-compiled dispatch-key AST when attached.
         out.push((
             ExprOrigin::ChoiceDispatchKey,
             Some((**cdk_ast).clone()),
             true,
+            None,
         ));
     } else if let Some(ref raw_cdk) = props.choice_dispatch_key {
-        // Fallback when only raw attribute text was retained on the HIR term.
-        if let Some((ast_opt, ok)) = parse_optional_braced_expr(raw_cdk) {
-            out.push((ExprOrigin::ChoiceDispatchKey, ast_opt, ok));
+        if let Some((ast_opt, ok, err)) = parse_optional_braced_expr_with_err(raw_cdk) {
+            out.push((ExprOrigin::ChoiceDispatchKey, ast_opt, ok, err));
         }
     }
-    // Discriminator test expression (`testKind="expression"`) and optional dynamic `@message`.
     if props.discriminator_test_kind == TestKind::Expression {
         if let Some(ref a) = props.discriminator_ast {
-            // Pre-compiled discriminator predicate AST.
-            out.push((ExprOrigin::Discriminator, Some((**a).clone()), true));
+            out.push((ExprOrigin::Discriminator, Some((**a).clone()), true, None));
         } else if let Some(ref raw_disc) = props.discriminator {
-            // Fallback parse for uncompiled braced discriminator expression.
-            if let Some((ast_opt, ok)) = parse_optional_braced_expr(raw_disc) {
-                out.push((ExprOrigin::Discriminator, ast_opt, ok));
+            if let Some((ast_opt, ok, err)) = parse_optional_braced_expr_with_err(raw_disc) {
+                out.push((ExprOrigin::Discriminator, ast_opt, ok, err));
+            } else if !raw_disc.trim().is_empty() {
+                let (ast_opt, ok, err) = parse_inner_expr_with_err(raw_disc);
+                out.push((ExprOrigin::Discriminator, ast_opt, ok, err));
             }
         }
     }
     if let Some(ref raw_msg) = props.discriminator_message {
-        // Only register dynamic `{ ... }` failure messages; static diagnostic strings need no AST.
-        if let Some((ast_opt, ok)) = parse_optional_braced_expr(raw_msg) {
-            out.push((ExprOrigin::DiscriminatorMessage, ast_opt, ok));
+        if let Some((ast_opt, ok, err)) = parse_optional_braced_expr_with_err(raw_msg) {
+            out.push((ExprOrigin::DiscriminatorMessage, ast_opt, ok, err));
         }
     }
-    // Assert test expressions (`testKind="expression"`) and optional dynamic failure `@message`s.
     for (idx, assert) in props.asserts.iter().enumerate() {
         if assert.test_kind == TestKind::Expression {
             if let Some(ref a) = assert.test_ast {
-                // Pre-compiled assert predicate AST at statement index `idx`.
-                out.push((ExprOrigin::Assert(idx), Some(a.clone()), true));
-            } else if let Some((ast_opt, ok)) = parse_optional_braced_expr(&assert.test_expr) {
-                // Fallback parse for raw braced assert expression.
-                out.push((ExprOrigin::Assert(idx), ast_opt, ok));
+                out.push((ExprOrigin::Assert(idx), Some(a.clone()), true, None));
+            } else if let Some((ast_opt, ok, err)) =
+                parse_optional_braced_expr_with_err(&assert.test_expr)
+            {
+                out.push((ExprOrigin::Assert(idx), ast_opt, ok, err));
+            } else if !assert.test_expr.trim().is_empty() {
+                let (ast_opt, ok, err) = parse_inner_expr_with_err(&assert.test_expr);
+                out.push((ExprOrigin::Assert(idx), ast_opt, ok, err));
             }
         }
         if let Some(ref msg) = assert.message {
-            // Only register dynamic `{ ... }` assert failure messages.
-            if let Some((ast_opt, ok)) = parse_optional_braced_expr(msg) {
-                out.push((ExprOrigin::AssertMessage(idx), ast_opt, ok));
+            if let Some((ast_opt, ok, err)) = parse_optional_braced_expr_with_err(msg) {
+                out.push((ExprOrigin::AssertMessage(idx), ast_opt, ok, err));
             }
         }
     }
-    // Scoped `dfdl:newVariableInstance/@defaultValue` expressions indexed by statement order.
     for (idx, (_, ast_opt, raw_opt)) in props.new_variable_instances_compiled.iter().enumerate() {
         if let Some(ref a) = ast_opt {
-            // Pre-compiled default-value expression AST.
-            out.push((ExprOrigin::NewVariableInstance(idx), Some(a.clone()), true));
+            out.push((
+                ExprOrigin::NewVariableInstance(idx),
+                Some(a.clone()),
+                true,
+                None,
+            ));
         } else if let Some(ref raw) = raw_opt {
-            // Only register braced `{ ... }` defaults; constant defaults evaluate without expressions.
-            if let Some((parsed_opt, ok)) = parse_optional_braced_expr(raw) {
-                out.push((ExprOrigin::NewVariableInstance(idx), parsed_opt, ok));
+            if let Some((parsed_opt, ok, err)) = parse_optional_braced_expr_with_err(raw) {
+                out.push((ExprOrigin::NewVariableInstance(idx), parsed_opt, ok, err));
             }
         }
     }

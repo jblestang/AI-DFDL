@@ -23,7 +23,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use dfdl_core::encoding::EncodingKind;
-use dfdl_core::error::{DFDLError, DFDLErrorCode, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::expr::variables::VariableMap;
 use dfdl_core::infoset::{
     DfdlSimpleType, DfdlValue, ElementState, InfosetBuilder, InfosetDocument, InfosetElement,
@@ -1178,7 +1178,7 @@ fn test_wave_pu16_binary_numbers_and_calendars() {
 #[test]
 #[allow(clippy::unwrap_used, clippy::panic)]
 fn test_wave_pu22_domain5_binary() {
-    use dfdl_hir::properties::resolution::calendar::validate_binary_calendar_pattern;
+    use dfdl_hir::properties::validate_binary_calendar_pattern;
     use dfdl_hir::properties::PropertyStore;
     use dfdl_sir::types::{BinaryBooleanRep, BinaryCalendarRep, BinaryNumberRep, DfdlProp};
     use dfdl_unparser::UnparserEngine;
@@ -1972,7 +1972,7 @@ fn test_wave_pu28_domain5_binary() {
 ///
 /// # Preconditions & Side Effects
 ///
-/// - Calls `dfdl_core::kernel::layer::init_test_layers()` to register the mock Daffodil STL
+/// - Calls `dfdl_layers::init()` to register the real Daffodil STL
 ///   and delimiter layers (`boundaryMark`, `stlOk1`) once for the process.
 /// - Operates purely on in-memory `SliceByteSource` / `VecByteSink` buffers with zero
 ///   filesystem or network I/O.
@@ -2084,7 +2084,7 @@ fn test_wave_pu24_domain1_io_and_framing() {
     // </xs:sequence></xs:complexType></xs:element>
     // ```
     // Register the mock Daffodil test layers (`boundaryMark`, `stlOk1`, etc.) globally.
-    dfdl_core::kernel::layer::init_test_layers();
+    dfdl_layers::init();
     // Shared 1-byte unsigned binary scalar properties with 1-byte automatic alignment.
     let p_bin_u8 = ResolvedProperties {
         // Binary representation reads raw bytes without character decoding.

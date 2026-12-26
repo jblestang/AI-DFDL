@@ -159,7 +159,8 @@ pub(super) fn resolve_length(
             return Err(DFDLError::new(
                 DFDLErrorKind::SchemaDefinition,
                 "dfdl:lengthPattern property missing when lengthKind='pattern'",
-            ));
+            )
+            .with_sde_kind(dfdl_core::SdeKind::MissingRequiredProperty));
         }
         match dfdl_core::pattern::DfdlRegex::new(lp_str) {
             Ok(re) => precompiled_lp = Some(Arc::new(re)),
@@ -168,7 +169,8 @@ pub(super) fn resolve_length(
                     "Schema Definition Error: InvalidRegex: '{}' is not a valid regular expression: {}",
                     lp_str, e
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg)
+                    .with_sde_kind(dfdl_core::SdeKind::InvalidRegex));
             }
         }
     } else if let Some(ref lp_str) = length_pattern {

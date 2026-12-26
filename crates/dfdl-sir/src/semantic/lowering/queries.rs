@@ -69,6 +69,21 @@ impl SemanticSchema {
         self.semantic_term(self.root_element_id)
     }
 
+    /// Resolves a [`SemanticTerm`] by exact `InfosetPath`, falling back to a local-name
+    /// lookup on the final path step when the path lacks full schema-qualified step context.
+    #[inline]
+    #[must_use]
+    pub fn find_term_by_path_or_local_name(
+        &self,
+        path: &dfdl_core::types::InfosetPath,
+    ) -> Option<&SemanticTerm> {
+        self.find_term_by_path(path).or_else(|| {
+            path.last_step()
+                .and_then(|s| self.find_term_by_name(s.local_name()))
+                .and_then(|id| self.semantic_term(id))
+        })
+    }
+
     /// Iterates over every lowered [`SemanticTerm`] present in this schema.
     ///
     /// Skips sparse `None` slots while preserving `NodeId` slot order, allowing linear sweeps

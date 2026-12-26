@@ -1272,3 +1272,335 @@ fn test_phase2_aud_f12_nested_choice_wire_bounds() {
     assert_eq!(plan.min_wire_bits(), 24);
     assert_eq!(plan.exact_wire_bits(), None);
 }
+
+#[test]
+fn test_validator_bytecode_vm_exact_parity_and_compact_layout() {
+    // Construct a 64-byte choice-free aligned packet mirroring FakeTDL Track's constraints:
+    // msgType(u8 fixed=84), source(5B ASCII), pad(3B hex), mustAck(1B bool), f32(4B),
+    // pointType(1B enum S/W/E), quality(1B enum E/A), speed(u16 BE 0..=2000), tail(46B hex).
+    let mut fixed_u8 = base_bin_props();
+    fixed_u8.ext_mut().fixed_value = Some(DfdlValue::UnsignedByte(84));
+
+    let mut ascii5 = base_bin_props();
+    ascii5.encoding = dfdl_core::encoding::EncodingKind::Ascii;
+    ascii5.encoding_error_policy_error = true;
+    ascii5.length_kind = LengthKind::Explicit;
+    ascii5.length = Some(5);
+
+    let mut hex3 = base_bin_props();
+    hex3.length_kind = LengthKind::Explicit;
+    hex3.length = Some(3);
+
+    let mut bool1 = base_bin_props();
+    bool1.length_kind = LengthKind::Explicit;
+    bool1.length = Some(1);
+    bool1.boolean_mut().binary_boolean_true_rep = dfdl_sir::types::BinaryBooleanRep::Value(1);
+    bool1.boolean_mut().binary_boolean_false_rep = dfdl_sir::types::BinaryBooleanRep::Value(0);
+
+    let mut pt_props = base_bin_props();
+    pt_props.encoding = dfdl_core::encoding::EncodingKind::Ascii;
+    pt_props.encoding_error_policy_error = true;
+    pt_props.length_kind = LengthKind::Explicit;
+    pt_props.length = Some(1);
+    pt_props.facets = SimpleTypeFacets {
+        enumeration: vec![String::from("S"), String::from("W"), String::from("E")],
+        ..Default::default()
+    };
+
+    let mut q_props = base_bin_props();
+    q_props.encoding = dfdl_core::encoding::EncodingKind::Ascii;
+    q_props.encoding_error_policy_error = true;
+    q_props.length_kind = LengthKind::Explicit;
+    q_props.length = Some(1);
+    q_props.facets = SimpleTypeFacets {
+        enumeration: vec![String::from("E"), String::from("A")],
+        ..Default::default()
+    };
+
+    let mut spd_props = base_bin_props();
+    spd_props.facets = SimpleTypeFacets {
+        min_inclusive: Some(String::from("0")),
+        max_inclusive: Some(String::from("2000")),
+        ..Default::default()
+    };
+
+    let mut tail46 = base_bin_props();
+    tail46.length_kind = LengthKind::Explicit;
+    tail46.length = Some(46);
+
+    let schema = build_packet_schema(|b, members| {
+        members.push(add_elem(
+            b,
+            "msgType",
+            DfdlSimpleType::UnsignedByte,
+            1,
+            Some(1),
+            fixed_u8,
+        ));
+        members.push(add_elem(
+            b,
+            "source",
+            DfdlSimpleType::String,
+            1,
+            Some(1),
+            ascii5,
+        ));
+        members.push(add_elem(
+            b,
+            "pad",
+            DfdlSimpleType::HexBinary,
+            1,
+            Some(1),
+            hex3,
+        ));
+        members.push(add_elem(
+            b,
+            "mustAck",
+            DfdlSimpleType::Boolean,
+            1,
+            Some(1),
+            bool1,
+        ));
+        members.push(add_elem(
+            b,
+            "lat",
+            DfdlSimpleType::Float,
+            1,
+            Some(1),
+            base_bin_props(),
+        ));
+        members.push(add_elem(
+            b,
+            "pointType",
+            DfdlSimpleType::String,
+            1,
+            Some(1),
+            pt_props,
+        ));
+        members.push(add_elem(
+            b,
+            "quality",
+            DfdlSimpleType::String,
+            1,
+            Some(1),
+            q_props,
+        ));
+        members.push(add_elem(
+            b,
+            "speed",
+            DfdlSimpleType::UnsignedShort,
+            1,
+            Some(1),
+            spd_props,
+        ));
+        members.push(add_elem(
+            b,
+            "tail",
+            DfdlSimpleType::HexBinary,
+            1,
+            Some(1),
+            tail46,
+        ));
+    });
+
+    let plan = ValidatorPlan::compile(&schema).expect("track plan");
+    let bc = plan.bytecode();
+    assert_eq!(bc.exact_bytes, Some(64));
+    assert!(bc.all_native);
+    // 6 checks (msgType, source, mustAck, pointType, quality, speed) + Halt = 7 ops (112 B).
+    assert!(bc.ops.len() <= 8, "expected <= 8 ops, got {}", bc.ops.len());
+
+    let mut good = [0u8; 64];
+    good[0] = 84;
+    good[1..6].copy_from_slice(b"TRK01");
+    good[9] = 1;
+    good[14] = b'W';
+    good[15] = b'A';
+    good[16..18].copy_from_slice(&120u16.to_be_bytes());
+
+    let mut bad_enum = good;
+    bad_enum[14] = b'Z';
+    let mut bad_fixed = good;
+    bad_fixed[0] = 68;
+    let mut bad_range = good;
+    bad_range[16..18].copy_from_slice(&2500u16.to_be_bytes());
+    let mut bad_ascii = good;
+    bad_ascii[2] = 0xFF;
+    let mut bad_bool = good;
+    bad_bool[9] = 2;
+    let mut leftover = good.to_vec();
+    leftover.push(0xAA);
+    let mut bad_ascii_and_leftover = bad_ascii.to_vec();
+    bad_ascii_and_leftover.push(0xAA);
+
+    let cases: &[&[u8]] = &[
+        &good,
+        &bad_enum,
+        &bad_fixed,
+        &bad_range,
+        &bad_ascii,
+        &bad_bool,
+        &good[..10],
+        &leftover,
+        &bad_ascii_and_leftover,
+    ];
+    for cfg in [ValidatorConfig::default(), ValidatorConfig::monitoring()] {
+        let mut vm = PortableValidator::new(plan.clone(), cfg);
+        let mut ref_v = PortableValidator::new(plan.clone(), cfg);
+        for &payload in cases {
+            let o_vm = vm.validate(payload);
+            let o_ref = ref_v.validate_fallback_exec_ops(payload);
+            assert_eq!(
+                o_vm.is_valid,
+                o_ref.is_valid,
+                "is_valid mismatch on len={}",
+                payload.len()
+            );
+            assert_eq!(o_vm.processing_error, o_ref.processing_error);
+            assert_eq!(o_vm.issues_count, o_ref.issues_count);
+            assert_eq!(o_vm.issues_dropped, o_ref.issues_dropped);
+            assert_eq!(vm.issues(), ref_v.issues());
+        }
+    }
+}
+
+/// Verifies `ValidatorPlan::disassemble` produces readable Stage 1/2/3 output with element names.
+#[test]
+fn test_validator_plan_disassemble_output() {
+    let mut p_fix = base_bin_props();
+    p_fix.ext_mut().fixed_value = Some(DfdlValue::UnsignedByte(84));
+
+    let mut p_en = base_bin_props();
+    p_en.encoding = dfdl_core::encoding::EncodingKind::Ascii;
+    p_en.encoding_error_policy_error = true;
+    p_en.length_kind = LengthKind::Explicit;
+    p_en.length = Some(1);
+    p_en.facets = SimpleTypeFacets {
+        enumeration: vec![String::from("S"), String::from("W")],
+        ..Default::default()
+    };
+
+    let schema = build_packet_schema(|b, members| {
+        members.push(add_elem(
+            b,
+            "msgType",
+            DfdlSimpleType::UnsignedByte,
+            1,
+            Some(1),
+            p_fix,
+        ));
+        members.push(add_elem(
+            b,
+            "pointType",
+            DfdlSimpleType::String,
+            1,
+            Some(1),
+            p_en,
+        ));
+    });
+    let plan = ValidatorPlan::compile(&schema).unwrap();
+    let dump = plan.disassemble(Some(&schema));
+    assert!(dump.contains("ValidatorPlan Disassembly"));
+    assert!(dump.contains("Stage 1: High-Level ValidatorOp Stream"));
+    assert!(dump.contains("Stage 2: 16-Byte ValidatorBytecode Tape"));
+    assert!(dump.contains("Stage 3: ValidatorBytecode Side-Tables"));
+    assert!(dump.contains("CheckU8Fixed"));
+    assert!(dump.contains("msgType"));
+    assert!(dump.contains("CheckAsciiU8Enum4"));
+    assert!(dump.contains("pointType"));
+    assert!(dump.contains("Halt"));
+}
+
+/// Verifies `xs:float` and `xs:unsignedInt` inclusive range bounds, NaN rejection,
+/// `ValidationCheckKind::Facet` diagnostics, and bytecode disassembly output.
+#[test]
+fn test_validator_float_and_int_range_bounds_and_disassembly() {
+    // Latitude float bounded inclusively to [-90.0, 90.0] in big-endian IEEE-754 binary32.
+    let mut p_lat = base_bin_props();
+    p_lat.facets = SimpleTypeFacets {
+        min_inclusive: Some(String::from("-90.0")),
+        max_inclusive: Some(String::from("90.0")),
+        ..Default::default()
+    };
+
+    // Message identifier unsigned 32-bit integer bounded by maxInclusive = 99999.
+    let mut p_id = base_bin_props();
+    p_id.facets = SimpleTypeFacets {
+        max_inclusive: Some(String::from("99999")),
+        ..Default::default()
+    };
+
+    // Build a 2-field 8-byte packet schema: [lat: f32 BE][messageID: u32 BE].
+    let schema = build_packet_schema(|b, members| {
+        members.push(add_elem(b, "lat", DfdlSimpleType::Float, 1, Some(1), p_lat));
+        members.push(add_elem(
+            b,
+            "messageID",
+            DfdlSimpleType::UnsignedInt,
+            1,
+            Some(1),
+            p_id,
+        ));
+    });
+    let plan = ValidatorPlan::compile(&schema).unwrap();
+
+    // Disassembly must lower both fields to dedicated range opcodes (no FallbackOp).
+    let dump = plan.disassemble(Some(&schema));
+    assert!(dump.contains("CheckFloatRange"));
+    assert!(dump.contains("CheckIntRange"));
+    assert!(dump.contains("-90"));
+    assert!(dump.contains("90"));
+    assert!(dump.contains("99999"));
+    assert!(!dump.contains("FallbackOp"));
+
+    let mut v = PortableValidator::new(plan, ValidatorConfig::default());
+    // Helper packing `(lat, messageID)` into an 8-byte big-endian frame.
+    let pack = |lat: f32, id: u32| -> [u8; 8] {
+        let mut buf = [0u8; 8];
+        buf[0..4].copy_from_slice(&lat.to_be_bytes());
+        buf[4..8].copy_from_slice(&id.to_be_bytes());
+        buf
+    };
+
+    // Exact inclusive lower/upper boundaries must pass cleanly.
+    assert!(v.validate(&pack(-90.0, 0)).is_valid);
+    assert!(v.validate(&pack(90.0, 99_999)).is_valid);
+
+    // Out-of-range float (`90.001`) must fail with a Facet diagnostic at byte offset 0.
+    let r_hi = v.validate(&pack(90.001, 1));
+    assert!(!r_hi.is_valid);
+    assert_eq!(v.issues().len(), 1);
+    assert_eq!(v.issues()[0].kind, ValidationCheckKind::Facet);
+
+    // IEEE-754 NaN must always fail range facet validation.
+    let r_nan = v.validate(&pack(f32::NAN, 1));
+    assert!(!r_nan.is_valid);
+    assert_eq!(v.issues().len(), 1);
+    assert_eq!(v.issues()[0].kind, ValidationCheckKind::Facet);
+
+    // Out-of-range unsignedInt (`100_000`) must fail with a Facet diagnostic.
+    let r_id = v.validate(&pack(0.0, 100_000));
+    assert!(!r_id.is_valid);
+    assert_eq!(v.issues().len(), 1);
+    assert_eq!(v.issues()[0].kind, ValidationCheckKind::Facet);
+}
+
+#[test]
+fn test_validator_float_inf_bounds() {
+    let mut props = base_bin_props();
+    props.facets = SimpleTypeFacets {
+        min_inclusive: Some(String::from("-INF")),
+        max_inclusive: Some(String::from("INF")),
+        ..Default::default()
+    };
+    let schema = build_packet_schema(|b, members| {
+        members.push(add_elem(b, "x", DfdlSimpleType::Float, 1, Some(1), props));
+    });
+    let plan = ValidatorPlan::compile(&schema).unwrap();
+    let mut v = PortableValidator::new(plan, ValidatorConfig::default());
+
+    assert!(v.validate(&f32::INFINITY.to_be_bytes()).is_valid);
+    assert!(v.validate(&f32::NEG_INFINITY.to_be_bytes()).is_valid);
+    assert!(v.validate(&0.0f32.to_be_bytes()).is_valid);
+    assert!(!v.validate(&f32::NAN.to_be_bytes()).is_valid);
+}

@@ -30,12 +30,14 @@ pub mod tree;
 pub mod value;
 
 pub use arena::{
-    ArenaBytesSpan, ArenaCheckpoint, ArenaChildBatch, ArenaChildIter, ArenaElementState,
-    ArenaNameId, ArenaNode, ArenaNodeId, ArenaValue, InfosetArena, ARENA_NONE,
+    ArenaBytesSpan, ArenaCheckpoint, ArenaChildBatch, ArenaChildIter, ArenaDirectBatchWriter,
+    ArenaElementState, ArenaNameId, ArenaNode, ArenaNodeId, ArenaValue, InfosetArena,
+    ARENA_CONTIGUOUS_FLAG_MASK, ARENA_FLAGS_SHIFT, ARENA_FLAG_CHILDREN_CONTIGUOUS,
+    ARENA_NAME_ID_MASK, ARENA_NONE,
 };
 pub use calendar::{
     BinaryDate, BinaryDateTime, BinaryTime, CalendarDate, CalendarDateTime, CalendarTime,
-    CalendarTz, IsoStackBuf,
+    CalendarTz, IsoStackBuf, TZ_NONE_SENTINEL,
 };
 pub use events::{InfosetEvent, InfosetEventSink, InfosetSource};
 pub use pua::{
@@ -44,6 +46,7 @@ pub use pua::{
 };
 pub use state::ElementState;
 pub use tree::{
-    InfosetDocument, InfosetElement, InfosetNode, InfosetTreeSource, DFDL_INFOSET_VERSION,
+    InfosetBuilder, InfosetCheckpoint, InfosetDocument, InfosetElement, InfosetNode,
+    InfosetTreeSource, DFDL_INFOSET_VERSION,
 };
 pub use value::{DfdlSimpleType, DfdlValue};

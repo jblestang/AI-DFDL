@@ -852,42 +852,7 @@ pub fn decode_aligned_int_slice(
 /// bit patterns are compared against `true_rep`/`false_rep` without sign extension.
 ///
 /// # Arguments
-///
-/// - `bytes`: Exact slice of `1`, `2`, `4`, or `8` aligned wire bytes.
-/// - `byte_order`: Schema `dfdl:byteOrder` (`BigEndian` or `LittleEndian`).
-///
-/// # Returns
-///
-/// `Some(u64)` zero-extended to 64 bits for `1`, `2`, `4`, or `8`-byte slices; `None` otherwise.
-///
-/// # Normative References
-///
-/// - [DFDL 1.0 §11.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570139) (`dfdl:byteOrder`)
-/// - [DFDL 1.0 §13.10](https://daffodil.apache.org/docs/dfdl/#_Toc62570172) (Binary Boolean Properties)
-#[inline]
-#[must_use]
-pub fn decode_aligned_raw_u64(bytes: &[u8], byte_order: ByteOrder) -> Option<u64> {
-    match (bytes, byte_order) {
-        // 1-byte value zero-extends regardless of byte order.
-        (&[b0], _) => Some(u64::from(b0)),
-        (&[b0, b1], ByteOrder::BigEndian) => Some(u64::from(u16::from_be_bytes([b0, b1]))),
-        (&[b0, b1], ByteOrder::LittleEndian) => Some(u64::from(u16::from_le_bytes([b0, b1]))),
-        (&[b0, b1, b2, b3], ByteOrder::BigEndian) => {
-            Some(u64::from(u32::from_be_bytes([b0, b1, b2, b3])))
-        }
-        (&[b0, b1, b2, b3], ByteOrder::LittleEndian) => {
-            Some(u64::from(u32::from_le_bytes([b0, b1, b2, b3])))
-        }
-        (&[b0, b1, b2, b3, b4, b5, b6, b7], ByteOrder::BigEndian) => {
-            Some(u64::from_be_bytes([b0, b1, b2, b3, b4, b5, b6, b7]))
-        }
-        (&[b0, b1, b2, b3, b4, b5, b6, b7], ByteOrder::LittleEndian) => {
-            Some(u64::from_le_bytes([b0, b1, b2, b3, b4, b5, b6, b7]))
-        }
-        // Other byte widths fall back to `BitReader`.
-        _ => None,
-    }
-}
+pub use dfdl_core::util::decode_aligned_raw_u64;
 
 /// Encodes the low bytes of `raw_u64` into an aligned `1`, `2`, `4`, or `8`-byte destination slice.
 ///
@@ -967,34 +932,6 @@ pub fn encode_aligned_int_slice(dst: &mut [u8], raw_u64: u64, byte_order: ByteOr
 /// - `year`: Positive Gregorian calendar year (e.g. `2026`).
 /// - `month`: 1-based month number (`1` = January .. `12` = December).
 ///
-/// # Returns
-///
-/// Days in the given month (`28..=31`), or `0` if `month` is outside `1..=12`.
-///
-/// # Normative References
-///
-/// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/) (Gregorian date/time value space)
-#[inline]
-const fn days_in_gregorian_month(year: i32, month: u8) -> u8 {
-    match month {
-        // Months with 31 days: Jan, Mar, May, Jul, Aug, Oct, Dec.
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        // Months with 30 days: Apr, Jun, Sep, Nov.
-        4 | 6 | 9 | 11 => 30,
-        // February uses the standard Gregorian 4/100/400 leap-year rule.
-        2 => {
-            let is_leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
-            if is_leap {
-                29
-            } else {
-                28
-            }
-        }
-        // Out-of-range month returns 0 so `day <= max_day` checks fail safely.
-        _ => 0,
-    }
-}
-
 /// Unpacks a single big-endian packed BCD byte into `(high_digit, low_digit)`.
 ///
 /// # Arguments
@@ -1197,8 +1134,9 @@ pub fn decode_bcd_layout_arena_strict_with_reference_year(
         layout.simple_type,
         DfdlSimpleType::Date | DfdlSimpleType::DateTime
     ) {
-        let max_day = days_in_gregorian_month(year, month);
-        if day == 0 || day > max_day {
+        let max_day =
+            dfdl_infoset::iso_calendar::days_in_month(i64::from(year), usize::from(month));
+        if day == 0 || i64::from(day) > max_day {
             return Err(parse_err());
         }
     }
@@ -1252,20 +1190,7 @@ pub fn decode_bcd_layout_strict_with_reference_year(
 /// - `b0`: Tens ASCII byte.
 /// - `b1`: Ones ASCII byte.
 ///
-/// # Returns
-///
-/// `Some(value)` in `0..=99` if both bytes are ASCII digits; `None` otherwise.
-#[inline]
-fn parse_2ascii(b0: u8, b1: u8) -> Option<u8> {
-    if !b0.is_ascii_digit() || !b1.is_ascii_digit() {
-        return None;
-    }
-    Some(
-        b0.saturating_sub(b'0')
-            .saturating_mul(10)
-            .saturating_add(b1.saturating_sub(b'0')),
-    )
-}
+use dfdl_infoset::calendar::parse_2ascii;
 
 /// Packs a two-digit decimal integer (`0..=99`) into one big-endian packed BCD byte.
 ///
@@ -1333,7 +1258,8 @@ fn parse_raw_ascii_ymd(raw: &str) -> Option<(u16, u8, u8)> {
     (yr != 0
         && (1..=12).contains(&mo)
         && da != 0
-        && da <= days_in_gregorian_month(i32::from(yr), mo))
+        && i64::from(da)
+            <= dfdl_infoset::iso_calendar::days_in_month(i64::from(yr), usize::from(mo)))
     .then_some((yr, mo, da))
 }
 
@@ -1348,33 +1274,13 @@ fn parse_raw_ascii_ymd(raw: &str) -> Option<(u16, u8, u8)> {
 /// `Some((year, month, day, hour, minute, second))` when `raw.trim()` matches `YYYY-MM-DDTHH:MM:SS`
 /// with valid Gregorian date and `< 24:00:00` time; `None` otherwise.
 fn parse_raw_ascii_ymdhms(raw: &str) -> Option<(u16, u8, u8, u8, u8, u8)> {
-    // Match exact 19-byte `YYYY-MM-DDTHH:MM:SS` layout; fractional/timezone suffixes fall back.
-    let [y0, y1, y2, y3, b'-', m1, m2, b'-', d1, d2, b'T', h1, h2, b':', mn1, mn2, b':', s1, s2] =
-        *raw.trim().as_bytes()
-    else {
+    let trimmed = raw.trim();
+    if trimmed.len() != 19 || trimmed.as_bytes().get(10) != Some(&b'T') {
         return None;
-    };
-    let (y_hi, y_lo, mo, da, hh, mm, ss) = (
-        parse_2ascii(y0, y1)?,
-        parse_2ascii(y2, y3)?,
-        parse_2ascii(m1, m2)?,
-        parse_2ascii(d1, d2)?,
-        parse_2ascii(h1, h2)?,
-        parse_2ascii(mn1, mn2)?,
-        parse_2ascii(s1, s2)?,
-    );
-    let yr = u16::from(y_hi)
-        .saturating_mul(100)
-        .saturating_add(u16::from(y_lo));
-    // Validate Gregorian calendar date and sub-24h clock bounds.
-    (yr != 0
-        && (1..=12).contains(&mo)
-        && da != 0
-        && da <= days_in_gregorian_month(i32::from(yr), mo)
-        && hh < 24
-        && mm < 60
-        && ss < 60)
-        .then_some((yr, mo, da, hh, mm, ss))
+    }
+    let (yr, mo, da) = parse_raw_ascii_ymd(trimmed.get(..10)?)?;
+    let (hh, mm, ss) = parse_raw_ascii_hms(trimmed.get(11..)?)?;
+    Some((yr, mo, da, hh, mm, ss))
 }
 
 /// Encodes an infoset date/time `DfdlValue` directly into packed BCD bytes using a compiled SIR
@@ -1411,7 +1317,8 @@ fn validate_binary_date_parts(d: &dfdl_infoset::BinaryDate) -> Option<(u16, u8, 
         || d.year > 9999
         || !(1..=12).contains(&d.month)
         || d.day == 0
-        || d.day > days_in_gregorian_month(d.year, d.month)
+        || i64::from(d.day)
+            > dfdl_infoset::iso_calendar::days_in_month(i64::from(d.year), usize::from(d.month))
     {
         return None;
     }
@@ -1428,7 +1335,8 @@ fn validate_binary_datetime_parts(
         || dt.year > 9999
         || !(1..=12).contains(&dt.month)
         || dt.day == 0
-        || dt.day > days_in_gregorian_month(dt.year, dt.month)
+        || i64::from(dt.day)
+            > dfdl_infoset::iso_calendar::days_in_month(i64::from(dt.year), usize::from(dt.month))
         || dt.hour >= 24
         || dt.minute >= 60
         || dt.second >= 60
@@ -1638,6 +1546,146 @@ pub fn arena_value_to_usize(val: dfdl_infoset::ArenaValue) -> Option<usize> {
     usize::try_from(signed).ok()
 }
 
+/// Validates whether an unsigned `u64` fits within a `bits`-bit unsigned binary field.
+///
+/// Returns `true` unconditionally for `bits >= 64`, `false` for `bits == 0`, and checks
+/// `v <= 2^bits - 1` for `1 <= bits < 64`.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §13.7.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570169)
+#[inline]
+#[must_use]
+pub const fn unsigned_int_fits_bits(v: u64, bits: usize) -> bool {
+    if bits >= 64 {
+        return true;
+    }
+    if bits == 0 {
+        return false;
+    }
+    // `bits` is strictly in `1..=63`, so `1u64 << bits` cannot overflow.
+    v <= (1u64 << bits).saturating_sub(1)
+}
+
+/// Validates whether a signed `i128` fits within an unsigned `bits`-bit binary field `[0, 2^bits - 1]`.
+///
+/// Negative values always return `false`; non-negative values delegate to `unsigned_int_fits_bits`.
+#[inline]
+#[must_use]
+pub fn unsigned_i128_fits_bits(v: i128, bits: usize) -> bool {
+    if v < 0 {
+        return false;
+    }
+    if bits >= 64 {
+        return true;
+    }
+    u64::try_from(v).is_ok_and(|u| unsigned_int_fits_bits(u, bits))
+}
+
+/// Validates whether a signed `i128` fits within a `bits`-bit two's-complement binary field.
+///
+/// Normally enforces `[-2^(bits-1), 2^(bits-1) - 1]`, with two DFDL extensions:
+/// - `allow_1bit_signed`: permits `-1..=1` when `bits == 1`.
+/// - `allow_unsigned_ovc`: widens the upper bound to `2^bits - 1` for `outputValueCalc` bit-fields.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §13.7.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570169)
+/// - [DFDL 1.0 §17](https://daffodil.apache.org/docs/dfdl/#_Toc62570212)
+#[inline]
+#[must_use]
+pub fn signed_int_fits_bits(
+    v: i128,
+    bits: usize,
+    allow_1bit_signed: bool,
+    allow_unsigned_ovc: bool,
+) -> bool {
+    if bits >= 64 {
+        return true;
+    }
+    if bits == 0 {
+        return false;
+    }
+    if bits == 1 && allow_1bit_signed {
+        return (-1..=1).contains(&v);
+    }
+    // `bits` is strictly in `1..=63`, so checked shifts never overflow `i128`.
+    let half = 1i128
+        .checked_shl(bits.saturating_sub(1) as u32)
+        .unwrap_or(i128::MAX);
+    let min = 0i128.saturating_sub(half);
+    let max = if allow_unsigned_ovc {
+        1i128
+            .checked_shl(bits as u32)
+            .unwrap_or(i128::MAX)
+            .saturating_sub(1)
+    } else {
+        half.saturating_sub(1)
+    };
+    v >= min && v <= max
+}
+
+/// Checks whether `slice` fits a fixed-length ASCII string codec under the given padding and
+/// `replace_invalid` policies.
+///
+/// Exact-length strings require no padding; shorter strings require both `pad_byte` and a
+/// non-`None` `justification`. Non-ASCII slices are rejected unless `replace_invalid` is true
+/// and the bytes are valid UTF-8 (in which case Unicode scalar count is checked).
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §13.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570160)
+#[inline]
+#[must_use]
+pub fn fixed_ascii_bytes_fit_codec(
+    slice: &[u8],
+    byte_len: u32,
+    replace_invalid: bool,
+    pad_byte: Option<u8>,
+    justification: TextJustification,
+) -> bool {
+    let char_len = if slice.is_ascii() {
+        slice.len()
+    } else if replace_invalid {
+        let Some(s) = core::str::from_utf8(slice).ok() else {
+            return false;
+        };
+        s.chars().count()
+    } else {
+        return false;
+    };
+    usize::try_from(byte_len).ok().is_some_and(|len| {
+        char_len == len
+            || (pad_byte.is_some() && justification != TextJustification::None && char_len < len)
+    })
+}
+
+/// Writes `bits` low-order bits of `raw_u64` to `writer`, reversing byte order first when
+/// `needs_byte_swap` is `true` (MSBF + little-endian).
+///
+/// # Errors
+///
+/// Propagates any underlying `BitWriter` I/O or capacity error.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §11.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570139)
+/// - [DFDL 1.0 §11.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570140)
+#[inline]
+pub fn write_ordered_binary_int_to<BS: dfdl_core::io::ByteSink + ?Sized>(
+    writer: &mut dfdl_core::io::BitWriter<BS>,
+    raw_u64: u64,
+    bits: usize,
+    needs_byte_swap: bool,
+) -> DFDLResult<()> {
+    let val_u64 = if needs_byte_swap {
+        dfdl_core::util::order_integer_bytes_unparse(raw_u64, bits, ByteOrder::LittleEndian)
+    } else {
+        raw_u64
+    };
+    writer.write_bits(val_u64, bits)
+}
+
 /// Extracts optional integer `true`/`false` representations from `BinaryBooleanRep` pairs.
 pub fn extract_bool_reps(
     true_rep: dfdl_sir::types::BinaryBooleanRep,
@@ -1657,6 +1705,68 @@ pub fn extract_bool_reps(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_bit_width_and_fixed_ascii_codec_helpers() {
+        // Unsigned bounds: 0-bit rejected, >=64-bit always accepted, 8-bit is 0..=255.
+        assert!(!unsigned_int_fits_bits(0, 0));
+        assert!(unsigned_int_fits_bits(u64::MAX, 64));
+        assert!(unsigned_int_fits_bits(255, 8));
+        assert!(!unsigned_int_fits_bits(256, 8));
+        assert!(!unsigned_i128_fits_bits(-1, 8));
+        assert!(unsigned_i128_fits_bits(255, 8));
+        assert!(!unsigned_i128_fits_bits(256, 8));
+
+        // Signed bounds with 1-bit and OVC extensions.
+        assert!(!signed_int_fits_bits(0, 0, false, false));
+        assert!(signed_int_fits_bits(i64::MIN as i128, 64, false, false));
+        assert!(signed_int_fits_bits(-1, 1, false, false));
+        assert!(!signed_int_fits_bits(1, 1, false, false));
+        assert!(signed_int_fits_bits(-1, 1, true, false));
+        assert!(signed_int_fits_bits(1, 1, true, false));
+        assert!(!signed_int_fits_bits(2, 1, true, false));
+        assert!(signed_int_fits_bits(-128, 8, false, false));
+        assert!(!signed_int_fits_bits(128, 8, false, false));
+        assert!(signed_int_fits_bits(255, 8, false, true));
+        assert!(!signed_int_fits_bits(256, 8, false, true));
+
+        // Fixed ASCII codec fit with padding and `replace_invalid`.
+        assert!(fixed_ascii_bytes_fit_codec(
+            b"ab",
+            2,
+            false,
+            None,
+            TextJustification::None
+        ));
+        assert!(fixed_ascii_bytes_fit_codec(
+            b"a",
+            2,
+            false,
+            Some(b' '),
+            TextJustification::Left
+        ));
+        assert!(!fixed_ascii_bytes_fit_codec(
+            b"a",
+            2,
+            false,
+            None,
+            TextJustification::Left
+        ));
+        assert!(!fixed_ascii_bytes_fit_codec(
+            "aé".as_bytes(),
+            2,
+            false,
+            None,
+            TextJustification::None
+        ));
+        assert!(fixed_ascii_bytes_fit_codec(
+            "aé".as_bytes(),
+            2,
+            true,
+            None,
+            TextJustification::None
+        ));
+    }
 
     #[test]
     fn test_encode_fixed_ascii_padded_with_policy() {
@@ -1763,7 +1873,7 @@ mod tests {
         }
 
         // Strict BCD Date, Time, and DateTime with deterministic 2-digit year resolution.
-        let date_pat = dfdl_sir::common::CompiledCalendarPattern::compile(
+        let date_pat = crate::shared::calendar::compile_calendar_pattern(
             "yyMMdd",
             Some(DfdlSimpleType::Date),
         );
@@ -1806,7 +1916,7 @@ mod tests {
             }
         }
 
-        let time_pat = dfdl_sir::common::CompiledCalendarPattern::compile(
+        let time_pat = crate::shared::calendar::compile_calendar_pattern(
             "HHmmss",
             Some(DfdlSimpleType::Time),
         );
@@ -1834,7 +1944,7 @@ mod tests {
             }
         }
 
-        let dt_pat = dfdl_sir::common::CompiledCalendarPattern::compile(
+        let dt_pat = crate::shared::calendar::compile_calendar_pattern(
             "yyyyMMddHHmmss",
             Some(DfdlSimpleType::DateTime),
         );

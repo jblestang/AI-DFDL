@@ -3458,7 +3458,7 @@ fn test_wave_pu13_groups_unordered_layers_and_eof() {
     // - Wire input: `"a,b//,rest"` (default `boundaryMark` = `"//"`)
     // - Expected infoset: `s = "a,b"` (outer `","` shielded inside layer), `after = "rest"`.
     // Register test layers (including `"boundaryMark"` defaulting to `"//"`).
-    dfdl_core::kernel::layer::init_test_layers();
+    dfdl_layers::init();
     // Allocate builder for P1-10 (layer stream delimiter isolation).
     let mut b10 = SchemaBuilder::new();
     // Inner delimited string inside the `boundaryMark` layer.
@@ -3584,10 +3584,14 @@ fn test_wave_pu13_groups_unordered_layers_and_eof() {
         // Nominal big-endian byte ordering.
         ByteOrder::BigEndian,
     );
-    // Execute parse over `"a,b//,rest"`.
-    let doc10 = ParserEngine::new(&sch10, &mut rd10)
-        .parse_document()
-        .unwrap();
+    // Execute parse over `"a,b//,rest"` with explicit `boundaryMark = "//"`.
+    let mut eng10 = ParserEngine::new(&sch10, &mut rd10);
+    eng10.variable_map_mut().define_variable(
+        QName::local("boundaryMark"),
+        dfdl_core::infoset::value::DfdlSimpleType::String,
+        Some(DfdlValue::String("//".into())),
+    );
+    let doc10 = eng10.parse_document().unwrap();
     // Assert (P1-10): `s` receives `"a,b"` and `after` receives `"rest"`.
     let ch10 = &doc10.root.as_ref().unwrap().children;
     // Destructure the two child elements `[s, after]` produced under `<root>`.

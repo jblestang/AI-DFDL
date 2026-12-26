@@ -418,10 +418,8 @@ pub fn eval_compiled_expr(
                                 // Propagate access/cycle errors immediately; fall back on UndefinedVariable
                                 // so `lookup_variable` can still check pre-defined `dfdl:*` defaults.
                                 Err(e)
-                                    if e.code
-                                        != Some(
-                                            dfdl_types::error::DFDLErrorCode::UndefinedVariable,
-                                        ) =>
+                                    if e.sde_kind()
+                                        != Some(dfdl_types::error::SdeKind::UndefinedVariable) =>
                                 {
                                     return Err(e);
                                 }
@@ -518,6 +516,58 @@ pub fn eval_compiled_expr(
     }
 }
 
+// Evaluates 0-argument `dfdl:checkConstraints()` against the current context node `.`.
+// Shared by both AST dispatch in `lib.rs` and direct `eval_fn_call` dispatch in `functions/dfdl.rs`.
+pub(crate) fn eval_check_constraints_0arg(ctx: &ExprContext<'_>) -> DFDLResult<DfdlValue> {
+    let norm = ctx.current_path;
+    if let Some(sch) = ctx.schema {
+        if let Some(term) = sch.find_term_by_path_or_local_name(norm) {
+            if matches!(
+                term.kind,
+                dfdl_sir::semantic::SemanticTermKind::ComplexElement { .. }
+            ) {
+                return Err(DFDLError::new_static(
+                    DFDLErrorKind::SchemaDefinition,
+                    "Schema Definition Error: dfdl:checkConstraints cannot be applied to complex element",
+                ));
+            }
+        }
+    }
+    if let Some(elem) = ctx.find_element_with_context(norm, ctx.occurs_index) {
+        if matches!(elem.state, ElementState::Nil) {
+            return Ok(DfdlValue::Boolean(true));
+        }
+    }
+    let target_val = ctx
+        .find_element_with_context(norm, ctx.occurs_index)
+        .and_then(|elem| match &elem.state {
+            ElementState::Value(v) => Some(v.clone()),
+            _ => None,
+        })
+        .or_else(|| {
+            ctx.ovc_values
+                .and_then(|m| navigation::lookup_ovc_map(m, norm, ctx))
+                .cloned()
+        })
+        .ok_or_else(|| {
+            let elem_name = norm.last_step().map(|s| s.raw_target()).unwrap_or("");
+            let msg = alloc::format!(
+                "Expression Evaluation Error: Self referencing element '{}' does not have a value",
+                elem_name
+            );
+            DFDLError::new(DFDLErrorKind::ExpressionError, &msg)
+                .with_processing_kind(dfdl_types::error::ProcessingKind::NodeHasNoValue)
+                .into_suspension_retryable()
+        })?;
+    if let Some(sch) = ctx.schema {
+        if let Some(term) = sch.find_term_by_path_or_local_name(norm) {
+            return Ok(DfdlValue::Boolean(term.check_constraints(&target_val)?));
+        }
+    }
+    Ok(DfdlValue::Boolean(true))
+}
+
+/// Evaluates a parsed DFDL/XPath expression AST against `ctx`.
 /// Evaluates a compiled `ExprAst` within an `ExprContext`.
 ///
 /// # AST Evaluation Rules
@@ -922,7 +972,10 @@ fn eval_expr_fn_call<'a>(
                 match resolve_path(path, ctx) {
                     Ok(val) => return Ok(val),
                     // Complex nodes lack a simple value; trace substitutes the element's local name.
-                    Err(e) if e.code == Some(dfdl_types::error::DFDLErrorCode::NotSimpleValue) => {
+                    Err(e)
+                        if e.processing_kind()
+                            == Some(dfdl_types::error::ProcessingKind::NotSimpleValue) =>
+                    {
                         let elem_name = path
                             .last_step()
                             .map(|s| s.local_name())
@@ -1001,18 +1054,8 @@ fn eval_expr_fn_call<'a>(
                     }
                     // Without an active infoset, builder, or OVC map, fall through to scalar count.
                     if ctx.doc.is_some() || ctx.builder.is_some() || ctx.ovc_values.is_some() {
-                        // Preserve schema-definition and retryable errors; fall back to syntactic
-                        // normalization so relative paths still work without full schema/infoset metadata.
-                        let norm = match navigation::normalize_infoset_path(path, ctx, ctx.doc) {
-                            Ok(n) => n,
-                            Err(e)
-                                if e.kind == DFDLErrorKind::SchemaDefinition
-                                    || e.is_suspension_retryable() =>
-                            {
-                                return Err(e);
-                            }
-                            Err(_) => path.normalized_against(ctx.current_path),
-                        };
+                        // Normalize path; preserve schema-definition and retryable errors.
+                        let norm = navigation::normalize_path_lenient(path, ctx)?;
                         // Exclude `ElementState::Absent` slots (optional/unpopulated placeholders).
                         evaled_branch = ctx.find_elements_sequence(&norm)?;
                         let mut present_count = evaled_branch
@@ -1064,16 +1107,7 @@ fn eval_expr_fn_call<'a>(
                     // Only inspect node sequences when an infoset or builder is active.
                     if ctx.doc.is_some() || ctx.builder.is_some() {
                         // Normalize path; keep SchemaDefinition and retryable suspension errors intact.
-                        let norm = match navigation::normalize_infoset_path(path, ctx, ctx.doc) {
-                            Ok(n) => n,
-                            Err(e)
-                                if e.kind == DFDLErrorKind::SchemaDefinition
-                                    || e.is_suspension_retryable() =>
-                            {
-                                return Err(e);
-                            }
-                            Err(_) => path.normalized_against(ctx.current_path),
-                        };
+                        let norm = navigation::normalize_path_lenient(path, ctx)?;
                         // Filter out `Absent` placeholders before verifying singleton cardinality.
                         let matches: Vec<&InfosetElement> = ctx
                             .find_elements_sequence(&norm)?
@@ -1096,45 +1130,9 @@ fn eval_expr_fn_call<'a>(
                             // Empty simple elements return empty bytes/string when typed as hexBinary or string.
                             if matches!(elem.state, ElementState::Empty) && elem.children.is_empty()
                             {
-                                match ctx.schema.and_then(|s| s.find_term_by_path(&norm)) {
-                                    Some(t) => match t.kind {
-                                        dfdl_sir::semantic::SemanticTermKind::SimpleElement {
-                                            simple_type,
-                                            ..
-                                        } => match simple_type {
-                                            // Empty `xs:hexBinary` has value `[]`.
-                                            dfdl_infoset::DfdlSimpleType::HexBinary => {
-                                                return Ok(DfdlValue::HexBinary(alloc::vec![]));
-                                            }
-                                            // Empty `xs:string` has value `""`.
-                                            dfdl_infoset::DfdlSimpleType::String => {
-                                                return Ok(DfdlValue::String(String::new()));
-                                            }
-                                            // Numeric, boolean, and calendar simple types have no empty value.
-                                            _ => {
-                                                let elem_name = norm
-                                                    .last_step()
-                                                    .map(|s| s.raw_target())
-                                                    .unwrap_or("");
-                                                let msg = alloc::format!(
-                                                    "Expression Evaluation Error: Empty non-string element '{}' has no value",
-                                                    elem_name
-                                                );
-                                                return Err(DFDLError::new(
-                                                    DFDLErrorKind::ExpressionError,
-                                                    &msg,
-                                                ));
-                                            }
-                                        },
-                                        // Empty complex elements fall through to the NotSimpleValue error below.
-                                        dfdl_sir::semantic::SemanticTermKind::ComplexElement {
-                                            ..
-                                        } => {}
-                                        // Non-element terms without simple type default to empty string.
-                                        _ => return Ok(DfdlValue::String(String::new())),
-                                    },
-                                    // Without schema metadata, treat empty leaf as empty string.
-                                    None => return Ok(DfdlValue::String(String::new())),
+                                if let Some(v) = navigation::resolve_empty_element_value(&norm, ctx)?
+                                {
+                                    return Ok(v);
                                 }
                             }
                             // Nilled simple element carries no atomic value (not a complex-element error).
@@ -1146,7 +1144,7 @@ fn eval_expr_fn_call<'a>(
                                     elem_name
                                 );
                                 return Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg)
-                                    .with_code(dfdl_types::error::DFDLErrorCode::NodeHasNoValue));
+                                    .with_processing_kind(dfdl_types::error::ProcessingKind::NodeHasNoValue));
                             }
                             // Complex elements (or empty complex terms) cannot yield a simple atomic value.
                             let elem_name = norm.last_step().map(|s| s.raw_target()).unwrap_or("");
@@ -1155,7 +1153,7 @@ fn eval_expr_fn_call<'a>(
                                 elem_name
                             );
                             return Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg)
-                                .with_code(dfdl_types::error::DFDLErrorCode::NotSimpleValue));
+                                .with_processing_kind(dfdl_types::error::ProcessingKind::NotSimpleValue));
                         }
                     }
                 }
@@ -1201,10 +1199,8 @@ fn eval_expr_fn_call<'a>(
             if let Some((is_self_only, norm)) = target_path {
                 // Identify whether the path targets the current evaluation node so `find_element_with_policy_checked`
                 // permits inspecting an element still open on the active builder.
-                let is_self_ref = args.is_empty()
-                    || is_self_only
-                    || norm == *ctx.current_path
-                    || navigation::paths_refer_to_same_node(&norm, ctx.current_path, ctx);
+                let is_self_ref =
+                    navigation::is_self_reference(args.is_empty() || is_self_only, &norm, ctx);
                 // Enforce `UnqualifiedPathStepPolicy` while locating the target element.
                 let elem_opt =
                     ctx.find_element_with_policy_checked(&norm, ctx.occurs_index, is_self_ref)?;
@@ -1258,9 +1254,7 @@ fn eval_expr_fn_call<'a>(
             };
             if let Some((is_self_only, norm)) = target_path {
                 // Allow self-reference lookup even when the current node is still open on the builder.
-                let is_self_ref = is_self_only
-                    || norm == *ctx.current_path
-                    || navigation::paths_refer_to_same_node(&norm, ctx.current_path, ctx);
+                let is_self_ref = navigation::is_self_reference(is_self_only, &norm, ctx);
                 // Enforce `UnqualifiedPathStepPolicy` while locating the target element.
                 let elem_opt =
                     ctx.find_element_with_policy_checked(&norm, ctx.occurs_index, is_self_ref)?;
@@ -1287,7 +1281,7 @@ fn eval_expr_fn_call<'a>(
                     step_name
                 );
                 return Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg)
-                    .with_code(dfdl_types::error::DFDLErrorCode::MissingNode)
+                    .with_processing_kind(dfdl_types::error::ProcessingKind::MissingNode)
                     .into_suspension_retryable());
             }
         }
@@ -1319,10 +1313,8 @@ fn eval_expr_fn_call<'a>(
             };
             if let Some((is_self_only, norm)) = target_path {
                 // Allow self-reference resolution when inspecting the current element.
-                let is_self_ref = args.is_empty()
-                    || is_self_only
-                    || norm == *ctx.current_path
-                    || navigation::paths_refer_to_same_node(&norm, ctx.current_path, ctx);
+                let is_self_ref =
+                    navigation::is_self_reference(args.is_empty() || is_self_only, &norm, ctx);
                 // Enforce `UnqualifiedPathStepPolicy` while locating the target element.
                 let elem_opt =
                     ctx.find_element_with_policy_checked(&norm, ctx.occurs_index, is_self_ref)?;
@@ -1394,43 +1386,28 @@ fn eval_expr_fn_call<'a>(
                     "Schema Definition Error: dfdl:checkConstraints requires at most 1 argument",
                 ));
             }
-            // Extract path argument (if provided); scalar non-path arguments are rejected per DFDL §18.5.3.
-            let (path_arg, selected_ast): (Option<&InfosetPath>, Option<&ExprAst>) = match args
-                .first()
-            {
-                // 0-argument `dfdl:checkConstraints()` validates the current context node `.`.
-                None => (None, None),
+            // 0-argument `dfdl:checkConstraints()` delegates to the shared helper.
+            if args.is_empty() {
+                return eval_check_constraints_0arg(ctx);
+            }
+            // Extract path argument; scalar non-path arguments are rejected per DFDL §18.5.3.
+            let (path, selected_ast): (&InfosetPath, &ExprAst) = match args.first() {
                 Some(first) => {
-                    // Peel `dfdlx:trace` and conditional wrappers to reach the node path AST.
                     let target = unwrap_node_target(first, ctx)?;
                     match target {
-                        ExprAst::Path(path) => (Some(path), Some(target)),
+                        ExprAst::Path(path) => (path, target),
                         _ => {
                             return Err(DFDLError::new_static(
-                                    DFDLErrorKind::SchemaDefinition,
-                                    "Schema Definition Error: dfdl:checkConstraints argument must be a path expression",
-                                ));
+                                DFDLErrorKind::SchemaDefinition,
+                                "Schema Definition Error: dfdl:checkConstraints argument must be a path expression",
+                            ));
                         }
                     }
                 }
+                None => return eval_check_constraints_0arg(ctx),
             };
-            // Normalize explicit path against `current_path`, or use `current_path` for 0-arg call.
-            // Preserve SchemaDefinition and retryable suspension errors; fall back to syntactic
-            // normalization if runtime infoset resolution reports a non-fatal lookup issue.
-            let norm = if let Some(path) = path_arg {
-                match navigation::normalize_infoset_path(path, ctx, ctx.doc) {
-                    Ok(n) => n,
-                    Err(e)
-                        if e.kind == DFDLErrorKind::SchemaDefinition
-                            || e.is_suspension_retryable() =>
-                    {
-                        return Err(e);
-                    }
-                    Err(_) => path.normalized_against(ctx.current_path),
-                }
-            } else {
-                ctx.current_path.clone()
-            };
+            // Normalize explicit path against `current_path`.
+            let norm = navigation::normalize_path_lenient(path, ctx)?;
             // Reject complex elements statically per DFDL 1.0 §18.5.3.
             if let Some(sch) = ctx.schema {
                 if let Some(term) = sch.find_term_by_path(&norm) {
@@ -1439,9 +1416,9 @@ fn eval_expr_fn_call<'a>(
                         dfdl_sir::semantic::SemanticTermKind::ComplexElement { .. }
                     ) {
                         return Err(DFDLError::new_static(
-                                DFDLErrorKind::SchemaDefinition,
-                                "Schema Definition Error: dfdl:checkConstraints cannot be applied to complex element",
-                            ));
+                            DFDLErrorKind::SchemaDefinition,
+                            "Schema Definition Error: dfdl:checkConstraints cannot be applied to complex element",
+                        ));
                     }
                 }
             }
@@ -1452,59 +1429,25 @@ fn eval_expr_fn_call<'a>(
                 }
             }
             // Without an active infoset or builder, self-only constraint checks default to true.
-            if let Some(path) = path_arg {
-                if path.is_self_only() && ctx.doc.is_none() && ctx.builder.is_none() {
-                    return Ok(DfdlValue::Boolean(true));
-                }
+            if path.is_self_only() && ctx.doc.is_none() && ctx.builder.is_none() {
+                return Ok(DfdlValue::Boolean(true));
             }
-            // Extract the target's scalar value from the AST, infoset node, or OVC map.
-            // Explicit path args evaluate through `eval_expr` to reuse standard path resolution;
-            // missing optional nodes return `false` per DFDL 1.0 §18.5.3 Table 66 during parsing.
-            let target_val = if let Some(arg_ast) = selected_ast {
-                match eval_expr(arg_ast, ctx) {
-                    Ok(v) => v,
-                    Err(e)
-                        if (ctx.is_parsing || (ctx.doc.is_some() && ctx.builder.is_none()))
-                            && e.code == Some(dfdl_types::error::DFDLErrorCode::MissingNode) =>
-                    {
-                        return Ok(DfdlValue::Boolean(false));
-                    }
-                    Err(e) => return Err(e),
+            // Explicit path args evaluate through `eval_expr`; missing optional nodes return `false` during parsing.
+            let target_val = match eval_expr(selected_ast, ctx) {
+                Ok(v) => v,
+                Err(e)
+                    if (ctx.is_parsing || (ctx.doc.is_some() && ctx.builder.is_none()))
+                        && e.processing_kind()
+                            == Some(dfdl_types::error::ProcessingKind::MissingNode) =>
+                {
+                    return Ok(DfdlValue::Boolean(false));
                 }
-            } else if let Some(val) = ctx
-                .find_element_with_context(&norm, ctx.occurs_index)
-                .and_then(|elem| match &elem.state {
-                    ElementState::Value(v) => Some(v.clone()),
-                    _ => None,
-                })
-                .or_else(|| {
-                    // Fall back to precomputed `dfdl:outputValueCalc` values during unparsing.
-                    ctx.ovc_values
-                        .and_then(|m| navigation::lookup_ovc_map(m, &norm, ctx))
-                        .cloned()
-                })
-            {
-                val
-            } else {
-                // Self-reference has no materialized value yet; mark retryable for unparsing.
-                let elem_name = norm.last_step().map(|s| s.raw_target()).unwrap_or("");
-                let msg = alloc::format!(
-                        "Expression Evaluation Error: Self referencing element '{}' does not have a value",
-                        elem_name
-                    );
-                return Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg)
-                    .with_code(dfdl_types::error::DFDLErrorCode::NodeHasNoValue)
-                    .into_suspension_retryable());
+                Err(e) => return Err(e),
             };
             // Run schema facet / `fixed` checks when the term exists in `ctx.schema`.
             if let Some(sch) = ctx.schema {
                 if let Some(term) = sch.find_term_by_path(&norm) {
-                    // Validate min/max inclusive/exclusive, length, pattern, enumeration, and fixed.
-                    return Ok(DfdlValue::Boolean(functions::check_term_constraints(
-                        sch,
-                        term,
-                        &target_val,
-                    )?));
+                    return Ok(DfdlValue::Boolean(term.check_constraints(&target_val)?));
                 }
             }
             // No schema term found (e.g., schema-less test context): constraints pass vacuously.
@@ -1771,7 +1714,7 @@ fn lookup_variable(name: &QName, ctx: &mut ExprContext) -> DFDLResult<DfdlValue>
             Ok(val) => return Ok(val),
             // Non-`UndefinedVariable` failures (e.g., circular dependency or read-before-write)
             // must be propagated immediately instead of falling through to weaker matches.
-            Err(e) if e.code != Some(dfdl_types::error::DFDLErrorCode::UndefinedVariable) => {
+            Err(e) if e.sde_kind() != Some(dfdl_types::error::SdeKind::UndefinedVariable) => {
                 return Err(e);
             }
             _ => {}
@@ -1800,7 +1743,7 @@ fn lookup_variable(name: &QName, ctx: &mut ExprContext) -> DFDLResult<DfdlValue>
                     Ok(val) => return Ok(val),
                     // Preserve variable-state/access errors rather than masking them as undefined.
                     Err(e)
-                        if e.code != Some(dfdl_types::error::DFDLErrorCode::UndefinedVariable) =>
+                        if e.sde_kind() != Some(dfdl_types::error::SdeKind::UndefinedVariable) =>
                     {
                         return Err(e);
                     }

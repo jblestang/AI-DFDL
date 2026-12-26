@@ -64,7 +64,7 @@ use dfdl_sir::semantic::{
     PhysicalCodecPlan, RuntimeValue, SemanticSchema, SemanticTerm, SemanticTermKind,
     UnsupportedReason,
 };
-use dfdl_sir::types::{AlignmentKind, BinaryBooleanRep, LengthKind, NodeId, OccursCountKind};
+use dfdl_sir::types::{BinaryBooleanRep, LengthKind, NodeId, OccursCountKind};
 
 /// Wire decoding strategy for a validated scalar field.
 ///
@@ -356,6 +356,8 @@ pub struct ValidatorPlan {
     skipped_field_count: usize,
     /// Count of scalar or array operations lowered to `CheckScalar` or `FixedArrayLoop`.
     checked_field_count: usize,
+    /// Precompiled 16-byte linear bytecode fast path lowered from `ops`.
+    bytecode: crate::bytecode_vm::ValidatorBytecode,
 }
 
 impl ValidatorPlan {
@@ -499,6 +501,7 @@ impl ValidatorPlan {
         // Derive conservative minimum and exact wire bit lengths from the top-level ops
         // and final exit cursor.
         let (min_wire_bits, exact_wire_bits) = compute_wire_bounds(&ops, cursor);
+        let bytecode = crate::bytecode_vm::ValidatorBytecode::compile(&ops, exact_wire_bits);
 
         Ok(Self {
             root_term_id: root_id,
@@ -508,6 +511,7 @@ impl ValidatorPlan {
             slot_count: live_slots.len(),
             skipped_field_count,
             checked_field_count,
+            bytecode,
         })
     }
 
@@ -594,6 +598,142 @@ impl ValidatorPlan {
     #[must_use]
     pub const fn checked_field_count(&self) -> usize {
         self.checked_field_count
+    }
+
+    /// Returns the compact 16-byte linear bytecode program compiled from `ops`.
+    #[inline]
+    #[must_use]
+    pub(crate) const fn bytecode(&self) -> &crate::bytecode_vm::ValidatorBytecode {
+        &self.bytecode
+    }
+
+    /// Formats a full textual disassembly of this [`ValidatorPlan`], including summary
+    /// metadata, high-level [`ValidatorOp`] instructions, the 16-byte linear bytecode tape,
+    /// and any populated side-tables.
+    ///
+    /// Pass `Some(&schema)` to annotate instructions with DFDL element local names.
+    #[must_use]
+    pub fn disassemble(&self, schema: Option<&SemanticSchema>) -> alloc::string::String {
+        use core::fmt::Write as _;
+
+        let mut out = alloc::string::String::new();
+        let root_name = schema
+            .and_then(|s| s.semantic_term(self.root_term_id))
+            .map_or("<root>", |t| t.name.local_name.as_str());
+        let _ = writeln!(
+            out,
+            "=== ValidatorPlan Disassembly: {} (root_term_id={}) ===",
+            root_name, self.root_term_id.0
+        );
+        let _ = writeln!(
+            out,
+            "  min_wire_bits   : {} ({} B)",
+            self.min_wire_bits,
+            self.min_wire_bits / 8
+        );
+        let _ = writeln!(
+            out,
+            "  exact_wire_bits : {:?}{}",
+            self.exact_wire_bits,
+            self.exact_wire_bits
+                .map_or(alloc::string::String::new(), |b| alloc::format!(
+                    " ({} B)",
+                    b / 8
+                ))
+        );
+        let _ = writeln!(out, "  slot_count      : {}", self.slot_count);
+        let _ = writeln!(out, "  checked_fields  : {}", self.checked_field_count);
+        let _ = writeln!(out, "  skipped_fields  : {}", self.skipped_field_count);
+        let _ = writeln!(
+            out,
+            "\n=== Stage 1: High-Level ValidatorOp Stream ({} ops) ===",
+            self.ops.len()
+        );
+        for (idx, op) in self.ops.iter().enumerate() {
+            match op {
+                ValidatorOp::SkipCheckedBits {
+                    term_id,
+                    bit_offset,
+                    bit_length,
+                } => {
+                    let name = schema
+                        .and_then(|s| s.semantic_term(*term_id))
+                        .map_or("<term>", |t| t.name.local_name.as_str());
+                    let _ = writeln!(
+                        out,
+                        "  [{:>2}] SkipCheckedBits  tid={:<3} {:<16} bits {:>3}..{:<3} (bytes {:>2}..{:<2}, {} B)",
+                        idx,
+                        term_id.0,
+                        name,
+                        bit_offset,
+                        bit_offset.saturating_add(*bit_length),
+                        bit_offset / 8,
+                        bit_offset.saturating_add(*bit_length) / 8,
+                        bit_length / 8
+                    );
+                }
+                ValidatorOp::CheckScalar(sc) => {
+                    let name = schema
+                        .and_then(|s| s.semantic_term(sc.term_id))
+                        .map_or("<term>", |t| t.name.local_name.as_str());
+                    let _ = writeln!(
+                        out,
+                        "  [{:>2}] CheckScalar      tid={:<3} {:<16} bits {:>3}..{:<3} (bytes {:>2}..{:<2}) kind={:?} bo={:?} fixed={:?} enum={:?} range={:?} rep={:?} slot={:?}",
+                        idx,
+                        sc.term_id.0,
+                        name,
+                        sc.bit_offset,
+                        sc.bit_offset.saturating_add(sc.bit_length),
+                        sc.bit_offset / 8,
+                        sc.bit_offset.saturating_add(sc.bit_length) / 8,
+                        sc.wire_kind,
+                        sc.byte_order,
+                        sc.fixed,
+                        sc.enumeration,
+                        sc.range,
+                        sc.rep_values,
+                        sc.retain_slot
+                    );
+                }
+                ValidatorOp::FixedArrayLoop {
+                    term_id,
+                    count,
+                    start_bit_offset,
+                    elem_bit_stride,
+                    elem_op,
+                } => {
+                    let name = schema
+                        .and_then(|s| s.semantic_term(*term_id))
+                        .map_or("<term>", |t| t.name.local_name.as_str());
+                    let _ = writeln!(
+                        out,
+                        "  [{:>2}] FixedArrayLoop   tid={:<3} {:<16} start_bit={} stride={} count={} elem_kind={:?}",
+                        idx, term_id.0, name, start_bit_offset, elem_bit_stride, count, elem_op.wire_kind
+                    );
+                }
+                ValidatorOp::TaggedChoice {
+                    choice_term_id,
+                    tag_source,
+                    branches,
+                } => {
+                    let name = schema
+                        .and_then(|s| s.semantic_term(*choice_term_id))
+                        .map_or("<choice>", |t| t.name.local_name.as_str());
+                    let _ = writeln!(
+                        out,
+                        "  [{:>2}] TaggedChoice     tid={:<3} {:<16} tag_source={:?} branches={}",
+                        idx,
+                        choice_term_id.0,
+                        name,
+                        tag_source,
+                        branches.len()
+                    );
+                }
+            }
+        }
+        let _ = writeln!(out);
+        out.push_str(&self.bytecode.disassemble(schema, &self.ops));
+        out
     }
 }
 
@@ -754,31 +894,13 @@ fn apply_alignment(
     term_id: NodeId,
     name: &str,
 ) -> Result<(), CapabilityDiagnostic> {
-    // 1-bit alignment is always trivially satisfied at any bit boundary.
-    if framing.alignment_bits <= 1 {
-        return Ok(());
-    }
-    match framing.alignment_kind {
-        AlignmentKind::Manual => {
-            // Manual alignment asserts the preceding layout already landed on the boundary;
-            // fail compilation rather than emitting runtime alignment errors.
-            if framing.is_aligned(*cursor) {
-                Ok(())
-            } else {
-                Err(CapabilityDiagnostic {
-                    term_id,
-                    term_name: alloc::string::String::from(name),
-                    reason: UnsupportedReason::UnalignedFramingOrSkip,
-                })
-            }
-        }
-        AlignmentKind::Automatic => {
-            // Advance the bit cursor by the deterministic alignment pad bits.
-            let pad = framing.alignment_pad_bits(*cursor);
-            *cursor = cursor.saturating_add(pad);
-            Ok(())
-        }
-    }
+    dfdl_sir::semantic::static_layout::apply_static_alignment(cursor, framing)
+        .map(|_| ())
+        .map_err(|_| CapabilityDiagnostic {
+            term_id,
+            term_name: alloc::string::String::from(name),
+            reason: UnsupportedReason::UnalignedFramingOrSkip,
+        })
 }
 
 /// Mutable lowering state threaded through recursive `lower_term` calls.
@@ -874,15 +996,16 @@ fn lower_term(
 
     // Helper enforcing GFD.240 §11.4 byte-boundary check AFTER leadingSkip + alignment (`AUD-H04`).
     let check_bit_order_switch = |ctx: &mut LowerCtx<'_>| -> Result<(), CapabilityDiagnostic> {
-        if framing.bit_order != ctx.current_bit_order {
-            if !ctx.cursor.is_multiple_of(8) {
-                return Err(CapabilityDiagnostic {
-                    term_id: node_id,
-                    term_name: term.name.local_name.clone(),
-                    reason: UnsupportedReason::UnsupportedByteOrBitOrder,
-                });
-            }
-            ctx.current_bit_order = framing.bit_order;
+        if !dfdl_sir::semantic::static_layout::check_static_bit_order_change(
+            &mut ctx.current_bit_order,
+            framing,
+            ctx.cursor,
+        ) {
+            return Err(CapabilityDiagnostic {
+                term_id: node_id,
+                term_name: term.name.local_name.clone(),
+                reason: UnsupportedReason::UnsupportedByteOrBitOrder,
+            });
         }
         Ok(())
     };
@@ -1598,7 +1721,48 @@ fn build_scalar_op(
     // Logical enumeration applies directly against parsed logical/wire representation when not RepType
     // (for RepType without separate logical enum restriction, enumeration mirrors rep_values).
     let enumeration = if !matches!(codec, PhysicalCodecPlan::RepType { .. }) {
-        if let Some(raw_enums) = constraints
+        if wire_st == logical_type {
+            if let Some(typed) = constraints
+                .and_then(|c| c.typed_facets.as_deref())
+                .and_then(|tf| tf.enumeration.as_deref())
+            {
+                Some(
+                    typed
+                        .iter()
+                        .map(|entry| match entry {
+                            dfdl_sir::semantic::LoweredFacetConst::Int(v) => ScalarConst::Int(*v),
+                            dfdl_sir::semantic::LoweredFacetConst::Float(v) => {
+                                ScalarConst::Float(*v)
+                            }
+                            dfdl_sir::semantic::LoweredFacetConst::Bool(v) => ScalarConst::Bool(*v),
+                            dfdl_sir::semantic::LoweredFacetConst::Bytes(b) => {
+                                ScalarConst::Bytes(b.to_vec())
+                            }
+                            dfdl_sir::semantic::LoweredFacetConst::Text(t) => {
+                                ScalarConst::Text(t.to_vec())
+                            }
+                        })
+                        .collect::<Vec<_>>(),
+                )
+            } else if let Some(raw_enums) = constraints
+                .map(|c| c.enumeration())
+                .filter(|e| !e.is_empty())
+            {
+                let mut enums = Vec::with_capacity(raw_enums.len());
+                for raw in raw_enums {
+                    enums.push(parse_facet_const(raw, wire_kind).map_err(|()| {
+                        CapabilityDiagnostic {
+                            term_id: term.id,
+                            term_name: alloc::string::String::from(label),
+                            reason: UnsupportedReason::UnsupportedSimpleType(logical_type),
+                        }
+                    })?);
+                }
+                Some(enums)
+            } else {
+                None
+            }
+        } else if let Some(raw_enums) = constraints
             .map(|c| c.enumeration())
             .filter(|e| !e.is_empty())
         {
@@ -1621,17 +1785,45 @@ fn build_scalar_op(
         None
     };
 
-    // Precompile inclusive/exclusive numeric facets if present; `.transpose().flatten()`
-    // propagates facet parse errors while collapsing absent range facets to None.
-    let range = constraints
-        .map(|c| compile_scalar_range(c, wire_kind))
-        .transpose()
-        .map_err(|()| CapabilityDiagnostic {
-            term_id: term.id,
-            term_name: alloc::string::String::from(label),
-            reason: UnsupportedReason::UnsupportedSimpleType(logical_type),
-        })?
-        .flatten();
+    // Prefer pre-parsed SIR `typed_range` when physical type matches logical type; fall back to
+    // lexical parsing for `dfdlx:repType` remappings or unlowered test constraints.
+    let range = if wire_st == logical_type {
+        if let Some(tr) = constraints
+            .and_then(|c| c.typed_facets.as_deref())
+            .and_then(|tf| tf.range)
+        {
+            Some(ScalarRange {
+                min_i128_inc: tr.min_i128_inc,
+                max_i128_inc: tr.max_i128_inc,
+                min_i128_exc: tr.min_i128_exc,
+                max_i128_exc: tr.max_i128_exc,
+                min_f64_inc: tr.min_f64_inc,
+                max_f64_inc: tr.max_f64_inc,
+                min_f64_exc: tr.min_f64_exc,
+                max_f64_exc: tr.max_f64_exc,
+            })
+        } else {
+            constraints
+                .map(|c| compile_scalar_range(c, wire_kind))
+                .transpose()
+                .map_err(|()| CapabilityDiagnostic {
+                    term_id: term.id,
+                    term_name: alloc::string::String::from(label),
+                    reason: UnsupportedReason::UnsupportedSimpleType(logical_type),
+                })?
+                .flatten()
+        }
+    } else {
+        constraints
+            .map(|c| compile_scalar_range(c, wire_kind))
+            .transpose()
+            .map_err(|()| CapabilityDiagnostic {
+                term_id: term.id,
+                term_name: alloc::string::String::from(label),
+                reason: UnsupportedReason::UnsupportedSimpleType(logical_type),
+            })?
+            .flatten()
+    };
 
     Ok(ScalarCheckOp {
         term_id: term.id,
@@ -1666,6 +1858,9 @@ fn build_scalar_op(
 /// Returns `Err(())` if `val` cannot be coerced or parsed into the target `wire_kind`
 /// (e.g., non-hex string for `HexBinary` or mismatched variant).
 fn dfdl_val_to_scalar_const(val: &DfdlValue, wire_kind: WireKind) -> Result<ScalarConst, ()> {
+    if let DfdlValue::String(s) = val {
+        return parse_facet_const(s, wire_kind);
+    }
     match wire_kind {
         WireKind::Int { .. } => match val {
             // Widen all signed and unsigned integer DfdlValue variants losslessly to i128.
@@ -1677,55 +1872,28 @@ fn dfdl_val_to_scalar_const(val: &DfdlValue, wire_kind: WireKind) -> Result<Scal
             DfdlValue::UnsignedInt(v) => Ok(ScalarConst::Int(i128::from(*v))),
             DfdlValue::Long(v) => Ok(ScalarConst::Int(i128::from(*v))),
             DfdlValue::UnsignedLong(v) => Ok(ScalarConst::Int(i128::from(*v))),
-            DfdlValue::String(s) => s
-                .trim()
-                .parse::<i128>()
-                .map(ScalarConst::Int)
-                .map_err(|_| ()),
             _ => Err(()),
         },
         WireKind::Float32 => match val {
             // Match single-precision IEEE 754 rounding so `0.1f32` matches `fixed="0.1"`.
             DfdlValue::Float(v) => Ok(ScalarConst::Float(f64::from(*v))),
             DfdlValue::Double(v) => Ok(ScalarConst::Float(f64::from(*v as f32))),
-            DfdlValue::String(s) => s
-                .trim()
-                .parse::<f32>()
-                .map(|v| ScalarConst::Float(f64::from(v)))
-                .map_err(|_| ()),
             _ => Err(()),
         },
         WireKind::Float64 => match val {
             DfdlValue::Float(v) => Ok(ScalarConst::Float(f64::from(*v))),
             DfdlValue::Double(v) => Ok(ScalarConst::Float(*v)),
-            DfdlValue::String(s) => s
-                .trim()
-                .parse::<f64>()
-                .map(ScalarConst::Float)
-                .map_err(|_| ()),
             _ => Err(()),
         },
         WireKind::Bool { .. } => match val {
             DfdlValue::Boolean(b) => Ok(ScalarConst::Bool(*b)),
-            // XML Schema boolean lexical space accepts both "true"/"false" and "1"/"0".
-            DfdlValue::String(s) => match s.trim() {
-                "true" | "1" => Ok(ScalarConst::Bool(true)),
-                "false" | "0" => Ok(ScalarConst::Bool(false)),
-                _ => Err(()),
-            },
             _ => Err(()),
         },
         WireKind::HexBinary => match val {
             DfdlValue::HexBinary(bytes) => Ok(ScalarConst::Bytes(bytes.clone())),
-            DfdlValue::String(s) => decode_hex_str(s.trim()).map(ScalarConst::Bytes),
             _ => Err(()),
         },
-        WireKind::AsciiString => match val {
-            // Preserve exact string bytes without trimming so whitespace-sensitive fixed
-            // strings compare identically to wire bytes.
-            DfdlValue::String(s) => Ok(ScalarConst::Text(s.as_bytes().to_vec())),
-            _ => Err(()),
-        },
+        WireKind::AsciiString => Err(()),
     }
 }
 
@@ -1751,11 +1919,12 @@ fn parse_facet_const(raw: &str, wire_kind: WireKind) -> Result<ScalarConst, ()> 
     let s = raw.trim();
     match wire_kind {
         WireKind::Int { .. } => s.parse::<i128>().map(ScalarConst::Int).map_err(|_| ()),
-        WireKind::Float32 => s
-            .parse::<f32>()
+        WireKind::Float32 => dfdl_sir::common::parse_bound_f32(s)
             .map(|v| ScalarConst::Float(f64::from(v)))
-            .map_err(|_| ()),
-        WireKind::Float64 => s.parse::<f64>().map(ScalarConst::Float).map_err(|_| ()),
+            .ok_or(()),
+        WireKind::Float64 => dfdl_sir::common::parse_bound_f64(s)
+            .map(ScalarConst::Float)
+            .ok_or(()),
         WireKind::Bool { .. } => match s {
             // Support both canonical ("true"/"false") and numeric ("1"/"0") XSD boolean tokens.
             "true" | "1" => Ok(ScalarConst::Bool(true)),
@@ -1819,33 +1988,41 @@ fn compile_scalar_range(
             }
         }
         WireKind::Float32 => {
-            // Parse lexical bounds as `f32` first so `0.1f32` compares identically to `min/max`.
+            // Parse lexical bounds as XSD `xs:float` (supporting `INF`/`-INF`/`NaN`) first.
             if let Some(v) = facets.min_inclusive() {
-                range.min_f64_inc = Some(f64::from(v.trim().parse::<f32>().map_err(|_| ())?));
+                range.min_f64_inc = Some(f64::from(
+                    dfdl_sir::common::parse_bound_f32(v).ok_or(())?,
+                ));
             }
             if let Some(v) = facets.max_inclusive() {
-                range.max_f64_inc = Some(f64::from(v.trim().parse::<f32>().map_err(|_| ())?));
+                range.max_f64_inc = Some(f64::from(
+                    dfdl_sir::common::parse_bound_f32(v).ok_or(())?,
+                ));
             }
             if let Some(v) = facets.min_exclusive() {
-                range.min_f64_exc = Some(f64::from(v.trim().parse::<f32>().map_err(|_| ())?));
+                range.min_f64_exc = Some(f64::from(
+                    dfdl_sir::common::parse_bound_f32(v).ok_or(())?,
+                ));
             }
             if let Some(v) = facets.max_exclusive() {
-                range.max_f64_exc = Some(f64::from(v.trim().parse::<f32>().map_err(|_| ())?));
+                range.max_f64_exc = Some(f64::from(
+                    dfdl_sir::common::parse_bound_f32(v).ok_or(())?,
+                ));
             }
         }
         WireKind::Float64 => {
-            // Parse lexical floating-point bounds as IEEE 754 binary64 values.
+            // Parse lexical bounds as XSD `xs:double` (supporting `INF`/`-INF`/`NaN`).
             if let Some(v) = facets.min_inclusive() {
-                range.min_f64_inc = Some(v.trim().parse::<f64>().map_err(|_| ())?);
+                range.min_f64_inc = Some(dfdl_sir::common::parse_bound_f64(v).ok_or(())?);
             }
             if let Some(v) = facets.max_inclusive() {
-                range.max_f64_inc = Some(v.trim().parse::<f64>().map_err(|_| ())?);
+                range.max_f64_inc = Some(dfdl_sir::common::parse_bound_f64(v).ok_or(())?);
             }
             if let Some(v) = facets.min_exclusive() {
-                range.min_f64_exc = Some(v.trim().parse::<f64>().map_err(|_| ())?);
+                range.min_f64_exc = Some(dfdl_sir::common::parse_bound_f64(v).ok_or(())?);
             }
             if let Some(v) = facets.max_exclusive() {
-                range.max_f64_exc = Some(v.trim().parse::<f64>().map_err(|_| ())?);
+                range.max_f64_exc = Some(dfdl_sir::common::parse_bound_f64(v).ok_or(())?);
             }
         }
         // Range facets on non-numeric wire types (Bool, HexBinary, AsciiString) are unsupported.
@@ -1871,42 +2048,5 @@ fn compile_scalar_range(
 ///
 /// Returns `Err(())` if `s` has an odd length or contains any non-hexadecimal byte.
 fn decode_hex_str(s: &str) -> Result<Vec<u8>, ()> {
-    // Split into 2-byte pairs; reject odd-length hex strings via remainder check.
-    let (chunks, remainder) = s.as_bytes().as_chunks::<2>();
-    if !remainder.is_empty() {
-        return Err(());
-    }
-    // Decode each two-character hex pair into one big-endian nibble-ordered byte.
-    let mut out = Vec::with_capacity(chunks.len());
-    for &[c0, c1] in chunks {
-        let hi = hex_nibble(c0)?;
-        let lo = hex_nibble(c1)?;
-        out.push((hi << 4) | lo);
-    }
-    Ok(out)
-}
-
-/// Converts a single ASCII hexadecimal byte (`0-9`, `a-f`, `A-F`) into its 4-bit value
-/// in `0..=15`.
-///
-/// # Arguments
-///
-/// * `b` - Single ASCII byte from a hexadecimal string.
-///
-/// # Returns
-///
-/// `Ok(u8)` in `0..=15` for valid hex digits.
-///
-/// # Errors
-///
-/// Returns `Err(())` for any non-hexadecimal ASCII byte.
-#[inline]
-const fn hex_nibble(b: u8) -> Result<u8, ()> {
-    // Use saturating arithmetic so the const helper stays panic-free under all inputs.
-    match b {
-        b'0'..=b'9' => Ok(b.saturating_sub(b'0')),
-        b'a'..=b'f' => Ok(b.saturating_sub(b'a').saturating_add(10)),
-        b'A'..=b'F' => Ok(b.saturating_sub(b'A').saturating_add(10)),
-        _ => Err(()),
-    }
+    dfdl_core::util::decode_hex_bytes(s).map_err(|_| ())
 }

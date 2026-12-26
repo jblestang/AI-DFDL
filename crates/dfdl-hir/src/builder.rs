@@ -693,14 +693,16 @@ impl SchemaBuilder {
                             Ok(raw_val) => {
                                 // Validate integer/float range and xs:positiveInteger (> 0) bounds.
                                 // Pass `min_exclusive == Some("0")` so `xs:positiveInteger` rejects `0`.
-                                if let Err(err) = dfdl_sir::common::coercion::coerce_and_validate_ivc_value_with_positive(
+                                if let Err(err) = dfdl_kernel::shared::coercion::coerce_and_validate_ivc_value_with_positive(
                                     &raw_val,
                                     &st,
                                     properties.facets.min_exclusive.as_deref() == Some("0"),
                                 ) {
                                     // Escalate static numeric range violations immediately as SDEs;
                                     // non-range coercion nuances remain deferred to runtime.
-                                    if err.code == Some(dfdl_types::error::DFDLErrorCode::ValueOutOfRange) {
+                                    if err.processing_kind()
+                                        == Some(dfdl_types::error::ProcessingKind::ValueOutOfRange)
+                                    {
                                         let msg = alloc::format!(
                                             "Schema Definition Error: Cannot convert on element '{}': {}",
                                             name.local_name, err.message
@@ -716,12 +718,15 @@ impl SchemaBuilder {
                                 // - IntegerDivByZero: constant division/modulo by 0
                                 // - MaxHexDigitsExceeded: oversized hex literal
                                 if matches!(
-                                    err.code,
+                                    err.subtype(),
                                     Some(
-                                        dfdl_types::error::DFDLErrorCode::ConversionFailed
-                                            | dfdl_types::error::DFDLErrorCode::ValueOutOfRange
-                                            | dfdl_types::error::DFDLErrorCode::IntegerDivByZero
-                                            | dfdl_types::error::DFDLErrorCode::MaxHexDigitsExceeded
+                                        dfdl_types::error::DFDLErrorSubtype::Processing(
+                                            dfdl_types::error::ProcessingKind::ConversionFailed
+                                                | dfdl_types::error::ProcessingKind::ValueOutOfRange
+                                                | dfdl_types::error::ProcessingKind::IntegerDivByZero
+                                        ) | dfdl_types::error::DFDLErrorSubtype::Limit(
+                                            dfdl_types::error::LimitKind::MaxHexDigits
+                                        )
                                     )
                                 ) {
                                     let msg = alloc::format!(
@@ -743,20 +748,8 @@ impl SchemaBuilder {
         // Stage 6: Compile any unparsed `dfdl:setVariable` value expressions and reject static conversion errors.
         // Tuple entries hold `(var_qname, compiled_ast_opt, raw_value_str)`.
         for (_, ast_opt, raw) in &mut properties.set_variables_compiled {
-            // Parse raw value string if the XML front-end left `ast_opt` unpopulated.
             if ast_opt.is_none() {
-                match dfdl_core::expr::PropertySyntax::parse(raw) {
-                    // `{ ... }` expression body -> parse into ExprAst.
-                    dfdl_core::expr::PropertySyntax::Expression(body) => {
-                        *ast_opt = Some(dfdl_core::expr::parse_expr(body)?);
-                    }
-                    // Missing closing `}` -> report syntax error immediately.
-                    dfdl_core::expr::PropertySyntax::UnterminatedExpression(u) => {
-                        return Err(dfdl_core::expr::PropertySyntax::unterminated_error(u));
-                    }
-                    // Plain literal values require no expression AST compilation.
-                    dfdl_core::expr::PropertySyntax::Literal(_) => {}
-                }
+                *ast_opt = crate::properties::resolution::calc::compile_braced_expr_opt(raw)?;
             }
             // Pre-evaluate constant setVariable expressions to catch invalid static casts
             // (e.g. `xs:long('abc')` or numeric conversions that fail deterministically).
@@ -765,7 +758,9 @@ impl SchemaBuilder {
                     let root_path = dfdl_core::expr::path::InfosetPath::root();
                     let mut ctx = dfdl_expression::ExprContext::new(None, &root_path, &[]);
                     if let Err(err) = dfdl_expression::eval_expr(ast, &mut ctx) {
-                        if err.code == Some(dfdl_types::error::DFDLErrorCode::ConversionFailed) {
+                        if err.processing_kind()
+                            == Some(dfdl_types::error::ProcessingKind::ConversionFailed)
+                        {
                             let msg = alloc::format!(
                                 "Schema Definition Error: {} (from string to long)",
                                 err.message
@@ -777,24 +772,10 @@ impl SchemaBuilder {
             }
         }
         // Stage 7: Compile any unparsed `dfdl:newVariableInstance` defaultValue expressions.
-        // Unlike `dfdl:setVariable`, `newVariableInstance` only parses the default expression AST
-        // here; static evaluation/typing is handled by variable-scope lowering.
         for (_, ast_opt, raw_opt) in &mut properties.new_variable_instances_compiled {
             if ast_opt.is_none() {
-                // `defaultValue` is optional on dfdl:newVariableInstance; skip when absent.
                 if let Some(ref raw) = raw_opt {
-                    match dfdl_core::expr::PropertySyntax::parse(raw) {
-                        // Braced expression `{ ... }` -> parse into ExprAst.
-                        dfdl_core::expr::PropertySyntax::Expression(body) => {
-                            *ast_opt = Some(dfdl_core::expr::parse_expr(body)?);
-                        }
-                        // Unclosed `{ ...` -> immediate SDE.
-                        dfdl_core::expr::PropertySyntax::UnterminatedExpression(u) => {
-                            return Err(dfdl_core::expr::PropertySyntax::unterminated_error(u));
-                        }
-                        // Plain literal default value -> no AST required.
-                        dfdl_core::expr::PropertySyntax::Literal(_) => {}
-                    }
+                    *ast_opt = crate::properties::resolution::calc::compile_braced_expr_opt(raw)?;
                 }
             }
         }
@@ -911,27 +892,9 @@ impl SchemaBuilder {
         // Stage 12: Precompile `dfdl:choiceDispatchKey` and enforce DFDL §15.1 requirement that it be an expression.
         if properties.choice_dispatch_key_ast.is_none() {
             if let Some(ref key_expr) = properties.choice_dispatch_key {
-                let trimmed = key_expr.trim();
-                if !trimmed.is_empty() {
-                    match dfdl_core::expr::PropertySyntax::parse(trimmed) {
-                        // Valid `{ ... }` expression -> compile and box AST.
-                        dfdl_core::expr::PropertySyntax::Expression(inner) => {
-                            properties.choice_dispatch_key_ast =
-                                Some(alloc::boxed::Box::new(dfdl_core::expr::parse_expr(inner)?));
-                        }
-                        // Unclosed `{ ...` -> report unterminated DFDL expression syntax error.
-                        dfdl_core::expr::PropertySyntax::UnterminatedExpression(u) => {
-                            return Err(dfdl_core::expr::PropertySyntax::unterminated_error(u));
-                        }
-                        // DFDL §15.1 forbids plain string literals for dfdl:choiceDispatchKey.
-                        dfdl_core::expr::PropertySyntax::Literal(_) => {
-                            return Err(DFDLError::new(
-                                DFDLErrorKind::SchemaDefinition,
-                                "Schema Definition Error: dfdl:choiceDispatchKey must be a DFDL expression '{...}'",
-                            ));
-                        }
-                    }
-                }
+                properties.choice_dispatch_key_ast =
+                    crate::properties::resolution::calc::compile_choice_dispatch_key(key_expr)?
+                        .map(alloc::boxed::Box::new);
             }
         }
         // Stage 13: Resolve implicit alignment immediately for non-complex terms; complex elements defer

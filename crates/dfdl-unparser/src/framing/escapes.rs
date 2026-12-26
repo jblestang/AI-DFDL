@@ -5,7 +5,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::UnparserEngine;
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::DFDLResult;
+use dfdl_kernel::shared::{EscapeSchemeExt, EscapeTextOverrides};
 
 impl<'a> UnparserEngine<'a> {
     /// Evaluates, entity-validates, decodes, and checks character length for an escape character property.
@@ -71,23 +72,12 @@ impl<'a> UnparserEngine<'a> {
             // Fallback when no compiled AST is available: parse and evaluate `raw` dynamically.
             self.eval_runtime_prop_str(raw)?
         };
-        // Validate any DFDL character entities returned by the evaluated expression.
-        dfdl_core::expr::properties::entities::validate_dfdl_property_entities_evaluated(
-            key, &evaluated,
-        )?;
-        let decoded = dfdl_core::expr::properties::decode_dfdl_character_entities(&evaluated);
-        // DFDL §13.2.1 requires `escapeCharacter` to be exactly 1 char and `escapeEscapeCharacter` <= 1 char.
-        let char_len = decoded.chars().count();
-        if (!allow_empty && char_len != 1) || (allow_empty && char_len > 1) {
-            return Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
-                &alloc::format!(
-                    "Schema Definition Error: Property '{}' must evaluate to a single character, got '{}'",
-                    key, decoded
-                ),
-            ));
-        }
-        Ok(decoded)
+        Ok(dfdl_kernel::shared::escape::finalize_evaluated_escape_char(
+            &evaluated,
+            key,
+            allow_empty,
+        )?
+        .unwrap_or_default())
     }
 
     /// Evaluates dynamic escape-scheme characters and escapes `text` for unparsing.
@@ -119,25 +109,39 @@ impl<'a> UnparserEngine<'a> {
         use_active_delims: bool,
         encoding: Option<&dfdl_core::encoding::EncodingKind>,
     ) -> DFDLResult<String> {
+        // Resolve pre-decoded static escape characters from SIR when this scheme is pooled.
+        let term_opt = self
+            .current_term_id
+            .and_then(|tid| self.schema.semantic_term(tid));
         // Resolve `dfdl:escapeCharacter` (required for escapeCharacter schemes; must be 1 char).
         let eval_ec = match scheme.escape_character.as_deref() {
-            Some(s) => Some(self.eval_escape_char_prop(
-                s,
-                scheme.escape_character_ast.as_deref(),
-                "escapeCharacter",
-                false,
-            )?),
+            Some(s) => match term_opt.and_then(|t| {
+                dfdl_kernel::shared::escape::resolve_cached_escape_char(self.schema, t, false)
+            }) {
+                Some(v) => v,
+                None => Some(self.eval_escape_char_prop(
+                    s,
+                    scheme.escape_character_ast.as_deref(),
+                    "escapeCharacter",
+                    false,
+                )?),
+            },
             None => None,
         };
         // Empty evaluated `escapeEscapeCharacter` disables escape-escaping (`None`).
         let eval_eec = match scheme.escape_escape_character.as_deref() {
-            Some(s) => Some(self.eval_escape_char_prop(
-                s,
-                scheme.escape_escape_character_ast.as_deref(),
-                "escapeEscapeCharacter",
-                true,
-            )?)
-            .filter(|v| !v.is_empty()),
+            Some(s) => match term_opt.and_then(|t| {
+                dfdl_kernel::shared::escape::resolve_cached_escape_char(self.schema, t, true)
+            }) {
+                Some(v) => v,
+                None => Some(self.eval_escape_char_prop(
+                    s,
+                    scheme.escape_escape_character_ast.as_deref(),
+                    "escapeEscapeCharacter",
+                    true,
+                )?)
+                .filter(|v| !v.is_empty()),
+            },
             None => None,
         };
         // escapeBlockStart and escapeBlockEnd are DFDL string literals decoded once at resolution.
@@ -160,7 +164,7 @@ impl<'a> UnparserEngine<'a> {
         // Delegate actual character/block escaping and `extraEscapedCharacters` handling to `scheme`.
         scheme.escape_text_with_encoding(
             text,
-            &dfdl_sir::common::EscapeTextOverrides {
+            &EscapeTextOverrides {
                 eval_ec: eval_ec.as_deref(),
                 eval_eec: eval_eec.as_deref(),
                 eval_bs,

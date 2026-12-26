@@ -1155,18 +1155,35 @@ impl<'a> TextNumberEvalCtx<'a> {
         };
 
         // An empty zero-rep list defines no zero representation (DFDL §13.6).
-        // Match against both the pad-trimmed candidate and the original `raw_val_str`
-        // (the latter handles zero reps that themselves consist of pad characters or spaces).
-        let is_zero = !zero_reps.trim().is_empty()
-            && (crate::delimiters::match_dfdl_string_literal_list(
-                zero_reps,
-                zero_candidate,
-                self.ignore_case,
-            ) || crate::delimiters::match_dfdl_string_literal_list(
-                zero_reps,
-                self.raw_val_str,
-                self.ignore_case,
-            ));
+        // Fast path: match pre-split, entity-decoded static zero reps from SIR when available.
+        let is_zero = if let Some(pre) = tf
+            .compiled_extras
+            .as_deref()
+            .and_then(|e| e.static_zero_reps.as_deref())
+        {
+            pre.iter().any(|alt| {
+                if self.ignore_case {
+                    dfdl_core::expr::properties::entities::eq_ignore_case(zero_candidate, alt)
+                        || dfdl_core::expr::properties::entities::eq_ignore_case(
+                            self.raw_val_str,
+                            alt,
+                        )
+                } else {
+                    zero_candidate == alt.as_ref() || self.raw_val_str == alt.as_ref()
+                }
+            })
+        } else {
+            !zero_reps.trim().is_empty()
+                && (crate::delimiters::match_dfdl_string_literal_list(
+                    zero_reps,
+                    zero_candidate,
+                    self.ignore_case,
+                ) || crate::delimiters::match_dfdl_string_literal_list(
+                    zero_reps,
+                    self.raw_val_str,
+                    self.ignore_case,
+                ))
+        };
         if !is_zero {
             return None;
         }
@@ -1910,37 +1927,92 @@ impl<'a> ParserEngine<'a> {
         let false_rep_opt = fallback_false
             .as_deref()
             .or_else(|| self.eff_bool_false_rep_sir(term));
-        // Fetch effective encoding and case-folding flag for entity decoding and length checks.
         let enc = self.eff_encoding_sir(term);
         let ignore_case = term.framing.ignore_case;
-        // Decode DFDL entity/literal lists and enforce equal-length rules for fixed-length booleans
-        // (checked in characters or encoded bytes depending on `lengthUnits`).
-        let (true_tokens, false_tokens) =
-            dfdl_core::expr::properties::entities::validate_and_decode_text_boolean_reps(
-                true_rep_opt,
-                false_rep_opt,
-                ignore_case,
-                dfdl_sir::semantic::text_boolean_requires_equal_length_from_framing(&term.framing),
-                term.framing.length_units == LengthUnits::Characters,
-                &enc,
-            )?;
-        // Compare `candidate` against all decoded tokens, folding case when `ignoreCase="yes"`.
-        let matches_decoded = |candidate: &str, tokens: &[String]| -> bool {
-            tokens.iter().any(|tok| {
-                if ignore_case {
-                    dfdl_core::expr::properties::entities::eq_ignore_case(candidate, tok)
+        let req_eq =
+            dfdl_sir::semantic::text_boolean_requires_equal_length_from_framing(&term.framing);
+        let len_chars = term.framing.length_units == LengthUnits::Characters;
+        // Fast path: reuse pre-validated SIR boolean rep tokens when neither dynamic overrides
+        // nor dynamic property ASTs apply and the validation key matches exactly.
+        let parsed_bool = if fallback_true.is_none()
+            && fallback_false.is_none()
+            && self.dynamic_overrides.text_boolean_true_rep.is_none()
+            && self.dynamic_overrides.text_boolean_false_rep.is_none()
+        {
+            if let Some(pre) = tf
+                .and_then(|t| t.compiled_extras.as_deref())
+                .and_then(|e| e.static_boolean_reps.as_ref())
+                .filter(|b| b.matches_context(ignore_case, req_eq, len_chars, enc))
+            {
+                let matches_pre = |candidate: &str, tokens: &[alloc::boxed::Box<str>]| -> bool {
+                    tokens.iter().any(|tok| {
+                        if ignore_case {
+                            dfdl_core::expr::properties::entities::eq_ignore_case(candidate, tok)
+                        } else {
+                            candidate == tok.as_ref()
+                        }
+                    })
+                };
+                if matches_pre(val_str, &pre.true_tokens) {
+                    Some(true)
+                } else if matches_pre(val_str, &pre.false_tokens) {
+                    Some(false)
                 } else {
-                    candidate == tok
+                    None
                 }
-            })
-        };
-        // Check true tokens before false tokens; return parse error if neither list matches.
-        let parsed_bool = if matches_decoded(val_str, &true_tokens) {
-            Some(true)
-        } else if matches_decoded(val_str, &false_tokens) {
-            Some(false)
+            } else {
+                let (true_tokens, false_tokens) =
+                    dfdl_core::expr::properties::entities::validate_and_decode_text_boolean_reps(
+                        true_rep_opt,
+                        false_rep_opt,
+                        ignore_case,
+                        req_eq,
+                        len_chars,
+                        &enc,
+                    )?;
+                let matches_decoded = |candidate: &str, tokens: &[String]| -> bool {
+                    tokens.iter().any(|tok| {
+                        if ignore_case {
+                            dfdl_core::expr::properties::entities::eq_ignore_case(candidate, tok)
+                        } else {
+                            candidate == tok
+                        }
+                    })
+                };
+                if matches_decoded(val_str, &true_tokens) {
+                    Some(true)
+                } else if matches_decoded(val_str, &false_tokens) {
+                    Some(false)
+                } else {
+                    None
+                }
+            }
         } else {
-            None
+            let (true_tokens, false_tokens) =
+                dfdl_core::expr::properties::entities::validate_and_decode_text_boolean_reps(
+                    true_rep_opt,
+                    false_rep_opt,
+                    ignore_case,
+                    req_eq,
+                    len_chars,
+                    &enc,
+                )?;
+            let matches_decoded = |candidate: &str, tokens: &[String]| -> bool {
+                tokens.iter().any(|tok| {
+                    if ignore_case {
+                        dfdl_core::expr::properties::entities::eq_ignore_case(candidate, tok)
+                    } else {
+                        candidate == tok
+                    }
+                })
+            };
+            if matches_decoded(val_str, &true_tokens) {
+                Some(true)
+            } else if matches_decoded(val_str, &false_tokens) {
+                Some(false)
+            } else {
+                None
+            }
         };
         // Wrap matched boolean into `DfdlValue::Boolean` or emit standard boolean parse error.
         parsed_bool.map(DfdlValue::Boolean).ok_or_else(|| {
@@ -2005,8 +2077,20 @@ impl<'a> ParserEngine<'a> {
             builder,
             elem_name,
         )?;
-        if let Some(ref lang) = eval_lang {
-            crate::calendar::validate_calendar_language_syntax(lang)?;
+        let has_dyn_lang = self
+            .schema
+            .term_expr_ast(
+                term.id,
+                dfdl_sir::semantic::ExprOrigin::DynamicProperty("calendarLanguage"),
+            )
+            .is_some();
+        if has_dyn_lang
+            || self.dynamic_overrides.calendar_language.is_some()
+            || !cal.is_some_and(|c| c.language_valid)
+        {
+            if let Some(ref lang) = eval_lang {
+                crate::calendar::validate_calendar_language_syntax(lang)?;
+            }
         }
         // Resolve calendar pad character, falling back to generic `textPadChar` or space (`" "`).
         let cal_pad_str = cal
@@ -2185,7 +2269,9 @@ impl<'a> ParserEngine<'a> {
             if let Some(ast) = self.schema.term_expr_ast(term.id, dec_sep_origin) {
                 // Dynamic expression overrides static `textStandardDecimalSeparator`.
                 let ns = self.schema.term_origin_namespaces(term.id, dec_sep_origin);
-                let s = self.evaluate_ast_at(ast, builder, elem_name, Some(ns))?;
+                let s = self
+                    .evaluate_ast_at(ast, builder, elem_name, Some(ns))
+                    .map_err(DFDLError::promote_missing_node_to_rsde)?;
                 Cow::Owned(
                     dfdl_core::expr::properties::entities::decode_and_validate_runtime_number_prop(
                         "textStandardDecimalSeparator",
@@ -2213,7 +2299,9 @@ impl<'a> ParserEngine<'a> {
                 // Dynamic expression overrides static `textStandardGroupingSeparator`.
                 eval_grp_sep_used = true;
                 let ns = self.schema.term_origin_namespaces(term.id, grp_sep_origin);
-                let s = self.evaluate_ast_at(ast, builder, elem_name, Some(ns))?;
+                let s = self
+                    .evaluate_ast_at(ast, builder, elem_name, Some(ns))
+                    .map_err(DFDLError::promote_missing_node_to_rsde)?;
                 Cow::Owned(
                     dfdl_core::expr::properties::entities::decode_and_validate_runtime_number_prop(
                         "textStandardGroupingSeparator",
@@ -2245,7 +2333,9 @@ impl<'a> ParserEngine<'a> {
             if let Some(ast) = self.schema.term_expr_ast(term.id, exp_rep_origin) {
                 // Evaluate runtime exponent representation expression in the term's namespace scope.
                 let ns = self.schema.term_origin_namespaces(term.id, exp_rep_origin);
-                let s = self.evaluate_ast_at(ast, builder, elem_name, Some(ns))?;
+                let s = self
+                    .evaluate_ast_at(ast, builder, elem_name, Some(ns))
+                    .map_err(DFDLError::promote_missing_node_to_rsde)?;
                 Some(
                     dfdl_core::expr::properties::entities::decode_and_validate_runtime_number_prop(
                         "textStandardExponentRep",
@@ -2260,6 +2350,7 @@ impl<'a> ParserEngine<'a> {
             None
         };
         // Prefer dynamically evaluated exponent rep; fall back to SIR effective property.
+        let eval_exp_rep_used = eval_exp_rep.is_some();
         let exp_rep: Option<Cow<'_, str>> = eval_exp_rep
             .map(Cow::Owned)
             .or_else(|| self.eff_exponent_rep_sir(term).map(Cow::Borrowed));
@@ -2270,16 +2361,27 @@ impl<'a> ParserEngine<'a> {
         // `eval_grp_sep_used` ensures a dynamically evaluated grouping separator is checked even
         // when the static `textStandardGroupingSeparator` was empty.
         if uses_standard_base10_number {
-            let dec_sep_explicit = tf.is_some_and(|t| t.text_standard_decimal_separator_explicit);
-            let grp_sep_explicit = tf.is_some_and(|t| t.text_standard_grouping_separator_explicit);
-            dfdl_sir::semantic::validate_runtime_text_standard_distinctness_for_term(
-                self.schema,
-                term,
-                (!dec_sep.is_empty()).then_some((&dec_sep, dec_sep_explicit)),
-                (!grp_sep_static.is_empty() || eval_grp_sep_used)
-                    .then_some((&grp_sep, grp_sep_explicit)),
-                exp_rep.as_deref(),
-            )?;
+            let distinct_prevalidated = !eval_exp_rep_used
+                && !eval_grp_sep_used
+                && tf.is_none_or(|t| {
+                    t.compiled_extras
+                        .as_deref()
+                        .is_some_and(|e| e.static_text_standard_distinct_ok)
+                });
+            if !distinct_prevalidated {
+                let dec_sep_explicit =
+                    tf.is_some_and(|t| t.text_standard_decimal_separator_explicit);
+                let grp_sep_explicit =
+                    tf.is_some_and(|t| t.text_standard_grouping_separator_explicit);
+                dfdl_sir::semantic::validate_runtime_text_standard_distinctness_for_term(
+                    self.schema,
+                    term,
+                    (!dec_sep.is_empty()).then_some((&dec_sep, dec_sep_explicit)),
+                    (!grp_sep_static.is_empty() || eval_grp_sep_used)
+                        .then_some((&grp_sep, grp_sep_explicit)),
+                    exp_rep.as_deref(),
+                )?;
+            }
 
             // Fast path for plain ASCII integer literals when neither pattern nor `textStandardZeroRep` applies.
             // Note: leading `+` falls through to the general path so strict/lax `+` sign rules apply cleanly,

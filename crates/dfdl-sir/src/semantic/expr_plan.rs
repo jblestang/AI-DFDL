@@ -883,6 +883,9 @@ pub struct CompiledExprEntry {
     pub deps: ExprDependencies,
     /// `false` if the raw `{ ... }` expression failed to parse into an AST (degrades analyses to `Unknown`).
     pub parsed: bool,
+    /// Precomputed parse error message when [`Self::parsed`] is `false` so unreached branches
+    /// compile cleanly while reached branches report the error without re-running `pest`.
+    pub parse_error: Option<alloc::boxed::Box<str>>,
     /// Optional lexical namespace override when the binding's scope differs from the owner term's
     /// `in_scope_namespaces` (e.g., an imported `dfdl:defineFormat` reference with prefix collisions).
     ///

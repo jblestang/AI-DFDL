@@ -41,8 +41,138 @@ pub fn text_format_plan_from_props(props: &ResolvedProperties) -> Option<TextFor
     let text_boolean_pad_decoded = boolean
         .and_then(|b| b.text_boolean_pad_character.as_deref())
         .and_then(DecodedPadChar::from_raw);
+    // Pre-validate static `textBooleanTrueRep` / `textBooleanFalseRep` and pre-decode
+    // static `textStandardZeroRep` into a single boxed `CompiledTextExtras` allocation.
+    let static_boolean_reps = if !props.encoding_prop.is_expression()
+        && !props
+            .text_boolean_true_rep_prop()
+            .is_some_and(dfdl_sir::types::DfdlProp::is_expression)
+        && !props
+            .text_boolean_false_rep_prop()
+            .is_some_and(dfdl_sir::types::DfdlProp::is_expression)
+        && (props.text_boolean_true_rep_str().is_some()
+            || props.text_boolean_false_rep_str().is_some())
+    {
+        let requires_equal_length = matches!(
+            props.length_kind,
+            LengthKind::Explicit | LengthKind::Implicit
+        ) && (props.text_pad_kind
+            == dfdl_sir::types::TextPadKind::None
+            || props.text_trim_kind == dfdl_sir::types::TextTrimKind::None);
+        let length_units_chars = props.length_units == dfdl_sir::types::LengthUnits::Characters;
+        dfdl_core::expr::properties::entities::validate_and_decode_text_boolean_reps(
+            props.text_boolean_true_rep_str(),
+            props.text_boolean_false_rep_str(),
+            props.ignore_case,
+            requires_equal_length,
+            length_units_chars,
+            &props.encoding,
+        )
+        .ok()
+        .map(|(t, f)| dfdl_sir::semantic::CompiledTextBooleanReps {
+            true_tokens: t.into_iter().map(String::into_boxed_str).collect(),
+            false_tokens: f.into_iter().map(String::into_boxed_str).collect(),
+            ignore_case: props.ignore_case,
+            requires_equal_length,
+            length_units_chars,
+            encoding: props.encoding,
+        })
+    } else {
+        None
+    };
+    let (static_zero_reps, static_zero_first_alt) = match extras
+        .and_then(|e| e.text_standard_zero_rep.as_deref())
+        .filter(|s| !s.trim().is_empty())
+    {
+        Some(raw_zero) => {
+            let has_special =
+                raw_zero.contains("%NL;") || raw_zero.contains("%WSP") || raw_zero.contains("%#r");
+            let reps = if has_special {
+                None
+            } else {
+                let decoded: alloc::vec::Vec<Box<str>> =
+                    dfdl_sir::common::split_delimiter_alternatives(raw_zero)
+                        .into_iter()
+                        .map(|tok| {
+                            if tok == "%ES;" {
+                                Box::from("")
+                            } else {
+                                dfdl_core::expr::properties::decode_dfdl_character_entities(&tok)
+                                    .into_boxed_str()
+                            }
+                        })
+                        .collect();
+                Some(decoded.into_boxed_slice())
+            };
+            let first = if !has_special {
+                raw_zero.split_whitespace().next().map(|tok| {
+                    if tok == "%ES;" {
+                        Box::from("")
+                    } else {
+                        dfdl_core::expr::properties::decode_dfdl_character_entities(tok)
+                            .into_boxed_str()
+                    }
+                })
+            } else {
+                None
+            };
+            (reps, first)
+        }
+        None => (None, None),
+    };
+    let static_text_standard_distinct_ok = !props
+        .text_standard_decimal_separator_prop()
+        .is_some_and(dfdl_sir::types::DfdlProp::is_expression)
+        && !props
+            .text_standard_grouping_separator_prop()
+            .is_some_and(dfdl_sir::types::DfdlProp::is_expression)
+        && !props
+            .text_standard_exponent_rep_prop()
+            .is_some_and(dfdl_sir::types::DfdlProp::is_expression)
+        && {
+            let dec_sep = props.text_standard_decimal_separator_str();
+            let grp_sep = props.text_standard_grouping_separator_str();
+            let exp_rep = props.text_standard_exponent_rep_str().unwrap_or("E");
+            let dec_exp = extras.is_some_and(|e| e.text_standard_decimal_separator_explicit);
+            let grp_exp = extras.is_some_and(|e| e.text_standard_grouping_separator_explicit);
+            let zero_vec: alloc::vec::Vec<String> = extras
+                .and_then(|e| e.text_standard_zero_rep.as_deref())
+                .map(|r| {
+                    r.split_whitespace()
+                        .map(dfdl_core::expr::properties::decode_dfdl_character_entities)
+                        .filter(|s| !s.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default();
+            dfdl_core::expr::properties::validate_text_standard_distinctness(
+                &dfdl_core::expr::properties::TextStandardDistinctness {
+                    dec_sep: (!dec_sep.is_empty()).then_some((dec_sep, dec_exp)),
+                    grp_sep: (!grp_sep.is_empty()).then_some((grp_sep, grp_exp)),
+                    exp_rep: Some((exp_rep, props.text_standard_exponent_rep_str().is_some())),
+                    nan_rep: extras.and_then(|e| e.text_standard_nan_rep.as_deref()),
+                    inf_rep: extras.and_then(|e| e.text_standard_infinity_rep.as_deref()),
+                    zero_reps: &zero_vec,
+                    ignore_case: props.ignore_case,
+                },
+            )
+            .is_ok()
+        };
+    let compiled_extras = if static_boolean_reps.is_some()
+        || static_zero_reps.is_some()
+        || static_zero_first_alt.is_some()
+    {
+        Some(Box::new(dfdl_sir::semantic::CompiledTextExtras {
+            static_boolean_reps,
+            static_zero_reps,
+            static_zero_first_alt,
+            static_text_standard_distinct_ok,
+        }))
+    } else {
+        None
+    };
+
     // Construct the candidate plan, boxing heap-allocated pattern and literal fields.
-    let plan = TextFormatPlan {
+    let mut plan = TextFormatPlan {
         text_pad_char: props.text_pad_char.clone(),
         text_pad_char_decoded,
         text_string_justification: props.text_string_justification,
@@ -93,11 +223,19 @@ pub fn text_format_plan_from_props(props: &ResolvedProperties) -> Option<TextFor
             .map(Box::from),
         text_boolean_pad_decoded,
         text_bidi,
+        compiled_extras,
     };
     // Elide all-default plans so common terms do not allocate a pool slot.
+    // Default separators ("." / "," / "E") are already known distinct at runtime when `tf == None`.
     if plan == TextFormatPlan::default() {
         None
     } else {
+        if static_text_standard_distinct_ok && plan.compiled_extras.is_none() {
+            plan.compiled_extras = Some(Box::new(dfdl_sir::semantic::CompiledTextExtras {
+                static_text_standard_distinct_ok: true,
+                ..Default::default()
+            }));
+        }
         Some(plan)
     }
 }
@@ -170,6 +308,17 @@ pub fn binary_format_plan_from_props(props: &ResolvedProperties) -> Option<Binar
 /// - [DFDL 1.0 §17](https://daffodil.apache.org/docs/dfdl/#_Toc62570212) (`dfdl:inputValueCalc` / `dfdl:outputValueCalc`)
 #[must_use]
 pub fn extended_framing_plan_from_props(props: &ResolvedProperties) -> Option<ExtendedFramingPlan> {
+    extended_framing_plan_for_term(None, false, props)
+}
+
+/// Lowers rare runtime framing properties together with element-specific `occursStopValue`
+/// pre-parsing when `simple_type` is known.
+#[must_use]
+pub fn extended_framing_plan_for_term(
+    simple_type: Option<dfdl_infoset::DfdlSimpleType>,
+    positive_int: bool,
+    props: &ResolvedProperties,
+) -> Option<ExtendedFramingPlan> {
     // Capture raw `inputValueCalc` only when no lowered `ExprAst` was produced (e.g. literal or malformed expr).
     let ivc_fallback_raw = props
         .input_value_calc_prop
@@ -185,14 +334,38 @@ pub fn extended_framing_plan_from_props(props: &ResolvedProperties) -> Option<Ex
         .and_then(|_| props.output_value_calc_str())
         .map(Box::from);
 
+    let prefix_compiled_number_pattern = props
+        .prefix_length_type
+        .as_deref()
+        .and_then(|p| p.text_number_pattern.as_deref())
+        .map(|pat| Box::new(dfdl_kernel::shared::numbers::parse_number_pattern_lenient(pat)));
+
+    let static_output_new_line = match props.output_new_line_prop() {
+        Some(dfdl_sir::types::DfdlProp::Constant(raw)) => {
+            dfdl_sir::semantic::OutputNewLine::try_from_raw(raw)
+        }
+        _ => None,
+    };
+
+    let compiled_stop_values = props.occurs_stop_value().map(|raw| {
+        Box::new(dfdl_kernel::shared::coercion::compile_stop_values(
+            raw,
+            simple_type,
+            positive_int,
+        ))
+    });
+
     let plan = ExtendedFramingPlan {
         length_pattern: props.length_pattern().map(Box::from),
         length_pattern_regex: props.length_pattern_regex().cloned(),
         prefix_length_type: props.prefix_length_type.clone(),
+        prefix_compiled_number_pattern,
         prefix_includes_prefix_length: props.prefix_includes_prefix_length,
+        static_output_new_line,
         layer: props.layer().map(Box::from),
         output_new_line: props.output_new_line_str().map(Box::from),
         occurs_stop_value: props.occurs_stop_value().map(Box::from),
+        compiled_stop_values,
         ivc_fallback_raw,
         ovc_fallback_raw,
     };

@@ -99,6 +99,44 @@ impl DfdlSimpleType {
         }
     }
 
+    /// Returns the unprefixed XML Schema local type name (e.g. `"int"`, `"nonNegativeInteger"`).
+    ///
+    /// Matches XML Schema 1.0 Part 2 datatype local names without the `"xs:"` prefix for use
+    /// in diagnostics and schema facet validation.
+    ///
+    /// # Returns
+    ///
+    /// A static string literal in camelCase form (e.g. `"hexBinary"`, `"dateTime"`).
+    ///
+    /// # Normative References
+    ///
+    /// - [DFDL 1.0 §5.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570057)
+    /// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/)
+    #[must_use]
+    pub const fn xsd_local_name(&self) -> &'static str {
+        match self {
+            Self::String => "string",
+            Self::Int => "int",
+            Self::Long => "long",
+            Self::Short => "short",
+            Self::Byte => "byte",
+            Self::UnsignedLong => "unsignedLong",
+            Self::UnsignedInt => "unsignedInt",
+            Self::UnsignedShort => "unsignedShort",
+            Self::UnsignedByte => "unsignedByte",
+            Self::Boolean => "boolean",
+            Self::Float => "float",
+            Self::Double => "double",
+            Self::HexBinary => "hexBinary",
+            Self::DateTime => "dateTime",
+            Self::Date => "date",
+            Self::Time => "time",
+            Self::Decimal => "decimal",
+            Self::Integer => "integer",
+            Self::NonNegativeInteger => "nonNegativeInteger",
+        }
+    }
+
     /// Returns the capitalized Daffodil diagnostic type name (e.g. `"String"`, `"HexBinary"`).
     ///
     /// Matches Apache Daffodil's `NodeInfo.PrimType` naming convention for user-facing parser
@@ -175,5 +213,29 @@ mod tests {
         assert!(DfdlSimpleType::Decimal.is_numeric());
         assert!(!DfdlSimpleType::String.is_numeric());
         assert!(!DfdlSimpleType::Date.is_numeric());
+        let all = [
+            DfdlSimpleType::String,
+            DfdlSimpleType::Int,
+            DfdlSimpleType::Long,
+            DfdlSimpleType::Short,
+            DfdlSimpleType::Byte,
+            DfdlSimpleType::UnsignedLong,
+            DfdlSimpleType::UnsignedInt,
+            DfdlSimpleType::UnsignedShort,
+            DfdlSimpleType::UnsignedByte,
+            DfdlSimpleType::Boolean,
+            DfdlSimpleType::Float,
+            DfdlSimpleType::Double,
+            DfdlSimpleType::HexBinary,
+            DfdlSimpleType::DateTime,
+            DfdlSimpleType::Date,
+            DfdlSimpleType::Time,
+            DfdlSimpleType::Decimal,
+            DfdlSimpleType::Integer,
+            DfdlSimpleType::NonNegativeInteger,
+        ];
+        for st in all {
+            assert_eq!(alloc::format!("xs:{}", st.xsd_local_name()), st.xsd_name());
+        }
     }
 }

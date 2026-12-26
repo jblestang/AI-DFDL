@@ -73,8 +73,7 @@ use dfdl_core::infoset::DfdlSimpleType;
 pub(crate) use dfdl_kernel::shared::iso_calendar::days_before_year;
 // Proleptic Gregorian civil-date math and wall-time helpers shared across parser and unparser.
 pub(crate) use dfdl_kernel::shared::iso_calendar::{
-    checked_ymd_to_days, days_in_month, days_to_ymd, is_leap_year, parse_xs_date_time_wall_ms,
-    ymd_to_days,
+    checked_ymd_to_days, days_in_month, days_to_ymd, is_leap_year, ymd_to_days,
 };
 
 // Localized weekday matcher for `match_day_of_week`.

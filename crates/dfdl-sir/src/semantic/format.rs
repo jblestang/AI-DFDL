@@ -289,6 +289,170 @@ pub struct TextFormatPlan {
     pub text_boolean_pad_decoded: Option<DecodedPadChar>,
     /// Optional DFDL §13.3 bidirectional text properties (`textBidi`, `textBidiTextOrdering`, etc.).
     pub text_bidi: Option<Box<TextBidiProperties>>,
+    /// Boxed cold pre-decoded static boolean reps and zero reps (keeps `TextFormatPlan <= 320 B`).
+    pub compiled_extras: Option<Box<CompiledTextExtras>>,
+}
+
+/// Pre-validated and entity-decoded static `textBooleanTrueRep` / `textBooleanFalseRep` lists (§13.10).
+///
+/// Stores the exact validation key `(ignore_case, requires_equal_length, length_units_chars, encoding)`
+/// so pooled [`TextFormatPlan`] entries remain 100% sound across differing framing scopes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompiledTextBooleanReps {
+    /// Decoded `dfdl:textBooleanTrueRep` alternatives.
+    pub true_tokens: Box<[Box<str>]>,
+    /// Decoded `dfdl:textBooleanFalseRep` alternatives.
+    pub false_tokens: Box<[Box<str>]>,
+    /// `ignoreCase` setting validated when decoding.
+    pub ignore_case: bool,
+    /// Fixed/equal-length validation policy active when decoding.
+    pub requires_equal_length: bool,
+    /// Whether `lengthUnits="characters"` was active during equal-length validation.
+    pub length_units_chars: bool,
+    /// Static encoding validated against token lengths.
+    pub encoding: dfdl_core::encoding::EncodingKind,
+}
+
+impl CompiledTextBooleanReps {
+    /// Returns `true` when this pre-validated entry matches the runtime validation context.
+    #[inline]
+    #[must_use]
+    pub fn matches_context(
+        &self,
+        ignore_case: bool,
+        requires_equal_length: bool,
+        length_units_chars: bool,
+        encoding: dfdl_core::encoding::EncodingKind,
+    ) -> bool {
+        self.ignore_case == ignore_case
+            && self.requires_equal_length == requires_equal_length
+            && self.length_units_chars == length_units_chars
+            && self.encoding == encoding
+    }
+}
+
+/// Boxed auxiliary pre-decoded text caches kept off inline [`TextFormatPlan`] bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CompiledTextExtras {
+    /// Pre-validated static `textBooleanTrueRep` / `textBooleanFalseRep` token lists (§13.10).
+    pub static_boolean_reps: Option<CompiledTextBooleanReps>,
+    /// Pre-split, entity-decoded static `textStandardZeroRep` alternatives when free of
+    /// `%NL;`, `%WSP*`, and `%#rXX;` entities (§13.6).
+    pub static_zero_reps: Option<Box<[Box<str>]>>,
+    /// Pre-decoded first non-empty `textStandardZeroRep` alternative for unparsing when
+    /// free of `%NL;` and `%#rXX;` entities.
+    pub static_zero_first_alt: Option<Box<str>>,
+    /// `true` when `textStandardDecimalSeparator`, `textStandardGroupingSeparator`, and
+    /// `textStandardExponentRep` are all static and mutually distinct (§13.6.2).
+    pub static_text_standard_distinct_ok: bool,
+}
+
+/// `Eq`-implementing mirror of typed `dfdl:occursStopValue` literals.
+///
+/// Uses bit patterns for `f32`/`f64` so [`ExtendedFramingPlan`] preserves `PartialEq + Eq`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StopTypedValue {
+    /// Signed 64-bit integer stop value.
+    Int(i64),
+    /// Signed 32-bit integer stop value.
+    Int32(i32),
+    /// Signed 16-bit integer stop value.
+    Int16(i16),
+    /// Signed 8-bit integer stop value.
+    Int8(i8),
+    /// Unsigned 64-bit integer stop value.
+    UInt64(u64),
+    /// Unsigned 32-bit integer stop value.
+    UInt32(u32),
+    /// Unsigned 16-bit integer stop value.
+    UInt16(u16),
+    /// Unsigned 8-bit integer stop value.
+    UInt8(u8),
+    /// IEEE-754 binary32 bits.
+    FloatBits(u32),
+    /// IEEE-754 binary64 bits.
+    DoubleBits(u64),
+    /// Boolean stop value.
+    Bool(bool),
+    /// Canonical decimal string stop value.
+    Decimal(Box<str>),
+    /// Logical string stop value.
+    Str(Box<str>),
+}
+
+impl StopTypedValue {
+    /// Converts a [`DfdlValue`] into an `Eq`-safe [`StopTypedValue`] when representable.
+    #[must_use]
+    pub fn from_dfdl_value(val: &DfdlValue) -> Option<Self> {
+        match val {
+            DfdlValue::Long(v) => Some(Self::Int(*v)),
+            DfdlValue::Int(v) => Some(Self::Int32(*v)),
+            DfdlValue::Short(v) => Some(Self::Int16(*v)),
+            DfdlValue::Byte(v) => Some(Self::Int8(*v)),
+            DfdlValue::UnsignedLong(v) => Some(Self::UInt64(*v)),
+            DfdlValue::UnsignedInt(v) => Some(Self::UInt32(*v)),
+            DfdlValue::UnsignedShort(v) => Some(Self::UInt16(*v)),
+            DfdlValue::UnsignedByte(v) => Some(Self::UInt8(*v)),
+            DfdlValue::Float(v) => Some(Self::FloatBits(v.to_bits())),
+            DfdlValue::Double(v) => Some(Self::DoubleBits(v.to_bits())),
+            DfdlValue::Boolean(v) => Some(Self::Bool(*v)),
+            DfdlValue::Decimal(s) => Some(Self::Decimal(Box::from(s.as_str()))),
+            DfdlValue::String(s) => Some(Self::Str(Box::from(s.as_str()))),
+            _ => None,
+        }
+    }
+
+    /// Materializes this cached stop value back into a [`DfdlValue`].
+    #[must_use]
+    pub fn to_dfdl_value(&self) -> DfdlValue {
+        match self {
+            Self::Int(v) => DfdlValue::Long(*v),
+            Self::Int32(v) => DfdlValue::Int(*v),
+            Self::Int16(v) => DfdlValue::Short(*v),
+            Self::Int8(v) => DfdlValue::Byte(*v),
+            Self::UInt64(v) => DfdlValue::UnsignedLong(*v),
+            Self::UInt32(v) => DfdlValue::UnsignedInt(*v),
+            Self::UInt16(v) => DfdlValue::UnsignedShort(*v),
+            Self::UInt8(v) => DfdlValue::UnsignedByte(*v),
+            Self::FloatBits(b) => DfdlValue::Float(f32::from_bits(*b)),
+            Self::DoubleBits(b) => DfdlValue::Double(f64::from_bits(*b)),
+            Self::Bool(v) => DfdlValue::Boolean(*v),
+            Self::Decimal(s) => DfdlValue::Decimal(String::from(s.as_ref())),
+            Self::Str(s) => DfdlValue::String(String::from(s.as_ref())),
+        }
+    }
+}
+
+/// Pre-decoded single token from `dfdl:occursStopValue` (§16.1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompiledStopToken {
+    /// `true` when the raw token is literally `%ES;`.
+    pub is_es: bool,
+    /// Entity-decoded token text (`""` for `%ES;`).
+    pub decoded: Box<str>,
+    /// Pre-parsed typed stop value when the owning element's simple type is known and valid.
+    pub typed_val: Option<StopTypedValue>,
+}
+
+/// Pre-lowered `dfdl:occursStopValue` metadata cached on [`ExtendedFramingPlan`] (§16.1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompiledStopValues {
+    /// `true` when any token is `%ES;` or decodes to the empty string.
+    pub allows_es: bool,
+    /// Pre-split and entity-decoded stop-value alternatives.
+    pub tokens: Box<[CompiledStopToken]>,
+    /// Element simple type used when pre-parsing `typed_val`.
+    pub simple_type: Option<DfdlSimpleType>,
+    /// Whether `xs:positiveInteger` (`minExclusive="0"`) applied when pre-parsing `typed_val`.
+    pub positive_int: bool,
+    /// First whitespace-separated alternative for unparsing.
+    pub unparse_first_alt: Box<str>,
+    /// `true` when [`Self::unparse_first_alt`] contains `%NL;`.
+    pub unparse_has_nl: bool,
+    /// `true` when [`Self::unparse_first_alt`] contains `%#r`.
+    pub unparse_has_raw_byte: bool,
+    /// Pre-decoded static unparse text when neither `%NL;` nor `%#r` is present.
+    pub unparse_decoded_text: Option<Box<str>>,
 }
 
 impl Default for TextFormatPlan {
@@ -328,6 +492,7 @@ impl Default for TextFormatPlan {
             text_boolean_pad_character: None,
             text_boolean_pad_decoded: None,
             text_bidi: None,
+            compiled_extras: None,
         }
     }
 }
@@ -385,6 +550,96 @@ impl TextFormatPlan {
             }
             // Strings, hexBinary, and remaining values use textStringJustification (default Left).
             _ => tf.map_or(TextJustification::Left, |t| t.text_string_justification),
+        }
+    }
+
+    /// Returns the pre-decoded [`DecodedPadChar`] for `simple_type` when available in SIR.
+    ///
+    /// Applies the same type-specific fallback precedence as `pad_char_for_type`:
+    /// numeric -> `text_number_pad_decoded`, calendar -> `text_calendar_pad_decoded`,
+    /// boolean -> `text_boolean_pad_decoded`, falling back to `text_pad_char_decoded`
+    /// (or ASCII space when no `TextFormatPlan` is attached).
+    #[inline]
+    #[must_use]
+    pub fn decoded_pad_char_for_simple_type(
+        tf: Option<&Self>,
+        cal: Option<&CalendarPlan>,
+        simple_type: DfdlSimpleType,
+    ) -> Option<DecodedPadChar> {
+        let fallback = tf.map_or(Some(DecodedPadChar::Char(' ')), |t| t.text_pad_char_decoded);
+        if simple_type.is_numeric() {
+            tf.and_then(|t| {
+                t.text_number_pad_character
+                    .as_ref()
+                    .map(|_| t.text_number_pad_decoded)
+            })
+            .unwrap_or(fallback)
+        } else if matches!(
+            simple_type,
+            DfdlSimpleType::Date | DfdlSimpleType::Time | DfdlSimpleType::DateTime
+        ) {
+            cal.and_then(|c| {
+                c.text_calendar_pad_character
+                    .as_ref()
+                    .map(|_| c.text_calendar_pad_decoded)
+            })
+            .unwrap_or(fallback)
+        } else if simple_type == DfdlSimpleType::Boolean {
+            tf.and_then(|t| {
+                t.text_boolean_pad_character
+                    .as_ref()
+                    .map(|_| t.text_boolean_pad_decoded)
+            })
+            .unwrap_or(fallback)
+        } else {
+            fallback
+        }
+    }
+
+    /// Returns the pre-decoded [`DecodedPadChar`] for a runtime `DfdlValue` when available in SIR.
+    ///
+    /// Mirrors `pad_char_for_value` precedence across numeric, boolean, calendar, and string values.
+    #[inline]
+    #[must_use]
+    pub fn decoded_pad_char_for_value(
+        tf: Option<&Self>,
+        cal: Option<&CalendarPlan>,
+        val: &DfdlValue,
+    ) -> Option<DecodedPadChar> {
+        let fallback = tf.map_or(Some(DecodedPadChar::Char(' ')), |t| t.text_pad_char_decoded);
+        match val {
+            DfdlValue::Int(_)
+            | DfdlValue::Long(_)
+            | DfdlValue::Short(_)
+            | DfdlValue::Byte(_)
+            | DfdlValue::UnsignedInt(_)
+            | DfdlValue::UnsignedLong(_)
+            | DfdlValue::UnsignedShort(_)
+            | DfdlValue::UnsignedByte(_)
+            | DfdlValue::Float(_)
+            | DfdlValue::Double(_)
+            | DfdlValue::Decimal(_) => tf
+                .and_then(|t| {
+                    t.text_number_pad_character
+                        .as_ref()
+                        .map(|_| t.text_number_pad_decoded)
+                })
+                .unwrap_or(fallback),
+            DfdlValue::Boolean(_) => tf
+                .and_then(|t| {
+                    t.text_boolean_pad_character
+                        .as_ref()
+                        .map(|_| t.text_boolean_pad_decoded)
+                })
+                .unwrap_or(fallback),
+            DfdlValue::DateTime(_) | DfdlValue::Date(_) | DfdlValue::Time(_) => cal
+                .and_then(|c| {
+                    c.text_calendar_pad_character
+                        .as_ref()
+                        .map(|_| c.text_calendar_pad_decoded)
+                })
+                .unwrap_or(fallback),
+            _ => fallback,
         }
     }
 
@@ -501,6 +756,59 @@ impl Default for BinaryFormatPlan {
     }
 }
 
+/// Pre-lowered static `dfdl:outputNewLine` choice (§12.2).
+///
+/// Stored as a 1-byte `Option<OutputNewLine>` inside [`ExtendedFramingPlan`] padding
+/// so static `%NL;` expansion skips runtime entity decoding and validation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OutputNewLine {
+    /// Unix Line Feed (`%LF;` / `\n`).
+    Lf,
+    /// Windows/Internet CRLF (`%CR;%LF;` / `\r\n`).
+    CrLf,
+    /// Bare Carriage Return (`%CR;` / `\r`).
+    Cr,
+    /// Unicode/EBCDIC Next Line (`%NEL;` / `U+0085`).
+    Nel,
+    /// Unicode Line Separator (`%LS;` / `U+2028`).
+    Ls,
+}
+
+impl OutputNewLine {
+    /// Returns the decoded UTF-8 line-ending string slice.
+    #[inline]
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Lf => "\n",
+            Self::CrLf => "\r\n",
+            Self::Cr => "\r",
+            Self::Nel => "\u{0085}",
+            Self::Ls => "\u{2028}",
+        }
+    }
+
+    /// Parses and validates a static `dfdl:outputNewLine` literal string.
+    ///
+    /// Returns `None` for disallowed entities (`%NL;`, `%ES;`, `%#r`) or non-canonical
+    /// values so runtime execution preserves exact Schema Definition Error reporting.
+    #[must_use]
+    pub fn try_from_raw(raw: &str) -> Option<Self> {
+        if raw.contains("%NL;") || raw.contains("%ES;") || raw.contains("%#r") {
+            return None;
+        }
+        let decoded = dfdl_core::expr::properties::decode_dfdl_character_entities(raw);
+        match decoded.as_str() {
+            "\n" => Some(Self::Lf),
+            "\r\n" => Some(Self::CrLf),
+            "\r" => Some(Self::Cr),
+            "\u{0085}" => Some(Self::Nel),
+            "\u{2028}" => Some(Self::Ls),
+            _ => None,
+        }
+    }
+}
+
 /// Compact operational framing metadata for rare runtime features (`lengthKind="pattern"`,
 /// `lengthKind="prefixed"`, `dfdlx:layer`, `dfdl:outputNewLine`, `dfdl:occursStopValue`,
 /// distinct constant `length_prop`, and non-AST literal/unterminated IVC/OVC fallbacks).
@@ -525,14 +833,21 @@ pub struct ExtendedFramingPlan {
     pub length_pattern_regex: Option<Arc<DfdlRegex>>,
     /// Compiled prefix-length descriptor for `dfdl:lengthKind="prefixed"` (`dfdl:prefixLengthType`).
     pub prefix_length_type: Option<Box<PrefixLengthDescriptor>>,
+    /// Pre-compiled `textNumberPattern` for text-represented `prefix_length_type` headers,
+    /// avoiding per-field ICU pattern re-parsing during `read_text_prefix_length`.
+    pub prefix_compiled_number_pattern: Option<Box<CompiledNumberPattern>>,
     /// Whether the prefix header length includes itself (`dfdl:prefixIncludesPrefixLength`, default `false`).
     pub prefix_includes_prefix_length: bool,
+    /// Pre-lowered static `dfdl:outputNewLine` choice (`None` when dynamic or invalid).
+    pub static_output_new_line: Option<OutputNewLine>,
     /// Declared `dfdlx:layer` / `dfdlx:layerTransform` name.
     pub layer: Option<Box<str>>,
     /// Constant or raw `{ expr }` specification for `dfdl:outputNewLine`.
     pub output_new_line: Option<Box<str>>,
     /// Whitespace-separated stop values for `dfdl:occursStopValue`.
     pub occurs_stop_value: Option<Box<str>>,
+    /// Pre-decoded and optionally type-parsed cache for [`Self::occurs_stop_value`].
+    pub compiled_stop_values: Option<Box<CompiledStopValues>>,
     /// Fallback raw `dfdl:inputValueCalc` when declared without a lowered `ExprOrigin::InputValueCalc` AST.
     pub ivc_fallback_raw: Option<Box<str>>,
     /// Fallback raw `dfdl:outputValueCalc` when declared without a lowered `ExprOrigin::OutputValueCalc` AST.

@@ -622,7 +622,7 @@ fn test_aud013_suspension_replay_budget_and_layer_alignment() {
     assert_eq!(w_ok.into_sink().into_vec(), vec![3, b'a', b'b', b'c']);
 
     // 2. Unaligned layer payload must fail with `NotByteAligned` rather than silently corrupting bits.
-    dfdl_core::kernel::layer::init_test_layers();
+    dfdl_layers::init();
     let xsd_layer = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
                                  xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/"
                                  xmlns:dfdlx="http://www.ogf.org/dfdl/dfdl-1.0/extensions">
@@ -667,8 +667,8 @@ fn test_aud013_suspension_replay_budget_and_layer_alignment() {
         .unwrap_err();
     assert_eq!(lerr.kind, DFDLErrorKind::Unparse);
     assert_eq!(
-        lerr.code,
-        Some(dfdl_core::error::DFDLErrorCode::NotByteAligned)
+        lerr.processing_kind(),
+        Some(dfdl_core::error::ProcessingKind::NotByteAligned)
     );
     // Parser parity (`AUD-M12`): parsing an unaligned transformed layer fails with `NotByteAligned`.
     // Use an isolated real `dfdl_layers` registry because `init_test_layers()` registers
@@ -687,8 +687,8 @@ fn test_aud013_suspension_replay_budget_and_layer_alignment() {
         .unwrap_err();
     assert_eq!(lp_err.kind, DFDLErrorKind::Parse);
     assert_eq!(
-        lp_err.code,
-        Some(dfdl_core::error::DFDLErrorCode::NotByteAligned),
+        lp_err.processing_kind(),
+        Some(dfdl_core::error::ProcessingKind::NotByteAligned),
         "unexpected parse error: {lp_err:?}"
     );
 
@@ -1493,8 +1493,8 @@ fn test_phase2_aud_f09_f16_f17_f20_limits_and_semantics() {
     )
     .unwrap();
     assert_eq!(
-        eval_expr(&big_div0, &mut ctx).unwrap_err().code,
-        Some(dfdl_core::error::DFDLErrorCode::IntegerDivByZero)
+        eval_expr(&big_div0, &mut ctx).unwrap_err().processing_kind(),
+        Some(dfdl_core::error::ProcessingKind::IntegerDivByZero)
     );
 
     // 8. `AUD-F09`: `max_regex_steps` independently bounds regex VM work in `lengthPattern`.

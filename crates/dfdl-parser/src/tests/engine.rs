@@ -205,7 +205,7 @@ fn test_parser_engine_mod_extended_coverage() {
     // Arrange: register the STL test layer factory once so `stlBombOutLayer` and `stlOk1`
     // resolve during schema compilation and runtime layer dispatch.
     // Without this global registration, `dfdlx:layerTransform="stlBombOutLayer"` fails lookup.
-    dfdl_core::kernel::layer::init_test_layers();
+    dfdl_layers::init();
     // Construct a minimal dummy schema and a 4-byte MSB-first BigEndian bitstream.
     // The initial 4-byte pattern `[0xFF, 0x00, 0xAA, 0x55]` provides 32 bits for bit-cursor
     // tracking and misaligned `bitOrder` transition checks.
@@ -526,9 +526,9 @@ fn test_parser_engine_mod_extended_coverage() {
     // Confirm parsing succeeds when both window length and output variable are defined.
     assert!(eng_cd_ok.parse_term_inner(cd_id, &mut b_out_cd_ok).is_ok());
 
-    // 10. `boundaryMark` layer: consumes up to default `//` mark, clears `bit_limit`, ends at bit 40.
+    // 10. `boundaryMark` layer: consumes up to `//` mark, clears `bit_limit`, ends at bit 40.
     let mut b_bm = SchemaBuilder::new();
-    // Attach `boundaryMark` with no `boundaryMark` variable so it falls back to `"//"`.
+    // Attach `boundaryMark` with explicit `boundaryMark` variable set to `"//"`.
     // The layer scans forward for the boundary string, narrows `BitReader::bit_limit` to the
     // payload preceding the mark for the inner term, consumes the mark, and restores `bit_limit`.
     let mut bm_props = ResolvedProperties::default();
@@ -551,6 +551,11 @@ fn test_parser_engine_mod_extended_coverage() {
         ByteOrder::BigEndian,
     );
     let mut eng_bm = ParserEngine::new(&schema_bm, &mut r_bm);
+    eng_bm.variable_map_mut().define_variable(
+        QName::local("boundaryMark"),
+        dfdl_core::infoset::value::DfdlSimpleType::String,
+        Some(dfdl_core::infoset::value::DfdlValue::String("//".into())),
+    );
     let mut b_out_bm = InfosetBuilder::new();
     // Execute `boundaryMark` layer over `"abc//def"`.
     assert!(eng_bm.parse_term_inner(bm_id, &mut b_out_bm).is_ok());

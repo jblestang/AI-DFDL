@@ -35,26 +35,8 @@ extern crate alloc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use pest::Parser;
-
 use dfdl_infoset::DfdlSimpleType;
 use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
-
-/// Internal Pest parser module generated from `schema/common/calendar_pattern.pest`.
-///
-/// Isolated in a submodule so `#![allow(missing_docs)]` remains scoped strictly to the
-/// `pest_derive::Parser`-generated `Rule` enum and parser boilerplate.
-mod pest_grammar {
-    #![allow(missing_docs)]
-    use pest_derive::Parser;
-
-    /// Generated Pest parser entry point for ICU `dfdl:calendarPattern` strings.
-    #[derive(Parser)]
-    #[grammar = "common/calendar_pattern.pest"]
-    pub(super) struct CalendarPatternPestParser;
-}
-
-use pest_grammar::{CalendarPatternPestParser, Rule};
 
 /// A single lexical element in a compiled ICU `dfdl:calendarPattern`.
 ///
@@ -177,279 +159,7 @@ pub struct CompiledCalendarPattern {
     pub binary_digit_count: usize,
 }
 
-/// Unescapes doubled single quotes (`''`) inside the body of a quoted calendar literal.
-///
-/// # Arguments
-///
-/// - `inner`: The slice strictly between the outer opening and closing single quotes (or after the
-///   opening quote for an unclosed literal in lenient mode).
-///
-/// # Returns
-///
-/// A newly allocated `String` with each adjacent `''` pair collapsed to a single `'`.
-fn unescape_quoted_inner(inner: &str) -> String {
-    // Unescaping never grows the string, so `inner.len()` bytes is an exact upper bound.
-    let mut out = String::with_capacity(inner.len());
-    let mut chars = inner.chars().peekable();
-    while let Some(c) = chars.next() {
-        // Consume the second `'` in a `''` pair so only one literal apostrophe is pushed.
-        if c == '\'' && chars.peek() == Some(&'\'') {
-            let _ = chars.next();
-        }
-        out.push(c);
-    }
-    out
-}
-
 impl CompiledCalendarPattern {
-    /// Parses, validates, and compiles a `dfdl:calendarPattern` under strict DFDL schema rules.
-    ///
-    /// # Arguments
-    ///
-    /// - `pattern`: Raw `dfdl:calendarPattern` string from the DFDL schema annotation.
-    /// - `simple_type`: Optional resolved `DfdlSimpleType` (`xs:date`, `xs:time`, or `xs:dateTime`)
-    ///   used to enforce type-specific field restrictions when known.
-    ///
-    /// # Returns
-    ///
-    /// A validated `CompiledCalendarPattern` ready for runtime calendar parsing/formatting.
-    ///
-    /// # Errors
-    ///
-    /// Returns `DFDLErrorKind::SchemaDefinition` if `pattern` is empty, contains no ICU pattern
-    /// letters, has an unterminated single quote, contains unrecognized ASCII letters, or fails
-    /// `Self::validate_for_type` for `simple_type`.
-    ///
-    /// # Normative References
-    ///
-    /// - [DFDL 1.0 §13.11.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570174)
-    /// - [DFDL 1.0 §13.11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570175)
-    pub fn compile(pattern: &str, simple_type: Option<DfdlSimpleType>) -> DFDLResult<Self> {
-        Self::compile_inner(pattern, simple_type, true)
-    }
-
-    /// Parses a `dfdl:calendarPattern` leniently for internal default or implicit patterns.
-    ///
-    /// Bypasses strict schema-definition checks (empty/letter-less check, unclosed quotes,
-    /// unrecognized ASCII letters, and simple-type cross-checks). If the underlying Pest parse
-    /// unexpectedly fails, falls back to an empty-token `CompiledCalendarPattern` preserving `raw`.
-    ///
-    /// # Arguments
-    ///
-    /// - `pattern`: Internal or default ICU calendar pattern string.
-    ///
-    /// # Returns
-    ///
-    /// A compiled `CompiledCalendarPattern` with `tokens` and precomputed metadata flags.
-    ///
-    /// # Normative References
-    ///
-    /// - [DFDL 1.0 §13.11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570175)
-    pub fn parse_lenient(pattern: &str) -> Self {
-        Self::compile_inner(pattern, None, false).unwrap_or_else(|_| Self {
-            raw: String::from(pattern),
-            ..Self::default()
-        })
-    }
-
-    /// Shared Pest parsing and token-lowering implementation for strict and lenient compilation.
-    ///
-    /// # Arguments
-    ///
-    /// - `pattern`: Raw ICU pattern string to tokenize.
-    /// - `simple_type`: Optional `DfdlSimpleType` checked only when `validate` is `true`.
-    /// - `validate`: When `true`, enforces strict DFDL schema-definition rules and runs
-    ///   `Self::validate_for_type`; when `false`, treats unclosed quotes and unknown letters as
-    ///   literals.
-    ///
-    /// # Returns
-    ///
-    /// The compiled `CompiledCalendarPattern` on success.
-    ///
-    /// # Errors
-    ///
-    /// Returns `DFDLErrorKind::SchemaDefinition` if the Pest grammar rejects `pattern`, or (when
-    /// `validate` is `true`) if `pattern` is empty, lacks pattern letters, has an unclosed quote,
-    /// contains an invalid letter, or violates `simple_type` rules.
-    ///
-    /// # Normative References
-    ///
-    /// - [DFDL 1.0 §13.11.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570174)
-    /// - [DFDL 1.0 §13.11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570175)
-    fn compile_inner(
-        pattern: &str,
-        simple_type: Option<DfdlSimpleType>,
-        validate: bool,
-    ) -> DFDLResult<Self> {
-        // DFDL §13.11.1 requires explicit calendarPattern values to contain at least one pattern letter.
-        if validate && pattern.is_empty() {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
-                "Schema Definition Error: dfdl:calendarPattern contains no pattern letters",
-            ));
-        }
-
-        // Accumulate lowered tokens and compile-time summary metadata in a single pass.
-        let mut tokens = Vec::new();
-        let mut has_pattern_letter = false;
-        let mut has_era = false;
-        let mut binary_digit_count = 0usize;
-
-        // Bound Pest input length and call budget before parsing (`AUD-F09`).
-        const MAX_PEST_INPUT_BYTES: usize = 65_536;
-        if pattern.len() > MAX_PEST_INPUT_BYTES {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::ImplementationLimit,
-                "Implementation Limit: dfdl:calendarPattern exceeds 65536 bytes",
-            ));
-        }
-        dfdl_core::util::init_pest_call_limit();
-        // Parse the full input from SOI to EOI using the Pest ICU calendarPattern grammar.
-        let Ok(mut pairs) = CalendarPatternPestParser::parse(Rule::calendar_pattern, pattern)
-        else {
-            return Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
-                &alloc::format!(
-                    "Schema Definition Error: Invalid dfdl:calendarPattern '{}'",
-                    pattern
-                ),
-            ));
-        };
-        if let Some(root) = pairs.next() {
-            for item in root.into_inner() {
-                match item.as_rule() {
-                    Rule::escaped_quote => {
-                        // Standalone `''` outside quotes represents a single literal apostrophe.
-                        tokens.push(CalendarPatternToken::QuotedLiteral(String::from("'")));
-                    }
-                    Rule::quoted_literal => {
-                        // Strip the outer single quotes (`'...'`) and unescape any inner `''`.
-                        let s = item.as_str();
-                        let inner = s.get(1..s.len().saturating_sub(1)).unwrap_or("");
-                        tokens.push(CalendarPatternToken::QuotedLiteral(unescape_quoted_inner(
-                            inner,
-                        )));
-                    }
-                    Rule::unclosed_quote => {
-                        // Unterminated quotes are schema errors under strict compilation; lenient mode
-                        // consumes the remainder of the pattern as a quoted literal.
-                        if validate {
-                            return Err(DFDLError::new(
-                                DFDLErrorKind::SchemaDefinition,
-                                &alloc::format!(
-                                    "Schema Definition Error: Unterminated quote in dfdl:calendarPattern '{}'",
-                                    pattern
-                                ),
-                            ));
-                        }
-                        let s = item.as_str();
-                        let inner = s.get(1..).unwrap_or("");
-                        tokens.push(CalendarPatternToken::QuotedLiteral(unescape_quoted_inner(
-                            inner,
-                        )));
-                    }
-                    Rule::invalid_letter => {
-                        // Any ASCII letter not listed in `field_run` is rejected in strict mode.
-                        let ch = item.as_str().chars().next().unwrap_or('\0');
-                        if validate {
-                            return Err(DFDLError::new(
-                                DFDLErrorKind::SchemaDefinition,
-                                &alloc::format!(
-                                    "Schema Definition Error: Invalid character '{}' in dfdl:calendarPattern '{}'",
-                                    ch, pattern
-                                ),
-                            ));
-                        }
-                        tokens.push(CalendarPatternToken::LiteralChar(ch));
-                    }
-                    Rule::field_run => {
-                        // Contiguous identical ICU pattern letters; `s.len()` equals char count because
-                        // all matched `field_run` characters are single-byte ASCII letters.
-                        let s = item.as_str();
-                        let ch = s.chars().next().unwrap_or('\0');
-                        let count = s.len();
-                        has_pattern_letter = true;
-                        if ch == 'G' {
-                            has_era = true;
-                        }
-                        // Dual-mode fields contribute binary BCD/packed digits only for numeric widths (< 3).
-                        if matches!(ch, 'M' | 'L' | 'e' | 'c' | 'Q' | 'q') {
-                            if count < 3 {
-                                binary_digit_count = binary_digit_count.saturating_add(count);
-                            }
-                        } else if matches!(
-                            ch,
-                            'y' | 'Y'
-                                | 'u'
-                                | 'r'
-                                | 'g'
-                                | 'd'
-                                | 'D'
-                                | 'H'
-                                | 'h'
-                                | 'K'
-                                | 'k'
-                                | 'm'
-                                | 's'
-                                | 'S'
-                                | 'A'
-                                | 'w'
-                                | 'W'
-                                | 'F'
-                        ) {
-                            // Unconditionally numeric fields contribute one digit position per letter.
-                            binary_digit_count = binary_digit_count.saturating_add(count);
-                        }
-                        tokens.push(CalendarPatternToken::Field { ch, count });
-                    }
-                    Rule::literal_char => {
-                        // Preserve unquoted non-alphabetic separators (e.g., '-', ':', ' ', '/').
-                        if let Some(ch) = item.as_str().chars().next() {
-                            tokens.push(CalendarPatternToken::LiteralChar(ch));
-                        }
-                    }
-                    // Ignore silent/EOI Pest rules if any appear.
-                    _ => {}
-                }
-            }
-        }
-
-        // Reject literal-only patterns (e.g. `"----"` or `"'2024'"`) in strict mode.
-        if validate && !has_pattern_letter {
-            return Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
-                &alloc::format!(
-                    "Schema Definition Error: dfdl:calendarPattern contains no pattern letters (pattern '{}')",
-                    pattern
-                ),
-            ));
-        }
-
-        // Detect leading whitespace from either a quoted or unquoted initial token.
-        let starts_with_literal_whitespace = match tokens.first() {
-            Some(CalendarPatternToken::QuotedLiteral(s)) => s.starts_with(char::is_whitespace),
-            Some(CalendarPatternToken::LiteralChar(c)) => c.is_whitespace(),
-            _ => false,
-        };
-
-        let compiled = Self {
-            raw: String::from(pattern),
-            tokens,
-            has_era,
-            starts_with_literal_whitespace,
-            binary_digit_count,
-        };
-
-        // Enforce DFDL §13.11.1–§13.11.2 type-specific constraints when a simple type is supplied.
-        if validate {
-            if let Some(st) = simple_type {
-                compiled.validate_for_type(st)?;
-            }
-        }
-
-        Ok(compiled)
-    }
-
     /// Validates this pre-compiled pattern against a concrete calendar simple type.
     ///
     /// Enforces DFDL 1.0 §13.11.1 / Table 38 rules on disallowed ICU characters (`U`, `b`, `B`),
@@ -489,16 +199,20 @@ impl CompiledCalendarPattern {
                 return Err(DFDLError::new(
                     DFDLErrorKind::SchemaDefinition,
                     &alloc::format!(
-                        "Schema Definition Error: Character '{}' not allowed in dfdl:calendarPattern '{}'",
-                        ch, self.raw
+                        "Schema Definition Error: Character '{}' not allowed in dfdl:calendarPattern for {} ('{}')",
+                        ch, simple_type.xsd_name(), self.raw
                     ),
                 ));
             }
             // Limit fractional seconds to 9 digits (nanosecond precision).
             if ch == 'S' && count > 9 {
-                return Err(DFDLError::new_static(
+                return Err(DFDLError::new(
                     DFDLErrorKind::SchemaDefinition,
-                    "Schema Definition Error: More than 9 fractional seconds ('S') characters in dfdl:calendarPattern",
+                    &alloc::format!(
+                        "Schema Definition Error: More than 9 fractional seconds unsupported in dfdl:calendarPattern for {} ('{}')",
+                        simple_type.xsd_name(),
+                        self.raw
+                    ),
                 ));
             }
             // Classify date-domain vs. time-domain ICU pattern letters (time zone letters remain
@@ -532,7 +246,7 @@ impl CompiledCalendarPattern {
                 return Err(DFDLError::new(
                     DFDLErrorKind::SchemaDefinition,
                     &alloc::format!(
-                        "Schema Definition Error: Time pattern character '{}' not allowed in dfdl:calendarPattern '{}' for xs:date",
+                        "Schema Definition Error: Character '{}' not allowed in dfdl:calendarPattern for xs:date (pattern '{}')",
                         ch, self.raw
                     ),
                 ));
@@ -542,7 +256,7 @@ impl CompiledCalendarPattern {
                 return Err(DFDLError::new(
                     DFDLErrorKind::SchemaDefinition,
                     &alloc::format!(
-                        "Schema Definition Error: Date pattern character '{}' not allowed in dfdl:calendarPattern '{}' for xs:time",
+                        "Schema Definition Error: Character '{}' not allowed in dfdl:calendarPattern for xs:time (pattern '{}')",
                         ch, self.raw
                     ),
                 ));
@@ -640,61 +354,5 @@ impl CompiledCalendarPattern {
             }
         }
         Ok(())
-    }
-}
-
-/// Unit tests covering ICU calendar pattern tokenization, literal unescaping, digit counting, and
-/// strict schema-definition error rejection.
-#[cfg(test)]
-#[allow(clippy::unwrap_used)]
-mod tests {
-    use super::*;
-
-    /// Verifies ISO-8601-like pattern compilation with field runs, unquoted separators, quoted
-    /// literal `'T'`, trailing escaped apostrophe `''`, and the accumulated `binary_digit_count`.
-    #[test]
-    fn compiles_quoted_and_field_tokens() {
-        // Act: compile a pattern mixing fields, unquoted punctuation, `'T'`, and `''`.
-        let pat = CompiledCalendarPattern::compile("yyyy-MM-dd'T'HH:mm:ss''", None).unwrap();
-        // Assert: exact token sequence including unescaped trailing `'`.
-        assert_eq!(
-            pat.tokens,
-            alloc::vec![
-                CalendarPatternToken::Field { ch: 'y', count: 4 },
-                CalendarPatternToken::LiteralChar('-'),
-                CalendarPatternToken::Field { ch: 'M', count: 2 },
-                CalendarPatternToken::LiteralChar('-'),
-                CalendarPatternToken::Field { ch: 'd', count: 2 },
-                CalendarPatternToken::QuotedLiteral(String::from("T")),
-                CalendarPatternToken::Field { ch: 'H', count: 2 },
-                CalendarPatternToken::LiteralChar(':'),
-                CalendarPatternToken::Field { ch: 'm', count: 2 },
-                CalendarPatternToken::LiteralChar(':'),
-                CalendarPatternToken::Field { ch: 's', count: 2 },
-                CalendarPatternToken::QuotedLiteral(String::from("'")),
-            ]
-        );
-        // Assert: 4 (y) + 2 (M) + 2 (d) + 2 (H) + 2 (m) + 2 (s) = 14 BCD/packed digit positions.
-        assert_eq!(pat.binary_digit_count, 14);
-    }
-
-    /// Verifies that strict compilation rejects empty patterns, unterminated quotes, unknown ASCII
-    /// letters (`'r'`), time fields on `xs:date`, and date fields on `xs:time`.
-    #[test]
-    fn rejects_invalid_and_unterminated_calendar_patterns() {
-        // Empty pattern has no pattern letters.
-        assert!(CompiledCalendarPattern::compile("", None).is_err());
-        // Unterminated single quote before `MM`.
-        assert!(CompiledCalendarPattern::compile("yyyy'MM", None).is_err());
-        // `'r'` is not matched by `field_run` in `calendar_pattern.pest` and hits `invalid_letter`.
-        assert!(CompiledCalendarPattern::compile("rrrr", None).is_err());
-        // Time field `'HH'` is disallowed when validating against `xs:date`.
-        assert!(
-            CompiledCalendarPattern::compile("yyyy-MM-dd HH", Some(DfdlSimpleType::Date)).is_err()
-        );
-        // Date fields `'yyyy-MM-dd'` are disallowed when validating against `xs:time`.
-        assert!(
-            CompiledCalendarPattern::compile("yyyy-MM-dd", Some(DfdlSimpleType::Time)).is_err()
-        );
     }
 }

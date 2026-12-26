@@ -58,7 +58,7 @@ use alloc::string::String;
 
 use super::super::ParserEngine;
 use super::parse::{
-    days_to_ymd, parse_calendar_with_compiled_opts, parse_xs_date_time_wall_ms, CalendarParseOpts,
+    days_to_ymd, parse_calendar_with_compiled_opts, CalendarParseOpts,
 };
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::infoset::DfdlSimpleType;
@@ -197,11 +197,14 @@ impl<'a> ParserEngine<'a> {
             .calendar_language
             .as_deref()
             .or_else(|| cal.and_then(|c| c.language.as_deref()));
-        // Validate non-English locale tags before entering any fast path so invalid schemas fail consistently.
-        // `"en"` is the built-in default locale and skips BCP-47 / POSIX syntax checking.
-        if let Some(lang) = calendar_language {
-            if lang != "en" {
-                super::validate_calendar_language_syntax(lang)?;
+        // Skip BCP-47 syntax validation when SIR already validated the static tag (and no override is active).
+        let skip_lang_check = self.dynamic_overrides.calendar_language.is_none()
+            && cal.is_some_and(|c| c.language_valid);
+        if !skip_lang_check {
+            if let Some(lang) = calendar_language {
+                if lang != "en" {
+                    super::validate_calendar_language_syntax(lang)?;
+                }
             }
         }
 
@@ -275,48 +278,29 @@ impl<'a> ParserEngine<'a> {
                 // Reuse the pre-compiled pattern on `CalendarPlan` when its raw text matches `explicit_pat`.
                 compiled_owned = match compiled_cal_pat {
                     Some(c) if c.raw == explicit_pat => alloc::borrow::Cow::Borrowed(c),
-                    _ => alloc::borrow::Cow::Owned(CompiledCalendarPattern::parse_lenient(
+                    _ => alloc::borrow::Cow::Owned(dfdl_kernel::shared::calendar::parse_calendar_pattern_lenient(
                         explicit_pat,
                     )),
                 };
                 // Decimal-encoded binary representations only permit numeric/binary-compatible pattern tokens.
-                // Textual month/weekday names (`MMM`, `EEEE`) and literal separators are rejected here.
-                if matches!(
+                // Skip redundant token/type validation when SIR already verified this exact static pattern.
+                dfdl_kernel::shared::calendar::validate_binary_calendar_pattern_for_plan(
+                    cal,
+                    explicit_pat,
                     cal_rep,
-                    dfdl_sir::types::BinaryCalendarRep::Packed
-                        | dfdl_sir::types::BinaryCalendarRep::Bcd
-                        | dfdl_sir::types::BinaryCalendarRep::Ibm4690Packed
-                ) {
-                    // Map the enum variant to the schema error string name expected by `validate_binary_tokens`.
-                    let rep_name = match cal_rep {
-                        dfdl_sir::types::BinaryCalendarRep::Packed => "packed",
-                        dfdl_sir::types::BinaryCalendarRep::Ibm4690Packed => "ibm4690Packed",
-                        _ => "bcd",
-                    };
-                    compiled_owned.validate_binary_tokens(simple_type, rep_name)?;
-                }
-                // Validate that the pattern tokens are legal for the target XSD simple type.
-                if let Some(c) = compiled_cal_pat.filter(|c| c.raw == explicit_pat) {
-                    // Pre-compiled pattern already exists; only validate compatibility with `simple_type`.
-                    c.validate_for_type(simple_type)?;
-                } else {
-                    // Compile on the fly to run full syntax and simple-type validation for uncached patterns.
-                    let _ = CompiledCalendarPattern::compile(explicit_pat, Some(simple_type))?;
-                }
+                    simple_type,
+                )?;
                 (explicit_pat, compiled_owned.as_ref())
             } else {
                 // Reuse the precompiled implicit default binary pattern from `CalendarPlan` when available.
-                let default_pat = match simple_type {
-                    DfdlSimpleType::Date => "yyyyMMdd",
-                    DfdlSimpleType::Time => "HHmmss",
-                    _ => "yyyyMMddHHmmss",
-                };
+                let default_pat =
+                    dfdl_kernel::shared::calendar::implicit_binary_calendar_pattern(simple_type);
                 compiled_owned = match cal
                     .and_then(|c| c.implicit_compiled_pattern.as_ref())
                     .filter(|p| p.raw == default_pat)
                 {
                     Some(c) => alloc::borrow::Cow::Borrowed(c),
-                    None => alloc::borrow::Cow::Owned(CompiledCalendarPattern::parse_lenient(
+                    None => alloc::borrow::Cow::Owned(dfdl_kernel::shared::calendar::parse_calendar_pattern_lenient(
                         default_pat,
                     )),
                 };
@@ -577,30 +561,10 @@ impl<'a> ParserEngine<'a> {
             _ => i128::from(raw_val),
         };
 
-        // Parse `dfdl:binaryCalendarEpoch` (defaulting to Unix epoch UTC) into wall-clock ms and timezone suffix.
-        // An invalid `binaryCalendarEpoch` is a schema error rather than a wire data parse error.
-        let (epoch_wall_ms, tz_str) = parse_xs_date_time_wall_ms(
-            cal.and_then(|c| c.binary_epoch.as_deref())
-                .unwrap_or("1970-01-01T00:00:00+00:00"),
-        )
-        .map_err(|e| DFDLError::new(DFDLErrorKind::SchemaDefinition, e.message.as_str()))?;
-        // Convert the epoch's timezone suffix (e.g., `+02:00`) into millisecond offset for UTC normalization.
-        let epoch_tz_offset_ms = if tz_str.is_empty() {
-            // Unzoned epochs carry no explicit UTC offset shift and emit unzoned infoset strings.
-            0i64
-        } else {
-            // Parse `Z` or `±HH:MM` into signed minutes and scale to milliseconds (`60_000` ms/min).
-            let mins = super::parse_tz_offset_minutes(tz_str).ok_or_else(|| {
-                DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
-                    &alloc::format!(
-                        "Schema Definition Error: Invalid binaryCalendarEpoch timezone '{}'",
-                        tz_str
-                    ),
-                )
-            })?;
-            i64::from(mins).saturating_mul(60_000)
-        };
+        // Consume pre-parsed SIR `CompiledBinaryEpoch` when available; fall back to runtime
+        // parsing only for malformed epochs (SDE) or named IANA timezone suffixes.
+        let (epoch_wall_ms, epoch_tz_offset_ms, tz_str) =
+            dfdl_kernel::shared::calendar::resolve_binary_calendar_epoch(cal)?;
 
         // Millisecond offset of `1970-01-01T00:00:00` relative to `0001-01-01T00:00:00` (`719_162 * 86_400_000` ms).
         const UNIX_EPOCH_WALL_MS: i128 = 62_135_596_800_000;
@@ -694,7 +658,7 @@ impl<'a> ParserEngine<'a> {
                     year
                 ),
             )
-            .with_code(dfdl_core::error::DFDLErrorCode::TunableLimitExceeded));
+            .with_limit_kind(dfdl_core::LimitKind::YearOutOfRange));
         }
 
         // Format into canonical XSD infoset syntax, padding non-zero millisecond fractions to 6 digits (`microseconds`).

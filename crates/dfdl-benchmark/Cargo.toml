@@ -15,6 +15,7 @@ dfdl-hir = { path = "../dfdl-hir", features = ["std"] }
 dfdl-parser = { path = "../dfdl-parser", features = ["std"] }
 dfdl-unparser = { path = "../dfdl-unparser", features = ["std"] }
 dfdl-validator = { path = "../dfdl-validator", features = ["std"] }
+dfdl-jit = { path = "../dfdl-jit" }
 dfdl-schema = { path = "../dfdl-schema" }
 dfdl-xml = { path = "../dfdl-xml" }
 

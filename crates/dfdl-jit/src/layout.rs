@@ -1208,36 +1208,20 @@ impl JitRecordLayout {
         label: &str,
         record_fill_byte: &mut Option<u8>,
     ) -> JitResult<bool> {
-        // 1-bit (or 0-bit) alignment is a no-op at every bit position.
-        if framing.alignment_bits <= 1 {
-            return Ok(false);
-        }
-        match framing.alignment_kind {
-            AlignmentKind::Manual => {
-                // Manual alignment asserts the wire bit cursor is already at a multiple of
-                // `alignment_bits` without inserting implicit padding; if unaligned, defer to
-                // the interpreter (which raises/handles schema-defined manual alignment errors).
-                if !framing.is_aligned(*wire_bit_cursor) {
-                    return Err(JitError::UnsupportedSchema(format!(
-                        "term '{label}' uses alignmentKind='manual' with unaligned cursor (requires interpreter)"
-                    )));
-                }
-                Ok(false)
-            }
-            AlignmentKind::Automatic => {
-                // Automatic alignment inserts `alignment_pad_bits` fill bits to reach the next
-                // boundary and records `framing.fill_byte` if any padding was actually emitted.
-                let pad = framing.alignment_pad_bits(*wire_bit_cursor);
-                if pad > 0 {
-                    // Advance wire cursor past the implicit alignment gap.
-                    *wire_bit_cursor = wire_bit_cursor.saturating_add(pad);
-                    Self::record_fill_byte(record_fill_byte, framing.fill_byte)?;
-                    Ok(true)
-                } else {
-                    // Already aligned: zero padding inserted, so fill_byte need not be recorded.
-                    Ok(false)
-                }
-            }
+        let pad = dfdl_sir::semantic::static_layout::apply_static_alignment(
+            wire_bit_cursor,
+            framing,
+        )
+        .map_err(|_| {
+            JitError::UnsupportedSchema(format!(
+                "term '{label}' uses alignmentKind='manual' with unaligned cursor (requires interpreter)"
+            ))
+        })?;
+        if pad > 0 {
+            Self::record_fill_byte(record_fill_byte, framing.fill_byte)?;
+            Ok(true)
+        } else {
+            Ok(false)
         }
     }
 

@@ -501,22 +501,7 @@ pub fn get_global_registry() -> Option<Arc<LayerRegistry>> {
         return Some(built);
     }
 
-    // In unit tests without a custom `default_init`, lazily populate the built-in mocks.
-    #[cfg(test)]
-    {
-        let built = Arc::new(build_test_layers());
-        let mut state = lock_registry_state();
-        if let Some(ref existing) = state.registry {
-            return Some(Arc::clone(existing));
-        }
-        state.registry = Some(Arc::clone(&built));
-        HAS_GLOBAL_LAYER_REGISTRY.store(true, core::sync::atomic::Ordering::Release);
-        Some(built)
-    }
-    #[cfg(not(test))]
-    {
-        None
-    }
+    None
 }
 
 /// Returns `None` in strict `#![no_std]` builds without `std`; callers pass a `LayerRegistry`
@@ -528,57 +513,16 @@ pub fn get_global_registry() -> Option<Arc<LayerRegistry>> {
     None
 }
 
-/// Constructs a `LayerRegistry` pre-populated with all internal `dfdl-core` mock layers.
-///
-/// Registers the test doubles from `layer_test_mocks.rs` (`twoByteSwap`,
-/// `bombOut`, `boundaryMark`, `checkDigit`, `IPv4Checksum`, `gzip`, `base64`,
-/// `stlOk1`, and `identityTransformed`) for unit and integration tests.
-#[cfg(any(test, feature = "test-helpers"))]
-fn build_test_layers() -> LayerRegistry {
-    let mut reg = LayerRegistry::new();
-    reg.register(Arc::new(test_mocks::MockTwoByteSwap));
-    reg.register(Arc::new(test_mocks::MockBombOutLayer));
-    reg.register(Arc::new(test_mocks::MockBoundaryMarkLayer));
-    reg.register(Arc::new(test_mocks::MockCheckDigitLayer));
-    reg.register(Arc::new(test_mocks::MockIpv4Layer));
-    reg.register(Arc::new(test_mocks::MockGzipLayer));
-    reg.register(Arc::new(test_mocks::MockBase64Layer));
-    reg.register(Arc::new(test_mocks::MockStlOk1));
-    reg.register(Arc::new(test_mocks::MockIdentityTransformedLayer));
-    reg
-}
-
 /// Serialization mutex guarding tests that mutate `GLOBAL_REGISTRY_STATE`.
-#[cfg(any(test, feature = "test-helpers"))]
+#[cfg(test)]
 static LAYER_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Acquires `LAYER_TEST_LOCK` to prevent concurrent unit tests from racing on
 /// the process-wide global registry.
-#[cfg(any(test, feature = "test-helpers"))]
+#[cfg(test)]
 fn lock_registry_test() -> std::sync::MutexGuard<'static, ()> {
     LAYER_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
-
-#[cfg(any(test, feature = "test-helpers"))]
-/// Initializes test mock layers when running internal `dfdl-core` tests.
-///
-/// No-ops if either a global `registry` or a `default_init` callback has
-/// already been configured, preserving custom test setups.
-#[doc(hidden)]
-pub fn init_test_layers() {
-    let _test_guard = lock_registry_test();
-    let mut state = lock_registry_state();
-    // Only seed mock layers when no registry or custom initializer is present.
-    if state.registry.is_none() && state.default_init.is_none() {
-        state.registry = Some(Arc::new(build_test_layers()));
-        HAS_GLOBAL_LAYER_REGISTRY.store(true, core::sync::atomic::Ordering::Release);
-    }
-}
-
-/// Internal mock layer implementations used by `dfdl-core` tests when `dfdl-layers` is absent.
-#[cfg(any(test, feature = "test-helpers"))]
-#[path = "layer_test_mocks.rs"]
-mod test_mocks;
 
 /// Finds a registered layer matching `name` (bare name or QName) in the global registry.
 ///
@@ -639,7 +583,8 @@ mod tests {
     fn held_registry_handle_remains_valid_after_replacement() {
         // Arrange: serialize global registry mutations and install a registry with `oldCustomLayer`.
         let _test_guard = lock_registry_test();
-        let mut first = build_test_layers();
+        let mut first = LayerRegistry::new();
+        first.register(Arc::new(CustomLayer("secondCustomLayer")));
         first.register(Arc::new(CustomLayer("oldCustomLayer")));
         set_global_registry(first);
 
@@ -650,14 +595,16 @@ mod tests {
             .is_some_and(|r| r.is_known_layer("oldCustomLayer")));
 
         // Replace global registry with a fresh instance without `oldCustomLayer`.
-        set_global_registry(build_test_layers());
+        let mut second = LayerRegistry::new();
+        second.register(Arc::new(CustomLayer("secondCustomLayer")));
+        set_global_registry(second);
 
         // Assert: held `Arc` still resolves the old layer while global lookups reflect the new one.
         assert!(held
             .as_ref()
             .is_some_and(|r| r.is_known_layer("oldCustomLayer")));
         assert!(!is_known_layer("oldCustomLayer"));
-        assert!(is_known_layer("twoByteSwap"));
+        assert!(is_known_layer("secondCustomLayer"));
     }
 
     /// Verifies that a lazy `LayerInitFn` can re-enter `set_global_registry` and
@@ -672,12 +619,13 @@ mod tests {
 
         /// Lazy initializer that optionally overwrites the global registry on first entry.
         fn reentrant_init(reg: &mut LayerRegistry) {
-            *reg = build_test_layers();
             reg.register(Arc::new(CustomLayer("reentrantLayer")));
             if !GUARD.swap(true, Ordering::SeqCst) {
                 // Calling `set_global_registry` / `find_layer` from within `init_fn` must not deadlock.
-                set_global_registry(build_test_layers());
-                let _ = find_layer("twoByteSwap");
+                let mut inner = LayerRegistry::new();
+                inner.register(Arc::new(CustomLayer("secondCustomLayer")));
+                set_global_registry(inner);
+                let _ = find_layer("secondCustomLayer");
             }
         }
 
@@ -706,11 +654,12 @@ mod tests {
             .as_ref()
             .is_some_and(|r| r.is_known_layer("reentrantLayer")));
 
-        // Restore standard test registry cleanly for sibling tests.
+        // Restore registry state cleanly for sibling tests.
         {
             let mut state = lock_registry_state();
             state.default_init = prev_default;
-            state.registry = Some(Arc::new(build_test_layers()));
+            state.registry = None;
+            HAS_GLOBAL_LAYER_REGISTRY.store(false, Ordering::Release);
         }
     }
 }

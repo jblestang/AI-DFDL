@@ -376,8 +376,14 @@ impl<'a> UnparserEngine<'a> {
             NilKind::LiteralValue => {
                 // DFDL §13.15: `nilKind="literalValue"` emits only the first whitespace-separated
                 // `nilValue` alternative when unparsing (multiple alternatives apply to parsing).
-                let first_alt =
-                    dfdl_kernel::shared::delimiters::first_delimiter_alternative(nil_val);
+                // Reuse pre-decoded SIR unparse cache when static and matching `nil_val`.
+                let nil_cache = nil_plan_opt
+                    .filter(|np| np.nil_value.as_deref() == Some(nil_val))
+                    .and_then(|np| np.unparse_cache.as_deref());
+                let first_alt = nil_cache.map_or_else(
+                    || dfdl_kernel::shared::delimiters::first_delimiter_alternative(nil_val),
+                    |c| c.first_alt.as_ref(),
+                );
                 // `xs:string` uses text representation and `xs:hexBinary` uses binary.
                 let eff_rep = dfdl_kernel::shared::coercion::effective_nil_representation_term(
                     simple_type_opt,
@@ -386,7 +392,11 @@ impl<'a> UnparserEngine<'a> {
                 // Fast path for raw-byte entities (`%#rXX;`): emit exact bytes via bounded
                 // byte writer, bypassing text encoding and unmappable-character validation
                 // because raw-byte entities represent literal wire octets rather than Unicode.
-                if framing::delimiter_has_raw_byte_entity(first_alt) {
+                let has_raw_byte = nil_cache.map_or_else(
+                    || framing::delimiter_has_raw_byte_entity(first_alt),
+                    |c| c.has_raw_byte,
+                );
+                if has_raw_byte {
                     let raw_bytes = self.encode_unparse_delimiter_bytes(first_alt, term)?;
                     return self
                         .unparse_bounded_nil_bytes(&raw_bytes, &dummy_val, eff_rep, term, None);
@@ -400,8 +410,15 @@ impl<'a> UnparserEngine<'a> {
                     let bytes = self.encode_unparse_delimiter_bytes(first_alt, term)?;
                     return self.unparse_bounded_nil_bytes(&bytes, &dummy_val, eff_rep, term, None);
                 }
-                // Resolve DFDL entities and dynamic delimiter expressions to a Unicode string.
-                let decoded = self.resolve_delimiter_string(nil_val, term)?.into_owned();
+                // Reuse pre-decoded static nil text when free of `%NL;` and `%#rXX;` entities.
+                let decoded = if let Some(text) = nil_cache.and_then(|c| c.decoded_text.as_deref())
+                {
+                    alloc::borrow::Cow::Borrowed(text)
+                } else {
+                    alloc::borrow::Cow::Owned(
+                        self.resolve_delimiter_string(nil_val, term)?.into_owned(),
+                    )
+                };
                 let enc_err_policy = term.framing.encoding_error_policy_error;
                 // Enforce `dfdl:encodingErrorPolicy="error"` before emitting any bytes or bits.
                 element::check_unmappable_text(
@@ -491,13 +508,7 @@ impl<'a> UnparserEngine<'a> {
                 // Byte-aligned simple element: delegate to text padding/justification helper with
                 // truncation (`allow_truncate = false`) and escaping (`is_escaped = false`) disabled
                 // so oversized nil literals raise an unparse error rather than truncating.
-                self.write_padded_text_with_trunc(
-                    alloc::borrow::Cow::Owned(decoded),
-                    &dummy_val,
-                    term,
-                    false,
-                    false,
-                )
+                self.write_padded_text_with_trunc(decoded, &dummy_val, term, false, false)
             }
         }
     }
@@ -733,14 +744,17 @@ impl<'a> UnparserEngine<'a> {
                     // encode it under `eff_enc` (respecting `encodingErrorPolicy`), and apply
                     // DFDL justification (`Left`/`Right`/`Center`) via `build_justified_bytes`.
                     let pad_ch_str = element::pad_char_for_value(self.schema, term, dummy_val);
+                    let tf_opt = term.text_format(self.schema);
+                    let cal_opt = term.calendar_plan(self.schema);
+                    let pad_decoded =
+                        TextFormatPlan::decoded_pad_char_for_value(tf_opt, cal_opt, dummy_val);
                     let enc_err_policy = term.framing.encoding_error_policy_error;
                     let pad_bytes = element::encode_pad_bytes_for_unparse(
                         pad_ch_str,
+                        pad_decoded,
                         &eff_enc,
                         enc_err_policy,
                     )?;
-                    let tf_opt = term.text_format(self.schema);
-                    let cal_opt = term.calendar_plan(self.schema);
                     // Build justified byte slice honoring `textTrimKind="head"` vs trailing padding,
                     // then emit the combined padded payload in a single write.
                     let padded = self.build_justified_bytes(

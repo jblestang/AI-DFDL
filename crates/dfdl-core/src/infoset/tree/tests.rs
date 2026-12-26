@@ -373,7 +373,7 @@ fn test_infoset_tree_extended_coverage() {
     // Reorder children from index 0 into canonical schema order `["a", "b", "c"]`.
     b2.reorder_children_from(0, &["a", "b", "c"]);
     // Inspect the open root on `b2.stack` to confirm `"a"` moved to position 0.
-    let root_elem = b2.stack.first().unwrap();
+    let root_elem = b2.open_stack().first().unwrap();
     let first_child_name = match &root_elem.children[0] {
         InfosetNode::Element(e) => &e.name.local_name,
     };
@@ -1526,7 +1526,7 @@ fn test_bare_local_name_fast_path_parity() {
 fn test_infoset_builder_reset_and_take_document_retains_stack_capacity() {
     // Arrange: a fresh builder starts with zero heap capacity on its element stack.
     let mut b = InfosetBuilder::new();
-    assert_eq!(b.stack.capacity(), 0);
+    assert_eq!(b.stack_capacity(), 0);
 
     // Opening the first element allocates the builder stack buffer (`capacity >= 4`).
     b.push_event(InfosetEvent::StartElement {
@@ -1534,7 +1534,7 @@ fn test_infoset_builder_reset_and_take_document_retains_stack_capacity() {
         is_nil: false,
     })
     .unwrap();
-    let cap_after_first = b.stack.capacity();
+    let cap_after_first = b.stack_capacity();
     assert!(cap_after_first >= 4);
 
     // Populate a child, close `root`, and extract the document via `take_document`.
@@ -1547,7 +1547,7 @@ fn test_infoset_builder_reset_and_take_document_retains_stack_capacity() {
     assert_eq!(doc1.total_nodes, 2);
     assert!(b.document().root.is_none());
     assert_eq!(b.document().total_nodes, 0);
-    assert_eq!(b.stack.capacity(), cap_after_first);
+    assert_eq!(b.stack_capacity(), cap_after_first);
 
     // Next document reuse starts cleanly and produces an identical document.
     // Re-open `root`, push `leaf`, close `root`, and verify `reset()` preserves stack capacity.
@@ -1562,5 +1562,5 @@ fn test_infoset_builder_reset_and_take_document_retains_stack_capacity() {
     // Explicit `reset()` also clears the document while preserving stack buffer capacity.
     b.reset();
     assert!(b.document().root.is_none());
-    assert_eq!(b.stack.capacity(), cap_after_first);
+    assert_eq!(b.stack_capacity(), cap_after_first);
 }

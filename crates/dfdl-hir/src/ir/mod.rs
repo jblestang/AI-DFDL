@@ -33,8 +33,10 @@ mod path_validation;
 mod properties;
 // Core HIR graph types (`CompiledSchema`, `CompiledTerm`, `TermKind`, etc.).
 pub(crate) mod schema;
+// Pure-HIR sequence delimiter encoding compatibility and member warning checks.
+pub mod sequence_validation;
 // Structural HIR and post-lowering SIR validation routines.
-pub(crate) mod validation;
+pub mod validation;
 
 // Unit tests covering compiled HIR construction, property resolution, and path validation.
 #[cfg(test)]

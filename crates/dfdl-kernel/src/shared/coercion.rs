@@ -1,22 +1,73 @@
-//! Direction-agnostic nil-character repeat and SIR-backed coercion helpers.
-//!
-//! Pure value coercion, literal-token parsing, and implicit binary nil sizing
-//! live in [`dfdl_sir::common::coercion`] and are re-exported here so callers
-//! retain a single `dfdl_kernel::shared::coercion` namespace without pulling
-//! `dfdl-kernel` into compile-time `dfdl-hir`.
-//!
-//! # Normative References
-//!
-//! - [DFDL 1.0 §12.3.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570151) — `dfdl:lengthKind`
-//! - [DFDL 1.0 §13.15](https://daffodil.apache.org/docs/dfdl/#_Toc62570179) — Nil Literal Values
+//! Value coercion, literal-token parsing, implicit binary nil sizing, and nil-character repeat helpers.
+
+#[path = "coercion_core.rs"]
+mod core;
 
 use dfdl_infoset::DfdlSimpleType;
-pub use dfdl_sir::common::coercion::{
+pub use self::core::{
     coerce_and_validate_ivc_value_with_positive, coerce_length_expr_value, dfdl_simple_type_name,
     dfdl_value_type_name, effective_nil_representation_term, implicit_binary_nil_bytes_core,
     is_valid_decimal_lexical, parse_typed_literal_token_with_positive,
     validate_expression_result_coercion,
 };
+
+/// Compiles a raw `dfdl:occursStopValue` list into a [`dfdl_sir::semantic::CompiledStopValues`].
+#[must_use]
+pub fn compile_stop_values(
+    raw: &str,
+    simple_type: Option<DfdlSimpleType>,
+    positive_int: bool,
+) -> dfdl_sir::semantic::CompiledStopValues {
+    use dfdl_sir::common::{decode_unparse_delimiter_pieces, UnparseDelimPiece};
+    use dfdl_sir::semantic::{CompiledStopToken, CompiledStopValues, StopTypedValue};
+
+    let mut allows_es = false;
+    let mut tokens = alloc::vec::Vec::new();
+    for tok in raw.split_whitespace() {
+        let is_es = tok == "%ES;";
+        let decoded_str = if is_es {
+            alloc::string::String::new()
+        } else {
+            dfdl_core::properties::decode_dfdl_character_entities(tok)
+        };
+        if is_es || decoded_str.is_empty() {
+            allows_es = true;
+        }
+        let typed_val = simple_type.and_then(|st| {
+            parse_typed_literal_token_with_positive(&decoded_str, st, positive_int)
+                .and_then(|v| StopTypedValue::from_dfdl_value(&v))
+        });
+        tokens.push(CompiledStopToken {
+            is_es,
+            decoded: decoded_str.into_boxed_str(),
+            typed_val,
+        });
+    }
+    let first_alt = raw.split_whitespace().next().unwrap_or(raw);
+    let unparse_has_nl = first_alt.contains("%NL;");
+    let unparse_has_raw_byte = first_alt.contains("%#r");
+    let unparse_decoded_text = if !unparse_has_nl && !unparse_has_raw_byte {
+        let mut s = alloc::string::String::new();
+        for piece in decode_unparse_delimiter_pieces(first_alt, "\n") {
+            if let UnparseDelimPiece::Text(t) = piece {
+                s.push_str(&t);
+            }
+        }
+        Some(s.into_boxed_str())
+    } else {
+        None
+    };
+    CompiledStopValues {
+        allows_es,
+        tokens: tokens.into_boxed_slice(),
+        simple_type,
+        positive_int,
+        unparse_first_alt: alloc::boxed::Box::from(first_alt),
+        unparse_has_nl,
+        unparse_has_raw_byte,
+        unparse_decoded_text,
+    }
+}
 
 /// Computes the byte width of one `nilKind="literalCharacter"` nil character under `eff_encoding`.
 ///
@@ -273,4 +324,86 @@ pub fn implicit_binary_nil_bytes_term(
         .term_calendar(term.id)
         .map_or_else(Default::default, |c| c.binary_rep);
     implicit_binary_nil_bytes_core(st, bin_num_rep, max_or_len, bin_cal_rep)
+}
+
+/// Validates direction-agnostic `dfdl:nilKind` / `dfdl:nilValue` configuration invariants.
+///
+/// Enforces:
+/// - Complex nillable elements only allow `nilKind="literalValue"` and `nilValue="%ES;"`.
+/// - `nilKind="literalCharacter"` validates each whitespace-separated token as a single
+///   character or raw-byte entity.
+///
+/// # Errors
+///
+/// Returns `DFDLErrorKind::SchemaDefinition` when any constraint is violated.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §13.15](https://daffodil.apache.org/docs/dfdl/#_Toc62570179)
+pub fn validate_nil_config(
+    term: &dfdl_sir::semantic::SemanticTerm,
+    nil_plan: &dfdl_sir::semantic::NilPlan,
+) -> dfdl_types::error::DFDLResult<()> {
+    validate_nil_config_fields(
+        term.complex_child_id().is_some(),
+        &term.name.local_name,
+        nil_plan.nil_kind,
+        nil_plan.nil_value.as_deref(),
+    )
+}
+
+/// Pure field-level implementation of [`validate_nil_config`] so callers without a full
+/// `SemanticTerm`/`NilPlan` (including unit tests) can validate nil invariants directly.
+pub fn validate_nil_config_fields(
+    is_complex: bool,
+    elem_name: &str,
+    nil_kind: dfdl_sir::types::NilKind,
+    nil_value: Option<&str>,
+) -> dfdl_types::error::DFDLResult<()> {
+    use dfdl_sir::types::NilKind;
+    use dfdl_types::error::{DFDLError, DFDLErrorKind};
+
+    if is_complex {
+        if nil_kind != NilKind::LiteralValue {
+            return Err(DFDLError::new(
+                DFDLErrorKind::SchemaDefinition,
+                &alloc::format!(
+                    "Schema Definition Error: Complex nillable element '{}' only supports nilKind='literalValue'",
+                    elem_name
+                ),
+            ));
+        }
+        if let Some(nv) = nil_value {
+            if nv.trim() != "%ES;" {
+                return Err(DFDLError::new(
+                    DFDLErrorKind::SchemaDefinition,
+                    &alloc::format!(
+                        "Schema Definition Error: Complex nillable element '{}' only supports nilValue='%ES;', found '{}'",
+                        elem_name, nv
+                    ),
+                ));
+            }
+        }
+    }
+    if nil_kind == NilKind::LiteralCharacter {
+        if let Some(nil_raw) = nil_value {
+            dfdl_core::properties::validate_literal_character_nil_value(nil_raw)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod nil_config_tests {
+    use super::validate_nil_config_fields;
+    use dfdl_sir::types::NilKind;
+
+    #[test]
+    fn validates_complex_and_literal_character_nil_config() {
+        assert!(validate_nil_config_fields(true, "c", NilKind::LiteralValue, Some("%ES;")).is_ok());
+        assert!(validate_nil_config_fields(true, "c", NilKind::LogicalValue, Some("0")).is_err());
+        assert!(validate_nil_config_fields(true, "c", NilKind::LiteralValue, Some("NIL")).is_err());
+        assert!(validate_nil_config_fields(false, "s", NilKind::LiteralCharacter, Some("0")).is_ok());
+        assert!(validate_nil_config_fields(false, "s", NilKind::LiteralCharacter, Some("ab")).is_err());
+    }
 }

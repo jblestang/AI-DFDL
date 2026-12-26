@@ -13,7 +13,7 @@ Shared `#![no_std]` foundation types, diagnostics, resource limits, offsets, and
 
 ## Key Modules & APIs
 
-- `error`: `DFDLError`, `DFDLErrorKind`, `DFDLErrorCode`, `DFDLResult`, and `ErrorMessage`.
+- `error`: `DFDLError`, `DFDLErrorKind`, `DFDLErrorSubtype`, `DFDLResult`, and `ErrorMessage`.
 - `limits`: `ResourceLimits` and `DEFAULT_MAX_SKIP_LENGTH_IN_BYTES`.
 - `types`: shared primitives including `QName`, `Namespace`, `SourceLocation`, `BitOffset`, `ByteOffset`, `SymbolId`, `UnqualifiedPathStepPolicy`, and `BinaryNumberCheckPolicy`.
 - `util`: pure panic-free numeric, decimal, and collection utility helpers.

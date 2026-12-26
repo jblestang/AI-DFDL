@@ -131,16 +131,21 @@ impl<'a> UnparserEngine<'a> {
             return self.writer.write_bytes(s.as_bytes());
         }
 
-        // Resolve pad specification: either a raw byte entity (`%#rXX;`) or a Unicode character.
+        // Resolve pad specification: reuse pre-decoded SIR `DecodedPadChar` when available.
         let pad_str = pad_char_for_value(self.schema, term, val);
-        let pad_raw_byte = dfdl_core::expr::properties::parse_raw_byte_entity(pad_str);
-        // Use NUL as a dummy `char` when `pad_raw_byte` is `Some` so `pad_char_str` stays initialized;
-        // raw-byte branches never read `pad_ch` or `pad_char_str`.
-        let pad_ch = if pad_raw_byte.is_some() {
-            '\0'
-        } else {
-            // Fall back to ASCII space `' '` if the resolved pad string is empty.
-            pad_str.chars().next().unwrap_or(' ')
+        let pad_decoded = TextFormatPlan::decoded_pad_char_for_value(tf_opt, cal_opt, val);
+        let (pad_raw_byte, pad_ch) = match pad_decoded {
+            Some(dfdl_sir::semantic::DecodedPadChar::RawByte(rb)) => (Some(rb), '\0'),
+            Some(dfdl_sir::semantic::DecodedPadChar::Char(ch)) => (None, ch),
+            None => {
+                let rb = dfdl_core::expr::properties::parse_raw_byte_entity(pad_str);
+                let ch = if rb.is_some() {
+                    '\0'
+                } else {
+                    pad_str.chars().next().unwrap_or(' ')
+                };
+                (rb, ch)
+            }
         };
         // Encode `pad_ch` once into a 4-byte stack UTF-8 buffer for `check_unmappable_text`.
         let mut pad_char_buf = [0u8; 4];
@@ -239,8 +244,12 @@ impl<'a> UnparserEngine<'a> {
                 if encoded.len() < target_bytes {
                     // Encode the pad character (or raw byte entity) and justify up to `target_bytes`,
                     // placing any sub-character remainder in `fillByte`.
-                    let pad_bytes =
-                        encode_pad_bytes_for_unparse(pad_str, &eff_encoding, enc_err_policy)?;
+                    let pad_bytes = encode_pad_bytes_for_unparse(
+                        pad_str,
+                        pad_decoded,
+                        &eff_encoding,
+                        enc_err_policy,
+                    )?;
                     let pad_len = target_bytes.saturating_sub(encoded.len());
                     let padded_bytes = self.build_justified_bytes(
                         &encoded,
@@ -552,6 +561,7 @@ impl<'a> UnparserEngine<'a> {
                             // whole `pad_bytes` units per justification and any remainder in `fillByte`.
                             let pad_bytes = encode_pad_bytes_for_unparse(
                                 pad_str,
+                                pad_decoded,
                                 &eff_encoding,
                                 enc_err_policy,
                             )?;
@@ -607,6 +617,7 @@ impl<'a> UnparserEngine<'a> {
                                 // Pad the remaining byte deficit with `pad_bytes` (plus `fillByte` if `rem < pad_bytes.len()`).
                                 let pad_bytes = encode_pad_bytes_for_unparse(
                                     pad_str,
+                                    pad_decoded,
                                     &eff_encoding,
                                     enc_err_policy,
                                 )?;

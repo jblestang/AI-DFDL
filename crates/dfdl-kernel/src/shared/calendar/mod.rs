@@ -33,6 +33,8 @@ pub mod format;
 pub mod iso;
 /// CLDR/ICU4X locale-aware calendar name resolution.
 pub mod locale;
+/// Pest-based ICU `dfdl:calendarPattern` compiler and validator.
+pub mod pattern_compile;
 /// IANA TZDB and CLDR/DFDL timezone offset and DST resolution.
 pub mod tz;
 
@@ -42,12 +44,16 @@ pub use super::iso_calendar::{days_to_ymd, parse_xs_date_time_wall_ms, ymd_to_da
 pub use format::{format_calendar_with_compiled_opts, CalendarFormatOpts};
 // Re-export schema validation and XSD lexical parsing helpers from `iso`.
 pub use iso::{
-    is_valid_xs_date_time_epoch, parse_tz_offset_minutes, parse_xsd_date_str,
+    is_known_tz_name, is_valid_xs_date_time_epoch, parse_tz_offset_minutes, parse_xsd_date_str,
     parse_xsd_datetime_str, parse_xsd_time_str, validate_calendar_language_syntax,
     validate_calendar_time_zone,
 };
 // Re-export civil-timestamp timezone offset resolution for parsing and unparsing.
 pub use tz::{effective_tz_offset_minutes_at_hms, CivilDateTime};
+// Re-export Pest-based calendar pattern compiler and validator.
+pub use pattern_compile::{
+    compile_calendar_pattern, parse_calendar_pattern_lenient, validate_binary_calendar_pattern,
+};
 
 /// Deterministic default reference year used when callers do not supply an explicit
 /// `reference_year` for DFDL 1.0 §13.11 `dfdl:calendarCenturyStart` windowing (`AUD-10`).
@@ -79,6 +85,104 @@ pub fn resolve_two_digit_year(yy: i32, century_start: u8, reference_year: i32) -
     }
     let offset = (yy.rem_euclid(100)).saturating_sub(cs).rem_euclid(100);
     window_start.saturating_add(offset)
+}
+
+/// Returns the DFDL §13.11 implicit binary calendar pattern for `simple_type`.
+#[inline]
+#[must_use]
+pub const fn implicit_binary_calendar_pattern(
+    simple_type: dfdl_core::infoset::DfdlSimpleType,
+) -> &'static str {
+    match simple_type {
+        dfdl_core::infoset::DfdlSimpleType::Date => "yyyyMMdd",
+        dfdl_core::infoset::DfdlSimpleType::Time => "HHmmss",
+        _ => "yyyyMMddHHmmss",
+    }
+}
+
+/// Resolves `dfdl:binaryCalendarEpoch` into `(wall_ms, tz_offset_ms, tz_slice)`.
+///
+/// Reuses the pre-parsed `CompiledBinaryEpoch` on `CalendarPlan` when available and falls back
+/// to runtime parsing for uncached/malformed epochs.
+///
+/// # Errors
+///
+/// Returns `DFDLErrorKind::SchemaDefinition` when the epoch string or timezone offset is invalid.
+pub fn resolve_binary_calendar_epoch(
+    cal: Option<&dfdl_sir::semantic::CalendarPlan>,
+) -> dfdl_types::error::DFDLResult<(i64, i64, &str)> {
+    let epoch_str = cal
+        .and_then(|c| c.binary_epoch.as_deref())
+        .unwrap_or("1970-01-01T00:00:00+00:00");
+    if let Some(ep) = cal.and_then(|c| c.compiled_binary_epoch) {
+        return Ok((ep.wall_ms, ep.tz_offset_ms, ep.tz_slice(epoch_str)));
+    }
+    let (wall_ms, tz_slice) = parse_xs_date_time_wall_ms(epoch_str).map_err(|e| {
+        dfdl_types::error::DFDLError::new(
+            dfdl_types::error::DFDLErrorKind::SchemaDefinition,
+            e.message.as_str(),
+        )
+    })?;
+    let tz_off = if tz_slice.is_empty() {
+        0i64
+    } else {
+        let mins = parse_tz_offset_minutes(tz_slice).ok_or_else(|| {
+            dfdl_types::error::DFDLError::new(
+                dfdl_types::error::DFDLErrorKind::SchemaDefinition,
+                &alloc::format!(
+                    "Schema Definition Error: Invalid binaryCalendarEpoch timezone '{}'",
+                    tz_slice
+                ),
+            )
+        })?;
+        i64::from(mins).saturating_mul(60_000)
+    };
+    Ok((wall_ms, tz_off, tz_slice))
+}
+
+/// Validates a binary calendar pattern against `cal_rep` and `simple_type`, reusing SIR's
+/// `binary_pattern_valid` fast path when possible.
+///
+/// # Errors
+///
+/// Returns `DFDLErrorKind::SchemaDefinition` if the pattern tokens are invalid for `cal_rep`
+/// or incompatible with `simple_type`.
+pub fn validate_binary_calendar_pattern_for_plan(
+    cal: Option<&dfdl_sir::semantic::CalendarPlan>,
+    pat: &str,
+    cal_rep: dfdl_sir::types::BinaryCalendarRep,
+    simple_type: dfdl_core::infoset::DfdlSimpleType,
+) -> dfdl_types::error::DFDLResult<()> {
+    use dfdl_sir::types::BinaryCalendarRep;
+    let pattern_prevalidated = cal.is_some_and(|c| {
+        c.binary_pattern_valid && c.pattern_raw.as_deref() == Some(pat) && c.pattern_kind_explicit
+    });
+    if pattern_prevalidated {
+        return Ok(());
+    }
+    let is_decimal_rep = matches!(
+        cal_rep,
+        BinaryCalendarRep::Packed | BinaryCalendarRep::Bcd | BinaryCalendarRep::Ibm4690Packed
+    );
+    let rep_name = match cal_rep {
+        BinaryCalendarRep::Packed => "packed",
+        BinaryCalendarRep::Ibm4690Packed => "ibm4690Packed",
+        _ => "bcd",
+    };
+    if let Some(compiled) = cal
+        .and_then(|c| c.compiled_pattern.as_ref())
+        .filter(|c| c.raw == pat)
+    {
+        if is_decimal_rep {
+            compiled.validate_binary_tokens(simple_type, rep_name)?;
+        }
+        compiled.validate_for_type(simple_type)?;
+    } else if is_decimal_rep {
+        validate_binary_calendar_pattern(pat, simple_type, rep_name)?;
+    } else {
+        let _ = compile_calendar_pattern(pat, Some(simple_type))?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

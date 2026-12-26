@@ -250,7 +250,9 @@ impl<'a> ParserEngine<'a> {
         let current_position = self.reader.position().0;
         // Enrich `TwoByteSwapOddLength` errors with the first required leaf element's name.
         let wrap_layer_err = |err: DFDLError| -> DFDLError {
-            if err.code == Some(dfdl_core::error::DFDLErrorCode::TwoByteSwapOddLength) {
+            if err.processing_kind()
+                == Some(dfdl_core::error::ProcessingKind::TwoByteSwapOddLength)
+            {
                 if let Some(elem_name) = first_required_leaf_name(self.schema, &seq.members, 0) {
                     let msg = alloc::format!(
                         "Parse Error: Failed to populate {}: {}",
@@ -335,7 +337,7 @@ impl<'a> ParserEngine<'a> {
                         DFDLErrorKind::Parse,
                         "Parse Error: Layer input requires byte-aligned stream position",
                     )
-                    .with_code(dfdl_core::error::DFDLErrorCode::NotByteAligned));
+                    .with_processing_kind(dfdl_core::error::ProcessingKind::NotByteAligned));
                 }
                 self.run_transformed_layer_sequence(
                     term,

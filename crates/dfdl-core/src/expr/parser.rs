@@ -224,16 +224,19 @@ fn map_pest_error(e: pest::error::Error<Rule>, trimmed: &str, is_expr: bool) -> 
         return DFDLError::new_static(
             DFDLErrorKind::SchemaDefinition,
             "Schema Definition Error: Use of text() is unsupported",
-        );
+        )
+        .with_sde_kind(crate::SdeKind::UnsupportedExpression);
     }
     let msg = alloc::format!("Pest parse error: {}", e);
     if msg.contains("call limit") {
         return DFDLError::new_static(
             DFDLErrorKind::ImplementationLimit,
             "Implementation Limit: DFDL expression exceeded Pest call limit",
-        );
+        )
+        .with_limit_kind(crate::LimitKind::PestCallLimit);
     }
     DFDLError::new(DFDLErrorKind::ExpressionError, &msg)
+        .with_sde_kind(crate::SdeKind::ExpressionSyntax)
 }
 
 /// Compiles a DFDL expression string into an `ExprAst`.
@@ -270,7 +273,8 @@ pub fn parse_expr(input: &str) -> DFDLResult<ExprAst> {
         return Err(DFDLError::new_static(
             DFDLErrorKind::ExpressionError,
             "Empty DFDL expression body",
-        ));
+        )
+        .with_sde_kind(crate::SdeKind::ExpressionSyntax));
     }
 
     // Reject oversized or deeply nested inputs before invoking Pest (`AUD-008`).
@@ -291,6 +295,7 @@ pub fn parse_expr(input: &str) -> DFDLResult<ExprAst> {
                 DFDLErrorKind::ExpressionError,
                 "Failed to extract root expression AST node",
             )
+            .with_sde_kind(crate::SdeKind::ExpressionSyntax)
         })?;
 
     // Recursively lower the Pest parse tree into `ExprAst` with explicit depth tracking.
@@ -335,7 +340,8 @@ fn build_expr_at(pair: pest::iterators::Pair<Rule>, depth: usize) -> DFDLResult<
                 return Err(DFDLError::new_static(
                     DFDLErrorKind::ExpressionError,
                     "Empty expression node",
-                ));
+                )
+                .with_sde_kind(crate::SdeKind::ExpressionSyntax));
             };
             build_expr_at(inner, next_depth)
         }
@@ -375,7 +381,8 @@ fn build_expr_at(pair: pest::iterators::Pair<Rule>, depth: usize) -> DFDLResult<
                 other => Err(DFDLError::new(
                     DFDLErrorKind::ExpressionError,
                     &alloc::format!("Unknown comparison operator '{}'", other),
-                )),
+                )
+                .with_sde_kind(crate::SdeKind::ExpressionSyntax)),
             }
         }),
         // Additive `+` and `-` chain folded left-associatively.
@@ -409,7 +416,8 @@ fn build_expr_at(pair: pest::iterators::Pair<Rule>, depth: usize) -> DFDLResult<
                 pair.as_rule(),
                 pair.as_str()
             );
-            Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg))
+            Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg)
+                .with_sde_kind(crate::SdeKind::ExpressionSyntax))
         }
     }
 }
@@ -450,7 +458,8 @@ fn build_if_expr(pair: pest::iterators::Pair<Rule>, depth: usize) -> DFDLResult<
         return Err(DFDLError::new_static(
             DFDLErrorKind::ExpressionError,
             "Incomplete if-then-else expression",
-        ));
+        )
+        .with_sde_kind(crate::SdeKind::ExpressionSyntax));
     };
 
     // Recursively build the AST for each conditional branch.
@@ -505,7 +514,8 @@ where
         return Err(DFDLError::new_static(
             DFDLErrorKind::ExpressionError,
             "Missing left operand in binary expression",
-        ));
+        )
+        .with_sde_kind(crate::SdeKind::ExpressionSyntax));
     };
     let mut current = build_expr_at(first_pair, depth)?;
 
@@ -516,7 +526,8 @@ where
             return Err(DFDLError::new_static(
                 DFDLErrorKind::ExpressionError,
                 "Missing right operand in binary expression",
-            ));
+            )
+            .with_sde_kind(crate::SdeKind::ExpressionSyntax));
         };
         let right = build_expr_at(right_pair, depth)?;
         current = ExprAst::Binary {
@@ -561,7 +572,8 @@ fn build_unary(pair: pest::iterators::Pair<Rule>, depth: usize) -> DFDLResult<Ex
         return Err(DFDLError::new_static(
             DFDLErrorKind::ExpressionError,
             "Empty unary expression pair",
-        ));
+        )
+        .with_sde_kind(crate::SdeKind::ExpressionSyntax));
     };
 
     if first.as_rule() == Rule::unary_op {
@@ -574,7 +586,8 @@ fn build_unary(pair: pest::iterators::Pair<Rule>, depth: usize) -> DFDLResult<Ex
             return Err(DFDLError::new_static(
                 DFDLErrorKind::ExpressionError,
                 "Missing operand for unary operator",
-            ));
+            )
+            .with_sde_kind(crate::SdeKind::ExpressionSyntax));
         };
         let sub_expr = build_expr_at(next_pair, depth)?;
         Ok(ExprAst::Unary {
@@ -609,7 +622,8 @@ fn build_primary(pair: pest::iterators::Pair<Rule>, depth: usize) -> DFDLResult<
         return Err(DFDLError::new_static(
             DFDLErrorKind::ExpressionError,
             "Empty primary node",
-        ));
+        )
+        .with_sde_kind(crate::SdeKind::ExpressionSyntax));
     };
 
     build_expr_at(inner_pair, depth)
@@ -709,7 +723,8 @@ fn build_literal(pair: pest::iterators::Pair<Rule>) -> DFDLResult<ExprAst> {
         return Err(DFDLError::new_static(
             DFDLErrorKind::ExpressionError,
             "Empty literal node",
-        ));
+        )
+        .with_sde_kind(crate::SdeKind::ExpressionSyntax));
     };
 
     match child.as_rule() {
@@ -740,7 +755,8 @@ fn build_literal(pair: pest::iterators::Pair<Rule>) -> DFDLResult<ExprAst> {
         // Reject unexpected child rule kinds cleanly.
         _ => {
             let msg = alloc::format!("Unknown literal rule: {}", child.as_str());
-            Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg))
+            Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg)
+                .with_sde_kind(crate::SdeKind::ExpressionSyntax))
         }
     }
 }
@@ -804,7 +820,8 @@ fn build_fn_call(pair: pest::iterators::Pair<Rule>, depth: usize) -> DFDLResult<
         return Err(DFDLError::new_static(
             DFDLErrorKind::ExpressionError,
             "Missing function name",
-        ));
+        )
+        .with_sde_kind(crate::SdeKind::ExpressionSyntax));
     };
     let raw_name = fn_name_pair.as_str();
     let qname =
@@ -857,7 +874,10 @@ pub fn parse_path(path_str: &str) -> DFDLResult<InfosetPath> {
     let pair = pairs
         .next()
         .and_then(|p| p.into_inner().find(|inner| inner.as_rule() == Rule::path))
-        .ok_or_else(|| DFDLError::new_static(DFDLErrorKind::ExpressionError, "Empty path pair"))?;
+        .ok_or_else(|| {
+            DFDLError::new_static(DFDLErrorKind::ExpressionError, "Empty path pair")
+                .with_sde_kind(crate::SdeKind::ExpressionSyntax)
+        })?;
     parse_path_from_pair_at(pair, 0)
 }
 
@@ -1031,6 +1051,7 @@ fn parse_path_from_pair_at(
                                 DFDLErrorKind::ExpressionError,
                                 "Empty predicate expression",
                             )
+                            .with_sde_kind(crate::SdeKind::ExpressionSyntax)
                         })?;
                         match pred_pair.as_rule() {
                             // Static 1-based integer index predicate (falls back to dynamic AST if > usize::MAX).

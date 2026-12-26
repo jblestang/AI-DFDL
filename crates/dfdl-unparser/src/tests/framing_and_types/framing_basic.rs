@@ -1436,7 +1436,7 @@ fn test_unparser_framing_and_occurrence_errors() {
 fn test_unparser_layers_extended() {
     use dfdl_core::infoset::value::DfdlSimpleType;
     use dfdl_hir::builder::SchemaBuilder;
-    dfdl_core::kernel::layer::init_test_layers();
+    dfdl_layers::init();
 
     // 1. `stlBombOutLayer` schema setup for testing PE and RSDE failure propagation on write.
     let mut b_bomb = SchemaBuilder::new();
@@ -2116,7 +2116,7 @@ fn test_scalar_child_preserves_enclosing_array_occurs_index() {
 fn test_p2_binary_float_double_invalid_width_unparse_sde() {
     use dfdl_core::infoset::value::DfdlSimpleType;
     use dfdl_hir::builder::SchemaBuilder;
-    dfdl_core::kernel::layer::init_test_layers();
+    dfdl_layers::init();
 
     // Iterate over invalid (type, value, explicit bit-width) pairs.
     for (st, val, bad_bits) in [
@@ -2229,7 +2229,7 @@ fn test_p2_binary_float_double_invalid_width_unparse_sde() {
 fn test_wave_pu1_unparse_msbf_fill_endian_signed_bounds_and_validation() {
     use dfdl_core::infoset::value::DfdlSimpleType;
     use dfdl_hir::builder::SchemaBuilder;
-    dfdl_core::kernel::layer::init_test_layers();
+    dfdl_layers::init();
     use dfdl_sir::types::{AlignmentUnits, DfdlProp, LengthUnits};
 
     // 1. P0-2: SchemaBuilder computes DFDL Table 14 implicit alignments without mutating alignmentUnits.

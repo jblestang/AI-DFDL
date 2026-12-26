@@ -54,7 +54,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 pub use dfdl_sir::semantic::PatternPadPos;
-use dfdl_sir::semantic::{compute_dual_grouping_sizes, CompiledNumberPattern, NumberBodyKind};
+use dfdl_sir::semantic::{CompiledNumberPattern, NumberBodyKind};
+use crate::shared::numbers::compute_dual_grouping_sizes;
 use dfdl_sir::types::TextTrimKind;
 
 /// Tuple returned by `extract_pattern_affixes` in unit tests.
@@ -108,7 +109,7 @@ pub fn resolve_compiled_pattern<'a>(
         return Some(Cow::Borrowed(c));
     }
     // Fallback path: leniently compile the raw pattern string when pre-compiled IR is absent.
-    pat_opt.map(|p| Cow::Owned(CompiledNumberPattern::parse_lenient(p)))
+    pat_opt.map(|p| Cow::Owned(crate::shared::numbers::parse_number_pattern_lenient(p)))
 }
 
 /// Shifts the decimal point of a signed decimal or scientific-notation string by `shift` powers of 10.
@@ -873,11 +874,11 @@ pub fn strip_pattern_affixes_and_pad<'a>(
     pad: Option<(char, PatternPadPos)>,
 ) -> Option<&'a str> {
     // Parse each affix string leniently as a standalone subpattern so quoted literals are unescaped.
-    let pre = CompiledNumberPattern::parse_lenient(prefix)
+    let pre = crate::shared::numbers::parse_number_pattern_lenient(prefix)
         .positive
         .prefix
         .clean;
-    let suf = CompiledNumberPattern::parse_lenient(suffix)
+    let suf = crate::shared::numbers::parse_number_pattern_lenient(suffix)
         .positive
         .prefix
         .clean;
@@ -901,7 +902,7 @@ pub fn strip_pattern_affixes_and_pad<'a>(
 #[cfg(any(test, feature = "test-helpers"))]
 #[doc(hidden)]
 pub fn extract_pattern_affixes(subpattern: &str) -> PatternAffixes<'_> {
-    let compiled = CompiledNumberPattern::parse_lenient(subpattern);
+    let compiled = crate::shared::numbers::parse_number_pattern_lenient(subpattern);
     let pos = compiled.positive;
     let pre_len = pos.prefix.raw.len();
     let suf_len = pos.suffix.raw.len();
@@ -974,7 +975,7 @@ pub fn extract_dual_grouping_sizes(body: &str) -> (Option<usize>, Option<usize>)
 #[cfg(any(test, feature = "test-helpers"))]
 #[doc(hidden)]
 pub fn pattern_has_unquoted_vp(pat: &str) -> bool {
-    CompiledNumberPattern::parse_lenient(pat).has_vp
+    crate::shared::numbers::parse_number_pattern_lenient(pat).has_vp
 }
 
 /// Test helper normalizing a text number string using lax policy (`strict = false`) and default
@@ -1144,27 +1145,11 @@ pub fn format_grouped_integer(int_part: String, pat_slice: &str, grouping_sep: &
 /// - Fast-paths when both `haystack` and `needle` are pure ASCII using `eq_ignore_ascii_case`.
 /// - Non-ASCII case-insensitive matching compares `char::to_lowercase()` iterators per character.
 fn match_prefix_case(haystack: &str, needle: &str, ignore_case: bool) -> Option<usize> {
-    // Exact byte-prefix fast path when case sensitivity is required.
     if !ignore_case {
         return haystack.starts_with(needle).then_some(needle.len());
     }
-    // ASCII fast path avoids allocating/iterating `ToLowercase` state machines.
-    if haystack.is_ascii() && needle.is_ascii() {
-        let len = needle.len();
-        return haystack
-            .get(..len)
-            .filter(|h| h.eq_ignore_ascii_case(needle))
-            .map(|_| len);
-    }
-    // General Unicode path: track exact byte boundary reached in `haystack`.
-    let mut h_chars = haystack.char_indices();
-    for nc in needle.chars() {
-        let (_, hc) = h_chars.next()?;
-        if hc != nc && hc.to_lowercase().ne(nc.to_lowercase()) {
-            return None;
-        }
-    }
-    Some(h_chars.next().map_or(haystack.len(), |(idx, _)| idx))
+    let tail = dfdl_types::util::strip_prefix_ignore_case(haystack, needle)?;
+    Some(haystack.len().saturating_sub(tail.len()))
 }
 
 /// Finds the first occurrence of `needle` in `haystack`, optionally ignoring case.
@@ -1953,7 +1938,7 @@ pub fn apply_virtual_decimal_and_scaling_kind(digits: &str, body_kind: NumberBod
 #[cfg(any(test, feature = "test-helpers"))]
 #[doc(hidden)]
 pub fn apply_virtual_decimal_and_scaling(digits: &str, pattern: &str) -> String {
-    let compiled = CompiledNumberPattern::parse_lenient(pattern);
+    let compiled = crate::shared::numbers::parse_number_pattern_lenient(pattern);
     apply_virtual_decimal_and_scaling_kind(digits, compiled.body_kind)
 }
 

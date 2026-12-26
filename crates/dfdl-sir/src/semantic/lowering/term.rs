@@ -113,6 +113,20 @@ impl SemanticTerm {
         }
     }
 
+    /// Validates `val` against this term's XSD facets, `fixed` value, and primitive integer
+    /// bounds/integrality (backing `dfdl:checkConstraints`).
+    ///
+    /// # Errors
+    ///
+    /// Propagates fatal regex VM resource limits from facet evaluation.
+    #[inline]
+    pub fn check_constraints(
+        &self,
+        val: &dfdl_infoset::DfdlValue,
+    ) -> dfdl_types::error::DFDLResult<bool> {
+        crate::semantic::validation::check_term_constraints(self, val)
+    }
+
     /// Returns `true` when `nillable="true"` is declared on this element (`false` for groups).
     ///
     /// # Returns

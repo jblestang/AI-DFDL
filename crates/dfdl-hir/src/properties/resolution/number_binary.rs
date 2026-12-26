@@ -10,9 +10,8 @@
 //!
 //! Called by the property-compilation pipeline (`PropertyStore::to_resolved_properties_with_limits`)
 //! to produce `NumberBinaryProps`, which populates the binary numeric fields of
-//! `ResolvedProperties`. Also exports `parse_binary_float_rep` for runtime
-//! evaluation of dynamic `binaryFloatRep` DFDL expressions in both the parser
-//! and unparser kernels.
+//! `ResolvedProperties`. Delegates `binaryFloatRep` parsing to
+//! `dfdl_sir::common::parse_binary_float_rep`.
 //!
 //! # Key Invariants
 //!
@@ -40,46 +39,7 @@ use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 
 use super::super::keys::PropertyKey;
 use super::super::store::PropertyStore;
-
-/// Parses a `dfdl:binaryFloatRep` literal string into a `BinaryFloatRep` variant.
-///
-/// Used both at schema-compilation time (via `DfdlProp::parse_with`) and at
-/// runtime when evaluating a dynamic `binaryFloatRep` DFDL expression during
-/// parsing or unparsing. Leading and trailing whitespace around the enum token
-/// is trimmed before matching.
-///
-/// # Arguments
-///
-/// * `value` - Raw `binaryFloatRep` property value (`"ieee"` or `"ibm390Hex"`).
-///
-/// # Returns
-///
-/// `Ok(BinaryFloatRep::Ieee)` for `"ieee"` or `Ok(BinaryFloatRep::Ibm390Hex)` for
-/// `"ibm390Hex"`.
-///
-/// # Errors
-///
-/// Returns `DFDLErrorKind::SchemaDefinition` if `value.trim()` is not one of the
-/// two supported DFDL enum literals.
-///
-/// # Normative References
-///
-/// - [DFDL 1.0 §13.8](https://daffodil.apache.org/docs/dfdl/#_Toc62570170) (`dfdl:binaryFloatRep`)
-pub fn parse_binary_float_rep(value: &str) -> DFDLResult<BinaryFloatRep> {
-    // Trim surrounding XML attribute whitespace before matching exact case-sensitive tokens.
-    match value.trim() {
-        "ieee" => Ok(BinaryFloatRep::Ieee),
-        "ibm390Hex" => Ok(BinaryFloatRep::Ibm390Hex),
-        other => {
-            // Reject unrecognized float representations as static/dynamic schema definition errors.
-            let msg = alloc::format!(
-                "Schema Definition Error: Invalid value '{}' for property 'binaryFloatRep'. Must be 'ieee' or 'ibm390Hex'.",
-                other
-            );
-            Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg))
-        }
-    }
-}
+use dfdl_sir::common::parse_binary_float_rep;
 
 /// Intermediate resolved properties for DFDL §13.7–§13.8 binary numeric and
 /// floating-point representations.

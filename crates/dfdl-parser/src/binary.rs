@@ -185,68 +185,9 @@ impl<'a> ParserEngine<'a> {
     ///
     /// * [DFDL 1.0 §13.7.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570169)
     /// * [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/)
+    #[inline]
     pub(crate) fn bytes_to_decimal_string(bytes: &[u8]) -> String {
-        // Skip leading zero bytes to minimize the number of 32-bit limbs processed.
-        let start = bytes.iter().position(|&b| b != 0).unwrap_or(bytes.len());
-        let sig_bytes = bytes.get(start..).unwrap_or(&[]);
-        // Fast-exit with `"0"` when the slice is empty or contains only zero bytes.
-        if sig_bytes.is_empty() {
-            return String::from("0");
-        }
-
-        // Pack big-endian bytes into base-2^32 limbs stored in little-endian limb order.
-        let mut limbs: Vec<u32> = Vec::new();
-        let mut rem_bytes = sig_bytes;
-        while !rem_bytes.is_empty() {
-            // Take up to 4 trailing bytes (least-significant first) for the next 32-bit limb.
-            let chunk_len = rem_bytes.len().min(4);
-            let split_idx = rem_bytes.len().saturating_sub(chunk_len);
-            let mut limb = 0u32;
-            // Shift each byte of the big-endian chunk into the 32-bit limb accumulator.
-            if let Some(chunk) = rem_bytes.get(split_idx..) {
-                for &b in chunk {
-                    limb = (limb << 8) | (b as u32);
-                }
-            }
-            limbs.push(limb);
-            // Advance slice window toward the most-significant bytes.
-            rem_bytes = rem_bytes.get(..split_idx).unwrap_or(&[]);
-        }
-
-        // Repeatedly divide the multi-limb integer by 10^9 to yield decimal chunks (LSD first).
-        let mut dec_chunks: Vec<u32> = Vec::new();
-        while !limbs.is_empty() {
-            let mut rem = 0u64;
-            // Long division from most-significant limb down to least-significant limb.
-            for limb in limbs.iter_mut().rev() {
-                // Combine prior 10^9 remainder with the current 32-bit limb into a 64-bit dividend.
-                let cur = (rem << 32) | (*limb as u64);
-                *limb = (cur / 1_000_000_000) as u32;
-                rem = cur % 1_000_000_000;
-            }
-            // Store the 9-digit base-10 remainder (0..=999_999_999).
-            dec_chunks.push(rem as u32);
-            // Trim newly zeroed high-order limbs so the outer loop terminates cleanly.
-            while limbs.last() == Some(&0) {
-                limbs.pop();
-            }
-        }
-
-        // Format the most-significant chunk without zero-padding, then zero-pad all lower chunks to 9 digits.
-        let mut s = String::new();
-        if let Some(&highest) = dec_chunks.last() {
-            s.push_str(&alloc::format!("{}", highest));
-        }
-        // Emit remaining base-10^9 chunks from most-significant to least-significant with 9-digit padding.
-        for &chunk in dec_chunks.iter().rev().skip(1) {
-            s.push_str(&alloc::format!("{:09}", chunk));
-        }
-        // Guard against unexpected empty output.
-        if s.is_empty() {
-            String::from("0")
-        } else {
-            s
-        }
+        dfdl_core::util::bytes_to_decimal_string(bytes)
     }
 
     /// Formats a signed 64-bit integer with a `dfdl:binaryDecimalVirtualPoint` scale exponent.
@@ -317,124 +258,9 @@ impl<'a> ParserEngine<'a> {
     /// # Normative References
     ///
     /// * [DFDL 1.0 §13.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570168)
+    #[inline]
     pub(crate) fn format_virtual_decimal_str(val_str: &str, scale: i32) -> DFDLResult<String> {
-        // Bound wire/schema-driven zero padding so extreme `binaryDecimalVirtualPoint` values
-        // cannot trigger multi-gigabyte allocations or OOM aborts (`AUD-M07`).
-        const MAX_VIRTUAL_DECIMAL_SCALE: usize = 1_048_576;
-        let abs_scale = scale.unsigned_abs() as usize;
-        if abs_scale > MAX_VIRTUAL_DECIMAL_SCALE {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::ImplementationLimit,
-                "Implementation Limit: binaryDecimalVirtualPoint magnitude exceeds maximum supported scale",
-            ));
-        }
-        // Helper to reserve exact string capacity fallibly without aborting on OOM.
-        let try_alloc_string = |cap: usize| -> DFDLResult<String> {
-            let mut out = String::new();
-            out.try_reserve_exact(cap).map_err(|_| {
-                DFDLError::new_static(
-                    DFDLErrorKind::ImplementationLimit,
-                    "Implementation Limit: Memory allocation failed formatting virtual decimal",
-                )
-            })?;
-            Ok(out)
-        };
-        // Separate sign prefix and strip leading zeros from the digit magnitude.
-        let is_neg = val_str.starts_with('-');
-        let raw_digits = val_str.strip_prefix('-').unwrap_or(val_str);
-        // Normalize leading zeros so `"0"` is the canonical zero string.
-        let stripped = raw_digits.trim_start_matches('0');
-        let digits = if stripped.is_empty() { "0" } else { stripped };
-        // Canonicalize zero values without a negative sign; preserve fractional zeros when `scale > 0`.
-        if digits == "0" {
-            // Non-positive virtual point leaves zero as plain `"0"`.
-            if scale <= 0 {
-                return Ok(String::from("0"));
-            }
-            // Positive virtual point requires `0.` followed by `scale` fractional zeros.
-            let mut out = try_alloc_string(abs_scale.saturating_add(2))?;
-            out.push_str("0.");
-            out.extend(core::iter::repeat_n('0', abs_scale));
-            return Ok(out);
-        }
-        // Identity scaling: return normalized signed integer digits.
-        if scale == 0 {
-            let mut out = try_alloc_string(digits.len().saturating_add(usize::from(is_neg)))?;
-            if is_neg {
-                out.push('-');
-            }
-            out.push_str(digits);
-            return Ok(out);
-        }
-        // Negative virtual point multiplies the magnitude by 10^|scale| by appending trailing zeros.
-        if scale < 0 {
-            // Reserve capacity for optional `-`, existing digits, and `|scale|` trailing zeros.
-            let cap = digits
-                .len()
-                .checked_add(abs_scale)
-                .and_then(|n| n.checked_add(usize::from(is_neg)))
-                .ok_or_else(|| {
-                    DFDLError::new_static(
-                        DFDLErrorKind::ImplementationLimit,
-                        "Implementation Limit: Virtual decimal length overflow",
-                    )
-                })?;
-            let mut out = try_alloc_string(cap)?;
-            if is_neg {
-                out.push('-');
-            }
-            out.push_str(digits);
-            out.extend(core::iter::repeat_n('0', abs_scale));
-            return Ok(out);
-        }
-        // Positive virtual point divides by 10^scale by inserting a decimal point.
-        let sign_len = usize::from(is_neg);
-        if digits.len() <= abs_scale {
-            // Fewer digits than `scale`: emit optional `"-"`, `"0."`, and leading zeros.
-            let cap = abs_scale
-                .checked_add(2)
-                .and_then(|n| n.checked_add(sign_len))
-                .ok_or_else(|| {
-                    DFDLError::new_static(
-                        DFDLErrorKind::ImplementationLimit,
-                        "Implementation Limit: Virtual decimal length overflow",
-                    )
-                })?;
-            let mut out = try_alloc_string(cap)?;
-            if is_neg {
-                out.push('-');
-            }
-            out.push_str("0.");
-            out.extend(core::iter::repeat_n(
-                '0',
-                abs_scale.saturating_sub(digits.len()),
-            ));
-            out.push_str(digits);
-            Ok(out)
-        } else {
-            // Split digits into integer prefix and `scale`-digit fractional suffix.
-            let split_pos = digits.len().saturating_sub(abs_scale);
-            let head = digits.get(..split_pos).unwrap_or("");
-            let tail = digits.get(split_pos..).unwrap_or("");
-            let cap = digits
-                .len()
-                .checked_add(1)
-                .and_then(|n| n.checked_add(sign_len))
-                .ok_or_else(|| {
-                    DFDLError::new_static(
-                        DFDLErrorKind::ImplementationLimit,
-                        "Implementation Limit: Virtual decimal length overflow",
-                    )
-                })?;
-            let mut out = try_alloc_string(cap)?;
-            if is_neg {
-                out.push('-');
-            }
-            out.push_str(head);
-            out.push('.');
-            out.push_str(tail);
-            Ok(out)
-        }
+        dfdl_core::util::format_virtual_decimal_str(val_str, scale)
     }
 
     /// Reads byte- or 4-bit-nibble-aligned packed/BCD data into a byte vector.
@@ -1078,6 +904,13 @@ impl<'a> ParserEngine<'a> {
         requested_bits_opt: Option<usize>,
         rt_len_err_kind: DFDLErrorKind,
     ) -> DFDLResult<()> {
+        // Fast path: surface any precomputed static binary-length SDE in O(1).
+        if let Some(msg) = self
+            .schema
+            .static_term_sde(term.id, dfdl_sir::semantic::StaticSdeSlot::BinaryLength)
+        {
+            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, msg));
+        }
         let bin_fmt = term.binary_format(self.schema);
         let bin_num_rep = bin_fmt.map_or_else(Default::default, |b| b.binary_number_rep);
         let decimal_signed = bin_fmt.is_none_or(|b| b.decimal_signed);
@@ -1382,34 +1215,48 @@ impl<'a> ParserEngine<'a> {
                 }
                 (neg, digs)
             }
-            _ => match dfdl_core::util::decode_packed_decimal_checked(
-                &bytes,
-                sign_codes,
-                check_policy,
-                eff_signed,
-            ) {
-                Ok(res) => res,
-                // If an unsigned XSD type failed sign-nibble check, probe as signed to report the negative value cleanly.
-                Err(e) if is_unsigned_type => {
-                    if let Ok((true, digs)) = dfdl_core::util::decode_packed_decimal_checked(
-                        &bytes,
-                        sign_codes,
-                        check_policy,
-                        true,
-                    ) {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::Parse,
-                            &alloc::format!(
-                                "Parse Error: Error in packed data: -{} out of range for type {}",
-                                digs,
-                                simple_type.xsd_name()
-                            ),
-                        ));
+            _ => {
+                // Use pre-parsed SIR sign codes when available (falling back to raw parsing only
+                // when an unparsed/invalid `binaryPackedSignCodes` string is present).
+                let use_parsed = bin_fmt.is_some_and(|b| b.parsed_packed_sign_codes.is_some())
+                    || sign_codes.is_none();
+                let parsed_codes = bin_fmt.and_then(|b| b.parsed_packed_sign_codes);
+                let decode = |signed: bool| {
+                    if use_parsed {
+                        dfdl_core::util::decode_packed_decimal_checked_parsed(
+                            &bytes,
+                            parsed_codes,
+                            check_policy,
+                            signed,
+                        )
+                    } else {
+                        dfdl_core::util::decode_packed_decimal_checked(
+                            &bytes,
+                            sign_codes,
+                            check_policy,
+                            signed,
+                        )
                     }
-                    return Err(e);
+                };
+                match decode(eff_signed) {
+                    Ok(res) => res,
+                    // If an unsigned XSD type failed sign-nibble check, probe as signed to report the negative value cleanly.
+                    Err(e) if is_unsigned_type => {
+                        if let Ok((true, digs)) = decode(true) {
+                            return Err(DFDLError::new(
+                                DFDLErrorKind::Parse,
+                                &alloc::format!(
+                                    "Parse Error: Error in packed data: -{} out of range for type {}",
+                                    digs,
+                                    simple_type.xsd_name()
+                                ),
+                            ));
+                        }
+                        return Err(e);
+                    }
+                    Err(e) => return Err(e),
                 }
-                Err(e) => return Err(e),
-            },
+            }
         };
         // Scale by `binaryDecimalVirtualPoint` (for `xs:decimal`) and coerce to `simple_type`.
         Self::decimal_digits_to_dfdl_value(
@@ -1492,7 +1339,8 @@ impl<'a> ParserEngine<'a> {
                 return Err(DFDLError::new(
                     DFDLErrorKind::Parse,
                     &alloc::format!("Parse Error: Invalid BCD digit '{}' (must be 0-9)", bad),
-                ));
+                )
+                .with_processing_kind(dfdl_core::ProcessingKind::InvalidPackedNibble));
             }
             // Append ASCII `'0'..'9'` characters for high and low nibbles.
             digits.push(core::char::from_digit(u32::from(high), 10).unwrap_or('0'));
@@ -2886,7 +2734,8 @@ impl<'a> ParserEngine<'a> {
                         return Err(DFDLError::new_static(
                             DFDLErrorKind::Parse,
                             "Parse Error: Invalid high nibble in packed calendar sign byte",
-                        ));
+                        )
+                        .with_processing_kind(dfdl_core::ProcessingKind::InvalidPackedNibble));
                     }
                     if high != 0 {
                         all_zero = false;
@@ -2901,13 +2750,15 @@ impl<'a> ParserEngine<'a> {
                     return Err(DFDLError::new_static(
                         DFDLErrorKind::Parse,
                         "Parse Error: Invalid nibble in packed calendar data",
-                    ));
+                    )
+                    .with_processing_kind(dfdl_core::ProcessingKind::InvalidPackedNibble));
                 }
                 if low > 9 {
                     return Err(DFDLError::new_static(
                         DFDLErrorKind::Parse,
                         "Parse Error: Invalid nibble in packed calendar data",
-                    ));
+                    )
+                    .with_processing_kind(dfdl_core::ProcessingKind::InvalidPackedNibble));
                 }
                 // Update `all_zero` flag whenever a non-zero active digit nibble is seen.
                 if (!odd_nibbles || i > 0) && high != 0 {

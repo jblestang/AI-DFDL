@@ -22,7 +22,7 @@
 //!   ISO-8601 `xs:dateTime` string (`is_valid_xs_date_time`), emitting targeted
 //!   `DAY_OF_MONTH` (`1..=31`) diagnostics when appropriate. Digit-producing restrictions for
 //!   `packed`, `bcd`, and `ibm4690Packed` binary calendars are checked by
-//!   `validate_binary_calendar_pattern`.
+//!   `dfdl_hir::properties::validate_binary_calendar_pattern` (re-exported from `dfdl-kernel`).
 //! - **Bounded Integer Calendar Controls**: `dfdl:calendarDaysInFirstWeek` is restricted to
 //!   `1..=7` (default `1`) and `dfdl:calendarCenturyStart` to `0..=99` (default `53`).
 //!
@@ -171,7 +171,7 @@ pub(super) fn resolve_calendar(
         match calendar_pattern.as_deref() {
             // Non-empty explicit pattern: compile tokens without type restriction (checked later per type).
             Some(pat) if !pat.is_empty() => {
-                Some(crate::ir::CompiledCalendarPattern::compile(pat, None)?)
+                Some(dfdl_kernel::shared::calendar::compile_calendar_pattern(pat, None)?)
             }
             // Explicit mode with an empty `calendarPattern=""` provides zero pattern letters.
             Some(_) => {
@@ -197,7 +197,7 @@ pub(super) fn resolve_calendar(
             dfdl_core::expr::PropertySyntax::Expression(_) => {}
             // Static literal tag: trim surrounding whitespace and validate BCP-47-like subtag syntax.
             dfdl_core::expr::PropertySyntax::Literal(lit) => {
-                dfdl_sir::common::validate_calendar_language_syntax(lit.trim())?;
+                dfdl_kernel::shared::calendar::validate_calendar_language_syntax(lit.trim())?;
             }
             // Unclosed `{` expression delimiter is always a schema definition error.
             dfdl_core::expr::PropertySyntax::UnterminatedExpression(unterminated) => {
@@ -213,7 +213,7 @@ pub(super) fn resolve_calendar(
         .get_property_or_inherited(PropertyKey::CalendarTimeZone, parent)
         .map(String::from);
     if let Some(ref tz) = calendar_time_zone {
-        dfdl_sir::common::validate_calendar_time_zone(tz)?;
+        dfdl_kernel::shared::calendar::validate_calendar_time_zone(tz)?;
     }
 
     // Resolve §13.13 binary calendar encoding; defaults to `"bcd"`.
@@ -377,47 +377,6 @@ pub(super) fn resolve_calendar(
     })
 }
 
-/// Validates that a `binaryCalendarRep` (`packed`, `bcd`, or `ibm4690Packed`) pattern
-/// contains only digit-producing calendar pattern letters compatible with `simple_type`.
-///
-/// Executes a two-stage validation: first checking binary digit-token eligibility via
-/// `CompiledCalendarPattern::parse_lenient` and `validate_binary_tokens`, then compiling
-/// with `Some(simple_type)` to enforce full pattern syntax, forbidden letters (`'U'`, `'b'`,
-/// `'B'`), fractional-second length (`<= 9`), and `xs:date`/`xs:time` field domain rules.
-///
-/// # Arguments
-///
-/// * `pat` - Raw `dfdl:calendarPattern` string specified on the binary calendar element.
-/// * `simple_type` - Target XSD calendar simple type (`Date`, `Time`, or `DateTime`).
-/// * `rep_name` - Binary calendar representation keyword included in diagnostics (e.g. `"bcd"`).
-///
-/// # Returns
-///
-/// `Ok(())` when every pattern token produces fixed-digit binary fields valid for `simple_type`.
-///
-/// # Errors
-///
-/// Returns `DFDLErrorKind::SchemaDefinition` if `pat` contains non-digit-producing tokens
-/// (such as month names, weekdays, or zone names), invalid pattern syntax, or fields
-/// disallowed for `simple_type`.
-///
-/// # Normative References
-///
-/// - [DFDL 1.0 §13.11.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570174) (DFDL Calendar Pattern)
-/// - [DFDL 1.0 §13.13](https://daffodil.apache.org/docs/dfdl/#_Toc62570177) (Properties Specific to Calendar with Binary Representation)
-pub fn validate_binary_calendar_pattern(
-    pat: &str,
-    simple_type: dfdl_infoset::DfdlSimpleType,
-    rep_name: &str,
-) -> DFDLResult<()> {
-    // Stage 1: Verify that all tokens yield digits compatible with BCD/packed binary formats.
-    crate::ir::CompiledCalendarPattern::parse_lenient(pat)
-        .validate_binary_tokens(simple_type, rep_name)?;
-    // Stage 2: Enforce full DFDL §13.11.1 pattern compilation and `simple_type` field rules.
-    crate::ir::CompiledCalendarPattern::compile(pat, Some(simple_type))?;
-    Ok(())
-}
-
 /// Validates ISO-8601 `xs:dateTime` lexical syntax and calendar bounds for `dfdl:binaryCalendarEpoch`.
 ///
 /// Accepts optional leading `-` (BCE years), 4+ digit year, valid month (`1..=12`), calendar-valid
@@ -439,5 +398,5 @@ pub fn validate_binary_calendar_pattern(
 #[inline]
 pub(crate) fn is_valid_xs_date_time(s: &str) -> bool {
     // Delegate to the shared no-allocation Pest/calendar epoch validator in `dfdl_sir::common`.
-    dfdl_sir::common::is_valid_xs_date_time_epoch(s)
+    dfdl_kernel::shared::calendar::is_valid_xs_date_time_epoch(s)
 }

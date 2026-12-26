@@ -563,7 +563,8 @@ impl SchemaCompiler<'_> {
                 elem.name.local_name,
                 docs_str
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg)
+                .with_sde_kind(dfdl_core::SdeKind::MissingRequiredProperty));
         }
 
         // Non-string, non-hexBinary simple elements (numbers, booleans, calendars) require an
@@ -587,7 +588,8 @@ impl SchemaCompiler<'_> {
                 "Schema Definition Error: Property representation is not defined for element '{}'",
                 elem.name.local_name
             );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg)
+                .with_sde_kind(dfdl_core::SdeKind::MissingRequiredProperty));
         }
 
         // DFDL §12.1: If `trailingSkip` is defined (locally or in scope), `leadingSkip` must also

@@ -1147,7 +1147,7 @@ pub fn normalize_axis_step(
                 path
             );
             return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg)
-                .with_code(crate::error::DFDLErrorCode::PastRootNavigation));
+                .with_sde_kind(crate::error::SdeKind::PastRootNavigation));
         }
         norm.pop();
     }

@@ -71,6 +71,7 @@
 //! - [XPath 2.0](https://www.w3.org/TR/xpath20/) (Axes, Predicates, and Path Steps)
 
 use super::*;
+use dfdl_kernel::shared::EscapeSchemeExt;
 use alloc::{string::ToString, sync::Arc, vec::Vec};
 use dfdl_infoset::value::{DfdlSimpleType, DfdlValue};
 use dfdl_io::io::traits::ByteOrder;

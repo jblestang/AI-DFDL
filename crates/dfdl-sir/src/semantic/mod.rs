@@ -80,6 +80,8 @@ pub mod lowering;
 /// Pure SIR path-step matching and direct-child traversal shared with HIR validation.
 #[doc(hidden)]
 pub mod path_match;
+/// Shared `#![no_std]` static bit-layout, alignment, and bit-order helpers for AOT backends.
+pub mod static_layout;
 // SIR-native `dfdl:property()` lookup and dynamic property AST resolution on `SemanticSchema`.
 mod property_lookup;
 /// DFDL §14.2 separator obligations, DFDL §16 occurrence/default plans, and fixed-binary sequence fast paths (`SequencePlan`, `OccurrencePlan`).
@@ -91,24 +93,25 @@ pub mod validation;
 // so runtime engines depend solely on `schema::types` and `schema::semantic`.
 pub use crate::common::{
     is_simple_ascii_delimiter, parse_single_delim_tokens, split_delimiter_alternatives,
-    validate_zoned_pattern, CalendarPatternToken, CompiledCalendarPattern, CompiledDelimToken,
+    CalendarPatternToken, CompiledCalendarPattern, CompiledDelimToken,
     CompiledDelimiter, CompiledEscapeScheme, CompiledNumberPattern, CompiledZonedPattern,
-    DelimToken, InScopeDelimiter, NumberBodyKind, PatternPadPos, PrefixLengthDescriptor,
+    DecodedEscapeChars, DelimToken, InScopeDelimiter, NumberBodyKind, PatternPadPos,
+    PrefixLengthDescriptor, StaticEscapeChar,
 };
-// Crate-internal grouping helper shared with text-number formatting and SIR lowering.
-#[doc(hidden)]
-pub use crate::common::compute_dual_grouping_sizes;
-
 // Unit tests covering SIR lowering, analyses, framing, codecs, sequences, choices, and expressions
 // live in `dfdl-hir::lowering::tests`.
 
 // Flat public facade re-exporting core SIR plan types, handles, and capability entry points.
 pub use analysis::{BitLengthBounds, EffectFlags, Presence, Requirement, TermAnalysis};
 pub use bytecode::{
-    BytecodeLookAheadEntry, BytecodeLookAheadTable, BytecodeUnparseChoiceEntry,
-    BytecodeUnparseChoiceTable, LinearBytecodePlan, ParseOp, UnparseOp,
+    classify_aligned_simple_term, static_ascii_initiator_bytes, BytecodeLookAheadEntry,
+    BytecodeLookAheadSpec, BytecodeLookAheadTable, BytecodeLoopExprSpec,
+    BytecodeUnparseChoiceEntry, BytecodeUnparseChoiceTable, DirectFixedRootPlan, FusedAlignedOp,
+    LinearBytecodePlan, ParseOp, UnparseOp,
 };
-pub use calendar::{BcdFieldKind, BcdFieldSlot, BcdNumericLayout, CalendarPlan, CalendarPlanId};
+pub use calendar::{
+    BcdFieldKind, BcdFieldSlot, BcdNumericLayout, CalendarPlan, CalendarPlanId, CompiledBinaryEpoch,
+};
 pub use capability::{
     analyze_capability, analyze_choice_branch_capability, BackendProfile, CapabilityDiagnostic,
     CapabilityGuard, CapabilityReport, CapabilityStatus, UnsupportedReason,
@@ -124,28 +127,30 @@ pub use expr_plan::{
     StaticExprType, SuspensionPlan, SuspensionPlanId, TermExprPlan, TermExprPlanId, VarSlot,
 };
 pub use format::{
-    BinaryFormatPlan, BinaryFormatPlanId, DecodedPadChar, ExtendedFramingId, ExtendedFramingPlan,
-    PropertyIntrospectionId, PropertyIntrospectionPlan, TextFormatPlan, TextFormatPlanId,
+    BinaryFormatPlan, BinaryFormatPlanId, CompiledStopToken, CompiledStopValues,
+    CompiledTextBooleanReps, CompiledTextExtras, DecodedPadChar, ExtendedFramingId,
+    ExtendedFramingPlan, OutputNewLine, PropertyIntrospectionId, PropertyIntrospectionPlan,
+    StopTypedValue, TextFormatPlan, TextFormatPlanId,
 };
 pub use framing::{
     collect_enclosing_group_chain, text_boolean_requires_equal_length_from_framing,
-    CompiledStaticDelimiter, ContentBoundary, DelimiterKind, EncodingId, EscapeSchemeId,
-    FramingPlan, NilPlan, NilPlanId, StaticDelimId,
+    CompiledNilUnparse, CompiledStaticDelimiter, ContentBoundary, DelimiterKind, EncodingId,
+    EscapeSchemeId, FramingPlan, NilPlan, NilPlanId, StaticDelimId,
 };
 pub use group_ref::ResolvedGroupRef;
 pub use lowering::{
     NamespaceEnvId, RuntimeTunables, SchemaCapabilities, SemanticSchema, SemanticSchemaParts,
-    SemanticTerm, SemanticTermKind,
+    SemanticTerm, SemanticTermKind, StaticSdeSlot,
 };
 pub use sequence::{
-    separator_obligation, DefaultSynthesisKind, FixedBinaryFieldStep,
-    FixedBinaryIneligibilityReason, FixedBinaryScalarCodec, FixedBinarySequencePlan,
-    OccurrencePlan, OccurrenceReprState, SeparatorContext, SeparatorObligation, SequenceMemberPlan,
-    SequencePlan,
+    separator_obligation, AlignedFixedOp, AlignedScalarOp, DefaultSynthesisKind,
+    FixedBinaryFieldStep, FixedBinaryIneligibilityReason, FixedBinaryScalarCodec,
+    FixedBinarySequencePlan, OccurrencePlan, OccurrenceReprState, SeparatorContext,
+    SeparatorObligation, SequenceMemberPlan, SequencePlan,
 };
 pub use validation::{
     validate_runtime_text_standard_distinctness_for_term, CompiledValidationPlan, LoweredAssert,
-    LoweredDiscriminator, LoweredValidationConstraints, LoweredVarStmt, StatementFlags,
-    StatementPlan, StatementPlanId, ValidationCheckKind, ValidationIssue, ValidationSeverity,
-    VarBindingTarget, VarInitValue,
+    LoweredDiscriminator, LoweredFacetConst, LoweredNumericRange, LoweredTypedFacets,
+    LoweredValidationConstraints, LoweredVarStmt, StatementFlags, StatementPlan, StatementPlanId,
+    ValidationCheckKind, ValidationIssue, ValidationSeverity, VarBindingTarget, VarInitValue,
 };

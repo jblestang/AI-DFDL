@@ -652,11 +652,13 @@ impl<'a> ParserEngine<'a> {
                         n
                     ),
                 )
+                .with_processing_kind(dfdl_core::ProcessingKind::InsufficientData)
             } else {
                 DFDLError::new_static(
                     DFDLErrorKind::Parse,
                     "Parse Error: Insufficient text data for explicit length scalar",
                 )
+                .with_processing_kind(dfdl_core::ProcessingKind::InsufficientData)
             }
         };
         if self.reader.is_eof() {

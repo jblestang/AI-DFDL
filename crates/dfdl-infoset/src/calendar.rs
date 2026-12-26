@@ -42,7 +42,7 @@ use core::hash::{Hash, Hasher};
 /// Sentinel encoding in `CalendarTz` indicating that no timezone suffix is attached.
 ///
 /// Uses `i16::MIN` (`-32768`), which cannot collide with valid XSD offsets in `-840..=840`.
-const TZ_NONE_SENTINEL: i16 = i16::MIN;
+pub const TZ_NONE_SENTINEL: i16 = i16::MIN;
 
 /// Sentinel encoding in `CalendarTz` for the canonical UTC `"Z"` suffix.
 ///
@@ -66,10 +66,17 @@ const TZ_NEG_ZERO_SENTINEL: i16 = i16::MIN + 2;
 ///
 /// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/) (Timezones in date/time lexical forms)
 /// - [DFDL 1.0 §13.11](https://daffodil.apache.org/docs/dfdl/#_Toc62570173) (Calendar timezone representation)
+#[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CalendarTz(i16);
 
 impl CalendarTz {
+    /// Returns the raw underlying `i16` sentinel or signed minute offset for ABI serialization.
+    #[inline]
+    #[must_use]
+    pub const fn raw_i16(self) -> i16 {
+        self.0
+    }
     /// Constructs a `CalendarTz` representing the absence of a timezone suffix.
     ///
     /// # Returns
@@ -247,6 +254,7 @@ impl CalendarTz {
 ///
 /// - [DFDL 1.0 §5.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570057) (`xs:date` simple type)
 /// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/) (`date` lexical format)
+#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BinaryDate {
     /// Proleptic year (`-i32::MAX..=i32::MAX`; negative values emit `-YYYY` with at least 4 digits).
@@ -293,6 +301,7 @@ impl BinaryDate {
 ///
 /// - [DFDL 1.0 §5.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570057) (`xs:time` simple type)
 /// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/) (`time` lexical format)
+#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BinaryTime {
     /// Fractional seconds scaled to nanoseconds (`0..1_000_000_000`), formatted to `frac_digits`.
@@ -344,6 +353,7 @@ impl BinaryTime {
 ///
 /// - [DFDL 1.0 §5.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570057) (`xs:dateTime` simple type)
 /// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/) (`dateTime` lexical format)
+#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BinaryDateTime {
     /// Proleptic year (`-i32::MAX..=i32::MAX`; negative values emit `-YYYY` with at least 4 digits).
@@ -1327,7 +1337,7 @@ impl fmt::Display for CalendarDateTime {
 ///
 /// `Some(value)` when both bytes are ASCII digits, or `None` otherwise.
 #[inline]
-fn parse_2ascii(b0: u8, b1: u8) -> Option<u8> {
+pub fn parse_2ascii(b0: u8, b1: u8) -> Option<u8> {
     if !b0.is_ascii_digit() || !b1.is_ascii_digit() {
         return None;
     }

@@ -106,6 +106,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::super::{ParserEngine, PouKind};
+use dfdl_core::infoset::InfosetBuilderQueryExt;
 use crate::element;
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::infoset::{DfdlValue, InfosetBuilder};
@@ -415,6 +416,19 @@ impl<'a> ParserEngine<'a> {
                         let ast = match dispatch_ast {
                             Some(a) => a,
                             None => {
+                                if let Some(err_msg) = self
+                                    .schema
+                                    .term_expr_entry(
+                                        term.id,
+                                        dfdl_sir::semantic::ExprOrigin::ChoiceDispatchKey,
+                                    )
+                                    .and_then(|e| e.parse_error.as_deref())
+                                {
+                                    return Err(DFDLError::new(
+                                        DFDLErrorKind::SchemaDefinition,
+                                        err_msg,
+                                    ));
+                                }
                                 let raw_key = self
                                     .schema
                                     .term_property_introspection(term.id)

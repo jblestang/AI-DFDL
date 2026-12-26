@@ -3,15 +3,17 @@
 use crate::ir::{
     CompiledElement, CompiledSequence, CompiledTerm, CompiledType, ResolvedProperties, TermKind,
 };
+use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 use dfdl_core::encoding::EncodingKind;
 use dfdl_infoset::DfdlSimpleType;
-use dfdl_io::io::BitOrder;
+use dfdl_io::io::{BitOrder, ByteOrder};
 use dfdl_sir::semantic::{
-    CalendarPlan, CalendarPlanId, DefaultSynthesisKind, DelimiterKind, FixedBinaryFieldStep,
-    FixedBinaryIneligibilityReason, FixedBinaryScalarCodec, FixedBinarySequencePlan,
-    OccurrencePlan, SequenceMemberPlan, SequencePlan, SuspensionPlan, TermAnalysis,
+    AlignedFixedOp, AlignedScalarOp, BcdFieldKind, CalendarPlan, CalendarPlanId,
+    DefaultSynthesisKind, DelimiterKind, FixedBinaryFieldStep, FixedBinaryIneligibilityReason,
+    FixedBinaryScalarCodec, FixedBinarySequencePlan, OccurrencePlan, SequenceMemberPlan,
+    SequencePlan, SuspensionPlan, TermAnalysis,
 };
 use dfdl_sir::types::{
     AlignmentKind, BinaryBooleanRep, BinaryCalendarRep, BinaryFloatRep, BinaryNumberRep,
@@ -638,6 +640,14 @@ pub fn fixed_binary_sequence_try_lower_with_budget(
         _ => true,
     });
 
+    // Build compact pre-specialized `aligned_ops` table 1:1 with `steps` when fully eligible.
+    let aligned_ops: Box<[AlignedFixedOp]> =
+        if all_byte_aligned && all_bcd_strict_compiled && (cum_bits / 8) <= usize::from(u16::MAX) {
+            build_aligned_fixed_ops(&steps, calendars)
+        } else {
+            Box::new([])
+        };
+
     // Assemble the immutable fused fixed-binary execution plan.
     Ok(Ok(FixedBinarySequencePlan {
         bit_order,
@@ -649,7 +659,160 @@ pub fn fixed_binary_sequence_try_lower_with_budget(
         has_array_steps,
         all_bcd_strict_compiled,
         steps,
+        aligned_ops,
     }))
+}
+
+/// Builds a compact `AlignedFixedOp` table aligned 1:1 with `steps` for zero-branch fast paths.
+///
+/// Returns an empty boxed slice if any offset, byte length, or repeat count overflows `u16`, or
+/// if any integer step uses a non-natural width for its `DfdlSimpleType`.
+fn build_aligned_fixed_ops(
+    steps: &[FixedBinaryFieldStep],
+    calendars: &[CalendarPlan],
+) -> Box<[AlignedFixedOp]> {
+    let mut ops = Vec::with_capacity(steps.len());
+    let mut byte_offset: usize = 0;
+    for step in steps {
+        let byte_len = step.bits_per_occ / 8;
+        let (Ok(off_u16), Ok(len_u16), Ok(rep_u16)) = (
+            u16::try_from(byte_offset),
+            u16::try_from(byte_len),
+            u16::try_from(step.repeat_count),
+        ) else {
+            return Box::new([]);
+        };
+        let op = match step.codec {
+            FixedBinaryScalarCodec::Int {
+                simple_type,
+                bits,
+                byte_order,
+                ..
+            } => {
+                let be = byte_order == ByteOrder::BigEndian;
+                match (simple_type, bits, be) {
+                    (DfdlSimpleType::UnsignedByte, 8, _) => AlignedScalarOp::U8,
+                    (DfdlSimpleType::Byte, 8, _) => AlignedScalarOp::I8,
+                    (DfdlSimpleType::UnsignedShort, 16, true) => AlignedScalarOp::U16Be,
+                    (DfdlSimpleType::UnsignedShort, 16, false) => AlignedScalarOp::U16Le,
+                    (DfdlSimpleType::Short, 16, true) => AlignedScalarOp::I16Be,
+                    (DfdlSimpleType::Short, 16, false) => AlignedScalarOp::I16Le,
+                    (DfdlSimpleType::UnsignedInt, 32, true) => AlignedScalarOp::U32Be,
+                    (DfdlSimpleType::UnsignedInt, 32, false) => AlignedScalarOp::U32Le,
+                    (DfdlSimpleType::Int, 32, true) => AlignedScalarOp::I32Be,
+                    (DfdlSimpleType::Int, 32, false) => AlignedScalarOp::I32Le,
+                    (DfdlSimpleType::UnsignedLong, 64, true) => AlignedScalarOp::U64Be,
+                    (DfdlSimpleType::UnsignedLong, 64, false) => AlignedScalarOp::U64Le,
+                    (DfdlSimpleType::Long, 64, true) => AlignedScalarOp::I64Be,
+                    (DfdlSimpleType::Long, 64, false) => AlignedScalarOp::I64Le,
+                    _ => return Box::new([]),
+                }
+            }
+            FixedBinaryScalarCodec::Float32 { byte_order } => {
+                if byte_order == ByteOrder::BigEndian {
+                    AlignedScalarOp::F32Be
+                } else {
+                    AlignedScalarOp::F32Le
+                }
+            }
+            FixedBinaryScalarCodec::Float64 { byte_order } => {
+                if byte_order == ByteOrder::BigEndian {
+                    AlignedScalarOp::F64Be
+                } else {
+                    AlignedScalarOp::F64Le
+                }
+            }
+            FixedBinaryScalarCodec::Bool {
+                bits,
+                true_rep,
+                false_rep,
+                ..
+            } => match (bits, true_rep, false_rep) {
+                (8, Some(tr), Some(fr)) if tr <= u64::from(u8::MAX) && fr <= u64::from(u8::MAX) => {
+                    AlignedScalarOp::BoolU8 {
+                        true_rep: tr as u8,
+                        false_rep: fr as u8,
+                    }
+                }
+                _ => AlignedScalarOp::BoolGeneral,
+            },
+            FixedBinaryScalarCodec::FixedAsciiString {
+                replace_invalid,
+                trim_pad_byte,
+                pad_byte,
+                justification,
+                ..
+            } => match (trim_pad_byte, pad_byte, justification) {
+                (None, None, _) => AlignedScalarOp::AsciiPlain { replace_invalid },
+                (Some(tp), Some(p), TextJustification::Left | TextJustification::None) => {
+                    AlignedScalarOp::AsciiTrimRight {
+                        trim_pad: tp,
+                        pad: p,
+                        replace_invalid,
+                    }
+                }
+                (None, Some(p), TextJustification::Left | TextJustification::None) => {
+                    AlignedScalarOp::AsciiPadRight {
+                        pad: p,
+                        replace_invalid,
+                    }
+                }
+                (Some(tp), None, TextJustification::Left | TextJustification::None) => {
+                    AlignedScalarOp::AsciiTrimOnly {
+                        trim_pad: tp,
+                        replace_invalid,
+                    }
+                }
+                _ => AlignedScalarOp::AsciiGeneral,
+            },
+            FixedBinaryScalarCodec::BinaryBcdCalendar { calendar_id, .. } => {
+                let is_hms = calendars
+                    .get(calendar_id.0 as usize)
+                    .and_then(|c| c.bcd_layout.as_ref())
+                    .and_then(|layout| {
+                        if layout.simple_type != DfdlSimpleType::Time
+                            || layout.byte_len != 3
+                            || layout.slot_count != 3
+                        {
+                            return None;
+                        }
+                        let [s0, s1, s2, ..] = layout.slots;
+                        let h12 = match s0.kind {
+                            BcdFieldKind::Hour24 if s0.nibble_offset == 0 && s0.nibble_len == 2 => {
+                                false
+                            }
+                            BcdFieldKind::Hour12 if s0.nibble_offset == 0 && s0.nibble_len == 2 => {
+                                true
+                            }
+                            _ => return None,
+                        };
+                        if s1.kind == BcdFieldKind::Minute
+                            && s1.nibble_offset == 2
+                            && s1.nibble_len == 2
+                            && s2.kind == BcdFieldKind::Second
+                            && s2.nibble_offset == 4
+                            && s2.nibble_len == 2
+                        {
+                            Some(h12)
+                        } else {
+                            None
+                        }
+                    });
+                match is_hms {
+                    Some(hour12) => AlignedScalarOp::BcdTimeHms { hour12 },
+                    None => AlignedScalarOp::BcdGeneral { calendar_id },
+                }
+            }
+        };
+        ops.push(AlignedFixedOp {
+            byte_offset: off_u16,
+            byte_len: len_u16,
+            repeat_count: rep_u16,
+            op,
+        });
+        byte_offset = byte_offset.saturating_add(byte_len.saturating_mul(usize::from(rep_u16)));
+    }
+    ops.into_boxed_slice()
 }
 
 /// Recursively flattens a sequence member (`GroupRef`, nested `Sequence`, or simple `Element`)

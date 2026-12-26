@@ -23,8 +23,6 @@ dfdl-core = { path = "../dfdl-core", default-features = false }
 dfdl-infoset = { path = "../dfdl-infoset", default-features = false }
 dfdl-io = { path = "../dfdl-io", default-features = false }
 dfdl-types = { path = "../dfdl-types", default-features = false }
-pest = { version = "2.7", default-features = false }
-pest_derive = { version = "2.7", default-features = false }
 
 [lints]
 workspace = true

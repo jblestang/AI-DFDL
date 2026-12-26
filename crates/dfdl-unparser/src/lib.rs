@@ -157,7 +157,7 @@ pub(crate) fn is_effective_text_simple(
 ///
 /// When unparsing a prefixed element whose prefix length is itself variable-width or
 /// requires byte alignment, the prefix module may probe at a non-byte-aligned bit
-/// offset; encountering `DFDLErrorCode::NotByteAligned` triggers a retry after aligning.
+/// offset; encountering `ProcessingKind::NotByteAligned` triggers a retry after aligning.
 ///
 /// # Arguments
 ///
@@ -165,8 +165,8 @@ pub(crate) fn is_effective_text_simple(
 ///
 /// # Returns
 ///
-/// `true` when `err.kind` is `SchemaDefinition` or `Unparse` and `err.code` is
-/// `Some(DFDLErrorCode::NotByteAligned)`.
+/// `true` when `err.kind` is `SchemaDefinition` or `Unparse` and `err.processing_kind()` is
+/// `Some(ProcessingKind::NotByteAligned)`.
 ///
 /// # Normative References
 ///
@@ -175,10 +175,10 @@ pub(crate) fn is_effective_text_simple(
 #[inline]
 pub(crate) fn is_nested_prefix_alignment_probe_err(err: &DFDLError) -> bool {
     matches!(
-        (err.kind, err.code),
+        (err.kind, err.processing_kind()),
         (
             DFDLErrorKind::SchemaDefinition | DFDLErrorKind::Unparse,
-            Some(dfdl_core::error::DFDLErrorCode::NotByteAligned)
+            Some(dfdl_core::error::ProcessingKind::NotByteAligned)
         )
     )
 }
@@ -1392,40 +1392,19 @@ impl<'a> UnparserEngine<'a> {
                 let mut ctx = self.try_make_expr_context_opt(ast.needs_full_current_path())?;
                 ctx.in_scope_namespaces = schema.term_origin_namespaces(term.id, bo_origin);
                 let val = dfdl_expression::eval_expr(ast, &mut ctx)?;
-                // Parse `"bigEndian"` or `"littleEndian"` from evaluated expression result.
-                let bo = dfdl_core::expr::properties::parse_byte_order(&alloc::format!("{}", val))?;
-                // DFDL §11.3: `bitOrder="leastSignificantBitFirst"` forbids `byteOrder="bigEndian"`.
-                if term.framing.bit_order
-                    == dfdl_core::io::traits::BitOrder::LeastSignificantBitFirst
-                    && bo == dfdl_core::io::traits::ByteOrder::BigEndian
-                {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::SchemaDefinition,
-                        "Runtime Schema Definition Error: byteOrder 'bigEndian' is not allowed when bitOrder is 'leastSignificantBitFirst'",
-                    ));
-                }
+                // Parse `"bigEndian"` or `"littleEndian"` and reject `bigEndian` under LSB-first.
+                let bo = dfdl_kernel::shared::framing::parse_dynamic_byte_order(
+                    &alloc::format!("{}", val),
+                    term.framing.bit_order,
+                )?;
                 self.dynamic_overrides.byte_order = Some(bo);
             }
         }
         // Step 3: Resolve dynamic encoding and re-encode `fillByte`.
         if let Some(dyn_encoding) = dyn_encoding_opt {
-            // Map canonical/IANA encoding name to `EncodingKind` (byteOrder ignored per GFD-R-P.240 §11).
-            let parsed_kind = dfdl_core::encoding::EncodingKind::parse_name(&dyn_encoding)
-                .map_err(|_| {
-                    let msg = alloc::format!(
-                        "Runtime Schema Definition Error: Unsupported encoding: {}",
-                        dyn_encoding
-                    );
-                    DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg)
-                })?;
-            // DFDL §11.1: Sub-byte encodings (e.g. 7-bit ASCII) must be static literals, not expressions.
-            if parsed_kind.is_sub_byte() {
-                let msg = alloc::format!(
-                    "Runtime Schema Definition Error: Only encodings with byte-sized code units can be computed via expressions. The encoding '{}' must be specified as a literal encoding name in the DFDL schema.",
-                    dyn_encoding
-                );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
-            }
+            // Map canonical/IANA encoding name to `EncodingKind` (rejecting sub-byte encodings).
+            let parsed_kind =
+                dfdl_kernel::shared::framing::parse_dynamic_encoding(&dyn_encoding)?;
             // Re-encode non-raw character `fillByte` in the dynamically selected encoding
             // and verify it maps to exactly one byte.
             if let Some(fb) = self
@@ -2540,7 +2519,7 @@ impl<'a> UnparserEngine<'a> {
                 DFDLErrorKind::Unparse,
                 "Unparse Error: Layer output requires byte-aligned stream position",
             )
-            .with_code(dfdl_core::error::DFDLErrorCode::NotByteAligned));
+            .with_processing_kind(dfdl_core::error::ProcessingKind::NotByteAligned));
         }
         // Emit transformed layer octets into the enclosing parent bitstream.
         self.writer.write_bytes(&buf)
@@ -2802,39 +2781,18 @@ impl<'a> UnparserEngine<'a> {
         {
             return Ok(());
         }
-        let vplan = self.require_validation_plan(term.id)?;
-        let has_rep = vplan.has_rep_type_mapping;
-        let check_facets = vplan.has_facet_constraints || vplan.string_as_xml;
-        let check_fixed = vplan.has_fixed_constraint;
-        // Skip facet checks if caller already validated logical facets prior to `repType` mapping.
-        let rep_ok = !require_no_rep_type || !has_rep;
-        if rep_ok && check_facets {
-            let dropped = self.schema.push_facet_validation_errors(
-                term,
-                val,
-                elem_name,
-                None,
-                &mut self.diagnostics.errors,
-            )?;
-            self.diagnostics.errors_dropped =
-                self.diagnostics.errors_dropped.saturating_add(dropped);
-        }
-        if check_fixed {
-            if let Some(st) = term.simple_type() {
-                if !self.schema.push_fixed_value_validation_error(
-                    term,
-                    val,
-                    st,
-                    elem_name,
-                    None,
-                    &mut self.diagnostics.errors,
-                ) {
-                    self.diagnostics.errors_dropped =
-                        self.diagnostics.errors_dropped.saturating_add(1);
-                }
-            }
-        }
-        Ok(())
+        let schema = self.schema;
+        let vplan = self.require_validation_plan(term.id)?.clone();
+        schema.validate_term_with_plan(
+            term,
+            &vplan,
+            val,
+            elem_name,
+            None,
+            require_no_rep_type,
+            &mut self.diagnostics.errors,
+            &mut self.diagnostics.errors_dropped,
+        )
     }
 
     /// Validates that the writer is on a byte boundary before switching `dfdl:bitOrder` to `target`.
@@ -3500,33 +3458,27 @@ impl<'a> UnparserEngine<'a> {
         let Some(raw) = prop_raw else {
             return Ok(());
         };
-        let ch_str = self.eval_escape_char_prop(raw, precompiled_ast, prop_key, allow_empty)?;
+        let is_eec = prop_key == "escapeEscapeCharacter";
+        let ch_str = match dfdl_kernel::shared::escape::resolve_cached_escape_char(
+            self.schema,
+            term,
+            is_eec,
+        ) {
+            Some(Some(s)) => s,
+            Some(None) => alloc::string::String::new(),
+            None => self.eval_escape_char_prop(raw, precompiled_ast, prop_key, allow_empty)?,
+        };
         let eff_enc = self.eff_encoding(term);
-        if let Some(ch) = ch_str.chars().next() {
-            let is_dyn = dfdl_core::expr::is_expression(raw);
-            for (delim, ic, delim_is_dynamic) in &self.active_delimiters {
-                if dfdl_kernel::shared::delimiters::delim_starts_with_char(delim, ch, *ic, &eff_enc)
-                {
-                    // Dynamic conflicts are runtime Unparse Errors; purely static conflicts are SDEs.
-                    let err_kind = if *delim_is_dynamic || is_dyn {
-                        DFDLErrorKind::Unparse
-                    } else {
-                        DFDLErrorKind::SchemaDefinition
-                    };
-                    let pfx = if err_kind == DFDLErrorKind::Unparse {
-                        "Unparse Error"
-                    } else {
-                        "Schema Definition Error"
-                    };
-                    let msg = alloc::format!(
-                        "{}: dfdl:terminator and dfdl:separator may not begin with the dfdl:{} '{}'",
-                        pfx, prop_key, ch_str
-                    );
-                    return Err(DFDLError::new(err_kind, &msg));
-                }
-            }
-        }
-        Ok(())
+        dfdl_kernel::shared::escape::check_escape_char_delim_conflict(
+            &ch_str,
+            prop_key,
+            dfdl_core::expr::is_expression(raw),
+            &eff_enc,
+            self.active_delimiters
+                .iter()
+                .map(|(delim, ic, is_dyn)| (delim.as_str(), *ic, *is_dyn)),
+            DFDLErrorKind::Unparse,
+        )
     }
 
     /// Evaluates `dfdl:outputValueCalc` for `term` if present, coercing and validating the result
@@ -3577,6 +3529,11 @@ impl<'a> UnparserEngine<'a> {
             ctx.in_scope_namespaces =
                 schema.term_origin_namespaces(term.id, ExprOrigin::OutputValueCalc);
             dfdl_expression::eval_compiled_expr(entry, &mut ctx, false)
+        } else if let Some(err_msg) = schema
+            .term_expr_entry(term.id, ExprOrigin::OutputValueCalc)
+            .and_then(|e| e.parse_error.as_deref())
+        {
+            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, err_msg));
         } else if let Some(ovc_raw) = term
             .extended_framing(schema)
             .and_then(|fe| fe.ovc_fallback_raw.as_deref())
@@ -3850,7 +3807,9 @@ impl<'a> UnparserEngine<'a> {
                 let msg_str = e.message.as_str();
                 let detail = msg_str.strip_prefix("Unparse Error: ").unwrap_or(msg_str);
                 // Preserve specialized diagnostic wording for negative signed-BCD values.
-                let msg = if e.code == Some(dfdl_core::error::DFDLErrorCode::BcdNegativeValue) {
+                let msg = if e.processing_kind()
+                    == Some(dfdl_core::error::ProcessingKind::BcdNegativeValue)
+                {
                     alloc::format!(
                         "Unparse Error: Signed {} ({} cannot be negative)",
                         detail,
@@ -4186,7 +4145,7 @@ impl<'a> UnparserEngine<'a> {
     /// When the effective encoding requires alignment (`mta_bits > 1`, typically 8 bits for
     /// byte-oriented encodings or 16/32 bits for UTF-16/UTF-32) and the writer is misaligned:
     /// - Under `AlignmentKind::Automatic`: pads with `fillByte` to the next `mta_bits` boundary.
-    /// - Under `AlignmentKind::Manual`: returns `DFDLErrorKind::Unparse` with `DFDLErrorCode::NotByteAligned`.
+    /// - Under `AlignmentKind::Manual`: returns `DFDLErrorKind::Unparse` with `ProcessingKind::NotByteAligned`.
     ///
     /// # Arguments
     ///
@@ -4220,7 +4179,7 @@ impl<'a> UnparserEngine<'a> {
                             current_pos.saturating_add(1)
                         ),
                     )
-                    .with_code(dfdl_core::error::DFDLErrorCode::NotByteAligned));
+                    .with_processing_kind(dfdl_core::error::ProcessingKind::NotByteAligned));
                 }
             }
         }

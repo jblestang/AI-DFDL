@@ -289,17 +289,37 @@ impl<'a> UnparserEngine<'a> {
             dfdl_sir::types::BinaryNumberRep::Packed => {
                 // Packed decimal requires at least 8 bits (1 digit + 1 sign nibble) and `0x00` high padding.
                 let digits = alloc::format!("{}", raw_val);
-                // Inherit `binaryPackedSignCodes` from the prefix descriptor or fall back to `term`.
-                let bytes = dfdl_core::util::encode_packed_decimal_with_signs(
-                    &digits,
-                    false,
-                    desc.binary_packed_sign_codes.as_deref().or_else(|| {
-                        self.schema
-                            .term_binary_format(term.id)
+                // Inherit `binaryPackedSignCodes` from the prefix descriptor, or reuse the
+                // parent term's pre-parsed SIR sign codes (defaulting to standard C/D/F/C).
+                let bytes = if desc.binary_packed_sign_codes.is_some() {
+                    dfdl_core::util::encode_packed_decimal_with_signs(
+                        &digits,
+                        false,
+                        desc.binary_packed_sign_codes.as_deref(),
+                        desc.is_signed,
+                    )?
+                } else {
+                    let bf = self.schema.term_binary_format(term.id);
+                    if bf.is_some_and(|b| b.parsed_packed_sign_codes.is_some())
+                        || bf
                             .and_then(|b| b.binary_packed_sign_codes.as_deref())
-                    }),
-                    desc.is_signed,
-                )?;
+                            .is_none()
+                    {
+                        dfdl_core::util::encode_packed_decimal_with_parsed_signs(
+                            &digits,
+                            false,
+                            bf.and_then(|b| b.parsed_packed_sign_codes),
+                            desc.is_signed,
+                        )?
+                    } else {
+                        dfdl_core::util::encode_packed_decimal_with_signs(
+                            &digits,
+                            false,
+                            bf.and_then(|b| b.binary_packed_sign_codes.as_deref()),
+                            desc.is_signed,
+                        )?
+                    }
+                };
                 self.write_nibble_packed_bytes(
                     &bytes,
                     &NibblePackedSpec {

@@ -1166,19 +1166,8 @@ fn measure_element_content_core(
                     if include_element_unused && term.framing.length_kind == LengthKind::Explicit {
                         if let Some(l) = unparser.resolve_explicit_length(term)? {
                             // Convert `dfdl:length` into bits according to the element's `lengthUnits`.
-                            let explicit_bits = match term.framing.length_units {
-                                // Bits require no unit scaling.
-                                LengthUnits::Bits => l,
-                                // Bytes scale by 8 bits per byte using saturating arithmetic.
-                                LengthUnits::Bytes => l.saturating_mul(8),
-                                // Characters scale by the fixed character width of the effective encoding.
-                                LengthUnits::Characters => {
-                                    let eff_enc_ref = unparser.eff_encoding_ref(term);
-                                    l.saturating_mul(dfdl_core::encoding::encoding_char_width_bits(
-                                        eff_enc_ref,
-                                    ))
-                                }
-                            };
+                            let eff_enc_ref = unparser.eff_encoding_ref(term);
+                            let explicit_bits = term.framing.length_units.to_bits(l, eff_enc_ref);
                             // Compute total child bits written so far and fill any remaining unused tail.
                             let written = unparser
                                 .writer

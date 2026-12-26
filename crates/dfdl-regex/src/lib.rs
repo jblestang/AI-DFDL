@@ -1631,4 +1631,74 @@ mod tests {
         assert!(re_s.is_match("\u{017F}"));
         assert!(re_s.is_match("xx\u{017F}yy"));
     }
+
+    /// Verifies anchored prefix matching consumes the full match length at offset 0.
+    #[test]
+    fn plain_pattern_consumes_whole_match() {
+        let re = DfdlRegex::new("[a-c]+").unwrap();
+        assert_eq!(re.match_prefix_len("abcd"), Some(3));
+        assert_eq!(re.match_prefix_len("xabc"), None);
+    }
+
+    /// Verifies reluctant quantification paired with positive lookahead stops before terminator.
+    #[test]
+    fn lazy_lookahead_stops_before_terminator() {
+        let re = DfdlRegex::new(".*?(?=END)").unwrap();
+        assert_eq!(re.match_prefix_len("abcENDxyz"), Some(3));
+        assert_eq!(re.match_prefix_len("ENDxyz"), Some(0));
+        assert_eq!(re.match_prefix_len("no terminator"), None);
+    }
+
+    /// Verifies positive lookahead containing end-of-input anchor `$`.
+    #[test]
+    fn lookahead_with_dollar_alternative() {
+        let re = DfdlRegex::new(r".*?[^\\](?=,|$)").unwrap();
+        assert_eq!(re.match_prefix_len("ab,cd"), Some(2));
+        assert_eq!(re.match_prefix_len("abcd"), Some(4));
+    }
+
+    /// Verifies top-level alternation mixing lookahead and fixed-length branches.
+    #[test]
+    fn top_level_alternation_with_lookahead_in_one_branch() {
+        let re = DfdlRegex::new("[^END]{0,9}(?=END)|.{10}").unwrap();
+        assert_eq!(re.match_prefix_len("abcEND"), Some(3));
+        assert_eq!(re.match_prefix_len("0123456789ab"), Some(10));
+    }
+
+    /// Verifies `(?= ` inside a character class or escaped `\(` is literal.
+    #[test]
+    fn lookahead_marker_inside_class_or_escape_is_literal() {
+        let re = DfdlRegex::new(r"[(?=]+\(").unwrap();
+        assert_eq!(re.match_prefix_len("(?=("), Some(4));
+    }
+
+    /// Verifies numbered and named capture groups preceding a lookahead.
+    #[test]
+    fn capture_groups_before_lookahead_do_not_shift_marker() {
+        let re = DfdlRegex::new(r"(\d)(\d)(?=\D+)").unwrap();
+        assert_eq!(re.match_prefix_len("12ab"), Some(2));
+        let re = DfdlRegex::new(r"(?<n>\d\d)(?=\D+)").unwrap();
+        assert_eq!(re.match_prefix_len("12ab"), Some(2));
+    }
+
+    /// Verifies DFDL 1.0 Section 19 lookarounds and Table 68 rejections.
+    #[test]
+    fn section19_lookaround_supported_and_table68_rejected() {
+        assert!(DfdlRegex::new("a(?!b)").unwrap().is_match("ac"));
+        assert!(!DfdlRegex::new("a(?!b)").unwrap().is_match("ab"));
+        assert!(DfdlRegex::new("(?<=a)b").unwrap().is_match("ab"));
+        assert!(!DfdlRegex::new("(?<=a)b").unwrap().is_match("cb"));
+        assert!(DfdlRegex::new(r"\U0010ffff").is_err());
+        assert!(DfdlRegex::new(r"\X").is_err());
+        assert!(DfdlRegex::new(r"(?#comment)").is_err());
+        assert!(DfdlRegex::new("(unbalanced").is_err());
+    }
+
+    /// Verifies `DfdlRegex::is_match` searches unanchored across the entire input string.
+    #[test]
+    fn is_match_is_unanchored() {
+        let re = DfdlRegex::new("b(?=c)").unwrap();
+        assert!(re.is_match("abc"));
+        assert!(!re.is_match("abd"));
+    }
 }

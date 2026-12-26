@@ -1208,6 +1208,15 @@ impl SemanticSchema {
         let missing = |msg: &'static str| {
             DFDLResult::<()>::Err(DFDLError::new_static(DFDLErrorKind::InternalInvariant, msg))
         };
+        let actual_has_pous = plan
+            .parse_ops
+            .iter()
+            .any(|op| matches!(op, ParseOp::PushPoU { .. }));
+        if plan.has_pous != actual_has_pous {
+            return missing(
+                "Internal SIR invariant error: LinearBytecodePlan has_pous disagrees with parse_ops",
+            );
+        }
         if plan.parse_eligible {
             let len = plan.parse_ops.len();
             if len == 0 || !matches!(plan.parse_ops.last(), Some(ParseOp::Halt)) {
@@ -1459,6 +1468,8 @@ impl SemanticSchema {
                             || tbl.entries.iter().any(|e| {
                                 self.semantic_term(e.branch_id).is_none()
                                     || (e.target_pc as usize) >= len
+                                    || e.first_qname_idx
+                                        .is_some_and(|qid| usize::from(qid) >= plan.qnames.len())
                             })
                         {
                             return missing(
@@ -1519,6 +1530,34 @@ impl SemanticSchema {
                     }
                     _ => {}
                 }
+            }
+        }
+        // Verify 16-byte `FusedAlignedOp` slices stay aligned 1:1 with `fixed_seq_name_ids`.
+        if plan.fixed_seq_fused_ops.len() != plan.fixed_seq_name_ids.len() {
+            return missing("Internal SIR invariant error: fixed_seq_fused_ops length mismatch");
+        }
+        for fused in plan.fixed_seq_fused_ops.iter() {
+            for op in fused.iter() {
+                if (op.name_id as usize) >= plan.qnames.len()
+                    || op.step_bytes
+                        != u32::from(op.byte_len).saturating_mul(u32::from(op.repeat_count))
+                {
+                    return missing(
+                        "Internal SIR invariant error: FusedAlignedOp invariant violated",
+                    );
+                }
+            }
+        }
+        // Verify `DirectFixedRootPlan` indices when present.
+        if let Some(dfr) = plan.direct_fixed_root {
+            if self.semantic_term(dfr.root_term_id).is_none()
+                || self.semantic_term(dfr.seq_term_id).is_none()
+                || usize::from(dfr.root_qname_idx) >= plan.qnames.len()
+                || usize::from(dfr.name_table_idx) >= plan.fixed_seq_name_ids.len()
+            {
+                return missing(
+                    "Internal SIR invariant error: DirectFixedRootPlan index out of bounds",
+                );
             }
         }
         Ok(())
@@ -1703,6 +1742,51 @@ mod tests {
         }
     }
 
+    #[test]
+    fn test_check_term_constraints_bounds_and_integrality() {
+        use dfdl_infoset::DfdlValue;
+        let t_u8 = simple_u8_term(NodeId(1), "u8");
+        assert_eq!(t_u8.check_constraints(&DfdlValue::Int(0)), Ok(true));
+        assert_eq!(t_u8.check_constraints(&DfdlValue::Int(255)), Ok(true));
+        assert_eq!(t_u8.check_constraints(&DfdlValue::Int(256)), Ok(false));
+        assert_eq!(t_u8.check_constraints(&DfdlValue::Int(-1)), Ok(false));
+
+        let mut t_int = simple_u8_term(NodeId(2), "i");
+        if let SemanticTermKind::SimpleElement {
+            ref mut simple_type,
+            ..
+        } = t_int.kind
+        {
+            *simple_type = DfdlSimpleType::Integer;
+        }
+        assert_eq!(
+            t_int.check_constraints(&DfdlValue::Decimal(String::from("42.00"))),
+            Ok(true)
+        );
+        assert_eq!(
+            t_int.check_constraints(&DfdlValue::Decimal(String::from("42.5"))),
+            Ok(false)
+        );
+
+        let mut t_nn = simple_u8_term(NodeId(3), "nn");
+        if let SemanticTermKind::SimpleElement {
+            ref mut simple_type,
+            ..
+        } = t_nn.kind
+        {
+            *simple_type = DfdlSimpleType::NonNegativeInteger;
+        }
+        assert_eq!(
+            t_nn.check_constraints(&DfdlValue::Decimal(String::from("-0.0"))),
+            Ok(true)
+        );
+        assert_eq!(
+            t_nn.check_constraints(&DfdlValue::Decimal(String::from("-1.0"))),
+            Ok(false)
+        );
+        assert_eq!(t_nn.check_constraints(&DfdlValue::Int(-5)), Ok(false));
+    }
+
     fn minimal_valid_parts() -> SemanticSchemaParts {
         SemanticSchemaParts {
             root_element_id: NodeId(0),
@@ -1776,6 +1860,7 @@ mod tests {
             bound_op: None,
             deps: ExprDependencies::default(),
             parsed: true,
+            parse_error: None,
             ns_env: None,
             source_line: None,
         });
@@ -1791,6 +1876,7 @@ mod tests {
             bound_op: Some(BoundExprOp::Literal(dfdl_infoset::DfdlValue::Int(1))),
             deps: ExprDependencies::default(),
             parsed: false,
+            parse_error: None,
             ns_env: None,
             source_line: None,
         });
@@ -1812,6 +1898,7 @@ mod tests {
             }),
             deps: ExprDependencies::default(),
             parsed: true,
+            parse_error: None,
             ns_env: None,
             source_line: None,
         });
@@ -1833,6 +1920,7 @@ mod tests {
             }),
             deps: ExprDependencies::default(),
             parsed: true,
+            parse_error: None,
             ns_env: None,
             source_line: None,
         });
@@ -1850,6 +1938,7 @@ mod tests {
             bound_op: Some(BoundExprOp::VarSlotLoad(VarSlot(999))),
             deps: ExprDependencies::default(),
             parsed: true,
+            parse_error: None,
             ns_env: None,
             source_line: None,
         });
@@ -1869,6 +1958,7 @@ mod tests {
                 ..ExprDependencies::default()
             },
             parsed: true,
+            parse_error: None,
             ns_env: None,
             source_line: None,
         });
@@ -1892,6 +1982,7 @@ mod tests {
                 ..ExprDependencies::default()
             },
             parsed: true,
+            parse_error: None,
             ns_env: None,
             source_line: None,
         });
@@ -1933,6 +2024,7 @@ mod tests {
             bound_op: None,
             deps: ExprDependencies::default(),
             parsed: true,
+            parse_error: None,
             ns_env: None,
             source_line: None,
         });
@@ -2034,6 +2126,7 @@ mod tests {
                         has_array_steps: false,
                         all_bcd_strict_compiled: true,
                         steps: vec![step],
+                        aligned_ops: Box::new([]),
                     }),
                     fixed_binary_ineligibility: None,
                 }),

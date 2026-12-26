@@ -41,6 +41,8 @@ pub mod format;
 /// ICU DecimalFormat pattern compilation helpers, affix/padding logic, grouping validation,
 /// virtual decimal/scaling (`V`/`P`), and parse-time text number normalization.
 pub mod pattern;
+/// Pest-based ICU `textNumberPattern` compiler, validator, and diagnostics.
+pub mod pattern_compile;
 /// EBCDIC and ASCII zoned decimal overpunch encoding, decoding, and validation.
 pub mod zoned;
 
@@ -58,6 +60,11 @@ pub use pattern::{
     resolve_pattern_affixes_and_sign_compiled, scale_decimal_str_pow10, split_exponent_parts,
     trim_pad_directional, validate_and_clean_integer_grouping, validate_and_clean_v_grouping,
     NormalizeTextNumberOpts, PatternPadPos,
+};
+// Re-export Pest-based number pattern compiler and validators.
+pub use pattern_compile::{
+    compile_and_validate_number_pattern, compile_zoned_pattern_optional,
+    compute_dual_grouping_sizes, parse_number_pattern_lenient, validate_zoned_pattern,
 };
 // Test-only uncompiled pattern helpers that parse `textNumberPattern` on demand.
 #[cfg(any(test, feature = "test-helpers"))]

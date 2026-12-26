@@ -42,7 +42,7 @@ use crate::element::coercion::{
 use crate::{ParserEngine, ValidationMode};
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::infoset::events::InfosetEvent;
-use dfdl_core::infoset::InfosetBuilder;
+use dfdl_core::infoset::{InfosetBuilder, InfosetBuilderQueryExt};
 use dfdl_sir::semantic::{ExprOrigin, SemanticTerm, SemanticTermKind};
 
 impl<'a> ParserEngine<'a> {
@@ -96,12 +96,14 @@ impl<'a> ParserEngine<'a> {
         is_hidden: bool,
     ) -> DFDLResult<bool> {
         // Prefer the precompiled SIR AST; fall back to parsing raw framing text when lowering deferred it.
-        let ivc_ast_opt = if let Some(sir_ast) = self
+        let ivc_entry = self
             .schema
-            .term_expr_ast(term.id, ExprOrigin::InputValueCalc)
-        {
+            .term_expr_entry(term.id, ExprOrigin::InputValueCalc);
+        let ivc_ast_opt = if let Some(sir_ast) = ivc_entry.and_then(|e| e.ast.as_ref()) {
             // Borrow the compiled AST directly from Schema IR without cloning.
             Some(alloc::borrow::Cow::Borrowed(sir_ast))
+        } else if let Some(err_msg) = ivc_entry.and_then(|e| e.parse_error.as_deref()) {
+            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, err_msg));
         } else if let Some(raw_ivc) = term
             .extended_framing(self.schema)
             .and_then(|e| e.ivc_fallback_raw.as_deref())
@@ -168,32 +170,35 @@ impl<'a> ParserEngine<'a> {
                     // as backtrackable Parse Processing Errors (§9.3.1, §23.5.3).
                     let is_infoset_rsde = e.kind == DFDLErrorKind::ExpressionError
                         && matches!(
-                            e.code,
+                            e.subtype(),
                             Some(
-                                dfdl_core::error::DFDLErrorCode::MissingNode
-                                    | dfdl_core::error::DFDLErrorCode::ArrayIndexOutOfRange
-                                    | dfdl_core::error::DFDLErrorCode::NodeHasNoValue
-                                    | dfdl_core::error::DFDLErrorCode::NotSimpleValue
-                                    | dfdl_core::error::DFDLErrorCode::CircularReference
+                                dfdl_core::error::DFDLErrorSubtype::Processing(
+                                    dfdl_core::error::ProcessingKind::MissingNode
+                                        | dfdl_core::error::ProcessingKind::ArrayIndexOutOfRange
+                                        | dfdl_core::error::ProcessingKind::NodeHasNoValue
+                                        | dfdl_core::error::ProcessingKind::NotSimpleValue
+                                ) | dfdl_core::error::DFDLErrorSubtype::Sde(
+                                    dfdl_core::error::SdeKind::CircularReference
+                                )
                             )
                         );
                     // Promote `SchemaDefinition` and infoset RSDEs to fatal `SchemaDefinition` with
                     // element context, avoiding duplicate "Schema Definition Error" prefixes.
                     if e.kind == DFDLErrorKind::SchemaDefinition || is_infoset_rsde {
-                        if with_elem.starts_with("Schema Definition Error")
+                        let msg = if with_elem.starts_with("Schema Definition Error")
                             || with_elem.starts_with("Runtime Schema Definition Error")
                         {
-                            DFDLError::new(DFDLErrorKind::SchemaDefinition, &with_elem)
-                                .with_element_context()
+                            with_elem
                         } else {
-                            let msg = alloc::format!("Schema Definition Error: {}", with_elem);
-                            DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg)
-                                .with_element_context()
-                        }
+                            alloc::format!("Schema Definition Error: {}", with_elem)
+                        };
+                        e.with_kind_and_message(DFDLErrorKind::SchemaDefinition, msg)
+                            .with_element_context()
+                            .with_runtime_sde()
                     } else {
                         // Non-RSDE expression errors (e.g., arithmetic/cast failures) remain
                         // backtrackable `Parse` errors for enclosing points of uncertainty.
-                        DFDLError::new(DFDLErrorKind::Parse, &with_elem)
+                        e.with_kind_and_message(DFDLErrorKind::Parse, with_elem)
                     }
                 })?;
                 // Validate and coerce the expression result into the target element's simple type.
@@ -228,39 +233,18 @@ impl<'a> ParserEngine<'a> {
                 // Run XSD facet and `fixed` value checks when validation is enabled (`Limited` or `Full`).
                 // Validation errors are recorded non-fatally in `self.validation_errors`.
                 if self.validation_mode != ValidationMode::Off {
-                    let vplan = self.require_validation_plan(term.id)?;
-                    let check_facets = vplan.has_facet_constraints || vplan.string_as_xml;
-                    let check_fixed = vplan.has_fixed_constraint;
-                    if check_facets {
-                        // Pass `None` as byte position because IVC elements consume no wire bytes.
-                        let dropped = self.schema.push_facet_validation_errors(
-                            term,
-                            &value,
-                            &term.name,
-                            None,
-                            &mut self.diagnostics.errors,
-                        )?;
-                        // Track any diagnostics dropped if the validation vector hit capacity.
-                        self.diagnostics.errors_dropped =
-                            self.diagnostics.errors_dropped.saturating_add(dropped);
-                    }
-                    if check_fixed {
-                        if let Some(st) = term.simple_type() {
-                            // `push_fixed_value_validation_error` returns `false` if the bounded
-                            // validation error list could not accept the diagnostic.
-                            if !self.schema.push_fixed_value_validation_error(
-                                term,
-                                &value,
-                                st,
-                                &term.name,
-                                None,
-                                &mut self.diagnostics.errors,
-                            ) {
-                                self.diagnostics.errors_dropped =
-                                    self.diagnostics.errors_dropped.saturating_add(1);
-                            }
-                        }
-                    }
+                    let schema = self.schema;
+                    let vplan = self.require_validation_plan(term.id)?.clone();
+                    schema.validate_term_with_plan(
+                        term,
+                        &vplan,
+                        &value,
+                        &term.name,
+                        None,
+                        false,
+                        &mut self.diagnostics.errors,
+                        &mut self.diagnostics.errors_dropped,
+                    )?;
                 }
                 // Emit the calculated simple value into the infoset stream with resolved visibility.
                 builder.push_event_with_hidden(

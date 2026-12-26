@@ -221,42 +221,9 @@ impl<'a> ParserEngine<'a> {
     /// # Normative References
     ///
     /// - [DFDL 1.0 §13.15](https://daffodil.apache.org/docs/dfdl/#_Toc62570179) (Nil Properties and Complex Element Restrictions)
+    #[inline]
     fn validate_nil_config(term: &SemanticTerm, nil_plan: &NilPlan) -> DFDLResult<()> {
-        // Complex nillable elements have no simple lexical representation; DFDL restricts them
-        // exclusively to `nilKind="literalValue"` and `nilValue="%ES;"`.
-        if term.complex_child_id().is_some() {
-            // Complex types cannot match typed logical values or repeated literal characters.
-            if nil_plan.nil_kind != NilKind::LiteralValue {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
-                    &alloc::format!(
-                        "Schema Definition Error: Complex nillable element '{}' only supports nilKind='literalValue'",
-                        term.name.local_name
-                    ),
-                ));
-            }
-            // Only `%ES;` (empty representation) is permitted as the nil value for complex elements.
-            if let Some(nv) = nil_plan.nil_value.as_deref() {
-                if nv.trim() != "%ES;" {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
-                        &alloc::format!(
-                            "Schema Definition Error: Complex nillable element '{}' only supports nilValue='%ES;', found '{}'",
-                            term.name.local_name,
-                            nv
-                        ),
-                    ));
-                }
-            }
-        }
-        // `nilKind="literalCharacter"` requires each whitespace-separated alternative to
-        // represent a single character or raw-byte entity (no multi-char tokens or `%ES;`).
-        if nil_plan.nil_kind == NilKind::LiteralCharacter {
-            if let Some(nil_raw) = nil_plan.nil_value.as_deref() {
-                dfdl_core::expr::properties::validate_literal_character_nil_value(nil_raw)?;
-            }
-        }
-        Ok(())
+        dfdl_kernel::shared::coercion::validate_nil_config(term, nil_plan)
     }
 
     /// Matches `dfdl:nilKind="logicalValue"` by decoding the element with its normal
@@ -613,8 +580,19 @@ impl<'a> ParserEngine<'a> {
         // P0-14 / DFDL §6.3.1.3 & §13.15: Match raw-byte `%#rXX;` nilValue
         // alternatives at byte level before text decoding / malformed checks.
         // Skipped for sub-byte encodings because `read_nil_text_sub_byte` emits UTF-8 bytes.
+        // Reuse pre-tokenized static nil alternatives from SIR when available.
+        let pretokenized = term
+            .nil_plan(self.schema)
+            .map(|np| np.static_nil_tokens.as_ref())
+            .filter(|toks| !toks.is_empty() && toks.len() == alternatives.len());
         let mut nil_matched = char_bits.is_none()
-            && self.match_nil_raw_byte_alternatives(term, nil_kind, alternatives, &text_bytes);
+            && self.match_nil_raw_byte_alternatives(
+                term,
+                nil_kind,
+                alternatives,
+                pretokenized,
+                &text_bytes,
+            );
 
         // If no raw-byte alternative matched, decode `text_bytes` and evaluate text/entity
         // alternatives (also checking `encodingErrorPolicy="error"` for malformed sequences).
@@ -1232,22 +1210,46 @@ impl<'a> ParserEngine<'a> {
         term: &SemanticTerm,
         nil_kind: NilKind,
         alternatives: &[String],
+        pretokenized: Option<&[alloc::boxed::Box<[DelimToken]>]>,
         text_bytes: &[u8],
     ) -> bool {
         let raw_eff_enc = self.eff_encoding_sir(term);
         let (raw_pad_str, raw_trim_kind) = self.nil_pad_char_and_trim(term);
-        // Convert the active pad character (raw-byte entity or text character) to bytes
+        let pad_decoded = term.simple_type().and_then(|st| {
+            TextFormatPlan::decoded_pad_char_for_simple_type(
+                term.text_format(self.schema),
+                term.calendar_plan(self.schema),
+                st,
+            )
+        });
+        // Convert the active pad character (pre-decoded raw byte or text character) to bytes
         // in `raw_eff_enc` so `LiteralValue` trimming operates consistently at byte level.
-        let raw_pad_bytes =
-            if let Some(rb) = dfdl_core::expr::properties::parse_raw_byte_entity(raw_pad_str) {
-                alloc::vec![rb]
+        let raw_pad_bytes = match pad_decoded {
+            Some(dfdl_sir::semantic::DecodedPadChar::RawByte(rb)) => alloc::vec![rb],
+            Some(dfdl_sir::semantic::DecodedPadChar::Char(ch)) => {
+                let mut buf = [0u8; 4];
+                dfdl_core::encoding::encode_text_string(ch.encode_utf8(&mut buf), raw_eff_enc)
+            }
+            None => {
+                if let Some(rb) = dfdl_core::expr::properties::parse_raw_byte_entity(raw_pad_str) {
+                    alloc::vec![rb]
+                } else {
+                    dfdl_core::encoding::encode_text_string(raw_pad_str, raw_eff_enc)
+                }
+            }
+        };
+        for (idx, alt) in alternatives.iter().enumerate() {
+            // Reuse pre-parsed SIR `static_nil_tokens` for static literals; parse dynamically only
+            // for runtime `{ expr }` nilValue alternatives.
+            let owned_tokens;
+            let tokens: &[DelimToken] = if let Some(pre) = pretokenized.and_then(|s| s.get(idx)) {
+                pre.as_ref()
             } else {
-                dfdl_core::encoding::encode_text_string(raw_pad_str, raw_eff_enc)
-            };
-        for alt in alternatives {
-            // Tokenize each nil alternative; skip unparseable delimiter tokens.
-            let Ok(tokens) = parse_single_delim_tokens(alt.as_str()) else {
-                continue;
+                let Ok(parsed) = parse_single_delim_tokens(alt.as_str()) else {
+                    continue;
+                };
+                owned_tokens = parsed;
+                owned_tokens.as_slice()
             };
             // Alternatives without `%#rXX;` are handled by `match_nil_decoded_text_alternatives`.
             if !tokens.iter().any(|t| matches!(t, DelimToken::RawByte(_))) {
@@ -1257,7 +1259,7 @@ impl<'a> ParserEngine<'a> {
                 // `LiteralCharacter` matches when `text_bytes` is non-empty and every byte
                 // equals the single `%#rXX;` byte (without prior pad trimming).
                 matches!(
-                    tokens.as_slice(),
+                    tokens,
                     [DelimToken::RawByte(raw_b)]
                         if !text_bytes.is_empty() && text_bytes.iter().all(|&b| b == *raw_b)
                 )
@@ -1296,7 +1298,7 @@ impl<'a> ParserEngine<'a> {
                 ParserEngine::match_single_delim_tokens_on(
                     &mut tmp_reader,
                     &raw_eff_enc,
-                    &tokens,
+                    tokens,
                     term.framing.ignore_case,
                 )
                 .is_ok()
@@ -1373,7 +1375,16 @@ impl<'a> ParserEngine<'a> {
             sub_byte_malformed,
         } = opts;
         let (pad_char_str, eff_nil_trim) = self.nil_pad_char_and_trim(term);
-        let pad_raw_byte = dfdl_core::expr::properties::parse_raw_byte_entity(pad_char_str);
+        let pad_raw_byte = match term.simple_type().and_then(|st| {
+            TextFormatPlan::decoded_pad_char_for_simple_type(
+                term.text_format(self.schema),
+                term.calendar_plan(self.schema),
+                st,
+            )
+        }) {
+            Some(d) => d.raw_byte(),
+            None => dfdl_core::expr::properties::parse_raw_byte_entity(pad_char_str),
+        };
         // Sub-byte encodings were already decoded to UTF-8 in `read_nil_text_sub_byte`.
         let (raw_dec_res, raw_malformed) = if self.eff_encoding_char_bits_sir(term).is_some() {
             (

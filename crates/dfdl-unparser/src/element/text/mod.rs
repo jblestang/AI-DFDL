@@ -269,37 +269,82 @@ impl<'a> UnparserEngine<'a> {
                 // Static string literals serve as fallbacks when no SIR expression exists.
                 let static_true = tf_opt.and_then(|t| t.text_boolean_true_rep.as_deref());
                 let static_false = tf_opt.and_then(|t| t.text_boolean_false_rep.as_deref());
-                // Evaluate DFDL expression-valued boolean reps if present in the SIR; both may
-                // return `None` if neither static nor dynamic properties were set.
-                let true_raw = self
-                    .eval_sir_string_prop_opt(term, "textBooleanTrueRep", static_true)?
-                    .map(alloc::borrow::Cow::into_owned);
-                let false_raw = self
-                    .eval_sir_string_prop_opt(term, "textBooleanFalseRep", static_false)?
-                    .map(alloc::borrow::Cow::into_owned);
+                let has_dyn_true = self
+                    .schema
+                    .term_expr_ast(
+                        term.id,
+                        dfdl_sir::semantic::ExprOrigin::DynamicProperty("textBooleanTrueRep"),
+                    )
+                    .is_some();
+                let has_dyn_false = self
+                    .schema
+                    .term_expr_ast(
+                        term.id,
+                        dfdl_sir::semantic::ExprOrigin::DynamicProperty("textBooleanFalseRep"),
+                    )
+                    .is_some();
                 let enc = self.eff_encoding(term);
-                // Decode DFDL entity lists (e.g. `%SP;`, `%NL;`) and validate boolean tokens.
-                // Equal-length enforcement triggers when fixed-length/unpadded framing requires
-                // `true` and `false` representations to share identical widths in `lengthUnits`.
-                let (true_tokens, false_tokens) =
-                    dfdl_core::expr::properties::entities::validate_and_decode_text_boolean_reps(
-                        true_raw.as_deref(),
-                        false_raw.as_deref(),
-                        term.framing.ignore_case,
-                        dfdl_sir::semantic::text_boolean_requires_equal_length_from_framing(
-                            &term.framing,
-                        ),
-                        term.framing.length_units == LengthUnits::Characters,
-                        &enc,
-                    )?;
-                // Per DFDL §13.9, unparsing selects the first token in the whitespace-separated rep list;
-                // `unwrap_or_default` guards against an empty decoded vector.
-                let chosen = if *b {
-                    true_tokens.into_iter().next().unwrap_or_default()
+                let req_eq =
+                    dfdl_sir::semantic::text_boolean_requires_equal_length_from_framing(
+                        &term.framing,
+                    );
+                let len_chars = term.framing.length_units == LengthUnits::Characters;
+                // Fast path: reuse pre-validated SIR boolean rep tokens when static & matching.
+                if !has_dyn_true && !has_dyn_false {
+                    if let Some(pre) = tf_opt
+                        .and_then(|t| t.compiled_extras.as_deref())
+                        .and_then(|e| e.static_boolean_reps.as_ref())
+                        .filter(|p| {
+                            p.matches_context(term.framing.ignore_case, req_eq, len_chars, enc)
+                        })
+                    {
+                        let chosen = if *b {
+                            pre.true_tokens.first().map(alloc::boxed::Box::as_ref)
+                        } else {
+                            pre.false_tokens.first().map(alloc::boxed::Box::as_ref)
+                        }
+                        .unwrap_or("");
+                        alloc::borrow::Cow::Borrowed(chosen)
+                    } else {
+                        let (true_tokens, false_tokens) =
+                            dfdl_core::expr::properties::entities::validate_and_decode_text_boolean_reps(
+                                static_true,
+                                static_false,
+                                term.framing.ignore_case,
+                                req_eq,
+                                len_chars,
+                                &enc,
+                            )?;
+                        let chosen = if *b {
+                            true_tokens.into_iter().next().unwrap_or_default()
+                        } else {
+                            false_tokens.into_iter().next().unwrap_or_default()
+                        };
+                        alloc::borrow::Cow::Owned(chosen)
+                    }
                 } else {
-                    false_tokens.into_iter().next().unwrap_or_default()
-                };
-                alloc::borrow::Cow::Owned(chosen)
+                    let true_raw = self
+                        .eval_sir_string_prop_opt(term, "textBooleanTrueRep", static_true)?
+                        .map(alloc::borrow::Cow::into_owned);
+                    let false_raw = self
+                        .eval_sir_string_prop_opt(term, "textBooleanFalseRep", static_false)?
+                        .map(alloc::borrow::Cow::into_owned);
+                    let (true_tokens, false_tokens) =
+                        dfdl_core::expr::properties::entities::validate_and_decode_text_boolean_reps(
+                            true_raw.as_deref(),
+                            false_raw.as_deref(),
+                            term.framing.ignore_case,
+                            req_eq,
+                            len_chars,
+                            &enc,
+                        )?;
+                    let chosen = if *b {
+                        true_tokens.into_iter().next().unwrap_or_default()
+                    } else {
+                        false_tokens.into_iter().next().unwrap_or_default()
+                    };
+                    alloc::borrow::Cow::Owned(chosen)
+                }
             }
             // DFDL §13.6: Non-decimal `textStandardBase` (2, 8, 16) is restricted to integer types
             // (and integral decimals); floating-point types are a Schema Definition Error.
@@ -314,7 +359,8 @@ impl<'a> UnparserEngine<'a> {
                         "Schema Definition Error: dfdl:textStandardBase=\"{}\" is not allowed for floating-point values",
                         text_standard_base
                     ),
-                ));
+                )
+                .with_sde_kind(dfdl_core::SdeKind::IncompatiblePropertyForType));
             }
             // Non-decimal integer radix conversion (base 2, 8, or 16) when `textNumberRep != "zoned"`.
             // Handles typed integers, `Decimal` (which may hold large integers or `.0*` suffixes),
@@ -444,28 +490,30 @@ impl<'a> UnparserEngine<'a> {
                 let zero_rep_opt = if text_number_rep != TextNumberRep::Zoned
                     && dfdl_kernel::shared::numbers::is_numeric_zero(val)
                 {
-                    // Take only the first non-empty token from `textStandardZeroRep` (DFDL §13.6.1).
-                    let zero_tok_opt = if let Some(first) = tf_opt
+                    if let Some(pre_first) = tf_opt
+                        .and_then(|t| t.compiled_extras.as_deref())
+                        .and_then(|e| e.static_zero_first_alt.as_deref())
+                    {
+                        Some(alloc::borrow::Cow::Borrowed(pre_first))
+                    } else if let Some(first) = tf_opt
                         .and_then(|t| t.text_standard_zero_rep.as_deref())
                         .and_then(|raw_zero| raw_zero.split_whitespace().next())
                         .filter(|s| !s.is_empty())
                     {
                         // Expand DFDL character/newline entities (e.g. `%NL;`, `%SP;`) using `outputNewLine`.
                         let nl = self.resolve_output_new_line(term)?;
-                        Some(
-                            crate::framing::decode_unparse_delimiter(first, &nl)
-                                .into_owned(),
-                        )
+                        Some(alloc::borrow::Cow::Owned(
+                            crate::framing::decode_unparse_delimiter(first, &nl).into_owned(),
+                        ))
                     } else {
                         None
-                    };
-                    zero_tok_opt
+                    }
                 } else {
                     None
                 };
                 if let Some(z) = zero_rep_opt {
                     // Emit decoded `textStandardZeroRep` token verbatim, bypassing pattern formatting.
-                    alloc::borrow::Cow::Owned(z)
+                    z
                 } else if text_number_rep == TextNumberRep::Zoned {
                     // DFDL §13.7: Zoned decimal text representation (overpunched sign nibble).
                     // Prefer the schema-declared `simple_type` over the runtime `DfdlValue` variant.
@@ -655,19 +703,31 @@ impl<'a> UnparserEngine<'a> {
                     // DFDL §13.6.1: Enforce mutual distinctness among runtime-resolved decimal,
                     // grouping, and exponent separators. The `*_explicit` flags ensure inherited
                     // defaults do not spuriously conflict unless explicitly set on the term.
-                    dfdl_sir::semantic::validate_runtime_text_standard_distinctness_for_term(
-                        self.schema,
-                        term,
-                        (!dec.is_empty()).then_some((
-                            dec.as_str(),
-                            tf_opt.is_some_and(|t| t.text_standard_decimal_separator_explicit),
-                        )),
-                        (!grp.is_empty()).then_some((
-                            grp.as_str(),
-                            tf_opt.is_some_and(|t| t.text_standard_grouping_separator_explicit),
-                        )),
-                        exp.as_deref(),
-                    )?;
+                    // Skip runtime distinctness check when separators are all static and pre-validated
+                    // (or `tf_opt` is `None`, representing default `"."` / `","` / `"E"`).
+                    let distinct_prevalidated = !dec_is_dyn
+                        && !grp_is_dyn
+                        && !exp_is_dyn
+                        && tf_opt.is_none_or(|t| {
+                            t.compiled_extras
+                                .as_deref()
+                                .is_some_and(|e| e.static_text_standard_distinct_ok)
+                        });
+                    if !distinct_prevalidated {
+                        dfdl_sir::semantic::validate_runtime_text_standard_distinctness_for_term(
+                            self.schema,
+                            term,
+                            (!dec.is_empty()).then_some((
+                                dec.as_str(),
+                                tf_opt.is_some_and(|t| t.text_standard_decimal_separator_explicit),
+                            )),
+                            (!grp.is_empty()).then_some((
+                                grp.as_str(),
+                                tf_opt.is_some_and(|t| t.text_standard_grouping_separator_explicit),
+                            )),
+                            exp.as_deref(),
+                        )?;
+                    }
                     // Unparsing emits only the first candidate character of `textStandardDecimalSeparator`.
                     let dec_first = dfdl_kernel::shared::numbers::first_decimal_sep(&dec);
                     // Apply `textNumberPattern` (or precompiled plan) with rounding and separators.
@@ -707,6 +767,13 @@ impl<'a> UnparserEngine<'a> {
                 if let Some(pat) = cal_opt.and_then(|c| c.pattern_raw.as_deref()).filter(|p| !p.is_empty()) {
                     // Resolve and validate optional dynamic `calendarLanguage` (BCP-47 tag);
                     // falls back to static `CalendarPlan::language` if no SIR expression exists.
+                    let has_dyn_lang = self
+                        .schema
+                        .term_expr_ast(
+                            term.id,
+                            dfdl_sir::semantic::ExprOrigin::DynamicProperty("calendarLanguage"),
+                        )
+                        .is_some();
                     let lang = match self
                         .eval_sir_string_prop_opt(
                             term,
@@ -716,8 +783,10 @@ impl<'a> UnparserEngine<'a> {
                         .map(alloc::borrow::Cow::into_owned)
                     {
                         Some(s) => {
-                            // Reject malformed BCP-47 language tags before formatting month/day names.
-                            dfdl_kernel::shared::calendar::validate_calendar_language_syntax(&s)?;
+                            if has_dyn_lang || !cal_opt.is_some_and(|c| c.language_valid) {
+                                // Reject malformed BCP-47 language tags before formatting month/day names.
+                                dfdl_kernel::shared::calendar::validate_calendar_language_syntax(&s)?;
+                            }
                             Some(s)
                         }
                         None => None,

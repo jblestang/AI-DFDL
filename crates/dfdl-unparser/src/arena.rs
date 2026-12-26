@@ -91,7 +91,7 @@ use dfdl_core::infoset::{
 };
 use dfdl_core::io::bitstream::BitWriter;
 use dfdl_core::io::traits::ByteSink;
-use dfdl_core::io::{BitOrder, ByteOrder};
+use dfdl_core::io::BitOrder;
 use dfdl_core::kernel::ValidationMode;
 use dfdl_core::types::QName;
 use dfdl_kernel::shared::binary_scalar::extract_bool_reps;
@@ -104,9 +104,9 @@ use dfdl_sir::semantic::arena_eligibility::{
     decode_single_ascii_pad_byte, extract_ovc_count_sibling_local, static_ascii_initiator,
 };
 use dfdl_sir::semantic::{
-    ChoiceUnparseMatch, ContentBoundary, ExprOrigin, FixedBinaryScalarCodec,
-    FixedBinarySequencePlan, OccurrencePlan, PhysicalCodecPlan, RuntimeValue, SemanticSchema,
-    SemanticTerm, SemanticTermKind,
+    AlignedScalarOp, ChoiceUnparseMatch, ContentBoundary, ExprOrigin, FixedBinaryScalarCodec,
+    FixedBinarySequencePlan, FusedAlignedOp, OccurrencePlan, PhysicalCodecPlan, RuntimeValue,
+    SemanticSchema, SemanticTerm, SemanticTermKind,
 };
 use dfdl_sir::types::{BinaryCalendarRep, NodeId, OccursCountKind, TextJustification, TextPadKind};
 
@@ -125,6 +125,8 @@ use dfdl_sir::types::{BinaryCalendarRep, NodeId, OccursCountKind, TextJustificat
 pub(super) struct ArenaChildCursor {
     /// Next unconsumed child index within the parent node, or `ARENA_NONE` at tail.
     pub(super) next_id: u32,
+    /// Exclusive upper index bound when parent has `FLAG_CHILDREN_CONTIGUOUS` set, else `0`.
+    pub(super) contiguous_end: u32,
 }
 
 impl ArenaChildCursor {
@@ -143,8 +145,23 @@ impl ArenaChildCursor {
     #[inline]
     pub(super) fn of_parent(arena: &InfosetArena, parent_id: ArenaNodeId) -> Self {
         // Empty complex elements and invalid IDs both yield the `ARENA_NONE` sentinel.
-        let first = arena.node(parent_id).map_or(ARENA_NONE, |n| n.first_child);
-        Self { next_id: first }
+        match arena.node(parent_id) {
+            Some(n) if n.first_child != ARENA_NONE => {
+                let contiguous_end = if n.children_contiguous() {
+                    n.first_child.saturating_add(n.child_count)
+                } else {
+                    0
+                };
+                Self {
+                    next_id: n.first_child,
+                    contiguous_end,
+                }
+            }
+            _ => Self {
+                next_id: ARENA_NONE,
+                contiguous_end: 0,
+            },
+        }
     }
 
     /// Borrows the current unconsumed child node without advancing the cursor.
@@ -331,44 +348,53 @@ fn arena_value_fits_codec(
         FixedBinaryScalarCodec::Int {
             simple_type, bits, ..
         } => {
-            // Compute exact signed two's-complement range in `i128` to avoid shift overflow at 64 bits.
-            let fits_signed = |v: i128| -> bool {
-                // Any `i8`..`i64` fits unconditionally when wire width is 64 bits or more.
-                if bits >= 64 {
-                    return true;
-                }
-                // Half-range `2^(bits - 1)` defines `[ -half, half - 1 ]`.
-                let half = 1i128
-                    .checked_shl(u32::from(bits.saturating_sub(1)))
-                    .unwrap_or(i128::MAX);
-                let min = 0i128.saturating_sub(half);
-                let max = half.saturating_sub(1);
-                v >= min && v <= max
-            };
-            // Compute exact unsigned range `[0, 2^bits - 1]` for bit widths below 64.
-            let fits_unsigned = |v: u64| -> bool {
-                // Any `u8`..`u64` fits unconditionally when wire width is 64 bits or more.
-                if bits >= 64 {
-                    return true;
-                }
-                v <= (1u64 << u32::from(bits)).saturating_sub(1)
-            };
+            let w = usize::from(bits);
             // Require exact `DfdlSimpleType` to `ArenaValue` variant alignment.
             match (simple_type, val) {
-                (DfdlSimpleType::Byte, ArenaValue::Byte(v)) => fits_signed(i128::from(v)),
-                (DfdlSimpleType::Short, ArenaValue::Short(v)) => fits_signed(i128::from(v)),
-                (DfdlSimpleType::Int, ArenaValue::Int(v)) => fits_signed(i128::from(v)),
-                (DfdlSimpleType::Long, ArenaValue::Long(v)) => fits_signed(i128::from(v)),
+                (DfdlSimpleType::Byte, ArenaValue::Byte(v)) => {
+                    dfdl_kernel::shared::binary_scalar::signed_int_fits_bits(
+                        i128::from(v),
+                        w,
+                        false,
+                        false,
+                    )
+                }
+                (DfdlSimpleType::Short, ArenaValue::Short(v)) => {
+                    dfdl_kernel::shared::binary_scalar::signed_int_fits_bits(
+                        i128::from(v),
+                        w,
+                        false,
+                        false,
+                    )
+                }
+                (DfdlSimpleType::Int, ArenaValue::Int(v)) => {
+                    dfdl_kernel::shared::binary_scalar::signed_int_fits_bits(
+                        i128::from(v),
+                        w,
+                        false,
+                        false,
+                    )
+                }
+                (DfdlSimpleType::Long, ArenaValue::Long(v)) => {
+                    dfdl_kernel::shared::binary_scalar::signed_int_fits_bits(
+                        i128::from(v),
+                        w,
+                        false,
+                        false,
+                    )
+                }
                 (DfdlSimpleType::UnsignedByte, ArenaValue::UnsignedByte(v)) => {
-                    fits_unsigned(u64::from(v))
+                    dfdl_kernel::shared::binary_scalar::unsigned_int_fits_bits(u64::from(v), w)
                 }
                 (DfdlSimpleType::UnsignedShort, ArenaValue::UnsignedShort(v)) => {
-                    fits_unsigned(u64::from(v))
+                    dfdl_kernel::shared::binary_scalar::unsigned_int_fits_bits(u64::from(v), w)
                 }
                 (DfdlSimpleType::UnsignedInt, ArenaValue::UnsignedInt(v)) => {
-                    fits_unsigned(u64::from(v))
+                    dfdl_kernel::shared::binary_scalar::unsigned_int_fits_bits(u64::from(v), w)
                 }
-                (DfdlSimpleType::UnsignedLong, ArenaValue::UnsignedLong(v)) => fits_unsigned(v),
+                (DfdlSimpleType::UnsignedLong, ArenaValue::UnsignedLong(v)) => {
+                    dfdl_kernel::shared::binary_scalar::unsigned_int_fits_bits(v, w)
+                }
                 // Reject cross-type coercions or non-integer variants strictly.
                 _ => false,
             }
@@ -393,22 +419,13 @@ fn arena_value_fits_codec(
                 let Some(slice) = bytes_slab.get(start..end) else {
                     return false;
                 };
-                let char_len = if slice.is_ascii() {
-                    slice.len()
-                } else if replace_invalid {
-                    let Some(s) = core::str::from_utf8(slice).ok() else {
-                        return false;
-                    };
-                    s.chars().count()
-                } else {
-                    return false;
-                };
-                usize::try_from(byte_len).ok().is_some_and(|len| {
-                    char_len == len
-                        || (pad_byte.is_some()
-                            && justification != TextJustification::None
-                            && char_len < len)
-                })
+                dfdl_kernel::shared::binary_scalar::fixed_ascii_bytes_fit_codec(
+                    slice,
+                    byte_len,
+                    replace_invalid,
+                    pad_byte,
+                    justification,
+                )
             }
             _ => false,
         },
@@ -594,8 +611,61 @@ pub fn unparse_arena<BS: ByteSink, S: AsRef<SemanticSchema> + ?Sized>(
         .unwrap_or(u32::MAX),
         current_nesting_depth: 0,
     };
-    // Traverse and encode root element tree via compiled linear bytecode when eligible.
+    // Traverse and encode root element tree via direct fixed-binary bypass, linear bytecode, or recursive arena.
     if let Some(plan) = schema.linear_bytecode().filter(|p| p.unparse_eligible) {
+        if let Some(dfr) = plan.direct_fixed_root {
+            if arena.is_bound_to_qnames(&plan.qnames) {
+                if let Some(root_node) = arena.node(root_arena_id) {
+                    if root_node.name_id().0 == u32::from(dfr.root_qname_idx) {
+                        if let Some(SemanticTermKind::Sequence(seq)) =
+                            schema.semantic_term(dfr.seq_term_id).map(|t| &t.kind)
+                        {
+                            if let Some(ref fb) = seq.fixed_binary {
+                                if runner
+                                    .writer
+                                    .position()
+                                    .0
+                                    .is_multiple_of(usize::from(dfr.align_bits).max(1))
+                                    && runner.writer.bit_order() == dfr.bit_order
+                                    && runner
+                                        .writer
+                                        .position()
+                                        .0
+                                        .is_multiple_of(fb.required_alignment_bits)
+                                {
+                                    let tbl = usize::from(dfr.name_table_idx);
+                                    let name_ids = plan
+                                        .fixed_seq_name_ids
+                                        .get(tbl)
+                                        .map(alloc::boxed::Box::as_ref);
+                                    let fused_ops = plan
+                                        .fixed_seq_fused_ops
+                                        .get(tbl)
+                                        .map(alloc::boxed::Box::as_ref);
+                                    let mut cursor =
+                                        ArenaChildCursor::of_parent(arena, root_arena_id);
+                                    runner.arena_unparse_fixed_binary_seq(
+                                        fb,
+                                        name_ids,
+                                        fused_ops,
+                                        0,
+                                        arena,
+                                        &mut cursor,
+                                    )?;
+                                    if cursor.next_id != ARENA_NONE {
+                                        return Err(DFDLError::new_static(
+                                            DFDLErrorKind::Unparse,
+                                            "Unparse Error: Unexpected trailing child elements in complex element",
+                                        ));
+                                    }
+                                    return runner.writer.flush();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if plan.has_general_calls {
             let mut call_gen = |r: &mut DirectArenaUnparser<'_, '_, BS>,
                                 term_id: NodeId,
@@ -879,7 +949,7 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
     ///
     /// Per DFDL 1.0, changing `dfdl:bitOrder` is only permitted when the current bitstream bit
     /// offset is a multiple of 8 (`bit_pos % 8 == 0`); otherwise a `SchemaDefinition` error with
-    /// `DFDLErrorCode::NotByteAligned` is raised.
+    /// `ProcessingKind::NotByteAligned` is raised.
     ///
     /// # Arguments
     /// - `target`: Desired `BitOrder` (`MostSignificantBitFirst` or `LeastSignificantBitFirst`).
@@ -1007,13 +1077,12 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
         bits: usize,
         needs_byte_swap: bool,
     ) -> DFDLResult<()> {
-        // Reorder bytes only when wire byte order differs from host-order bit staging.
-        let val_u64 = if needs_byte_swap {
-            dfdl_core::util::order_integer_bytes_unparse(raw_u64, bits, ByteOrder::LittleEndian)
-        } else {
-            raw_u64
-        };
-        self.writer.write_bits(val_u64, bits)
+        dfdl_kernel::shared::binary_scalar::write_ordered_binary_int_to(
+            self.writer,
+            raw_u64,
+            bits,
+            needs_byte_swap,
+        )
     }
 
     /// Records facet and `@fixed` validation diagnostics for an `ArenaValue` when validation is
@@ -1055,41 +1124,21 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
             return Ok(());
         };
         // `string_as_xml` triggers XML schema string checks alongside explicit facets.
-        let check_facets = vplan.has_facet_constraints || vplan.string_as_xml;
-        let check_fixed = vplan.has_fixed_constraint;
-        if !check_facets && !check_fixed {
+        if !dfdl_sir::semantic::SemanticSchema::plan_needs_scalar_validation(vplan, false) {
             return Ok(());
         }
         // Materialize `DfdlValue` lazily only for terms with active validation rules.
         let val = arena.to_dfdl_value(av);
-        if check_facets {
-            // Evaluate XSD pattern, enumeration, length, and range facets; account for dropped errors.
-            let dropped = self.schema.push_facet_validation_errors(
-                term,
-                &val,
-                elem_name,
-                None,
-                val_state.errors,
-            )?;
-            *val_state.dropped = val_state.dropped.saturating_add(dropped);
-        }
-        if check_fixed {
-            // Validate `@fixed` value equality when the term carries a simple type.
-            if let Some(st) = term.simple_type() {
-                if !self.schema.push_fixed_value_validation_error(
-                    term,
-                    &val,
-                    st,
-                    elem_name,
-                    None,
-                    val_state.errors,
-                ) {
-                    // Increment dropped counter when diagnostic storage rejects the fixed-value error.
-                    *val_state.dropped = val_state.dropped.saturating_add(1);
-                }
-            }
-        }
-        Ok(())
+        self.schema.validate_term_with_plan(
+            term,
+            vplan,
+            &val,
+            elem_name,
+            None,
+            false,
+            val_state.errors,
+            val_state.dropped,
+        )
     }
 
     /// Aligns the bitstream writer forward to a multiple of `align_bits` using `fill_byte`.
@@ -1354,6 +1403,7 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                             {
                                 return self.arena_unparse_fixed_binary_seq(
                                     fb,
+                                    None,
                                     None,
                                     term.framing.fill_byte,
                                     arena,
@@ -2388,6 +2438,7 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
         &mut self,
         fb: &FixedBinarySequencePlan,
         step_name_ids: Option<&[u32]>,
+        fused_ops: Option<&[FusedAlignedOp]>,
         _fill_byte: u8,
         arena: &InfosetArena,
         cursor: &mut ArenaChildCursor,
@@ -2411,9 +2462,50 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
         }
 
         let validate = self.validation.is_some();
-        let bytes_slab = arena.bytes_slab();
 
         // Fast zero-allocation chunked slice path when byte-aligned (supports arbitrary sizes).
+        if fb.all_byte_aligned && self.writer.position().0.is_multiple_of(8) && !validate {
+            let total_bytes = fb.total_bits / 8;
+            if total_bytes <= 256 {
+                if let Some(fops) = fused_ops.filter(|f| !f.is_empty()) {
+                    let res = if total_bytes <= 64 {
+                        let mut buf = [0u8; 64];
+                        let dst = buf.get_mut(..total_bytes).unwrap_or(&mut []);
+                        let r = self.arena_unparse_aligned_ops(fb, fops, arena, cursor, dst);
+                        if r.is_ok() {
+                            self.writer.write_bytes(dst)?;
+                        }
+                        r
+                    } else {
+                        let mut buf = [0u8; 256];
+                        let dst = buf.get_mut(..total_bytes).unwrap_or(&mut []);
+                        let r = self.arena_unparse_aligned_ops(fb, fops, arena, cursor, dst);
+                        if r.is_ok() {
+                            self.writer.write_bytes(dst)?;
+                        }
+                        r
+                    };
+                    res?;
+                    self.fused_sequence_hits = self.fused_sequence_hits.saturating_add(1);
+                    return Ok(());
+                }
+            }
+        }
+        self.arena_unparse_fixed_binary_seq_general(fb, step_name_ids, arena, cursor)
+    }
+
+    /// Outlined legacy 256B `fb.steps` chunked + bit-level + validation path, keeping the hot
+    /// `aligned_ops` entry frame small in L1I and stack memory.
+    #[inline(never)]
+    fn arena_unparse_fixed_binary_seq_general(
+        &mut self,
+        fb: &FixedBinarySequencePlan,
+        step_name_ids: Option<&[u32]>,
+        arena: &InfosetArena,
+        cursor: &mut ArenaChildCursor,
+    ) -> DFDLResult<()> {
+        let validate = self.validation.is_some();
+        let bytes_slab = arena.bytes_slab();
         if fb.all_byte_aligned && self.writer.position().0.is_multiple_of(8) && !validate {
             let mut stack_buf = [0u8; 256];
             let mut off: usize = 0;
@@ -2688,6 +2780,694 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
             }
         }
         Ok(())
+    }
+
+    /// Cold error constructors keeping `alloc::fmt` / `String` temporaries off the hot stack frame.
+    #[cold]
+    #[inline(never)]
+    fn aligned_missing_elem_err(fb: &FixedBinarySequencePlan, step_idx: usize) -> DFDLError {
+        let local = fb
+            .steps
+            .get(step_idx)
+            .map_or("<unknown>", |s| s.name.local_name.as_str());
+        DFDLError::new(
+            DFDLErrorKind::Unparse,
+            &alloc::format!("Unparse Error: Missing expected element '{local}'"),
+        )
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn aligned_unexpected_elem_err(
+        fb: &FixedBinarySequencePlan,
+        arena: &InfosetArena,
+        node: &ArenaNode,
+        step_idx: usize,
+    ) -> DFDLError {
+        let local = fb
+            .steps
+            .get(step_idx)
+            .map_or("<unknown>", |s| s.name.local_name.as_str());
+        let got = arena
+            .node_name(node)
+            .map_or("<unknown>", |q| q.local_name.as_str());
+        DFDLError::new(
+            DFDLErrorKind::Unparse,
+            &alloc::format!("Unparse Error: Expected element '{local}', found '{got}'"),
+        )
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn aligned_non_scalar_err(fb: &FixedBinarySequencePlan, step_idx: usize) -> DFDLError {
+        let local = fb
+            .steps
+            .get(step_idx)
+            .map_or("<unknown>", |s| s.name.local_name.as_str());
+        DFDLError::new(
+            DFDLErrorKind::Unparse,
+            &alloc::format!("Unparse Error: Element '{local}' has no scalar value"),
+        )
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn aligned_encode_err(fb: &FixedBinarySequencePlan, step_idx: usize) -> DFDLError {
+        let local = fb
+            .steps
+            .get(step_idx)
+            .map_or("<unknown>", |s| s.name.local_name.as_str());
+        DFDLError::new(
+            DFDLErrorKind::Unparse,
+            &alloc::format!("Unparse Error: Failed to encode fixed-binary field '{local}'"),
+        )
+    }
+
+    /// Inlined zero-call node popper replacing the outlined `916 B` closure.
+    #[inline(always)]
+    fn take_aligned_node(
+        fb: &FixedBinarySequencePlan,
+        arena: &InfosetArena,
+        nodes: &[ArenaNode],
+        cur_id: &mut u32,
+        expected_nid: u32,
+        step_idx: usize,
+    ) -> DFDLResult<ArenaValue> {
+        let Some(node) = nodes.get(*cur_id as usize) else {
+            return Err(Self::aligned_missing_elem_err(fb, step_idx));
+        };
+        if node.name_id().0 != expected_nid {
+            return Err(Self::aligned_unexpected_elem_err(fb, arena, node, step_idx));
+        }
+        *cur_id = node.next_sibling;
+        match node.state {
+            ArenaElementState::Value(av) => Ok(av),
+            _ => Err(Self::aligned_non_scalar_err(fb, step_idx)),
+        }
+    }
+
+    /// Encodes 16-byte `FusedAlignedOp` steps linearly from a contiguous `FLAG_CHILDREN_CONTIGUOUS`
+    /// node slice, breaking the 4-cycle `next_sibling` pointer-chasing dependency chain.
+    ///
+    /// Falls back to [`Self::arena_unparse_aligned_ops_linked`] for non-contiguous or truncated
+    /// arenas so error reporting stays byte-for-byte identical.
+    #[inline(never)]
+    fn arena_unparse_aligned_ops(
+        &self,
+        fb: &FixedBinarySequencePlan,
+        fused_ops: &[FusedAlignedOp],
+        arena: &InfosetArena,
+        cursor: &mut ArenaChildCursor,
+        out: &mut [u8],
+    ) -> DFDLResult<()> {
+        let nodes = arena.nodes_slice();
+        let bytes_slab = arena.bytes_slab();
+        let start = cursor.next_id as usize;
+        let end_opt = start.checked_add(fb.total_occurrences);
+        let Some(seq_nodes) = end_opt.and_then(|end| {
+            if cursor.next_id < cursor.contiguous_end && end <= cursor.contiguous_end as usize {
+                nodes.get(start..end)
+            } else {
+                None
+            }
+        }) else {
+            return self.arena_unparse_aligned_ops_linked(fb, fused_ops, arena, cursor, out);
+        };
+
+        let mut node_idx: usize = 0;
+        let mut off: usize = 0;
+        for (step_idx, aop) in fused_ops.iter().enumerate() {
+            let expected_nid = aop.name_id;
+            let occ_bytes = usize::from(aop.byte_len);
+            let rep = usize::from(aop.repeat_count);
+            let step_bytes = aop.step_bytes as usize;
+            let Some(step_dst) = out.get_mut(off..off.saturating_add(step_bytes)) else {
+                return Err(DFDLError::new_static(
+                    DFDLErrorKind::InternalInvariant,
+                    "Aligned unparse staging slice overflow",
+                ));
+            };
+
+            if rep > 1 {
+                let Some(arr_nodes) = seq_nodes.get(node_idx..node_idx.saturating_add(rep)) else {
+                    return Err(Self::aligned_missing_elem_err(fb, step_idx));
+                };
+                macro_rules! encode_arr {
+                    ($chunks:expr, $pat:path, $conv:expr) => {{
+                        for (dst, node) in $chunks.zip(arr_nodes.iter()) {
+                            if node.name_id().0 != expected_nid {
+                                return Err(Self::aligned_unexpected_elem_err(
+                                    fb, arena, node, step_idx,
+                                ));
+                            }
+                            let ArenaElementState::Value($pat(v)) = node.state else {
+                                return Err(Self::aligned_encode_err(fb, step_idx));
+                            };
+                            *dst = $conv(v);
+                        }
+                        node_idx = node_idx.saturating_add(rep);
+                        off = off.saturating_add(step_bytes);
+                        continue;
+                    }};
+                }
+                match aop.op {
+                    AlignedScalarOp::U32Be => encode_arr!(
+                        step_dst.as_chunks_mut::<4>().0.iter_mut(),
+                        ArenaValue::UnsignedInt,
+                        u32::to_be_bytes
+                    ),
+                    AlignedScalarOp::U32Le => encode_arr!(
+                        step_dst.as_chunks_mut::<4>().0.iter_mut(),
+                        ArenaValue::UnsignedInt,
+                        u32::to_le_bytes
+                    ),
+                    AlignedScalarOp::I32Be => encode_arr!(
+                        step_dst.as_chunks_mut::<4>().0.iter_mut(),
+                        ArenaValue::Int,
+                        i32::to_be_bytes
+                    ),
+                    AlignedScalarOp::I32Le => encode_arr!(
+                        step_dst.as_chunks_mut::<4>().0.iter_mut(),
+                        ArenaValue::Int,
+                        i32::to_le_bytes
+                    ),
+                    AlignedScalarOp::U16Be => encode_arr!(
+                        step_dst.as_chunks_mut::<2>().0.iter_mut(),
+                        ArenaValue::UnsignedShort,
+                        u16::to_be_bytes
+                    ),
+                    AlignedScalarOp::U8 => {
+                        encode_arr!(step_dst.iter_mut(), ArenaValue::UnsignedByte, |v: u8| v)
+                    }
+                    _ => {}
+                }
+                let mut local_off: usize = 0;
+                for node in arr_nodes {
+                    if node.name_id().0 != expected_nid {
+                        return Err(Self::aligned_unexpected_elem_err(fb, arena, node, step_idx));
+                    }
+                    let ArenaElementState::Value(av) = node.state else {
+                        return Err(Self::aligned_non_scalar_err(fb, step_idx));
+                    };
+                    let Some(dst) =
+                        step_dst.get_mut(local_off..local_off.saturating_add(occ_bytes))
+                    else {
+                        return Err(DFDLError::new_static(
+                            DFDLErrorKind::InternalInvariant,
+                            "Aligned unparse occurrence slice overflow",
+                        ));
+                    };
+                    if !Self::encode_single_aligned_op(
+                        self.schema,
+                        fb,
+                        step_idx,
+                        aop.op,
+                        av,
+                        bytes_slab,
+                        dst,
+                    ) {
+                        return Err(Self::aligned_encode_err(fb, step_idx));
+                    }
+                    local_off = local_off.saturating_add(occ_bytes);
+                }
+                node_idx = node_idx.saturating_add(rep);
+                off = off.saturating_add(step_bytes);
+                continue;
+            }
+
+            let Some(node) = seq_nodes.get(node_idx) else {
+                return Err(Self::aligned_missing_elem_err(fb, step_idx));
+            };
+            if node.name_id().0 != expected_nid {
+                return Err(Self::aligned_unexpected_elem_err(fb, arena, node, step_idx));
+            }
+            let ArenaElementState::Value(av) = node.state else {
+                return Err(Self::aligned_non_scalar_err(fb, step_idx));
+            };
+            if !Self::encode_single_aligned_op(
+                self.schema,
+                fb,
+                step_idx,
+                aop.op,
+                av,
+                bytes_slab,
+                step_dst,
+            ) {
+                return Err(Self::aligned_encode_err(fb, step_idx));
+            }
+            node_idx = node_idx.saturating_add(1);
+            off = off.saturating_add(step_bytes);
+        }
+        let end = start.saturating_add(fb.total_occurrences);
+        cursor.next_id = if end < cursor.contiguous_end as usize {
+            end as u32
+        } else {
+            ARENA_NONE
+        };
+        Ok(())
+    }
+
+    /// Cold linked-list fallback for [`Self::arena_unparse_aligned_ops`] when children are
+    /// non-contiguous or fewer than `fb.total_occurrences` remain.
+    #[cold]
+    #[inline(never)]
+    fn arena_unparse_aligned_ops_linked(
+        &self,
+        fb: &FixedBinarySequencePlan,
+        fused_ops: &[FusedAlignedOp],
+        arena: &InfosetArena,
+        cursor: &mut ArenaChildCursor,
+        out: &mut [u8],
+    ) -> DFDLResult<()> {
+        let nodes = arena.nodes_slice();
+        let bytes_slab = arena.bytes_slab();
+        let mut cur = cursor.next_id;
+        let mut off: usize = 0;
+
+        for (step_idx, aop) in fused_ops.iter().enumerate() {
+            let expected_nid = aop.name_id;
+            let occ_bytes = usize::from(aop.byte_len);
+            let rep = usize::from(aop.repeat_count);
+            let step_bytes = aop.step_bytes as usize;
+            let Some(step_dst) = out.get_mut(off..off.saturating_add(step_bytes)) else {
+                return Err(DFDLError::new_static(
+                    DFDLErrorKind::InternalInvariant,
+                    "Aligned unparse staging slice overflow",
+                ));
+            };
+
+            let mut local_off: usize = 0;
+            for _ in 0..rep {
+                let av =
+                    Self::take_aligned_node(fb, arena, nodes, &mut cur, expected_nid, step_idx)?;
+                let Some(dst) = step_dst.get_mut(local_off..local_off.saturating_add(occ_bytes))
+                else {
+                    return Err(DFDLError::new_static(
+                        DFDLErrorKind::InternalInvariant,
+                        "Aligned unparse occurrence slice overflow",
+                    ));
+                };
+                if !Self::encode_single_aligned_op(
+                    self.schema,
+                    fb,
+                    step_idx,
+                    aop.op,
+                    av,
+                    bytes_slab,
+                    dst,
+                ) {
+                    return Err(Self::aligned_encode_err(fb, step_idx));
+                }
+                local_off = local_off.saturating_add(occ_bytes);
+            }
+            off = off.saturating_add(step_bytes);
+        }
+        cursor.next_id = cur;
+        Ok(())
+    }
+
+    /// Encodes one occurrence of `AlignedScalarOp` into `dst`, returning `false` on type/width mismatch.
+    #[inline(always)]
+    fn encode_single_aligned_op(
+        schema: &SemanticSchema,
+        fb: &FixedBinarySequencePlan,
+        step_idx: usize,
+        op: AlignedScalarOp,
+        av: ArenaValue,
+        bytes_slab: &[u8],
+        dst: &mut [u8],
+    ) -> bool {
+        match op {
+            AlignedScalarOp::U8 => match (av, dst.first_mut()) {
+                (ArenaValue::UnsignedByte(v), Some(b)) => {
+                    *b = v;
+                    true
+                }
+                _ => false,
+            },
+            AlignedScalarOp::I8 => match (av, dst.first_mut()) {
+                (ArenaValue::Byte(v), Some(b)) => {
+                    *b = v as u8;
+                    true
+                }
+                _ => false,
+            },
+            AlignedScalarOp::U16Be => match (av, dst.first_chunk_mut::<2>()) {
+                (ArenaValue::UnsignedShort(v), Some(c)) => {
+                    *c = v.to_be_bytes();
+                    true
+                }
+                _ => false,
+            },
+            AlignedScalarOp::U16Le => match (av, dst.first_chunk_mut::<2>()) {
+                (ArenaValue::UnsignedShort(v), Some(c)) => {
+                    *c = v.to_le_bytes();
+                    true
+                }
+                _ => false,
+            },
+            AlignedScalarOp::I16Be => match (av, dst.first_chunk_mut::<2>()) {
+                (ArenaValue::Short(v), Some(c)) => {
+                    *c = v.to_be_bytes();
+                    true
+                }
+                _ => false,
+            },
+            AlignedScalarOp::I16Le => match (av, dst.first_chunk_mut::<2>()) {
+                (ArenaValue::Short(v), Some(c)) => {
+                    *c = v.to_le_bytes();
+                    true
+                }
+                _ => false,
+            },
+            AlignedScalarOp::U32Be => match (av, dst.first_chunk_mut::<4>()) {
+                (ArenaValue::UnsignedInt(v), Some(c)) => {
+                    *c = v.to_be_bytes();
+                    true
+                }
+                _ => false,
+            },
+            AlignedScalarOp::U32Le => match (av, dst.first_chunk_mut::<4>()) {
+                (ArenaValue::UnsignedInt(v), Some(c)) => {
+                    *c = v.to_le_bytes();
+                    true
+                }
+                _ => false,
+            },
+            AlignedScalarOp::I32Be => match (av, dst.first_chunk_mut::<4>()) {
+                (ArenaValue::Int(v), Some(c)) => {
+                    *c = v.to_be_bytes();
+                    true
+                }
+                _ => false,
+            },
+            AlignedScalarOp::I32Le => match (av, dst.first_chunk_mut::<4>()) {
+                (ArenaValue::Int(v), Some(c)) => {
+                    *c = v.to_le_bytes();
+                    true
+                }
+                _ => false,
+            },
+            AlignedScalarOp::U64Be => match (av, dst.first_chunk_mut::<8>()) {
+                (ArenaValue::UnsignedLong(v), Some(c)) => {
+                    *c = v.to_be_bytes();
+                    true
+                }
+                _ => false,
+            },
+            AlignedScalarOp::U64Le => match (av, dst.first_chunk_mut::<8>()) {
+                (ArenaValue::UnsignedLong(v), Some(c)) => {
+                    *c = v.to_le_bytes();
+                    true
+                }
+                _ => false,
+            },
+            AlignedScalarOp::I64Be => match (av, dst.first_chunk_mut::<8>()) {
+                (ArenaValue::Long(v), Some(c)) => {
+                    *c = v.to_be_bytes();
+                    true
+                }
+                _ => false,
+            },
+            AlignedScalarOp::I64Le => match (av, dst.first_chunk_mut::<8>()) {
+                (ArenaValue::Long(v), Some(c)) => {
+                    *c = v.to_le_bytes();
+                    true
+                }
+                _ => false,
+            },
+            AlignedScalarOp::F32Be => match (av, dst.first_chunk_mut::<4>()) {
+                (ArenaValue::Float(v), Some(c)) => {
+                    *c = v.to_bits().to_be_bytes();
+                    true
+                }
+                _ => false,
+            },
+            AlignedScalarOp::F32Le => match (av, dst.first_chunk_mut::<4>()) {
+                (ArenaValue::Float(v), Some(c)) => {
+                    *c = v.to_bits().to_le_bytes();
+                    true
+                }
+                _ => false,
+            },
+            AlignedScalarOp::F64Be => match (av, dst.first_chunk_mut::<8>()) {
+                (ArenaValue::Double(v), Some(c)) => {
+                    *c = v.to_bits().to_be_bytes();
+                    true
+                }
+                _ => false,
+            },
+            AlignedScalarOp::F64Le => match (av, dst.first_chunk_mut::<8>()) {
+                (ArenaValue::Double(v), Some(c)) => {
+                    *c = v.to_bits().to_le_bytes();
+                    true
+                }
+                _ => false,
+            },
+            AlignedScalarOp::BoolU8 {
+                true_rep,
+                false_rep,
+            } => match (av, dst.first_mut()) {
+                (ArenaValue::Boolean(b), Some(out_b)) => {
+                    *out_b = if b { true_rep } else { false_rep };
+                    true
+                }
+                _ => false,
+            },
+            AlignedScalarOp::BoolGeneral => {
+                Self::encode_single_aligned_op_cold(schema, fb, step_idx, op, av, bytes_slab, dst)
+            }
+            AlignedScalarOp::AsciiPlain { replace_invalid }
+            | AlignedScalarOp::AsciiTrimOnly {
+                replace_invalid, ..
+            } => {
+                let ArenaValue::String(span) = av else {
+                    return false;
+                };
+                let start = span.offset as usize;
+                let end = start.saturating_add(span.len as usize);
+                let Some(raw) = bytes_slab.get(start..end) else {
+                    return false;
+                };
+                if raw.len() == dst.len() && raw.is_ascii() {
+                    dst.copy_from_slice(raw);
+                    true
+                } else if replace_invalid {
+                    Self::encode_single_aligned_op_cold(
+                        schema, fb, step_idx, op, av, bytes_slab, dst,
+                    )
+                } else {
+                    false
+                }
+            }
+            AlignedScalarOp::AsciiTrimRight {
+                pad,
+                replace_invalid,
+                ..
+            }
+            | AlignedScalarOp::AsciiPadRight {
+                pad,
+                replace_invalid,
+            } => {
+                let ArenaValue::String(span) = av else {
+                    return false;
+                };
+                let start = span.offset as usize;
+                let end = start.saturating_add(span.len as usize);
+                let Some(raw) = bytes_slab.get(start..end) else {
+                    return false;
+                };
+                if raw.is_ascii() && raw.len() <= dst.len() {
+                    if let Some(pre) = dst.get_mut(..raw.len()) {
+                        pre.copy_from_slice(raw);
+                    }
+                    if raw.len() < dst.len() {
+                        if let Some(post) = dst.get_mut(raw.len()..) {
+                            post.fill(pad);
+                        }
+                    }
+                    true
+                } else if replace_invalid {
+                    Self::encode_single_aligned_op_cold(
+                        schema, fb, step_idx, op, av, bytes_slab, dst,
+                    )
+                } else {
+                    false
+                }
+            }
+            AlignedScalarOp::AsciiGeneral => {
+                Self::encode_single_aligned_op_cold(schema, fb, step_idx, op, av, bytes_slab, dst)
+            }
+            AlignedScalarOp::BcdTimeHms { hour12 } => match av {
+                ArenaValue::Time(ref t) => {
+                    if !t.tz.is_none()
+                        || t.frac_digits != 0
+                        || t.hour >= 24
+                        || t.minute >= 60
+                        || t.second >= 60
+                    {
+                        return false;
+                    }
+                    let Some(out3) = dst.first_chunk_mut::<3>() else {
+                        return false;
+                    };
+                    let h = if hour12 {
+                        match t.hour.checked_rem(12) {
+                            Some(0) | None => 12u8,
+                            Some(v) => v,
+                        }
+                    } else {
+                        t.hour
+                    };
+                    *out3 = [
+                        ((h / 10) << 4) | (h % 10),
+                        ((t.minute / 10) << 4) | (t.minute % 10),
+                        ((t.second / 10) << 4) | (t.second % 10),
+                    ];
+                    true
+                }
+                ArenaValue::TimeRaw(_) => Self::encode_single_aligned_op_cold(
+                    schema, fb, step_idx, op, av, bytes_slab, dst,
+                ),
+                _ => false,
+            },
+            AlignedScalarOp::BcdGeneral { .. } => {
+                Self::encode_single_aligned_op_cold(schema, fb, step_idx, op, av, bytes_slab, dst)
+            }
+        }
+    }
+
+    /// Outlined cold fallbacks for `encode_single_aligned_op`.
+    #[cold]
+    #[inline(never)]
+    fn encode_single_aligned_op_cold(
+        schema: &SemanticSchema,
+        fb: &FixedBinarySequencePlan,
+        step_idx: usize,
+        op: AlignedScalarOp,
+        av: ArenaValue,
+        bytes_slab: &[u8],
+        dst: &mut [u8],
+    ) -> bool {
+        match op {
+            AlignedScalarOp::BoolGeneral => {
+                let Some(step) = fb.steps.get(step_idx) else {
+                    return false;
+                };
+                let (
+                    ArenaValue::Boolean(b),
+                    FixedBinaryScalarCodec::Bool {
+                        byte_order,
+                        true_rep,
+                        false_rep,
+                        ..
+                    },
+                ) = (av, step.codec)
+                else {
+                    return false;
+                };
+                let raw = encode_binary_boolean_bits(b, step.bits_per_occ, true_rep, false_rep);
+                encode_aligned_int_slice(dst, raw, byte_order)
+            }
+            AlignedScalarOp::AsciiPlain { replace_invalid }
+            | AlignedScalarOp::AsciiTrimOnly {
+                replace_invalid, ..
+            } => {
+                let ArenaValue::String(span) = av else {
+                    return false;
+                };
+                let start = span.offset as usize;
+                let end = start.saturating_add(span.len as usize);
+                let Some(raw) = bytes_slab.get(start..end) else {
+                    return false;
+                };
+                core::str::from_utf8(raw).is_ok_and(|s| {
+                    encode_fixed_ascii_padded_with_policy(
+                        dst,
+                        s,
+                        None,
+                        TextJustification::None,
+                        replace_invalid,
+                    )
+                })
+            }
+            AlignedScalarOp::AsciiTrimRight {
+                pad,
+                replace_invalid,
+                ..
+            }
+            | AlignedScalarOp::AsciiPadRight {
+                pad,
+                replace_invalid,
+            } => {
+                let ArenaValue::String(span) = av else {
+                    return false;
+                };
+                let start = span.offset as usize;
+                let end = start.saturating_add(span.len as usize);
+                let Some(raw) = bytes_slab.get(start..end) else {
+                    return false;
+                };
+                core::str::from_utf8(raw).is_ok_and(|s| {
+                    encode_fixed_ascii_padded_with_policy(
+                        dst,
+                        s,
+                        Some(pad),
+                        TextJustification::Left,
+                        replace_invalid,
+                    )
+                })
+            }
+            AlignedScalarOp::AsciiGeneral => {
+                let Some(step) = fb.steps.get(step_idx) else {
+                    return false;
+                };
+                let (
+                    ArenaValue::String(span),
+                    FixedBinaryScalarCodec::FixedAsciiString {
+                        replace_invalid,
+                        pad_byte,
+                        justification,
+                        ..
+                    },
+                ) = (av, step.codec)
+                else {
+                    return false;
+                };
+                let start = span.offset as usize;
+                let end = start.saturating_add(span.len as usize);
+                let Some(raw) = bytes_slab.get(start..end) else {
+                    return false;
+                };
+                core::str::from_utf8(raw).is_ok_and(|s| {
+                    encode_fixed_ascii_padded_with_policy(
+                        dst,
+                        s,
+                        pad_byte,
+                        justification,
+                        replace_invalid,
+                    )
+                })
+            }
+            AlignedScalarOp::BcdTimeHms { .. } => {
+                let Some(step) = fb.steps.get(step_idx) else {
+                    return false;
+                };
+                let FixedBinaryScalarCodec::BinaryBcdCalendar { calendar_id, .. } = step.codec
+                else {
+                    return false;
+                };
+                schema
+                    .calendar(calendar_id)
+                    .and_then(|cal| cal.bcd_layout.as_ref())
+                    .is_some_and(|layout| encode_bcd_layout_arena(layout, &av, bytes_slab, dst))
+            }
+            AlignedScalarOp::BcdGeneral { calendar_id } => schema
+                .calendar(calendar_id)
+                .and_then(|cal| cal.bcd_layout.as_ref())
+                .is_some_and(|layout| encode_bcd_layout_arena(layout, &av, bytes_slab, dst)),
+            _ => false,
+        }
     }
 
     /// Writes one bit-level or unbuffered `FixedBinaryScalarCodec` step directly to `self.writer`.

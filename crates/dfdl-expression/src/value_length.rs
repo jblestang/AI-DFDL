@@ -158,7 +158,7 @@ pub(super) fn eval_value_or_content_length<'a>(
     };
 
     // Canonicalize the target path against `ctx.current_path` and in-scope namespaces.
-    let norm = normalize_target_path(path, ctx)?;
+    let norm = navigation::normalize_path_lenient(path, ctx)?;
     let path_term_opt = lookup_target_term(ctx.schema, &norm);
 
     // DFDL 1.0 §18.5.3 Table 66 Notes: elements computed by `dfdl:inputValueCalc` have
@@ -183,9 +183,7 @@ pub(super) fn eval_value_or_content_length<'a>(
     navigation::check_truncate_length_circularity(ctx, &norm)?;
 
     // Determine whether the normalized target denotes the element currently being evaluated.
-    let is_self_ref = path.is_self_only()
-        || norm == *ctx.current_path
-        || navigation::paths_refer_to_same_node(&norm, ctx.current_path, ctx);
+    let is_self_ref = navigation::is_self_reference(path.is_self_only(), &norm, ctx);
     // Look up the concrete infoset element; if absent during unparsing, try synthesizing
     // a transient simple element from `dfdl:outputValueCalc` so its length can be measured.
     let val_opt = resolve_target_elem(path, &norm, is_self_ref, ctx)?;
@@ -409,69 +407,71 @@ fn parse_requested_units<'a>(
     }
 }
 
-/// Normalizes the target node `InfosetPath` against `ctx.current_path` and document root.
-///
-/// Delegates to `navigation::normalize_infoset_path` for full namespace- and schema-aware
-/// resolution. If normalization fails with a `SchemaDefinition` or suspension-retryable
-/// error, that error is propagated; other resolution errors fall back to structural path
-/// normalization via `InfosetPath::normalized_against`.
-///
-/// # Arguments
-///
-/// - `path`: Raw AST path argument passed to `dfdl:valueLength` / `dfdl:contentLength`.
-/// - `ctx`: Expression evaluation context providing `current_path` and `doc`.
-///
-/// # Returns
-///
-/// A normalized `InfosetPath`.
-///
-/// # Errors
-///
-/// Propagates `DFDLErrorKind::SchemaDefinition` and suspension-retryable errors from
-/// `navigation::normalize_infoset_path`.
-///
-/// # Normative References
-///
-/// - [DFDL 1.0 §18.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570217) (Path Expressions)
-fn normalize_target_path<'a>(path: &InfosetPath, ctx: &ExprContext<'a>) -> DFDLResult<InfosetPath> {
-    match navigation::normalize_infoset_path(path, ctx, ctx.doc) {
-        Ok(n) => Ok(n),
-        // Preserve schema errors and suspension signals; fall back only on non-fatal misses.
-        Err(e) if e.kind == DFDLErrorKind::SchemaDefinition || e.is_suspension_retryable() => {
-            Err(e)
-        }
-        Err(_) => Ok(path.normalized_against(ctx.current_path)),
+/// Returns `true` when `term` uses an `escapeBlock` scheme with `generateEscapeBlock="always"`.
+#[inline]
+fn has_always_escape_block(schema: Option<&SemanticSchema>, term: Option<&SemanticTerm>) -> bool {
+    schema
+        .zip(term)
+        .and_then(|(s, t)| s.term_escape_scheme(t.id))
+        .is_some_and(|s| {
+            s.escape_kind == EscapeKind::EscapeBlock
+                && s.generate_escape_block == GenerateEscapeBlock::Always
+        })
+}
+
+/// Returns `true` when an unlocated `valueLength` target needs truncation-aware measurement.
+#[inline]
+fn needs_truncation_measure(target: &LengthTarget<'_>) -> bool {
+    target.fn_name == "valueLength"
+        && target.elem.location.is_none()
+        && target.term.is_some_and(|t| {
+            t.framing.truncate_specified_length_string
+                && matches!(
+                    t.framing.length_kind,
+                    LengthKind::Explicit | LengthKind::Implicit
+                )
+        })
+}
+
+/// Constructs a `MeasurementRequest` borrowing context state for the injected measurer.
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn build_measurement_request<'a>(
+    schema: &'a SemanticSchema,
+    elem: &'a InfosetElement,
+    path: &'a InfosetPath,
+    include_element_unused: bool,
+    start_bit_offset: usize,
+    occurs_index: usize,
+    in_array_context: bool,
+    ctx: &'a ExprContext<'_>,
+) -> crate::context::MeasurementRequest<'a> {
+    crate::context::MeasurementRequest {
+        schema,
+        doc: ctx.doc,
+        elem,
+        path,
+        vmap: ctx.variable_map,
+        cache: ctx.content_length_cache,
+        include_element_unused,
+        start_bit_offset,
+        occurs_index,
+        in_array_context,
+        ovc_values: ctx.ovc_values,
+        unparsed_start_bits: ctx.unparsed_start_bits,
+        in_scope_namespaces: ctx.in_scope_namespaces,
+        function_registry: ctx.function_registry,
+        layer_registry: ctx.layer_registry,
+        limits: ctx.limits,
+        nesting_depth: ctx.nesting_depth,
     }
 }
 
-/// Looks up the compiled `SemanticTerm` for a normalized infoset path.
-///
-/// Attempts an exact path lookup via `SemanticSchema::find_term_by_path` first, and falls
-/// back to a local-name lookup via `find_term_by_name` on the final path step when the
-/// path lacks full schema-qualified step context.
-///
-/// # Arguments
-///
-/// - `schema`: Optional compiled `SemanticSchema`.
-/// - `norm`: Normalized target `InfosetPath`.
-///
-/// # Returns
-///
-/// `Some(&SemanticTerm)` if a matching term is found by path or local name; `None` if
-/// `schema` is `None` or no term matches.
 fn lookup_target_term<'a>(
     schema: Option<&'a SemanticSchema>,
     norm: &InfosetPath,
 ) -> Option<&'a SemanticTerm> {
-    schema.and_then(|sch| {
-        // Exact path match disambiguates same-named local elements across different parents.
-        sch.find_term_by_path(norm).or_else(|| {
-            norm.last_step().and_then(|s| {
-                sch.find_term_by_name(s.local_name())
-                    .and_then(|id| sch.semantic_term(id))
-            })
-        })
-    })
+    schema.and_then(|sch| sch.find_term_by_path_or_local_name(norm))
 }
 
 /// Resolves an enclosing element's explicit length from `ctx.enclosing_lengths` when valid.
@@ -541,13 +541,7 @@ fn lookup_enclosing_explicit_length(
             })?;
     // Convert the enclosing entry's length from its declared units into total bits,
     // using saturating multiplication to prevent overflow on large explicit lengths.
-    let bit_len = match len_units {
-        LengthUnits::Bits => *len,
-        LengthUnits::Bytes => len.saturating_mul(8),
-        LengthUnits::Characters => {
-            len.saturating_mul(dfdl_core::encoding::encoding_char_width_bits(enc))
-        }
-    };
+    let bit_len = len_units.to_bits(*len, enc);
     // Convert total enclosing bits into the caller's requested units (truncating partial units).
     let unit_bits = dfdl_core::encoding::encoding_char_width_bits(enc);
     Some(DfdlValue::Long(bits_to_requested_units(
@@ -692,7 +686,7 @@ fn check_enclosing_length_circularity(
 ///
 /// # Errors
 ///
-/// Propagates `DFDLErrorKind::SchemaDefinition` or `DFDLErrorCode::ArrayIndexOutOfRange`
+/// Propagates `DFDLErrorKind::SchemaDefinition` or `ProcessingKind::ArrayIndexOutOfRange`
 /// raised by `find_element_with_policy_checked`.
 fn resolve_target_elem<'a>(
     path: &InfosetPath,
@@ -705,7 +699,8 @@ fn resolve_target_elem<'a>(
         Ok(v) => v,
         Err(e)
             if e.kind == DFDLErrorKind::SchemaDefinition
-                || e.code == Some(dfdl_types::error::DFDLErrorCode::ArrayIndexOutOfRange) =>
+                || e.processing_kind()
+                    == Some(dfdl_types::error::ProcessingKind::ArrayIndexOutOfRange) =>
         {
             return Err(e);
         }
@@ -779,14 +774,7 @@ fn try_length_shortcut(target: &LengthTarget<'_>, ctx: &ExprContext<'_>) -> Opti
             .contains(EffectFlags::HAS_OUTPUT_VALUE_CALC)
             || t.default_value().is_some()
     });
-    let has_always_esc_block = ctx
-        .schema
-        .zip(target.term)
-        .and_then(|(s, t)| s.term_escape_scheme(t.id))
-        .is_some_and(|s| {
-            s.escape_kind == EscapeKind::EscapeBlock
-                && s.generate_escape_block == GenerateEscapeBlock::Always
-        });
+    let has_always_esc_block = has_always_escape_block(ctx.schema, target.term);
     // Shortcut 1: truly empty non-nil simple element has value length 0 in all units.
     if target.fn_name == "valueLength"
         && !target.is_complex
@@ -800,15 +788,7 @@ fn try_length_shortcut(target: &LengthTarget<'_>, ctx: &ExprContext<'_>) -> Opti
     }
 
     // Truncated unlocated strings must go through unparser measurement to apply length truncation.
-    let needs_trunc_measure = target.fn_name == "valueLength"
-        && elem.location.is_none()
-        && target.term.is_some_and(|t| {
-            t.framing.truncate_specified_length_string
-                && matches!(
-                    t.framing.length_kind,
-                    LengthKind::Explicit | LengthKind::Implicit
-                )
-        });
+    let needs_trunc_measure = needs_truncation_measure(target);
     // Shortcut 2: character `valueLength` of a string value can be counted directly from text
     // (applying escape scheme only when unlocated; parsed strings already retain raw/unescaped value).
     if target.req_units == LengthUnits::Characters
@@ -1085,25 +1065,17 @@ fn measure_dynamic_element_length(
     // the injected `ContentLengthMeasurer` (supplied by `dfdl-unparser`).
     if !elem.children.is_empty() || target.is_complex {
         if let (Some(sch), Some(measurer)) = (ctx.schema, ctx.content_length_measurer) {
-            match measurer.measure_element_content_bits(&crate::context::MeasurementRequest {
-                schema: sch,
-                doc: ctx.doc,
+            let req = build_measurement_request(
+                sch,
                 elem,
-                path: target.norm,
-                vmap: ctx.variable_map,
-                cache: ctx.content_length_cache,
-                include_element_unused: include_unused,
-                start_bit_offset: start_bit_off,
-                occurs_index: target_occurs_idx,
-                in_array_context: target_in_array,
-                ovc_values: ctx.ovc_values,
-                unparsed_start_bits: ctx.unparsed_start_bits,
-                in_scope_namespaces: ctx.in_scope_namespaces,
-                function_registry: ctx.function_registry,
-                layer_registry: ctx.layer_registry,
-                limits: ctx.limits,
-                nesting_depth: ctx.nesting_depth,
-            }) {
+                target.norm,
+                include_unused,
+                start_bit_off,
+                target_occurs_idx,
+                target_in_array,
+                ctx,
+            );
+            match measurer.measure_element_content_bits(&req) {
                 Ok(bits) => {
                     return Ok(Some(DfdlValue::Long(bits_to_requested_units(
                         bits,
@@ -1121,23 +1093,8 @@ fn measure_dynamic_element_length(
 
     // Branch 2: simple elements whose physical/character length is affected by framing,
     // padding, truncation, OVC, hexBinary facet padding, or mandatory escape blocks.
-    let needs_trunc_measure = target.fn_name == "valueLength"
-        && elem.location.is_none()
-        && target.term.is_some_and(|t| {
-            t.framing.truncate_specified_length_string
-                && matches!(
-                    t.framing.length_kind,
-                    LengthKind::Explicit | LengthKind::Implicit
-                )
-        });
-    let has_always_esc_block = ctx
-        .schema
-        .zip(target.term)
-        .and_then(|(s, t)| s.term_escape_scheme(t.id))
-        .is_some_and(|s| {
-            s.escape_kind == EscapeKind::EscapeBlock
-                && s.generate_escape_block == GenerateEscapeBlock::Always
-        });
+    let needs_trunc_measure = needs_truncation_measure(target);
+    let has_always_esc_block = has_always_escape_block(ctx.schema, target.term);
     let target_has_ovc = target.term.is_some_and(|t| {
         t.analysis
             .local_effects
@@ -1174,25 +1131,16 @@ fn measure_dynamic_element_length(
                 || has_always_esc_block
                 || matches!(elem.state, ElementState::Empty | ElementState::Nil);
             if should_measure {
-                let meas_req = crate::context::MeasurementRequest {
-                    schema: sch,
-                    doc: ctx.doc,
+                let meas_req = build_measurement_request(
+                    sch,
                     elem,
-                    path: target.norm,
-                    vmap: ctx.variable_map,
-                    cache: ctx.content_length_cache,
-                    include_element_unused: include_unused,
-                    start_bit_offset: start_bit_off,
-                    occurs_index: target_occurs_idx,
-                    in_array_context: target_in_array,
-                    ovc_values: ctx.ovc_values,
-                    unparsed_start_bits: ctx.unparsed_start_bits,
-                    in_scope_namespaces: ctx.in_scope_namespaces,
-                    function_registry: ctx.function_registry,
-                    layer_registry: ctx.layer_registry,
-                    limits: ctx.limits,
-                    nesting_depth: ctx.nesting_depth,
-                };
+                    target.norm,
+                    include_unused,
+                    start_bit_off,
+                    target_occurs_idx,
+                    target_in_array,
+                    ctx,
+                );
                 // Decode rendered bytes for variable-width character counts; otherwise convert bit lengths.
                 let meas_res = if use_char_measure {
                     measurer

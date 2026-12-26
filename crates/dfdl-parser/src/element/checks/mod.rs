@@ -134,7 +134,6 @@ pub(super) fn trim_incomplete_trailing_char(
 use super::super::ParserEngine;
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::infoset::{DfdlSimpleType, DfdlValue, InfosetBuilder};
-use dfdl_core::io::traits::ByteOrder;
 use dfdl_sir::semantic::{ExprOrigin, SemanticTerm};
 use dfdl_sir::types::{BinaryCalendarRep, LengthKind, LengthUnits, Representation, TextNumberRep};
 
@@ -507,47 +506,28 @@ impl<'a> ParserEngine<'a> {
             if let Some(ast) = bo_ast {
                 let ns = self.schema.term_origin_namespaces(term.id, bo_origin);
                 let bo = self.evaluate_ast_at(ast, builder, elem_name, Some(ns))?;
-                let parsed_bo = dfdl_core::expr::properties::parse_byte_order(&bo)?;
-                if term.framing.bit_order
-                    == dfdl_core::io::traits::BitOrder::LeastSignificantBitFirst
-                    && parsed_bo == ByteOrder::BigEndian
-                {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::SchemaDefinition,
-                        "Runtime Schema Definition Error: byteOrder 'bigEndian' is not allowed when bitOrder is 'leastSignificantBitFirst'",
-                    ));
-                }
-                overrides.byte_order = Some(parsed_bo);
+                overrides.byte_order = Some(dfdl_kernel::shared::framing::parse_dynamic_byte_order(
+                    &bo,
+                    term.framing.bit_order,
+                )?);
             }
         }
         // Finalize `encoding` from the evaluated dynamic encoding name.
         // Per GFD-R-P.240 §11 (pp. 79–80), `dfdl:byteOrder` never changes text encoding endianness.
         if needs_encoding && overrides.encoding.is_none() {
             if let Some(dyn_encoding) = dyn_encoding_opt {
-                let parsed_kind = dfdl_core::encoding::EncodingKind::parse_name(&dyn_encoding)
-                    .map_err(|_| {
-                        let msg = alloc::format!(
-                            "Runtime Schema Definition Error: Unsupported encoding: {}",
-                            dyn_encoding
-                        );
-                        DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg)
-                    })?;
-                // Sub-byte encodings (e.g. 5-bit/7-bit packed character sets) cannot be selected dynamically.
-                if parsed_kind.is_sub_byte() {
-                    let msg = alloc::format!(
-                        "Runtime Schema Definition Error: Only encodings with byte-sized code units can be computed via expressions. The encoding '{}' must be specified as a literal encoding name in the DFDL schema.",
-                        dyn_encoding
-                    );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
-                }
-                overrides.encoding = Some(parsed_kind);
+                overrides.encoding = Some(dfdl_kernel::shared::framing::parse_dynamic_encoding(
+                    &dyn_encoding,
+                )?);
             }
         }
         // Evaluate dynamic `textBooleanTrueRep` expression when present on a boolean element.
         if needs_bool_true {
             if let Some(ast) = bt_ast {
                 let ns = self.schema.term_origin_namespaces(term.id, bt_origin);
-                let s = self.evaluate_ast_at(ast, builder, elem_name, Some(ns))?;
+                let s = self
+                    .evaluate_ast_at(ast, builder, elem_name, Some(ns))
+                    .map_err(DFDLError::promote_missing_node_to_rsde)?;
                 overrides.text_boolean_true_rep = Some(s);
             }
         }
@@ -555,7 +535,9 @@ impl<'a> ParserEngine<'a> {
         if needs_bool_false {
             if let Some(ast) = bf_ast {
                 let ns = self.schema.term_origin_namespaces(term.id, bf_origin);
-                let s = self.evaluate_ast_at(ast, builder, elem_name, Some(ns))?;
+                let s = self
+                    .evaluate_ast_at(ast, builder, elem_name, Some(ns))
+                    .map_err(DFDLError::promote_missing_node_to_rsde)?;
                 overrides.text_boolean_false_rep = Some(s);
             }
         }
@@ -589,7 +571,9 @@ impl<'a> ParserEngine<'a> {
         if needs_exp_rep {
             if let Some(ast) = exp_ast {
                 let ns = self.schema.term_origin_namespaces(term.id, exp_origin);
-                let s = self.evaluate_ast_at(ast, builder, elem_name, Some(ns))?;
+                let s = self
+                    .evaluate_ast_at(ast, builder, elem_name, Some(ns))
+                    .map_err(DFDLError::promote_missing_node_to_rsde)?;
                 let decoded =
                     dfdl_core::expr::properties::entities::decode_and_validate_runtime_number_prop(
                         "textStandardExponentRep",
@@ -603,7 +587,9 @@ impl<'a> ParserEngine<'a> {
         if needs_bin_cal_lang {
             if let Some(ast) = cal_lang_ast {
                 let ns = self.schema.term_origin_namespaces(term.id, cal_lang_origin);
-                let s = self.evaluate_ast_at(ast, builder, elem_name, Some(ns))?;
+                let s = self
+                    .evaluate_ast_at(ast, builder, elem_name, Some(ns))
+                    .map_err(DFDLError::promote_missing_node_to_rsde)?;
                 crate::calendar::validate_calendar_language_syntax(&s)?;
                 overrides.calendar_language = Some(s);
             }
@@ -612,7 +598,9 @@ impl<'a> ParserEngine<'a> {
         if needs_bin_cal_tz {
             if let Some(ast) = cal_tz_ast {
                 let ns = self.schema.term_origin_namespaces(term.id, cal_tz_origin);
-                let s = self.evaluate_ast_at(ast, builder, elem_name, Some(ns))?;
+                let s = self
+                    .evaluate_ast_at(ast, builder, elem_name, Some(ns))
+                    .map_err(DFDLError::promote_missing_node_to_rsde)?;
                 crate::calendar::validate_calendar_time_zone(&s)?;
                 overrides.calendar_time_zone = Some(s);
             }
@@ -621,7 +609,9 @@ impl<'a> ParserEngine<'a> {
         if needs_binary_float_rep {
             if let Some(ast) = bfr_ast {
                 let ns = self.schema.term_origin_namespaces(term.id, bfr_origin);
-                let s = self.evaluate_ast_at(ast, builder, elem_name, Some(ns))?;
+                let s = self
+                    .evaluate_ast_at(ast, builder, elem_name, Some(ns))
+                    .map_err(DFDLError::promote_missing_node_to_rsde)?;
                 overrides.binary_float_rep = Some(dfdl_sir::common::parse_binary_float_rep(&s)?);
             }
         }

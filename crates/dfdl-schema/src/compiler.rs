@@ -1075,7 +1075,7 @@ impl<'a> SchemaCompiler<'a> {
             }
         };
         // Stage 3: Validate unordered-sequence IVC rules after path validation so path errors take precedence.
-        if let Err(e) = Self::validate_unordered_sequence_ivc(&hir) {
+        if let Err(e) = dfdl_hir::ir::validation::validate_unordered_sequence_ivc(&hir) {
             let err_str = alloc::format!("{}", e);
             let filtered = semantic
                 .warnings()
@@ -1503,7 +1503,7 @@ impl<'a> SchemaCompiler<'a> {
         for (doc_key, doc_fmt) in &mut xsd_schema.doc_formats {
             if let Err(e) = self.resolve_ref_formats(doc_fmt, &xsd_schema.defined_formats) {
                 // Always report circular format definitions; otherwise fail only if the document is the root or defines components.
-                let is_cycle = e.code == Some(dfdl_core::DFDLErrorCode::CircularDefineFormat);
+                let is_cycle = e.sde_kind() == Some(dfdl_core::SdeKind::CircularDefineFormat);
                 let is_active_doc = match doc_key.as_deref() {
                     Some(k) => {
                         xsd_schema.root_doc_key.as_deref() == Some(k) || doc_has_components(k)

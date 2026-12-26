@@ -41,6 +41,8 @@
 #![warn(missing_docs)]
 
 extern crate alloc;
+/// Compact 16-byte linear bytecode VM optimizing fixed-layout validation.
+mod bytecode_vm;
 /// Runtime execution engine (`PortableValidator`), failure types, outcomes, and configuration.
 pub mod engine;
 /// Compile-time `ValidatorPlan` builder lowering `SemanticSchema` into `ValidatorOp` sequences.

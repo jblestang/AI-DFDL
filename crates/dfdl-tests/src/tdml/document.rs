@@ -47,10 +47,9 @@ use super::{TdmlDocumentPart, TdmlRunner};
 impl TdmlRunner {
     /// Expands TDML DFDL character entities inside a text payload.
     ///
-    /// Delegates to `dfdl_core::expr::properties::decode_tdml_dfdl_entities` to resolve
-    /// named DFDL entities (such as `%NL;`, `%ES;`, `%SP;`, `%HT;`) and numeric Unicode
-    /// character references (`%#x...;` and `%#...;`), while leaving literal text and
-    /// escaped `%%` sequences intact.
+    /// Resolves named DFDL entities (such as `%NL;`, `%ES;`, `%SP;`, `%HT;`) and numeric
+    /// Unicode character references (`%#x...;` and `%#...;`), while leaving literal text
+    /// and escaped `%%` sequences intact.
     ///
     /// # Arguments
     ///
@@ -64,14 +63,110 @@ impl TdmlRunner {
     /// # Errors
     ///
     /// Returns `DFDLErrorKind::SchemaDefinition` if `text` contains a malformed numeric
-    /// hex (`%#x...;` / `%#X...;`) or decimal (`%#...;`) entity reference.
+    /// hex (`%#x...;` / `%#X...;`) or decimal (`%#...;`) entity reference, or `%#rXX;` raw
+    /// byte entities.
     ///
     /// # Normative References
     ///
     /// - [DFDL 1.0 §6.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570071) (DFDL string literals and entity syntax).
     /// - [Apache Daffodil TDML](https://daffodil.apache.org/tdml/) (`replaceDFDLEntities` attribute on text parts).
     pub(super) fn replace_dfdl_entities_in_text(text: &str) -> DFDLResult<String> {
-        dfdl_core::expr::properties::decode_tdml_dfdl_entities(text)
+        use dfdl_core::expr::properties::entity_parser::{
+            lookup_named_single_char_entity, parse_entity_tokens, RawEntityToken,
+        };
+        // Fast path: return unchanged string when no `%` is present.
+        if !text.contains('%') {
+            return Ok(String::from(text));
+        }
+        let mut out = String::with_capacity(text.len());
+        for tok in parse_entity_tokens(text) {
+            match tok {
+                RawEntityToken::Plain(s) => out.push_str(s),
+                RawEntityToken::EscapedPercent => out.push('%'),
+                RawEntityToken::EscapedComma => out.push_str("%,"),
+                RawEntityToken::DanglingPercent { .. } => out.push('%'),
+                RawEntityToken::Named("ES") => {}
+                RawEntityToken::Named("NL") => out.push('\n'),
+                RawEntityToken::Named(name) => {
+                    if let Some(ch) = lookup_named_single_char_entity(name) {
+                        out.push(ch);
+                    } else if name.starts_with("#x") || name.starts_with("#X") {
+                        return Err(DFDLError::new(
+                            DFDLErrorKind::SchemaDefinition,
+                            &alloc::format!("TDML Error: invalid numeric hex entity '%{};'", name),
+                        ));
+                    } else if name.starts_with('#') {
+                        return Err(DFDLError::new(
+                            DFDLErrorKind::SchemaDefinition,
+                            &alloc::format!(
+                                "TDML Error: invalid numeric decimal entity '%{};'",
+                                name
+                            ),
+                        ));
+                    } else {
+                        out.push('%');
+                        out.push_str(name);
+                        out.push(';');
+                    }
+                }
+                RawEntityToken::HexChar {
+                    digits, raw_body, ..
+                } => {
+                    let code = u32::from_str_radix(digits, 16)
+                        .ok()
+                        .and_then(core::char::from_u32)
+                        .ok_or_else(|| {
+                            DFDLError::new(
+                                DFDLErrorKind::SchemaDefinition,
+                                &alloc::format!(
+                                    "TDML Error: invalid numeric hex entity '%{};'",
+                                    raw_body
+                                ),
+                            )
+                        })?;
+                    out.push(code);
+                }
+                RawEntityToken::DecChar {
+                    digits,
+                    raw_body,
+                    has_d_prefix,
+                } => {
+                    if has_d_prefix {
+                        return Err(DFDLError::new(
+                            DFDLErrorKind::SchemaDefinition,
+                            &alloc::format!(
+                                "TDML Error: invalid numeric decimal entity '%{};'",
+                                raw_body
+                            ),
+                        ));
+                    }
+                    let code = digits
+                        .parse::<u32>()
+                        .ok()
+                        .and_then(core::char::from_u32)
+                        .ok_or_else(|| {
+                            DFDLError::new(
+                                DFDLErrorKind::SchemaDefinition,
+                                &alloc::format!(
+                                    "TDML Error: invalid numeric decimal entity '%{};'",
+                                    raw_body
+                                ),
+                            )
+                        })?;
+                    out.push(code);
+                }
+                RawEntityToken::RawByte { raw_body, .. } => {
+                    return Err(DFDLError::new(
+                        DFDLErrorKind::SchemaDefinition,
+                        &alloc::format!(
+                            "TDML Error: invalid numeric decimal entity '%{};'",
+                            raw_body
+                        ),
+                    ));
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// Encodes a byte-aligned TDML `"text"` document part into raw bytes.

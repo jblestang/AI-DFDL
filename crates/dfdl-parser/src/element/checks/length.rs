@@ -46,7 +46,7 @@ use alloc::vec::Vec;
 
 use super::super::super::ParserEngine;
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
-use dfdl_core::infoset::InfosetBuilder;
+use dfdl_core::infoset::{InfosetBuilder, InfosetBuilderQueryExt};
 use dfdl_core::util::try_push;
 use dfdl_sir::semantic::{ExprOrigin, PrefixLengthDescriptor, SemanticTerm};
 use dfdl_sir::types::{LengthKind, LengthUnits, Representation, Utf16Width};
@@ -294,8 +294,8 @@ impl<'a> ParserEngine<'a> {
                     match variable_map.get_variable_validated_qname(&resolved_qn, true) {
                         Ok(v) => v,
                         Err(e)
-                            if e.code
-                                == Some(dfdl_core::error::DFDLErrorCode::UndefinedVariable)
+                            if e.sde_kind()
+                                == Some(dfdl_core::error::SdeKind::UndefinedVariable)
                                 && !has_explicit
                                 && qname.prefix.is_none() =>
                         {
@@ -347,7 +347,8 @@ impl<'a> ParserEngine<'a> {
                         None => dfdl_expression::eval_expr(ast, ctx),
                     }
                 },
-            )?;
+            )
+            .map_err(DFDLError::promote_missing_node_to_rsde)?;
             let len = super::super::coerce_length_expr_value(&val)?;
             Ok(Some(len))
         } else {

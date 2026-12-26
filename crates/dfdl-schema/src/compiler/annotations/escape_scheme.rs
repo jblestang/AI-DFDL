@@ -437,11 +437,11 @@ impl SchemaCompiler<'_> {
                     })
                 } else {
                     // Prefixed or `{uri}local` reference: resolve lexical prefix via most recent binding.
-                    let resolved_uri = store
-                        .in_scope_namespaces()
-                        .iter()
-                        .rfind(|(pfx, _)| pfx == p)
-                        .map(|(_, uri)| uri.as_str());
+                    let resolved_uri = dfdl_core::types::resolve_prefix_namespace(
+                        Some(p),
+                        None,
+                        store.in_scope_namespaces(),
+                    );
                     defined_escape_schemes.iter().find(|(n, _)| {
                         n.local_name == clean_ref
                             && (n.namespace.as_ref().is_some_and(|ns| ns.as_str() == p)
@@ -453,11 +453,11 @@ impl SchemaCompiler<'_> {
                 }
             } else {
                 // Unprefixed QName: resolve against the active default `xmlns="..."` binding, if any.
-                let default_ns = store
-                    .in_scope_namespaces()
-                    .iter()
-                    .rfind(|(pfx, _)| pfx.is_empty())
-                    .map(|(_, uri)| uri.as_str());
+                let default_ns = dfdl_core::types::resolve_prefix_namespace(
+                    None,
+                    None,
+                    store.in_scope_namespaces(),
+                );
                 defined_escape_schemes.iter().find(|(n, _)| {
                     n.local_name == clean_ref
                         && match default_ns {

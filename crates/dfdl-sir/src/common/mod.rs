@@ -32,10 +32,6 @@ extern crate alloc;
 
 // Pest-parsed ICU `calendarPattern` compiler and pre-compiled token IR.
 mod calendar_pattern;
-// Compile-time DFDL calendar property validators and static IANA timezone table.
-pub mod calendar_props;
-// Pure value coercion, literal-token parsing, and implicit binary nil sizing helpers.
-pub mod coercion;
 // Delimiter tokenization, entity resolution, and pre-encoded match tables.
 mod delimiter;
 // Pure delimiter matching, case folding, whitespace, and unparse piece decoding.
@@ -53,10 +49,6 @@ mod property_parsers;
 
 // Re-export all submodule APIs at `schema::common` to keep internal partitioning transparent.
 pub use calendar_pattern::*;
-pub use calendar_props::{
-    is_known_tz_name, is_valid_xs_date_time_epoch, validate_calendar_language_syntax,
-    validate_calendar_time_zone,
-};
 pub use delimiter::*;
 pub use delimiter_match::*;
 pub use enums::*;

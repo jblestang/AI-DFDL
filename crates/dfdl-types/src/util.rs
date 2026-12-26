@@ -379,6 +379,124 @@ pub fn format_i64_stack(val: i64, buf: &mut [u8; 40]) -> &str {
     }
 }
 
+/// Compares two strings for equality using full Unicode case folding without allocating.
+///
+/// Uses a zero-overhead ASCII fast path when both operands are pure ASCII, falling back to
+/// `char::to_lowercase` expansion so multi-character mappings (for example `U+0130`) match.
+///
+/// # Arguments
+///
+/// * `a` - First string slice.
+/// * `b` - Second string slice.
+///
+/// # Returns
+///
+/// `true` when `a` and `b` match under Unicode case folding.
+#[inline]
+#[must_use]
+pub fn eq_unicode_ignore_case(a: &str, b: &str) -> bool {
+    // Fast path: avoid Unicode iterator/case-mapping overhead when both inputs are pure ASCII.
+    if a.is_ascii() && b.is_ascii() {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        // Expand each scalar via `char::to_lowercase` so multi-char mappings (e.g. U+0130) match.
+        a.chars()
+            .flat_map(char::to_lowercase)
+            .eq(b.chars().flat_map(char::to_lowercase))
+    }
+}
+
+/// Strips `prefix` from the start of `s` using Unicode case folding, returning the tail slice.
+///
+/// # Arguments
+///
+/// * `s` - Haystack string slice.
+/// * `prefix` - Prefix string to match case-insensitively at the start of `s`.
+///
+/// # Returns
+///
+/// `Some(tail)` immediately after the matched prefix in `s`, or `None` if `s` does not start
+/// with `prefix` under Unicode case folding.
+#[inline]
+#[must_use]
+pub fn strip_prefix_ignore_case<'s>(s: &'s str, prefix: &str) -> Option<&'s str> {
+    if prefix.is_ascii() && s.is_ascii() {
+        let tail = s.get(prefix.len()..)?;
+        let head = s.get(..prefix.len())?;
+        return head.eq_ignore_ascii_case(prefix).then_some(tail);
+    }
+    let mut s_chars = s.char_indices();
+    for p_ch in prefix.chars() {
+        let (_, s_ch) = s_chars.next()?;
+        if !s_ch.to_lowercase().eq(p_ch.to_lowercase()) {
+            return None;
+        }
+    }
+    let consumed_len = s_chars.next().map_or(s.len(), |(idx, _)| idx);
+    s.get(consumed_len..)
+}
+
+/// Decodes an even-length ASCII hexadecimal string into raw bytes (big-endian nibble order).
+///
+/// # Arguments
+///
+/// * `hex` - Trimmed hexadecimal string consisting solely of `[0-9a-fA-F]` pairs.
+///
+/// # Returns
+///
+/// `Ok(Vec<u8>)` with `hex.len() / 2` decoded octets.
+///
+/// # Errors
+///
+/// * `DFDLErrorKind::Parse` (`ProcessingKind::ConversionFailed`) if `hex` has odd length or
+///   contains a non-hexadecimal character.
+/// * `DFDLErrorKind::ImplementationLimit` if allocating the output buffer fails.
+pub fn decode_hex_bytes(hex: &str) -> DFDLResult<Vec<u8>> {
+    if hex.is_ascii() && !hex.len().is_multiple_of(2) {
+        return Err(DFDLError::parse(
+            crate::error::ProcessingKind::ConversionFailed,
+            &alloc::format!(
+                "xs:hexBinary string must have an even number of characters: '{}'",
+                hex
+            ),
+        ));
+    }
+    let byte_len = hex.len() / 2;
+    let mut out = Vec::new();
+    out.try_reserve_exact(byte_len).map_err(|_| {
+        DFDLError::new_static(
+            DFDLErrorKind::ImplementationLimit,
+            "Implementation Limit: Memory allocation failed decoding hexBinary",
+        )
+    })?;
+    let mut chars = hex.chars();
+    while let Some(c0) = chars.next() {
+        let hi = c0.to_digit(16).ok_or_else(|| {
+            DFDLError::parse(
+                crate::error::ProcessingKind::ConversionFailed,
+                &alloc::format!("Hex character must be [0-9a-fA-F], found '{}'", c0),
+            )
+        })? as u8;
+        let c1 = chars.next().ok_or_else(|| {
+            DFDLError::parse(
+                crate::error::ProcessingKind::ConversionFailed,
+                &alloc::format!(
+                    "xs:hexBinary string must have an even number of characters: '{}'",
+                    hex
+                ),
+            )
+        })?;
+        let lo = c1.to_digit(16).ok_or_else(|| {
+            DFDLError::parse(
+                crate::error::ProcessingKind::ConversionFailed,
+                &alloc::format!("Hex character must be [0-9a-fA-F], found '{}'", c1),
+            )
+        })? as u8;
+        try_push(&mut out, (hi << 4) | lo)?;
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 #[allow(
     clippy::unwrap_used,
@@ -449,5 +567,38 @@ mod tests {
         // Division happy path and divisor-zero guard.
         assert_eq!(checked_div_usize(20, 4), Ok(5));
         assert!(checked_div_usize(20, 0).is_err());
+
+        // Multiplication happy path, overflow guard, slice overflow, and extend.
+        assert_eq!(checked_mul_usize(10, 20), Ok(200));
+        assert!(checked_mul_usize(usize::MAX, 2).is_err());
+        assert!(get_slice_checked(&[1, 2], usize::MAX, 1).is_err());
+        let mut v_ext = Vec::new();
+        try_extend_from_slice(&mut v_ext, &[10, 20, 30]).unwrap();
+        assert_eq!(v_ext, [10, 20, 30]);
+    }
+
+    /// Verifies zero-alloc Unicode case-insensitive equality and prefix stripping.
+    #[test]
+    fn test_unicode_ignore_case_helpers() {
+        assert!(eq_unicode_ignore_case("abcXYZ", "ABCxyz"));
+        assert!(eq_unicode_ignore_case("cafÉ", "café"));
+        assert!(!eq_unicode_ignore_case("abc", "abd"));
+        assert_eq!(strip_prefix_ignore_case("HeLLo!", "hello"), Some("!"));
+        assert_eq!(strip_prefix_ignore_case("Été", "é"), Some("té"));
+        assert_eq!(strip_prefix_ignore_case("hi", "hello"), None);
+    }
+
+    /// Verifies `decode_hex_bytes` accepts valid even hex pairs and rejects odd/non-hex input.
+    #[test]
+    fn test_decode_hex_bytes() {
+        assert_eq!(decode_hex_bytes("").unwrap(), Vec::<u8>::new());
+        assert_eq!(decode_hex_bytes("0aFf").unwrap(), alloc::vec![0x0A, 0xFF]);
+        let odd = decode_hex_bytes("abc").unwrap_err();
+        assert!(odd.message.as_str().contains("even number of characters"));
+        let bad = decode_hex_bytes("0g").unwrap_err();
+        assert!(bad.message.as_str().contains("Hex character must be"));
+        assert!(decode_hex_bytes("éa").is_err());
+        assert!(decode_hex_bytes("é").is_err());
+        assert!(decode_hex_bytes("0é").is_err());
     }
 }

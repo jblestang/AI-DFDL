@@ -49,9 +49,13 @@ mod tests;
 // Test-only pattern formatting entry points used to check parse/format symmetry.
 #[cfg(test)]
 pub(crate) use format::{format_calendar_with_pattern, format_calendar_with_pattern_opts};
+#[cfg(test)]
+pub(crate) use dfdl_kernel::shared::iso_calendar::parse_xs_date_time_wall_ms;
+#[cfg(test)]
+pub(crate) use iso::parse_tz_offset_minutes;
 // Runtime timezone offset, timezone name, and BCP-47 language tag validators.
 pub(crate) use iso::{
-    parse_tz_offset_minutes, validate_calendar_language_syntax, validate_calendar_time_zone,
+    validate_calendar_language_syntax, validate_calendar_time_zone,
 };
 // Primary compiled-pattern text calendar parser and its resolved DFDL property options.
 pub(crate) use parse::{
@@ -62,7 +66,7 @@ pub(crate) use parse::{
 pub(crate) use parse::{
     days_before_year, days_in_month, days_to_ymd, is_leap_year, match_day_of_week,
     normalize_timezone_suffix, parse_calendar_from_text, parse_calendar_from_text_with_opts,
-    parse_calendar_with_pattern, parse_xs_date_time_wall_ms, ymd_to_days,
+    parse_calendar_with_pattern, ymd_to_days,
 };
 // Test-only DST-aware time zone offset resolution helper.
 #[cfg(test)]

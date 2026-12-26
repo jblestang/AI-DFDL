@@ -552,23 +552,15 @@ impl SchemaCompiler<'_> {
             }
             // Resolve prefixed QNames using the innermost (`rfind`) in-scope namespace binding;
             // unprefixed QNames fall back to explicit `qname.namespace` or the default `xmlns=""`.
-            let ns_opt = if let Some(ref p) = qname.prefix {
-                // Scan lexical `in_scope_namespaces` in reverse so shadowed bindings match innermost.
-                effective_props_ref
-                    .in_scope_namespaces()
-                    .iter()
-                    .rfind(|(prefix, _)| prefix == p)
-                    .map(|(_, uri)| uri.as_str())
-            } else {
-                // Unprefixed type reference: use explicit namespace or default `xmlns=""` binding.
-                qname.namespace.as_deref().or_else(|| {
-                    effective_props_ref
-                        .in_scope_namespaces()
-                        .iter()
-                        .rfind(|(prefix, _)| prefix.is_empty())
-                        .map(|(_, uri)| uri.as_str())
-                })
-            };
+            let ns_opt = dfdl_core::types::resolve_prefix_namespace(
+                qname.prefix.as_deref(),
+                if qname.prefix.is_some() {
+                    None
+                } else {
+                    qname.namespace.as_deref()
+                },
+                effective_props_ref.in_scope_namespaces(),
+            );
             // Built-in XSD primitives are lowered to `XsdType::Simple` during parsing; seeing the
             // XSD namespace here means an unknown/unsupported built-in XSD type was referenced.
             if ns_opt == Some("http://www.w3.org/2001/XMLSchema") {
@@ -619,23 +611,15 @@ impl SchemaCompiler<'_> {
             XsdType::Complex(qname) => {
                 // Re-resolve the initial type QName namespace against `effective_props_ref` so
                 // `find_named_simple_type` matches the exact target namespace.
-                let resolved_ns = if let Some(ref p) = qname.prefix {
-                    // Innermost binding for explicit QName prefix.
-                    effective_props_ref
-                        .in_scope_namespaces()
-                        .iter()
-                        .rfind(|(prefix, _)| prefix == p)
-                        .map(|(_, uri)| uri.as_str())
-                } else {
-                    // Explicit namespace or default `xmlns=""` binding when unprefixed.
-                    qname.namespace.as_deref().or_else(|| {
-                        effective_props_ref
-                            .in_scope_namespaces()
-                            .iter()
-                            .rfind(|(prefix, _)| prefix.is_empty())
-                            .map(|(_, uri)| uri.as_str())
-                    })
-                };
+                let resolved_ns = dfdl_core::types::resolve_prefix_namespace(
+                    qname.prefix.as_deref(),
+                    if qname.prefix.is_some() {
+                        None
+                    } else {
+                        qname.namespace.as_deref()
+                    },
+                    effective_props_ref.in_scope_namespaces(),
+                );
                 // Attach the resolved namespace URI onto `QName` if found, keeping original
                 // prefix for error reporting.
                 let resolved_q = match resolved_ns {
@@ -683,23 +667,15 @@ impl SchemaCompiler<'_> {
                 // `XsdType::Simple` terminates the chain at a built-in XSD primitive.
                 if let XsdType::Complex(ref base_q) = st.xsd_type {
                     // Resolve the base type QName using `st.local_props` lexical namespaces.
-                    let next_ns = if let Some(ref p) = base_q.prefix {
-                        // Look up explicit prefix on the derived simpleType's lexical scope.
-                        st.local_props
-                            .in_scope_namespaces()
-                            .iter()
-                            .rfind(|(prefix, _)| prefix == p)
-                            .map(|(_, uri)| uri.as_str())
-                    } else {
-                        // Fall back to explicit namespace or default `xmlns=""` binding.
-                        base_q.namespace.as_deref().or_else(|| {
-                            st.local_props
-                                .in_scope_namespaces()
-                                .iter()
-                                .rfind(|(prefix, _)| prefix.is_empty())
-                                .map(|(_, uri)| uri.as_str())
-                        })
-                    };
+                    let next_ns = dfdl_core::types::resolve_prefix_namespace(
+                        base_q.prefix.as_deref(),
+                        if base_q.prefix.is_some() {
+                            None
+                        } else {
+                            base_q.namespace.as_deref()
+                        },
+                        st.local_props.in_scope_namespaces(),
+                    );
                     // A simpleType may only restrict another named simpleType (or a built-in
                     // primitive represented as `XsdType::Simple`), never a complexType or missing type.
                     if schema
@@ -920,10 +896,7 @@ impl SchemaCompiler<'_> {
                 if msg.contains(&elem.name.local_name) {
                     e
                 } else {
-                    DFDLError::new(
-                        e.kind,
-                        &alloc::format!("{} on element '{}'", msg, elem.name.local_name),
-                    )
+                    e.wrap_message(alloc::format!("{} on element '{}'", msg, elem.name.local_name))
                 }
             })?;
         Self::validate_term_assertions(&effective_elem_props).map_err(|e| {
@@ -932,10 +905,7 @@ impl SchemaCompiler<'_> {
             if msg.contains(&elem.name.local_name) {
                 e
             } else {
-                DFDLError::new(
-                    e.kind,
-                    &alloc::format!("{} on element '{}'", msg, elem.name.local_name),
-                )
+                e.wrap_message(alloc::format!("{} on element '{}'", msg, elem.name.local_name))
             }
         })?;
 
@@ -1329,12 +1299,12 @@ impl SchemaCompiler<'_> {
             let parsed_plt = QName::parse(&plt);
             let clean_plt = parsed_plt.local_name.as_str();
             let plt_ns_opt = if let Some(ref p) = parsed_plt.prefix {
-                // Use `rfind` so the innermost lexical `xmlns:p` binding shadows outer ones.
-                let uri = effective_elem_props
-                    .in_scope_namespaces()
-                    .iter()
-                    .rfind(|(pfx, _)| pfx == p)
-                    .map(|(_, uri)| uri.as_str());
+                // Use `resolve_prefix_namespace` (`rfind`) so innermost bindings shadow outer ones.
+                let uri = dfdl_core::types::resolve_prefix_namespace(
+                    Some(p),
+                    None,
+                    effective_elem_props.in_scope_namespaces(),
+                );
                 // An explicit prefix with no matching `xmlns` declaration is a schema error.
                 if uri.is_none() {
                     let msg = alloc::format!(
@@ -1785,49 +1755,19 @@ impl SchemaCompiler<'_> {
                 // Default representation matches `dfdl-hir::properties::resolution::framing` (`"text"`).
                 let rep = resolved_st.get_property("representation").unwrap_or("text");
                 let units = resolved_st.get_property("lengthUnits").unwrap_or("bytes");
-                if effective_elem_props.get_property("prefixIncludesPrefixLength") == Some("yes") {
-                    // Host element defaults to `"bytes"` when `lengthUnits` is omitted.
-                    let elem_units = effective_elem_props
-                        .get_property("lengthUnits")
-                        .unwrap_or("bytes");
-                    // Mismatched units (e.g. `bits` prefix with `bytes` host element) are illegal.
-                    if elem_units != units {
-                        let msg = alloc::format!(
-                            "Schema Definition Error: When dfdl:prefixIncludesPrefixLength=\"yes\", dfdl:prefixLengthType '{}' must have the same dfdl:lengthUnits as element '{}'",
-                            plt, elem.name.local_name
-                        );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
-                    }
-                }
+                check_prefix_includes_length_units(
+                    &plt,
+                    &elem.name.local_name,
+                    effective_elem_props,
+                    units,
+                )?;
                 // Compute implicit fallback length: fixed byte/bit sizes for binary integers, or
                 // `totalDigits` / `maxLength` character counts for text integers.
                 let len = resolved_st.get_property("length");
                 let implicit_len = if rep == "binary" {
                     if let XsdType::Simple(st) = st_type {
-                        // Standard DFDL implicit binary integer sizes scaled to `bits` or `bytes`.
-                        match st {
-                            // 8-bit integer types
-                            DfdlSimpleType::Byte | DfdlSimpleType::UnsignedByte => {
-                                Some(if units == "bits" { 8 } else { 1 })
-                            }
-                            // 16-bit integer types
-                            DfdlSimpleType::Short | DfdlSimpleType::UnsignedShort => {
-                                Some(if units == "bits" { 16 } else { 2 })
-                            }
-                            // 32-bit integer types
-                            DfdlSimpleType::Int | DfdlSimpleType::UnsignedInt => {
-                                Some(if units == "bits" { 32 } else { 4 })
-                            }
-                            // 64-bit and arbitrary-precision integer types
-                            DfdlSimpleType::Long
-                            | DfdlSimpleType::UnsignedLong
-                            | DfdlSimpleType::Decimal
-                            | DfdlSimpleType::Integer
-                            | DfdlSimpleType::NonNegativeInteger => {
-                                Some(if units == "bits" { 64 } else { 8 })
-                            }
-                            _ => None,
-                        }
+                        builtin_int_default_byte_len(*st)
+                            .map(|b| if units == "bits" { b.saturating_mul(8) } else { b })
                     } else {
                         None
                     }
@@ -1951,7 +1891,7 @@ impl SchemaCompiler<'_> {
                     }
                 }
                 // Assemble descriptor from the resolved named simpleType property stores.
-                Ok(Some(build_prefix_length_descriptor_from_store(
+                Ok(Some(build_prefix_length_descriptor(
                     // Unprefixed `prefixLengthType` name
                     clean_plt,
                     // Direct simpleType chain properties/facets
@@ -1966,23 +1906,47 @@ impl SchemaCompiler<'_> {
                     (rep, units, bin_num_rep),
                     // Optional nested prefix descriptor when `lengthKind="prefixed"`
                     nested_descriptor,
+                    // Preserve `prefixIncludesPrefixLength` for named prefix types
+                    true,
                 )))
             } else {
-                // Built-in XSD integer types (e.g. `xs:unsignedInt`) have no named simpleType
-                // store and fall back to schema global format defaults.
-                build_builtin_prefix_length_descriptor(
-                    // Unprefixed built-in XSD integer name
-                    clean_plt,
-                    // Original QName string for diagnostics
+                // Built-in XSD integer types (e.g. `xs:unsignedInt`) inherit schema global format defaults.
+                let rep = resolved_global_format
+                    .get_property("representation")
+                    .unwrap_or("text");
+                let units = resolved_global_format
+                    .get_property("lengthUnits")
+                    .unwrap_or("bytes");
+                check_prefix_includes_length_units(
                     &plt,
-                    // Host element local name for diagnostics
                     &elem.name.local_name,
-                    // Host element store for `prefixIncludesPrefixLength` unit check
                     effective_elem_props,
-                    // Global format store for `representation` and `lengthUnits`
+                    units,
+                )?;
+                let st = builtin_prefix_simple_type(clean_plt);
+                let default_byte_len = builtin_int_default_byte_len(st).unwrap_or(2);
+                let effective_len = (rep == "binary").then(|| {
+                    let n = if units == "bits" {
+                        default_byte_len.saturating_mul(8)
+                    } else {
+                        default_byte_len
+                    };
+                    alloc::string::ToString::to_string(&n)
+                });
+                let bin_num_rep = resolved_global_format
+                    .get_property("binaryNumberRep")
+                    .unwrap_or("binary");
+                let empty_local = PropertyStore::new();
+                Ok(Some(build_prefix_length_descriptor(
+                    clean_plt,
+                    &empty_local,
                     resolved_global_format,
-                )
-                .map(Some)
+                    &XsdType::Simple(st),
+                    effective_len.as_deref(),
+                    (rep, units, bin_num_rep),
+                    None,
+                    false,
+                )))
             }
         }
     }
@@ -2146,7 +2110,62 @@ impl SchemaCompiler<'_> {
     }
 }
 
-/// Assembles a [`PrefixLengthDescriptor`] from a resolved named `<xs:simpleType>` definition.
+/// Validates DFDL §12.3.4 `lengthUnits` parity when `prefixIncludesPrefixLength="yes"`.
+fn check_prefix_includes_length_units(
+    plt: &str,
+    elem_name: &str,
+    effective_elem_props: &PropertyStore,
+    plt_units: &str,
+) -> DFDLResult<()> {
+    if effective_elem_props.get_property("prefixIncludesPrefixLength") == Some("yes") {
+        let elem_units = effective_elem_props
+            .get_property("lengthUnits")
+            .unwrap_or("bytes");
+        if elem_units != plt_units {
+            let msg = alloc::format!(
+                "Schema Definition Error: When dfdl:prefixIncludesPrefixLength=\"yes\", dfdl:prefixLengthType '{}' must have the same dfdl:lengthUnits as element '{}'",
+                plt, elem_name
+            );
+            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+        }
+    }
+    Ok(())
+}
+
+/// Maps a built-in XSD integer local name to its [`DfdlSimpleType`] variant.
+fn builtin_prefix_simple_type(clean_plt: &str) -> DfdlSimpleType {
+    match clean_plt {
+        "byte" => DfdlSimpleType::Byte,
+        "unsignedByte" => DfdlSimpleType::UnsignedByte,
+        "short" => DfdlSimpleType::Short,
+        "unsignedShort" => DfdlSimpleType::UnsignedShort,
+        "int" => DfdlSimpleType::Int,
+        "unsignedInt" => DfdlSimpleType::UnsignedInt,
+        "long" => DfdlSimpleType::Long,
+        "unsignedLong" => DfdlSimpleType::UnsignedLong,
+        "integer" => DfdlSimpleType::Integer,
+        "nonNegativeInteger" => DfdlSimpleType::NonNegativeInteger,
+        "decimal" => DfdlSimpleType::Decimal,
+        _ => DfdlSimpleType::UnsignedShort,
+    }
+}
+
+/// Returns the implicit fixed binary byte width for XSD numeric prefix types.
+fn builtin_int_default_byte_len(st: DfdlSimpleType) -> Option<usize> {
+    match st {
+        DfdlSimpleType::Byte | DfdlSimpleType::UnsignedByte => Some(1),
+        DfdlSimpleType::Short | DfdlSimpleType::UnsignedShort => Some(2),
+        DfdlSimpleType::Int | DfdlSimpleType::UnsignedInt => Some(4),
+        DfdlSimpleType::Long
+        | DfdlSimpleType::UnsignedLong
+        | DfdlSimpleType::Decimal
+        | DfdlSimpleType::Integer
+        | DfdlSimpleType::NonNegativeInteger => Some(8),
+        _ => None,
+    }
+}
+
+/// Assembles a [`PrefixLengthDescriptor`] from a resolved named or built-in XSD type.
 ///
 /// Extracts representation, length/unit metadata, integer range facets, text padding/formatting
 /// options, binary number representation/sign codes, byte/bit ordering, fill byte, and any
@@ -2156,36 +2175,21 @@ impl SchemaCompiler<'_> {
 ///
 /// * `clean_plt` - Unprefixed local name of the `prefixLengthType`.
 /// * `simple_type_props` - Merged local properties/facets from the `prefixLengthType`
-///   `xs:simpleType` restriction chain (without document/global defaults).
-/// * `resolved_st` - Effective `PropertyStore` for the `prefixLengthType` including inherited
-///   document/global format defaults.
+///   `xs:simpleType` restriction chain (empty for built-in XSD types).
+/// * `resolved_st` - Effective `PropertyStore` including inherited document/global defaults.
 /// * `st_type` - Resolved base `XsdType::Simple` primitive used to determine signedness.
-/// * `effective_len` - Resolved literal length string (explicit `dfdl:length` or computed
-///   implicit length) in `units`.
-/// * `(rep, units, bin_num_rep)` - Normalized `(representation, lengthUnits, binaryNumberRep)`
-///   property strings.
-/// * `nested` - Optional nested `PrefixLengthDescriptor` when this prefix type itself has
-///   `dfdl:lengthKind="prefixed"`.
-///
-/// # Returns
-///
-/// A populated `PrefixLengthDescriptor` ready to attach to the lowered element IR.
-///
-/// # Field Sourcing
-///
-/// - **From `simple_type_props`** (direct `prefixLengthType` simpleType chain only):
-///   `minInclusive`, `maxInclusive`, `encoding`, `byteOrder`, `bitOrder`.
-/// - **From `resolved_st`** (simpleType chain plus inherited document/global defaults):
-///   `pad_char` (`textNumberPadCharacter` / legacy `textPadChar`), `textPadKind`,
-///   `textNumberJustification`, `textNumberPattern`, `textStandardBase`,
-///   `binaryPackedSignCodes`, `fillByte`, and `prefixIncludesPrefixLength`.
+/// * `effective_len` - Resolved literal length string (explicit or computed implicit length).
+/// * `(rep, units, bin_num_rep)` - Normalized `(representation, lengthUnits, binaryNumberRep)`.
+/// * `nested` - Optional nested `PrefixLengthDescriptor` when this prefix type is prefixed.
+/// * `allow_prefix_includes` - Whether `prefixIncludesPrefixLength` is honored (`false` for built-ins).
 ///
 /// # Normative References
 ///
 /// - [DFDL 1.0 §12.3.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570154) — `prefixLengthType`
 /// - [DFDL 1.0 §13.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570165) — Text number properties
 /// - [DFDL 1.0 §13.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570168) — Binary number representations
-fn build_prefix_length_descriptor_from_store(
+#[allow(clippy::too_many_arguments)]
+fn build_prefix_length_descriptor(
     clean_plt: &str,
     simple_type_props: &PropertyStore,
     resolved_st: &PropertyStore,
@@ -2193,6 +2197,7 @@ fn build_prefix_length_descriptor_from_store(
     effective_len: Option<&str>,
     (rep, units, bin_num_rep): (&str, &str, &str),
     nested: Option<Box<PrefixLengthDescriptor>>,
+    allow_prefix_includes: bool,
 ) -> PrefixLengthDescriptor {
     // Parse integer inclusive range facets (when representable as `i64`) for prefix bounds.
     let min_inclusive = simple_type_props
@@ -2220,10 +2225,10 @@ fn build_prefix_length_descriptor_from_store(
         // Default byte-count length (`lengthUnits="bytes"` or fallback).
         _ => LengthUnits::Bytes,
     };
-    let representation = if rep == "text" {
-        Representation::Text
-    } else {
+    let representation = if rep == "binary" {
         Representation::Binary
+    } else {
+        Representation::Text
     };
     // Signedness follows XSD numeric type taxonomy (`unsigned*` and `nonNegativeInteger` -> false).
     let is_signed = matches!(
@@ -2313,19 +2318,12 @@ fn build_prefix_length_descriptor_from_store(
     let binary_packed_sign_codes = resolved_st
         .get_property("binaryPackedSignCodes")
         .map(String::from);
-    // Parse `dfdl:fillByte`: either a raw byte entity `%#rHH;` (2 hex digits) or a single
-    // character after decoding DFDL character entities whose scalar value fits in `u8`.
+    // Parse `dfdl:fillByte`: either a raw byte entity `%#rHH;` or a single decoded char <= 0xFF.
     let fill_byte = resolved_st.get_property("fillByte").and_then(|fb| {
         let trimmed = fb.trim();
-        if let Some(hex_digits) = trimmed
-            .strip_prefix("%#r")
-            .and_then(|rest| rest.strip_suffix(';'))
-            .filter(|h| h.len() == 2)
-        {
-            // Raw hex byte entity `%#rHH;` maps directly to an unsigned byte.
-            u8::from_str_radix(hex_digits, 16).ok()
+        if let Some(byte) = dfdl_core::properties::parse_raw_byte_entity(trimmed) {
+            Some(byte)
         } else {
-            // Decode named/numeric DFDL entities and accept only single-char values <= 0xFF.
             let decoded = dfdl_core::expr::properties::decode_dfdl_character_entities(fb);
             let mut chars = decoded.chars();
             match (chars.next(), chars.next()) {
@@ -2425,162 +2423,67 @@ fn build_prefix_length_descriptor_from_store(
         // Single-byte fill value for unparsing/alignment gaps.
         fill_byte,
         // Whether this prefix type's own length includes a nested prefix (`depth == 1`).
-        prefix_includes_prefix_length: resolved_st.get_property("prefixIncludesPrefixLength")
-            == Some("yes"),
+        prefix_includes_prefix_length: allow_prefix_includes
+            && resolved_st.get_property("prefixIncludesPrefixLength") == Some("yes"),
         // Optional nested prefix descriptor when `lengthKind="prefixed"` recursively.
         nested,
     }
 }
 
-/// Assembles a default [`PrefixLengthDescriptor`] for a built-in XSD `prefixLengthType`.
-///
-/// Used when `dfdl:prefixLengthType` directly names a built-in XML Schema integer type (such as
-/// `xs:unsignedByte`, `xs:unsignedShort`, `xs:int`, or `xs:long`) rather than a user-defined
-/// `<xs:simpleType>`. Inherits `representation` and `lengthUnits` from `resolved_global_format`
-/// and computes the implicit fixed width in bytes or bits.
-///
-/// # Arguments
-///
-/// * `clean_plt` - Local name of the built-in XSD integer type (e.g. `"unsignedShort"`).
-/// * `plt` - Original raw `dfdl:prefixLengthType` attribute value for diagnostics.
-/// * `elem_name` - Local name of the host `<xs:element>` for diagnostics.
-/// * `effective_elem_props` - Effective `PropertyStore` of the host element (checked for
-///   `prefixIncludesPrefixLength` unit parity).
-/// * `resolved_global_format` - Ref-expanded schema `global_format` supplying default
-///   `representation` (`"binary"`) and `lengthUnits` (`"bytes"`).
-///
-/// # Returns
-///
-/// Returns a `PrefixLengthDescriptor` with default binary/text settings and implicit bit/byte length.
-///
-/// # Errors
-///
-/// Returns `DFDLErrorKind::SchemaDefinition` if `prefixIncludesPrefixLength="yes"` on the host
-/// element and the element's `lengthUnits` differs from `resolved_global_format`'s `lengthUnits`.
-///
-/// # Built-in Defaults
-///
-/// - `byte` / `unsignedByte` -> 1 byte (8 bits)
-/// - `short` / `unsignedShort` -> 2 bytes (16 bits)
-/// - `int` / `unsignedInt` -> 4 bytes (32 bits)
-/// - `long` / `unsignedLong` / `integer` / `nonNegativeInteger` -> 8 bytes (64 bits)
-///
-/// All optional formatting overrides (`encoding`, `byteOrder`, `bitOrder`, text number options,
-/// `fillByte`, inclusive bounds, and `nested`) default to `None`, while `binary_number_rep`
-/// defaults to `BinaryNumberRep::Binary`.
-///
-/// # Normative References
-///
-/// - [DFDL 1.0 §12.3.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570154) — `prefixLengthType` and `prefixIncludesPrefixLength`
-/// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/) — Built-in integer datatypes
-fn build_builtin_prefix_length_descriptor(
-    clean_plt: &str,
-    plt: &str,
-    elem_name: &str,
-    effective_elem_props: &PropertyStore,
-    resolved_global_format: &PropertyStore,
-) -> DFDLResult<PrefixLengthDescriptor> {
-    // Map XSD built-in integer types to standard DFDL implicit binary byte widths.
-    let default_byte_len: usize = match clean_plt {
-        // 1-byte signed/unsigned integer
-        "byte" | "unsignedByte" => 1,
-        // 2-byte signed/unsigned integer
-        "short" | "unsignedShort" => 2,
-        // 4-byte signed/unsigned integer
-        "int" | "unsignedInt" => 4,
-        // 8-byte / arbitrary-precision integer fallback
-        "long" | "unsignedLong" | "integer" | "nonNegativeInteger" => 8,
-        // Defensive fallback (unreachable for validated built-ins)
-        _ => 2,
-    };
-    // Inherit representation and length units from schema-wide `resolved_global_format`.
-    // Default representation matches `dfdl-hir::properties::resolution::framing` (`"text"`).
-    let rep = resolved_global_format
-        .get_property("representation")
-        .unwrap_or("text");
-    let units = resolved_global_format
-        .get_property("lengthUnits")
-        .unwrap_or("bytes");
-    // Enforce DFDL §12.3.4 unit parity when the prefix length counts itself.
-    if effective_elem_props.get_property("prefixIncludesPrefixLength") == Some("yes") {
-        let elem_units = effective_elem_props
-            .get_property("lengthUnits")
-            .unwrap_or("bytes");
-        if elem_units != units {
-            let msg = alloc::format!(
-                "Schema Definition Error: When dfdl:prefixIncludesPrefixLength=\"yes\", dfdl:prefixLengthType '{}' must have the same dfdl:lengthUnits as element '{}'",
-                plt, elem_name
-            );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
-        }
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// Verifies unified `PrefixLengthDescriptor` construction, raw-byte `fillByte`, and unit parity checks.
+    #[test]
+    fn test_unified_prefix_length_descriptor_and_unit_parity() {
+        let mut global = PropertyStore::new();
+        global.set_property("representation", "binary").unwrap();
+        global.set_property("lengthUnits", "bytes").unwrap();
+        global.set_property("fillByte", "%#rAB;").unwrap();
+        global.set_property("textPadKind", "padChar").unwrap();
+        let empty = PropertyStore::new();
+        let desc = build_prefix_length_descriptor(
+            "unsignedShort",
+            &empty,
+            &global,
+            &XsdType::Simple(builtin_prefix_simple_type("unsignedShort")),
+            Some("2"),
+            ("binary", "bytes", "binary"),
+            None,
+            false,
+        );
+        assert_eq!(desc.representation, Representation::Binary);
+        assert_eq!(desc.length, Some(2));
+        assert_eq!(desc.fill_byte, Some(0xAB));
+        assert_eq!(desc.text_pad_kind, Some(TextPadKind::PadChar));
+        assert!(!desc.prefix_includes_prefix_length);
+
+        let text_desc = build_prefix_length_descriptor(
+            "unsignedShort",
+            &empty,
+            &global,
+            &XsdType::Simple(DfdlSimpleType::UnsignedShort),
+            None,
+            ("unknown", "bytes", "binary"),
+            None,
+            false,
+        );
+        assert_eq!(text_desc.representation, Representation::Text);
+
+        let mut elem_props = PropertyStore::new();
+        elem_props
+            .set_property("prefixIncludesPrefixLength", "yes")
+            .unwrap();
+        elem_props.set_property("lengthUnits", "bits").unwrap();
+        assert!(
+            check_prefix_includes_length_units("xs:unsignedShort", "elem", &elem_props, "bytes")
+                .is_err()
+        );
+        assert!(
+            check_prefix_includes_length_units("xs:unsignedShort", "elem", &elem_props, "bits")
+                .is_ok()
+        );
     }
-    // Scale byte width to bits when `lengthUnits="bits"`.
-    let len = if units == "bits" {
-        // 8 bits per byte for fixed-width built-in XSD integers.
-        default_byte_len.saturating_mul(8)
-    } else {
-        // Byte/character unit width stays equal to `default_byte_len`.
-        default_byte_len
-    };
-    // Map normalized global format `representation` and `lengthUnits` strings to IR enums.
-    let length_units = match units {
-        // Explicit bit-granular length (`lengthUnits="bits"`).
-        "bits" => LengthUnits::Bits,
-        // Character-count length (`lengthUnits="characters"`).
-        "characters" => LengthUnits::Characters,
-        // Default byte-count length (`lengthUnits="bytes"` or fallback).
-        _ => LengthUnits::Bytes,
-    };
-    // Built-in prefix lengths match `dfdl-hir`'s default (`Text`) unless global format specifies `"binary"`.
-    let representation = if rep == "binary" {
-        Representation::Binary
-    } else {
-        Representation::Text
-    };
-    // Derive signedness and return a default descriptor; optional formatting overrides stay `None`
-    // because built-in XSD types carry no custom DFDL annotations of their own.
-    // Built-in XSD types cannot specify nested `prefixLengthType` or `prefixIncludesPrefixLength`.
-    let is_signed = matches!(
-        clean_plt,
-        "byte" | "short" | "int" | "long" | "integer" | "decimal"
-    );
-    // Build default descriptor for built-in XSD integer types with `BinaryNumberRep::Binary`.
-    Ok(PrefixLengthDescriptor {
-        // Unprefixed XSD built-in type name (e.g. `"unsignedShort"`).
-        name: String::from(clean_plt),
-        // Inherit representation from `resolved_global_format` (defaults to `Text`).
-        representation,
-        // Implicit fixed binary width applies only when representation is binary (`AUD-H11`).
-        length: (representation == Representation::Binary).then_some(len),
-        // Inherited from `resolved_global_format` (defaults to `Bytes`).
-        length_units,
-        // Built-in types carry no XSD restriction facets.
-        min_inclusive: None,
-        max_inclusive: None,
-        // No custom text padding or encoding overrides on built-in types.
-        pad_char: None,
-        // Signedness derived from the built-in XSD integer name.
-        is_signed,
-        // Inherit runtime defaults for encoding, byte/bit order, and text formatting.
-        encoding: None,
-        byte_order: None,
-        bit_order: None,
-        text_pad_kind: None,
-        text_trim_kind: None,
-        text_number_check_policy: None,
-        text_standard_decimal_separator: None,
-        text_standard_grouping_separator: None,
-        alignment_bits: None,
-        alignment_kind: None,
-        text_number_justification: None,
-        text_number_pattern: None,
-        text_standard_base: None,
-        // Standard two's-complement / unsigned binary representation.
-        binary_number_rep: BinaryNumberRep::Binary,
-        binary_packed_sign_codes: None,
-        fill_byte: None,
-        // Built-in prefix types never carry nested prefixes or self-including prefix flags.
-        prefix_includes_prefix_length: false,
-        nested: None,
-    })
 }

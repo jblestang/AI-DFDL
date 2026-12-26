@@ -38,7 +38,6 @@
 
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::expr::PropertyKey;
-use dfdl_core::infoset::value::DfdlSimpleType;
 use dfdl_hir::ir::CompiledType;
 use dfdl_hir::properties::{PropertyScope, PropertyStore};
 
@@ -288,64 +287,7 @@ impl SchemaCompiler<'_> {
             }
         }
 
-        // Validate that text integer elements do not use virtual decimal point (`V`) or scaling (`P`) pattern symbols.
-        // Per DFDL 1.0 §13.6, `V` and `P` require fractional numeric types (`xs:decimal`, `xs:float`, or `xs:double`).
-        if let Some(pat) = effective_elem_props.get_property("textNumberPattern") {
-            // Virtual decimal point restrictions apply only when `representation` defaults to or equals `"text"`.
-            let rep = effective_elem_props
-                .get_property("representation")
-                .unwrap_or("text");
-            // Match all signed, unsigned, and unbounded integer simple types (excluding `Decimal`, `Float`, and `Double`).
-            let is_integer_like = matches!(
-                compiled_type,
-                CompiledType::Simple(
-                    DfdlSimpleType::Byte
-                        | DfdlSimpleType::Short
-                        | DfdlSimpleType::Int
-                        | DfdlSimpleType::Long
-                        | DfdlSimpleType::UnsignedByte
-                        | DfdlSimpleType::UnsignedShort
-                        | DfdlSimpleType::UnsignedInt
-                        | DfdlSimpleType::UnsignedLong
-                        | DfdlSimpleType::Integer
-                        | DfdlSimpleType::NonNegativeInteger
-                )
-            );
-            // Only text-represented integer elements interpret `textNumberPattern`.
-            if rep == "text" && is_integer_like {
-                // Scan `textNumberPattern` tracking ICU single-quote literals (`'...'`) and doubled-quote escapes (`''`).
-                let mut unquoted_has_vp = false;
-                let mut in_quote = false;
-                let mut chars = pat.chars().peekable();
-                // Single-pass character scanner using 1-char lookahead to distinguish `''` escapes from quote toggles.
-                while let Some(c) = chars.next() {
-                    if c == '\'' {
-                        // A doubled `''` inside quotes represents a literal apostrophe and keeps `in_quote` active.
-                        if in_quote && chars.peek() == Some(&'\'') {
-                            // Consume the second apostrophe so it does not toggle `in_quote` off.
-                            let _ = chars.next();
-                        } else {
-                            // Enter or exit a single-quoted literal prefix/suffix span.
-                            in_quote = !in_quote;
-                        }
-                    } else if !in_quote && (c == 'V' || c == 'P') {
-                        // Unquoted `V` or `P` implies a virtual decimal point / scaling factor unsupported by integer types.
-                        unquoted_has_vp = true;
-                        break;
-                    }
-                }
-                // Abort compilation with a Schema Definition Error if any unquoted `V` or `P` specifier was found.
-                if unquoted_has_vp {
-                    let msg = alloc::format!(
-                        "Schema Definition Error: textNumberPattern with virtual decimal point 'V' is only valid for types xs:decimal, xs:float, xs:double, but element '{}' has type xs:byte/int/long",
-                        elem.name.local_name
-                    );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
-                }
-            }
-        }
-
-        // All pre-resolution nillability and integer pattern checks succeeded.
+        // All pre-resolution nillability checks succeeded.
         Ok(())
     }
 }

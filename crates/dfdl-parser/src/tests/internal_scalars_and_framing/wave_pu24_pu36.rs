@@ -945,8 +945,34 @@ fn test_wave_pu36_domain1_parser() {
     // </xs:sequence>
     // ```
     {
-        // Arrange: register test layers so `identityTransformed` (`LayerParseInput::Transformed`) is available.
-        dfdl_core::kernel::layer::init_test_layers();
+        // Arrange: register a local identity-transform layer so `LayerParseInput::Transformed` is exercised.
+        struct IdentityTransformedLayer;
+        impl dfdl_core::kernel::layer::Layer for IdentityTransformedLayer {
+            fn name(&self) -> &'static str {
+                "identityTransformed"
+            }
+            fn parse_wrap(
+                &self,
+                raw_bytes: &[u8],
+                _ctx: &mut dfdl_core::kernel::layer::LayerParseContext<'_>,
+            ) -> dfdl_core::error::DFDLResult<dfdl_core::kernel::layer::LayerParseInput> {
+                Ok(dfdl_core::kernel::layer::LayerParseInput::Transformed {
+                    data: raw_bytes.to_vec(),
+                    orig_byte_offsets: None,
+                    orig_consumed_bytes: Some(raw_bytes.len()),
+                    data_bit_limit: None,
+                })
+            }
+            fn unparse_transform(
+                &self,
+                _buffer: &mut alloc::vec::Vec<u8>,
+                _ctx: &mut dfdl_core::kernel::layer::LayerUnparseContext<'_>,
+            ) -> dfdl_core::error::DFDLResult<()> {
+                Ok(())
+            }
+        }
+        let mut layer_reg = dfdl_core::kernel::layer::LayerRegistry::new();
+        layer_reg.register(alloc::sync::Arc::new(IdentityTransformedLayer));
         let mut sb = SchemaBuilder::new();
         // `bo_flag`: 12-byte ASCII string `"littleEndian"` driving dynamic `byteOrder`.
         let bo_flag = sb
@@ -1066,7 +1092,10 @@ fn test_wave_pu36_domain1_parser() {
             ByteOrder::BigEndian,
         );
         // Act & Assert: `val` decodes `[0x34, 0x12]` as little-endian `0x1234` (not BE `0x3412`).
-        let doc = ParserEngine::new(&sch, &mut rd).parse_document().unwrap();
+        let doc = ParserEngine::new(&sch, &mut rd)
+            .with_layer_registry(&layer_reg)
+            .parse_document()
+            .unwrap();
         // Child 1 of `root` is `val` (layer sequence `lseq` flattens its member into `root.children`).
         match &doc.root.unwrap().children[1] {
             dfdl_core::infoset::tree::InfosetNode::Element(e) => {

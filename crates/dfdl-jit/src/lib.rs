@@ -181,6 +181,8 @@
 
 #![deny(missing_docs)]
 
+// Cranelift JIT compiler for `LinearBytecodePlan` and `FusedAlignedOp` targeting `InfosetArena`.
+pub mod bytecode;
 // Cranelift code generation backend and safe runtime decoder/encoder handles.
 pub mod compiler;
 // Compile-time and runtime error types (`JitError`, `JitResult`).
@@ -192,6 +194,8 @@ pub mod layout;
 // Intermediate execution planner for bitfield register fusion and loop selection.
 pub mod optimizer;
 
+// Re-export linear bytecode JIT codec targeting `InfosetArena`.
+pub use bytecode::{JitLinearCodec, JitParseOut};
 // Re-export primary compiler entry points (`compile_record*`, `compile_encoder*`),
 // executable codec handles (`JitDecoder`, `JitEncoder`), and the sealed `JitScalar` trait.
 pub use compiler::{

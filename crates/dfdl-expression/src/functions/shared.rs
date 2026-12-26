@@ -49,7 +49,6 @@
 extern crate alloc;
 use alloc::format;
 use alloc::string::{String, ToString};
-use alloc::vec::Vec;
 
 use crate::context::ExprContext;
 use crate::helpers::*;
@@ -97,7 +96,8 @@ pub(super) fn resolve_zero_arg_context_str(ctx: &ExprContext<'_>) -> DFDLResult<
     Err(DFDLError::new_static(
         DFDLErrorKind::ExpressionError,
         "Expression Evaluation Error: 0-argument string function has no context item",
-    ))
+    )
+    .with_processing_kind(dfdl_types::error::ProcessingKind::MissingNode))
 }
 
 /// Generates conversion logic from any `DfdlValue` to a fixed-width signed or unsigned integer.
@@ -159,7 +159,7 @@ macro_rules! cast_to_int {
                     $proc_pfx, v, $type_name, v, $type_name
                 ),
             )
-            .with_code(dfdl_types::error::DFDLErrorCode::ValueOutOfRange)
+            .with_processing_kind(dfdl_types::error::ProcessingKind::ValueOutOfRange)
         };
         // Formats a schema-definition error for statically incompatible source types.
         let err_type = |v: &DfdlValue| {
@@ -170,7 +170,7 @@ macro_rules! cast_to_int {
                     v, $type_name
                 ),
             )
-            .with_code(dfdl_types::error::DFDLErrorCode::ConversionFailed)
+            .with_processing_kind(dfdl_types::error::ProcessingKind::ConversionFailed)
         };
         // Formats a runtime lexical/conversion error when parsing a string or decimal fails.
         let err_str = |s: &str| {
@@ -181,7 +181,7 @@ macro_rules! cast_to_int {
                     $proc_pfx, s, $type_name
                 ),
             )
-            .with_code(dfdl_types::error::DFDLErrorCode::ConversionFailed)
+            .with_processing_kind(dfdl_types::error::ProcessingKind::ConversionFailed)
         };
         // Dispatch conversion according to the runtime `DfdlValue` variant.
         let res: $target_type = match $arg {
@@ -209,7 +209,7 @@ macro_rules! cast_to_int {
                             $proc_pfx, f, $type_name
                         ),
                     )
-                    .with_code(dfdl_types::error::DFDLErrorCode::ValueOutOfRange));
+                    .with_processing_kind(dfdl_types::error::ProcessingKind::ValueOutOfRange));
                 }
                 // Widen losslessly to `f64` and truncate toward zero (floor for >= 0, ceil for < 0).
                 let f64_val = *f as f64;
@@ -243,7 +243,7 @@ macro_rules! cast_to_int {
                             $proc_pfx, f, $type_name
                         ),
                     )
-                    .with_code(dfdl_types::error::DFDLErrorCode::ValueOutOfRange));
+                    .with_processing_kind(dfdl_types::error::ProcessingKind::ValueOutOfRange));
                 }
                 // Truncate toward zero using `#![no_std]` floor/ceil helpers.
                 let trunc = if *f >= 0.0 {
@@ -292,7 +292,7 @@ macro_rules! cast_to_int {
                                     $proc_pfx, err_type_str, hex
                                 ),
                             )
-                            .with_code(dfdl_types::error::DFDLErrorCode::ConversionFailed));
+                            .with_processing_kind(dfdl_types::error::ProcessingKind::ConversionFailed));
                         }
                         // Enforce the target type's nibble limit (`2` per byte, e.g. 8 for `int`).
                         if hex.len() > max_hex {
@@ -303,7 +303,7 @@ macro_rules! cast_to_int {
                                     $proc_pfx, $type_name, trimmed, max_hex
                                 ),
                             )
-                            .with_code(dfdl_types::error::DFDLErrorCode::MaxHexDigitsExceeded));
+                            .with_limit_kind(dfdl_types::error::LimitKind::MaxHexDigits));
                         }
                         // Decode unsigned hex magnitude first (handles `<= 16` nibbles in `u64`).
                         let uval = u64::from_str_radix(hex, 16).map_err(|_| {
@@ -314,7 +314,7 @@ macro_rules! cast_to_int {
                                     $proc_pfx, err_type_str, hex
                                 ),
                             )
-                            .with_code(dfdl_types::error::DFDLErrorCode::ConversionFailed)
+                            .with_processing_kind(dfdl_types::error::ProcessingKind::ConversionFailed)
                         })?;
                         // Convert decoded `u64` into `$target_type`; signed MSB values overflow here.
                         uval.try_into().map_err(|_| {
@@ -325,7 +325,7 @@ macro_rules! cast_to_int {
                                     $proc_pfx, uval, $type_name, err_type_str, hex
                                 ),
                             )
-                            .with_code(dfdl_types::error::DFDLErrorCode::ValueOutOfRange)
+                            .with_processing_kind(dfdl_types::error::ProcessingKind::ValueOutOfRange)
                         })?
                     } else {
                         // Standard base-10 integer string under `dfdl:*` when no `'x'` prefix is present.
@@ -350,7 +350,7 @@ macro_rules! cast_to_int {
                             $type_name
                         ),
                     )
-                    .with_code(dfdl_types::error::DFDLErrorCode::ValueOutOfRange)
+                    .with_processing_kind(dfdl_types::error::ProcessingKind::ValueOutOfRange)
                 };
                 if !trimmed.contains(['e', 'E']) {
                     // Standard decimal lexical form: discard fractional part and normalize leading zeros.
@@ -427,6 +427,22 @@ macro_rules! cast_to_int {
 /// Re-exports `cast_to_int!` to sibling namespace evaluators (`dfdl`, `xsd`).
 pub(super) use cast_to_int;
 
+// Helper used by `eval_hex_binary_cast` below.
+#[inline]
+fn signed_i128_to_min_be_bytes(v: i128) -> Option<alloc::vec::Vec<u8>> {
+    if (-128..=127).contains(&v) {
+        Some(alloc::vec![v as i8 as u8])
+    } else if (-32768..=32767).contains(&v) {
+        Some((v as i16).to_be_bytes().to_vec())
+    } else if (-2147483648..=2147483647).contains(&v) {
+        Some((v as i32).to_be_bytes().to_vec())
+    } else if (i64::MIN as i128..=i64::MAX as i128).contains(&v) {
+        Some((v as i64).to_be_bytes().to_vec())
+    } else {
+        None
+    }
+}
+
 /// Evaluates `xs:hexBinary` (`is_xsd = true`) and `dfdl:hexBinary` (`is_xsd = false`) casts.
 ///
 /// Both constructors decode even-length ASCII hexadecimal strings (`[0-9a-fA-F]`) into raw
@@ -502,47 +518,24 @@ pub(super) fn eval_hex_binary_cast(
             // and TDML parity (Functions.tdml::dfdlHexBinary_constructor_03).
             let v = arg.as_i128().unwrap_or(0);
             // Select the narrowest standard signed width (1, 2, 4, or 8 bytes) holding `v`.
-            let bytes = if (-128..=127).contains(&v) {
-                // Fits in 1-byte signed `i8`.
-                alloc::vec![v as i8 as u8]
-            } else if (-32768..=32767).contains(&v) {
-                // Fits in 2-byte signed `i16` big-endian.
-                (v as i16).to_be_bytes().to_vec()
-            } else if (-2147483648..=2147483647).contains(&v) {
-                // Fits in 4-byte signed `i32` big-endian.
-                (v as i32).to_be_bytes().to_vec()
-            } else {
-                // Otherwise requires full 8-byte signed `i64` big-endian.
-                (v as i64).to_be_bytes().to_vec()
-            };
+            let bytes = signed_i128_to_min_be_bytes(v)
+                .unwrap_or_else(|| (v as i64).to_be_bytes().to_vec());
             Ok(DfdlValue::HexBinary(bytes))
         }
         // `xs:decimal` must represent an integer; encodes via signed buckets or arbitrary-width BE bytes.
         DfdlValue::Decimal(s) => {
             // Fast path when the decimal string parses directly as an `i128` integer.
             if let Ok(n) = s.trim().parse::<i128>() {
-                // Match the same minimal signed buckets (`i8`, `i16`, `i32`, `i64`) before arbitrary-width encoding.
-                let bytes = if (-128..=127).contains(&n) {
-                    // 1-byte signed bucket `[-128..=127]`.
-                    alloc::vec![n as i8 as u8]
-                } else if (-32768..=32767).contains(&n) {
-                    // 2-byte signed bucket `[-32768..=32767]`.
-                    (n as i16).to_be_bytes().to_vec()
-                } else if (-2147483648..=2147483647).contains(&n) {
-                    // 4-byte signed bucket `[-2147483648..=2147483647]`.
-                    (n as i32).to_be_bytes().to_vec()
-                } else if (i64::MIN as i128..=i64::MAX as i128).contains(&n) {
-                    // 8-byte signed bucket `[i64::MIN..=i64::MAX]`.
-                    (n as i64).to_be_bytes().to_vec()
-                } else {
-                    // Values outside `i64` use arbitrary-precision minimal two's-complement big-endian bytes.
-                    decimal_int_to_twos_comp_be_bytes(s).ok_or_else(|| {
+                // Match minimal signed buckets (`i8`, `i16`, `i32`, `i64`) before arbitrary-width encoding.
+                let bytes = match signed_i128_to_min_be_bytes(n) {
+                    Some(b) => b,
+                    None => decimal_int_to_twos_comp_be_bytes(s).ok_or_else(|| {
                         DFDLError::new(
                             proc_kind,
                             &format!("{}: Cannot convert '{}' to hexBinary", proc_pfx, s),
                         )
-                        .with_code(dfdl_types::error::DFDLErrorCode::ConversionFailed)
-                    })?
+                        .with_processing_kind(dfdl_types::error::ProcessingKind::ConversionFailed)
+                    })?,
                 };
                 return Ok(DfdlValue::HexBinary(bytes));
             }
@@ -552,51 +545,18 @@ pub(super) fn eval_hex_binary_cast(
                     proc_kind,
                     &format!("{}: Cannot convert '{}' to hexBinary", proc_pfx, s),
                 )
-                .with_code(dfdl_types::error::DFDLErrorCode::ConversionFailed)
+                .with_processing_kind(dfdl_types::error::ProcessingKind::ConversionFailed)
             })?;
             Ok(DfdlValue::HexBinary(bytes))
         }
         _ => {
-            // Decode hex text (typically `DfdlValue::String`) into raw bytes.
+            // Decode hex text (typically `DfdlValue::String`) via shared panic-free decoder.
             let s = format!("{}", arg);
             let clean = s.trim();
-            // XML Schema `xs:hexBinary` requires an even number of hexadecimal nibbles.
-            if clean.len() % 2 != 0 {
-                return Err(DFDLError::new(
-                    proc_kind,
-                    &format!(
-                        "{}: xs:hexBinary string must have an even number of characters: '{}'",
-                        proc_pfx, clean
-                    ),
-                ));
-            }
-            // Validate every character is an ASCII hexadecimal digit before decoding pairs.
-            for ch in clean.chars() {
-                if !ch.is_ascii_hexdigit() {
-                    return Err(DFDLError::new(
-                        proc_kind,
-                        &format!(
-                            "{}: Hex character must be [0-9a-fA-F], found '{}'",
-                            proc_pfx, ch
-                        ),
-                    ));
-                }
-            }
-            // Convert each 2-nibble slice into one `u8` byte in big-endian string order.
-            let mut bytes = Vec::new();
-            for i in (0..clean.len()).step_by(2) {
-                // Bounds-checked slice avoids indexing panics even if length invariants change.
-                let end = i.saturating_add(2).min(clean.len());
-                if let Some(sub) = clean.get(i..end) {
-                    let b = u8::from_str_radix(sub, 16).map_err(|_| {
-                        DFDLError::new(
-                            proc_kind,
-                            &format!("{}: Invalid hex byte '{}'", proc_pfx, sub),
-                        )
-                    })?;
-                    bytes.push(b);
-                }
-            }
+            let bytes = dfdl_types::util::decode_hex_bytes(clean).map_err(|e| {
+                let msg = format!("{}: {}", proc_pfx, e.message.as_str());
+                e.with_kind_and_message(proc_kind, msg)
+            })?;
             Ok(DfdlValue::HexBinary(bytes))
         }
     }

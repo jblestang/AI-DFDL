@@ -192,7 +192,7 @@ fn find_disallowed_ext_fn_call(
 /// # Normative References
 ///
 /// - [DFDL 1.0 §18.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570217)
-fn collect_ast_variables(ast: &ExprAst, out: &mut Vec<QName>) {
+pub(super) fn collect_ast_variables(ast: &ExprAst, out: &mut Vec<QName>) {
     match ast {
         ExprAst::Variable(q) => out.push(q.clone()),
         // Recurse into all three branches of an `if ... then ... else ...` expression.

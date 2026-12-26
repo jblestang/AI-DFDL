@@ -32,7 +32,7 @@
 //!   that forward into the identical `*_core` validation logic.
 //! - **Early failure before emission**: Validation is read-only and never mutates encoder
 //!   state or output buffers; failures surface as `DFDLErrorKind::Unparse` (with specific
-//!   `DFDLErrorCode` tags such as `BcdNegativeValue` where required) or
+//!   `ProcessingKind` tags such as `BcdNegativeValue` where required) or
 //!   `DFDLErrorKind::SchemaDefinition` for invalid `textStandardBase` combinations.
 //! - **Delegation to shared kernel utilities**: Pattern compilation/scaling, rounding to
 //!   increment, decimal lexical validation, and ISO-8601 calendar parsing live in
@@ -828,7 +828,7 @@ pub fn validate_unparse_value(
 ///
 /// 1. **Representation & sign guards**:
 ///    - Rejects negative numbers when `representation="binary"` and `binaryNumberRep="bcd"`
-///      with `DFDLErrorCode::BcdNegativeValue`.
+///      with `ProcessingKind::BcdNegativeValue`.
 ///    - Rejects negative `xs:decimal` values when `decimalSigned="no"` in binary or zoned text
 ///      representations.
 ///    - Enforces `dfdl:textStandardBase != 10` (for non-zoned text): errors with
@@ -869,7 +869,7 @@ pub fn validate_unparse_value(
 ///
 /// - `DFDLErrorKind::SchemaDefinition`: `textStandardBase != 10` (with non-zoned text) on
 ///   `xs:float`, `xs:double`, or `xs:decimal`.
-/// - `DFDLErrorKind::Unparse` with `DFDLErrorCode::BcdNegativeValue`: negative binary numeric
+/// - `DFDLErrorKind::Unparse` with `ProcessingKind::BcdNegativeValue`: negative binary numeric
 ///   value when `binaryNumberRep="bcd"`.
 /// - `DFDLErrorKind::Unparse`: negative `xs:decimal` with `decimalSigned="no"`, negative or
 ///   non-integral non-base-10 text integer, out-of-range/malformed integer/float/decimal,
@@ -931,7 +931,7 @@ pub fn validate_unparse_value_core(
                 val
             ),
         )
-        .with_code(dfdl_core::error::DFDLErrorCode::BcdNegativeValue));
+        .with_processing_kind(dfdl_core::error::ProcessingKind::BcdNegativeValue));
     }
 
     // Guard 2: Unsigned `xs:decimal` (`decimalSigned="no"`) in binary or zoned text cannot
@@ -1100,381 +1100,30 @@ pub fn validate_unparse_value_core(
     // Cross-type and lexical validation for each XSD simple type when the infoset `DfdlValue`
     // variant does not already match `st` on the fast path.
     match st {
-        // Signed 32-bit integer (`xs:int`): range `[-2^31, 2^31 - 1]`.
+        // Fixed-width signed and unsigned integer validation (`xs:byte`..`xs:long`, `xs:unsignedByte`..`xs:unsignedLong`).
         dfdl_core::infoset::DfdlSimpleType::Int => {
-            // Prefer exact `i128` conversion when `val` is numeric or an integer-formatted string;
-            // fall back to trimmed string parsing for overflow/malformed lexical rejection.
-            if let Some(val_num) = val.as_i128() {
-                // Reject values outside `i32::MIN..=i32::MAX`.
-                i32::try_from(val_num).map_err(|_| {
-                    // Format diagnostic with the unparsed infoset value.
-                    DFDLError::new(
-                        DFDLErrorKind::Unparse,
-                        &alloc::format!("Unparse Error: Value {} is not a valid xs:int", val),
-                    )
-                })?;
-            } else {
-                // Extract raw string or render non-string variant (e.g. `Boolean`, `Float`) to test lexical `i32`.
-                let str_rep;
-                let trimmed = match val {
-                    // Borrow `String` slice directly to avoid extra allocation.
-                    DfdlValue::String(s) => s.trim(),
-                    // Render non-string variants (`Decimal`, `Float`, etc.) into `str_rep`.
-                    _ => {
-                        str_rep = alloc::format!("{}", val);
-                        str_rep.trim()
-                    }
-                };
-                // Reject non-integral or overflowing text representations.
-                trimmed.parse::<i32>().map_err(|_| {
-                    // Report trimmed invalid token in the Unparse Error.
-                    DFDLError::new(
-                        DFDLErrorKind::Unparse,
-                        &alloc::format!("Unparse Error: Value {} is not a valid xs:int", trimmed),
-                    )
-                })?;
-            }
+            validate_unparse_int_val::<i32>(val, "xs:int", false)?;
         }
-        // Signed 64-bit integer (`xs:long`): range `[-2^63, 2^63 - 1]`.
         dfdl_core::infoset::DfdlSimpleType::Long => {
-            // Validate via `i64::try_from` on `i128`-convertible values, else parse trimmed text.
-            if let Some(val_num) = val.as_i128() {
-                // Reject values outside `i64::MIN..=i64::MAX` (e.g. large `UnsignedLong`).
-                i64::try_from(val_num).map_err(|_| {
-                    // Format diagnostic with the out-of-range value.
-                    DFDLError::new(
-                        DFDLErrorKind::Unparse,
-                        &alloc::format!("Unparse Error: Value {} is not a valid xs:long", val),
-                    )
-                })?;
-            } else {
-                // Format non-`i128` variants and require valid `xs:long` lexical syntax.
-                let str_rep;
-                let trimmed = match val {
-                    // Borrow `String` directly without reformatting.
-                    DfdlValue::String(s) => s.trim(),
-                    // Format non-string variants into temporary buffer.
-                    _ => {
-                        str_rep = alloc::format!("{}", val);
-                        str_rep.trim()
-                    }
-                };
-                // Parse trimmed text as signed 64-bit integer.
-                trimmed.parse::<i64>().map_err(|_| {
-                    // Report invalid lexical token for `xs:long`.
-                    DFDLError::new(
-                        DFDLErrorKind::Unparse,
-                        &alloc::format!("Unparse Error: Value {} is not a valid xs:long", trimmed),
-                    )
-                })?;
-            }
+            validate_unparse_int_val::<i64>(val, "xs:long", false)?;
         }
-        // Signed 16-bit integer (`xs:short`): range `[-32768, 32767]`.
         dfdl_core::infoset::DfdlSimpleType::Short => {
-            // Validate via `i16::try_from` on `i128`-convertible values, else parse trimmed text.
-            if let Some(val_num) = val.as_i128() {
-                // Reject values outside `i16::MIN..=i16::MAX`.
-                i16::try_from(val_num).map_err(|_| {
-                    // Format diagnostic with the out-of-range value.
-                    DFDLError::new(
-                        DFDLErrorKind::Unparse,
-                        &alloc::format!("Unparse Error: Value {} is not a valid xs:short", val),
-                    )
-                })?;
-            } else {
-                // Format non-`i128` variants and require valid `xs:short` lexical syntax.
-                let str_rep;
-                let trimmed = match val {
-                    // Borrow `String` directly without reformatting.
-                    DfdlValue::String(s) => s.trim(),
-                    // Format non-string variants into temporary buffer.
-                    _ => {
-                        str_rep = alloc::format!("{}", val);
-                        str_rep.trim()
-                    }
-                };
-                // Parse trimmed text as signed 16-bit integer.
-                trimmed.parse::<i16>().map_err(|_| {
-                    // Report invalid lexical token for `xs:short`.
-                    DFDLError::new(
-                        DFDLErrorKind::Unparse,
-                        &alloc::format!("Unparse Error: Value {} is not a valid xs:short", trimmed),
-                    )
-                })?;
-            }
+            validate_unparse_int_val::<i16>(val, "xs:short", false)?;
         }
-        // Signed 8-bit integer (`xs:byte`): range `[-128, 127]`.
         dfdl_core::infoset::DfdlSimpleType::Byte => {
-            // Validate via `i8::try_from` on `i128`-convertible values, else parse trimmed text.
-            if let Some(val_num) = val.as_i128() {
-                // Reject values outside `i8::MIN..=i8::MAX`.
-                i8::try_from(val_num).map_err(|_| {
-                    // Format diagnostic with the out-of-range value.
-                    DFDLError::new(
-                        DFDLErrorKind::Unparse,
-                        &alloc::format!("Unparse Error: Value {} is not a valid xs:byte", val),
-                    )
-                })?;
-            } else {
-                // Format non-`i128` variants and require valid `xs:byte` lexical syntax.
-                let str_rep;
-                let trimmed = match val {
-                    // Borrow `String` directly without reformatting.
-                    DfdlValue::String(s) => s.trim(),
-                    // Format non-string variants into temporary buffer.
-                    _ => {
-                        str_rep = alloc::format!("{}", val);
-                        str_rep.trim()
-                    }
-                };
-                // Parse trimmed text as signed 8-bit integer.
-                trimmed.parse::<i8>().map_err(|_| {
-                    // Report invalid lexical token for `xs:byte`.
-                    DFDLError::new(
-                        DFDLErrorKind::Unparse,
-                        &alloc::format!("Unparse Error: Value {} is not a valid xs:byte", trimmed),
-                    )
-                })?;
-            }
+            validate_unparse_int_val::<i8>(val, "xs:byte", false)?;
         }
-        // Unsigned 64-bit integer (`xs:unsignedLong`): range `[0, 2^64 - 1]`.
         dfdl_core::infoset::DfdlSimpleType::UnsignedLong => {
-            // Reject strictly negative values upfront; `"-0"` is permitted and normalized below.
-            if val.is_negative() {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Unparse,
-                    &alloc::format!(
-                        "Unparse Error: Value {} is not a valid xs:unsignedLong",
-                        val
-                    ),
-                ));
-            }
-            // Check exact `u64` capacity when `val` converts to `i128`.
-            if let Some(val_num) = val.as_i128() {
-                // Reject negative or > `u64::MAX` magnitudes.
-                u64::try_from(val_num).map_err(|_| {
-                    DFDLError::new(
-                        DFDLErrorKind::Unparse,
-                        &alloc::format!(
-                            "Unparse Error: Value {} is not a valid xs:unsignedLong",
-                            val
-                        ),
-                    )
-                })?;
-            } else {
-                // Extract trimmed lexical text for non-`i128` values (including huge `> i128::MAX` strings).
-                let str_rep;
-                let trimmed = match val {
-                    // Borrow `String` slice directly.
-                    DfdlValue::String(s) => s.trim(),
-                    // Render non-string variants into `str_rep`.
-                    _ => {
-                        str_rep = alloc::format!("{}", val);
-                        str_rep.trim()
-                    }
-                };
-                // XSD unsigned integers accept `"-0"` (all zeros with leading `'-'`), whereas
-                // Rust's `u64::from_str` rejects any `'-'` prefix; non-zero negatives were already
-                // rejected by `val.is_negative()` above.
-                let norm = if let Some(rest) = trimmed.strip_prefix('-') {
-                    // Only collapse `'-'` followed exclusively by `'0'`s; keep negative non-zeros failing.
-                    if !rest.is_empty() && rest.bytes().all(|b| b == b'0') {
-                        "0"
-                    } else {
-                        trimmed
-                    }
-                } else {
-                    trimmed
-                };
-                // Parse normalized text into `u64` to enforce `0..=u64::MAX`.
-                norm.parse::<u64>().map_err(|_| {
-                    // Preserve original `trimmed` token in the diagnostic message.
-                    DFDLError::new(
-                        DFDLErrorKind::Unparse,
-                        &alloc::format!(
-                            "Unparse Error: Value {} is not a valid xs:unsignedLong",
-                            trimmed
-                        ),
-                    )
-                })?;
-            }
+            validate_unparse_int_val::<u64>(val, "xs:unsignedLong", true)?;
         }
-        // Unsigned 32-bit integer (`xs:unsignedInt`): range `[0, 2^32 - 1]`.
         dfdl_core::infoset::DfdlSimpleType::UnsignedInt => {
-            // Reject strictly negative values upfront before checking 32-bit unsigned capacity.
-            if val.is_negative() {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Unparse,
-                    &alloc::format!("Unparse Error: Value {} is not a valid xs:unsignedInt", val),
-                ));
-            }
-            // Check exact `u32` capacity when `val` converts to `i128`.
-            if let Some(val_num) = val.as_i128() {
-                // Reject negative or > `u32::MAX` magnitudes.
-                u32::try_from(val_num).map_err(|_| {
-                    DFDLError::new(
-                        DFDLErrorKind::Unparse,
-                        &alloc::format!(
-                            "Unparse Error: Value {} is not a valid xs:unsignedInt",
-                            val
-                        ),
-                    )
-                })?;
-            } else {
-                // Extract trimmed lexical text for non-`i128` variants.
-                let str_rep;
-                let trimmed = match val {
-                    // Borrow `String` slice directly.
-                    DfdlValue::String(s) => s.trim(),
-                    // Render non-string variants into `str_rep`.
-                    _ => {
-                        str_rep = alloc::format!("{}", val);
-                        str_rep.trim()
-                    }
-                };
-                // Normalize signed zero (`"-0"`, `"-00"`) to `"0"` for Rust unsigned parsing.
-                let norm = if let Some(rest) = trimmed.strip_prefix('-') {
-                    // Collapse `'-'` + all `'0'` digits to `"0"`.
-                    if !rest.is_empty() && rest.bytes().all(|b| b == b'0') {
-                        "0"
-                    } else {
-                        trimmed
-                    }
-                } else {
-                    trimmed
-                };
-                // Parse normalized text into `u32` to enforce `0..=u32::MAX`.
-                norm.parse::<u32>().map_err(|_| {
-                    // Preserve original `trimmed` token in the diagnostic message.
-                    DFDLError::new(
-                        DFDLErrorKind::Unparse,
-                        &alloc::format!(
-                            "Unparse Error: Value {} is not a valid xs:unsignedInt",
-                            trimmed
-                        ),
-                    )
-                })?;
-            }
+            validate_unparse_int_val::<u32>(val, "xs:unsignedInt", true)?;
         }
-        // Unsigned 16-bit integer (`xs:unsignedShort`): range `[0, 65535]`.
         dfdl_core::infoset::DfdlSimpleType::UnsignedShort => {
-            // Reject strictly negative values upfront before checking 16-bit unsigned capacity.
-            if val.is_negative() {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Unparse,
-                    &alloc::format!(
-                        "Unparse Error: Value {} is not a valid xs:unsignedShort",
-                        val
-                    ),
-                ));
-            }
-            // Check exact `u16` capacity when `val` converts to `i128`.
-            if let Some(val_num) = val.as_i128() {
-                // Reject negative or > `u16::MAX` magnitudes.
-                u16::try_from(val_num).map_err(|_| {
-                    DFDLError::new(
-                        DFDLErrorKind::Unparse,
-                        &alloc::format!(
-                            "Unparse Error: Value {} is not a valid xs:unsignedShort",
-                            val
-                        ),
-                    )
-                })?;
-            } else {
-                // Extract trimmed lexical text for non-`i128` variants.
-                let str_rep;
-                let trimmed = match val {
-                    // Borrow `String` slice directly.
-                    DfdlValue::String(s) => s.trim(),
-                    // Render non-string variants into `str_rep`.
-                    _ => {
-                        str_rep = alloc::format!("{}", val);
-                        str_rep.trim()
-                    }
-                };
-                // Normalize signed zero (`"-0"`, `"-00"`) to `"0"` for Rust unsigned parsing.
-                let norm = if let Some(rest) = trimmed.strip_prefix('-') {
-                    // Collapse `'-'` + all `'0'` digits to `"0"`.
-                    if !rest.is_empty() && rest.bytes().all(|b| b == b'0') {
-                        "0"
-                    } else {
-                        trimmed
-                    }
-                } else {
-                    trimmed
-                };
-                // Parse normalized text into `u16` to enforce `0..=u16::MAX`.
-                norm.parse::<u16>().map_err(|_| {
-                    // Preserve original `trimmed` token in the diagnostic message.
-                    DFDLError::new(
-                        DFDLErrorKind::Unparse,
-                        &alloc::format!(
-                            "Unparse Error: Value {} is not a valid xs:unsignedShort",
-                            trimmed
-                        ),
-                    )
-                })?;
-            }
+            validate_unparse_int_val::<u16>(val, "xs:unsignedShort", true)?;
         }
-        // Unsigned 8-bit integer (`xs:unsignedByte`): range `[0, 255]`.
         dfdl_core::infoset::DfdlSimpleType::UnsignedByte => {
-            // Reject strictly negative values upfront before checking 8-bit unsigned capacity.
-            if val.is_negative() {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Unparse,
-                    &alloc::format!(
-                        "Unparse Error: Value {} is not a valid xs:unsignedByte",
-                        val
-                    ),
-                ));
-            }
-            // Check exact `u8` capacity when `val` converts to `i128`.
-            if let Some(val_num) = val.as_i128() {
-                // Reject negative or > `u8::MAX` magnitudes.
-                u8::try_from(val_num).map_err(|_| {
-                    DFDLError::new(
-                        DFDLErrorKind::Unparse,
-                        &alloc::format!(
-                            "Unparse Error: Value {} is not a valid xs:unsignedByte",
-                            val
-                        ),
-                    )
-                })?;
-            } else {
-                // Extract trimmed lexical text for non-`i128` variants.
-                let str_rep;
-                let trimmed = match val {
-                    // Borrow `String` slice directly.
-                    DfdlValue::String(s) => s.trim(),
-                    // Render non-string variants into `str_rep`.
-                    _ => {
-                        str_rep = alloc::format!("{}", val);
-                        str_rep.trim()
-                    }
-                };
-                // Normalize signed zero (`"-0"`, `"-00"`) to `"0"` for Rust unsigned parsing.
-                let norm = if let Some(rest) = trimmed.strip_prefix('-') {
-                    // Collapse `'-'` + all `'0'` digits to `"0"`.
-                    if !rest.is_empty() && rest.bytes().all(|b| b == b'0') {
-                        "0"
-                    } else {
-                        trimmed
-                    }
-                } else {
-                    trimmed
-                };
-                // Parse normalized text into `u8` to enforce `0..=u8::MAX`.
-                norm.parse::<u8>().map_err(|_| {
-                    // Preserve original `trimmed` token in the diagnostic message.
-                    DFDLError::new(
-                        DFDLErrorKind::Unparse,
-                        &alloc::format!(
-                            "Unparse Error: Value {} is not a valid xs:unsignedByte",
-                            trimmed
-                        ),
-                    )
-                })?;
-            }
+            validate_unparse_int_val::<u8>(val, "xs:unsignedByte", true)?;
         }
         // IEEE 754 64-bit float (`xs:double`): numeric variants (including cross-width `Float` and
         // all fixed-width integers) are unconditionally valid; string/decimal variants must satisfy
@@ -2071,10 +1720,8 @@ fn check_explicit_binary_int_bit_bounds_core(
     let is_unsigned = !eff_signed;
 
     if is_unsigned {
-        // Unsigned N-bit range: `[0, 2^N - 1]`. Safe shift since `1 <= bits <= 63`.
-        let max_val = (1_i128 << bits).saturating_sub(1);
-        if v_i128 < 0 || v_i128 > max_val {
-            // Report unsigned binary bit-width violation.
+        // Unsigned N-bit range: `[0, 2^N - 1]`.
+        if !dfdl_kernel::shared::binary_scalar::unsigned_i128_fits_bits(v_i128, bits) {
             return Err(DFDLError::new(
                 DFDLErrorKind::Unparse,
                 &alloc::format!(
@@ -2084,52 +1731,21 @@ fn check_explicit_binary_int_bit_bounds_core(
                 ),
             ));
         }
-    } else if bits == 1 {
-        // 1-bit signed edge case: permits `-1`, `0`, or `1` (both signed `-1` and OVC unsigned `1`)
-        // without requiring a separate `has_output_value_calc` branch.
-        if !(-1..=1).contains(&v_i128) {
-            // Reject magnitudes outside `[-1, 1]` for a 1-bit signed field.
-            return Err(DFDLError::new(
-                DFDLErrorKind::Unparse,
-                &alloc::format!(
-                    "Unparse Error: Value {} cannot fit in signed binary number {} bit(s)",
-                    val,
-                    bits
-                ),
-            ));
-        }
-    } else {
-        // Compute half-range `2^(bits - 1)` safely for `2 <= bits < 64` (shift amount `1..=62`
-        // cannot overflow `i128`, and `checked_shl` + `unwrap_or(0)` avoids panics).
-        let half = 1_i128
-            .checked_shl((bits.saturating_sub(1)) as u32)
-            .unwrap_or(0);
-        // Two's-complement minimum is `-2^(bits - 1)`.
-        let min_val = 0_i128.saturating_sub(half);
-        // Signed two's-complement N-bit range is [-2^(N-1), 2^(N-1) - 1], except for OVC
-        // elements where DFDL allows unsigned bit-pattern values (e.g., 255 in 8-bit xs:int).
-        let max_val = if has_output_value_calc {
-            // OVC upper bound permits full unsigned `2^bits - 1`.
-            1_i128
-                .checked_shl(bits as u32)
-                .unwrap_or(i128::MAX)
-                .saturating_sub(1)
-        } else {
-            // Standard signed two's-complement upper bound `2^(bits - 1) - 1`.
-            half.saturating_sub(1)
-        };
-        // Reject values below `min_val` or above `max_val`.
-        if v_i128 < min_val || v_i128 > max_val {
-            // Report signed binary bit-width violation.
-            return Err(DFDLError::new(
-                DFDLErrorKind::Unparse,
-                &alloc::format!(
-                    "Unparse Error: Value {} cannot fit in signed binary number {} bit(s)",
-                    val,
-                    bits
-                ),
-            ));
-        }
+    } else if !dfdl_kernel::shared::binary_scalar::signed_int_fits_bits(
+        v_i128,
+        bits,
+        true,
+        has_output_value_calc,
+    ) {
+        // Signed two's-complement N-bit range (with 1-bit `-1..=1` and OVC unsigned upper bound).
+        return Err(DFDLError::new(
+            DFDLErrorKind::Unparse,
+            &alloc::format!(
+                "Unparse Error: Value {} cannot fit in signed binary number {} bit(s)",
+                val,
+                bits
+            ),
+        ));
     }
     Ok(())
 }
@@ -2202,4 +1818,121 @@ fn is_valid_xs_date_time(clean: &str, allow_year_zero: bool) -> bool {
     // Delegate to the shared ISO-8601 / XSD dateTime parser in `kernel::shared::calendar`
     // with the caller's proleptic year-zero policy.
     dfdl_kernel::shared::calendar::parse_xsd_datetime_str(clean, allow_year_zero).is_some()
+}
+
+/// Validates that `val` fits in the target fixed-width XSD integer type `T`.
+///
+/// Prefers exact `i128` range conversion via `T::try_from`; otherwise trims and parses the
+/// lexical representation, normalizing XSD signed zero (`"-0"`, `"-00..."`) to `"0"` for
+/// unsigned types after rejecting strictly negative inputs.
+///
+/// # Arguments
+///
+/// - `val`: Candidate infoset value.
+/// - `xsd_name`: Schema type name formatted in diagnostics (e.g., `"xs:int"`).
+/// - `unsigned`: When `true`, rejects negative values and accepts signed-zero strings.
+///
+/// # Errors
+///
+/// Returns `DFDLErrorKind::Unparse` when `val` is out of range or lexically invalid for `T`.
+///
+/// # Normative References
+///
+/// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/) (Derived integer datatypes)
+fn validate_unparse_int_val<T>(val: &DfdlValue, xsd_name: &str, unsigned: bool) -> DFDLResult<()>
+where
+    T: TryFrom<i128> + core::str::FromStr,
+{
+    // Reject strictly negative values upfront for unsigned integer types.
+    if unsigned && val.is_negative() {
+        return Err(DFDLError::new(
+            DFDLErrorKind::Unparse,
+            &alloc::format!("Unparse Error: Value {} is not a valid {}", val, xsd_name),
+        ));
+    }
+    // Check exact integer capacity when `val` converts directly to `i128`.
+    if let Some(val_num) = val.as_i128() {
+        T::try_from(val_num).map_err(|_| {
+            DFDLError::new(
+                DFDLErrorKind::Unparse,
+                &alloc::format!("Unparse Error: Value {} is not a valid {}", val, xsd_name),
+            )
+        })?;
+        return Ok(());
+    }
+    // Borrow string inputs directly; format other variants into temporary storage.
+    let str_rep;
+    let trimmed = match val {
+        DfdlValue::String(s) => s.trim(),
+        _ => {
+            str_rep = alloc::format!("{}", val);
+            str_rep.trim()
+        }
+    };
+    // XSD unsigned types accept `"-0"` (leading `'-'` with all `'0'` digits); Rust rejects `'-'`.
+    let norm = if unsigned {
+        if let Some(rest) = trimmed.strip_prefix('-') {
+            if !rest.is_empty() && rest.bytes().all(|b| b == b'0') {
+                "0"
+            } else {
+                trimmed
+            }
+        } else {
+            trimmed
+        }
+    } else {
+        trimmed
+    };
+    // Preserve original `trimmed` token in the error message when parsing fails.
+    norm.parse::<T>().map_err(|_| {
+        DFDLError::new(
+            DFDLErrorKind::Unparse,
+            &alloc::format!(
+                "Unparse Error: Value {} is not a valid {}",
+                trimmed,
+                xsd_name
+            ),
+        )
+    })?;
+    Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod validate_int_tests {
+    use super::validate_unparse_int_val;
+    use alloc::string::String;
+    use dfdl_core::infoset::DfdlValue;
+
+    #[test]
+    fn signed_and_unsigned_bounds_and_lexical_rules() {
+        assert!(validate_unparse_int_val::<i8>(&DfdlValue::Int(-128), "xs:byte", false).is_ok());
+        assert!(validate_unparse_int_val::<i8>(&DfdlValue::Int(127), "xs:byte", false).is_ok());
+        assert!(validate_unparse_int_val::<i8>(&DfdlValue::Int(128), "xs:byte", false).is_err());
+        assert!(validate_unparse_int_val::<i32>(&DfdlValue::Long(i32::MAX as i64), "xs:int", false).is_ok());
+        assert!(validate_unparse_int_val::<i32>(&DfdlValue::Long(i32::MAX as i64 + 1), "xs:int", false).is_err());
+
+        // Unsigned accepts 0, max, and XSD signed-zero strings, but rejects negative values.
+        assert!(validate_unparse_int_val::<u8>(&DfdlValue::Int(255), "xs:unsignedByte", true).is_ok());
+        assert!(validate_unparse_int_val::<u8>(&DfdlValue::Int(256), "xs:unsignedByte", true).is_err());
+        assert!(validate_unparse_int_val::<u16>(&DfdlValue::Int(-1), "xs:unsignedShort", true).is_err());
+        assert!(validate_unparse_int_val::<u64>(
+            &DfdlValue::String(String::from("-0")),
+            "xs:unsignedLong",
+            true
+        )
+        .is_ok());
+        assert!(validate_unparse_int_val::<u32>(
+            &DfdlValue::String(String::from("-00")),
+            "xs:unsignedInt",
+            true
+        )
+        .is_ok());
+        assert!(validate_unparse_int_val::<u32>(
+            &DfdlValue::String(String::from("abc")),
+            "xs:unsignedInt",
+            true
+        )
+        .is_err());
+    }
 }

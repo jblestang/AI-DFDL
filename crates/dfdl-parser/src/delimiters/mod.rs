@@ -30,7 +30,7 @@ extern crate alloc;
 use alloc::string::String;
 
 use dfdl_core::error::DFDLResult;
-use dfdl_core::infoset::{DfdlValue, InfosetBuilder};
+use dfdl_core::infoset::{DfdlValue, InfosetBuilder, InfosetBuilderQueryExt};
 
 use super::ParserEngine;
 /// Re-exports direction-agnostic delimiter tokenization, character-entity matching,

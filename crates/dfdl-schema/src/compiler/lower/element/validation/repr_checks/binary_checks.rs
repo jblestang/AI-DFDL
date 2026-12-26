@@ -85,14 +85,16 @@ pub(super) fn validate_binary_packed_sign_codes(
     elem_scope: &dfdl_hir::properties::PropertyScope<'_>,
 ) -> DFDLResult<()> {
     // Require `dfdl:binaryPackedSignCodes` to be defined somewhere in the element's property scope.
-    let Some(sign_codes) = elem_scope.get_property(PropertyKey::BinaryPackedSignCodes) else {
+    // Value syntax is already validated by `dfdl-hir::properties::resolution::number_binary::resolve_number_binary`.
+    if elem_scope
+        .get_property(PropertyKey::BinaryPackedSignCodes)
+        .is_none()
+    {
         return Err(DFDLError::new_static(
             DFDLErrorKind::SchemaDefinition,
             "Schema Definition Error: Property binaryPackedSignCodes is not defined",
         ));
-    };
-    // Validate the 4-token nibble tuple `(positive, negative, unsigned, zero)` and discard the parsed nibbles.
-    let _ = dfdl_core::util::parse_packed_sign_codes(Some(sign_codes))?;
+    }
     Ok(())
 }
 

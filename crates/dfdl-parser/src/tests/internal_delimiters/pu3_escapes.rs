@@ -138,6 +138,7 @@
 
 // Import parser engine, schema builder, IR types, bit-stream readers, and test helpers from parent.
 use super::super::*;
+use dfdl_kernel::shared::EscapeSchemeExt;
 // Keep `Box` in scope for test configurations that allocate boxed descriptors/schemes.
 #[allow(unused_imports)]
 use alloc::boxed::Box;

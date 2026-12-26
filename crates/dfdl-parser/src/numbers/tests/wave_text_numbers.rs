@@ -3118,7 +3118,6 @@ fn test_wave_pu45_domain4() {
     use dfdl_core::infoset::{DfdlSimpleType, DfdlValue};
     // Compiled pattern AST, representation, and zoned sign-style IR types.
     use dfdl_hir::ir::ResolvedProperties;
-    use dfdl_sir::common::CompiledNumberPattern;
     use dfdl_sir::types::{
         BinaryNumberRep, Representation, TextNumberCheckPolicy, TextNumberRep, TextZonedSignStyle,
     };
@@ -3146,7 +3145,7 @@ fn test_wave_pu45_domain4() {
     // Attach both the raw pattern string and its leniently compiled representation to text_number_extras.
     dec_props.text_number_extras_mut().text_number_pattern = Some("#,##0.##;-#,##0.##".into());
     dec_props.text_number_extras_mut().compiled_number_pattern =
-        Some(CompiledNumberPattern::parse_lenient("#,##0.##;-#,##0.##"));
+        Some(dfdl_kernel::shared::numbers::parse_number_pattern_lenient("#,##0.##;-#,##0.##"));
     // Register simple root element `"d"` of type xs:decimal (mandatory single occurrence).
     let el_id = sb
         .add_term_with_props(
@@ -3240,7 +3239,7 @@ fn test_wave_pu45_domain4() {
 
     // P1-20: Lax float/double with pattern requiring affixes/parens rejects bare -Inf / Inf.
     // Arrange lax text xs:double with accounting negative subpattern "(0.00)" and textStandardInfinityRep="Inf":
-    let compiled_acc = CompiledNumberPattern::parse_lenient("0.00;(0.00)");
+    let compiled_acc = dfdl_kernel::shared::numbers::parse_number_pattern_lenient("0.00;(0.00)");
     let mut float_props = ResolvedProperties {
         // Delimited lax text float configuration.
         representation: Representation::Text,

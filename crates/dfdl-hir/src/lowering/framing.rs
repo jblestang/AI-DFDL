@@ -54,12 +54,12 @@ pub fn nil_plan_from_term(term: &CompiledTerm) -> Option<NilPlan> {
     let implicit_binary_nil_bytes = if props.length_kind == LengthKind::Implicit {
         simple_type.and_then(|st| {
             // `xs:string` always uses text nil representation; `xs:hexBinary` always uses binary.
-            if dfdl_sir::common::coercion::effective_nil_representation_term(
+            if dfdl_kernel::shared::coercion::effective_nil_representation_term(
                 Some(st),
                 props.representation,
             ) == Representation::Binary
             {
-                dfdl_sir::common::coercion::implicit_binary_nil_bytes_core(
+                dfdl_kernel::shared::coercion::implicit_binary_nil_bytes_core(
                     st,
                     props.binary_number_rep,
                     props.facets.max_length.or(props.facets.length),
@@ -86,6 +86,51 @@ pub fn nil_plan_from_term(term: &CompiledTerm) -> Option<NilPlan> {
             }
             _ => alloc::vec::Vec::new().into_boxed_slice(),
         };
+    // Pre-tokenize static nilValue alternatives once so runtime raw-byte nil checks avoid
+    // calling `parse_single_delim_tokens` on every element instance.
+    let static_nil_tokens: alloc::boxed::Box<[alloc::boxed::Box<[dfdl_sir::common::DelimToken]>]> =
+        static_nil_alternatives
+            .iter()
+            .map(|alt| {
+                dfdl_sir::common::parse_single_delim_tokens(alt.as_str())
+                    .unwrap_or_default()
+                    .into_boxed_slice()
+            })
+            .collect::<alloc::vec::Vec<_>>()
+            .into_boxed_slice();
+    // Pre-decode the first static `nilValue` alternative for zero-parse unparsing.
+    let unparse_cache = match nil_value.as_deref() {
+        Some(raw)
+            if matches!(
+                dfdl_core::expr::PropertySyntax::parse(raw),
+                dfdl_core::expr::PropertySyntax::Literal(_)
+            ) =>
+        {
+            let first_alt = dfdl_sir::common::first_delimiter_alternative(raw);
+            let has_nl = dfdl_sir::semantic::framing::contains_unescaped_nl_entity(first_alt);
+            let has_raw_byte = first_alt.contains("%#r");
+            let decoded_text = if !has_nl && !has_raw_byte {
+                let mut s = alloc::string::String::new();
+                for piece in dfdl_sir::common::decode_unparse_delimiter_pieces(first_alt, "\n") {
+                    if let dfdl_sir::common::UnparseDelimPiece::Text(t) = piece {
+                        s.push_str(&t);
+                    }
+                }
+                Some(s.into_boxed_str())
+            } else {
+                None
+            };
+            Some(alloc::boxed::Box::new(
+                dfdl_sir::semantic::CompiledNilUnparse {
+                    first_alt: alloc::boxed::Box::from(first_alt),
+                    has_nl,
+                    has_raw_byte,
+                    decoded_text,
+                },
+            ))
+        }
+        _ => None,
+    };
     Some(NilPlan {
         nil_kind: props.nil_kind,
         nil_value_delimiter_policy: props.nil_value_delimiter_policy,
@@ -93,6 +138,8 @@ pub fn nil_plan_from_term(term: &CompiledTerm) -> Option<NilPlan> {
         first_nil_alt_matches_empty,
         implicit_binary_nil_bytes,
         static_nil_alternatives,
+        static_nil_tokens,
+        unparse_cache,
     })
 }
 

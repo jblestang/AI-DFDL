@@ -3,11 +3,123 @@
 use crate::ir::{CompiledTerm, CompiledType, TermKind};
 use alloc::boxed::Box;
 use alloc::vec::Vec;
+use dfdl_core::infoset::DfdlSimpleType;
+use dfdl_sir::common::SimpleTypeFacets;
 use dfdl_sir::semantic::{
-    CompiledValidationPlan, LoweredAssert, LoweredDiscriminator, LoweredValidationConstraints,
-    LoweredVarStmt, StatementPlan, TermExprPlan, VarBindingTarget, VarInitValue,
+    CompiledValidationPlan, LoweredAssert, LoweredDiscriminator, LoweredFacetConst,
+    LoweredNumericRange, LoweredTypedFacets, LoweredValidationConstraints, LoweredVarStmt,
+    StatementPlan, TermExprPlan, VarBindingTarget, VarInitValue,
 };
 use dfdl_sir::types::TestKind;
+
+/// Pre-parses XSD inclusive/exclusive numeric range facets for `st` into [`LoweredNumericRange`].
+fn lower_typed_range(st: DfdlSimpleType, f: &SimpleTypeFacets) -> Option<LoweredNumericRange> {
+    if f.min_inclusive.is_none()
+        && f.max_inclusive.is_none()
+        && f.min_exclusive.is_none()
+        && f.max_exclusive.is_none()
+    {
+        return None;
+    }
+    let mut r = LoweredNumericRange::default();
+    match st {
+        DfdlSimpleType::Byte
+        | DfdlSimpleType::Short
+        | DfdlSimpleType::Int
+        | DfdlSimpleType::Long
+        | DfdlSimpleType::UnsignedByte
+        | DfdlSimpleType::UnsignedShort
+        | DfdlSimpleType::UnsignedInt
+        | DfdlSimpleType::UnsignedLong
+        | DfdlSimpleType::Integer
+        | DfdlSimpleType::NonNegativeInteger => {
+            if let Some(v) = f.min_inclusive.as_deref() {
+                r.min_i128_inc = Some(v.trim().parse::<i128>().ok()?);
+            }
+            if let Some(v) = f.max_inclusive.as_deref() {
+                r.max_i128_inc = Some(v.trim().parse::<i128>().ok()?);
+            }
+            if let Some(v) = f.min_exclusive.as_deref() {
+                r.min_i128_exc = Some(v.trim().parse::<i128>().ok()?);
+            }
+            if let Some(v) = f.max_exclusive.as_deref() {
+                r.max_i128_exc = Some(v.trim().parse::<i128>().ok()?);
+            }
+            Some(r)
+        }
+        // Parse `xs:float` bounds through `parse_bound_f32` so `"INF"`/`"-INF"` and binary32 rounding match wire values.
+        DfdlSimpleType::Float => {
+            if let Some(v) = f.min_inclusive.as_deref() {
+                r.min_f64_inc = Some(f64::from(dfdl_sir::common::parse_bound_f32(v)?));
+            }
+            if let Some(v) = f.max_inclusive.as_deref() {
+                r.max_f64_inc = Some(f64::from(dfdl_sir::common::parse_bound_f32(v)?));
+            }
+            if let Some(v) = f.min_exclusive.as_deref() {
+                r.min_f64_exc = Some(f64::from(dfdl_sir::common::parse_bound_f32(v)?));
+            }
+            if let Some(v) = f.max_exclusive.as_deref() {
+                r.max_f64_exc = Some(f64::from(dfdl_sir::common::parse_bound_f32(v)?));
+            }
+            Some(r)
+        }
+        DfdlSimpleType::Double => {
+            if let Some(v) = f.min_inclusive.as_deref() {
+                r.min_f64_inc = Some(dfdl_sir::common::parse_bound_f64(v)?);
+            }
+            if let Some(v) = f.max_inclusive.as_deref() {
+                r.max_f64_inc = Some(dfdl_sir::common::parse_bound_f64(v)?);
+            }
+            if let Some(v) = f.min_exclusive.as_deref() {
+                r.min_f64_exc = Some(dfdl_sir::common::parse_bound_f64(v)?);
+            }
+            if let Some(v) = f.max_exclusive.as_deref() {
+                r.max_f64_exc = Some(dfdl_sir::common::parse_bound_f64(v)?);
+            }
+            Some(r)
+        }
+        _ => None,
+    }
+}
+
+/// Pre-parses XSD `xs:enumeration` members for `st` into typed [`LoweredFacetConst`] entries.
+fn lower_typed_enum(st: DfdlSimpleType, f: &SimpleTypeFacets) -> Option<Box<[LoweredFacetConst]>> {
+    if f.enumeration.is_empty() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(f.enumeration.len());
+    for raw in &f.enumeration {
+        let s = raw.trim();
+        let entry = match st {
+            DfdlSimpleType::Byte
+            | DfdlSimpleType::Short
+            | DfdlSimpleType::Int
+            | DfdlSimpleType::Long
+            | DfdlSimpleType::UnsignedByte
+            | DfdlSimpleType::UnsignedShort
+            | DfdlSimpleType::UnsignedInt
+            | DfdlSimpleType::UnsignedLong
+            | DfdlSimpleType::Integer
+            | DfdlSimpleType::NonNegativeInteger => LoweredFacetConst::Int(s.parse::<i128>().ok()?),
+            DfdlSimpleType::Float => {
+                LoweredFacetConst::Float(f64::from(dfdl_sir::common::parse_bound_f32(s)?))
+            }
+            DfdlSimpleType::Double => LoweredFacetConst::Float(dfdl_sir::common::parse_bound_f64(s)?),
+            DfdlSimpleType::Boolean => match s {
+                "true" | "1" => LoweredFacetConst::Bool(true),
+                "false" | "0" => LoweredFacetConst::Bool(false),
+                _ => return None,
+            },
+            DfdlSimpleType::HexBinary => {
+                LoweredFacetConst::Bytes(dfdl_types::util::decode_hex_bytes(s).ok()?.into_boxed_slice())
+            }
+            DfdlSimpleType::String => LoweredFacetConst::Text(Box::from(raw.as_bytes())),
+            _ => return None,
+        };
+        out.push(entry);
+    }
+    Some(out.into_boxed_slice())
+}
 
 /// Lowers a `CompiledValidationPlan` from a `CompiledTerm`.
 ///
@@ -35,10 +147,14 @@ pub fn validation_plan_from_term(term: &CompiledTerm) -> CompiledValidationPlan 
     // not model groups (`Sequence`, `Choice`, `GroupRef`).
     let is_element = matches!(term.kind, TermKind::Element(_));
     // Representation-type (`dfdlx:repType`) wire-to-logical mapping is valid only on simple elements.
-    let is_simple_elem = matches!(
-        term.kind,
-        TermKind::Element(ref el) if matches!(el.type_ir, CompiledType::Simple(_))
-    );
+    let simple_type = match term.kind {
+        TermKind::Element(ref el) => match el.type_ir {
+            CompiledType::Simple(st) => Some(st),
+            CompiledType::Complex(_) => None,
+        },
+        _ => None,
+    };
+    let is_simple_elem = simple_type.is_some();
     let has_fixed_constraint = is_element && props.fixed_value().is_some();
     let has_facet_constraints = is_element && props.facets.has_facets();
     // Normative `repType` lookup requires a simple element, a resolved repType/repSimpleType,
@@ -54,6 +170,16 @@ pub fn validation_plan_from_term(term: &CompiledTerm) -> CompiledValidationPlan 
         || !props.facets.rep_values_numeric.is_empty()
     {
         let f = &props.facets;
+        let typed_range = simple_type.and_then(|st| lower_typed_range(st, f));
+        let typed_enum = simple_type.and_then(|st| lower_typed_enum(st, f));
+        let typed_facets = if typed_range.is_some() || typed_enum.is_some() {
+            Some(Box::new(LoweredTypedFacets {
+                range: typed_range,
+                enumeration: typed_enum,
+            }))
+        } else {
+            None
+        };
         Some(Box::new(LoweredValidationConstraints {
             has_pattern: f.pattern.is_some() || !f.extra_patterns.is_empty(),
             has_string_length_facets: f.min_length.is_some()
@@ -67,6 +193,7 @@ pub fn validation_plan_from_term(term: &CompiledTerm) -> CompiledValidationPlan 
             } else {
                 None
             },
+            typed_facets,
             // Clone `SimpleTypeFacets` if any facet constraint or `repValues` mapping is stored;
             // an element with only `@fixed` keeps `facets: None`.
             facets: if has_facet_constraints
@@ -218,6 +345,8 @@ pub fn statement_plan_from_term(term: &CompiledTerm, expr_plan: &TermExprPlan) -
                     test_kind: a.test_kind,
                     test_expr: a.test_expr.clone(),
                     compiled_regex: a.compiled_regex.clone(),
+                    is_dot_pattern: a.test_kind == TestKind::Pattern
+                        && matches!(a.test_expr.as_str(), "." | "^."),
                     failure_type: a.failure_type,
                     message: a.message.clone(),
                 })
@@ -254,5 +383,50 @@ pub fn statement_plan_from_term(term: &CompiledTerm, expr_plan: &TermExprPlan) -
         nvi_vars,
         asserts,
         discriminator,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::string::String;
+    use alloc::vec;
+
+    /// Verifies `NonNegativeInteger` range/enum lowering, `"INF"`/`"-INF"` float bounds, and `HexBinary` enums.
+    #[test]
+    fn test_lower_typed_facets_extended_cases() {
+        let nn = SimpleTypeFacets {
+            min_inclusive: Some(String::from("0")),
+            max_inclusive: Some(String::from("42")),
+            enumeration: vec![String::from("0"), String::from("10")],
+            ..SimpleTypeFacets::default()
+        };
+        let r = lower_typed_range(DfdlSimpleType::NonNegativeInteger, &nn);
+        assert_eq!(r.and_then(|v| v.min_i128_inc), Some(0));
+        assert_eq!(r.and_then(|v| v.max_i128_inc), Some(42));
+        let e = lower_typed_enum(DfdlSimpleType::NonNegativeInteger, &nn);
+        assert_eq!(
+            e.as_deref(),
+            Some(&[LoweredFacetConst::Int(0), LoweredFacetConst::Int(10)][..])
+        );
+
+        let fl = SimpleTypeFacets {
+            min_inclusive: Some(String::from("-INF")),
+            max_inclusive: Some(String::from("INF")),
+            ..SimpleTypeFacets::default()
+        };
+        let fr = lower_typed_range(DfdlSimpleType::Float, &fl);
+        assert_eq!(fr.and_then(|v| v.min_f64_inc), Some(f64::NEG_INFINITY));
+        assert_eq!(fr.and_then(|v| v.max_f64_inc), Some(f64::INFINITY));
+
+        let hx = SimpleTypeFacets {
+            enumeration: vec![String::from("0aFF")],
+            ..SimpleTypeFacets::default()
+        };
+        let he = lower_typed_enum(DfdlSimpleType::HexBinary, &hx);
+        assert_eq!(
+            he.as_deref(),
+            Some(&[LoweredFacetConst::Bytes(Box::from([0x0au8, 0xffu8]))][..])
+        );
     }
 }

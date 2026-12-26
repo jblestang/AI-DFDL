@@ -432,6 +432,37 @@ pub struct BytecodeLookAheadEntry {
     pub target_pc: u32,
 }
 
+/// Self-contained `dfdlx:lookAhead` dispatch metadata carried on [`BytecodeLookAheadTable`].
+///
+/// Allows `dfdl-parser` bytecode VM and `dfdl-jit` CFG lowering to dispatch choice lookahead
+/// without consulting `schema.semantic_term(choice_term_id)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BytecodeLookAheadSpec {
+    /// Compiled `dfdlx:lookAhead` dispatch descriptor (offset, width, bit order, LUT).
+    pub lookahead: super::choice::CompiledLookAheadDispatch,
+    /// `choiceBranchKeyRanges` lowered verbatim alongside `lookahead` for `lookup_u64`.
+    pub key_ranges: Box<[super::choice::ChoiceKeyRange]>,
+}
+
+/// Precomputed loop-count metadata for `ParseOp::LoopExprBegin` / `UnparseOp::LoopArenaCountBegin`.
+///
+/// Eliminates repeated `semantic_term` / `expr_plan` walks in `dfdl-jit` and bytecode VMs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BytecodeLoopExprSpec {
+    /// Owning repeated element `NodeId`.
+    pub term_id: NodeId,
+    /// Declared `minOccurs`.
+    pub min_occurs: usize,
+    /// Declared `maxOccurs` (`None` = unbounded).
+    pub max_occurs: Option<usize>,
+    /// Declared `dfdl:occursCountKind`.
+    pub occurs_count_kind: crate::types::OccursCountKind,
+    /// Pre-resolved `../<sibling>` QName index for `LoopExprBegin`, when eligible.
+    pub sibling_count_qname_idx: Option<u32>,
+    /// Pre-resolved `fn:count(../<sibling>)` QName index for `outputValueCalc`, when eligible.
+    pub ovc_count_sibling_qname_idx: Option<u32>,
+}
+
 /// Dispatch table binding a `dfdlx:lookAhead` choice term to branch bytecode PCs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BytecodeLookAheadTable {
@@ -439,6 +470,8 @@ pub struct BytecodeLookAheadTable {
     pub choice_term_id: NodeId,
     /// Mapping from branch `NodeId` to bytecode entry PC.
     pub entries: Box<[BytecodeLookAheadEntry]>,
+    /// Self-contained lookahead spec (present for every compiled `ChoiceLookAhead` table).
+    pub spec: Option<BytecodeLookAheadSpec>,
 }
 
 /// Maps a `ChoicePlan` branch `NodeId` to its compiled bytecode entry PC for unparsing.
@@ -448,6 +481,9 @@ pub struct BytecodeUnparseChoiceEntry {
     pub branch_id: NodeId,
     /// Target bytecode PC to jump to when `branch_id` is selected.
     pub target_pc: u32,
+    /// Pre-interned [`LinearBytecodePlan::qnames`] index when every branch in the owning
+    /// choice is a distinct simple/complex element (enables zero-lookup `u32 == u32` dispatch).
+    pub first_qname_idx: Option<u16>,
 }
 
 /// Dispatch table binding an unparsed `xs:choice` term to branch bytecode PCs.
@@ -457,6 +493,46 @@ pub struct BytecodeUnparseChoiceTable {
     pub choice_term_id: NodeId,
     /// Mapping from branch `NodeId` to bytecode entry PC.
     pub entries: Box<[BytecodeUnparseChoiceEntry]>,
+}
+
+/// Power-of-two 16-byte pre-specialized byte-aligned step fusing `name_id` and `step_bytes`.
+///
+/// Replaces the 10-byte `AlignedFixedOp` + separate `name_ids[i]` slice lookup inside hot
+/// fixed-binary parse/unparse loops so each step loads in one `lsl #4` address calculation
+/// with zero `madd #10` or `umull` instructions.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FusedAlignedOp {
+    /// Pre-interned [`LinearBytecodePlan::qnames`] index for this step.
+    pub name_id: u32,
+    /// Precomputed total wire bytes for this step (`byte_len * repeat_count`).
+    pub step_bytes: u32,
+    /// Wire byte length per occurrence (`>= 1`).
+    pub byte_len: u16,
+    /// Exact occurrence repeat count (`>= 1`).
+    pub repeat_count: u16,
+    /// Pre-specialized scalar decode/encode operation tag.
+    pub op: super::sequence::AlignedScalarOp,
+}
+
+// Compile-time layout assertion ensuring 16-byte power-of-two stride (`8` ops per 128 B cache line).
+const _: () = assert!(core::mem::size_of::<FusedAlignedOp>() == 16);
+
+/// Fast-path descriptor for single-root fixed-binary schemas eligible to bypass the VM loop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DirectFixedRootPlan {
+    /// Root complex element term `NodeId`.
+    pub root_term_id: NodeId,
+    /// Pre-interned [`LinearBytecodePlan::qnames`] index of the root element.
+    pub root_qname_idx: u16,
+    /// Fused fixed-binary sequence term `NodeId` directly under the root element.
+    pub seq_term_id: NodeId,
+    /// Index into [`LinearBytecodePlan::fixed_seq_name_ids`] and [`LinearBytecodePlan::fixed_seq_fused_ops`].
+    pub name_table_idx: u16,
+    /// Root entry alignment in bits (`>= 1`).
+    pub align_bits: u16,
+    /// Effective root bitstream bit order.
+    pub bit_order: BitOrder,
 }
 
 /// Compiled linear bytecode program for one [`SemanticSchema`].
@@ -470,12 +546,34 @@ pub struct LinearBytecodePlan {
     pub qnames: Arc<[QName]>,
     /// Per-`RunFixedBinarySeq` pre-interned [`Self::qnames`] indices aligned to `fb.steps`.
     pub fixed_seq_name_ids: Box<[Box<[u32]>]>,
+    /// Per-`RunFixedBinarySeq` 16-byte fused aligned ops (`empty` when `fb.aligned_ops` is empty).
+    pub fixed_seq_fused_ops: Box<[Box<[FusedAlignedOp]>]>,
     /// Parse-time `xs:choice` branch PC jump tables.
     pub lookahead_tables: Box<[BytecodeLookAheadTable]>,
     /// Unparse-time `xs:choice` branch PC jump tables.
     pub unparse_choice_tables: Box<[BytecodeUnparseChoiceTable]>,
+    /// Self-contained loop-count specs indexed by `term_id` (sorted by `term_id`).
+    pub loop_expr_specs: Box<[BytecodeLoopExprSpec]>,
+    /// Sorted `(term_id, slab_bytes, wire_bytes)` estimates for simple elements referenced
+    /// by this bytecode plan (eliminates `semantic_term` lookups in `dfdl-jit`).
+    pub simple_byte_sizes: Box<[(NodeId, u32, u32)]>,
+    /// Direct VM-bypass plan when the entire schema is `[EnterComplex, RunFixedBinarySeq, ExitComplex, Halt]`.
+    pub direct_fixed_root: Option<DirectFixedRootPlan>,
+    /// Conservative upper bound on simultaneous `EnterComplex` frame depth during parsing.
+    pub max_parse_frame_depth: u8,
+    /// Conservative upper bound on simultaneous loop frame depth during parsing.
+    pub max_parse_loop_depth: u8,
+    /// Conservative upper bound on simultaneous `EnterComplex` frame depth during unparsing.
+    pub max_unparse_frame_depth: u8,
+    /// Conservative upper bound on simultaneous loop frame depth during unparsing.
+    pub max_unparse_loop_depth: u8,
     /// `true` when at least one `CallGeneral` escape instruction was emitted.
     pub has_general_calls: bool,
+    /// `true` when [`Self::parse_ops`] contains at least one [`ParseOp::PushPoU`] instruction.
+    ///
+    /// Allows the parser VM to execute a tight PoU-free fast loop without stack-allocating
+    /// rollback frames or wrapping every opcode in a closure.
+    pub has_pous: bool,
     /// `true` when [`Self::parse_ops`] is valid and ready to execute.
     pub parse_eligible: bool,
     /// `true` when [`Self::unparse_ops`] is valid and ready to execute.
@@ -579,15 +677,21 @@ impl<'a> BytecodeCompiler<'a> {
 
     /// Resolves `dfdl:outputNewLine` on `term` into a compact [`BytecodeNewLine`].
     fn resolve_output_nl(&self, term: &SemanticTerm) -> Option<BytecodeNewLine> {
-        let raw = term
-            .extended_framing(self.schema)
-            .and_then(|ext| ext.output_new_line.as_deref())
-            .unwrap_or("%LF;");
-        match raw {
-            "%LF;" | "\n" => Some(BytecodeNewLine::Lf),
-            "%CR;%LF;" | "\r\n" => Some(BytecodeNewLine::CrLf),
-            "%CR;" | "\r" => Some(BytecodeNewLine::Cr),
-            _ => None,
+        let Some(ext) = term.extended_framing(self.schema) else {
+            return Some(BytecodeNewLine::Lf);
+        };
+        if let Some(onl) = ext.static_output_new_line {
+            return match onl {
+                super::format::OutputNewLine::Lf => Some(BytecodeNewLine::Lf),
+                super::format::OutputNewLine::CrLf => Some(BytecodeNewLine::CrLf),
+                super::format::OutputNewLine::Cr => Some(BytecodeNewLine::Cr),
+                super::format::OutputNewLine::Nel | super::format::OutputNewLine::Ls => None,
+            };
+        }
+        if ext.output_new_line.is_none() {
+            Some(BytecodeNewLine::Lf)
+        } else {
+            None
         }
     }
 
@@ -1499,19 +1603,22 @@ impl<'a> BytecodeCompiler<'a> {
                     self.parse_ops
                         .push(ParseOp::ConsumeInitiator { term_id, delim_id });
                 }
-                if matches!(
-                    &ch.parse_dispatch,
-                    ChoiceParseDispatch::Direct {
-                        lookahead: Some(_),
-                        ..
-                    }
-                ) {
+                if let ChoiceParseDispatch::Direct {
+                    key_ranges,
+                    lookahead: Some(la),
+                    ..
+                } = &ch.parse_dispatch
+                {
                     let table_idx = u16::try_from(self.lookahead_tables.len()).ok()?;
                     // Reserve this choice's table slot BEFORE recursing into branches so nested
                     // `xs:choice` groups cannot steal `table_idx`.
                     self.lookahead_tables.push(BytecodeLookAheadTable {
                         choice_term_id: term_id,
                         entries: Box::new([]),
+                        spec: Some(BytecodeLookAheadSpec {
+                            lookahead: (**la).clone(),
+                            key_ranges: key_ranges.clone().into_boxed_slice(),
+                        }),
                     });
                     self.parse_ops.push(ParseOp::ChoiceLookAhead {
                         choice_term_id: term_id,
@@ -2029,16 +2136,44 @@ impl<'a> BytecodeCompiler<'a> {
                 });
                 let mut entries = Vec::with_capacity(ch.branches.len());
                 let mut jump_patches = Vec::with_capacity(ch.branches.len());
+                let mut all_distinct_qnames = true;
                 for br in &ch.branches {
                     let branch_pc = u32::try_from(self.unparse_ops.len()).ok()?;
+                    let first_qname_idx =
+                        match self.schema.semantic_term(br.branch_id).map(|t| &t.kind) {
+                            Some(
+                                SemanticTermKind::SimpleElement { .. }
+                                | SemanticTermKind::ComplexElement { .. },
+                            ) => self
+                                .schema
+                                .semantic_term(br.branch_id)
+                                .and_then(|t| self.intern_qname(&t.name)),
+                            _ => None,
+                        };
+                    if let Some(qid) = first_qname_idx {
+                        if entries
+                            .iter()
+                            .any(|e: &BytecodeUnparseChoiceEntry| e.first_qname_idx == Some(qid))
+                        {
+                            all_distinct_qnames = false;
+                        }
+                    } else {
+                        all_distinct_qnames = false;
+                    }
                     entries.push(BytecodeUnparseChoiceEntry {
                         branch_id: br.branch_id,
                         target_pc: branch_pc,
+                        first_qname_idx,
                     });
                     self.emit_unparse_term(br.branch_id, next_depth, false)?;
                     let j_pc = u32::try_from(self.unparse_ops.len()).ok()?;
                     self.unparse_ops.push(UnparseOp::Jump(0));
                     jump_patches.push(j_pc);
+                }
+                if !all_distinct_qnames {
+                    for e in &mut entries {
+                        e.first_qname_idx = None;
+                    }
                 }
                 let after_choice = u32::try_from(self.unparse_ops.len()).ok()?;
                 for j_pc in jump_patches {
@@ -2074,6 +2209,30 @@ enum OccLoopShape {
 }
 
 impl LinearBytecodePlan {
+    /// Looks up precomputed `(slab_bytes, wire_bytes)` for a simple element `term_id`.
+    #[inline]
+    #[must_use]
+    pub fn simple_term_byte_sizes(&self, term_id: NodeId) -> Option<(usize, usize)> {
+        let idx = self
+            .simple_byte_sizes
+            .binary_search_by_key(&term_id, |(id, _, _)| *id)
+            .ok()?;
+        self.simple_byte_sizes
+            .get(idx)
+            .map(|(_, slab, wire)| (*slab as usize, *wire as usize))
+    }
+
+    /// Looks up precomputed loop-count metadata for `term_id`.
+    #[inline]
+    #[must_use]
+    pub fn loop_expr_spec(&self, term_id: NodeId) -> Option<&BytecodeLoopExprSpec> {
+        let idx = self
+            .loop_expr_specs
+            .binary_search_by_key(&term_id, |s| s.term_id)
+            .ok()?;
+        self.loop_expr_specs.get(idx)
+    }
+
     /// Compiles a single attempt (`allow_hybrid = false` for pure bytecode, `true` for hybrid).
     fn try_compile_with_mode(
         schema: &SemanticSchema,
@@ -2156,14 +2315,284 @@ impl LinearBytecodePlan {
             return None;
         }
 
+        let has_pous = compiler
+            .parse_ops
+            .iter()
+            .any(|op| matches!(op, ParseOp::PushPoU { .. }));
+
+        // Build 16-byte fused aligned-op slices 1:1 with `fixed_seq_name_ids` so hot loops
+        // never zip two arrays or recompute `byte_len * repeat_count`.
+        let mut fixed_seq_fused_ops: Vec<Box<[FusedAlignedOp]>> =
+            Vec::with_capacity(compiler.fixed_seq_name_ids.len());
+        for (tbl_idx, name_ids) in compiler.fixed_seq_name_ids.iter().enumerate() {
+            let seq_term_id = compiler
+                .fixed_seq_name_map
+                .iter()
+                .find(|(_, idx)| usize::from(*idx) == tbl_idx)
+                .map(|(id, _)| *id);
+            let fused = seq_term_id
+                .and_then(|id| schema.semantic_term(id))
+                .and_then(|t| match &t.kind {
+                    SemanticTermKind::Sequence(seq) => seq.fixed_binary.as_ref(),
+                    _ => None,
+                })
+                .filter(|fb| !fb.aligned_ops.is_empty() && fb.aligned_ops.len() == name_ids.len())
+                .map(|fb| {
+                    fb.aligned_ops
+                        .iter()
+                        .zip(name_ids.iter())
+                        .map(|(aop, &name_id)| FusedAlignedOp {
+                            name_id,
+                            step_bytes: u32::from(aop.byte_len)
+                                .saturating_mul(u32::from(aop.repeat_count)),
+                            byte_len: aop.byte_len,
+                            repeat_count: aop.repeat_count,
+                            op: aop.op,
+                        })
+                        .collect::<Vec<_>>()
+                        .into_boxed_slice()
+                })
+                .unwrap_or_else(|| Box::from([]));
+            fixed_seq_fused_ops.push(fused);
+        }
+
+        // Conservative sound upper bounds on simultaneous frame and loop nesting depths.
+        let mut max_parse_frame_depth: u8 = 0;
+        let mut max_parse_loop_depth: u8 = 0;
+        for op in &compiler.parse_ops {
+            match op {
+                ParseOp::EnterComplex { .. } => {
+                    max_parse_frame_depth = max_parse_frame_depth.saturating_add(1);
+                }
+                ParseOp::LoopFixedBegin { .. }
+                | ParseOp::LoopExprBegin { .. }
+                | ParseOp::LoopDotPatternBegin { .. } => {
+                    max_parse_loop_depth = max_parse_loop_depth.saturating_add(1);
+                }
+                _ => {}
+            }
+        }
+        let mut max_unparse_frame_depth: u8 = 0;
+        let mut max_unparse_loop_depth: u8 = 0;
+        for op in &compiler.unparse_ops {
+            match op {
+                UnparseOp::EnterComplex { .. } => {
+                    max_unparse_frame_depth = max_unparse_frame_depth.saturating_add(1);
+                }
+                UnparseOp::LoopFixedBegin { .. } | UnparseOp::LoopArenaCountBegin { .. } => {
+                    max_unparse_loop_depth = max_unparse_loop_depth.saturating_add(1);
+                }
+                _ => {}
+            }
+        }
+
+        // Detect trivial single-root fixed-binary schemas eligible to bypass the VM prologue.
+        let direct_fixed_root =
+            if !has_pous && !compiler.has_general_calls && parse_ok && unparse_ok {
+                match (
+                    compiler.parse_ops.as_slice(),
+                    compiler.unparse_ops.as_slice(),
+                ) {
+                    (
+                        [ParseOp::EnterComplex {
+                            term_id: p_root_id,
+                            qname_idx: p_rq,
+                            align_bits: p_align,
+                            leading_skip_bits: 0,
+                            initiator: None,
+                            bit_order: p_bo,
+                            expected_bits: None,
+                        }, ParseOp::RunFixedBinarySeq {
+                            seq_term_id: p_seq,
+                            name_table_idx: p_tbl,
+                        }, ParseOp::ExitComplex {
+                            qname_idx: p_eq,
+                            trailing_skip_bits: 0,
+                        }, ParseOp::Halt],
+                        [UnparseOp::EnterComplex {
+                            term_id: u_root_id,
+                            qname_idx: u_rq,
+                            align_bits: u_align,
+                            leading_skip_bits: 0,
+                            initiator: None,
+                            bit_order: u_bo,
+                            expected_bits: None,
+                            ..
+                        }, UnparseOp::RunFixedBinarySeq {
+                            seq_term_id: u_seq,
+                            name_table_idx: u_tbl,
+                            ..
+                        }, UnparseOp::ExitComplex {
+                            qname_idx: u_eq,
+                            trailing_skip_bits: 0,
+                            ..
+                        }, UnparseOp::Halt],
+                    ) if p_rq == p_eq
+                        && u_rq == u_eq
+                        && p_root_id == u_root_id
+                        && p_rq == u_rq
+                        && p_seq == u_seq
+                        && p_tbl == u_tbl
+                        && p_align == u_align
+                        && p_bo == u_bo =>
+                    {
+                        Some(DirectFixedRootPlan {
+                            root_term_id: *p_root_id,
+                            root_qname_idx: *p_rq,
+                            seq_term_id: *p_seq,
+                            name_table_idx: *p_tbl,
+                            align_bits: *p_align,
+                            bit_order: *p_bo,
+                        })
+                    }
+                    _ => None,
+                }
+            } else {
+                None
+            };
+
+        let qnames_arc: Arc<[QName]> = Arc::from(compiler.qnames);
+        // Precompute self-contained `loop_expr_specs` and `simple_byte_sizes` tables so
+        // `dfdl-jit` and bytecode VMs avoid re-walking `SemanticTerm` / `ExprPlan`.
+        let mut loop_expr_specs: Vec<BytecodeLoopExprSpec> = Vec::new();
+        let mut simple_byte_sizes: Vec<(NodeId, u32, u32)> = Vec::new();
+        for op in &compiler.parse_ops {
+            match *op {
+                ParseOp::LoopExprBegin { term_id, .. } => {
+                    if !loop_expr_specs.iter().any(|s| s.term_id == term_id) {
+                        if let Some(term) = schema.semantic_term(term_id) {
+                            if let Some(occ) = term.occurrence() {
+                                let sib_q = schema
+                                    .expr_plan(term_id)
+                                    .and_then(|ep| ep.occurs_count_expr)
+                                    .and_then(|eid| schema.expr_entry(eid))
+                                    .and_then(|e| match e.bound_op.as_ref()? {
+                                        BoundExprOp::Bytecode(prog) if prog.ops.len() == 1 => {
+                                            match prog.ops.first().copied() {
+                                                Some(super::expr_plan::ExprOp::LoadRelPath {
+                                                    up: 1,
+                                                    name_start,
+                                                    step_count: 1,
+                                                }) => {
+                                                    let name = prog
+                                                        .names
+                                                        .get(usize::from(name_start))?
+                                                        .as_ref();
+                                                    qnames_arc
+                                                        .iter()
+                                                        .position(|q| q.local_name == name)
+                                                        .and_then(|i| u32::try_from(i).ok())
+                                                }
+                                                _ => None,
+                                            }
+                                        }
+                                        _ => None,
+                                    });
+                                let ovc_q = schema
+                                    .expr_plan(term_id)
+                                    .and_then(|ep| ep.ovc_expr)
+                                    .and_then(|eid| schema.expr_entry(eid))
+                                    .and_then(|e| match e.bound_op.as_ref()? {
+                                        BoundExprOp::Bytecode(prog) if prog.ops.len() == 1 => {
+                                            match prog.ops.first().copied() {
+                                                Some(super::expr_plan::ExprOp::CountRelPath {
+                                                    up: 1,
+                                                    name_start,
+                                                    step_count: 1,
+                                                }) => {
+                                                    let name = prog
+                                                        .names
+                                                        .get(usize::from(name_start))?
+                                                        .as_ref();
+                                                    qnames_arc
+                                                        .iter()
+                                                        .position(|q| q.local_name == name)
+                                                        .and_then(|i| u32::try_from(i).ok())
+                                                }
+                                                _ => None,
+                                            }
+                                        }
+                                        _ => None,
+                                    });
+                                loop_expr_specs.push(BytecodeLoopExprSpec {
+                                    term_id,
+                                    min_occurs: occ.min_occurs,
+                                    max_occurs: occ.max_occurs,
+                                    occurs_count_kind: occ.occurs_count_kind,
+                                    sibling_count_qname_idx: sib_q,
+                                    ovc_count_sibling_qname_idx: ovc_q,
+                                });
+                            }
+                        }
+                    }
+                }
+                ParseOp::ParseSimpleElement { term_id, .. }
+                    if !simple_byte_sizes.iter().any(|(id, _, _)| *id == term_id) =>
+                {
+                    if let Some(term) = schema.semantic_term(term_id) {
+                        let (slab, wire) = match &term.kind {
+                            SemanticTermKind::SimpleElement { codec, .. } => match codec {
+                                PhysicalCodecPlan::BinaryStandardInt {
+                                    implicit_bits,
+                                    explicit_bits,
+                                    ..
+                                } => {
+                                    let bits = explicit_bits.unwrap_or(usize::from(*implicit_bits));
+                                    (0u32, bits.div_ceil(8) as u32)
+                                }
+                                PhysicalCodecPlan::BinaryFloat { is_double, .. } => {
+                                    (0u32, if *is_double { 8 } else { 4 })
+                                }
+                                PhysicalCodecPlan::BinaryBoolean { explicit_bits, .. } => {
+                                    (0u32, explicit_bits.unwrap_or(32).div_ceil(8) as u32)
+                                }
+                                PhysicalCodecPlan::TextString {
+                                    fixed_bit_length: Some(bits),
+                                    ..
+                                } => {
+                                    let b = bits.div_ceil(8) as u32;
+                                    (b, b)
+                                }
+                                PhysicalCodecPlan::BinaryCalendar {
+                                    rep: crate::types::BinaryCalendarRep::Bcd,
+                                    ..
+                                } => {
+                                    let b = term
+                                        .calendar_plan(schema)
+                                        .and_then(|c| c.bcd_layout.as_ref())
+                                        .map_or(3u32, |l| u32::from(l.byte_len));
+                                    (0u32, b)
+                                }
+                                _ => (0u32, 8u32),
+                            },
+                            _ => (0u32, 8u32),
+                        };
+                        simple_byte_sizes.push((term_id, slab, wire));
+                    }
+                }
+                _ => {}
+            }
+        }
+        loop_expr_specs.sort_by_key(|s| s.term_id);
+        simple_byte_sizes.sort_by_key(|(id, _, _)| *id);
+
         Some(Self {
             parse_ops: compiler.parse_ops.into_boxed_slice(),
             unparse_ops: compiler.unparse_ops.into_boxed_slice(),
-            qnames: Arc::from(compiler.qnames),
+            qnames: qnames_arc,
             fixed_seq_name_ids: compiler.fixed_seq_name_ids.into_boxed_slice(),
+            fixed_seq_fused_ops: fixed_seq_fused_ops.into_boxed_slice(),
             lookahead_tables: compiler.lookahead_tables.into_boxed_slice(),
             unparse_choice_tables: compiler.unparse_choice_tables.into_boxed_slice(),
+            loop_expr_specs: loop_expr_specs.into_boxed_slice(),
+            simple_byte_sizes: simple_byte_sizes.into_boxed_slice(),
+            direct_fixed_root,
+            max_parse_frame_depth,
+            max_parse_loop_depth,
+            max_unparse_frame_depth,
+            max_unparse_loop_depth,
             has_general_calls: compiler.has_general_calls,
+            has_pous,
             parse_eligible: parse_ok,
             unparse_eligible: unparse_ok,
         })
@@ -2198,5 +2627,217 @@ impl LinearBytecodePlan {
             return Self::try_compile_with_mode(schema, pure_parse, pure_unparse, true);
         }
         None
+    }
+}
+
+/// Resolves a static 7-bit ASCII initiator byte slice on `term_id` (empty slice if `DelimiterKind::None`).
+///
+/// Returns `None` when the initiator is dynamic, case-insensitive, uses dynamic encoding,
+/// or is not a single non-empty ASCII literal (`CompiledStaticDelimiter::is_single_ascii_literal`).
+#[must_use]
+pub fn static_ascii_initiator_bytes(schema: &SemanticSchema, term_id: NodeId) -> Option<&[u8]> {
+    let term = schema.semantic_term(term_id)?;
+    match term.framing.initiator {
+        DelimiterKind::None => Some(&[]),
+        DelimiterKind::Static(id) => {
+            if term.framing.ignore_case || term.framing.has_dynamic_encoding {
+                return None;
+            }
+            let enc = schema.encoding(term.framing.encoding_id);
+            if !matches!(enc, EncodingKind::Ascii | EncodingKind::Utf8) {
+                return None;
+            }
+            schema.static_delim(id)?.static_ascii_literal_bytes()
+        }
+        DelimiterKind::Dynamic => None,
+    }
+}
+
+/// Classifies a standalone byte-aligned `SimpleElement` term into a `(AlignedScalarOp, byte_len)` pair.
+///
+/// Shared canonical lowering helper used by native backends (e.g., `dfdl-jit` `JitLinearCodec`)
+/// so standalone elements reuse the exact same classification rules as `FixedBinarySequencePlan`,
+/// including inspecting pre-compiled `CalendarPlan::bcd_layout` slots instead of raw pattern strings.
+#[must_use]
+pub fn classify_aligned_simple_term(
+    schema: &SemanticSchema,
+    term_id: NodeId,
+) -> Option<(super::sequence::AlignedScalarOp, u16)> {
+    use super::calendar::BcdFieldKind;
+    use super::sequence::AlignedScalarOp;
+    use crate::types::{BinaryBooleanRep, BinaryCalendarRep, TextJustification};
+    use dfdl_core::io::traits::ByteOrder;
+
+    let term = schema.semantic_term(term_id)?;
+    let SemanticTermKind::SimpleElement {
+        simple_type,
+        codec,
+        is_nillable,
+        ..
+    } = &term.kind
+    else {
+        return None;
+    };
+    if *is_nillable
+        || term.framing.leading_skip_bits != 0
+        || term.framing.trailing_skip_bits != 0
+        || term.framing.bit_order != BitOrder::MostSignificantBitFirst
+        || !term.framing.initiator.is_none()
+        || !term.framing.terminator.is_none()
+        || !term.framing.separator.is_none()
+        || term.framing.escape_scheme_id.is_some()
+        || term.framing.has_escape_scheme
+    {
+        return None;
+    }
+    match codec {
+        PhysicalCodecPlan::BinaryStandardInt {
+            implicit_bits,
+            explicit_bits,
+            byte_order: RuntimeValue::Static(bo),
+            bit_order: BitOrder::MostSignificantBitFirst,
+            ..
+        } => {
+            let bits = explicit_bits.unwrap_or(usize::from(*implicit_bits));
+            let be = *bo == ByteOrder::BigEndian;
+            let op = match (*simple_type, bits, be) {
+                (DfdlSimpleType::UnsignedByte, 8, _) => AlignedScalarOp::U8,
+                (DfdlSimpleType::Byte, 8, _) => AlignedScalarOp::I8,
+                (DfdlSimpleType::UnsignedShort, 16, true) => AlignedScalarOp::U16Be,
+                (DfdlSimpleType::UnsignedShort, 16, false) => AlignedScalarOp::U16Le,
+                (DfdlSimpleType::Short, 16, true) => AlignedScalarOp::I16Be,
+                (DfdlSimpleType::Short, 16, false) => AlignedScalarOp::I16Le,
+                (DfdlSimpleType::UnsignedInt, 32, true) => AlignedScalarOp::U32Be,
+                (DfdlSimpleType::UnsignedInt, 32, false) => AlignedScalarOp::U32Le,
+                (DfdlSimpleType::Int, 32, true) => AlignedScalarOp::I32Be,
+                (DfdlSimpleType::Int, 32, false) => AlignedScalarOp::I32Le,
+                (DfdlSimpleType::UnsignedLong, 64, true) => AlignedScalarOp::U64Be,
+                (DfdlSimpleType::UnsignedLong, 64, false) => AlignedScalarOp::U64Le,
+                (DfdlSimpleType::Long, 64, true) => AlignedScalarOp::I64Be,
+                (DfdlSimpleType::Long, 64, false) => AlignedScalarOp::I64Le,
+                _ => return None,
+            };
+            Some((op, (bits / 8) as u16))
+        }
+        PhysicalCodecPlan::BinaryFloat {
+            is_double,
+            byte_order: RuntimeValue::Static(bo),
+            bit_order: BitOrder::MostSignificantBitFirst,
+            ..
+        } => {
+            let be = *bo == ByteOrder::BigEndian;
+            let (op, blen) = match (*is_double, be) {
+                (false, true) => (AlignedScalarOp::F32Be, 4),
+                (false, false) => (AlignedScalarOp::F32Le, 4),
+                (true, true) => (AlignedScalarOp::F64Be, 8),
+                (true, false) => (AlignedScalarOp::F64Le, 8),
+            };
+            Some((op, blen))
+        }
+        PhysicalCodecPlan::BinaryBoolean {
+            true_rep,
+            false_rep,
+            explicit_bits: Some(8),
+            byte_order: RuntimeValue::Static(_),
+            bit_order: BitOrder::MostSignificantBitFirst,
+            ..
+        } => {
+            let (BinaryBooleanRep::Value(t), BinaryBooleanRep::Value(f)) = (*true_rep, *false_rep)
+            else {
+                return None;
+            };
+            Some((
+                AlignedScalarOp::BoolU8 {
+                    true_rep: u8::try_from(t).ok()?,
+                    false_rep: u8::try_from(f).ok()?,
+                },
+                1,
+            ))
+        }
+        PhysicalCodecPlan::TextString {
+            encoding: RuntimeValue::Static(EncodingKind::Ascii),
+            fixed_bit_length: Some(bits),
+            ..
+        } if bits % 8 == 0 && *bits >= 8 => {
+            let blen = u16::try_from(bits / 8).ok()?;
+            let replace_invalid = !term.framing.encoding_error_policy_error;
+            let trim_on = term.framing.text_trim_kind != TextTrimKind::None;
+            let pad_on = term.framing.text_pad_kind != TextPadKind::None;
+            if !trim_on && !pad_on {
+                return Some((AlignedScalarOp::AsciiPlain { replace_invalid }, blen));
+            }
+            // `text_format == None` means all fields match `TextFormatPlan::default()`
+            // (`justification = Left`, `text_pad_char = " "`).
+            let pad_b = if let Some(tf) = term.text_format(schema) {
+                if !matches!(
+                    tf.text_string_justification,
+                    TextJustification::Left | TextJustification::None
+                ) {
+                    return None;
+                }
+                tf.text_pad_char
+                    .as_bytes()
+                    .first()
+                    .copied()
+                    .filter(|b| b.is_ascii() && tf.text_pad_char.len() == 1)?
+            } else {
+                b' '
+            };
+            match (trim_on, pad_on) {
+                (true, true) => Some((
+                    AlignedScalarOp::AsciiTrimRight {
+                        trim_pad: pad_b,
+                        pad: pad_b,
+                        replace_invalid,
+                    },
+                    blen,
+                )),
+                (false, true) => Some((
+                    AlignedScalarOp::AsciiPadRight {
+                        pad: pad_b,
+                        replace_invalid,
+                    },
+                    blen,
+                )),
+                (true, false) => Some((
+                    AlignedScalarOp::AsciiTrimOnly {
+                        trim_pad: pad_b,
+                        replace_invalid,
+                    },
+                    blen,
+                )),
+                (false, false) => Some((AlignedScalarOp::AsciiPlain { replace_invalid }, blen)),
+            }
+        }
+        PhysicalCodecPlan::BinaryCalendar {
+            rep: BinaryCalendarRep::Bcd,
+            ..
+        } => {
+            let layout = term.calendar_plan(schema)?.bcd_layout.as_ref()?;
+            if layout.simple_type != DfdlSimpleType::Time
+                || layout.byte_len != 3
+                || layout.slot_count != 3
+            {
+                return None;
+            }
+            let [s0, s1, s2, ..] = layout.slots;
+            let hour12 = match s0.kind {
+                BcdFieldKind::Hour24 if s0.nibble_offset == 0 && s0.nibble_len == 2 => false,
+                BcdFieldKind::Hour12 if s0.nibble_offset == 0 && s0.nibble_len == 2 => true,
+                _ => return None,
+            };
+            if s1.kind == BcdFieldKind::Minute
+                && s1.nibble_offset == 2
+                && s1.nibble_len == 2
+                && s2.kind == BcdFieldKind::Second
+                && s2.nibble_offset == 4
+                && s2.nibble_len == 2
+            {
+                Some((AlignedScalarOp::BcdTimeHms { hour12 }, 3))
+            } else {
+                None
+            }
+        }
+        _ => None,
     }
 }

@@ -244,7 +244,13 @@ impl<'a> ParserEngine<'a> {
                 .and_then(|fe| fe.occurs_stop_value.as_deref())
             {
                 if builder.last_child_element().is_some_and(|last| {
-                    crate::element::stop_value_matches(raw_stop, last, term.simple_type(), term)
+                    crate::element::stop_value_matches(
+                        raw_stop,
+                        last,
+                        term.simple_type(),
+                        term,
+                        self.schema,
+                    )
                 }) {
                     *matched_stop_value = true;
                     return Ok(());

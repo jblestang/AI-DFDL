@@ -152,6 +152,7 @@ use dfdl_benchmark::{
     format_comparison_table, parse_faketdl, roundtrip_faketdl, unparse_faketdl, validate_infoset,
     workloads, FakeTdlFile, FakeTdlMessage,
 };
+use dfdl_jit::JitLinearCodec;
 use dfdl_schema::SchemaCompiler;
 use dfdl_validator::{PortableValidator, ValidatorConfig, ValidatorPlan};
 
@@ -163,21 +164,30 @@ use dfdl_validator::{PortableValidator, ValidatorConfig, ValidatorPlan};
 ///
 /// # Wire Layout (64 bytes, Big-Endian, Byte-Aligned)
 /// - `msgType` (1B, offset 0): `xs:unsignedByte` with `fixed="84"` (`'T'`, checked).
-/// - `source` (5B, offset 1): US-ASCII `xs:string` (`dfdl:lengthKind="explicit"`).
-/// - `sendTime` (3B, offset 6): `xs:hexBinary` timestamp.
-/// - `mustAck` (1B, offset 9): `xs:boolean` (`0`/`1` binary representation).
-/// - `messageID` (4B, offset 10), `sourceLat`/`sourceLon` (4B IEEE floats, offsets 14..22),
-///   `sourceElev` (2B signed, offset 22).
-/// - `trackNum` (5B, offset 24), `time` (3B, offset 29), `lat`/`lon` (4B floats, offsets 32..40),
-///   `elev` (2B signed, offset 40).
+/// - `source` (5B, offset 1): US-ASCII `xs:string` (`dfdl:lengthKind="explicit"`, ASCII checked).
+/// - `sendTime` (3B, offset 6): `xs:hexBinary` timestamp (skip-checked).
+/// - `mustAck` (1B, offset 9): `xs:boolean` (`0`/`1` binary representation, checked).
+/// - `messageID` (4B, offset 10): `MessageIdType` (`xs:unsignedInt`, `<= 99999`, checked).
+/// - `sourceLat` (4B, offset 14): `LatitudeDegrees` (`xs:float`, `-90.0..=90.0`, checked).
+/// - `sourceLon` (4B, offset 18): `LongitudeDegrees` (`xs:float`, `-180.0..=180.0`, checked).
+/// - `sourceElev` (2B, offset 22): `Elevation25FeetMSL` (`xs:short`, `-1000..=32000`, checked).
+/// - `trackNum` (5B, offset 24): US-ASCII `xs:string` (`dfdl:lengthKind="explicit"`, ASCII checked).
+/// - `time` (3B, offset 29): `xs:hexBinary` timestamp (skip-checked).
+/// - `lat` (4B, offset 32): `LatitudeDegrees` (`xs:float`, `-90.0..=90.0`, checked).
+/// - `lon` (4B, offset 36): `LongitudeDegrees` (`xs:float`, `-180.0..=180.0`, checked).
+/// - `elev` (2B, offset 40): `Elevation25FeetMSL` (`xs:short`, `-1000..=32000`, checked).
 /// - `pointType` (1B, offset 42): `PointTypeEnum` (`"S"`, `"W"`, or `"E"`, checked).
 /// - `quality` (1B, offset 43): `QualityEnum` (`"E"` or `"A"`, checked).
-/// - `course`/`speed` (2B unsigned each, offsets 44..48) and `padding` (16B `xs:hexBinary`, offsets 48..64).
+/// - `course` (2B, offset 44): `CourseIntegerDegrees` (`xs:unsignedShort`, `0..=359`, checked).
+/// - `speed` (2B, offset 46): `SpeedDataMilesPerHour` (`xs:unsignedShort`, `<= 2000`, checked).
+/// - `padding` (16B, offset 48): `xs:hexBinary` (skip-checked).
 ///
 /// # Validation Semantics
-/// Fixed-value and enumeration facets (`msgType`, `pointType`, `quality`) are actively checked
-/// during validation, while unconstrained fixed-width scalar/hex fields are skip-checked via
-/// constant bit-offset advances so `PortableValidator` avoids constructing an infoset tree.
+/// Fixed-value, enumeration, boolean, US-ASCII, and all 9 numeric range facets from
+/// `fakeTDL-field-types.dfdl.xsd` (`messageID`, `sourceLat`/`lat`, `sourceLon`/`lon`,
+/// `sourceElev`/`elev`, `course`, `speed`) are actively checked during validation.
+/// Only `sendTime`, `time`, and `padding` (`xs:hexBinary` with no facets) remain skip-checked
+/// via constant bit-offset advances so `PortableValidator` avoids constructing an infoset tree.
 ///
 /// # Normative References
 /// - [DFDL 1.0 §12.3.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570152) (`dfdl:lengthKind="explicit"`)
@@ -202,6 +212,29 @@ const VALIDATOR_FAKETDL_TRACK_XSD: &str = r#"<?xml version="1.0" encoding="UTF-8
                          lengthKind="implicit"/>
         </xs:appinfo>
     </xs:annotation>
+    <xs:simpleType name="MessageIdType">
+        <xs:restriction base="xs:unsignedInt">
+            <xs:maxInclusive value="99999"/>
+        </xs:restriction>
+    </xs:simpleType>
+    <xs:simpleType name="LatitudeDegrees">
+        <xs:restriction base="xs:float">
+            <xs:minInclusive value="-90.0"/>
+            <xs:maxInclusive value="90.0"/>
+        </xs:restriction>
+    </xs:simpleType>
+    <xs:simpleType name="LongitudeDegrees">
+        <xs:restriction base="xs:float">
+            <xs:minInclusive value="-180.0"/>
+            <xs:maxInclusive value="180.0"/>
+        </xs:restriction>
+    </xs:simpleType>
+    <xs:simpleType name="Elevation25FeetMSL">
+        <xs:restriction base="xs:short">
+            <xs:minInclusive value="-1000"/>
+            <xs:maxInclusive value="32000"/>
+        </xs:restriction>
+    </xs:simpleType>
     <xs:simpleType name="PointTypeEnum">
         <xs:restriction base="xs:string">
             <xs:enumeration value="S"/>
@@ -215,6 +248,17 @@ const VALIDATOR_FAKETDL_TRACK_XSD: &str = r#"<?xml version="1.0" encoding="UTF-8
             <xs:enumeration value="A"/>
         </xs:restriction>
     </xs:simpleType>
+    <xs:simpleType name="CourseIntegerDegrees">
+        <xs:restriction base="xs:unsignedShort">
+            <xs:minInclusive value="0"/>
+            <xs:maxInclusive value="359"/>
+        </xs:restriction>
+    </xs:simpleType>
+    <xs:simpleType name="SpeedDataMilesPerHour">
+        <xs:restriction base="xs:unsignedShort">
+            <xs:maxInclusive value="2000"/>
+        </xs:restriction>
+    </xs:simpleType>
     <xs:element name="fakeTDLTrack">
         <xs:complexType>
             <xs:sequence>
@@ -222,19 +266,19 @@ const VALIDATOR_FAKETDL_TRACK_XSD: &str = r#"<?xml version="1.0" encoding="UTF-8
                 <xs:element name="source" type="xs:string" dfdl:lengthKind="explicit" dfdl:length="5"/>
                 <xs:element name="sendTime" type="xs:hexBinary" dfdl:lengthKind="explicit" dfdl:length="3"/>
                 <xs:element name="mustAck" type="xs:boolean" dfdl:lengthKind="explicit" dfdl:length="1"/>
-                <xs:element name="messageID" type="xs:unsignedInt"/>
-                <xs:element name="sourceLat" type="xs:float"/>
-                <xs:element name="sourceLon" type="xs:float"/>
-                <xs:element name="sourceElev" type="xs:short"/>
+                <xs:element name="messageID" type="MessageIdType"/>
+                <xs:element name="sourceLat" type="LatitudeDegrees"/>
+                <xs:element name="sourceLon" type="LongitudeDegrees"/>
+                <xs:element name="sourceElev" type="Elevation25FeetMSL"/>
                 <xs:element name="trackNum" type="xs:string" dfdl:lengthKind="explicit" dfdl:length="5"/>
                 <xs:element name="time" type="xs:hexBinary" dfdl:lengthKind="explicit" dfdl:length="3"/>
-                <xs:element name="lat" type="xs:float"/>
-                <xs:element name="lon" type="xs:float"/>
-                <xs:element name="elev" type="xs:short"/>
+                <xs:element name="lat" type="LatitudeDegrees"/>
+                <xs:element name="lon" type="LongitudeDegrees"/>
+                <xs:element name="elev" type="Elevation25FeetMSL"/>
                 <xs:element name="pointType" type="PointTypeEnum" dfdl:lengthKind="explicit" dfdl:length="1"/>
                 <xs:element name="quality" type="QualityEnum" dfdl:lengthKind="explicit" dfdl:length="1"/>
-                <xs:element name="course" type="xs:unsignedShort"/>
-                <xs:element name="speed" type="xs:unsignedShort"/>
+                <xs:element name="course" type="CourseIntegerDegrees"/>
+                <xs:element name="speed" type="SpeedDataMilesPerHour"/>
                 <xs:element name="padding" type="xs:hexBinary" dfdl:lengthKind="explicit" dfdl:length="16"/>
             </xs:sequence>
         </xs:complexType>
@@ -276,6 +320,31 @@ const VALIDATOR_FAKETDL_TRACK_XSD: &str = r#"<?xml version="1.0" encoding="UTF-8
 /// - [DFDL 1.0 §12.3.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570152) (Explicit Length)
 /// - [DFDL 1.0 §22](https://daffodil.apache.org/docs/dfdl/#_Toc62570232) (Validation Semantics)
 fn run() -> Result<(), String> {
+    // Diagnostic mode: dump textual `ValidatorPlan` + 16-byte bytecode disassembly for FakeTDL.
+    if std::env::args().any(|a| a == "--dump-validator-bytecode") {
+        let val_schema = SchemaCompiler::new()
+            .compile_str(VALIDATOR_FAKETDL_TRACK_XSD)
+            .map_err(|e| format!("compile validator Track schema: {e}"))?;
+        let val_plan = ValidatorPlan::compile(&val_schema).map_err(|rep| {
+            format!(
+                "validator capability rejected Track schema: {:?}",
+                rep.first_reason()
+            )
+        })?;
+        println!("{}", val_plan.disassemble(Some(&val_schema)));
+
+        let msg_schema = compile_faketdl_schema("fakeTDL")
+            .map_err(|e| format!("compile full 'fakeTDL': {e}"))?;
+        match ValidatorPlan::compile(&msg_schema) {
+            Ok(plan) => println!("{}", plan.disassemble(Some(&msg_schema))),
+            Err(rep) => {
+                println!("=== Full FakeTDL ('fakeTDL') ValidatorPlan Capability Report ===");
+                println!("{rep:#?}");
+            }
+        }
+        return Ok(());
+    }
+
     // Mode switch: `--qualify` runs Gate Q/E structural footprint and W1–W6 workload profiling.
     if std::env::args().any(|a| a == "--qualify") {
         // Gate Q/E uses a shorter 500-iteration warmup across the 6 multi-workload scenarios.
@@ -396,6 +465,70 @@ fn run() -> Result<(), String> {
     }
     println!("  [PASS] InfosetArena: test_msg_01.dat (64B) & test_file_01.dat (192B) direct parity verified");
 
+    // Compile and verify Cranelift `JitLinearCodec` (`LinearBytecodePlan` + `FusedAlignedOp`).
+    let msg_jit =
+        JitLinearCodec::compile(&msg_schema).map_err(|e| format!("JIT compile fakeTDL: {e}"))?;
+    let file_jit = JitLinearCodec::compile(&file_schema)
+        .map_err(|e| format!("JIT compile fakeTDLFile: {e}"))?;
+    let mut jit_wire_buf = Vec::with_capacity(256);
+    // Verify W1 64B Track executes natively with zero fallback and exact parity.
+    if msg_jit
+        .try_parse_jit_only(data::TEST_MSG_01_DAT, &mut msg_arena)
+        .is_none()
+    {
+        return Err(String::from(
+            "JitLinearCodec bailed out on test_msg_01 parse",
+        ));
+    }
+    if msg_arena
+        .to_document()
+        .map_err(|e| format!("msg_jit to_document: {e}"))?
+        != msg_doc
+    {
+        return Err(String::from(
+            "JitLinearCodec test_msg_01 infoset parity mismatch",
+        ));
+    }
+    if msg_jit
+        .try_unparse_jit_only(&msg_arena, &mut jit_wire_buf)
+        .is_none()
+        || jit_wire_buf.as_slice() != data::TEST_MSG_01_DAT
+    {
+        return Err(String::from("JitLinearCodec test_msg_01 unparse mismatch"));
+    }
+    // Verify W2a 192B Multi executes natively with zero fallback and exact parity.
+    if file_jit
+        .try_parse_jit_only(data::TEST_FILE_01_DAT, &mut file_arena)
+        .is_none()
+    {
+        return Err(String::from(
+            "JitLinearCodec bailed out on test_file_01 parse",
+        ));
+    }
+    if file_arena
+        .to_document()
+        .map_err(|e| format!("file_jit to_document: {e}"))?
+        != file_doc
+    {
+        return Err(String::from(
+            "JitLinearCodec test_file_01 infoset parity mismatch",
+        ));
+    }
+    if file_jit
+        .try_unparse_jit_only(&file_arena, &mut jit_wire_buf)
+        .is_none()
+        || jit_wire_buf.as_slice() != data::TEST_FILE_01_DAT
+    {
+        return Err(String::from("JitLinearCodec test_file_01 unparse mismatch"));
+    }
+    println!(
+        "  [PASS] JitLinearCodec: 64B ({}B p / {}B u) & 192B ({}B p / {}B u) zero-fallback parity verified",
+        msg_jit.parse_machine_code().len(),
+        msg_jit.unparse_machine_code().len(),
+        file_jit.parse_machine_code().len(),
+        file_jit.unparse_machine_code().len(),
+    );
+
     // Validate Native Rust codec parity on the 64-byte single-message asset.
     let native_msg = FakeTdlMessage::decode(data::TEST_MSG_01_DAT)
         .map_err(|e| format!("native test_msg_01: {e}"))?;
@@ -445,6 +578,22 @@ fn run() -> Result<(), String> {
     if portable_validator.validate(&bad_track).is_valid {
         return Err(String::from(
             "PortableValidator failed to reject invalid pointType byte",
+        ));
+    }
+    // Negative check: out-of-range `sourceLat` (bytes 14..18, maxInclusive="90.0").
+    let mut bad_lat = [0u8; 64];
+    bad_lat.copy_from_slice(data::TEST_MSG_01_DAT);
+    bad_lat[14..18].copy_from_slice(&91.0_f32.to_be_bytes());
+    if portable_validator.validate(&bad_lat).is_valid {
+        return Err(String::from(
+            "PortableValidator failed to reject out-of-range sourceLat (91.0)",
+        ));
+    }
+    // Negative check: IEEE-754 `NaN` in `sourceLat` (bytes 14..18) must fail range facet.
+    bad_lat[14..18].copy_from_slice(&f32::NAN.to_be_bytes());
+    if portable_validator.validate(&bad_lat).is_valid {
+        return Err(String::from(
+            "PortableValidator failed to reject NaN sourceLat",
         ));
     }
     println!(
@@ -585,6 +734,81 @@ fn run() -> Result<(), String> {
         },
     )?;
 
+    // Stage [3c/5]: Measure Cranelift `JitLinearCodec` parse/unparse/roundtrip across 64B and 192B.
+    println!("\n[3c/5] Running JitLinearCodec (Cranelift Linear Bytecode) benchmarks ({warmup} warmup, {iterations} iters)...");
+    let b_jit_msg_parse = benchmark_fallible_op(
+        "JitLinear parse (64B Track)",
+        64,
+        warmup,
+        iterations,
+        || {
+            msg_jit
+                .try_parse_jit_only(data::TEST_MSG_01_DAT, &mut msg_arena)
+                .ok_or("JitLinear parse bailout")
+        },
+    )?;
+    let b_jit_msg_unparse = benchmark_fallible_op(
+        "JitLinear unparse (64B Track)",
+        64,
+        warmup,
+        iterations,
+        || {
+            msg_jit
+                .try_unparse_jit_only(&msg_arena, &mut jit_wire_buf)
+                .ok_or("JitLinear unparse bailout")
+        },
+    )?;
+    let b_jit_msg_rt = benchmark_fallible_op(
+        "JitLinear roundtrip (64B Track)",
+        64,
+        warmup,
+        iterations,
+        || {
+            msg_jit
+                .try_parse_jit_only(data::TEST_MSG_01_DAT, &mut msg_arena)
+                .ok_or("JitLinear rt parse bailout")?;
+            msg_jit
+                .try_unparse_jit_only(&msg_arena, &mut jit_wire_buf)
+                .ok_or("JitLinear rt unparse bailout")
+        },
+    )?;
+    let b_jit_file_parse = benchmark_fallible_op(
+        "JitLinear File parse (192B Multi)",
+        192,
+        warmup,
+        iterations,
+        || {
+            file_jit
+                .try_parse_jit_only(data::TEST_FILE_01_DAT, &mut file_arena)
+                .ok_or("JitLinear file parse bailout")
+        },
+    )?;
+    let b_jit_file_unparse = benchmark_fallible_op(
+        "JitLinear File unparse (192B Multi)",
+        192,
+        warmup,
+        iterations,
+        || {
+            file_jit
+                .try_unparse_jit_only(&file_arena, &mut jit_wire_buf)
+                .ok_or("JitLinear file unparse bailout")
+        },
+    )?;
+    let b_jit_file_rt = benchmark_fallible_op(
+        "JitLinear File roundtrip (192B Multi)",
+        192,
+        warmup,
+        iterations,
+        || {
+            file_jit
+                .try_parse_jit_only(data::TEST_FILE_01_DAT, &mut file_arena)
+                .ok_or("JitLinear file rt parse bailout")?;
+            file_jit
+                .try_unparse_jit_only(&file_arena, &mut jit_wire_buf)
+                .ok_or("JitLinear file rt unparse bailout")
+        },
+    )?;
+
     // Stage [4/5]: Measure PortableValidator (zero infoset tree) and hand-written Native Rust codecs.
     println!("\n[4/5] Running Portable Validator & Native Rust Codec benchmarks ({warmup} warmup, {iterations} iters)...");
     // 64B Track: reusable zero-infoset-tree validation pass over 512 bits.
@@ -679,6 +903,18 @@ fn run() -> Result<(), String> {
     ];
     print!("{}", format_benchmark_table(&arena_results));
 
+    // Table 1c: Cranelift `JitLinearCodec` metrics.
+    println!("\n--- JitLinearCodec (Cranelift Linear Bytecode) Performance ---");
+    let jit_results = [
+        b_jit_msg_parse.clone(),
+        b_jit_msg_unparse.clone(),
+        b_jit_msg_rt.clone(),
+        b_jit_file_parse.clone(),
+        b_jit_file_unparse.clone(),
+        b_jit_file_rt.clone(),
+    ];
+    print!("{}", format_benchmark_table(&jit_results));
+
     // Table 2: Gate 7A Portable Binary Validator single-slice metrics.
     println!("\n--- Portable Binary Validator Performance (Zero Infoset Tree) ---");
     print!(
@@ -758,8 +994,136 @@ fn run() -> Result<(), String> {
             &b_raw_file_rt,
             &b_arena_file_rt,
         ),
+        (
+            "JitLinear Parse / Raw (64B Track)",
+            &b_raw_msg_parse,
+            &b_jit_msg_parse,
+        ),
+        (
+            "JitLinear Unparse / Raw (64B Track)",
+            &b_raw_msg_unparse,
+            &b_jit_msg_unparse,
+        ),
+        (
+            "JitLinear File Parse / Raw (192B)",
+            &b_raw_file_parse,
+            &b_jit_file_parse,
+        ),
+        (
+            "JitLinear File Unparse / Raw (192B)",
+            &b_raw_file_unparse,
+            &b_jit_file_unparse,
+        ),
     ];
     print!("{}", format_comparison_table(&comparison_pairs));
+
+    // Batched amortized latency table (eliminates Apple M2's 41.67 ns per-op `Instant::now()` floor).
+    let batch_n = iterations.max(10_000);
+    println!("\n--- Batched Amortized Latency ({batch_n} ops / single timer window) ---");
+    println!(
+        "+------------------------------------------+-----------+--------------+-------------+"
+    );
+    println!(
+        "| Engine / Op                              | Amortized | Throughput   | Bandwidth   |"
+    );
+    println!(
+        "+------------------------------------------+-----------+--------------+-------------+"
+    );
+    fn print_batch<F: FnMut()>(
+        name: &str,
+        bytes_per_op: usize,
+        warmup: usize,
+        batch_n: usize,
+        mut f: F,
+    ) {
+        for _ in 0..warmup {
+            f();
+        }
+        let t0 = std::time::Instant::now();
+        for _ in 0..batch_n {
+            f();
+        }
+        let elapsed = t0.elapsed();
+        let ns_per_op = elapsed.as_secs_f64() * 1e9 / (batch_n as f64);
+        let ops_per_sec = (batch_n as f64) / elapsed.as_secs_f64().max(1e-12);
+        let mb_per_sec = ops_per_sec * (bytes_per_op as f64) / (1024.0 * 1024.0);
+        println!(
+            "| {:<40} | {:>6.1} ns | {:>10.0} o/s | {:>7.2} MB/s |",
+            name, ns_per_op, ops_per_sec, mb_per_sec
+        );
+    }
+    print_batch(
+        "InfosetArena parse (64B Track)",
+        64,
+        warmup,
+        batch_n,
+        || {
+            let _ = std::hint::black_box(dfdl_benchmark::parse_faketdl_arena(
+                &msg_schema,
+                data::TEST_MSG_01_DAT,
+                &mut msg_arena,
+            ));
+        },
+    );
+    print_batch("JitLinear parse (64B Track)", 64, warmup, batch_n, || {
+        let _ =
+            std::hint::black_box(msg_jit.try_parse_jit_only(data::TEST_MSG_01_DAT, &mut msg_arena));
+    });
+    print_batch("JitLinear unparse (64B Track)", 64, warmup, batch_n, || {
+        let _ = std::hint::black_box(msg_jit.try_unparse_jit_only(&msg_arena, &mut jit_wire_buf));
+    });
+    print_batch(
+        "JitLinear roundtrip (64B Track)",
+        64,
+        warmup,
+        batch_n,
+        || {
+            let _ = std::hint::black_box(
+                msg_jit.try_parse_jit_only(data::TEST_MSG_01_DAT, &mut msg_arena),
+            );
+            let _ =
+                std::hint::black_box(msg_jit.try_unparse_jit_only(&msg_arena, &mut jit_wire_buf));
+        },
+    );
+    print_batch(
+        "JitLinear File parse (192B Multi)",
+        192,
+        warmup,
+        batch_n,
+        || {
+            let _ = std::hint::black_box(
+                file_jit.try_parse_jit_only(data::TEST_FILE_01_DAT, &mut file_arena),
+            );
+        },
+    );
+    print_batch(
+        "JitLinear File unparse (192B Multi)",
+        192,
+        warmup,
+        batch_n,
+        || {
+            let _ =
+                std::hint::black_box(file_jit.try_unparse_jit_only(&file_arena, &mut jit_wire_buf));
+        },
+    );
+    print_batch(
+        "Portable Validator (64B Track)",
+        64,
+        warmup,
+        batch_n,
+        || {
+            let _ = std::hint::black_box(portable_validator.validate(data::TEST_MSG_01_DAT));
+        },
+    );
+    print_batch("Native decode (64B Track)", 64, warmup, batch_n, || {
+        let _ = std::hint::black_box(FakeTdlMessage::decode(data::TEST_MSG_01_DAT));
+    });
+    print_batch("Native encode (64B Track)", 64, warmup, batch_n, || {
+        let _ = std::hint::black_box(native_msg.encode());
+    });
+    println!(
+        "+------------------------------------------+-----------+--------------+-------------+"
+    );
 
     // Confirm all 5 stages completed without validation mismatches or timing failures.
     println!("\nLatency testing, comparison, and data validation completed successfully.");

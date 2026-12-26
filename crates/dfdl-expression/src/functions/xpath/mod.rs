@@ -91,7 +91,8 @@ pub(super) fn eval(
                     "fn:error() [err:FOER0000] (http://www.w3.org/2005/xqt-errors#FOER0000) raised by expression",
                 ),
             };
-            Some(Err(DFDLError::new(call.proc_kind, &msg)))
+            Some(Err(DFDLError::new(call.proc_kind, &msg)
+                .with_processing_kind(dfdl_types::error::ProcessingKind::FnError)))
         }
         // Sequence predicates on evaluated argument presence (empty path yields `args = []`).
         "exists" => Some(Ok(DfdlValue::Boolean(!args.is_empty()))),

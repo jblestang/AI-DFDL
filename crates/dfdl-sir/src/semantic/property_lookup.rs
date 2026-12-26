@@ -376,6 +376,7 @@ impl SemanticSchema {
                 prop_name
             );
             DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg)
+                .with_sde_kind(dfdl_core::SdeKind::MissingRequiredProperty)
         };
         // Format boolean flags as DFDL's canonical `"yes"` / `"no"` string tokens.
         let yes_no = |b: bool| Cow::Borrowed(if b { "yes" } else { "no" });

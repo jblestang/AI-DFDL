@@ -2885,8 +2885,8 @@ fn test_aud010_error_match_kind_guards_and_strict_infoset_tolerances() {
         &["length-valid-restriction".to_string()],
     ));
     // 3. Matching same-kind error still succeeds.
-    let sde_tnp = DFDLError::new(
-        DFDLErrorKind::SchemaDefinition,
+    let sde_tnp = DFDLError::sde(
+        dfdl_core::error::SdeKind::InvalidNumberPattern,
         "Schema Definition Error: invalid textNumberPattern",
     );
     assert!(TdmlRunner::matches_expected_error(

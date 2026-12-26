@@ -40,7 +40,6 @@
 //! - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/) — Datatypes
 
 extern crate alloc;
-use alloc::vec::Vec;
 
 use dfdl_infoset::{DfdlSimpleType, DfdlValue};
 use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
@@ -109,32 +108,7 @@ pub fn dfdl_value_type_name(val: &DfdlValue) -> &'static str {
 ///
 /// - [DFDL 1.0 §5.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570057) — Simple Types
 pub fn dfdl_simple_type_name(st: &DfdlSimpleType) -> &'static str {
-    match st {
-        // String and signed fixed-width integer types.
-        DfdlSimpleType::String => "String",
-        DfdlSimpleType::Int => "Int",
-        DfdlSimpleType::Long => "Long",
-        DfdlSimpleType::Short => "Short",
-        DfdlSimpleType::Byte => "Byte",
-        // Unsigned fixed-width integer types.
-        DfdlSimpleType::UnsignedLong => "UnsignedLong",
-        DfdlSimpleType::UnsignedInt => "UnsignedInt",
-        DfdlSimpleType::UnsignedShort => "UnsignedShort",
-        DfdlSimpleType::UnsignedByte => "UnsignedByte",
-        // Boolean and IEEE-754 floating-point types.
-        DfdlSimpleType::Boolean => "Boolean",
-        DfdlSimpleType::Float => "Float",
-        DfdlSimpleType::Double => "Double",
-        // Binary hex and calendar types.
-        DfdlSimpleType::HexBinary => "HexBinary",
-        DfdlSimpleType::DateTime => "DateTime",
-        DfdlSimpleType::Date => "Date",
-        DfdlSimpleType::Time => "Time",
-        // Arbitrary-precision decimal and derived integer types.
-        DfdlSimpleType::Decimal => "Decimal",
-        DfdlSimpleType::Integer => "Integer",
-        DfdlSimpleType::NonNegativeInteger => "NonNegativeInteger",
-    }
+    st.display_name()
 }
 
 /// Validates whether an expression result `raw` can be assigned to simple type `st`
@@ -226,7 +200,7 @@ pub fn validate_expression_result_coercion(raw: &DfdlValue, st: &DfdlSimpleType)
 
 /// Constructs a `DFDLErrorKind::Parse` error tagged with `ValueOutOfRange`.
 ///
-/// Attaching `DFDLErrorCode::ValueOutOfRange` allows callers (such as choice
+/// Attaching `ProcessingKind::ValueOutOfRange` allows callers (such as choice
 /// discriminators or speculative backtracking) to distinguish numeric bounds
 /// failures from structural or syntax errors.
 ///
@@ -236,7 +210,7 @@ pub fn validate_expression_result_coercion(raw: &DfdlValue, st: &DfdlSimpleType)
 ///
 /// # Returns
 ///
-/// A `DFDLError` carrying `DFDLErrorKind::Parse` and `DFDLErrorCode::ValueOutOfRange`.
+/// A `DFDLError` carrying `DFDLErrorKind::Parse` and `ProcessingKind::ValueOutOfRange`.
 ///
 /// # Normative References
 ///
@@ -244,7 +218,7 @@ pub fn validate_expression_result_coercion(raw: &DfdlValue, st: &DfdlSimpleType)
 #[inline]
 fn out_of_range_parse(msg: &str) -> DFDLError {
     DFDLError::new(DFDLErrorKind::Parse, msg)
-        .with_code(dfdl_types::error::DFDLErrorCode::ValueOutOfRange)
+        .with_processing_kind(dfdl_types::error::ProcessingKind::ValueOutOfRange)
 }
 
 /// Decodes a whitespace-trimmed hexadecimal string into `DfdlValue::HexBinary`.
@@ -274,34 +248,17 @@ fn parse_hex_binary_str(
     raw_for_err: &dyn core::fmt::Display,
     clean: &str,
 ) -> DFDLResult<DfdlValue> {
-    // Reject odd-length strings or non-hex digits per xs:hexBinary lexical space.
-    if clean.len().is_multiple_of(2) && clean.chars().all(|c| c.is_ascii_hexdigit()) {
-        let mut bytes = Vec::with_capacity(clean.len() / 2);
-        // Pack each consecutive pair of ASCII hex nibbles into one output byte.
-        for i in (0..clean.len()).step_by(2) {
-            if let (Some(h1), Some(h2)) = (
-                clean
-                    .as_bytes()
-                    .get(i)
-                    .and_then(|&b| (b as char).to_digit(16)),
-                clean
-                    .as_bytes()
-                    .get(i.saturating_add(1))
-                    .and_then(|&b| (b as char).to_digit(16)),
-            ) {
-                bytes.push(((h1 << 4) | h2) as u8);
-            }
-        }
-        Ok(DfdlValue::HexBinary(bytes))
-    } else {
-        Err(DFDLError::new(
-            DFDLErrorKind::Parse,
-            &alloc::format!(
-                "Parse Error: Cannot convert '{}' to xs:hexBinary",
-                raw_for_err
-            ),
-        ))
-    }
+    dfdl_types::util::decode_hex_bytes(clean)
+        .map(DfdlValue::HexBinary)
+        .map_err(|_| {
+            DFDLError::new(
+                DFDLErrorKind::Parse,
+                &alloc::format!(
+                    "Parse Error: Cannot convert '{}' to xs:hexBinary",
+                    raw_for_err
+                ),
+            )
+        })
 }
 
 /// Validates the `xs:positiveInteger` (`> 0`) facet when required by the schema type.
@@ -357,7 +314,7 @@ fn check_positive_integer_facet(
 ///
 /// # Returns
 ///
-/// A `DFDLError` with `DFDLErrorKind::Parse` and `DFDLErrorCode::ValueOutOfRange`.
+/// A `DFDLError` with `DFDLErrorKind::Parse` and `ProcessingKind::ValueOutOfRange`.
 ///
 /// # Normative References
 ///
@@ -382,7 +339,7 @@ fn signedness_mismatch_err(raw_for_err: &dyn core::fmt::Display, st: &DfdlSimple
 ///
 /// # Returns
 ///
-/// A `DFDLError` with `DFDLErrorKind::Parse` and `DFDLErrorCode::ValueOutOfRange`.
+/// A `DFDLError` with `DFDLErrorKind::Parse` and `ProcessingKind::ValueOutOfRange`.
 ///
 /// # Normative References
 ///
@@ -467,7 +424,8 @@ fn coerce_ivc_from_primitive_int(
             _ => Err(DFDLError::new(
                 DFDLErrorKind::Parse,
                 &alloc::format!("Parse Error: Cannot convert '{}' to xs:boolean", raw_val),
-            )),
+            )
+            .with_processing_kind(dfdl_core::ProcessingKind::InvalidBooleanLexical)),
         },
         // Checked signed fixed-width narrowing/widening conversions.
         DfdlSimpleType::Int => i32::try_from(val_num)
@@ -912,7 +870,8 @@ fn coerce_ivc_from_string(
             _ => Err(DFDLError::new(
                 DFDLErrorKind::Parse,
                 &alloc::format!("Parse Error: Cannot convert '{}' to xs:boolean", raw_val),
-            )),
+            )
+            .with_processing_kind(dfdl_core::ProcessingKind::InvalidBooleanLexical)),
         },
     }
 }
@@ -1101,25 +1060,7 @@ pub fn coerce_and_validate_ivc_value_with_positive(
     }
 }
 
-pub use dfdl_infoset::value::is_valid_decimal_lexical;
-
-/// Returns `true` when `s` is a valid XSD integer lexical string (`[+-]?\d+`).
-///
-/// # Arguments
-///
-/// - `s`: Candidate trimmed integer lexical string.
-///
-/// # Returns
-///
-/// `true` when `s` has an optional `'+'` or `'-'` followed by one or more ASCII digits.
-///
-/// # Normative References
-///
-/// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/) — `integer`
-fn is_valid_integer_lexical(s: &str) -> bool {
-    let body = s.strip_prefix(['+', '-']).unwrap_or(s);
-    !body.is_empty() && body.bytes().all(|b| b.is_ascii_digit())
-}
+pub use dfdl_infoset::value::{is_valid_decimal_lexical, is_valid_integer_lexical};
 
 /// Returns `true` when a valid integer lexical string represents a value `<= 0`.
 ///
@@ -1138,76 +1079,18 @@ fn is_non_positive_integer_lexical(s: &str) -> bool {
     s.starts_with('-') || s.strip_prefix('+').unwrap_or(s).bytes().all(|b| b == b'0')
 }
 
-/// Canonicalizes an integer lexical string (`"+007"` to `"7"`, `"-00"` to `"0"`).
-///
-/// Strips surrounding whitespace, leading `'+'` sign, and leading `'0'` digits,
-/// collapsing all-zero values (including `"-00"`) to `"0"`.
-///
-/// # Arguments
-///
-/// - `raw`: Raw integer lexical string.
-///
-/// # Returns
-///
-/// A minimal canonical `alloc::string::String` without leading zeros or `'+'`.
+/// Canonicalizes an integer lexical string (`"+007"` to `"7"`, `"-00"` to `"0"`),
+/// delegating to `DfdlSimpleType::canonicalize_integer_lexical`.
 fn canonicalize_integer_lexical(raw: &str) -> alloc::string::String {
-    let trimmed = raw.trim();
-    let is_neg = trimmed.starts_with('-');
-    let unsigned = trimmed
-        .strip_prefix(['+', '-'])
-        .unwrap_or(trimmed)
-        .trim_start_matches('0');
-    // Collapse empty unsigned digits (e.g. "0", "+00", "-00") to canonical "0".
-    if unsigned.is_empty() {
-        alloc::string::String::from("0")
-    } else if is_neg {
-        alloc::format!("-{}", unsigned)
-    } else {
-        alloc::string::String::from(unsigned)
-    }
+    DfdlSimpleType::canonicalize_integer_lexical(raw.trim())
+        .unwrap_or_else(|| alloc::string::String::from("0"))
 }
 
 /// Canonicalizes a decimal lexical string (`"+00.50"` to `"0.50"`, `"-0.00"` to `"0.00"`)
-/// while preserving trailing fractional zeros.
-///
-/// Preserves the fractional scale (trailing fractional zeros) for `xs:decimal`
-/// infoset formatting while normalizing leading zeros and suppressing negative
-/// sign on zero values (`"-0.00"` becomes `"0.00"`).
-///
-/// # Arguments
-///
-/// - `raw`: Validated decimal lexical string.
-///
-/// # Returns
-///
-/// Canonicalized decimal `alloc::string::String` retaining fractional digits if present.
-///
-/// # Normative References
-///
-/// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/) — `decimal`
+/// while preserving trailing fractional zeros, delegating to `DfdlSimpleType::canonicalize_decimal_lexical`.
 fn canonicalize_decimal_lexical(raw: &str) -> alloc::string::String {
-    let trimmed = raw.trim();
-    let is_neg = trimmed.starts_with('-');
-    let unsigned = trimmed.strip_prefix(['+', '-']).unwrap_or(trimmed);
-    // Separate integer and optional fractional parts around '.'.
-    let (int_raw, frac_opt) = match unsigned.split_once('.') {
-        Some((i, f)) => (i, Some(f)),
-        None => (unsigned, None),
-    };
-    let int_trim = int_raw.trim_start_matches('0');
-    let int_out = if int_trim.is_empty() { "0" } else { int_trim };
-    // Suppress '-' when both integer and fractional parts are entirely zero.
-    let all_zero = int_trim.is_empty() && frac_opt.is_none_or(|f| f.bytes().all(|b| b == b'0'));
-    let mut out = alloc::string::String::new();
-    if is_neg && !all_zero {
-        out.push('-');
-    }
-    out.push_str(int_out);
-    if let Some(frac) = frac_opt {
-        out.push('.');
-        out.push_str(frac);
-    }
-    out
+    DfdlSimpleType::canonicalize_decimal_lexical(raw.trim())
+        .unwrap_or_else(|| alloc::string::String::from("0"))
 }
 
 /// Converts a finite `f64` value (truncated toward zero) into an integer-valued
@@ -1289,7 +1172,7 @@ fn coerce_float_to_integer_decimal(
 /// # Normative References
 ///
 /// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/) — `decimal`
-use super::canonicalize_decimal_str;
+use dfdl_sir::common::canonicalize_decimal_str;
 
 /// Parses a single literal `occursStopValue` or `nilValue` token into a typed `DfdlValue`
 /// matching `st`, rejecting tokens that fail to parse cleanly for non-string types.
@@ -1442,11 +1325,11 @@ pub fn parse_typed_literal_token_with_positive(
 #[inline]
 pub fn effective_nil_representation_term(
     simple_type: Option<DfdlSimpleType>,
-    rep: crate::types::Representation,
-) -> crate::types::Representation {
+    rep: dfdl_sir::types::Representation,
+) -> dfdl_sir::types::Representation {
     match simple_type {
-        Some(DfdlSimpleType::String) => crate::types::Representation::Text,
-        Some(DfdlSimpleType::HexBinary) => crate::types::Representation::Binary,
+        Some(DfdlSimpleType::String) => dfdl_sir::types::Representation::Text,
+        Some(DfdlSimpleType::HexBinary) => dfdl_sir::types::Representation::Binary,
         _ => rep,
     }
 }
@@ -1471,9 +1354,9 @@ pub fn effective_nil_representation_term(
 /// - [DFDL 1.0 §13.15](https://daffodil.apache.org/docs/dfdl/#_Toc62570179) — Nil Literal Values
 pub fn implicit_binary_nil_bytes_core(
     st: DfdlSimpleType,
-    bin_num_rep: crate::types::BinaryNumberRep,
+    bin_num_rep: dfdl_sir::types::BinaryNumberRep,
     hex_max_or_len: Option<usize>,
-    bin_cal_rep: crate::types::BinaryCalendarRep,
+    bin_cal_rep: dfdl_sir::types::BinaryCalendarRep,
 ) -> Option<usize> {
     match st {
         // 1-byte integer types always occupy 1 byte implicitly.
@@ -1481,15 +1364,15 @@ pub fn implicit_binary_nil_bytes_core(
         // Multi-byte integer types have implicit sizes only under two's-complement BinaryNumberRep::Binary;
         // packed/BCD representations have no fixed implicit byte width without an explicit length.
         DfdlSimpleType::Short | DfdlSimpleType::UnsignedShort => {
-            (bin_num_rep == crate::types::BinaryNumberRep::Binary).then_some(2)
+            (bin_num_rep == dfdl_sir::types::BinaryNumberRep::Binary).then_some(2)
         }
         DfdlSimpleType::Int | DfdlSimpleType::UnsignedInt => {
-            (bin_num_rep == crate::types::BinaryNumberRep::Binary).then_some(4)
+            (bin_num_rep == dfdl_sir::types::BinaryNumberRep::Binary).then_some(4)
         }
         // IEEE-754 float and binary boolean occupy 4 bytes implicitly.
         DfdlSimpleType::Float | DfdlSimpleType::Boolean => Some(4),
         DfdlSimpleType::Long | DfdlSimpleType::UnsignedLong => {
-            (bin_num_rep == crate::types::BinaryNumberRep::Binary).then_some(8)
+            (bin_num_rep == dfdl_sir::types::BinaryNumberRep::Binary).then_some(8)
         }
         // IEEE-754 double occupies 8 bytes implicitly.
         DfdlSimpleType::Double => Some(8),
@@ -1498,8 +1381,8 @@ pub fn implicit_binary_nil_bytes_core(
         // Binary calendar representations with fixed epoch integer widths.
         DfdlSimpleType::Date | DfdlSimpleType::Time | DfdlSimpleType::DateTime => match bin_cal_rep
         {
-            crate::types::BinaryCalendarRep::BinarySeconds => Some(4),
-            crate::types::BinaryCalendarRep::BinaryMilliseconds => Some(8),
+            dfdl_sir::types::BinaryCalendarRep::BinarySeconds => Some(4),
+            dfdl_sir::types::BinaryCalendarRep::BinaryMilliseconds => Some(8),
             _ => None,
         },
         _ => None,

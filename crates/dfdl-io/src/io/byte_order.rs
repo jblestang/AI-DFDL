@@ -124,3 +124,110 @@ pub fn order_integer_bytes_unparse(val: u64, bits: usize, byte_order: crate::io:
     let reversed_full = order_integer_bytes(val & full_mask, full_bits, byte_order);
     (reversed_full << rem) | partial
 }
+
+/// Decodes an aligned `1`, `2`, `4`, or `8`-byte wire slice into a zero-extended `u64`.
+///
+/// Assumes `BitOrder::MostSignificantBitFirst` and byte alignment at `bytes[0]`.
+///
+/// # Arguments
+///
+/// - `bytes`: Exact slice of `1`, `2`, `4`, or `8` aligned wire bytes.
+/// - `byte_order`: Schema `dfdl:byteOrder` (`BigEndian` or `LittleEndian`).
+///
+/// # Returns
+///
+/// `Some(u64)` zero-extended to 64 bits for `1`, `2`, `4`, or `8`-byte slices; `None` otherwise.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §11.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570139) (`dfdl:byteOrder`)
+/// - [DFDL 1.0 §13.10](https://daffodil.apache.org/docs/dfdl/#_Toc62570172) (Binary Boolean Properties)
+#[inline]
+#[must_use]
+pub fn decode_aligned_raw_u64(bytes: &[u8], byte_order: crate::ByteOrder) -> Option<u64> {
+    match (bytes, byte_order) {
+        (&[b0], _) => Some(u64::from(b0)),
+        (&[b0, b1], crate::ByteOrder::BigEndian) => Some(u64::from(u16::from_be_bytes([b0, b1]))),
+        (&[b0, b1], crate::ByteOrder::LittleEndian) => Some(u64::from(u16::from_le_bytes([b0, b1]))),
+        (&[b0, b1, b2, b3], crate::ByteOrder::BigEndian) => {
+            Some(u64::from(u32::from_be_bytes([b0, b1, b2, b3])))
+        }
+        (&[b0, b1, b2, b3], crate::ByteOrder::LittleEndian) => {
+            Some(u64::from(u32::from_le_bytes([b0, b1, b2, b3])))
+        }
+        (&[b0, b1, b2, b3, b4, b5, b6, b7], crate::ByteOrder::BigEndian) => {
+            Some(u64::from_be_bytes([b0, b1, b2, b3, b4, b5, b6, b7]))
+        }
+        (&[b0, b1, b2, b3, b4, b5, b6, b7], crate::ByteOrder::LittleEndian) => {
+            Some(u64::from_le_bytes([b0, b1, b2, b3, b4, b5, b6, b7]))
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::io::ByteOrder;
+
+    /// Verifies standard conforming integer byte reordering across `1..=8` byte widths.
+    #[test]
+    fn test_order_integer_bytes() {
+        assert_eq!(
+            order_integer_bytes(0x1234, 16, ByteOrder::BigEndian),
+            0x1234
+        );
+        assert_eq!(
+            order_integer_bytes(0x123456, 24, ByteOrder::BigEndian),
+            0x123456
+        );
+        assert_eq!(order_integer_bytes(0x05, 4, ByteOrder::LittleEndian), 0x05);
+        assert_eq!(order_integer_bytes(0x7F, 8, ByteOrder::LittleEndian), 0x7F);
+        assert_eq!(
+            order_integer_bytes(0x1234, 16, ByteOrder::LittleEndian),
+            0x3412
+        );
+        assert_eq!(
+            order_integer_bytes(
+                order_integer_bytes(0x1234, 16, ByteOrder::LittleEndian),
+                16,
+                ByteOrder::LittleEndian
+            ),
+            0x1234
+        );
+        assert_eq!(
+            order_integer_bytes(0x123456, 24, ByteOrder::LittleEndian),
+            0x563412
+        );
+        assert_eq!(
+            order_integer_bytes(0x12345678, 32, ByteOrder::LittleEndian),
+            0x78563412
+        );
+        assert_eq!(
+            order_integer_bytes(0x123456789A, 40, ByteOrder::LittleEndian),
+            0x9A78563412
+        );
+        assert_eq!(
+            order_integer_bytes(0x123456789ABC, 48, ByteOrder::LittleEndian),
+            0xBC9A78563412
+        );
+        assert_eq!(
+            order_integer_bytes(0x123456789ABCDE, 56, ByteOrder::LittleEndian),
+            0xDEBC9A78563412
+        );
+        assert_eq!(
+            order_integer_bytes(0x123456789ABCDEF0, 64, ByteOrder::LittleEndian),
+            0xF0DEBC9A78563412
+        );
+        assert_eq!(order_integer_bytes(0x101, 9, ByteOrder::LittleEndian), 384);
+        assert_eq!(
+            order_integer_bytes_unparse(384, 9, ByteOrder::LittleEndian),
+            0x101
+        );
+        assert_eq!(order_integer_bytes(0x201, 10, ByteOrder::LittleEndian), 384);
+        assert_eq!(
+            order_integer_bytes_unparse(384, 10, ByteOrder::LittleEndian),
+            0x201
+        );
+    }
+}

@@ -35,6 +35,7 @@ pub(super) fn sde_invalid(pat: &str, detail: &str) -> DFDLError {
             detail
         ),
     )
+    .with_sde_kind(dfdl_core::SdeKind::InvalidNumberPattern)
 }
 
 /// Computes `(primary, secondary)` grouping intervals from a pattern body slice.

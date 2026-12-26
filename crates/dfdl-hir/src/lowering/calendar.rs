@@ -3,7 +3,6 @@
 use crate::ir::ResolvedProperties;
 use alloc::string::String;
 use dfdl_infoset::DfdlSimpleType;
-use dfdl_sir::common::CompiledCalendarPattern;
 use dfdl_sir::semantic::{BcdNumericLayout, CalendarPlan};
 use dfdl_sir::types::{BinaryCalendarRep, LengthKind, LengthUnits};
 
@@ -118,7 +117,7 @@ pub fn calendar_plan_from_props_any(
                 let compiled = match props.compiled_calendar_pattern() {
                     Some(c) if c.raw == pat => c,
                     _ => {
-                        compiled_owned = CompiledCalendarPattern::compile(pat, Some(st)).ok()?;
+                        compiled_owned = dfdl_kernel::shared::calendar::compile_calendar_pattern(pat, Some(st)).ok()?;
                         &compiled_owned
                     }
                 };
@@ -148,9 +147,60 @@ pub fn calendar_plan_from_props_any(
             Some(DfdlSimpleType::Time) => "HHmmss",
             _ => "yyyyMMddHHmmss",
         };
-        Some(CompiledCalendarPattern::parse_lenient(default_pat))
+        Some(dfdl_kernel::shared::calendar::parse_calendar_pattern_lenient(default_pat))
     } else {
         None
+    };
+
+    let binary_epoch = props.binary_calendar_epoch().map(String::from);
+    let compiled_binary_epoch = dfdl_sir::semantic::CompiledBinaryEpoch::parse(
+        binary_epoch
+            .as_deref()
+            .unwrap_or("1970-01-01T00:00:00+00:00"),
+    );
+    // Pre-validate static BCP-47 `calendarLanguage` tags (default/absent or `"en"` is always valid).
+    let language_valid = match props.calendar_language_prop() {
+        Some(dfdl_sir::types::DfdlProp::Expression(_)) => false,
+        Some(dfdl_sir::types::DfdlProp::Constant(lang)) => {
+            lang == "en" || dfdl_kernel::shared::calendar::validate_calendar_language_syntax(lang).is_ok()
+        }
+        None => language.as_deref().is_none_or(|lang| {
+            lang == "en" || dfdl_kernel::shared::calendar::validate_calendar_language_syntax(lang).is_ok()
+        }),
+    };
+    // Pre-validate static binary calendar patterns (`bcd`, `packed`, `ibm4690Packed`) against target type.
+    let binary_pattern_valid = if is_cal_type
+        && !props
+            .calendar_pattern_prop()
+            .is_some_and(|p| p.is_expression())
+        && matches!(
+            binary_rep,
+            BinaryCalendarRep::Packed | BinaryCalendarRep::Bcd | BinaryCalendarRep::Ibm4690Packed
+        ) {
+        let rep_name = match binary_rep {
+            BinaryCalendarRep::Packed => "packed",
+            BinaryCalendarRep::Ibm4690Packed => "ibm4690Packed",
+            _ => "bcd",
+        };
+        if let Some(st) = simple_type_opt {
+            if pattern_kind_explicit {
+                match (pattern_raw.as_deref(), compiled_pattern.as_ref()) {
+                    (Some(pat), Some(c)) if !pat.is_empty() && c.raw == pat => {
+                        c.validate_binary_tokens(st, rep_name).is_ok()
+                            && c.validate_for_type(st).is_ok()
+                    }
+                    _ => false,
+                }
+            } else if let Some(c) = implicit_compiled_pattern.as_ref() {
+                c.validate_binary_tokens(st, rep_name).is_ok() && c.validate_for_type(st).is_ok()
+            } else {
+                false
+            }
+        } else {
+            false
+        }
+    } else {
+        false
     };
 
     // Assemble the deduplicated `CalendarPlan` record for interning on `SemanticSchema`.
@@ -173,7 +223,10 @@ pub fn calendar_plan_from_props_any(
         text_calendar_pad_decoded: props
             .text_calendar_pad_character()
             .and_then(dfdl_sir::semantic::DecodedPadChar::from_raw),
-        binary_epoch: props.binary_calendar_epoch().map(String::from),
+        binary_epoch,
+        compiled_binary_epoch,
+        language_valid,
+        binary_pattern_valid,
         bcd_layout,
     })
 }

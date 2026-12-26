@@ -52,7 +52,7 @@ mod pest_grammar {
 
     /// PEG parser generated from `dfdl_entities.pest` for DFDL entity strings and delimiter lists.
     #[derive(Parser)]
-    #[grammar = "expr/properties/dfdl_entities.pest"]
+    #[grammar = "properties/dfdl_entities.pest"]
     pub(super) struct EntityPestParser;
 }
 

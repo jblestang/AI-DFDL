@@ -88,6 +88,7 @@
 //! - [DFDL 1.0 §17](https://daffodil.apache.org/docs/dfdl/#_Toc62570212) — `dfdl:inputValueCalc`
 
 extern crate alloc;
+use dfdl_core::infoset::InfosetBuilderQueryExt;
 
 /// Element-level content, pattern, facet, and XML validity checks.
 mod checks;
@@ -339,7 +340,8 @@ impl<'a> ParserEngine<'a> {
                     "Parse Error: {} separator: Found enclosing delimiter: '{}' during scan for local delimiter(s): '{}' (Separator '{}' from {}; Delimiter mismatch: in-scope terminator matches longer than separator)",
                     pos_str, enclosing_term, spec.sep, spec.sep, enc_qname
                 );
-                return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
+                return Err(DFDLError::new(DFDLErrorKind::Parse, &msg)
+                    .with_processing_kind(dfdl_core::ProcessingKind::DelimiterMismatch));
             }
         }
         // Record post-MTA bit cursor to detect zero-width delimiter matches (e.g. `%ES;`) below.
@@ -368,6 +370,7 @@ impl<'a> ParserEngine<'a> {
                                 spec.sep, term.name.local_name
                             ),
                         )
+                        .with_processing_kind(dfdl_core::ProcessingKind::SeparatorMismatch)
                     } else {
                         DFDLError::new(
                             DFDLErrorKind::Parse,
@@ -376,6 +379,7 @@ impl<'a> ParserEngine<'a> {
                                 disp_sep, term.name.local_name, e
                             ),
                         )
+                        .with_processing_kind(dfdl_core::ProcessingKind::SeparatorMismatch)
                         .with_schema_context()
                     }
                 }
@@ -387,6 +391,7 @@ impl<'a> ParserEngine<'a> {
                         disp_sep, term.name.local_name, e
                     ),
                 )
+                .with_processing_kind(dfdl_core::ProcessingKind::SeparatorMismatch)
                 .with_schema_context(),
             }
         })?;
@@ -786,13 +791,15 @@ impl<'a> ParserEngine<'a> {
                         term.id,
                         dfdl_sir::semantic::ExprOrigin::OccursCount,
                     );
-                    let val = this.with_expr_context(
-                        builder,
-                        &current_path,
-                        Some(term.id),
-                        Some(oc_ns),
-                        |ctx| dfdl_expression::eval_expr(ast, ctx),
-                    )?;
+                    let val = this
+                        .with_expr_context(
+                            builder,
+                            &current_path,
+                            Some(term.id),
+                            Some(oc_ns),
+                            |ctx| dfdl_expression::eval_expr(ast, ctx),
+                        )
+                        .map_err(DFDLError::promote_missing_node_to_rsde)?;
                     // Enforce strict expression-result type rules when implicit coercion is disabled.
                     if !this.allow_expression_result_coercion {
                         coercion::validate_expression_result_coercion(
@@ -1075,7 +1082,10 @@ impl<'a> ParserEngine<'a> {
                     total_occ,
                     min_occurs
                 );
-                self.push_validation_error(DFDLError::new(DFDLErrorKind::Validation, &msg));
+                self.push_validation_error(
+                    DFDLError::new(DFDLErrorKind::Validation, &msg)
+                        .with_validation_kind(dfdl_core::ValidationKind::MinOccurs),
+                );
             }
             // Check upper bound when `maxOccurs` is finite.
             if let Some(max) = max_occurs_bound {
@@ -1085,7 +1095,10 @@ impl<'a> ParserEngine<'a> {
                         "Validation Error: element '{}' occurs {} times, exceeding maxOccurs {}",
                         term.name.local_name, total_occ, max
                     );
-                    self.push_validation_error(DFDLError::new(DFDLErrorKind::Validation, &msg));
+                    self.push_validation_error(
+                    DFDLError::new(DFDLErrorKind::Validation, &msg)
+                        .with_validation_kind(dfdl_core::ValidationKind::MinOccurs),
+                );
                 }
             }
         }
@@ -1312,12 +1325,7 @@ impl<'a> ParserEngine<'a> {
         let at_es_stop_eof = state.occ.is_stop_value
             && !state.found_stop_value
             && self.reader.is_eof()
-            && stop_value_allows_es(
-                state
-                    .term
-                    .extended_framing(self.schema)
-                    .and_then(|fe| fe.occurs_stop_value.as_deref()),
-            );
+            && stop_value_allows_es_for_term(state.term, self.schema);
         // Do not skip at EOF if `separatorSuppressionPolicy="never"` expects a separator here.
         let slot_requires_sep = self.slot_requires_sep(state);
         if skip_at_eof
@@ -1792,7 +1800,7 @@ impl<'a> ParserEngine<'a> {
                 .schema
                 .format_element_qname(state.term, &state.term.name);
             let msg = alloc::format!("Parse Error: Failed to populate {}: {}", qname, e);
-            return Err(DFDLError::new(DFDLErrorKind::Parse, &msg).with_populate_context());
+            return Err(e.wrap_message(msg).with_populate_context());
         }
         // Recovery chain in specificity order:
         // 1. Prefix separator consumed + 0-bit element failure.
@@ -2311,7 +2319,8 @@ impl<'a> ParserEngine<'a> {
                     state.count, elem_min_occurs
                 )
             };
-            return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
+            return Err(DFDLError::new(DFDLErrorKind::Parse, &msg)
+                .with_processing_kind(dfdl_core::ProcessingKind::MinOccursNotMet));
         }
 
         // For `parsed`, `expression`, and `stopValue`, `minOccurs`/`maxOccurs` are enforced only
@@ -2335,7 +2344,10 @@ impl<'a> ParserEngine<'a> {
                         state.term.name.local_name, state.count, elem_min_occurs, state.count, elem_min_occurs
                     )
                 };
-                self.push_validation_error(DFDLError::new(DFDLErrorKind::Validation, &msg));
+                self.push_validation_error(
+                    DFDLError::new(DFDLErrorKind::Validation, &msg)
+                        .with_validation_kind(dfdl_core::ValidationKind::MinOccurs),
+                );
             }
             // Emit validation error if parsed count exceeds a finite XSD `maxOccurs`.
             if let Some(max) = elem_max_occurs {
@@ -2362,7 +2374,10 @@ impl<'a> ParserEngine<'a> {
                             state.term.name.local_name, state.count, max, state.count, elem_min_occurs, max, expected_list.join(", ")
                         )
                     };
-                    self.push_validation_error(DFDLError::new(DFDLErrorKind::Validation, &msg));
+                    self.push_validation_error(
+                    DFDLError::new(DFDLErrorKind::Validation, &msg)
+                        .with_validation_kind(dfdl_core::ValidationKind::MinOccurs),
+                );
                 }
             }
         }
@@ -2522,13 +2537,18 @@ fn collect_enclosing_choice_expected_elements(
 ///
 /// - [DFDL 1.0 §6.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570071) — DFDL string literals and `%ES;`
 /// - [DFDL 1.0 §16.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570199) — `dfdl:occursStopValue`
-pub(crate) fn stop_value_allows_es(raw_stop_opt: Option<&str>) -> bool {
-    let Some(raw_stop) = raw_stop_opt else {
+pub(crate) fn stop_value_allows_es_for_term(term: &SemanticTerm, schema: &SemanticSchema) -> bool {
+    let Some(ext) = term.extended_framing(schema) else {
         return false;
     };
-    // Any token decoding to "" (including explicit `%ES;` or e.g. `%WSP*;`) allows EOF empty stop.
-    raw_stop.split_whitespace().any(|tok| {
-        tok == "%ES;" || dfdl_core::expr::properties::decode_dfdl_character_entities(tok).is_empty()
+    if let Some(pre) = ext.compiled_stop_values.as_deref() {
+        return pre.allows_es;
+    }
+    ext.occurs_stop_value.as_deref().is_some_and(|raw_stop| {
+        raw_stop.split_whitespace().any(|tok| {
+            tok == "%ES;"
+                || dfdl_core::expr::properties::decode_dfdl_character_entities(tok).is_empty()
+        })
     })
 }
 
@@ -2562,7 +2582,59 @@ pub(crate) fn stop_value_matches(
     elem: &dfdl_core::infoset::tree::InfosetElement,
     simple_ty: Option<dfdl_core::infoset::DfdlSimpleType>,
     term: &SemanticTerm,
+    schema: &SemanticSchema,
 ) -> bool {
+    // Fast path: reuse pre-decoded/pre-parsed `CompiledStopValues` from SIR when matching.
+    if let Some(pre) = term
+        .extended_framing(schema)
+        .and_then(|e| e.compiled_stop_values.as_deref())
+        .filter(|c| {
+            term.extended_framing(schema)
+                .and_then(|e| e.occurs_stop_value.as_deref())
+                == Some(raw_stop)
+                && c.simple_type == simple_ty
+        })
+    {
+        for tok in pre.tokens.iter() {
+            match &elem.state {
+                dfdl_core::infoset::state::ElementState::Empty => {
+                    if tok.is_es || tok.decoded.is_empty() {
+                        return true;
+                    }
+                }
+                dfdl_core::infoset::state::ElementState::Value(val) => {
+                    if let Some(st) = simple_ty {
+                        if let Some(tv) = tok.typed_val.as_ref() {
+                            let tok_val = tv.to_dfdl_value();
+                            if dfdl_values_logically_equal(
+                                val,
+                                &tok_val,
+                                st,
+                                term.framing.ignore_case,
+                            ) {
+                                return true;
+                            }
+                            continue;
+                        }
+                        if st != dfdl_core::infoset::DfdlSimpleType::String {
+                            continue;
+                        }
+                    }
+                    let formatted = alloc::format!("{}", val);
+                    if term.framing.ignore_case {
+                        if formatted.eq_ignore_ascii_case(&tok.decoded) {
+                            return true;
+                        }
+                    } else if formatted == tok.decoded.as_ref() {
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        return false;
+    }
+    // Fallback for unlowered or synthetic stop-value strings.
     // Preserve `xs:positiveInteger` lower-bound semantics when parsing literal stop tokens.
     let positive_int = term
         .facets()

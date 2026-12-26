@@ -5,7 +5,7 @@ extern crate alloc;
 use crate::UnparserEngine;
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::infoset::value::DfdlValue;
-use dfdl_core::io::traits::{BitOrder, ByteOrder};
+use dfdl_core::io::traits::BitOrder;
 use dfdl_sir::semantic::SemanticTerm;
 use dfdl_sir::types::{BinaryFloatRep, BinaryNumberRep, LengthKind, LengthUnits};
 
@@ -169,13 +169,8 @@ pub(super) fn check_binary_int_fits_bits(
 ///
 /// - [DFDL 1.0 §13.7.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570169)
 pub(super) fn check_unsigned_range(v: u64, bits: usize, val: &DfdlValue) -> DFDLResult<()> {
-    // Use checked_shl so bits == 64 safely falls back to u64::MAX without shift overflow.
-    // For bits in 1..=63, `(1u64 << bits) - 1` yields the exact inclusive maximum.
-    let max = 1_u64
-        .checked_shl(bits as u32)
-        .map_or(u64::MAX, |p| p.saturating_sub(1));
     // Reject unsigned values exceeding the `bits`-bit capacity.
-    if v > max {
+    if !dfdl_kernel::shared::binary_scalar::unsigned_int_fits_bits(v, bits) {
         return Err(DFDLError::new(
             DFDLErrorKind::Unparse,
             &alloc::format!(
@@ -230,31 +225,13 @@ pub(super) fn check_signed_range(
     allow_unsigned_ovc: bool,
     val: &DfdlValue,
 ) -> DFDLResult<()> {
-    // 1-bit signed fields accept {-1, 0, 1} when permitted by schema/tunable settings.
-    if bits == 1 && allow_1bit_signed {
-        if (-1..=1).contains(&v) {
-            return Ok(());
-        }
-    } else {
-        // Compute half = 2^(bits - 1) in i128 so min = -2^(bits-1) never overflows.
-        let half = 1_i128
-            .checked_shl((bits.saturating_sub(1)) as u32)
-            .unwrap_or(i128::MAX);
-        let min = 0_i128.saturating_sub(half);
-        // OVC elements may carry unsigned bit patterns up to 2^bits - 1 in a signed integer type.
-        // Compute upper bound 2^(bits-1) - 1 or 2^bits - 1 (OVC) without signed overflow.
-        let max = if allow_unsigned_ovc {
-            1_i128
-                .checked_shl(bits as u32)
-                .unwrap_or(i128::MAX)
-                .saturating_sub(1)
-        } else {
-            half.saturating_sub(1)
-        };
-        // Accept values within [min, max] inclusive.
-        if v >= min && v <= max {
-            return Ok(());
-        }
+    if dfdl_kernel::shared::binary_scalar::signed_int_fits_bits(
+        v,
+        bits,
+        allow_1bit_signed,
+        allow_unsigned_ovc,
+    ) {
+        return Ok(());
     }
     // Format diagnostic matching Daffodil's signed binary range error text.
     Err(DFDLError::new(
@@ -300,13 +277,12 @@ impl<'a> UnparserEngine<'a> {
         bits: usize,
         needs_byte_swap: bool,
     ) -> DFDLResult<()> {
-        // Reorder multi-byte little-endian fields before writing MSBF bits; otherwise emit as-is.
-        let val_u64 = if needs_byte_swap {
-            dfdl_core::util::order_integer_bytes_unparse(raw_u64, bits, ByteOrder::LittleEndian)
-        } else {
-            raw_u64
-        };
-        self.writer.write_bits(val_u64, bits)
+        dfdl_kernel::shared::binary_scalar::write_ordered_binary_int_to(
+            self.writer,
+            raw_u64,
+            bits,
+            needs_byte_swap,
+        )
     }
 
     /// Attempts to unparse a numeric `val` using a nibble-packed representation (`packed`,
@@ -344,12 +320,12 @@ impl<'a> UnparserEngine<'a> {
     /// - `BinaryNumberRep::Ibm4690Packed`: minimum 4 bits, `0xFF`/`0x0F` high-nibble padded,
     ///   rejects negative non-zero values when `eff_signed` is `false`.
     /// - `BinaryNumberRep::Bcd`: minimum 4 bits, `0x00` zero-padded, rejects negative non-zero
-    ///   values with `DFDLErrorCode::BcdNegativeValue`.
+    ///   values with `ProcessingKind::BcdNegativeValue`.
     ///
     /// # Error Codes & Sign Handling
     ///
     /// Negative non-zero values on `BinaryNumberRep::Bcd` attach
-    /// `DFDLErrorCode::BcdNegativeValue`, whereas `Ibm4690Packed` and `Packed` reject negative
+    /// `ProcessingKind::BcdNegativeValue`, whereas `Ibm4690Packed` and `Packed` reject negative
     /// non-zero values only when `eff_signed` (`dfdl:decimalSigned`) is `false`.
     ///
     /// # Normative References
@@ -458,7 +434,7 @@ impl<'a> UnparserEngine<'a> {
                             digits
                         ),
                     )
-                    .with_code(dfdl_core::error::DFDLErrorCode::BcdNegativeValue));
+                    .with_processing_kind(dfdl_core::error::ProcessingKind::BcdNegativeValue));
                 }
                 // Encode BCD digit pairs without a sign nibble (`min_bytes = None` for minimal width).
                 let bytes = dfdl_core::util::encode_bcd_digits(&digits, None)?;

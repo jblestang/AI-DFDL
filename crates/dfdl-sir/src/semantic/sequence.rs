@@ -40,6 +40,7 @@
 //! - [DFDL 1.0 §16.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570199) (`occursCountKind` and array occurrence bounds)
 
 extern crate alloc;
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use crate::types::{
@@ -476,6 +477,115 @@ pub enum FixedBinaryIneligibilityReason {
     GraphDepthOrCycle,
 }
 
+/// Pre-specialized byte-aligned scalar decoder/encoder tag for zero-branch fixed-binary fast paths.
+///
+/// Compact `Copy` representation (`<= 8` bytes) stored 1:1 alongside `FixedBinarySequencePlan::steps`
+/// whenever `all_byte_aligned && all_bcd_strict_compiled` holds and offsets/lengths/repeats fit in `u16`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AlignedScalarOp {
+    /// Unsigned 8-bit integer (`xs:unsignedByte`).
+    U8,
+    /// Signed 8-bit integer (`xs:byte`).
+    I8,
+    /// Big-endian unsigned 16-bit integer (`xs:unsignedShort`).
+    U16Be,
+    /// Little-endian unsigned 16-bit integer (`xs:unsignedShort`).
+    U16Le,
+    /// Big-endian signed 16-bit integer (`xs:short`).
+    I16Be,
+    /// Little-endian signed 16-bit integer (`xs:short`).
+    I16Le,
+    /// Big-endian unsigned 32-bit integer (`xs:unsignedInt`).
+    U32Be,
+    /// Little-endian unsigned 32-bit integer (`xs:unsignedInt`).
+    U32Le,
+    /// Big-endian signed 32-bit integer (`xs:int`).
+    I32Be,
+    /// Little-endian signed 32-bit integer (`xs:int`).
+    I32Le,
+    /// Big-endian unsigned 64-bit integer (`xs:unsignedLong`).
+    U64Be,
+    /// Little-endian unsigned 64-bit integer (`xs:unsignedLong`).
+    U64Le,
+    /// Big-endian signed 64-bit integer (`xs:long`).
+    I64Be,
+    /// Little-endian signed 64-bit integer (`xs:long`).
+    I64Le,
+    /// Big-endian IEEE-754 32-bit float (`xs:float`).
+    F32Be,
+    /// Little-endian IEEE-754 32-bit float (`xs:float`).
+    F32Le,
+    /// Big-endian IEEE-754 64-bit double (`xs:double`).
+    F64Be,
+    /// Little-endian IEEE-754 64-bit double (`xs:double`).
+    F64Le,
+    /// Single-byte binary boolean with `0..=255` true/false representations.
+    BoolU8 {
+        /// Raw byte value mapping to `true`.
+        true_rep: u8,
+        /// Raw byte value mapping to `false`.
+        false_rep: u8,
+    },
+    /// Multi-byte or wide-representation binary boolean fallback.
+    BoolGeneral,
+    /// Plain fixed-length ASCII string with no trimming or padding.
+    AsciiPlain {
+        /// `true` when invalid bytes substitute `U+FFFD`, `false` for strict parse error.
+        replace_invalid: bool,
+    },
+    /// Left-justified fixed-length ASCII string with right-side trim/pad byte.
+    AsciiTrimRight {
+        /// Trim byte stripped from the right edge during parsing.
+        trim_pad: u8,
+        /// Pad byte appended to the right edge during unparsing.
+        pad: u8,
+        /// `true` when invalid bytes substitute `U+FFFD`, `false` for strict parse error.
+        replace_invalid: bool,
+    },
+    /// Left/none-justified fixed-length ASCII string with no parse trim and right-side unparse pad.
+    AsciiPadRight {
+        /// Pad byte appended to the right edge during unparsing.
+        pad: u8,
+        /// `true` when invalid bytes substitute `U+FFFD`, `false` for strict parse error.
+        replace_invalid: bool,
+    },
+    /// Left/none-justified fixed-length ASCII string with right-side parse trim and no unparse pad.
+    AsciiTrimOnly {
+        /// Trim byte stripped from the right edge during parsing.
+        trim_pad: u8,
+        /// `true` when invalid bytes substitute `U+FFFD`, `false` for strict parse error.
+        replace_invalid: bool,
+    },
+    /// General fixed-length ASCII string fallback (right/center justification).
+    AsciiGeneral,
+    /// Exact 3-byte strict packed-BCD `xs:time` (`HHmmss` or `hhmmss`).
+    BcdTimeHms {
+        /// `true` for 12-hour (`hh`: `01..=12` -> `12` maps to `00`), `false` for 24-hour (`HH`).
+        hour12: bool,
+    },
+    /// General strict packed-BCD calendar layout fallback.
+    BcdGeneral {
+        /// Interned `CalendarPlanId` referencing the compiled `BcdNumericLayout`.
+        calendar_id: CalendarPlanId,
+    },
+}
+
+// Keep `AlignedScalarOp` at 4 bytes so `FusedAlignedOp` remains a power-of-two 16-byte stride.
+const _: () = assert!(core::mem::size_of::<AlignedScalarOp>() == 4);
+
+/// One pre-specialized byte-aligned step inside [`FixedBinarySequencePlan::aligned_ops`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AlignedFixedOp {
+    /// Byte offset from the start of the enclosing fixed-binary sequence.
+    pub byte_offset: u16,
+    /// Wire byte length per occurrence (`>= 1`).
+    pub byte_len: u16,
+    /// Exact occurrence repeat count (`>= 1`).
+    pub repeat_count: u16,
+    /// Pre-specialized scalar decode/encode operation tag.
+    pub op: AlignedScalarOp,
+}
+
 /// Fused execution plan for pure fixed-width binary sequences (including flattened pure `GroupRef`s).
 ///
 /// Guarantees that every occurrence occupies a statically known bit offset and width, with no
@@ -513,6 +623,11 @@ pub struct FixedBinarySequencePlan {
     pub all_bcd_strict_compiled: bool,
     /// Ordered scalar steps flattened across any pure nested `GroupRef`/`Sequence` wrappers.
     pub steps: Vec<FixedBinaryFieldStep>,
+    /// Compact pre-specialized byte-aligned op table aligned 1:1 with `steps` when eligible.
+    ///
+    /// Empty when `!all_byte_aligned || !all_bcd_strict_compiled`, any offset/width/repeat
+    /// overflows `u16`, or any integer step has a non-natural width for its `DfdlSimpleType`.
+    pub aligned_ops: Box<[AlignedFixedOp]>,
 }
 
 /// Precomputed group-level execution plan for an `xs:sequence` node.

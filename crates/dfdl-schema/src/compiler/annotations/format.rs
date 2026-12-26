@@ -21,7 +21,7 @@
 //! - Format references (`ref`) and `escapeSchemeRef` values are normalized into
 //!   Clark-notation `{namespace}local` strings when in-scope namespaces resolve.
 //! - Format inheritance (`ref`) cycles are detected via DFS index tracking and
-//!   reported with `DFDLErrorCode::CircularDefineFormat`.
+//!   reported with `SdeKind::CircularDefineFormat`.
 //! - On `<xs:schema>`, schema definition errors fail immediately; on non-schema
 //!   components, selected diagnostics are recorded as deferred errors on the
 //!   `PropertyStore` so downstream validation can surface them in order.
@@ -284,7 +284,7 @@ impl SchemaCompiler<'_> {
     /// # Errors
     ///
     /// Propagates `DFDLErrorKind::SchemaDefinition` on missing target formats, circular
-    /// `defineFormat` chains (`DFDLErrorCode::CircularDefineFormat`), or store merge failures.
+    /// `defineFormat` chains (`SdeKind::CircularDefineFormat`), or store merge failures.
     ///
     /// # Normative References
     ///
@@ -325,7 +325,7 @@ impl SchemaCompiler<'_> {
     /// # Errors
     ///
     /// Returns `DFDLErrorKind::SchemaDefinition`:
-    /// - With `DFDLErrorCode::CircularDefineFormat` if `idx` is already in `visited_indices`.
+    /// - With `SdeKind::CircularDefineFormat` if `idx` is already in `visited_indices`.
     /// - If the referenced `defineFormat` `QName` is not found in `defined_formats`.
     /// - If merging the resolved properties via `PropertyStore::try_extend` fails.
     ///
@@ -401,7 +401,7 @@ impl SchemaCompiler<'_> {
                             ref_name
                         ),
                     )
-                    .with_code(dfdl_core::DFDLErrorCode::CircularDefineFormat));
+                    .with_sde_kind(dfdl_core::SdeKind::CircularDefineFormat));
                 }
                 // Push `idx`, recursively expand transitive `ref`s on a clone, then pop `idx`
                 // and merge only missing properties into `store` (local properties win).
@@ -416,14 +416,14 @@ impl SchemaCompiler<'_> {
                 store.try_extend(&resolved_fmt)?;
             } else {
                 // Format the resolved namespace URI (or raw prefix) for the missing-format error.
+                // Uses `resolve_prefix_namespace` (`rfind`) so innermost shadowed bindings win.
                 let ns_display = if let Some(p) = target_ns_or_prefix {
-                    if let Some((_, uri)) =
-                        store.in_scope_namespaces().iter().find(|(pfx, _)| pfx == p)
-                    {
-                        uri.as_str()
-                    } else {
-                        p
-                    }
+                    dfdl_core::types::resolve_prefix_namespace(
+                        Some(p),
+                        None,
+                        store.in_scope_namespaces(),
+                    )
+                    .unwrap_or(p)
                 } else {
                     ""
                 };

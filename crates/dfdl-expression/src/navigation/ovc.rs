@@ -588,7 +588,7 @@ pub(super) fn ast_references_local_name(ast: &ExprAst, target_local: &str) -> bo
 ///
 /// # Errors
 ///
-/// Returns `DFDLErrorKind::ExpressionError` (`DFDLErrorCode::CircularReference`, marked
+/// Returns `DFDLErrorKind::ExpressionError` (`SdeKind::CircularReference`, marked
 /// suspension-retryable) if `target_term` has `truncate_specified_length_string` enabled
 /// and its `ExprOrigin::Length` AST references `ctx.current_path`'s leaf local name.
 ///
@@ -641,7 +641,7 @@ pub(crate) fn check_truncate_length_circularity(
                     clean_target, clean_curr
                 );
                 return Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg)
-                    .with_code(dfdl_types::error::DFDLErrorCode::CircularReference)
+                    .with_sde_kind(dfdl_types::error::SdeKind::CircularReference)
                     .into_suspension_retryable());
             }
         }

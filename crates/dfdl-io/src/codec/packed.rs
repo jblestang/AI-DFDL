@@ -398,13 +398,15 @@ pub fn decode_packed_decimal_checked_parsed(
                 return Err(DFDLError::new(
                     DFDLErrorKind::Parse,
                     "Invalid high nibble in packed decimal",
-                ));
+                )
+                .with_processing_kind(dfdl_types::error::ProcessingKind::InvalidPackedNibble));
             }
             if low_nibble > 9 {
                 return Err(DFDLError::new(
                     DFDLErrorKind::Parse,
                     "Invalid low nibble in packed decimal",
-                ));
+                )
+                .with_processing_kind(dfdl_types::error::ProcessingKind::InvalidPackedNibble));
             }
             if high_nibble != 0 || low_nibble != 0 {
                 all_zero = false;
@@ -417,7 +419,8 @@ pub fn decode_packed_decimal_checked_parsed(
                 return Err(DFDLError::new(
                     DFDLErrorKind::Parse,
                     "Invalid high nibble in packed decimal sign byte",
-                ));
+                )
+                .with_processing_kind(dfdl_types::error::ProcessingKind::InvalidPackedNibble));
             }
             if high_nibble != 0 {
                 all_zero = false;
@@ -841,7 +844,8 @@ pub fn decode_ibm4690_packed_str(bytes: &[u8]) -> DFDLResult<(bool, alloc::strin
         return Err(DFDLError::new(
             DFDLErrorKind::Parse,
             "Parse Error: Length in bits 0 out of range (Insufficient binary data for IBM 4690 packed decimal)",
-        ));
+        )
+        .with_processing_kind(dfdl_types::error::ProcessingKind::InsufficientData));
     }
 
     // State machine flags: `0xF* -> 0xD? -> [0..=9]+`.
@@ -859,7 +863,8 @@ pub fn decode_ibm4690_packed_str(bytes: &[u8]) -> DFDLResult<(bool, alloc::strin
                     return Err(DFDLError::new(
                         DFDLErrorKind::Parse,
                         "Unexpected 0xF pad nibble after digits in IBM 4690 packed decimal",
-                    ));
+                    )
+                    .with_processing_kind(dfdl_types::error::ProcessingKind::InvalidPackedNibble));
                 }
             } else if nibble == 0x0D {
                 // Leading 0xD denotes negative and may appear at most once before digits.
@@ -867,7 +872,8 @@ pub fn decode_ibm4690_packed_str(bytes: &[u8]) -> DFDLResult<(bool, alloc::strin
                     return Err(DFDLError::new(
                         DFDLErrorKind::Parse,
                         "Unexpected 0xD sign nibble in IBM 4690 packed decimal",
-                    ));
+                    )
+                    .with_processing_kind(dfdl_types::error::ProcessingKind::InvalidPackedNibble));
                 }
                 is_negative = true;
             } else if nibble <= 9 {
@@ -879,7 +885,8 @@ pub fn decode_ibm4690_packed_str(bytes: &[u8]) -> DFDLResult<(bool, alloc::strin
                 return Err(DFDLError::new(
                     DFDLErrorKind::Parse,
                     "Invalid nibble in IBM 4690 packed decimal",
-                ));
+                )
+                .with_processing_kind(dfdl_types::error::ProcessingKind::InvalidPackedNibble));
             }
         }
     }
@@ -1029,6 +1036,7 @@ pub fn encode_ibm4690_packed(value: i64) -> Vec<u8> {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
@@ -1039,5 +1047,144 @@ mod tests {
         assert!(validate_packed_sign_nibble(0x0F, true, None, policy, false).is_ok());
         assert!(validate_packed_sign_nibble(0x0C, true, None, policy, false).is_err());
         assert!(validate_packed_sign_nibble(0x0C, true, None, policy, true).is_ok());
+    }
+
+    /// Verifies Comp-3 packed decimal encoding and decoding roundtrips, sign nibbles, and digit validation.
+    #[test]
+    fn test_packed_decimal_codecs_roundtrip() {
+        assert_eq!(encode_packed_decimal(12345), alloc::vec![0x12, 0x34, 0x5C]);
+        assert_eq!(decode_packed_decimal(&[0x12, 0x34, 0x5C]).unwrap(), 12345);
+        assert_eq!(encode_packed_decimal(-12345), alloc::vec![0x12, 0x34, 0x5D]);
+        assert_eq!(decode_packed_decimal(&[0x12, 0x34, 0x5D]).unwrap(), -12345);
+        assert_eq!(encode_packed_decimal(0), alloc::vec![0x0C]);
+        assert_eq!(decode_packed_decimal(&[0x0C]).unwrap(), 0);
+        assert_eq!(encode_packed_decimal(1234), alloc::vec![0x01, 0x23, 0x4C]);
+        assert_eq!(decode_packed_decimal(&[0x01, 0x23, 0x4C]).unwrap(), 1234);
+        assert_eq!(decode_packed_decimal(&[0x12, 0x34, 0x5F]).unwrap(), 12345);
+        assert_eq!(decode_packed_decimal(&[0x12, 0x34, 0x5B]).unwrap(), -12345);
+        assert!(decode_packed_decimal(&[0x1A, 0x34, 0x5C]).is_err());
+    }
+
+    /// Verifies IBM 4690 packed decimal decoding and encoding with `0xD` sign and `0xF` padding nibbles.
+    #[test]
+    fn test_ibm4690_packed_codecs_roundtrip() {
+        assert_eq!(decode_ibm4690_packed(&[0xD1, 0x23]).unwrap(), -123);
+        assert_eq!(decode_ibm4690_packed(&[0x12, 0x34]).unwrap(), 1234);
+        assert_eq!(decode_ibm4690_packed(&[0xF1, 0x23]).unwrap(), 123);
+        let enc_neg = encode_ibm4690_packed(-123);
+        assert_eq!(decode_ibm4690_packed(&enc_neg).unwrap(), -123);
+        let enc_pos = encode_ibm4690_packed(1234);
+        assert_eq!(decode_ibm4690_packed(&enc_pos).unwrap(), 1234);
+        assert_eq!(encode_ibm4690_packed(42).len(), 1);
+        assert_eq!(encode_ibm4690_packed(-42).len(), 2);
+    }
+
+    /// Verifies unsigned BCD encoding, leading-zero byte padding, and `min_bytes` overflow detection.
+    #[test]
+    fn test_encode_bcd() {
+        assert_eq!(encode_bcd(3, None).unwrap(), alloc::vec![0x03]);
+        assert_eq!(encode_bcd(123, None).unwrap(), alloc::vec![0x01, 0x23]);
+        assert_eq!(encode_bcd(12, None).unwrap(), alloc::vec![0x12]);
+        assert_eq!(
+            encode_bcd(11, Some(4)).unwrap(),
+            alloc::vec![0x00, 0x00, 0x00, 0x11]
+        );
+        assert_eq!(
+            encode_bcd(42, Some(3)).unwrap(),
+            alloc::vec![0x00, 0x00, 0x42]
+        );
+        assert_eq!(encode_bcd(42, Some(1)).unwrap(), alloc::vec![0x42]);
+        assert!(encode_bcd(12345, Some(2)).is_err());
+        assert!(encode_bcd(12345, Some(1)).is_err());
+    }
+
+    /// Verifies custom sign codes, zero-sign nibbles (`0`/`E`), and error branches.
+    #[test]
+    fn test_packed_sign_codes_and_error_branches() {
+        assert_eq!(
+            decode_packed_decimal_with_signs(&[0x12, 0x3C], Some("C D F C")).unwrap(),
+            123
+        );
+        assert_eq!(
+            decode_packed_decimal_with_signs(&[0x12, 0x3D], Some("C D F C")).unwrap(),
+            -123
+        );
+        assert!(decode_packed_decimal_with_signs(&[0x12, 0x3B], Some("C D F C")).is_err());
+        assert!(decode_packed_decimal_with_signs(&[], None).is_err());
+        assert!(decode_packed_decimal(&[0xF1, 0x2C]).is_err());
+        assert!(decode_packed_decimal(&[0x1F, 0x2C]).is_err());
+        assert!(decode_packed_decimal(&[0x12, 0xFC]).is_err());
+        assert!(decode_packed_decimal(&[0x12, 0x31]).is_err());
+        assert!(decode_ibm4690_packed(&[]).is_err());
+        assert!(decode_ibm4690_packed(&[0x12, 0xF3]).is_err());
+        assert!(decode_ibm4690_packed(&[0xD1, 0xD2]).is_err());
+        assert!(decode_ibm4690_packed(&[0x1A, 0x23]).is_err());
+        assert!(decode_packed_decimal_with_signs(&[0x12, 0x3C], Some("C D")).is_err());
+        assert!(decode_packed_decimal_with_signs(&[0x12, 0x3E], Some("C D F C")).is_err());
+        assert_eq!(decode_packed_decimal(&[0x12, 0x3B]), Ok(-123));
+        assert_eq!(decode_packed_decimal(&[0x12, 0x3A]), Ok(123));
+        assert_eq!(decode_packed_decimal(&[0x12, 0x3E]), Ok(123));
+        let huge_packed = [
+            0x99, 0x99, 0x99, 0x99, 0x99, 0x99, 0x99, 0x99, 0x99, 0x99, 0x99, 0x9C,
+        ];
+        assert!(decode_packed_decimal(&huge_packed).is_err());
+        let mut huge_ibm = alloc::vec![0x0D];
+        huge_ibm.extend_from_slice(&[
+            0x99, 0x99, 0x99, 0x99, 0x99, 0x99, 0x99, 0x99, 0x99, 0x99, 0x99,
+        ]);
+        assert!(decode_ibm4690_packed(&huge_ibm).is_err());
+        assert!(validate_packed_sign_nibble(
+            0x0C,
+            true,
+            Some("C D F C"),
+            dfdl_types::BinaryNumberCheckPolicy::Strict,
+            false,
+        )
+        .is_err());
+        assert!(validate_packed_sign_nibble(
+            0x0F,
+            true,
+            Some("C D F C"),
+            dfdl_types::BinaryNumberCheckPolicy::Strict,
+            false,
+        )
+        .is_ok());
+        assert_eq!(
+            validate_packed_sign_nibble(
+                0x0D,
+                false,
+                Some("D C F D"),
+                dfdl_types::BinaryNumberCheckPolicy::Lax,
+                true,
+            )
+            .unwrap_err()
+            .kind,
+            dfdl_types::error::DFDLErrorKind::SchemaDefinition
+        );
+        assert!(!validate_packed_sign_nibble(
+            0x0A,
+            false,
+            Some("A B F A"),
+            dfdl_types::BinaryNumberCheckPolicy::Lax,
+            true,
+        )
+        .unwrap());
+        assert!(validate_packed_sign_nibble(
+            0x0B,
+            false,
+            Some("A B F A"),
+            dfdl_types::BinaryNumberCheckPolicy::Lax,
+            true,
+        )
+        .unwrap());
+        assert_eq!(
+            decode_packed_decimal_with_signs(&[0x00], Some("C D F 0")).unwrap(),
+            0
+        );
+        assert_eq!(
+            decode_packed_decimal_with_signs(&[0x0E], Some("C D F E")).unwrap(),
+            0
+        );
+        assert!(decode_packed_decimal_with_signs(&[0x1E], Some("C D F E")).is_err());
     }
 }

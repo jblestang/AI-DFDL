@@ -8,7 +8,7 @@
 //!   `Clark`, `Prefixed`, `Unprefixed`) against `UnqualifiedPathStepPolicy` and lexical
 //!   `in_scope_namespaces` bindings.
 //! - **1-Based Predicate Indexing**: Validates explicit `[N]` predicates (`1..=match_len`)
-//!   and `occurs_index` array context, emitting `DFDLErrorCode::ArrayIndexOutOfRange` or
+//!   and `occurs_index` array context, emitting `ProcessingKind::ArrayIndexOutOfRange` or
 //!   empty node sequences depending on `TreeLookupMode`.
 //! - **In-Flight Builder Integration**: Splices `open_stack` active elements onto committed
 //!   parent `children` using pointer identity (`core::ptr::eq`) with zero cloning.
@@ -463,7 +463,7 @@ fn step_matches_elem(
 /// - `Ok(None)`: Out-of-range index suppressed in sequence lookup mode.
 ///
 /// # Errors
-/// Returns `DFDLErrorKind::ExpressionError` (`DFDLErrorCode::ArrayIndexOutOfRange`) when
+/// Returns `DFDLErrorKind::ExpressionError` (`ProcessingKind::ArrayIndexOutOfRange`) when
 /// `allow_multi_final` is `false` and `idx_i64` falls outside `1..=match_len`.
 ///
 /// # Normative References
@@ -487,7 +487,7 @@ fn check_index_bounds(
             match_len
         );
         return Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg)
-            .with_code(crate::error::DFDLErrorCode::ArrayIndexOutOfRange));
+            .with_processing_kind(crate::error::ProcessingKind::ArrayIndexOutOfRange));
     }
     // Safe cast: `idx_i64 > 0` and `<= match_len` (which fits in `usize`).
     Ok(Some(idx_i64 as usize))
@@ -513,7 +513,7 @@ fn check_index_bounds(
 ///
 /// # Errors
 /// Returns `DFDLErrorKind::SchemaDefinition` if `predicate_expr` is not a valid integer, or
-/// `DFDLErrorCode::ArrayIndexOutOfRange` from `check_index_bounds` in single-element mode.
+/// `ProcessingKind::ArrayIndexOutOfRange` from `check_index_bounds` in single-element mode.
 ///
 /// # Normative References
 /// - [DFDL 1.0 §18.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570221)
@@ -1049,6 +1049,241 @@ fn bare_target_local(target: &StepTarget) -> Option<&str> {
         }
         // Any prefixed, Clark, wildcard, or axis target falls back to the general path engine.
         _ => None,
+    }
+}
+
+/// Extension trait providing `InfosetPath` / XPath query helpers on `dfdl_infoset::tree::InfosetBuilder`.
+///
+/// Kept in `dfdl-core` because `InfosetPath` lives above `dfdl-infoset`.
+pub trait InfosetBuilderQueryExt {
+    /// Looks up an already-parsed sibling element directly in the immediate parent container.
+    fn find_sibling_in_parent(&self, name: &str) -> Option<&InfosetElement>;
+
+    /// Resolves all matching elements along `path` in the in-progress builder tree.
+    fn find_elements_sequence<'a>(
+        &'a self,
+        path: &InfosetPath,
+        policy: crate::types::UnqualifiedPathStepPolicy,
+        in_scope_namespaces: &[(alloc::string::String, alloc::string::String)],
+    ) -> DFDLResult<Vec<&'a InfosetElement>>;
+
+    /// Resolves an element in the builder's in-progress Infoset respecting policy and namespaces.
+    fn find_element_with_policy_checked<'a>(
+        &'a self,
+        path: &InfosetPath,
+        occurs_index: usize,
+        is_self_ref: bool,
+        policy: crate::types::UnqualifiedPathStepPolicy,
+        in_scope_namespaces: &[(alloc::string::String, alloc::string::String)],
+    ) -> DFDLResult<Option<&'a InfosetElement>>;
+
+    /// Resolves an element in the builder's in-progress Infoset with default policy.
+    fn find_element<'a>(&'a self, path: &InfosetPath) -> Option<&'a InfosetElement>;
+
+    /// Resolves an element with 1-based array occurrence index context.
+    fn find_element_with_context<'a>(
+        &'a self,
+        path: &InfosetPath,
+        occurs_index: usize,
+    ) -> Option<&'a InfosetElement>;
+
+    /// Fallibly computes the [`InfosetPath`] to the currently open element on `stack`.
+    fn try_current_path(&self) -> DFDLResult<InfosetPath>;
+
+    /// Fallibly returns the current [`InfosetPath`] for an element context.
+    fn try_current_path_for_element(&self, elem_name: Option<&str>) -> DFDLResult<InfosetPath>;
+}
+
+/// Computes the `PathStep` corresponding to an infoset element on demand.
+fn path_step_for_elem(
+    elem: &InfosetElement,
+    index_predicate: Option<usize>,
+) -> crate::types::PathStep {
+    let clean_local = bare_local_name(&elem.name.local_name);
+    let target = if clean_local.len() == elem.name.local_name.len() {
+        crate::types::StepTarget::QName(elem.name.clone())
+    } else if let Some(ref ns) = elem.name.namespace {
+        crate::types::StepTarget::Clark {
+            raw: alloc::format!("{{{}}}{}", ns.as_str(), clean_local),
+            uri: alloc::string::String::from(ns.as_str()),
+            local: alloc::string::String::from(clean_local),
+        }
+    } else {
+        crate::types::StepTarget::Unprefixed(alloc::string::String::from(clean_local))
+    };
+    crate::types::PathStep {
+        axis: crate::types::PathAxis::Child,
+        target,
+        index_predicate,
+        predicate_expr: None,
+        predicate_ast: None,
+    }
+}
+
+impl InfosetBuilderQueryExt for dfdl_infoset::tree::InfosetBuilder {
+    fn find_sibling_in_parent(&self, name: &str) -> Option<&InfosetElement> {
+        let clean_target = bare_local_name(name);
+        let parent = self.open_stack().last()?;
+        for child in parent.children.iter().rev() {
+            let InfosetNode::Element(ref elem) = child;
+            if elem.name.local_name == clean_target
+                || elem.name.local_name == name
+                || bare_local_name(&elem.name.local_name) == clean_target
+            {
+                return Some(elem);
+            }
+        }
+        None
+    }
+
+    fn find_elements_sequence<'a>(
+        &'a self,
+        path: &InfosetPath,
+        policy: crate::types::UnqualifiedPathStepPolicy,
+        in_scope_namespaces: &[(alloc::string::String, alloc::string::String)],
+    ) -> DFDLResult<Vec<&'a InfosetElement>> {
+        let stack = self.open_stack();
+        find_elements_in_tree_impl(
+            self.document().root.as_ref().or_else(|| stack.first()),
+            Some(stack),
+            path,
+            TreeLookupMode::Sequence,
+            policy,
+            in_scope_namespaces,
+        )
+    }
+
+    fn find_element_with_policy_checked<'a>(
+        &'a self,
+        path: &InfosetPath,
+        occurs_index: usize,
+        is_self_ref: bool,
+        policy: crate::types::UnqualifiedPathStepPolicy,
+        in_scope_namespaces: &[(alloc::string::String, alloc::string::String)],
+    ) -> DFDLResult<Option<&'a InfosetElement>> {
+        let stack = self.open_stack();
+        find_element_in_tree(
+            self.document().root.as_ref().or_else(|| stack.first()),
+            Some(stack),
+            path,
+            occurs_index,
+            is_self_ref,
+            policy,
+            in_scope_namespaces,
+        )
+    }
+
+    #[inline]
+    fn find_element<'a>(&'a self, path: &InfosetPath) -> Option<&'a InfosetElement> {
+        self.find_element_with_policy_checked(
+            path,
+            0,
+            false,
+            crate::types::UnqualifiedPathStepPolicy::default(),
+            &[],
+        )
+        .ok()
+        .flatten()
+    }
+
+    #[inline]
+    fn find_element_with_context<'a>(
+        &'a self,
+        path: &InfosetPath,
+        occurs_index: usize,
+    ) -> Option<&'a InfosetElement> {
+        self.find_element_with_policy_checked(
+            path,
+            occurs_index,
+            false,
+            crate::types::UnqualifiedPathStepPolicy::default(),
+            &[],
+        )
+        .ok()
+        .flatten()
+    }
+
+    fn try_current_path(&self) -> DFDLResult<InfosetPath> {
+        let stack = self.open_stack();
+        let mut path = InfosetPath::with_capacity(stack.len().saturating_add(1), true);
+        if stack.is_empty() {
+            if let Some(ref root) = self.document().root {
+                path.try_push_step(path_step_for_elem(root, None))?;
+            }
+            return Ok(path);
+        }
+        for (i, elem) in stack.iter().enumerate() {
+            let prev_count = if i > 0 {
+                if let Some(parent) = stack.get(i.saturating_sub(1)) {
+                    parent
+                        .children
+                        .iter()
+                        .filter(|child| match child {
+                            InfosetNode::Element(c) => {
+                                c.name.local_name == elem.name.local_name
+                                    && c.name.namespace == elem.name.namespace
+                            }
+                        })
+                        .count()
+                } else {
+                    0
+                }
+            } else {
+                0
+            };
+            path.try_push_step(path_step_for_elem(
+                elem,
+                if prev_count > 0 {
+                    Some(prev_count.saturating_add(1))
+                } else {
+                    None
+                },
+            ))?;
+        }
+        Ok(path)
+    }
+
+    fn try_current_path_for_element(&self, elem_name: Option<&str>) -> DFDLResult<InfosetPath> {
+        let mut path = self.try_current_path()?;
+        if !self.is_root_closed() {
+            if let Some(name) = elem_name {
+                let clean_name = bare_local_name(name);
+                let matched_last = self
+                    .last_child_element()
+                    .filter(|e| bare_local_name(&e.name.local_name) == clean_name);
+                let step = if let Some(last_elem) = matched_last {
+                    let last_clean = bare_local_name(&last_elem.name.local_name);
+                    let occ_count = self.open_stack().last().map_or(1, |parent| {
+                        parent
+                            .children
+                            .iter()
+                            .filter(|child| match child {
+                                InfosetNode::Element(c) => {
+                                    bare_local_name(&c.name.local_name) == last_clean
+                                        && c.name.namespace == last_elem.name.namespace
+                                }
+                            })
+                            .count()
+                    });
+                    path_step_for_elem(
+                        last_elem,
+                        if occ_count > 1 { Some(occ_count) } else { None },
+                    )
+                } else {
+                    crate::types::PathStep {
+                        axis: crate::types::PathAxis::Child,
+                        target: crate::types::StepTarget::Unprefixed(alloc::string::String::from(
+                            clean_name,
+                        )),
+                        index_predicate: None,
+                        predicate_expr: None,
+                        predicate_ast: None,
+                    }
+                };
+                path.try_push_step(step)?;
+            }
+        }
+        Ok(path)
     }
 }
 

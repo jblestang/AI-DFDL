@@ -503,8 +503,11 @@ pub struct SemanticSchema {
     /// Deduplicated escape scheme pool indexed by [`FramingPlan::escape_scheme_id`].
     ///
     /// Populated only for terms with an active `dfdl:escapeSchemeRef`; unescaped terms store
-    /// `None` on `FramingPlan` (`u16` index space).
-    pub(crate) escape_schemes: Vec<CompiledEscapeScheme>,
+    /// `None` on `FramingPlan` (`u16` index space). Stored as `Box<[_]>` (16 B) so `SemanticSchema`
+    /// stays strictly within the 600-byte size budget.
+    pub(crate) escape_schemes: alloc::boxed::Box<[CompiledEscapeScheme]>,
+    /// Cold auxiliary tables (`escape_scheme_decoded`, and Wave 2C `static_term_sdes`).
+    pub(crate) aux_pools: Option<alloc::boxed::Box<SemanticAuxPools>>,
     /// Deduplicated nil representation plan pool indexed by [`FramingPlan::nil_plan_id`].
     ///
     /// Shared across terms declaring identical `nilKind`/`nilValue` behavior (`u16` index space).
@@ -573,11 +576,49 @@ pub struct SemanticSchema {
     pub(crate) linear_bytecode: Option<alloc::boxed::Box<super::bytecode::LinearBytecodePlan>>,
 }
 
+/// Category of a precomputed per-term static Schema Definition Error.
+///
+/// Stored sparsely on [`SemanticSchema`]'s cold `aux_pools` (0 bytes added to `SemanticTerm`
+/// or `SemanticSchema`) so unreached DFDL branches never abort compilation while reached terms
+/// fail in O(1) without repeating static property validation at runtime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum StaticSdeSlot {
+    /// Static binary length-kind / length-unit / explicit-bit-width violation.
+    BinaryLength,
+    /// Static text-number property violation (e.g., `textStandardBase != 10` on floats).
+    TextNumeric,
+}
+
+/// Cold auxiliary tables kept behind a single `Option<Box<...>>` on [`SemanticSchema`]
+/// so `size_of::<SemanticSchema>()` stays strictly `<= 600` bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct SemanticAuxPools {
+    /// Pre-decoded static escape characters aligned 1:1 with `SemanticSchema::escape_schemes`.
+    pub(crate) escape_scheme_decoded: alloc::boxed::Box<[crate::common::DecodedEscapeChars]>,
+    /// Sorted sparse table of precomputed per-term static Schema Definition Errors.
+    pub(crate) static_term_sdes:
+        alloc::boxed::Box<[(NodeId, StaticSdeSlot, alloc::boxed::Box<str>)]>,
+}
+
 impl SemanticSchema {
     /// Builds a [`SemanticSchema`] from owned parts, computing direct-arena capability bits.
     ///
     /// Shared core used by both [`Self::try_from_parts`] and test-only [`Self::from_parts`].
     fn assemble_from_parts(parts: SemanticSchemaParts) -> Self {
+        let aux_pools = if parts.escape_schemes.is_empty() {
+            None
+        } else {
+            let escape_scheme_decoded = parts
+                .escape_schemes
+                .iter()
+                .map(crate::common::DecodedEscapeChars::from_scheme)
+                .collect::<Vec<_>>()
+                .into_boxed_slice();
+            Some(alloc::boxed::Box::new(SemanticAuxPools {
+                escape_scheme_decoded,
+                static_term_sdes: alloc::vec::Vec::new().into_boxed_slice(),
+            }))
+        };
         let mut schema = Self {
             root_element_id: parts.root_element_id,
             terms: parts.terms,
@@ -589,7 +630,8 @@ impl SemanticSchema {
             warnings: parts.warnings,
             source_name: parts.source_name.map(alloc::string::String::into_boxed_str),
             encodings: parts.encodings,
-            escape_schemes: parts.escape_schemes,
+            escape_schemes: parts.escape_schemes.into_boxed_slice(),
+            aux_pools,
             nil_plans: parts.nil_plans,
             calendars: parts.calendars,
             text_formats: parts.text_formats,

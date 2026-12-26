@@ -52,7 +52,7 @@ use alloc::vec::Vec;
 
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::infoset::events::{InfosetEvent, InfosetEventSink};
-use dfdl_core::infoset::{DfdlValue, InfosetBuilder, InfosetDocument};
+use dfdl_core::infoset::{DfdlValue, InfosetBuilder, InfosetBuilderQueryExt, InfosetDocument};
 use dfdl_core::io::bitstream::BitReader;
 use dfdl_core::io::traits::ByteSource;
 use dfdl_sir::semantic::{SemanticSchema, SemanticTerm, SemanticTermKind};
@@ -226,7 +226,8 @@ pub(crate) fn preserve_fatal_or_parse(
     if err.is_fatal() {
         err
     } else {
-        DFDLError::new(DFDLErrorKind::Parse, &build_msg(&err))
+        let msg = build_msg(&err);
+        err.with_kind_and_message(DFDLErrorKind::Parse, msg)
     }
 }
 
@@ -1942,24 +1943,24 @@ impl<'a> ParserEngine<'a> {
         let msg = alloc::format!("{}", e);
         let src_opt = self.schema.source_name();
         match (line_opt, src_opt) {
-            (Some(line), Some(src)) => DFDLError::new(
-                e.kind,
-                &alloc::format!(
+            (Some(line), Some(src)) => {
+                let wrapped = alloc::format!(
                     "{} in {} (Location line {} in {})",
                     msg,
                     stmt_name,
                     line,
                     src
-                ),
-            ),
-            (Some(line), None) => DFDLError::new(
-                e.kind,
-                &alloc::format!("{} in {} (Location line {})", msg, stmt_name, line),
-            ),
-            (None, Some(src)) => DFDLError::new(
-                e.kind,
-                &alloc::format!("{} in {} (in {})", msg, stmt_name, src),
-            ),
+                );
+                e.wrap_message(wrapped)
+            }
+            (Some(line), None) => {
+                let wrapped = alloc::format!("{} in {} (Location line {})", msg, stmt_name, line);
+                e.wrap_message(wrapped)
+            }
+            (None, Some(src)) => {
+                let wrapped = alloc::format!("{} in {} (in {})", msg, stmt_name, src);
+                e.wrap_message(wrapped)
+            }
             (None, None) => e,
         }
     }
@@ -1991,78 +1992,21 @@ impl<'a> ParserEngine<'a> {
         builder: &InfosetBuilder,
         elem_name: Option<&str>,
     ) -> DFDLResult<()> {
-        if !term.stmt_flags.has_set_variables() {
-            return Ok(());
-        }
-        let Some(set_vars) = self
-            .schema
-            .statement_plan(term.id)
-            .and_then(|sp| sp.set_vars.as_deref())
-        else {
-            return Ok(());
-        };
-        if set_vars.is_empty() {
-            return Ok(());
-        }
         let schema = self.schema;
-        self.cached_var_length = None;
-        for stmt in set_vars {
-            let slot_opt = stmt.slot();
-            let vmap = self
-                .active_variable_map
-                .as_ref()
-                .unwrap_or_else(|| schema.variable_map());
-            // Skip variables restricted to unparse direction during parse execution.
-            let is_unparse_only = slot_opt
-                .and_then(|slot| vmap.get_var_by_slot(slot))
-                .or_else(|| {
-                    vmap.find_var_index_by_qname(&stmt.var_name)
-                        .and_then(|v_idx| vmap.variables.get(v_idx))
-                })
-                .is_some_and(|var| {
-                    var.direction == dfdl_core::expr::variables::VariableDirection::UnparseOnly
-                });
-            if is_unparse_only {
-                continue;
-            }
-            let ast_opt = stmt
-                .expr_id()
-                .and_then(|eid| schema.expr_entry(eid))
-                .and_then(|e| e.ast.as_ref());
-            // Evaluate expression AST if present, otherwise use the literal default string.
-            let evaluated = if let Some(ast) = ast_opt {
-                let current_path = if ast.needs_infoset_doc() {
-                    builder.try_current_path_for_element(elem_name)?
-                } else {
-                    dfdl_core::types::InfosetPath::root()
-                };
-                self.with_expr_context(builder, &current_path, Some(term.id), None, |ctx| {
-                    dfdl_expression::eval_expr(ast, ctx)
-                })
-                .map_err(|e| {
-                    self.format_variable_stmt_error(e, stmt.source_line, "dfdl:setVariable")
-                })?
-            } else {
-                DfdlValue::String(
-                    stmt.literal_value()
-                        .map(alloc::string::String::from)
-                        .unwrap_or_default(),
-                )
-            };
-            self.cached_var_length = None;
-            // Write via pre-resolved `VarSlot` when available for O(1) indexing, else by QName.
-            if let Some(slot) = slot_opt {
-                self.variable_map_mut()
-                    .set_variable_validated_slot(slot, evaluated, true)?;
-            } else {
-                self.variable_map_mut()
-                    .set_variable_validated(&stmt.var_name, evaluated, true)?;
-            }
-            // Drain variable state warnings into engine warnings without holding mutable borrow.
-            let drained = core::mem::take(&mut self.variable_map_mut().warnings);
-            self.diagnostics.warnings.extend(drained);
-        }
-        Ok(())
+        let mut host = ParseVarHost {
+            engine: self,
+            builder,
+            term_id: term.id,
+            elem_name,
+        };
+        dfdl_kernel::shared::variables::execute_set_variables(
+            schema,
+            term,
+            dfdl_core::expr::variables::VariableDirection::UnparseOnly,
+            true,
+            false,
+            &mut host,
+        )
     }
 
     /// Executes `dfdl:newVariableInstance` statements attached to `term`, pushing scoped
@@ -2072,17 +2016,6 @@ impl<'a> ParserEngine<'a> {
     /// `[0..idx]` are rolled back in reverse order via `pop_new_variable_instances_up_to` so
     /// partial NVI frames never leak out of a failed term entry. Variables marked
     /// `VariableDirection::UnparseOnly` are skipped.
-    ///
-    /// # Arguments
-    ///
-    /// * `term` - Active `SemanticTerm` owning the `dfdl:newVariableInstance` declarations.
-    /// * `builder` - Current `InfosetBuilder` for XPath context.
-    /// * `elem_name` - Element name when invoked on an element; `None` for groups.
-    ///
-    /// # Errors
-    ///
-    /// Propagates expression evaluation or variable-stack push errors after unwinding any
-    /// previously pushed NVI bindings for `term`.
     ///
     /// # Normative References
     ///
@@ -2094,142 +2027,22 @@ impl<'a> ParserEngine<'a> {
         builder: &InfosetBuilder,
         elem_name: Option<&str>,
     ) -> DFDLResult<()> {
-        if !term.stmt_flags.has_new_variable_instances() {
-            return Ok(());
-        }
-        let Some(nvi_vars) = self
-            .schema
-            .statement_plan(term.id)
-            .and_then(|sp| sp.nvi_vars.as_deref())
-        else {
-            return Ok(());
-        };
-        if nvi_vars.is_empty() {
-            return Ok(());
-        }
         let schema = self.schema;
-        self.cached_var_length = None;
-        for (idx, stmt) in nvi_vars.iter().enumerate() {
-            let slot_opt = stmt.slot();
-            let vmap = self
-                .active_variable_map
-                .as_ref()
-                .unwrap_or_else(|| schema.variable_map());
-            // Skip unparse-only variables during parse.
-            let is_unparse_only = slot_opt
-                .and_then(|slot| vmap.get_var_by_slot(slot))
-                .or_else(|| {
-                    vmap.find_var_index_by_qname(&stmt.var_name)
-                        .and_then(|v_idx| vmap.variables.get(v_idx))
-                })
-                .is_some_and(|var| {
-                    var.direction == dfdl_core::expr::variables::VariableDirection::UnparseOnly
-                });
-            if is_unparse_only {
-                continue;
-            }
-            let ast_opt = stmt
-                .expr_id()
-                .and_then(|eid| schema.expr_entry(eid))
-                .and_then(|e| e.ast.as_ref());
-            let eval_res = if let Some(ast) = ast_opt {
-                let current_path = if ast.needs_infoset_doc() {
-                    builder.try_current_path_for_element(elem_name)?
-                } else {
-                    dfdl_core::types::InfosetPath::root()
-                };
-                self.with_expr_context(builder, &current_path, Some(term.id), None, |ctx| {
-                    dfdl_expression::eval_expr(ast, ctx)
-                })
-                .map(Some)
-                .map_err(|e| {
-                    self.format_variable_stmt_error(e, stmt.source_line, "dfdl:newVariableInstance")
-                })
-            } else {
-                Ok(stmt
-                    .literal_value()
-                    .map(|raw_str| DfdlValue::String(alloc::string::String::from(raw_str))))
-            };
-            // Unwind earlier NVI pushes from this term if defaultValue evaluation fails.
-            let evaluated = match eval_res {
-                Ok(val) => val,
-                Err(e) => {
-                    self.pop_new_variable_instances_up_to(term, idx);
-                    return Err(e);
-                }
-            };
-            let nvi_res = if let Some(slot) = slot_opt {
-                self.variable_map_mut()
-                    .new_variable_instance_slot(slot, evaluated)
-            } else {
-                self.variable_map_mut()
-                    .new_variable_instance(&stmt.var_name, evaluated)
-            };
-            // Unwind earlier NVI pushes if pushing the new instance fails (e.g. type/state error).
-            if let Err(e) = nvi_res {
-                self.pop_new_variable_instances_up_to(term, idx);
-                return Err(e);
-            }
-        }
-        Ok(())
-    }
-
-    /// Pops the first `limit` `dfdl:newVariableInstance` bindings attached to `term` in reverse order.
-    ///
-    /// Reverse popping ensures nested or repeated bindings for the same variable name unwind in
-    /// strict LIFO order, skipping `VariableDirection::UnparseOnly` entries that were not pushed.
-    ///
-    /// # Arguments
-    ///
-    /// * `term` - `SemanticTerm` whose NVI declarations are being unwound.
-    /// * `limit` - Maximum prefix length of `nvi_vars` to pop (clamped to `nvi_vars.len()`).
-    fn pop_new_variable_instances_up_to(&mut self, term: &SemanticTerm, limit: usize) {
-        if !term.stmt_flags.has_new_variable_instances() {
-            return;
-        }
-        let Some(nvi_vars) = self
-            .schema
-            .statement_plan(term.id)
-            .and_then(|sp| sp.nvi_vars.as_deref())
-        else {
-            return;
+        let mut host = ParseVarHost {
+            engine: self,
+            builder,
+            term_id: term.id,
+            elem_name,
         };
-        let count = limit.min(nvi_vars.len());
-        if count == 0 {
-            return;
-        }
-        self.cached_var_length = None;
-        let slice = dfdl_core::util::get_slice_checked(nvi_vars, 0, count).unwrap_or(&[]);
-        // Pop in reverse declaration order to preserve LIFO scoping across duplicate variable names.
-        for stmt in slice.iter().rev() {
-            let vmap = self.variable_map();
-            let is_unparse_only = stmt
-                .slot()
-                .and_then(|slot| vmap.get_var_by_slot(slot))
-                .or_else(|| {
-                    vmap.find_var_index_by_qname(&stmt.var_name)
-                        .and_then(|v_idx| vmap.variables.get(v_idx))
-                })
-                .is_some_and(|var| {
-                    var.direction == dfdl_core::expr::variables::VariableDirection::UnparseOnly
-                });
-            if is_unparse_only {
-                continue;
-            }
-            if let Some(slot) = stmt.slot() {
-                self.variable_map_mut().pop_variable_instance_slot(slot);
-            } else {
-                self.variable_map_mut()
-                    .pop_variable_instance(&stmt.var_name);
-            }
-        }
+        dfdl_kernel::shared::variables::execute_new_variable_instances(
+            schema,
+            term,
+            dfdl_core::expr::variables::VariableDirection::UnparseOnly,
+            &mut host,
+        )
     }
 
     /// Pops all `dfdl:newVariableInstance` bindings attached to `term` in reverse order.
-    ///
-    /// # Arguments
-    ///
-    /// * `term` - `SemanticTerm` exiting scope.
     ///
     /// # Normative References
     ///
@@ -2239,17 +2052,37 @@ impl<'a> ParserEngine<'a> {
         if !term.stmt_flags.has_new_variable_instances() {
             return;
         }
-        let Some(nvi_vars) = self
-            .schema
+        let schema = self.schema;
+        let len = schema
+            .statement_plan(term.id)
+            .and_then(|sp| sp.nvi_vars.as_deref())
+            .map_or(0, |v| v.len());
+        if len == 0 {
+            return;
+        }
+        self.cached_var_length = None;
+        let Some(nvi_vars) = schema
             .statement_plan(term.id)
             .and_then(|sp| sp.nvi_vars.as_deref())
         else {
             return;
         };
-        if nvi_vars.is_empty() {
-            return;
+        for stmt in nvi_vars.iter().rev() {
+            if dfdl_kernel::shared::variables::var_has_direction(
+                self.variable_map(),
+                stmt.slot(),
+                &stmt.var_name,
+                dfdl_core::expr::variables::VariableDirection::UnparseOnly,
+            ) {
+                continue;
+            }
+            if let Some(slot) = stmt.slot() {
+                self.variable_map_mut().pop_variable_instance_slot(slot);
+            } else {
+                self.variable_map_mut()
+                    .pop_variable_instance(&stmt.var_name);
+            }
         }
-        self.pop_new_variable_instances_up_to(term, nvi_vars.len());
     }
 
     /// Marks the relevant Point of Uncertainty as discriminated when a term's initiator matches.
@@ -2870,6 +2703,60 @@ impl<'a> ParserEngine<'a> {
     #[inline]
     pub(crate) fn delim_token_matches_empty(tok: &str) -> bool {
         delimiters::delim_token_matches_empty(tok)
+    }
+}
+
+/// Adapter bridging `ParserEngine` to `dfdl_kernel::shared::variables::VariableStmtHost`.
+struct ParseVarHost<'a, 'b> {
+    engine: &'b mut ParserEngine<'a>,
+    builder: &'b InfosetBuilder,
+    term_id: NodeId,
+    elem_name: Option<&'b str>,
+}
+
+impl dfdl_kernel::shared::variables::VariableStmtHost for ParseVarHost<'_, '_> {
+    fn variable_map(&self) -> &dfdl_core::expr::variables::VariableMap {
+        self.engine
+            .active_variable_map
+            .as_ref()
+            .unwrap_or_else(|| self.engine.schema.variable_map())
+    }
+
+    fn variable_map_mut(&mut self) -> &mut dfdl_core::expr::variables::VariableMap {
+        self.engine.variable_map_mut()
+    }
+
+    fn eval_stmt_ast(
+        &mut self,
+        ast: &dfdl_core::expr::ExprAst,
+        source_line: Option<usize>,
+        stmt_kind: &'static str,
+    ) -> DFDLResult<DfdlValue> {
+        let current_path = if ast.needs_infoset_doc() {
+            self.builder.try_current_path_for_element(self.elem_name)?
+        } else {
+            dfdl_core::types::InfosetPath::root()
+        };
+        self.engine
+            .with_expr_context(
+                self.builder,
+                &current_path,
+                Some(self.term_id),
+                None,
+                |ctx| dfdl_expression::eval_expr(ast, ctx),
+            )
+            .map_err(|e| self.engine.format_variable_stmt_error(e, source_line, stmt_kind))
+    }
+
+    #[inline]
+    fn on_var_cache_invalidate(&mut self) {
+        self.engine.cached_var_length = None;
+    }
+
+    #[inline]
+    fn on_after_set_variable(&mut self) {
+        let drained = core::mem::take(&mut self.engine.variable_map_mut().warnings);
+        self.engine.diagnostics.warnings.extend(drained);
     }
 }
 

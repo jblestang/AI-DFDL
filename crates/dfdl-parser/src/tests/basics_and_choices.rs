@@ -45,7 +45,7 @@
 //! - Tentative branch rollbacks restore both `BitReader` position, `delim_encoding`,
 //!   and scoped DFDL variable bindings.
 //! - Fast-path and general expression evaluation produce identical `InfosetDocument`
-//!   trees or identical `(DFDLErrorKind, Option<DFDLErrorCode>)` pairs.
+//!   trees or identical `(DFDLErrorKind, Option<DFDLErrorSubtype>)` pairs.
 //!
 //! # Schema Construction & Execution Pattern
 //!
@@ -3229,7 +3229,7 @@ fn test_differential_fast_path_vs_general_eval_choice_dispatch_and_occurs_count(
     /// - Both evaluators receive fresh `BitReader` instances starting at bit offset `0`
     ///   with `MostSignificantBitFirst` bit order and `BigEndian` byte order.
     /// - Any divergence in `Ok` vs `Err`, `InfosetDocument` equality, `DFDLErrorKind`,
-    ///   or `Option<DFDLErrorCode>` causes an immediate test panic.
+    ///   or `Option<DFDLErrorSubtype>` causes an immediate test panic.
     fn assert_diff_parity(
         schema: &dfdl_sir::semantic::SemanticSchema,
         data: &[u8],
@@ -3271,8 +3271,8 @@ fn test_differential_fast_path_vs_general_eval_choice_dispatch_and_occurs_count(
                     "differential error kind mismatch: fast={ef:?} vs gen={eg:?}"
                 );
                 assert_eq!(
-                    ef.code, eg.code,
-                    "differential error code mismatch: fast={ef:?} vs gen={eg:?}"
+                    ef.subtype(), eg.subtype(),
+                    "differential error subtype mismatch: fast={ef:?} vs gen={eg:?}"
                 );
             }
             // Divergence between Ok and Err indicates a semantic bug in one evaluator route.
@@ -3630,8 +3630,8 @@ fn test_differential_fast_path_vs_general_eval_choice_dispatch_and_occurs_count(
     let e_past = assert_diff_parity(&sch_past_root, &[1, 9]).unwrap_err();
     // Verify exact error code parity for stepping past the document root.
     assert_eq!(
-        e_past.code,
-        Some(dfdl_core::error::DFDLErrorCode::PastRootNavigation)
+        e_past.sde_kind(),
+        Some(dfdl_core::error::SdeKind::PastRootNavigation)
     );
 
     // 2c. Boolean tag (wire byte 1 = true) must format as "true" (selecting `b_true`),
@@ -3709,8 +3709,8 @@ fn test_differential_fast_path_vs_general_eval_choice_dispatch_and_occurs_count(
     // Verify both kind (ExpressionError) and code (MissingNode).
     assert_eq!(e_missing.kind, DFDLErrorKind::ExpressionError);
     assert_eq!(
-        e_missing.code,
-        Some(dfdl_core::error::DFDLErrorCode::MissingNode)
+        e_missing.processing_kind(),
+        Some(dfdl_core::error::ProcessingKind::MissingNode)
     );
 
     // 2g. Clark `{urn:test}tag` resolves namespaced element under `UnqualifiedPathStepPolicy::NoNamespace`.

@@ -339,7 +339,7 @@ pub(super) fn resolve_number_text(
     // Zoned decimals use virtual decimal points (`V`/`P`) instead of `textStandardDecimalSeparator`,
     // so only `standard` text numbers fail when a decimal/exponent pattern lacks a separator.
     let compiled_number_pattern = if let Some(ref pat) = text_number_pattern {
-        let compiled = crate::ir::CompiledNumberPattern::compile_and_validate(
+        let compiled = dfdl_kernel::shared::numbers::compile_and_validate_number_pattern(
             pat,
             text_number_rep_str == "zoned",
             text_decimal_sep_opt.is_some(),
@@ -354,7 +354,8 @@ pub(super) fn resolve_number_text(
             return Err(DFDLError::new_static(
                 DFDLErrorKind::SchemaDefinition,
                 "Schema Definition Error: Property textStandardDecimalSeparator is not defined",
-            ));
+            )
+            .with_sde_kind(dfdl_core::SdeKind::MissingRequiredProperty));
         }
         Some(compiled)
     } else {

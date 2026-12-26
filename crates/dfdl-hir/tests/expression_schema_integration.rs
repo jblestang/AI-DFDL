@@ -37,7 +37,7 @@ use dfdl_sir::types::{
     TextPadKind, TextTrimKind,
 };
 use dfdl_sir::types::{DfdlProp, DfdlPropExpr};
-use dfdl_types::error::{DFDLError, DFDLErrorCode, DFDLErrorKind, DFDLResult};
+use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 
 /// Helper for tests that previously attached `ResolvedProperties` via `current_props`.
 fn build_single_elem_schema(

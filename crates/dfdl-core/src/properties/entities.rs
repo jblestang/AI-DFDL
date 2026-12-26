@@ -126,9 +126,9 @@ pub(crate) fn is_string_literal_property(key: &str) -> bool {
 #[doc(hidden)]
 pub fn property_allows_expressions(key: &str) -> bool {
     // Strip property namespace prefix consistently with the property key registry.
-    let norm_key = crate::expr::properties::keys::strip_property_prefix(key);
+    let norm_key = crate::properties::keys::strip_property_prefix(key);
     norm_key == "delimiter"
-        || crate::expr::properties::keys::PropertyKey::parse(norm_key)
+        || crate::properties::keys::PropertyKey::parse(norm_key)
             .is_some_and(|pk| pk.allows_expression())
 }
 
@@ -351,17 +351,17 @@ pub fn validate_dfdl_property_entities(key: &str, value: &str) -> DFDLResult<()>
     }
     // Only properties whose DFDL type includes "DFDL Expression" treat `{...}` as an expression.
     let literal: &str = if property_allows_expressions(key) {
-        match crate::expr::PropertySyntax::parse(value) {
+        match crate::properties::PropertySyntax::parse(value) {
             // Defer entity checks to runtime once the expression evaluates to a string.
-            crate::expr::PropertySyntax::Expression(_) => return Ok(()),
+            crate::properties::PropertySyntax::Expression(_) => return Ok(()),
             // Surface missing closing `}` as a schema definition error immediately.
-            crate::expr::PropertySyntax::UnterminatedExpression(unterminated) => {
-                return Err(crate::expr::PropertySyntax::unterminated_error(
+            crate::properties::PropertySyntax::UnterminatedExpression(unterminated) => {
+                return Err(crate::properties::PropertySyntax::unterminated_error(
                     unterminated,
                 ));
             }
             // Escaped `{{` or plain literal text: validate the unescaped literal directly.
-            crate::expr::PropertySyntax::Literal(lit) => lit,
+            crate::properties::PropertySyntax::Literal(lit) => lit,
         }
     } else {
         value
@@ -439,7 +439,8 @@ fn validate_dfdl_property_entities_evaluated_inner(
             "Schema Definition Error: The string ({}) must not contain any whitespace in property '{}' or escapeScheme. Use DFDL Entities for whitespace characters. (Value is not facet-valid with respect to NonEmptyStringLiteral)",
             value, key
         );
-        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg)
+            .with_sde_kind(crate::SdeKind::EmptyOrWhitespaceProperty));
     }
     // Reject raw ASCII C0 control bytes (< 0x20) other than XML-permitted `\t`, `\r`, `\n`.
     if literal
@@ -901,127 +902,6 @@ pub fn validate_decode_dfdl_entities(val: &str) -> DFDLResult<()> {
     Ok(())
 }
 
-/// Decodes DFDL character entities inside TDML `<tdml:documentPart type="text">` text, failing on
-/// invalid numeric hex (`%#x...;` / `%#X...;`) or decimal (`%#...;`) entity references.
-///
-/// Expands `%%`, named single-char entities, `%ES;` (empty), `%NL;` (`'\n'`), valid `%#x...;` /
-/// `%#X...;` hex references, and valid `%#...;` decimal references. Rejects `#d`-prefixed decimals,
-/// `%#rXX;` raw byte entities (treated as invalid numeric decimal entities in text documentParts),
-/// and out-of-range Unicode code points. Unrecognized non-numeric named entities remain literal.
-///
-/// # Arguments
-/// - `text`: Raw TDML text documentPart content.
-///
-/// # Returns
-/// Decoded `String` ready for encoding into test input bytes.
-///
-/// # Errors
-/// Returns `DFDLErrorKind::SchemaDefinition` with a `"TDML Error: ..."` message on malformed or
-/// out-of-range numeric entity references.
-///
-/// # Normative References
-/// - [Apache Daffodil TDML](https://daffodil.apache.org/tdml/)
-/// - [DFDL 1.0 Appendix C](https://daffodil.apache.org/docs/dfdl/#_Toc62570248)
-pub fn decode_tdml_dfdl_entities(text: &str) -> DFDLResult<String> {
-    // Fast path: return unchanged string when no `%` is present.
-    if !text.contains('%') {
-        return Ok(String::from(text));
-    }
-    let mut out = String::with_capacity(text.len());
-    for tok in super::entity_parser::parse_entity_tokens(text) {
-        match tok {
-            super::entity_parser::RawEntityToken::Plain(s) => out.push_str(s),
-            super::entity_parser::RawEntityToken::EscapedPercent => out.push('%'),
-            super::entity_parser::RawEntityToken::EscapedComma => out.push_str("%,"),
-            super::entity_parser::RawEntityToken::DanglingPercent { .. } => out.push('%'),
-            super::entity_parser::RawEntityToken::Named("ES") => {}
-            super::entity_parser::RawEntityToken::Named("NL") => out.push('\n'),
-            super::entity_parser::RawEntityToken::Named(name) => {
-                if let Some(ch) = super::entity_parser::lookup_named_single_char_entity(name) {
-                    out.push(ch);
-                } else if name.starts_with("#x") || name.starts_with("#X") {
-                    // Malformed hex digits inside `%#x...;` / `%#X...;` fell through as `Named`.
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
-                        &alloc::format!("TDML Error: invalid numeric hex entity '%{};'", name),
-                    ));
-                } else if name.starts_with('#') {
-                    // Malformed decimal or `#r` entity fell through as `Named`.
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
-                        &alloc::format!("TDML Error: invalid numeric decimal entity '%{};'", name),
-                    ));
-                } else {
-                    // Preserve unknown non-numeric `%NAME;` tokens verbatim.
-                    out.push('%');
-                    out.push_str(name);
-                    out.push(';');
-                }
-            }
-            super::entity_parser::RawEntityToken::HexChar {
-                digits, raw_body, ..
-            } => {
-                // Convert parsed hex digits (both `#x` and `#X`) to a Unicode scalar value.
-                let code = u32::from_str_radix(digits, 16)
-                    .ok()
-                    .and_then(core::char::from_u32)
-                    .ok_or_else(|| {
-                        DFDLError::new(
-                            DFDLErrorKind::SchemaDefinition,
-                            &alloc::format!(
-                                "TDML Error: invalid numeric hex entity '%{};'",
-                                raw_body
-                            ),
-                        )
-                    })?;
-                out.push(code);
-            }
-            super::entity_parser::RawEntityToken::DecChar {
-                digits,
-                raw_body,
-                has_d_prefix,
-            } => {
-                // TDML disallows `#d` prefix on decimal character entities.
-                if has_d_prefix {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
-                        &alloc::format!(
-                            "TDML Error: invalid numeric decimal entity '%{};'",
-                            raw_body
-                        ),
-                    ));
-                }
-                // Parse decimal digits and verify they form a valid Unicode scalar value.
-                let code = digits
-                    .parse::<u32>()
-                    .ok()
-                    .and_then(core::char::from_u32)
-                    .ok_or_else(|| {
-                        DFDLError::new(
-                            DFDLErrorKind::SchemaDefinition,
-                            &alloc::format!(
-                                "TDML Error: invalid numeric decimal entity '%{};'",
-                                raw_body
-                            ),
-                        )
-                    })?;
-                out.push(code);
-            }
-            super::entity_parser::RawEntityToken::RawByte { raw_body, .. } => {
-                // `%#rXX;` raw byte entities are invalid inside TDML `type="text"` document parts.
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
-                    &alloc::format!(
-                        "TDML Error: invalid numeric decimal entity '%{};'",
-                        raw_body
-                    ),
-                ));
-            }
-        }
-    }
-    Ok(out)
-}
-
 /// Encodes special characters and control characters into DFDL character entity references
 /// (`dfdl:encodeDFDLEntities` semantics per DFDL §6.3.1, §18.5.3).
 ///
@@ -1125,13 +1005,7 @@ pub fn encode_dfdl_character_entities(val: &str) -> String {
 /// - [DFDL 1.0 §12.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570149)
 /// - [DFDL 1.0 §13.9](https://daffodil.apache.org/docs/dfdl/#_Toc62570171)
 pub fn eq_ignore_case(a: &str, b: &str) -> bool {
-    // Zero-allocation ASCII fast path when both operands are pure ASCII.
-    if a.is_ascii() && b.is_ascii() {
-        a.eq_ignore_ascii_case(b)
-    } else {
-        // Fallback to full Unicode case folding via `to_lowercase()`.
-        a.to_lowercase() == b.to_lowercase()
-    }
+    dfdl_types::util::eq_unicode_ignore_case(a, b)
 }
 
 /// Validates and decodes an already-evaluated runtime DFDL number separator or exponent property.
@@ -1221,12 +1095,14 @@ pub fn validate_and_decode_text_boolean_reps(
             DFDLErrorKind::SchemaDefinition,
             "Schema Definition Error: Property textBooleanTrueRep is not defined.",
         )
+        .with_sde_kind(crate::SdeKind::MissingRequiredProperty)
     })?;
     let fr = false_raw.ok_or_else(|| {
         DFDLError::new_static(
             DFDLErrorKind::SchemaDefinition,
             "Schema Definition Error: Property textBooleanFalseRep is not defined.",
         )
+        .with_sde_kind(crate::SdeKind::MissingRequiredProperty)
     })?;
     // Validate DFDL entities in both properties (character classes and raw bytes are forbidden).
     validate_dfdl_property_entities_evaluated("textBooleanTrueRep", tr)?;

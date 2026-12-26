@@ -28,7 +28,7 @@
 //!   integer result (`Int`, `Long`, or `UnsignedLong`).
 //! - **Zero-divisor error attribution**: Integer and decimal division/modulo by zero emit a
 //!   processing error (`Parse` or `Unparse` matching `err_kind`) tagged with
-//!   `DFDLErrorCode::IntegerDivByZero`, whereas IEEE 754 floating-point `div`/`mod` by zero
+//!   `ProcessingKind::IntegerDivByZero`, whereas IEEE 754 floating-point `div`/`mod` by zero
 //!   yields `INF`, `-INF`, or `NaN`.
 //! - **Overflow-free decimal scaling**: `ExactDecimal::checked_div` uses bit-wise double-and-add
 //!   modular reduction (`mul10_divmod_u128`) and half-to-even rounding at 18 fractional digits so
@@ -793,7 +793,7 @@ pub(crate) fn eval_binary(
 /// - `DFDLErrorKind::SchemaDefinition`: non-numeric operand on arithmetic operators, or
 ///   incompatible `xs:hexBinary` comparisons.
 /// - `DFDLErrorKind::TypeError`: mismatched operand types on comparisons or non-boolean `And`/`Or`.
-/// - Arithmetic overflow or `DFDLErrorCode::IntegerDivByZero` on division/modulo errors.
+/// - Arithmetic overflow or `ProcessingKind::IntegerDivByZero` on division/modulo errors.
 ///
 /// # Normative References
 /// - [DFDL 1.0 §18.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570217)
@@ -1300,7 +1300,7 @@ pub(crate) fn eval_div(left: DfdlValue, right: DfdlValue) -> DFDLResult<DfdlValu
 /// - `err_kind`: Error phase (`Parse` or `Unparse`) for zero-divisor errors.
 ///
 /// # Errors
-/// - `DFDLErrorCode::IntegerDivByZero` (`err_kind`) when dividing an integer or `Decimal` by `0`.
+/// - `ProcessingKind::IntegerDivByZero` (`err_kind`) when dividing an integer or `Decimal` by `0`.
 /// - Arithmetic overflow if decimal operands or result exceed 38 significant digits.
 /// - `DFDLErrorKind::TypeError` for non-numeric operands.
 ///
@@ -1362,7 +1362,7 @@ pub(crate) fn eval_div_with_kind(
                         err_kind,
                         "integer division by zero (/ by zero): divide by zero: NaN",
                     )
-                    .with_code(dfdl_types::error::DFDLErrorCode::IntegerDivByZero))
+                    .with_processing_kind(dfdl_types::error::ProcessingKind::IntegerDivByZero))
                 // Return canonical XSD `xs:decimal` string when quotient fits within 38 digits.
                 } else if let Some(q) = da.checked_div(db) {
                     Ok(DfdlValue::Decimal(q.format_canonical()))
@@ -1378,7 +1378,7 @@ pub(crate) fn eval_div_with_kind(
                     err_kind,
                     "integer division by zero (/ by zero): divide by zero: NaN",
                 )
-                .with_code(dfdl_types::error::DFDLErrorCode::IntegerDivByZero))
+                .with_processing_kind(dfdl_types::error::ProcessingKind::IntegerDivByZero))
             // Dividend or non-zero divisor exceeded 38-digit `ExactDecimal` capacity.
             } else {
                 Err(DFDLError::arithmetic_overflow(
@@ -1406,7 +1406,7 @@ pub(crate) fn eval_div_with_kind(
                         err_kind,
                         "integer division by zero (/ by zero): divide by zero: NaN",
                     )
-                    .with_code(dfdl_types::error::DFDLErrorCode::IntegerDivByZero))
+                    .with_processing_kind(dfdl_types::error::ProcessingKind::IntegerDivByZero))
                 // Return canonical XSD `xs:decimal` string when quotient fits within 38 digits.
                 } else if let Some(q) = da.checked_div(db) {
                     Ok(DfdlValue::Decimal(q.format_canonical()))
@@ -1422,7 +1422,7 @@ pub(crate) fn eval_div_with_kind(
                     err_kind,
                     "integer division by zero (/ by zero): divide by zero: NaN",
                 )
-                .with_code(dfdl_types::error::DFDLErrorCode::IntegerDivByZero))
+                .with_processing_kind(dfdl_types::error::ProcessingKind::IntegerDivByZero))
             // Dividend or non-zero divisor exceeded 38-digit `ExactDecimal` capacity.
             } else {
                 Err(DFDLError::arithmetic_overflow(
@@ -1456,7 +1456,7 @@ pub(crate) fn eval_div_with_kind(
                     err_kind,
                     "integer division by zero (/ by zero): divide by zero: NaN",
                 )
-                .with_code(dfdl_types::error::DFDLErrorCode::IntegerDivByZero));
+                .with_processing_kind(dfdl_types::error::ProcessingKind::IntegerDivByZero));
             }
             // Compute exact decimal quotient (`a / b`) with up to 18 fractional digits.
             if let Some(q) = ExactDecimal::from_i128(a).checked_div(ExactDecimal::from_i128(b)) {
@@ -1502,7 +1502,7 @@ pub(crate) fn eval_idiv(left: DfdlValue, right: DfdlValue) -> DFDLResult<DfdlVal
 ///
 /// # Errors
 /// - `DFDLErrorKind::TypeError`: non-numeric operands.
-/// - `DFDLErrorCode::IntegerDivByZero` (`err_kind`): zero divisor (including `0.0` and `-0.0`).
+/// - `ProcessingKind::IntegerDivByZero` (`err_kind`): zero divisor (including `0.0` and `-0.0`).
 /// - Processing error (`err_kind`): `NaN` operand or infinite dividend.
 /// - Arithmetic overflow: quotient outside `i64::MIN..=i64::MAX` (floats/decimals) or
 ///   `i64::MIN..=u64::MAX` (integers), or `i64::MIN idiv -1`.
@@ -1545,7 +1545,7 @@ pub(crate) fn eval_idiv_with_kind(
         // Both `+0.0` and `-0.0` are zero divisors and raise `IntegerDivByZero`.
         if b == 0.0 || b == -0.0 {
             return Err(proc_err(err_kind, "integer division by zero (/ by zero)")
-                .with_code(dfdl_types::error::DFDLErrorCode::IntegerDivByZero));
+                .with_processing_kind(dfdl_types::error::ProcessingKind::IntegerDivByZero));
         }
         // Finite dividend divided by `+-INF` truncates to `0`.
         if b.is_infinite() {
@@ -1572,7 +1572,7 @@ pub(crate) fn eval_idiv_with_kind(
             // Check zero divisor before alignment/division.
             if db.mantissa == 0 {
                 return Err(proc_err(err_kind, "integer division by zero (/ by zero)")
-                    .with_code(dfdl_types::error::DFDLErrorCode::IntegerDivByZero));
+                    .with_processing_kind(dfdl_types::error::ProcessingKind::IntegerDivByZero));
             }
             // Truncating `a_aligned / b_aligned` equals `trunc(da / db)` since common scale cancels.
             if let Some((a_aligned, b_aligned, _)) = da.align(db) {
@@ -1598,7 +1598,7 @@ pub(crate) fn eval_idiv_with_kind(
         };
         if is_zero_rhs {
             return Err(proc_err(err_kind, "integer division by zero (/ by zero)")
-                .with_code(dfdl_types::error::DFDLErrorCode::IntegerDivByZero));
+                .with_processing_kind(dfdl_types::error::ProcessingKind::IntegerDivByZero));
         }
         return Err(DFDLError::arithmetic_overflow(
             "Decimal idiv exceeds 38-digit exact precision",
@@ -1610,7 +1610,7 @@ pub(crate) fn eval_idiv_with_kind(
     // Integer division by zero raises a processing error tagged with `IntegerDivByZero`.
     if b == 0 {
         return Err(proc_err(err_kind, "integer division by zero")
-            .with_code(dfdl_types::error::DFDLErrorCode::IntegerDivByZero));
+            .with_processing_kind(dfdl_types::error::ProcessingKind::IntegerDivByZero));
     }
     // Evaluate in `i128` so `i64::MIN / -1` does not panic in Rust integer division.
     let a = value_to_i128(&left).unwrap_or(0);
@@ -1646,7 +1646,7 @@ pub(crate) fn eval_mod(left: DfdlValue, right: DfdlValue) -> DFDLResult<DfdlValu
 ///
 /// Sign of the remainder follows the dividend (`left`), matching XPath 2.0 `op:numeric-mod`.
 /// Floating-point `mod` by zero yields `NaN`, whereas integer and `Decimal` `mod` by zero raise
-/// `DFDLErrorCode::IntegerDivByZero`.
+/// `ProcessingKind::IntegerDivByZero`.
 ///
 /// # Arguments
 /// - `left`: Dividend operand.
@@ -1655,7 +1655,7 @@ pub(crate) fn eval_mod(left: DfdlValue, right: DfdlValue) -> DFDLResult<DfdlValu
 ///
 /// # Errors
 /// - `DFDLErrorKind::TypeError`: non-numeric operands.
-/// - `DFDLErrorCode::IntegerDivByZero` (`err_kind`): zero divisor on integer or `Decimal` operands.
+/// - `ProcessingKind::IntegerDivByZero` (`err_kind`): zero divisor on integer or `Decimal` operands.
 /// - Arithmetic overflow if `Decimal` operands exceed 38 significant digits or `Long` remainder
 ///   overflows 64-bit bounds.
 ///
@@ -1709,7 +1709,7 @@ pub(crate) fn eval_mod_with_kind(
                     err_kind,
                     "integer division by zero (/ by zero): modulo zero NaN",
                 )
-                .with_code(dfdl_types::error::DFDLErrorCode::IntegerDivByZero));
+                .with_processing_kind(dfdl_types::error::ProcessingKind::IntegerDivByZero));
             }
             // Emit canonical XSD decimal remainder when aligned modulo fits in 38 digits.
             if let Some(rem) = da.checked_rem(db) {
@@ -1721,7 +1721,7 @@ pub(crate) fn eval_mod_with_kind(
                 err_kind,
                 "integer division by zero (/ by zero): modulo zero NaN",
             )
-            .with_code(dfdl_types::error::DFDLErrorCode::IntegerDivByZero));
+            .with_processing_kind(dfdl_types::error::ProcessingKind::IntegerDivByZero));
         }
         // Alignment or parsing exceeded 38-digit fixed-point capacity.
         return Err(DFDLError::arithmetic_overflow(
@@ -1735,7 +1735,7 @@ pub(crate) fn eval_mod_with_kind(
     if b == 0 {
         return Err(
             proc_err(err_kind, "integer division by zero: modulo zero NaN")
-                .with_code(dfdl_types::error::DFDLErrorCode::IntegerDivByZero),
+                .with_processing_kind(dfdl_types::error::ProcessingKind::IntegerDivByZero),
         );
     }
     let a = value_to_i128(&left).unwrap_or(0);
@@ -1747,6 +1747,118 @@ pub(crate) fn eval_mod_with_kind(
     }
     // Map remaining integer remainder to `Long` or `UnsignedLong`.
     i128_to_int_result(rem, "Modulo overflow")
+}
+
+// Compares two lexical calendar strings as UTC instants, falling back to ISO lexical order.
+#[inline]
+fn cmp_calendar_vals(sa: &str, sb: &str, st: DfdlSimpleType) -> core::cmp::Ordering {
+    match (
+        calendar_to_utc_instant(sa, st),
+        calendar_to_utc_instant(sb, st),
+    ) {
+        (Some(ia), Some(ib)) => ia.cmp(&ib),
+        _ => sa.cmp(sb),
+    }
+}
+
+/// Core cross-type value comparison shared by [`eval_cmp`] and [`eval_eq`].
+///
+/// Assumes `HexBinary` operands have already been handled by the caller. Returns `Ok(None)`
+/// for IEEE-754 `NaN` comparisons (`NaN` is unordered and never equal to any value).
+fn compare_values(
+    left: &DfdlValue,
+    right: &DfdlValue,
+) -> DFDLResult<Option<core::cmp::Ordering>> {
+    match (left, right) {
+        // Booleans compare `false < true` and cannot be mixed with non-boolean types.
+        (DfdlValue::Boolean(a), DfdlValue::Boolean(b)) => Ok(Some(a.cmp(b))),
+        (DfdlValue::Boolean(_), _) | (_, DfdlValue::Boolean(_)) => Err(DFDLError::new_static(
+            DFDLErrorKind::TypeError,
+            "Cannot compare boolean with non-boolean value",
+        )),
+        // Strings compare by Unicode scalar code point (`str::cmp`).
+        (DfdlValue::String(a), DfdlValue::String(b)) => Ok(Some(a.cmp(b))),
+        // Calendar types normalize timezones to UTC instants before ordering, with lexical fallback.
+        (DfdlValue::Date(a), DfdlValue::Date(b)) => {
+            let (mut ba, mut bb) = (
+                dfdl_infoset::IsoStackBuf::new(),
+                dfdl_infoset::IsoStackBuf::new(),
+            );
+            Ok(Some(cmp_calendar_vals(
+                a.as_str_in(&mut ba),
+                b.as_str_in(&mut bb),
+                DfdlSimpleType::Date,
+            )))
+        }
+        (DfdlValue::Time(a), DfdlValue::Time(b)) => {
+            let (mut ba, mut bb) = (
+                dfdl_infoset::IsoStackBuf::new(),
+                dfdl_infoset::IsoStackBuf::new(),
+            );
+            Ok(Some(cmp_calendar_vals(
+                a.as_str_in(&mut ba),
+                b.as_str_in(&mut bb),
+                DfdlSimpleType::Time,
+            )))
+        }
+        (DfdlValue::DateTime(a), DfdlValue::DateTime(b)) => {
+            let (mut ba, mut bb) = (
+                dfdl_infoset::IsoStackBuf::new(),
+                dfdl_infoset::IsoStackBuf::new(),
+            );
+            Ok(Some(cmp_calendar_vals(
+                a.as_str_in(&mut ba),
+                b.as_str_in(&mut bb),
+                DfdlSimpleType::DateTime,
+            )))
+        }
+        // `Float` vs `Float` fast path (`NaN` produces `None`, `+0.0 == -0.0`).
+        (DfdlValue::Float(a), DfdlValue::Float(b)) => Ok(a.partial_cmp(b)),
+        // Cross-type numeric comparison.
+        _ if left.simple_type().is_numeric() && right.simple_type().is_numeric() => {
+            // Exact `i128` path for integer and integral-decimal pairs.
+            if let (Some(a), Some(b)) = (value_to_i128(left), value_to_i128(right)) {
+                return Ok(Some(a.cmp(&b)));
+            }
+            // Exact base-10 comparison when neither operand is `Float` or `Double`.
+            if !matches!(left, DfdlValue::Float(_) | DfdlValue::Double(_))
+                && !matches!(right, DfdlValue::Float(_) | DfdlValue::Double(_))
+            {
+                if let (Some(da), Some(db)) =
+                    (value_to_exact_decimal(left), value_to_exact_decimal(right))
+                {
+                    if let Some(ord) = da.cmp_exact(db) {
+                        return Ok(Some(ord));
+                    }
+                }
+                let (mut lbuf, mut rbuf) =
+                    (alloc::string::String::new(), alloc::string::String::new());
+                if let (Some(ls), Some(rs)) = (
+                    value_to_decimal_str(left, &mut lbuf),
+                    value_to_decimal_str(right, &mut rbuf),
+                ) {
+                    if let Some(ord) = cmp_decimal_str_arbitrary(ls, rs) {
+                        return Ok(Some(ord));
+                    }
+                }
+            }
+            // Floating-point comparison: use `f32` only when `Float` is present without `Double`.
+            let has_float =
+                matches!(left, DfdlValue::Float(_)) || matches!(right, DfdlValue::Float(_));
+            let has_double =
+                matches!(left, DfdlValue::Double(_)) || matches!(right, DfdlValue::Double(_));
+            if has_float && !has_double {
+                Ok(value_to_f32(left).partial_cmp(&value_to_f32(right)))
+            } else {
+                Ok(value_to_f64(left).partial_cmp(&value_to_f64(right)))
+            }
+        }
+        // Reject incompatible types such as `String` vs `Long` or `Date` vs `DateTime`.
+        _ => Err(DFDLError::new_static(
+            DFDLErrorKind::TypeError,
+            "Cannot compare incompatible types",
+        )),
+    }
 }
 
 /// Evaluates ordering comparisons (`lt`, `le`, `gt`, `ge`) between two `DfdlValue` operands.
@@ -1783,142 +1895,15 @@ pub(crate) fn eval_cmp<F: Fn(core::cmp::Ordering) -> bool>(
 ) -> DFDLResult<DfdlValue> {
     // `xs:hexBinary` only supports equality (`eq`/`ne`), not relative ordering.
     if matches!(left, DfdlValue::HexBinary(_)) || matches!(right, DfdlValue::HexBinary(_)) {
-        // Report the attempted relational operator keyword in the schema definition error.
         let msg = alloc::format!(
             "Schema Definition Error: Unsupported operation '{}' on type hexBinary",
             op_name
         );
         return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
     }
-    match (&left, &right) {
-        // Booleans compare `false < true` and cannot be mixed with non-boolean types.
-        (DfdlValue::Boolean(a), DfdlValue::Boolean(b)) => Ok(DfdlValue::Boolean(pred(a.cmp(b)))),
-        // Reject ordering between `xs:boolean` and any non-boolean simple type.
-        (DfdlValue::Boolean(_), _) | (_, DfdlValue::Boolean(_)) => Err(DFDLError::new_static(
-            DFDLErrorKind::TypeError,
-            "Cannot compare boolean with non-boolean value",
-        )),
-        // Strings compare by Unicode scalar code point (`str::cmp`).
-        (DfdlValue::String(a), DfdlValue::String(b)) => Ok(DfdlValue::Boolean(pred(a.cmp(b)))),
-        // Calendar types normalize timezones to UTC instants before ordering, with lexical fallback.
-        (DfdlValue::Date(a), DfdlValue::Date(b)) => {
-            // Format calendar values into stack buffers to avoid heap allocation during comparison.
-            let mut ba = dfdl_infoset::IsoStackBuf::new();
-            let mut bb = dfdl_infoset::IsoStackBuf::new();
-            let sa = a.as_str_in(&mut ba);
-            let sb = b.as_str_in(&mut bb);
-            // Convert both `xs:date` values to UTC epoch instants when timezone-aware parsing succeeds.
-            let ord = match (
-                calendar_to_utc_instant(sa, DfdlSimpleType::Date),
-                calendar_to_utc_instant(sb, DfdlSimpleType::Date),
-            ) {
-                (Some(ia), Some(ib)) => ia.cmp(&ib),
-                // Fall back to ISO lexical comparison if either value lacks parseable calendar fields.
-                _ => sa.cmp(sb),
-            };
-            Ok(DfdlValue::Boolean(pred(ord)))
-        }
-        (DfdlValue::Time(a), DfdlValue::Time(b)) => {
-            // Stack-allocate ISO lexical text for both `xs:time` operands.
-            let mut ba = dfdl_infoset::IsoStackBuf::new();
-            let mut bb = dfdl_infoset::IsoStackBuf::new();
-            let sa = a.as_str_in(&mut ba);
-            let sb = b.as_str_in(&mut bb);
-            // Normalize `xs:time` values to UTC instants on a common reference day.
-            let ord = match (
-                calendar_to_utc_instant(sa, DfdlSimpleType::Time),
-                calendar_to_utc_instant(sb, DfdlSimpleType::Time),
-            ) {
-                (Some(ia), Some(ib)) => ia.cmp(&ib),
-                // Fall back to ISO lexical comparison if either value lacks parseable time fields.
-                _ => sa.cmp(sb),
-            };
-            Ok(DfdlValue::Boolean(pred(ord)))
-        }
-        (DfdlValue::DateTime(a), DfdlValue::DateTime(b)) => {
-            // Stack-allocate ISO lexical text for both `xs:dateTime` operands.
-            let mut ba = dfdl_infoset::IsoStackBuf::new();
-            let mut bb = dfdl_infoset::IsoStackBuf::new();
-            let sa = a.as_str_in(&mut ba);
-            let sb = b.as_str_in(&mut bb);
-            // Normalize `xs:dateTime` values to UTC instants, falling back to ISO lexical order.
-            let ord = match (
-                calendar_to_utc_instant(sa, DfdlSimpleType::DateTime),
-                calendar_to_utc_instant(sb, DfdlSimpleType::DateTime),
-            ) {
-                (Some(ia), Some(ib)) => ia.cmp(&ib),
-                // Fall back to ISO lexical comparison if either value lacks parseable dateTime fields.
-                _ => sa.cmp(sb),
-            };
-            Ok(DfdlValue::Boolean(pred(ord)))
-        }
-        // `Float` vs `Float` fast path (`NaN` produces `None` -> `false`).
-        (DfdlValue::Float(a), DfdlValue::Float(b)) => match a.partial_cmp(b) {
-            Some(ord) => Ok(DfdlValue::Boolean(pred(ord))),
-            // Any ordering comparison involving `NaN` evaluates to `false` per IEEE 754 / XPath 2.0.
-            None => Ok(DfdlValue::Boolean(false)),
-        },
-        // Cross-type numeric ordering.
-        _ if left.simple_type().is_numeric() && right.simple_type().is_numeric() => {
-            // Exact `i128` path for integer and integral-decimal pairs.
-            if let (Some(a), Some(b)) = (value_to_i128(&left), value_to_i128(&right)) {
-                return Ok(DfdlValue::Boolean(pred(a.cmp(&b))));
-            }
-            // Exact base-10 comparison when neither operand is `Float` or `Double`.
-            if !matches!(left, DfdlValue::Float(_) | DfdlValue::Double(_))
-                && !matches!(right, DfdlValue::Float(_) | DfdlValue::Double(_))
-            {
-                // First try fast 38-digit fixed-point comparison via `ExactDecimal`.
-                if let (Some(da), Some(db)) = (
-                    value_to_exact_decimal(&left),
-                    value_to_exact_decimal(&right),
-                ) {
-                    if let Some(ord) = da.cmp_exact(db) {
-                        return Ok(DfdlValue::Boolean(pred(ord)));
-                    }
-                }
-                // Arbitrary-precision lexical decimal fallback when values exceed 38 digits.
-                let (mut lbuf, mut rbuf) =
-                    (alloc::string::String::new(), alloc::string::String::new());
-                if let (Some(ls), Some(rs)) = (
-                    value_to_decimal_str(&left, &mut lbuf),
-                    value_to_decimal_str(&right, &mut rbuf),
-                ) {
-                    // Compare normalized digit strings without binary floating-point precision loss.
-                    if let Some(ord) = cmp_decimal_str_arbitrary(ls, rs) {
-                        return Ok(DfdlValue::Boolean(pred(ord)));
-                    }
-                }
-            }
-            // Floating-point comparison: use `f32` only when `Float` is present without `Double`.
-            let has_float =
-                matches!(left, DfdlValue::Float(_)) || matches!(right, DfdlValue::Float(_));
-            let has_double =
-                matches!(left, DfdlValue::Double(_)) || matches!(right, DfdlValue::Double(_));
-            // Cast to `f32` if `Float` is paired with integer/`Decimal`; otherwise compare in `f64`.
-            let ord_opt = if has_float && !has_double {
-                // Promote integer/`Decimal` partner directly to `f32` to avoid `f64 -> f32` double-rounding.
-                let a = value_to_f32(&left);
-                let b = value_to_f32(&right);
-                a.partial_cmp(&b)
-            } else {
-                // Promote both operands to `f64` when `Double` is present (or fallback).
-                let a = value_to_f64(&left);
-                let b = value_to_f64(&right);
-                a.partial_cmp(&b)
-            };
-            // Return `false` whenever IEEE `partial_cmp` is `None` (`NaN` involved).
-            match ord_opt {
-                Some(ord) => Ok(DfdlValue::Boolean(pred(ord))),
-                None => Ok(DfdlValue::Boolean(false)),
-            }
-        }
-        // Reject incompatible types such as `String` vs `Long` or `Date` vs `DateTime`.
-        _ => Err(DFDLError::new_static(
-            DFDLErrorKind::TypeError,
-            "Cannot compare incompatible types",
-        )),
-    }
+    Ok(DfdlValue::Boolean(
+        compare_values(&left, &right)?.is_some_and(pred),
+    ))
 }
 
 /// Evaluates value equality (`eq`) between two DFDL values according to XPath 2.0 §10.4.
@@ -1927,19 +1912,6 @@ pub(crate) fn eval_cmp<F: Fn(core::cmp::Ordering) -> bool>(
 /// Also handles `HexBinary` byte-slice equality, `Boolean`, `String`, and UTC-normalized
 /// `Date`/`Time`/`DateTime` comparisons.
 ///
-/// # Arguments
-/// - `left`: Reference to the left-hand `DfdlValue`.
-/// - `right`: Reference to the right-hand `DfdlValue`.
-///
-/// # Returns
-/// `Ok(true)` if the two values are equal under XPath 2.0 value-equality semantics (`NaN eq NaN`
-/// is `false`, `+0.0 eq -0.0` is `true`).
-///
-/// # Errors
-/// - `DFDLErrorKind::SchemaDefinition`: comparing `HexBinary` with a non-`HexBinary` operand.
-/// - `DFDLErrorKind::TypeError`: comparing incompatible types (e.g., `Boolean` vs non-`Boolean`,
-///   or `String` vs numeric).
-///
 /// # Normative References
 /// - [DFDL 1.0 §5.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570059)
 /// - [DFDL 1.0 §18.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570217)
@@ -1947,145 +1919,15 @@ pub(crate) fn eval_cmp<F: Fn(core::cmp::Ordering) -> bool>(
 pub(crate) fn eval_eq(left: &DfdlValue, right: &DfdlValue) -> DFDLResult<bool> {
     // `xs:hexBinary` may only be compared with another `xs:hexBinary`.
     if matches!(left, DfdlValue::HexBinary(_)) || matches!(right, DfdlValue::HexBinary(_)) {
-        // Compare underlying byte vectors when both operands are `HexBinary`.
         if let (DfdlValue::HexBinary(a), DfdlValue::HexBinary(b)) = (left, right) {
             return Ok(a == b);
         }
-        // Mixing `xs:hexBinary` with any other type is a static Schema Definition Error.
         return Err(DFDLError::new_static(
             DFDLErrorKind::SchemaDefinition,
             "Schema Definition Error: Cannot compare hexBinary with non-hexBinary value",
         ));
     }
-
-    match (left, right) {
-        // Booleans compare strictly with booleans.
-        (DfdlValue::Boolean(a), DfdlValue::Boolean(b)) => Ok(a == b),
-        // Reject equality checks mixing `xs:boolean` with integers, strings, or other types.
-        (DfdlValue::Boolean(_), _) | (_, DfdlValue::Boolean(_)) => Err(DFDLError::new_static(
-            DFDLErrorKind::TypeError,
-            "Cannot compare boolean with non-boolean value",
-        )),
-        // Strings compare by exact UTF-8 / code-point sequence equality.
-        (DfdlValue::String(a), DfdlValue::String(b)) => Ok(a == b),
-        // Calendar equality compares UTC instants so equivalent timezone offsets match.
-        (DfdlValue::Date(a), DfdlValue::Date(b)) => {
-            let mut ba = dfdl_infoset::IsoStackBuf::new();
-            let mut bb = dfdl_infoset::IsoStackBuf::new();
-            let sa = a.as_str_in(&mut ba);
-            let sb = b.as_str_in(&mut bb);
-            Ok(
-                match (
-                    calendar_to_utc_instant(sa, DfdlSimpleType::Date),
-                    calendar_to_utc_instant(sb, DfdlSimpleType::Date),
-                ) {
-                    // Compare normalized UTC epoch instants when both dates parse cleanly.
-                    (Some(ia), Some(ib)) => ia == ib,
-                    // Fall back to exact lexical string equality for unparsed edge forms.
-                    _ => sa == sb,
-                },
-            )
-        }
-        (DfdlValue::Time(a), DfdlValue::Time(b)) => {
-            // Stack-allocate ISO lexical text for both `xs:time` operands.
-            let mut ba = dfdl_infoset::IsoStackBuf::new();
-            let mut bb = dfdl_infoset::IsoStackBuf::new();
-            let sa = a.as_str_in(&mut ba);
-            let sb = b.as_str_in(&mut bb);
-            Ok(
-                match (
-                    calendar_to_utc_instant(sa, DfdlSimpleType::Time),
-                    calendar_to_utc_instant(sb, DfdlSimpleType::Time),
-                ) {
-                    // Compare normalized UTC time instants across timezone offsets.
-                    (Some(ia), Some(ib)) => ia == ib,
-                    // Fall back to exact lexical string equality for unparsed edge forms.
-                    _ => sa == sb,
-                },
-            )
-        }
-        (DfdlValue::DateTime(a), DfdlValue::DateTime(b)) => {
-            // Stack-allocate ISO lexical text for both `xs:dateTime` operands.
-            let mut ba = dfdl_infoset::IsoStackBuf::new();
-            let mut bb = dfdl_infoset::IsoStackBuf::new();
-            let sa = a.as_str_in(&mut ba);
-            let sb = b.as_str_in(&mut bb);
-            Ok(
-                match (
-                    calendar_to_utc_instant(sa, DfdlSimpleType::DateTime),
-                    calendar_to_utc_instant(sb, DfdlSimpleType::DateTime),
-                ) {
-                    // Compare normalized UTC dateTime instants across timezone offsets.
-                    (Some(ia), Some(ib)) => ia == ib,
-                    // Fall back to exact lexical string equality for unparsed edge forms.
-                    _ => sa == sb,
-                },
-            )
-        }
-        // Cross-type numeric equality.
-        _ if left.simple_type().is_numeric() && right.simple_type().is_numeric() => {
-            // Fast exact `i128` path for integer and integral-decimal pairs.
-            if let (Some(a), Some(b)) = (value_to_i128(left), value_to_i128(right)) {
-                return Ok(a == b);
-            }
-            // Exact base-10 comparison when neither operand is `Float` or `Double`.
-            if !matches!(left, DfdlValue::Float(_) | DfdlValue::Double(_))
-                && !matches!(right, DfdlValue::Float(_) | DfdlValue::Double(_))
-            {
-                // First try fast 38-digit fixed-point comparison via `ExactDecimal`.
-                if let (Some(da), Some(db)) =
-                    (value_to_exact_decimal(left), value_to_exact_decimal(right))
-                {
-                    if let Some(ord) = da.cmp_exact(db) {
-                        return Ok(ord == core::cmp::Ordering::Equal);
-                    }
-                }
-                // Arbitrary-precision lexical decimal fallback above 38 significant digits.
-                let (mut lbuf, mut rbuf) =
-                    (alloc::string::String::new(), alloc::string::String::new());
-                if let (Some(ls), Some(rs)) = (
-                    value_to_decimal_str(left, &mut lbuf),
-                    value_to_decimal_str(right, &mut rbuf),
-                ) {
-                    // Compare normalized lexical representations without `f64` precision loss.
-                    if let Some(ord) = cmp_decimal_str_arbitrary(ls, rs) {
-                        return Ok(ord == core::cmp::Ordering::Equal);
-                    }
-                }
-            }
-            // Floating-point equality (`f32` if `Float` without `Double`, otherwise `f64`), rejecting `NaN`.
-            let has_float =
-                matches!(left, DfdlValue::Float(_)) || matches!(right, DfdlValue::Float(_));
-            let has_double =
-                matches!(left, DfdlValue::Double(_)) || matches!(right, DfdlValue::Double(_));
-            if has_float && !has_double {
-                // Promote integer/`Decimal` partner directly to `f32` to avoid `f64 -> f32` double-rounding.
-                let a = value_to_f32(left);
-                let b = value_to_f32(right);
-                // Per IEEE 754 / XPath 2.0, `NaN eq x` is always `false`.
-                if a.is_nan() || b.is_nan() {
-                    Ok(false)
-                } else {
-                    Ok(a == b)
-                }
-            } else {
-                // Promote both operands to `f64` when `Double` is present (or fallback).
-                let a = value_to_f64(left);
-                let b = value_to_f64(right);
-                // Per IEEE 754 / XPath 2.0, `NaN eq x` is always `false` while `+0.0 == -0.0`.
-                if a.is_nan() || b.is_nan() {
-                    Ok(false)
-                } else {
-                    Ok(a == b)
-                }
-            }
-        }
-        // Reject incompatible types (e.g., `String` vs `Long` or `Date` vs `Time`).
-        _ => Err(DFDLError::new_static(
-            DFDLErrorKind::TypeError,
-            "Cannot compare incompatible types",
-        )),
-    }
+    Ok(compare_values(left, right)? == Some(core::cmp::Ordering::Equal))
 }
 
 /// Converts a numeric `DfdlValue` directly to IEEE 754 `f32` without intermediate `f64`

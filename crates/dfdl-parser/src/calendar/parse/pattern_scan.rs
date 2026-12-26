@@ -130,7 +130,7 @@ pub(crate) fn parse_calendar_with_pattern_opts(
     opts: CalendarParseOpts<'_>,
 ) -> Option<String> {
     // Lenient compilation skips schema-time `simple_type` checks so tests can exercise arbitrary tokens.
-    let compiled = CompiledCalendarPattern::parse_lenient(pattern);
+    let compiled = dfdl_kernel::shared::calendar::parse_calendar_pattern_lenient(pattern);
     parse_calendar_with_compiled_opts(
         text,
         &compiled,

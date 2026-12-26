@@ -1390,7 +1390,7 @@ fn test_wave_pu47_domain6_unparser() {
 #[test]
 fn test_unparse_document_layers_and_nils() {
     // Register test layer implementations (`twoByteSwap`, `stlOk1`, etc.).
-    dfdl_core::kernel::layer::init_test_layers();
+    dfdl_layers::init();
     // 1. TwoByteSwap layer
     // Build `root -> seq(layer="twoByteSwap") -> body(4-byte text)`.
     let mut b1 = dfdl_hir::builder::SchemaBuilder::new();
@@ -2121,7 +2121,7 @@ fn test_unparse_binary_bcd_time_precompiled_and_fallback_patterns() {
 
     // 1. Precompiled valid BCD xs:time pattern ("hhmmss")
     // Precompile `"hhmmss"` and verify `01:02:03` unparses to `[0x01, 0x02, 0x03]`.
-    let compiled_ok = CompiledCalendarPattern::compile("hhmmss", None).unwrap();
+    let compiled_ok = dfdl_kernel::shared::calendar::compile_calendar_pattern("hhmmss", None).unwrap();
     let sch_pre = make_bcd_time_schema("hhmmss", Some(compiled_ok));
     // Construct shared `xs:time` infoset document `"01:02:03"`.
     let doc_ok = InfosetDocument::with_root(InfosetElement::simple(
@@ -2145,7 +2145,7 @@ fn test_unparse_binary_bcd_time_precompiled_and_fallback_patterns() {
 
     // 3. Precompiled pattern invalid for xs:time ("yyyyHH" contains date symbol 'y') -> SchemaDefinition error
     // `xs:time` forbids year symbol `'y'` even when precompiled pattern succeeded syntactically.
-    let compiled_bad_type = CompiledCalendarPattern::compile("yyyyHH", None).unwrap();
+    let compiled_bad_type = dfdl_kernel::shared::calendar::compile_calendar_pattern("yyyyHH", None).unwrap();
     // Attach the compiled date+time pattern to an `xs:time` element.
     let sch_bad_pre = make_bcd_time_schema("yyyyHH", Some(compiled_bad_type));
     // Unparsing must reject date-field symbol `'y'` on `xs:time` with `SchemaDefinition`.
@@ -2154,7 +2154,7 @@ fn test_unparse_binary_bcd_time_precompiled_and_fallback_patterns() {
 
     // 4. Precompiled pattern with non-digit literal token ("hh-mm-ss") -> SchemaDefinition error
     // BCD calendars cannot encode ASCII separator characters such as `'-'`.
-    let compiled_lit = CompiledCalendarPattern::compile("hh-mm-ss", None).unwrap();
+    let compiled_lit = dfdl_kernel::shared::calendar::compile_calendar_pattern("hh-mm-ss", None).unwrap();
     // Attach the compiled literal-containing pattern to the BCD `xs:time` schema.
     let sch_lit_pre = make_bcd_time_schema("hh-mm-ss", Some(compiled_lit));
     // Non-digit literal tokens inside BCD patterns must raise `SchemaDefinition`.

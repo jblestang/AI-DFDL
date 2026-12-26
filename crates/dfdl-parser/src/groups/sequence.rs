@@ -1167,7 +1167,8 @@ impl<'a> ParserEngine<'a> {
                             return Err(DFDLError::new_static(
                                 DFDLErrorKind::Parse,
                                 "Delimiter mismatch: in-scope terminator matches longer than separator",
-                            ));
+                            )
+                            .with_processing_kind(dfdl_core::ProcessingKind::DelimiterMismatch));
                         }
                         // Render `%SP;` as a literal space in user-facing diagnostic text.
                         let disp_sep = if sep == "%SP;" { " " } else { sep };
@@ -1178,6 +1179,7 @@ impl<'a> ParserEngine<'a> {
                                 disp_sep, sep
                             ),
                         )
+                        .with_processing_kind(dfdl_core::ProcessingKind::SeparatorMismatch)
                         .with_schema_context());
                     } else {
                         // Suppressed separator: roll back any MTA skip before speculatively parsing the member.
@@ -1249,6 +1251,7 @@ impl<'a> ParserEngine<'a> {
                     disp_sep, sep_str
                 ),
             )
+            .with_processing_kind(dfdl_core::ProcessingKind::SeparatorMismatch)
             .with_schema_context());
         }
 
@@ -1327,6 +1330,9 @@ impl<'a> ParserEngine<'a> {
                                 return Err(DFDLError::new_static(
                                     DFDLErrorKind::Parse,
                                     "Delimiter mismatch: in-scope terminator matches longer than separator",
+                                )
+                                .with_processing_kind(
+                                    dfdl_core::ProcessingKind::DelimiterMismatch,
                                 ));
                             }
                         }

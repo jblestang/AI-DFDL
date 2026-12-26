@@ -297,6 +297,44 @@ impl SemanticSchema {
         self.escape_schemes.get(id.0 as usize)
     }
 
+    /// Resolves pre-decoded static escape characters aligned with [`Self::escape_scheme`].
+    #[inline]
+    #[must_use]
+    pub fn escape_scheme_decoded(
+        &self,
+        id: EscapeSchemeId,
+    ) -> Option<crate::common::DecodedEscapeChars> {
+        self.aux_pools
+            .as_deref()
+            .and_then(|p| p.escape_scheme_decoded.get(id.0 as usize).copied())
+    }
+
+    /// Returns the precomputed static SDE message for `(id, slot)`, if any.
+    #[inline]
+    #[must_use]
+    pub fn static_term_sde(&self, id: NodeId, slot: super::StaticSdeSlot) -> Option<&str> {
+        let sdes = &self.aux_pools.as_deref()?.static_term_sdes;
+        let idx = sdes
+            .binary_search_by_key(&(id, slot), |(nid, s, _)| (*nid, *s))
+            .ok()?;
+        sdes.get(idx).map(|(_, _, msg)| msg.as_ref())
+    }
+
+    /// Installs sorted sparse precomputed static SDEs on `self`'s cold auxiliary pools.
+    pub fn set_static_term_sdes(
+        &mut self,
+        mut sdes: Vec<(NodeId, super::StaticSdeSlot, alloc::boxed::Box<str>)>,
+    ) {
+        if sdes.is_empty() {
+            return;
+        }
+        sdes.sort_by_key(|(nid, slot, _)| (*nid, *slot));
+        let pools = self
+            .aux_pools
+            .get_or_insert_with(|| alloc::boxed::Box::new(super::SemanticAuxPools::default()));
+        pools.static_term_sdes = sdes.into_boxed_slice();
+    }
+
     /// Returns the lowered [`CompiledEscapeScheme`] bound to term `id`, if any.
     ///
     /// # Arguments
@@ -584,6 +622,58 @@ impl SemanticSchema {
             byte_pos,
             out,
         )
+    }
+
+    /// Runs facet, `stringAsXml`, and `@fixed` validation checks governed by `vplan` and
+    /// accumulates overflow counts into `dropped`.
+    ///
+    /// Shared by parser and unparser runtime paths so diagnostic ordering and overflow
+    /// accounting stay identical.
+    ///
+    /// # Normative References
+    ///
+    /// - [DFDL 1.0 §9.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570121) (Validation)
+    #[allow(clippy::too_many_arguments)]
+    pub fn validate_term_with_plan(
+        &self,
+        term: &SemanticTerm,
+        vplan: &crate::semantic::CompiledValidationPlan,
+        val: &dfdl_infoset::DfdlValue,
+        elem_name: &dfdl_types::types::QName,
+        byte_pos: Option<usize>,
+        require_no_rep_type: bool,
+        out: &mut Vec<DFDLError>,
+        dropped: &mut usize,
+    ) -> dfdl_types::error::DFDLResult<()> {
+        let rep_ok = !require_no_rep_type || !vplan.has_rep_type_mapping;
+        let check_facets = rep_ok && (vplan.has_facet_constraints || vplan.string_as_xml);
+        if check_facets {
+            let d = self.push_facet_validation_errors(term, val, elem_name, byte_pos, out)?;
+            *dropped = dropped.saturating_add(d);
+        }
+        if vplan.has_fixed_constraint {
+            if let Some(st) = term.simple_type() {
+                if !self
+                    .push_fixed_value_validation_error(term, val, st, elem_name, byte_pos, out)
+                {
+                    *dropped = dropped.saturating_add(1);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Returns `true` when `vplan` requires materializing a `DfdlValue` to check facets,
+    /// `stringAsXml`, or `@fixed`.
+    #[inline]
+    #[must_use]
+    pub const fn plan_needs_scalar_validation(
+        vplan: &crate::semantic::CompiledValidationPlan,
+        require_no_rep_type: bool,
+    ) -> bool {
+        let rep_ok = !require_no_rep_type || !vplan.has_rep_type_mapping;
+        (rep_ok && (vplan.has_facet_constraints || vplan.string_as_xml))
+            || vplan.has_fixed_constraint
     }
 
     /// Validates `val` against lowered `xs:element/@fixed` and pushes a `Validation` error

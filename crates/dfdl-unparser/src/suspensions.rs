@@ -714,250 +714,48 @@ impl<'a> UnparserEngine<'a> {
         term: &SemanticTerm,
         allow_idempotent_read: bool,
     ) -> DFDLResult<()> {
-        // Fast path: skip plan lookup when the term carries no `setVariable` annotations.
-        if !term.stmt_flags.has_set_variables() {
-            return Ok(());
-        }
-        let Some(set_vars) = self
-            .schema
-            .statement_plan(term.id)
-            .and_then(|sp| sp.set_vars.as_deref())
-        else {
-            return Ok(());
-        };
-        if set_vars.is_empty() {
-            return Ok(());
-        }
         let schema = self.schema;
-        for stmt in set_vars {
-            let slot_opt = stmt.slot();
-            let vmap = self.variable_map();
-            // Prefer O(1) slot lookup; fall back to QName lookup when slots are unpopulated.
-            let var_opt = slot_opt
-                .and_then(|slot| vmap.get_var_by_slot(slot))
-                .or_else(|| {
-                    vmap.find_var_index_by_qname(&stmt.var_name)
-                        .and_then(|v_idx| vmap.variables.get(v_idx))
-                });
-            let is_parse_only = var_opt.is_some_and(|var| {
-                var.direction == dfdl_core::expr::variables::VariableDirection::ParseOnly
-            });
-            // Ignore `parse` direction variables during unparsing.
-            if is_parse_only {
-                continue;
-            }
-            // Evaluate the compiled DFDL expression when present; otherwise use the literal text.
-            let ast_opt = stmt
-                .expr_id()
-                .and_then(|eid| schema.expr_entry(eid))
-                .and_then(|e| e.ast.as_ref());
-            let evaluated = if let Some(ast) = ast_opt {
-                let mut ctx = self.try_make_expr_context_opt(ast.needs_full_current_path())?;
-                dfdl_expression::eval_expr(ast, &mut ctx)?
-            } else {
-                DfdlValue::String(
-                    stmt.literal_value()
-                        .map(alloc::string::String::from)
-                        .unwrap_or_default(),
-                )
-            };
-            // Post-OVC hook: skip if the variable is already `Read` with an identical coerced value.
-            if allow_idempotent_read {
-                let vmap = self.variable_map();
-                let var_opt = slot_opt
-                    .and_then(|slot| vmap.get_var_by_slot(slot))
-                    .or_else(|| {
-                        vmap.find_var_index_by_qname(&stmt.var_name)
-                            .and_then(|var_idx| vmap.variables.get(var_idx))
-                    });
-                if let Some(var) = var_opt {
-                    if var.state.get() == dfdl_core::expr::variables::VariableState::Read {
-                        let coerced = var
-                            .var_type
-                            .coerce_value(&evaluated)
-                            .unwrap_or_else(|| evaluated.clone());
-                        if var.current_value.as_ref() == Some(&coerced) {
-                            continue;
-                        }
-                    }
-                }
-            }
-            // Commit via pre-resolved slot when available, enforcing DFDL type and state rules.
-            if let Some(slot) = slot_opt {
-                self.variable_map_mut()
-                    .set_variable_validated_slot(slot, evaluated, false)?;
-            } else {
-                self.variable_map_mut()
-                    .set_variable_validated(&stmt.var_name, evaluated, false)?;
-            }
-        }
-        Ok(())
+        dfdl_kernel::shared::variables::execute_set_variables(
+            schema,
+            term,
+            dfdl_core::expr::variables::VariableDirection::ParseOnly,
+            false,
+            allow_idempotent_read,
+            self,
+        )
     }
 
     /// Executes `dfdl:newVariableInstance` statements attached to `term`, rolling back
     /// already-pushed instances in reverse order if a later instance fails.
-    ///
-    /// Variables with `VariableDirection::ParseOnly` are skipped. When `defaultValue` is
-    /// omitted, the instance starts in `Undefined` state so downstream `dfdl:setVariable`
-    /// statements (or suspended expressions) can populate it once within scope.
-    ///
-    /// # Arguments
-    ///
-    /// * `term` - Schema term whose scoped variable instances are entering scope.
-    ///
-    /// # Errors
-    ///
-    /// Propagates expression evaluation or variable-stack errors after rolling back any
-    /// instances pushed earlier in the same `term` annotation block.
     ///
     /// # Normative References
     ///
     /// - [DFDL 1.0 §7.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570090)
     /// - [DFDL 1.0 §9.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570131)
     pub(crate) fn execute_new_variable_instances(&mut self, term: &SemanticTerm) -> DFDLResult<()> {
-        // Fast path: skip plan lookup if `term` declares no `newVariableInstance` statements.
-        if !term.stmt_flags.has_new_variable_instances() {
-            return Ok(());
-        }
-        let Some(nvi_vars) = self
-            .schema
-            .statement_plan(term.id)
-            .and_then(|sp| sp.nvi_vars.as_deref())
-        else {
-            return Ok(());
-        };
-        if nvi_vars.is_empty() {
-            return Ok(());
-        }
         let schema = self.schema;
-        for (idx, stmt) in nvi_vars.iter().enumerate() {
-            let slot_opt = stmt.slot();
-            let vmap = self.variable_map();
-            let is_parse_only = slot_opt
-                .and_then(|slot| vmap.get_var_by_slot(slot))
-                .or_else(|| {
-                    vmap.find_var_index_by_qname(&stmt.var_name)
-                        .and_then(|v_idx| vmap.variables.get(v_idx))
-                })
-                .is_some_and(|var| {
-                    var.direction == dfdl_core::expr::variables::VariableDirection::ParseOnly
-                });
-            // Skip `ParseOnly` variables so `pop_new_variable_instances_up_to` matches symmetrically.
-            if is_parse_only {
-                continue;
-            }
-            let ast_opt = stmt
-                .expr_id()
-                .and_then(|eid| schema.expr_entry(eid))
-                .and_then(|e| e.ast.as_ref());
-            let eval_res = if let Some(ast) = ast_opt {
-                let mut ctx = self.try_make_expr_context_opt(ast.needs_full_current_path())?;
-                dfdl_expression::eval_expr(ast, &mut ctx).map(Some)
-            } else {
-                // Without defaultValue, initialize in Undefined state (§7.8); downstream
-                // suspensions resolve any forward dfdl:setVariable cleanly.
-                Ok(stmt
-                    .literal_value()
-                    .map(|raw_str| DfdlValue::String(String::from(raw_str))))
-            };
-            let evaluated = match eval_res {
-                Ok(val) => val,
-                Err(e) => {
-                    // Roll back only the `0..idx` instances pushed prior to this failure.
-                    self.pop_new_variable_instances_up_to(term, idx);
-                    return Err(e);
-                }
-            };
-            let nvi_res = if let Some(slot) = slot_opt {
-                self.variable_map_mut()
-                    .new_variable_instance_slot(slot, evaluated)
-            } else {
-                self.variable_map_mut()
-                    .new_variable_instance(&stmt.var_name, evaluated)
-            };
-            if let Err(e) = nvi_res {
-                // Keep variable stacks balanced if pushing the new instance itself fails.
-                self.pop_new_variable_instances_up_to(term, idx);
-                return Err(e);
-            }
-        }
-        Ok(())
-    }
-
-    /// Pops the first `limit` `dfdl:newVariableInstance` bindings attached to `term` in reverse order.
-    ///
-    /// Reverse iteration guarantees LIFO unwinding even when the same variable is shadowed
-    /// multiple times on `term`, while skipping `ParseOnly` bindings that were never pushed.
-    ///
-    /// # Arguments
-    ///
-    /// * `term` - Schema term whose variable instances are being unwound.
-    /// * `limit` - Exclusive upper index in `statement_plan(term.id).nvi_vars` to pop.
-    fn pop_new_variable_instances_up_to(&mut self, term: &SemanticTerm, limit: usize) {
-        if !term.stmt_flags.has_new_variable_instances() {
-            return;
-        }
-        let Some(nvi_vars) = self
-            .schema
-            .statement_plan(term.id)
-            .and_then(|sp| sp.nvi_vars.as_deref())
-        else {
-            return;
-        };
-        // Clamp `limit` safely against the actual slice length.
-        let count = limit.min(nvi_vars.len());
-        if count == 0 {
-            return;
-        }
-        let slice = dfdl_core::util::get_slice_checked(nvi_vars, 0, count).unwrap_or(&[]);
-        // Pop in reverse declaration order to preserve LIFO stack discipline.
-        for stmt in slice.iter().rev() {
-            let vmap = self.variable_map();
-            let is_parse_only = stmt
-                .slot()
-                .and_then(|slot| vmap.get_var_by_slot(slot))
-                .or_else(|| {
-                    vmap.find_var_index_by_qname(&stmt.var_name)
-                        .and_then(|v_idx| vmap.variables.get(v_idx))
-                })
-                .is_some_and(|var| {
-                    var.direction == dfdl_core::expr::variables::VariableDirection::ParseOnly
-                });
-            if is_parse_only {
-                continue;
-            }
-            if let Some(slot) = stmt.slot() {
-                self.variable_map_mut().pop_variable_instance_slot(slot);
-            } else {
-                self.variable_map_mut()
-                    .pop_variable_instance(&stmt.var_name);
-            }
-        }
+        dfdl_kernel::shared::variables::execute_new_variable_instances(
+            schema,
+            term,
+            dfdl_core::expr::variables::VariableDirection::ParseOnly,
+            self,
+        )
     }
 
     /// Pops all `dfdl:newVariableInstance` statements attached to `term` on scope exit.
-    ///
-    /// # Arguments
-    ///
-    /// * `term` - Schema term leaving scope.
     ///
     /// # Normative References
     ///
     /// - [DFDL 1.0 §7.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570090)
     #[inline]
     pub(crate) fn pop_new_variable_instances(&mut self, term: &SemanticTerm) {
-        if !term.stmt_flags.has_new_variable_instances() {
-            return;
-        }
-        let len = self
-            .schema
-            .statement_plan(term.id)
-            .and_then(|sp| sp.nvi_vars.as_deref())
-            .map_or(0, |v| v.len());
-        if len == 0 {
-            return;
-        }
-        self.pop_new_variable_instances_up_to(term, len);
+        let schema = self.schema;
+        dfdl_kernel::shared::variables::pop_new_variable_instances(
+            schema,
+            term,
+            dfdl_core::expr::variables::VariableDirection::ParseOnly,
+            self,
+        );
     }
 
     /// Evaluates a raw property string that may contain a `{ ... }` expression, propagating errors.
@@ -1017,6 +815,28 @@ impl<'a> UnparserEngine<'a> {
                 dfdl_core::expr::PropertySyntax::unterminated_error(unterminated),
             ),
         }
+    }
+}
+
+impl dfdl_kernel::shared::variables::VariableStmtHost for UnparserEngine<'_> {
+    #[inline]
+    fn variable_map(&self) -> &dfdl_core::expr::variables::VariableMap {
+        UnparserEngine::variable_map(self)
+    }
+
+    #[inline]
+    fn variable_map_mut(&mut self) -> &mut dfdl_core::expr::variables::VariableMap {
+        UnparserEngine::variable_map_mut(self)
+    }
+
+    fn eval_stmt_ast(
+        &mut self,
+        ast: &dfdl_core::expr::ExprAst,
+        _source_line: Option<usize>,
+        _stmt_kind: &'static str,
+    ) -> DFDLResult<DfdlValue> {
+        let mut ctx = self.try_make_expr_context_opt(ast.needs_full_current_path())?;
+        dfdl_expression::eval_expr(ast, &mut ctx)
     }
 }
 

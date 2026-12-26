@@ -355,26 +355,12 @@ impl<'a> ParserEngine<'a> {
         // Enforce XSD `maxInclusive` and `minInclusive` facets BEFORE `adjust_prefix_includes_length`,
         // because schema facets constrain the prefix simpleType's own encoded value rather than the
         // adjusted payload length. Compare in `i128` so `usize` values above `i64::MAX` compare safely.
-        if let Some(max) = desc.max_inclusive {
-            if (len as i128) > i128::from(max) {
-                // Fall back to `"element"` when no explicit element name was supplied.
-                let name = elem_name.unwrap_or("element");
-                let msg = alloc::format!(
-                    "Parse Error: failed check {name} ({len}) facet maxInclusive ({max})"
-                );
-                return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
-            }
-        }
-        if let Some(min) = desc.min_inclusive {
-            if (len as i128) < i128::from(min) {
-                // Same `i128` widening guarantees lossless comparison for all `usize` and `i64` values.
-                let name = elem_name.unwrap_or("element");
-                let msg = alloc::format!(
-                    "Parse Error: failed check {name} ({len}) facet minInclusive ({min})"
-                );
-                return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
-            }
-        }
+        dfdl_kernel::shared::framing::check_prefix_length_facets(
+            len as i128,
+            desc,
+            elem_name.unwrap_or("element"),
+            DFDLErrorKind::Parse,
+        )?;
 
         // Aggregate bits and characters consumed across the nested chain and this outer level.
         // `saturating_sub` and `saturating_add` guard bit accounting against arithmetic overflow.
@@ -674,12 +660,15 @@ impl<'a> ParserEngine<'a> {
         let radix = desc.text_standard_base.unwrap_or(10);
         let parsed_v: Option<i64> = if radix == 10 {
             if let Some(ref pat) = desc.text_number_pattern {
+                let compiled_pat = term
+                    .extended_framing(self.schema)
+                    .and_then(|e| e.prefix_compiled_number_pattern.as_deref());
                 // Attempt strict ICU/DFDL pattern parsing using the prefix type's own separators.
                 let strict_v = crate::numbers::parse_strict_int_i64_with_exp(
                     trimmed,
                     &crate::numbers::StrictIntParseOpts {
                         pattern: Some(pat.as_str()),
-                        compiled_pattern: None,
+                        compiled_pattern: compiled_pat,
                         decimal_sep: dec_sep,
                         grouping_sep: grp_sep,
                         pad_char: None,
@@ -697,7 +686,7 @@ impl<'a> ParserEngine<'a> {
                         trimmed,
                         &crate::numbers::NormalizeTextNumberOpts {
                             pattern: Some(pat.as_str()),
-                            compiled_pattern: None,
+                            compiled_pattern: compiled_pat,
                             decimal_sep: dec_sep,
                             grouping_sep: grp_sep,
                             pad_char: None,
@@ -825,15 +814,32 @@ impl<'a> ParserEngine<'a> {
                 // Packed decimal requires at least 8 bits (1 digit nibble + 1 sign nibble);
                 // odd nibble widths zero-pad the high nibble of byte 0.
                 let bytes = self.read_exact_prefix_nibble_bytes(bits, 8, 0x00)?;
-                // Prefer packed sign codes declared on the prefix type; fall back to the parent term's
-                // `binaryPackedSignCodes` (defaulting to standard `"C D F F"` inside the decoder).
-                let v = dfdl_core::util::decode_packed_decimal_with_signs(
-                    &bytes,
-                    desc.binary_packed_sign_codes.as_deref().or_else(|| {
-                        term.binary_format(self.schema)
+                // Prefer packed sign codes declared on the prefix type; otherwise use the
+                // parent term's pre-parsed SIR sign codes (falling back to raw parsing only
+                // when an unparsed/invalid string exists).
+                let v = if desc.binary_packed_sign_codes.is_some() {
+                    dfdl_core::util::decode_packed_decimal_with_signs(
+                        &bytes,
+                        desc.binary_packed_sign_codes.as_deref(),
+                    )?
+                } else {
+                    let bf = term.binary_format(self.schema);
+                    if bf.is_some_and(|b| b.parsed_packed_sign_codes.is_some())
+                        || bf
                             .and_then(|b| b.binary_packed_sign_codes.as_deref())
-                    }),
-                )?;
+                            .is_none()
+                    {
+                        dfdl_core::util::decode_packed_decimal_with_parsed_signs(
+                            &bytes,
+                            bf.and_then(|b| b.parsed_packed_sign_codes),
+                        )?
+                    } else {
+                        dfdl_core::util::decode_packed_decimal_with_signs(
+                            &bytes,
+                            bf.and_then(|b| b.binary_packed_sign_codes.as_deref()),
+                        )?
+                    }
+                };
                 // Negative packed decimal prefix length violates DFDL §12.3.4 -> runtime SDE.
                 if v < 0 {
                     let msg = alloc::format!(
@@ -869,7 +875,8 @@ impl<'a> ParserEngine<'a> {
                                 "Parse Error: Invalid BCD nibble in prefix length byte 0x{:02X}",
                                 b
                             ),
-                        ));
+                        )
+                        .with_processing_kind(dfdl_core::ProcessingKind::InvalidPackedNibble));
                     }
                     // Accumulate two decimal digits per byte using saturating base-10 Horner steps.
                     acc = acc
@@ -1079,75 +1086,21 @@ fn adjust_prefix_includes_length(
     total_consumed_bits: usize,
     total_consumed_chars: Option<usize>,
 ) -> DFDLResult<usize> {
-    // Convert total prefix consumption into `parent_units` so it can be subtracted from `len`.
-    let prefix_units = match parent_units {
-        // Bit-measured parents subtract the exact consumed bit count directly.
-        LengthUnits::Bits => total_consumed_bits,
-        LengthUnits::Bytes => {
-            // Byte-measured parents require the total consumed prefix width to be octet-aligned;
-            // report `desc.name` in the SDE so schema authors can locate the misaligned prefix type.
-            if !total_consumed_bits.is_multiple_of(8) {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
-                    &alloc::format!(
-                        "Schema Definition Error: dfdl:prefixIncludesPrefixLength=\"yes\" requires prefix length ({} bits) to be a multiple of 8 bits for dfdl:lengthUnits=\"bytes\" (prefixLengthType '{}')",
-                        total_consumed_bits, desc.name
-                    ),
-                ));
-            }
-            // Exact integer division because divisibility by 8 was just verified.
-            total_consumed_bits / 8
-        }
-        LengthUnits::Characters => {
-            // Variable-width UTF-8 and variable UTF-16 prefer exact counted characters when available.
-            let parent_is_var_chars = parent_encoding.is_variable_width()
-                || (parent_encoding.is_utf16() && utf16_width == Utf16Width::Variable);
-            if parent_is_var_chars {
-                if let Some(ch_count) = total_consumed_chars {
-                    // Exact decoded character count is available (e.g., UTF-8/UTF-16 text prefix
-                    // sharing the parent's encoding): subtract characters directly.
-                    ch_count
-                } else {
-                    // Fallback when prefix encoding differed from parent encoding (or binary prefix):
-                    // require `total_consumed_bits` to be a multiple of the nominal character width `cb`.
-                    let cb = dfdl_core::encoding::encoding_char_width_bits(parent_encoding);
-                    if cb == 0 || !total_consumed_bits.is_multiple_of(cb) {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::SchemaDefinition,
-                            &alloc::format!(
-                                "Schema Definition Error: dfdl:prefixIncludesPrefixLength=\"yes\" requires prefix length ({} bits) to be a multiple of character width ({} bits) for dfdl:lengthUnits=\"characters\" (prefixLengthType '{}')",
-                                total_consumed_bits, cb, desc.name
-                            ),
-                        ));
-                    }
-                    total_consumed_bits.checked_div(cb).unwrap_or(0)
-                }
-            } else {
-                // Fixed-width encodings require `total_consumed_bits` to be an exact multiple of `cb`
-                // (also guarding against `cb == 0` for non-character-width encodings).
-                let cb = dfdl_core::encoding::encoding_char_width_bits(parent_encoding);
-                if cb == 0 || !total_consumed_bits.is_multiple_of(cb) {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
-                        &alloc::format!(
-                            "Schema Definition Error: dfdl:prefixIncludesPrefixLength=\"yes\" requires prefix length ({} bits) to be a multiple of character width ({} bits) for dfdl:lengthUnits=\"characters\" (prefixLengthType '{}')",
-                            total_consumed_bits, cb, desc.name
-                        ),
-                    ));
-                }
-                total_consumed_bits.checked_div(cb).unwrap_or(0)
-            }
-        }
-    };
+    let prefix_units = dfdl_kernel::shared::framing::prefix_bits_to_parent_units(
+        total_consumed_bits,
+        parent_units,
+        parent_encoding,
+        utf16_width,
+        &desc.name,
+        total_consumed_chars,
+    )?;
     // Subtracting a prefix larger than the encoded total length yields a negative payload -> Parse (Processing Error).
     if len < prefix_units {
-        // Compute signed difference via `i64` for diagnostic clarity without wraparound.
         let diff = (len as i64).saturating_sub(prefix_units as i64);
         let msg = alloc::format!(
             "Parse Error: Prefixed length result ({len}) after dfdl:prefixIncludesPrefixLength adjustment is negative ({diff}), must be non-negative"
         );
         return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
     }
-    // Safe: `len >= prefix_units` was just verified above, so `saturating_sub` equals exact `len - prefix_units`.
     Ok(len.saturating_sub(prefix_units))
 }

@@ -481,12 +481,18 @@ pub(super) fn diagnose_invalid_pattern(pat: &str, is_zoned: bool) -> DFDLError {
             return DFDLError::new_static(
                 DFDLErrorKind::SchemaDefinition,
                 "Schema Definition Error: Invalid textNumberPattern: A positive part is required in the pattern; zoned textNumberPattern must contain only digits 0-9",
-            );
+            )
+            .with_sde_kind(dfdl_core::SdeKind::InvalidZonedProperty);
         }
         return DFDLError::new_static(
             DFDLErrorKind::SchemaDefinition,
             "Schema Definition Error: Invalid textNumberPattern: A positive part is required in the pattern",
-        );
+        )
+        .with_sde_kind(if is_zoned {
+            dfdl_core::SdeKind::InvalidZonedProperty
+        } else {
+            dfdl_core::SdeKind::InvalidNumberPattern
+        });
     }
 
     let diag_subs = tokenize_diag(pat);
@@ -591,7 +597,8 @@ pub(super) fn diagnose_invalid_pattern(pat: &str, is_zoned: bool) -> DFDLError {
         return DFDLError::new(
             DFDLErrorKind::SchemaDefinition,
             &alloc::format!("Schema Definition Error: Invalid textNumberPattern: Cannot have grouping separator in scientific notation '{}'", pat),
-        );
+        )
+        .with_sde_kind(dfdl_core::SdeKind::InvalidNumberPattern);
     }
 
     // Inspect the positive subpattern body to pinpoint structural digit/marker errors.

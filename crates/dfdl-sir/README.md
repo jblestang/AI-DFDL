@@ -18,7 +18,7 @@ Compiled DFDL 1.0 Semantic Intermediate Representation (SIR), plan pools, capabi
 ## Features & Dependencies
 
 - **Features:** `default = []`, `std`, `test-helpers = ["std", "dfdl-core/test-helpers"]`.
-- **Dependencies:** `dfdl-core`, `dfdl-infoset`, `dfdl-io`, `dfdl-types`, `pest`, `pest_derive` (all with `default-features = false`).
+- **Dependencies:** `dfdl-core`, `dfdl-infoset`, `dfdl-io`, `dfdl-types` (all with `default-features = false`).
 
 ## Usage / Commands
 

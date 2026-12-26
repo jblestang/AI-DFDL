@@ -307,29 +307,30 @@ pub struct PortableValidator {
 /// borrow `plan`/`config` immutably while mutating runtime state and performing transactional
 /// checkpoint/rollback on `TaggedChoice` branches.
 #[derive(Debug, Clone)]
-struct ValidatorRuntime {
+pub(crate) struct ValidatorRuntime {
     /// Dense slot store retaining prior scalar values referenced by `choiceDispatchKey`.
-    values: IndexedValueStore,
+    pub(crate) values: IndexedValueStore,
     /// Bounded diagnostic buffer populated up to `ValidatorConfig::max_issues`.
-    issues: Vec<ValidationIssue>,
+    pub(crate) issues: Vec<ValidationIssue>,
     /// Count of diagnostic issues omitted after `issues` reached `max_issues`.
-    issues_dropped: usize,
+    pub(crate) issues_dropped: usize,
     /// Total count of `ValidationSeverity::Error` issues observed, including dropped ones.
-    error_issue_count: usize,
+    pub(crate) error_issue_count: usize,
 }
 
 impl ValidatorRuntime {
     /// Clears all per-message state while preserving preallocated `values` and `issues` capacity.
     ///
-    /// Must be called at the start of every `PortableValidator::validate` invocation so slot
-    /// values, diagnostics, dropped-issue counters, and error counts from earlier messages
-    /// cannot leak into subsequent validations.
-    fn reset(&mut self) {
-        // Reset slot entries and undo journal without deallocating backing storage.
-        self.values.reset();
-        // Clear retained diagnostics while keeping the `Vec` buffer capacity intact.
-        self.issues.clear();
-        // Reset overflow and error counters for the incoming message.
+    /// Skips `values.reset()` when `has_slots == false` and skips `issues.clear()` when empty
+    /// to eliminate unnecessary zeroing on clean exact-length telemetry streams.
+    #[inline]
+    pub(crate) fn reset_fast(&mut self, has_slots: bool) {
+        if has_slots {
+            self.values.reset();
+        }
+        if !self.issues.is_empty() {
+            self.issues.clear();
+        }
         self.issues_dropped = 0;
         self.error_issue_count = 0;
     }
@@ -342,7 +343,7 @@ impl ValidatorRuntime {
     /// - `kind`: Classification of the XSD check (`FixedValue` or `Facet`).
     /// - `severity`: Configured diagnostic severity from `ValidatorConfig`.
     /// - `byte_pos`: Optional 0-based byte offset (`abs_start / 8`) of the field.
-    fn push_issue(
+    pub(crate) fn push_issue(
         &mut self,
         max_issues: usize,
         term_id: NodeId,
@@ -435,8 +436,64 @@ impl PortableValidator {
     /// # Normative References
     /// - [DFDL 1.0 §7](https://daffodil.apache.org/docs/dfdl/#_Toc62570076) — Errors and Validation
     pub fn validate(&mut self, input: &[u8]) -> ValidationOutcome {
+        // Fast exact-length bytecode VM path for choice-free byte-aligned layouts.
+        let bc = self.plan.bytecode();
+        if let Some(exact_bytes) = bc.exact_bytes {
+            if input.len() < exact_bytes {
+                // Delegate short payloads coldly to `exec_ops` so `Truncated` pinpoints the
+                // exact first failing element and bit offset.
+                return self.validate_fallback_exec_ops(input);
+            }
+            let Some(exact_slice) = input.get(..exact_bytes) else {
+                return self.validate_fallback_exec_ops(input);
+            };
+            self.runtime.reset_fast(self.plan.slot_count() > 0);
+            if let Err(pf) = crate::bytecode_vm::exec_bytecode_exact(
+                bc,
+                &self.plan,
+                &self.config,
+                &mut self.runtime,
+                exact_slice,
+            ) {
+                return ValidationOutcome {
+                    is_valid: false,
+                    consumed_bits: 0,
+                    processing_error: Some(pf),
+                    issues_count: self.runtime.issues.len(),
+                    issues_dropped: self.runtime.issues_dropped,
+                };
+            }
+            let consumed_bits = exact_bytes.saturating_mul(8);
+            if !self.config.allow_trailing_data && input.len() > exact_bytes {
+                return ValidationOutcome {
+                    is_valid: false,
+                    consumed_bits,
+                    processing_error: Some(ProcessingFailure {
+                        term_id: self.plan.root_term_id(),
+                        bit_offset: consumed_bits,
+                        kind: ProcessingFailureKind::LeftoverData,
+                    }),
+                    issues_count: self.runtime.issues.len(),
+                    issues_dropped: self.runtime.issues_dropped,
+                };
+            }
+            return ValidationOutcome {
+                is_valid: self.runtime.error_issue_count == 0,
+                consumed_bits,
+                processing_error: None,
+                issues_count: self.runtime.issues.len(),
+                issues_dropped: self.runtime.issues_dropped,
+            };
+        }
+        self.validate_fallback_exec_ops(input)
+    }
+
+    /// Reference `exec_ops` validator execution used for choice plans, sub-byte layouts,
+    /// and short-payload exact-field `Truncated` reporting.
+    #[inline(never)]
+    pub(crate) fn validate_fallback_exec_ops(&mut self, input: &[u8]) -> ValidationOutcome {
         // Clear retained slots, diagnostics, and counters from any prior message.
-        self.runtime.reset();
+        self.runtime.reset_fast(self.plan.slot_count() > 0);
 
         // Convert byte length to total available bits, saturating on hypothetical >usize::MAX/8 slices.
         let total_bits = input.len().saturating_mul(8);
@@ -539,7 +596,7 @@ impl PortableValidator {
 /// - [DFDL 1.0 §9.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570108) — Points of Uncertainty
 /// - [DFDL 1.0 §15.1.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570196) — Choice Dispatch Key
 /// - [DFDL 1.0 §16](https://daffodil.apache.org/docs/dfdl/#_Toc62570198) — Arrays and Optional Elements
-fn exec_ops(
+pub(crate) fn exec_ops(
     ops: &[ValidatorOp],
     config: &ValidatorConfig,
     rt: &mut ValidatorRuntime,
@@ -1169,7 +1226,7 @@ const fn map_slot_error_kind(err: SlotError) -> ProcessingFailureKind {
 }
 
 #[inline]
-fn write_retained_slot(
+pub(crate) fn write_retained_slot(
     rt: &mut ValidatorRuntime,
     term_id: NodeId,
     bit_offset: usize,
@@ -1242,7 +1299,7 @@ const fn check_i128_range(val: i128, r: ScalarRange) -> bool {
 /// # Normative References
 /// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/) — `minInclusive`, `maxInclusive`, `minExclusive`, `maxExclusive`
 #[inline]
-fn check_f64_range(val: f64, r: ScalarRange) -> bool {
+pub(crate) fn check_f64_range(val: f64, r: ScalarRange) -> bool {
     // Reject `NaN` explicitly because `<` and `>` comparisons with `NaN` return `false`.
     if val.is_nan() {
         return false;
@@ -1353,47 +1410,15 @@ fn read_bits_u64(
         return 0;
     }
     // Fast byte-aligned integer path for standard 8/16/32/64-bit loads.
-    // Falls through to the bit-by-bit path if `input` is unexpectedly shorter than the chunk.
     if bit_offset.is_multiple_of(8) && matches!(bit_len, 8 | 16 | 32 | 64) {
         let byte_idx = bit_offset / 8;
-        match bit_len {
-            // Single-byte read is endian-agnostic.
-            8 => return u64::from(input.get(byte_idx).copied().unwrap_or(0)),
-            16 => {
-                // Decode 2-byte aligned integer using target byte order.
-                if let Some(chunk) = byte_idx.checked_add(2).and_then(|e| input.get(byte_idx..e)) {
-                    if let Ok(arr) = <[u8; 2]>::try_from(chunk) {
-                        return u64::from(match byte_order {
-                            ByteOrder::BigEndian => u16::from_be_bytes(arr),
-                            ByteOrder::LittleEndian => u16::from_le_bytes(arr),
-                        });
-                    }
-                }
-            }
-            32 => {
-                // Decode 4-byte aligned integer using target byte order.
-                if let Some(chunk) = byte_idx.checked_add(4).and_then(|e| input.get(byte_idx..e)) {
-                    if let Ok(arr) = <[u8; 4]>::try_from(chunk) {
-                        return u64::from(match byte_order {
-                            ByteOrder::BigEndian => u32::from_be_bytes(arr),
-                            ByteOrder::LittleEndian => u32::from_le_bytes(arr),
-                        });
-                    }
-                }
-            }
-            64 => {
-                // Decode 8-byte aligned integer using target byte order.
-                if let Some(chunk) = byte_idx.checked_add(8).and_then(|e| input.get(byte_idx..e)) {
-                    if let Ok(arr) = <[u8; 8]>::try_from(chunk) {
-                        return match byte_order {
-                            ByteOrder::BigEndian => u64::from_be_bytes(arr),
-                            ByteOrder::LittleEndian => u64::from_le_bytes(arr),
-                        };
-                    }
-                }
-            }
-            // Required for exhaustiveness over `usize`; unreachable due to `matches!` guard above.
-            _ => {}
+        let byte_len = bit_len / 8;
+        if let Some(val) = byte_idx
+            .checked_add(byte_len)
+            .and_then(|end| input.get(byte_idx..end))
+            .and_then(|slice| dfdl_core::util::decode_aligned_raw_u64(slice, byte_order))
+        {
+            return val;
         }
     }
 

@@ -11,8 +11,8 @@
 //!   (`SchemaDefinition`, `ImplementationLimit`, `InternalInvariant`, `TypeError`)
 //!   from speculative Processing Errors (`Parse`, `Unparse`, `ExpressionError`)
 //!   that may trigger backtracking at Points of Uncertainty (`is_fatal()`).
-//! - `DFDLErrorCode` attaches machine-readable failure reasons without brittle
-//!   substring matching on diagnostic prose.
+//! - `DFDLErrorSubtype` attaches grouped Level-2 machine-readable failure reasons
+//!   without brittle substring matching on diagnostic prose.
 //! - `ErrorMessage` allows `const` zero-allocation static errors alongside
 //!   heap-allocated contextual messages.
 //! - Bitflags (`CTX_SCHEMA`, `CTX_POPULATE`, `CTX_ELEMENT`) ensure outer error
@@ -37,47 +37,196 @@ use core::fmt;
 
 use crate::types::SourceLocation;
 
-/// Typed semantic error code attached to a `DFDLError` so callers can match
-/// failure reasons structurally without brittle string scanning on diagnostic messages.
+/// Level-2 classification for Schema Definition Errors (compile-time and runtime SDEs).
 ///
-/// Represented as `u8` for compact storage inside diagnostic structs and fast
-/// equality matching in expression, schema-compiler, and codec error handlers.
+/// Fieldless `#[repr(u8)]` enum enabling zero-allocation `const` error construction
+/// and exact structural matching without brittle prose checks.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §3.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570048)
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
-pub enum DFDLErrorCode {
-    /// Target element or node does not exist in the Infoset document along the evaluated XPath/DFDL path.
-    MissingNode,
-    /// Element or variable currently has no value (for example, unpopulated forward dependency or unset variable).
-    NodeHasNoValue,
-    /// Complex element accessed where a simple scalar value is required by an expression or function.
-    NotSimpleValue,
-    /// 1-based array occurrence index in a DFDL path predicate is out of bounds for the element's occurrences.
-    ArrayIndexOutOfRange,
-    /// Circular dependency across Infoset elements, `dfdl:length` expressions, or DFDL variables.
+pub enum SdeKind {
+    /// A required DFDL property is missing or undefined on the schema component (§8.2, §10).
+    MissingRequiredProperty,
+    /// A DFDL property value is syntactically valid text but violates allowed enum or range rules.
+    InvalidPropertyValue,
+    /// A `NonEmptyStringLiteral` or `NonEmptyListOfDFDLStringLiteral` property is empty or contains raw whitespace.
+    EmptyOrWhitespaceProperty,
+    /// A property is incompatible with the element's XSD type (e.g., `textStandardBase` on `xs:float`/`xs:double`).
+    IncompatiblePropertyForType,
+    /// Invalid DFDL Section 19 regular expression pattern syntax.
+    InvalidRegex,
+    /// Invalid `dfdl:textNumberPattern` syntax or semantics (§13.6.1).
+    InvalidNumberPattern,
+    /// Invalid `dfdl:calendarPattern` syntax or semantics (§13.11.1).
+    InvalidCalendarPattern,
+    /// Invalid `dfdl:textNumberRep="zoned"` property combination or pattern (§13.6.2).
+    InvalidZonedProperty,
+    /// Invalid DFDL character entity syntax or disallowed entity in property literal (§6.3.1).
+    InvalidEntity,
+    /// Invalid XSD `length` / `minLength` / `maxLength` facet restriction or combination.
+    InvalidLengthFacetRestriction,
+    /// Circular `dfdl:defineFormat` `ref` inheritance chain.
+    CircularDefineFormat,
+    /// Circular dependency across Infoset elements, length expressions, or variables.
     CircularReference,
-    /// Relative path navigation (`..`) attempted to step above the Infoset document root element.
-    PastRootNavigation,
-    /// Referenced DFDL variable QName is not declared via `dfdl:defineVariable` in visible scope.
+    /// Referenced DFDL variable QName is not declared in visible scope (§7.7).
     UndefinedVariable,
-    /// Type conversion or constructor cast failed due to invalid lexical or value form.
+    /// Syntactically invalid DFDL/XPath expression or unterminated `{ ...` delimiter (§6.3.2, §18).
+    ExpressionSyntax,
+    /// Valid XPath 2.0 construct explicitly excluded from the DFDL expression subset (e.g., `//`, `*`, `text()`).
+    UnsupportedExpression,
+    /// Relative path expression (`..`) attempted to navigate above the Infoset document root.
+    PastRootNavigation,
+    /// Explicit QName prefix lacks an in-scope XML namespace declaration (§6.1, `XPST0081`).
+    UnboundPrefix,
+    /// Static or runtime expression type mismatch violating DFDL/XPath typing rules.
+    TypeMismatch,
+    /// Missing DFDL schema namespace/annotations or disallowed XML construct (e.g., DTD).
+    NonDfdlSchema,
+    /// Ambiguous choice branch matching (e.g., UPA violation on unparse).
+    AmbiguousChoice,
+    /// Uncategorized Schema Definition Error pending finer classification.
+    Other,
+}
+
+/// Level-2 classification for directional Processing Errors (`Parse` and `Unparse`).
+///
+/// Shared between `DFDLErrorKind::Parse` and `DFDLErrorKind::Unparse` per DFDL 1.0 §3.2
+/// so subtype metadata stays intact when reclassifying errors across evaluation boundaries.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §3.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570048)
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum ProcessingKind {
+    /// Input or bounded region lacked sufficient bits or bytes to decode/encode the item.
+    InsufficientData,
+    /// Expected initiator or terminator delimiter did not match the data stream (§12.2).
+    DelimiterMismatch,
+    /// Expected sequence separator delimiter did not match the data stream (§14.2).
+    SeparatorMismatch,
+    /// A `dfdl:assert` or `dfdl:discriminator` test failed with processing-error semantics (§7.3, §7.6).
+    AssertionFailed,
+    /// Parsed or unparsed array occurrence count fell below required `minOccurs` (§16).
+    MinOccursNotMet,
+    /// Unordered sequence encountered multiple occurrences of a scalar (`maxOccurs="1"`) element (§14.2).
+    UnorderedSequenceDuplicateScalar,
+    /// Lexical or value type conversion/cast failed (`FORG0001`).
     ConversionFailed,
     /// Numeric value overflowed or violated target XSD/DFDL type bounds.
     ValueOutOfRange,
-    /// Integer division (`idiv`) or modulo (`mod`) attempted with a zero divisor.
+    /// Integer division (`idiv`) or modulo (`mod`) attempted with a zero divisor (`FOAR0001`).
     IntegerDivByZero,
-    /// Hex constructor string (`xs:hexBinary`) exceeded the maximum permitted hex digit limit.
-    MaxHexDigitsExceeded,
-    /// Circular `dfdl:defineFormat` `ref` inheritance chain detected during schema compilation.
-    CircularDefineFormat,
-    /// Data/stream position is not aligned to a required byte boundary (`bitOrder` or charset mandatory text alignment).
-    NotByteAligned,
-    /// Negative numeric value supplied to an unsigned-only BCD (Binary Coded Decimal) representation.
+    /// Invalid digit or sign nibble encountered in packed decimal, BCD, or IBM 4690 data (§13.7.1).
+    InvalidPackedNibble,
+    /// Negative numeric value supplied to unsigned-only BCD representation (§13.7.1).
     BcdNegativeValue,
+    /// Invalid overpunch/sign or digit character encountered while parsing/unparsing zoned text numbers (§13.6.2).
+    InvalidZonedData,
+    /// Runtime text number failed to match `dfdl:textNumberPattern` or formatting rules (§13.6.1).
+    InvalidNumberFormat,
+    /// Invalid calendar date, time, datetime, or timezone representation (§13.11).
+    InvalidCalendarData,
+    /// Invalid lexical `xs:boolean` representation (`true`/`false`/`1`/`0` or custom boolean reps).
+    InvalidBooleanLexical,
+    /// Referenced Infoset element or node does not exist along the evaluated path.
+    MissingNode,
+    /// Referenced element or variable currently has no value (e.g., unset forward dependency).
+    NodeHasNoValue,
+    /// Complex element accessed where a simple scalar value is required.
+    NotSimpleValue,
+    /// 1-based array occurrence index in a DFDL path predicate is out of bounds.
+    ArrayIndexOutOfRange,
+    /// Stream position is not aligned to a required byte boundary (`bitOrder` / MTA).
+    NotByteAligned,
+    /// Explicit XPath `fn:error()` invocation (`err:FOER0000`).
+    FnError,
     /// Byte length was not a multiple of 2 for the `twoByteSwap` layer transform.
     TwoByteSwapOddLength,
-    /// Configured tunable implementation limit (e.g., year bounds or `maxOccursBounds`) exceeded.
-    TunableLimitExceeded,
+    /// Uncategorized Processing Error pending finer classification.
+    Other,
+}
+
+/// Level-2 classification for XSD Validation Errors (`DFDLErrorKind::Validation`).
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §9.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570130)
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum ValidationKind {
+    /// Element occurrence count is below XSD `minOccurs`.
+    MinOccurs,
+    /// Element occurrence count exceeds XSD `maxOccurs`.
+    MaxOccurs,
+    /// Value violates XSD `length`, `minLength`, or `maxLength` facet.
+    LengthFacet,
+    /// Value violates XSD numeric range facets (`minInclusive`, `maxInclusive`, `minExclusive`, `maxExclusive`).
+    NumericRangeFacet,
+    /// Value fails XSD `pattern` facet regex matching.
+    PatternFacet,
+    /// Value is not a member of the XSD `enumeration` facet.
+    EnumerationFacet,
+    /// Value does not equal the declared XSD `fixed` attribute value.
+    FixedValue,
+    /// Failure raised by `dfdl:checkConstraints` or recoverable assertion (`failureType="recoverableError"`).
+    CheckConstraints,
+    /// Uncategorized Validation Error pending finer classification.
+    Other,
+}
+
+/// Level-2 classification for Implementation Limit Errors (`DFDLErrorKind::ImplementationLimit`).
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §3.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570048)
+/// - [DFDL 1.0 §24](https://daffodil.apache.org/docs/dfdl/#_Toc62570234)
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum LimitKind {
+    /// Calendar year violated tunable `minValidYear` / `maxValidYear` bounds.
+    YearOutOfRange,
+    /// Hex constructor string exceeded maximum permitted hex digit count.
+    MaxHexDigits,
+    /// Array occurrence count exceeded tunable `maxOccursBounds`.
+    MaxOccursBounds,
+    /// Evaluation, schema lowering, or parser recursion depth exceeded maximum limit.
+    RecursionDepth,
+    /// Expression or regex execution work budget exceeded.
+    WorkBudget,
+    /// Pest PEG parser internal call limit exceeded.
+    PestCallLimit,
+    /// Fallible heap allocation failed (OOM protection).
+    AllocationFailed,
+    /// Other configured tunable implementation limit exceeded.
+    TunableLimit,
+    /// Uncategorized Implementation Limit Error pending finer classification.
+    Other,
+}
+
+/// Grouped Level-2 semantic subtype attached to a [`DFDLError`].
+///
+/// Compact 2-byte `Copy` enum wrapping the four domain sub-enums so callers can
+/// structurally distinguish error causes without matching prose strings.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DFDLErrorSubtype {
+    /// Schema Definition Error subtype (compile-time or runtime SDE).
+    Sde(SdeKind),
+    /// Directional Processing Error subtype (`Parse` or `Unparse`).
+    Processing(ProcessingKind),
+    /// XSD / recoverable Validation Error subtype.
+    Validation(ValidationKind),
+    /// Implementation Limit Error subtype.
+    Limit(LimitKind),
 }
 
 /// DFDL error classification enumeration matching DFDL 1.0 §3.2 and Appendix F.
@@ -151,7 +300,7 @@ impl fmt::Display for ErrorMessage {
 
 /// Structured DFDL Diagnostic record.
 ///
-/// Carries the DFDL error classification, optional structured `DFDLErrorCode`,
+/// Carries the DFDL error classification, optional Level-2 `DFDLErrorSubtype`,
 /// static or allocated diagnostic message, optional 0-based `SourceLocation`,
 /// unparser suspension retry eligibility, context-deduplication flags, and
 /// optional bit-shortage hint for streaming callers.
@@ -159,8 +308,8 @@ impl fmt::Display for ErrorMessage {
 pub struct DFDLError {
     /// Classification category of this error per DFDL 1.0 §3.2.
     pub kind: DFDLErrorKind,
-    /// Optional structured semantic error code identifying specific failure conditions.
-    pub code: Option<DFDLErrorCode>,
+    /// Optional grouped Level-2 semantic subtype identifying the specific failure reason.
+    pub subtype: Option<DFDLErrorSubtype>,
     /// Detailed diagnostic message payload (static or heap-allocated).
     pub message: ErrorMessage,
     /// Optional source location details (0-based byte offset and optional 1-based line/column).
@@ -168,6 +317,9 @@ pub struct DFDLError {
     /// Whether this error reflects an unresolved forward dependency eligible
     /// for unparser suspension retry (§17, §18.6).
     pub is_suspension_retryable: bool,
+    /// Whether this Schema Definition Error was raised at parse/unparse runtime (RSDE)
+    /// rather than during schema compilation.
+    pub is_runtime_sde: bool,
     /// Bitflags tracking structured diagnostic contexts already attached to this error
     /// (`CTX_SCHEMA`, `CTX_POPULATE`, `CTX_ELEMENT`) to avoid redundant message wrapping.
     context_flags: u8,
@@ -192,16 +344,18 @@ impl DFDLError {
     ///
     /// # Returns
     ///
-    /// A `DFDLError` with `code: None`, `location: None`, `is_suspension_retryable: false`,
-    /// zeroed `context_flags`, and `shortage_bits: None`.
+    /// A `DFDLError` with `subtype: None`, `location: None`,
+    /// `is_suspension_retryable: false`, `is_runtime_sde: false`, zeroed `context_flags`,
+    /// and `shortage_bits: None`.
     #[inline]
     pub fn new(kind: DFDLErrorKind, message: &str) -> Self {
         Self {
             kind,
-            code: None,
+            subtype: None,
             message: ErrorMessage::Allocated(String::from(message)),
             location: None,
             is_suspension_retryable: false,
+            is_runtime_sde: false,
             context_flags: 0,
             shortage_bits: None,
         }
@@ -222,32 +376,264 @@ impl DFDLError {
     pub const fn new_static(kind: DFDLErrorKind, message: &'static str) -> Self {
         Self {
             kind,
-            code: None,
+            subtype: None,
             message: ErrorMessage::Static(message),
             location: None,
             is_suspension_retryable: false,
+            is_runtime_sde: false,
             context_flags: 0,
             shortage_bits: None,
         }
     }
 
-    /// Attaches a structured `DFDLErrorCode` to this error.
-    ///
-    /// # Arguments
-    ///
-    /// * `code` - Semantic error code identifying the specific failure condition.
-    ///
-    /// # Returns
-    ///
-    /// Updated `DFDLError` with `self.code = Some(code)`.
+    /// Constructs a compile-time Schema Definition Error with a typed [`SdeKind`].
+    #[inline]
+    pub fn sde(sde_kind: SdeKind, message: &str) -> Self {
+        Self::new(DFDLErrorKind::SchemaDefinition, message).with_sde_kind(sde_kind)
+    }
+
+    /// Constructs a `const`-compatible compile-time Schema Definition Error with a typed [`SdeKind`].
     #[inline]
     #[must_use]
-    pub const fn with_code(mut self, code: DFDLErrorCode) -> Self {
-        self.code = Some(code);
+    pub const fn sde_static(sde_kind: SdeKind, message: &'static str) -> Self {
+        Self::new_static(DFDLErrorKind::SchemaDefinition, message).with_sde_kind(sde_kind)
+    }
+
+    /// Constructs a Runtime Schema Definition Error (RSDE) with a typed [`SdeKind`].
+    #[inline]
+    pub fn runtime_sde(sde_kind: SdeKind, message: &str) -> Self {
+        Self::new(DFDLErrorKind::SchemaDefinition, message)
+            .with_sde_kind(sde_kind)
+            .with_runtime_sde()
+    }
+
+    /// Constructs a `const`-compatible Runtime Schema Definition Error (RSDE) with a typed [`SdeKind`].
+    #[inline]
+    #[must_use]
+    pub const fn runtime_sde_static(sde_kind: SdeKind, message: &'static str) -> Self {
+        Self::new_static(DFDLErrorKind::SchemaDefinition, message)
+            .with_sde_kind(sde_kind)
+            .with_runtime_sde()
+    }
+
+    /// Constructs a Parse Error with a typed [`ProcessingKind`].
+    #[inline]
+    pub fn parse(proc_kind: ProcessingKind, message: &str) -> Self {
+        Self::new(DFDLErrorKind::Parse, message).with_processing_kind(proc_kind)
+    }
+
+    /// Constructs a `const`-compatible Parse Error with a typed [`ProcessingKind`].
+    #[inline]
+    #[must_use]
+    pub const fn parse_static(proc_kind: ProcessingKind, message: &'static str) -> Self {
+        Self::new_static(DFDLErrorKind::Parse, message).with_processing_kind(proc_kind)
+    }
+
+    /// Constructs an Unparse Error with a typed [`ProcessingKind`].
+    #[inline]
+    pub fn unparse(proc_kind: ProcessingKind, message: &str) -> Self {
+        Self::new(DFDLErrorKind::Unparse, message).with_processing_kind(proc_kind)
+    }
+
+    /// Constructs a `const`-compatible Unparse Error with a typed [`ProcessingKind`].
+    #[inline]
+    #[must_use]
+    pub const fn unparse_static(proc_kind: ProcessingKind, message: &'static str) -> Self {
+        Self::new_static(DFDLErrorKind::Unparse, message).with_processing_kind(proc_kind)
+    }
+
+    /// Constructs a Validation Error with a typed [`ValidationKind`].
+    #[inline]
+    pub fn validation(val_kind: ValidationKind, message: &str) -> Self {
+        Self::new(DFDLErrorKind::Validation, message).with_validation_kind(val_kind)
+    }
+
+    /// Constructs a `const`-compatible Validation Error with a typed [`ValidationKind`].
+    #[inline]
+    #[must_use]
+    pub const fn validation_static(val_kind: ValidationKind, message: &'static str) -> Self {
+        Self::new_static(DFDLErrorKind::Validation, message).with_validation_kind(val_kind)
+    }
+
+    /// Constructs an Implementation Limit Error with a typed [`LimitKind`].
+    #[inline]
+    pub fn limit(limit_kind: LimitKind, message: &str) -> Self {
+        Self::new(DFDLErrorKind::ImplementationLimit, message).with_limit_kind(limit_kind)
+    }
+
+    /// Constructs a `const`-compatible Implementation Limit Error with a typed [`LimitKind`].
+    #[inline]
+    #[must_use]
+    pub const fn limit_static(limit_kind: LimitKind, message: &'static str) -> Self {
+        Self::new_static(DFDLErrorKind::ImplementationLimit, message).with_limit_kind(limit_kind)
+    }
+
+    /// Attaches or overwrites the grouped Level-2 [`DFDLErrorSubtype`].
+    #[inline]
+    #[must_use]
+    pub const fn with_subtype(mut self, subtype: DFDLErrorSubtype) -> Self {
+        self.subtype = Some(subtype);
         self
     }
 
-    /// Replaces the message text while preserving `kind`, `code`, `location`,
+    /// Attaches or overwrites the Level-2 subtype with an [`SdeKind`].
+    #[inline]
+    #[must_use]
+    pub const fn with_sde_kind(self, sde_kind: SdeKind) -> Self {
+        self.with_subtype(DFDLErrorSubtype::Sde(sde_kind))
+    }
+
+    /// Attaches or overwrites the Level-2 subtype with a [`ProcessingKind`].
+    #[inline]
+    #[must_use]
+    pub const fn with_processing_kind(self, proc_kind: ProcessingKind) -> Self {
+        self.with_subtype(DFDLErrorSubtype::Processing(proc_kind))
+    }
+
+    /// Attaches or overwrites the Level-2 subtype with a [`ValidationKind`].
+    #[inline]
+    #[must_use]
+    pub const fn with_validation_kind(self, val_kind: ValidationKind) -> Self {
+        self.with_subtype(DFDLErrorSubtype::Validation(val_kind))
+    }
+
+    /// Attaches or overwrites the Level-2 subtype with a [`LimitKind`].
+    #[inline]
+    #[must_use]
+    pub const fn with_limit_kind(self, limit_kind: LimitKind) -> Self {
+        self.with_subtype(DFDLErrorSubtype::Limit(limit_kind))
+    }
+
+    /// Marks this error as a Runtime Schema Definition Error (`is_runtime_sde = true`).
+    #[inline]
+    #[must_use]
+    pub const fn with_runtime_sde(mut self) -> Self {
+        self.is_runtime_sde = true;
+        self
+    }
+
+    /// Returns the attached Level-2 [`DFDLErrorSubtype`], if any.
+    #[inline]
+    #[must_use]
+    pub const fn subtype(&self) -> Option<DFDLErrorSubtype> {
+        self.subtype
+    }
+
+    /// Returns the [`SdeKind`] if this error carries `DFDLErrorSubtype::Sde`.
+    #[inline]
+    #[must_use]
+    pub const fn sde_kind(&self) -> Option<SdeKind> {
+        match self.subtype {
+            Some(DFDLErrorSubtype::Sde(k)) => Some(k),
+            _ => None,
+        }
+    }
+
+    /// Returns the [`ProcessingKind`] if this error carries `DFDLErrorSubtype::Processing`.
+    #[inline]
+    #[must_use]
+    pub const fn processing_kind(&self) -> Option<ProcessingKind> {
+        match self.subtype {
+            Some(DFDLErrorSubtype::Processing(k)) => Some(k),
+            _ => None,
+        }
+    }
+
+    /// Returns the [`ValidationKind`] if this error carries `DFDLErrorSubtype::Validation`.
+    #[inline]
+    #[must_use]
+    pub const fn validation_kind(&self) -> Option<ValidationKind> {
+        match self.subtype {
+            Some(DFDLErrorSubtype::Validation(k)) => Some(k),
+            _ => None,
+        }
+    }
+
+    /// Returns the [`LimitKind`] if this error carries `DFDLErrorSubtype::Limit`.
+    #[inline]
+    #[must_use]
+    pub const fn limit_kind(&self) -> Option<LimitKind> {
+        match self.subtype {
+            Some(DFDLErrorSubtype::Limit(k)) => Some(k),
+            _ => None,
+        }
+    }
+
+    /// Returns `true` if this error is flagged as a Runtime Schema Definition Error (RSDE).
+    #[inline]
+    #[must_use]
+    pub const fn is_runtime_sde(&self) -> bool {
+        self.is_runtime_sde
+    }
+
+    /// Returns `true` if this error classifies as a Schema Definition Error (compile-time or runtime).
+    ///
+    /// Covers both `DFDLErrorKind::SchemaDefinition` and any `DFDLErrorKind::ExpressionError`
+    /// carrying a `DFDLErrorSubtype::Sde(_)` subtype.
+    #[inline]
+    #[must_use]
+    pub const fn is_sde(&self) -> bool {
+        matches!(self.kind, DFDLErrorKind::SchemaDefinition)
+            || matches!(self.subtype, Some(DFDLErrorSubtype::Sde(_)))
+    }
+
+    /// Returns `true` if this error classifies as a Parse Error per DFDL 1.0 §3.2.
+    ///
+    /// Covers `DFDLErrorKind::Parse` and any `DFDLErrorKind::ExpressionError` carrying
+    /// a `DFDLErrorSubtype::Processing(_)` subtype.
+    #[inline]
+    #[must_use]
+    pub const fn is_parse_error(&self) -> bool {
+        matches!(self.kind, DFDLErrorKind::Parse)
+            || (matches!(self.kind, DFDLErrorKind::ExpressionError)
+                && matches!(self.subtype, Some(DFDLErrorSubtype::Processing(_))))
+    }
+
+    /// Returns `true` if this error classifies as an Unparse Error per DFDL 1.0 §3.2.
+    ///
+    /// Covers `DFDLErrorKind::Unparse` and `DFDLErrorKind::ExpressionError` carrying
+    /// `ProcessingKind::FnError`.
+    #[inline]
+    #[must_use]
+    pub const fn is_unparse_error(&self) -> bool {
+        matches!(self.kind, DFDLErrorKind::Unparse)
+            || (matches!(self.kind, DFDLErrorKind::ExpressionError)
+                && matches!(
+                    self.subtype,
+                    Some(DFDLErrorSubtype::Processing(ProcessingKind::FnError))
+                ))
+    }
+
+    /// Returns `true` if this error classifies as a directional Processing Error (`Parse` or `Unparse`).
+    #[inline]
+    #[must_use]
+    pub const fn is_processing_error(&self) -> bool {
+        self.is_parse_error() || self.is_unparse_error()
+    }
+
+    /// Promotes a `MissingNode` `ExpressionError` to a Runtime Schema Definition Error (RSDE).
+    ///
+    /// Other errors are returned unchanged, preserving their classification, subtype,
+    /// message, location, flags, and bit-shortage metadata.
+    ///
+    /// # Returns
+    ///
+    /// Either the promoted `SchemaDefinition` error with `is_runtime_sde = true` or `self`.
+    #[inline]
+    #[must_use]
+    pub fn promote_missing_node_to_rsde(self) -> Self {
+        if self.kind == DFDLErrorKind::ExpressionError
+            && self.processing_kind() == Some(ProcessingKind::MissingNode)
+        {
+            let msg = alloc::format!("Runtime Schema Definition Error: {}", self.message.as_str());
+            self.with_kind_and_message(DFDLErrorKind::SchemaDefinition, msg)
+                .with_runtime_sde()
+        } else {
+            self
+        }
+    }
+
+    /// Replaces the message text while preserving `kind`, `subtype`, `location`,
     /// `is_suspension_retryable`, `context_flags`, and `shortage_bits`.
     ///
     /// # Arguments
@@ -393,6 +779,9 @@ impl DFDLError {
 
     /// Records the explicit bit shortage count associated with this insufficient-data error.
     ///
+    /// If `self.subtype` is currently `None`, also tags it with
+    /// `DFDLErrorSubtype::Processing(ProcessingKind::InsufficientData)`.
+    ///
     /// # Arguments
     ///
     /// * `bits` - Number of additional bits required by the parser to continue.
@@ -404,6 +793,11 @@ impl DFDLError {
     #[must_use]
     pub const fn with_shortage_bits(mut self, bits: usize) -> Self {
         self.shortage_bits = Some(bits);
+        if self.subtype.is_none() {
+            self.subtype = Some(DFDLErrorSubtype::Processing(
+                ProcessingKind::InsufficientData,
+            ));
+        }
         self
     }
 
@@ -484,14 +878,22 @@ impl From<dfdl_xml::XmlError> for DFDLError {
     fn from(err: dfdl_xml::XmlError) -> Self {
         // Map XML error categories to their corresponding DFDL failure kinds:
         // namespace and DTD violations are treated as SchemaDefinition errors.
-        let kind = match err.kind {
-            dfdl_xml::XmlErrorKind::Parse => DFDLErrorKind::Parse,
-            dfdl_xml::XmlErrorKind::NamespaceViolation | dfdl_xml::XmlErrorKind::DisallowedDtd => {
-                DFDLErrorKind::SchemaDefinition
-            }
-            dfdl_xml::XmlErrorKind::LimitExceeded => DFDLErrorKind::ImplementationLimit,
-            dfdl_xml::XmlErrorKind::InternalInvariant => DFDLErrorKind::InternalInvariant,
-            _ => DFDLErrorKind::Parse,
+        let (kind, subtype) = match err.kind {
+            dfdl_xml::XmlErrorKind::Parse => (DFDLErrorKind::Parse, None),
+            dfdl_xml::XmlErrorKind::NamespaceViolation => (
+                DFDLErrorKind::SchemaDefinition,
+                Some(DFDLErrorSubtype::Sde(SdeKind::UnboundPrefix)),
+            ),
+            dfdl_xml::XmlErrorKind::DisallowedDtd => (
+                DFDLErrorKind::SchemaDefinition,
+                Some(DFDLErrorSubtype::Sde(SdeKind::NonDfdlSchema)),
+            ),
+            dfdl_xml::XmlErrorKind::LimitExceeded => (
+                DFDLErrorKind::ImplementationLimit,
+                Some(DFDLErrorSubtype::Limit(LimitKind::Other)),
+            ),
+            dfdl_xml::XmlErrorKind::InternalInvariant => (DFDLErrorKind::InternalInvariant, None),
+            _ => (DFDLErrorKind::Parse, None),
         };
         // Preserve static vs heap-allocated message variants across the crate boundary.
         let message = match err.message {
@@ -500,10 +902,11 @@ impl From<dfdl_xml::XmlError> for DFDLError {
         };
         Self {
             kind,
-            code: None,
+            subtype,
             message,
             location: err.location,
             is_suspension_retryable: false,
+            is_runtime_sde: false,
             context_flags: 0,
             shortage_bits: None,
         }
@@ -593,25 +996,28 @@ mod tests {
     /// Verifies `wrap_message`, `with_kind_and_message`, and `core::error::Error` conformance.
     #[test]
     fn test_error_code_wrappers_and_core_error_trait() {
-        // Arrange: build an ExpressionError carrying code, location, and suspension-retry flag.
+        // Arrange: build an ExpressionError carrying subtype, location, and suspension-retry flag.
         let loc = SourceLocation::at_offset(99).with_line_col(5, 8);
         let base = DFDLError::new(DFDLErrorKind::ExpressionError, "node missing")
-            .with_code(DFDLErrorCode::MissingNode)
+            .with_processing_kind(ProcessingKind::MissingNode)
             .with_location(loc)
             .into_suspension_retryable();
 
-        // Act & Assert: `wrap_message` replaces text while preserving kind, code, location, and retry flag.
+        // Act & Assert: `wrap_message` replaces text while preserving kind, subtype, location, and retry flag.
         let wrapped = base.clone().wrap_message("Unparse Error: outer context");
         assert_eq!(wrapped.kind, DFDLErrorKind::ExpressionError);
-        assert_eq!(wrapped.code, Some(DFDLErrorCode::MissingNode));
+        assert_eq!(wrapped.processing_kind(), Some(ProcessingKind::MissingNode));
         assert_eq!(wrapped.location, Some(loc));
         assert!(wrapped.is_suspension_retryable());
         assert_eq!(wrapped.message.as_str(), "Unparse Error: outer context");
 
-        // Act & Assert: `with_kind_and_message` updates kind/text while preserving code, location, and retry flag.
+        // Act & Assert: `with_kind_and_message` updates kind/text while preserving subtype, location, and retry flag.
         let rekinded = base.with_kind_and_message(DFDLErrorKind::Unparse, "Unparse Error: wrapped");
         assert_eq!(rekinded.kind, DFDLErrorKind::Unparse);
-        assert_eq!(rekinded.code, Some(DFDLErrorCode::MissingNode));
+        assert_eq!(
+            rekinded.processing_kind(),
+            Some(ProcessingKind::MissingNode)
+        );
         assert_eq!(rekinded.location, Some(loc));
         assert!(rekinded.is_suspension_retryable());
 
@@ -626,7 +1032,7 @@ mod tests {
         // Arrange: populate all three context flags and a 32-bit shortage annotation.
         let loc = SourceLocation::at_offset(12);
         let err = DFDLError::new(DFDLErrorKind::Parse, "insufficient bits")
-            .with_code(DFDLErrorCode::MissingNode)
+            .with_processing_kind(ProcessingKind::MissingNode)
             .with_location(loc)
             .into_suspension_retryable()
             .with_schema_context()
@@ -665,5 +1071,110 @@ mod tests {
         assert!(!plain.has_populate_context());
         assert!(!plain.has_element_context());
         assert_eq!(plain.shortage_bits(), None);
+        assert_eq!(plain.subtype(), None);
+        assert!(!plain.is_runtime_sde());
+    }
+
+    /// Verifies the Level-2 `DFDLErrorSubtype` taxonomy, `is_runtime_sde`, code auto-mapping,
+    /// `with_shortage_bits` auto-tagging, wrapper preservation, and compact memory layout.
+    #[test]
+    fn test_two_level_error_subtype_and_runtime_sde() {
+        // Typed constructors populate kind, subtype, and `is_runtime_sde` accurately.
+        let sde = DFDLError::sde_static(SdeKind::MissingRequiredProperty, "missing prop");
+        assert!(sde.is_sde());
+        assert!(!sde.is_runtime_sde());
+        assert!(!sde.is_parse_error());
+        assert_eq!(sde.sde_kind(), Some(SdeKind::MissingRequiredProperty));
+
+        let rsde = DFDLError::runtime_sde(SdeKind::InvalidPropertyValue, "negative length");
+        assert!(rsde.is_sde());
+        assert!(rsde.is_runtime_sde());
+        assert_eq!(rsde.sde_kind(), Some(SdeKind::InvalidPropertyValue));
+
+        let parse_err = DFDLError::parse(ProcessingKind::InsufficientData, "short");
+        assert!(parse_err.is_parse_error());
+        assert!(parse_err.is_processing_error());
+        assert!(!parse_err.is_unparse_error());
+        assert_eq!(
+            parse_err.processing_kind(),
+            Some(ProcessingKind::InsufficientData)
+        );
+
+        let unparse_err = DFDLError::unparse_static(ProcessingKind::BcdNegativeValue, "neg bcd");
+        assert!(unparse_err.is_unparse_error());
+        assert!(unparse_err.is_processing_error());
+        assert!(!unparse_err.is_parse_error());
+
+        let val_err = DFDLError::validation_static(ValidationKind::MinOccurs, "too few");
+        assert_eq!(val_err.validation_kind(), Some(ValidationKind::MinOccurs));
+
+        let lim_err = DFDLError::limit_static(LimitKind::PestCallLimit, "pest cap");
+        assert_eq!(lim_err.limit_kind(), Some(LimitKind::PestCallLimit));
+
+        // `with_limit_kind` overwrites an existing limit subtype cleanly.
+        let from_limit = DFDLError::new_static(DFDLErrorKind::ImplementationLimit, "year oob")
+            .with_limit_kind(LimitKind::TunableLimit);
+        assert_eq!(from_limit.limit_kind(), Some(LimitKind::TunableLimit));
+
+        let overridden = from_limit.with_limit_kind(LimitKind::YearOutOfRange);
+        assert_eq!(overridden.limit_kind(), Some(LimitKind::YearOutOfRange));
+
+        // `promote_missing_node_to_rsde` converts only `ExpressionError` + `MissingNode`.
+        let missing = DFDLError::new(DFDLErrorKind::ExpressionError, "missing x")
+            .with_processing_kind(ProcessingKind::MissingNode)
+            .promote_missing_node_to_rsde();
+        assert_eq!(missing.kind, DFDLErrorKind::SchemaDefinition);
+        assert!(missing.is_runtime_sde());
+        assert_eq!(
+            missing.processing_kind(),
+            Some(ProcessingKind::MissingNode)
+        );
+        assert!(missing
+            .message
+            .as_str()
+            .starts_with("Runtime Schema Definition Error: "));
+
+        let unrelated = DFDLError::new(DFDLErrorKind::ExpressionError, "div zero")
+            .with_processing_kind(ProcessingKind::IntegerDivByZero)
+            .promote_missing_node_to_rsde();
+        assert_eq!(unrelated.kind, DFDLErrorKind::ExpressionError);
+        assert!(!unrelated.is_runtime_sde());
+
+        // `with_shortage_bits` auto-populates `ProcessingKind::InsufficientData`.
+        let short = DFDLError::new_static(DFDLErrorKind::Parse, "eof").with_shortage_bits(8);
+        assert_eq!(
+            short.processing_kind(),
+            Some(ProcessingKind::InsufficientData)
+        );
+
+        // `wrap_message` and `with_kind_and_message` preserve both `subtype` and `is_runtime_sde`.
+        let wrapped = rsde.clone().wrap_message("wrapped rsde");
+        assert!(wrapped.is_runtime_sde());
+        assert_eq!(wrapped.sde_kind(), Some(SdeKind::InvalidPropertyValue));
+        let rekinded = rsde.with_kind_and_message(DFDLErrorKind::Parse, "rekinded");
+        assert!(rekinded.is_runtime_sde());
+        assert_eq!(rekinded.sde_kind(), Some(SdeKind::InvalidPropertyValue));
+
+        // Semantic classification for `ExpressionError` uses subtype, not message prose.
+        let expr_sde = DFDLError::new_static(DFDLErrorKind::ExpressionError, "generic text")
+            .with_sde_kind(SdeKind::ExpressionSyntax);
+        assert!(expr_sde.is_sde());
+        assert!(!expr_sde.is_parse_error());
+        assert!(!expr_sde.is_unparse_error());
+
+        let expr_parse = DFDLError::new_static(DFDLErrorKind::ExpressionError, "generic text")
+            .with_processing_kind(ProcessingKind::IntegerDivByZero);
+        assert!(!expr_parse.is_sde());
+        assert!(expr_parse.is_parse_error());
+        assert!(!expr_parse.is_unparse_error());
+
+        let expr_fn_err = DFDLError::new_static(DFDLErrorKind::ExpressionError, "generic text")
+            .with_processing_kind(ProcessingKind::FnError);
+        assert!(expr_fn_err.is_parse_error());
+        assert!(expr_fn_err.is_unparse_error());
+
+        // Compact memory footprint: Level-2 subtype fits in 2 bytes.
+        assert_eq!(core::mem::size_of::<DFDLErrorSubtype>(), 2);
+        assert!(core::mem::size_of::<Option<DFDLErrorSubtype>>() <= 4);
     }
 }

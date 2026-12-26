@@ -28,7 +28,7 @@
 //! - **No unsupported axes**: The XPath attribute axis (`@`) is rejected statically in both step
 //!   targets and unquoted step predicates.
 //! - **No past-root upward steps**: Relative paths whose `..` steps climb above the schema root
-//!   element under an enclosing context stack fail with `DFDLErrorCode::PastRootNavigation`.
+//!   element under an enclosing context stack fail with `SdeKind::PastRootNavigation`.
 //! - **Context-sensitive resolution**: Relative paths are validated against every enclosing element
 //!   context stack recorded in `ExprPlan`; if context enumeration overflowed, a Schema Definition
 //!   Warning is emitted and collected deduplicated on `SemanticSchema`.
@@ -38,7 +38,7 @@
 //! # Diagnostics Emitted
 //!
 //! - **Errors (`DFDLErrorKind::SchemaDefinition`)**:
-//!   - `DFDLErrorCode::PastRootNavigation`: relative `..` path climbs above the schema root element.
+//!   - `SdeKind::PastRootNavigation`: relative `..` path climbs above the schema root element.
 //!   - Query-style / ambiguity / indexing errors: unindexed array step, ambiguous scalar-vs-array
 //!     step, indexing applied to a non-array required scalar, or `fn:count` given a scalar/indexed
 //!     argument.
@@ -537,10 +537,10 @@ impl CompiledSchema {
     ///
     /// - `elem_qname` resolves a display prefix from `term.properties.in_scope_namespaces` when
     ///   `term.name.prefix` is `None` (ignoring empty default-namespace prefix entries).
-    /// - `wrap_past_root` catches `DFDLErrorCode::PastRootNavigation` errors returned by nested
+    /// - `wrap_past_root` catches `SdeKind::PastRootNavigation` errors returned by nested
     ///   `check_ast_query_paths` calls, strips surrounding `{ ... }` braces from the raw expression
     ///   text, and formats a Schema Definition Error naming both the relative path and `elem_qname`
-    ///   while preserving `DFDLErrorCode::PastRootNavigation`.
+    ///   while preserving `SdeKind::PastRootNavigation`.
     ///
     /// # Dynamic Property Applicability Matrix
     ///
@@ -628,7 +628,7 @@ impl CompiledSchema {
                 Err(err) => {
                     // Only rewrite `PastRootNavigation` errors; other `SchemaDefinition` errors
                     // already carry specific step/function diagnostics.
-                    if err.code == Some(dfdl_types::error::DFDLErrorCode::PastRootNavigation) {
+                    if err.sde_kind() == Some(dfdl_types::error::SdeKind::PastRootNavigation) {
                         // Strip outer `{ ... }` DFDL expression delimiters for cleaner reporting.
                         let inner = raw_expr.trim();
                         let inner = inner
@@ -636,7 +636,7 @@ impl CompiledSchema {
                             .and_then(|s| s.strip_suffix('}'))
                             .unwrap_or(inner)
                             .trim();
-                        // Preserve `DFDLErrorCode::PastRootNavigation` on the wrapped error.
+                        // Preserve `SdeKind::PastRootNavigation` on the wrapped error.
                         Err(DFDLError::new(
                             DFDLErrorKind::SchemaDefinition,
                             &alloc::format!(
@@ -645,7 +645,7 @@ impl CompiledSchema {
                                 elem_qname
                             ),
                         )
-                        .with_code(dfdl_types::error::DFDLErrorCode::PastRootNavigation))
+                        .with_sde_kind(dfdl_types::error::SdeKind::PastRootNavigation))
                     } else {
                         // Propagate all non-past-root errors verbatim.
                         Err(err)

@@ -245,287 +245,94 @@ pub(crate) fn value_to_bool(val: &DfdlValue) -> bool {
 /// # Normative References
 /// - [DFDL 1.0 §18.5.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570224)
 /// - [XPath 2.0 Functions and Operators](https://www.w3.org/TR/xpath-functions/)
-pub(crate) fn xpath_floor_f64(x: f64) -> f64 {
-    // Special IEEE 754 values (`NaN`, `±INF`, `±0.0`) are returned verbatim, preserving `-0.0`.
-    if x.is_nan() || x.is_infinite() || x == 0.0 {
-        return x;
-    }
-    // IEEE 754 binary64 has 52 mantissa bits; values `>= 2^52` are already exact integers.
-    if x >= 4503599627370496.0 || x <= -4503599627370496.0 {
-        return x;
-    }
-    // Truncate toward zero into `i64` (safe because `|x| < 2^52 < i64::MAX`).
-    let trunc = x as i64;
-    if x >= 0.0 {
-        // For positive `x`, truncation toward zero equals floor.
-        trunc as f64
-    } else if (trunc as f64) == x {
-        // Exact negative integers remain unchanged.
-        x
-    } else {
-        // Negative non-integers step one further toward `-∞`.
-        (trunc.saturating_sub(1)) as f64
-    }
-}
-
-/// Computes `fn:floor` on `f32` according to XPath 2.0 (`#![no_std]` compatible).
-///
-/// Returns the largest (closest to `+∞`) `f32` value with no fractional part that is `<= x`.
-///
-/// # Arguments
-/// - `x`: Input IEEE 754 `binary32` value.
-///
-/// # Returns
-/// - Preserves `NaN`, `±0.0` (including `-0.0`), and `±INF`.
-/// - Handles all values `|x| >= 2^23` without `i64` saturation.
-///
-/// # Normative References
-/// - [DFDL 1.0 §18.5.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570224)
-/// - [XPath 2.0 Functions and Operators](https://www.w3.org/TR/xpath-functions/)
-pub(crate) fn xpath_floor_f32(x: f32) -> f32 {
-    // Special IEEE 754 values (`NaN`, `±INF`, `±0.0`) are returned verbatim, preserving `-0.0`.
-    if x.is_nan() || x.is_infinite() || x == 0.0 {
-        return x;
-    }
-    // IEEE 754 binary32 has 23 mantissa bits; values `>= 2^23` are already exact integers.
-    if x >= 8388608.0 || x <= -8388608.0 {
-        return x;
-    }
-    // Truncate toward zero; `|x| < 2^23` fits comfortably inside `i64`.
-    let trunc = x as i64;
-    if x >= 0.0 {
-        trunc as f32
-    } else if (trunc as f32) == x {
-        // Exact negative integers require no adjustment.
-        x
-    } else {
-        // Negative non-integers round away from zero toward `-∞`.
-        (trunc.saturating_sub(1)) as f32
-    }
-}
-
-/// Computes `fn:ceiling` on `f64` according to XPath 2.0 (`#![no_std]` compatible).
-///
-/// Returns the smallest (closest to `-∞`) value with no fractional part that is `>= x`.
-///
-/// # Arguments
-/// - `x`: Input IEEE 754 `binary64` value.
-///
-/// # Returns
-/// - Preserves `NaN`, `±INF`, and sign of zero (`-0.0` for `-1.0 < x <= -0.0`).
-/// - Handles all values `|x| >= 2^52` without `i64` saturation.
-///
-/// # Normative References
-/// - [DFDL 1.0 §18.5.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570224)
-/// - [XPath 2.0 Functions and Operators](https://www.w3.org/TR/xpath-functions/)
-pub(crate) fn xpath_ceil_f64(x: f64) -> f64 {
-    // Special IEEE 754 values (`NaN`, `±INF`, `±0.0`) pass through verbatim.
-    if x.is_nan() || x.is_infinite() || x == 0.0 {
-        return x;
-    }
-    // Values `|x| >= 2^52` have no fractional mantissa bits and are already exact integers.
-    if x >= 4503599627370496.0 || x <= -4503599627370496.0 {
-        return x;
-    }
-    let trunc = x as i64;
-    if x > 0.0 {
-        if (trunc as f64) == x {
-            // Exact positive integers remain unchanged.
-            x
-        } else {
-            // Positive non-integers step one unit toward `+∞`.
-            (trunc.saturating_add(1)) as f64
+macro_rules! define_xpath_float_rounding {
+    (
+        $floor_fn:ident, $ceil_fn:ident, $round_fn:ident, $even_fn:ident,
+        $ty:ty, $max_exact:expr
+    ) => {
+        /// Computes XPath 2.0 `fn:floor` preserving `NaN`, `±INF`, and `-0.0` (`#![no_std]`).
+        pub(crate) fn $floor_fn(x: $ty) -> $ty {
+            if x.is_nan() || x.is_infinite() || x == 0.0 || x >= $max_exact || x <= -$max_exact {
+                return x;
+            }
+            let trunc = x as i64;
+            if x >= 0.0 {
+                trunc as $ty
+            } else if (trunc as $ty) == x {
+                x
+            } else {
+                (trunc.saturating_sub(1)) as $ty
+            }
         }
-    } else if trunc == 0 {
-        // XPath 2.0 §6.4.2: `fn:ceiling` on `-1.0 < x < 0.0` (e.g. `-0.5`) returns `-0.0`.
-        -0.0
-    } else {
-        // Negative values `<= -1.0` truncate toward zero, which equals ceiling.
-        trunc as f64
-    }
-}
 
-/// Computes `fn:ceiling` on `f32` according to XPath 2.0 (`#![no_std]` compatible).
-///
-/// Returns the smallest (closest to `-∞`) `f32` value with no fractional part that is `>= x`.
-///
-/// # Arguments
-/// - `x`: Input IEEE 754 `binary32` value.
-///
-/// # Returns
-/// - Preserves `NaN`, `±INF`, and sign of zero (`-0.0` for `-1.0 < x <= -0.0`).
-/// - Handles all values `|x| >= 2^23` without `i64` saturation.
-///
-/// # Normative References
-/// - [DFDL 1.0 §18.5.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570224)
-/// - [XPath 2.0 Functions and Operators](https://www.w3.org/TR/xpath-functions/)
-pub(crate) fn xpath_ceil_f32(x: f32) -> f32 {
-    // Special IEEE 754 values (`NaN`, `±INF`, `±0.0`) pass through verbatim.
-    if x.is_nan() || x.is_infinite() || x == 0.0 {
-        return x;
-    }
-    // Values `|x| >= 2^23` have no fractional mantissa bits in `f32`.
-    if x >= 8388608.0 || x <= -8388608.0 {
-        return x;
-    }
-    let trunc = x as i64;
-    if x > 0.0 {
-        if (trunc as f32) == x {
-            x
-        } else {
-            // Positive non-integers step one unit toward `+∞`.
-            (trunc.saturating_add(1)) as f32
+        /// Computes XPath 2.0 `fn:ceiling` preserving `NaN`, `±INF`, and `-0.0` (`#![no_std]`).
+        pub(crate) fn $ceil_fn(x: $ty) -> $ty {
+            if x.is_nan() || x.is_infinite() || x == 0.0 || x >= $max_exact || x <= -$max_exact {
+                return x;
+            }
+            let trunc = x as i64;
+            if x > 0.0 {
+                if (trunc as $ty) == x {
+                    x
+                } else {
+                    (trunc.saturating_add(1)) as $ty
+                }
+            } else if trunc == 0 {
+                -0.0
+            } else {
+                trunc as $ty
+            }
         }
-    } else if trunc == 0 {
-        // Preserve `-0.0` for negative fractions in `(-1.0, 0.0)`.
-        -0.0
-    } else {
-        trunc as f32
-    }
+
+        /// Computes XPath 2.0 `fn:round` (half-way ties toward `+∞`, `[-0.5, 0) -> -0.0`).
+        pub(crate) fn $round_fn(x: $ty) -> $ty {
+            if x.is_nan() || x.is_infinite() || x == 0.0 || x >= $max_exact || x <= -$max_exact {
+                return x;
+            }
+            if (-0.5..0.0).contains(&x) {
+                return -0.0;
+            }
+            let fl = $floor_fn(x);
+            if x - fl >= 0.5 {
+                fl + 1.0
+            } else {
+                fl
+            }
+        }
+
+        /// Computes XPath 2.0 `fn:round-half-to-even` via exact shortest `{:e}` decimal rounding.
+        pub(crate) fn $even_fn(num: $ty, precision: i32) -> $ty {
+            if num.is_nan() || num.is_infinite() || num == 0.0 {
+                return num;
+            }
+            let dec_str = alloc::format!("{:e}", num);
+            let rounded_str = round_decimal_str_half_to_even_ex(&dec_str, precision, true);
+            let res: $ty = rounded_str.parse().unwrap_or(num);
+            if num.is_sign_negative() && res == 0.0 {
+                -0.0
+            } else {
+                res
+            }
+        }
+    };
 }
 
-/// Computes `fn:round` on `f64` according to XPath 2.0 (`#![no_std]` compatible).
-///
-/// Rounds to the nearest integer, resolving exact half-way ties toward `+∞` (unlike Rust's
-/// `f64::round`, which rounds ties away from zero).
-///
-/// # Arguments
-/// - `x`: Input IEEE 754 `binary64` value.
-///
-/// # Returns
-/// - Ties resolve toward positive infinity (e.g., `-1.5 -> -1.0`, `1.5 -> 2.0`).
-/// - For `-0.5 <= x < 0.0`, returns `-0.0`.
-/// - Preserves `NaN`, `±INF`, and `±0.0`; handles `|x| >= 2^52` without `i64` saturation.
-///
-/// # Normative References
-/// - [DFDL 1.0 §18.5.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570224)
-/// - [XPath 2.0 Functions and Operators](https://www.w3.org/TR/xpath-functions/)
-pub(crate) fn xpath_round_f64(x: f64) -> f64 {
-    // Preserve `NaN`, `±INF`, and signed zero (`±0.0`).
-    if x.is_nan() || x.is_infinite() || x == 0.0 {
-        return x;
-    }
-    // Values `|x| >= 2^52` are already exact integers in `binary64`.
-    if x >= 4503599627370496.0 || x <= -4503599627370496.0 {
-        return x;
-    }
-    // XPath 2.0 §6.4.4: `fn:round(-0.5)` returns `-0.0` (tie toward `+∞` with negative sign).
-    if (-0.5..0.0).contains(&x) {
-        return -0.0;
-    }
-    // Compute floor and round up whenever fractional excess is `>= 0.5` (ties go to `+∞`).
-    let fl = xpath_floor_f64(x);
-    if x - fl >= 0.5 {
-        fl + 1.0
-    } else {
-        fl
-    }
-}
-
-/// Computes `fn:round` on `f32` according to XPath 2.0 (`#![no_std]` compatible).
-///
-/// Rounds to the nearest `f32` integer, resolving exact half-way ties toward `+∞`.
-///
-/// # Arguments
-/// - `x`: Input IEEE 754 `binary32` value.
-///
-/// # Returns
-/// - Ties resolve toward positive infinity (e.g., `-1.5 -> -1.0`, `1.5 -> 2.0`).
-/// - For `-0.5 <= x < 0.0`, returns `-0.0`.
-/// - Preserves `NaN`, `±INF`, and `±0.0`; handles `|x| >= 2^23` without `i64` saturation.
-///
-/// # Normative References
-/// - [DFDL 1.0 §18.5.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570224)
-/// - [XPath 2.0 Functions and Operators](https://www.w3.org/TR/xpath-functions/)
-pub(crate) fn xpath_round_f32(x: f32) -> f32 {
-    // Preserve `NaN`, `±INF`, and signed zero (`±0.0`).
-    if x.is_nan() || x.is_infinite() || x == 0.0 {
-        return x;
-    }
-    // Values `|x| >= 2^23` are already exact integers in `binary32`.
-    if x >= 8388608.0 || x <= -8388608.0 {
-        return x;
-    }
-    // Values in `[-0.5, 0.0)` round to `-0.0` per XPath 2.0 §6.4.4.
-    if (-0.5..0.0).contains(&x) {
-        return -0.0;
-    }
-    // Step up from `floor(x)` when distance from floor is at least `0.5`.
-    let fl = xpath_floor_f32(x);
-    if x - fl >= 0.5 {
-        fl + 1.0
-    } else {
-        fl
-    }
-}
-
-/// Computes `fn:round-half-to-even` on `f64` via shortest exact base-10 decimal representation.
-///
-/// Formats `num` with `{:e}` (Rust's shortest round-trip decimal representation) and delegates
-/// rounding to `round_decimal_str_half_to_even_ex` with negative-zero preservation enabled, so
-/// banker's rounding matches decimal-place precision semantics even for negative or large
-/// `precision` values without IEEE 754 scaling overflow.
-///
-/// # Arguments
-/// - `num`: Input `f64` operand.
-/// - `precision`: Number of decimal places to retain (`0` rounds to integer; negative values round
-///   to powers of 10).
-///
-/// # Returns
-/// The rounded `f64`, preserving `NaN`, `±INF`, and `-0.0` when negative values round to zero.
-///
-/// # Normative References
-/// - [DFDL 1.0 §18.5.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570224)
-/// - [XPath 2.0 Functions and Operators](https://www.w3.org/TR/xpath-functions/)
-pub(crate) fn xpath_round_half_to_even_f64(num: f64, precision: i32) -> f64 {
-    // Special values (`NaN`, `±INF`, `±0.0`) pass through unchanged.
-    if num.is_nan() || num.is_infinite() || num == 0.0 {
-        return num;
-    }
-    // Format using shortest exact base-10 scientific notation, round in decimal, and re-parse.
-    let dec_str = alloc::format!("{:e}", num);
-    let rounded_str = round_decimal_str_half_to_even_ex(&dec_str, precision, true);
-    let res: f64 = rounded_str.parse().unwrap_or(num);
-    // Guarantee `-0.0` if a negative input rounded to zero.
-    if num.is_sign_negative() && res == 0.0 {
-        -0.0
-    } else {
-        res
-    }
-}
-
-/// Computes `fn:round-half-to-even` on `f32` via shortest exact base-10 decimal representation.
-///
-/// Mirrors `xpath_round_half_to_even_f64` for single-precision `f32` values by formatting the
-/// shortest round-trip `{:e}` string, applying exact decimal banker's rounding, and parsing back.
-///
-/// # Arguments
-/// - `num`: Input `f32` operand.
-/// - `precision`: Number of decimal places to retain (`0` rounds to integer; negative values round
-///   to powers of 10).
-///
-/// # Returns
-/// The rounded `f32`, preserving `NaN`, `±INF`, and `-0.0` when negative values round to zero.
-///
-/// # Normative References
-/// - [DFDL 1.0 §18.5.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570224)
-/// - [XPath 2.0 Functions and Operators](https://www.w3.org/TR/xpath-functions/)
-pub(crate) fn xpath_round_half_to_even_f32(num: f32, precision: i32) -> f32 {
-    // Special values (`NaN`, `±INF`, `±0.0`) pass through unchanged.
-    if num.is_nan() || num.is_infinite() || num == 0.0 {
-        return num;
-    }
-    // Format using shortest exact base-10 scientific notation, round in decimal, and re-parse.
-    let dec_str = alloc::format!("{:e}", num);
-    let rounded_str = round_decimal_str_half_to_even_ex(&dec_str, precision, true);
-    let res: f32 = rounded_str.parse().unwrap_or(num);
-    // Guarantee `-0.0` if a negative input rounded to zero.
-    if num.is_sign_negative() && res == 0.0 {
-        -0.0
-    } else {
-        res
-    }
-}
+define_xpath_float_rounding!(
+    xpath_floor_f64,
+    xpath_ceil_f64,
+    xpath_round_f64,
+    xpath_round_half_to_even_f64,
+    f64,
+    4503599627370496.0
+);
+define_xpath_float_rounding!(
+    xpath_floor_f32,
+    xpath_ceil_f32,
+    xpath_round_f32,
+    xpath_round_half_to_even_f32,
+    f32,
+    8388608.0
+);
 
 /// Exact base-10 half-to-even rounding with configurable negative-zero preservation (`#![no_std]`).
 ///
@@ -929,7 +736,6 @@ pub(crate) fn parse_decimal_lexical(s: &str) -> Option<(bool, &str, &str)> {
 ///   integer outside `i128::MIN..=i128::MAX` (arbitrary-precision fallback handles non-negative
 ///   values of any width).
 pub(crate) fn decimal_int_to_twos_comp_be_bytes(raw: &str) -> Option<alloc::vec::Vec<u8>> {
-    use alloc::vec::Vec;
     let (neg, int_part, frac_part) = parse_decimal_lexical(raw)?;
     // Reject values with non-zero fractional digits (cannot be represented as an integer).
     if !frac_part.bytes().all(|b| b == b'0') {
@@ -939,61 +745,37 @@ pub(crate) fn decimal_int_to_twos_comp_be_bytes(raw: &str) -> Option<alloc::vec:
     if trimmed_int.is_empty() {
         return Some(alloc::vec![0]);
     }
-    // Fast path for any signed integer within `i128`: strip redundant `0x00` / `0xFF` prefixes.
-    if let Ok(val) = raw.trim().parse::<i128>() {
-        let full = val.to_be_bytes();
-        let mut start = 0usize;
-        if val >= 0 {
-            // Strip leading `0x00` while the next byte keeps sign bit `0` (`< 0x80`).
-            while start.saturating_add(1) < full.len()
-                && full.get(start) == Some(&0x00)
-                && full.get(start.saturating_add(1)).is_some_and(|&b| b < 0x80)
-            {
-                start = start.saturating_add(1);
-            }
-        } else {
-            // Strip leading `0xFF` while the next byte keeps sign bit `1` (`>= 0x80`).
-            while start.saturating_add(1) < full.len()
-                && full.get(start) == Some(&0xFF)
-                && full
-                    .get(start.saturating_add(1))
-                    .is_some_and(|&b| b >= 0x80)
-            {
-                start = start.saturating_add(1);
-            }
-        }
-        return Some(full.get(start..).unwrap_or(&full).to_vec());
+    // Delegate arbitrary-precision two's-complement big-endian encoding to `dfdl-io`.
+    dfdl_io::codec::decimal::decimal_digits_to_twos_complement_bytes(
+        neg,
+        trimmed_int,
+        None,
+        true,
+        true,
+    )
+    .ok()
+}
+
+/// Coerces a `DfdlValue` numeric or numeric-string operand to `f64`.
+///
+/// Returns `Some(f64)` for numeric `DfdlValue` variants and whitespace-trimmed
+/// `Decimal`/`String` values that parse as IEEE 754 `f64`, or `None` otherwise.
+#[inline]
+pub(crate) fn value_to_f64_opt(val: &DfdlValue) -> Option<f64> {
+    match val {
+        DfdlValue::Double(d) => Some(*d),
+        DfdlValue::Float(f) => Some(*f as f64),
+        DfdlValue::Int(n) => Some(*n as f64),
+        DfdlValue::Long(n) => Some(*n as f64),
+        DfdlValue::Short(n) => Some(*n as f64),
+        DfdlValue::Byte(n) => Some(*n as f64),
+        DfdlValue::UnsignedLong(n) => Some(*n as f64),
+        DfdlValue::UnsignedInt(n) => Some(*n as f64),
+        DfdlValue::UnsignedShort(n) => Some(*n as f64),
+        DfdlValue::UnsignedByte(n) => Some(*n as f64),
+        DfdlValue::Decimal(s) | DfdlValue::String(s) => s.trim().parse::<f64>().ok(),
+        _ => None,
     }
-    // Arbitrary-precision negative integers beyond `i128::MIN` are not supported here.
-    if neg {
-        return None;
-    }
-    // Arbitrary-precision positive base-10 -> base-256 conversion via repeated divmod by 256.
-    let mut dec_digits: Vec<u8> = trimmed_int
-        .bytes()
-        .map(|b| b.saturating_sub(b'0'))
-        .collect();
-    let mut be_rev: Vec<u8> = Vec::new();
-    while !dec_digits.is_empty() {
-        let mut rem: u32 = 0;
-        let mut next: Vec<u8> = Vec::with_capacity(dec_digits.len());
-        for &d in &dec_digits {
-            let cur = rem.saturating_mul(10).saturating_add(d as u32);
-            let q = (cur / 256) as u8;
-            rem = cur % 256;
-            if !next.is_empty() || q != 0 {
-                next.push(q);
-            }
-        }
-        be_rev.push(rem as u8);
-        dec_digits = next;
-    }
-    // Prepend a `0x00` sign byte if the MSB would otherwise have bit 7 set (`>= 0x80`).
-    if be_rev.last().is_some_and(|&b| b >= 0x80) {
-        be_rev.push(0);
-    }
-    be_rev.reverse();
-    Some(be_rev)
 }
 
 /// Parses `(year, month, day)` components from an XSD `xs:date` or `xs:dateTime` date prefix.
@@ -1110,6 +892,25 @@ pub(crate) fn parse_time_components(s: &str) -> Option<(i64, i64, DfdlValue)> {
     Some((h, m, sec))
 }
 
+// Helper advancing an XSD `(year, month, day)` triple by one proleptic Gregorian day.
+pub(crate) fn advance_xsd_date_by_one_day(
+    y: i64,
+    m: i64,
+    d: i64,
+    preserve_year_zero: bool,
+) -> Option<(i64, i64, i64)> {
+    let m_idx = usize::try_from(m).ok()?;
+    let astro_y = if y < 0 { y.saturating_add(1) } else { y };
+    let days = dfdl_kernel::shared::iso_calendar::ymd_to_days(astro_y, m_idx, d).saturating_add(1);
+    let (ny_astro, nm, nd) = dfdl_kernel::shared::iso_calendar::days_to_ymd(days);
+    let ny = if !preserve_year_zero && ny_astro <= 0 {
+        ny_astro.saturating_sub(1)
+    } else {
+        ny_astro
+    };
+    Some((ny, nm as i64, nd))
+}
+
 /// Parses `(year, month, day, hour, minute, seconds)` from an XSD `xs:dateTime` lexical string.
 ///
 /// Splits around `'T'`, parses date and time components, and rolls `T24:00:00` forward to
@@ -1134,20 +935,8 @@ pub(crate) fn parse_datetime_components(s: &str) -> Option<(i64, i64, i64, i64, 
     let (y, m, d) = parse_date_components(d_str)?;
     let (hh, mm, ss, rolled) = parse_time_components_raw(t_str)?;
     if rolled {
-        // Convert 1-based month and map XSD BCE year (`-1` = 1 BCE) to astronomical year (`0`).
-        let m_idx = usize::try_from(m).ok()?;
-        let astro_y = if y < 0 { y.saturating_add(1) } else { y };
-        // Advance proleptic Gregorian day count by 1 and convert back to `(year, month, day)`.
-        let days =
-            dfdl_kernel::shared::iso_calendar::ymd_to_days(astro_y, m_idx, d).saturating_add(1);
-        let (ny_astro, nm, nd) = dfdl_kernel::shared::iso_calendar::days_to_ymd(days);
-        // Map astronomical year `<= 0` back to XSD BCE numbering (`-1` for `0`), unless input was `0`.
-        let ny = if y != 0 && ny_astro <= 0 {
-            ny_astro.saturating_sub(1)
-        } else {
-            ny_astro
-        };
-        Some((ny, nm as i64, nd, hh, mm, ss))
+        let (ny, nm, nd) = advance_xsd_date_by_one_day(y, m, d, y == 0)?;
+        Some((ny, nm, nd, hh, mm, ss))
     } else {
         Some((y, m, d, hh, mm, ss))
     }

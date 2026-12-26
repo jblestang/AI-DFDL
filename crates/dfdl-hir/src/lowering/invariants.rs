@@ -111,9 +111,11 @@ pub fn verify_invariants(schema: &SemanticSchema, terms: &[CompiledTerm]) -> DFD
                     "Internal SIR invariant error: FramingPlan explicit_length mismatch with HIR constant length",
                 );
         }
-        // Check 7: interned `ExtendedFramingId` matches fresh `ExtendedFramingPlan::from_props`.
+        // Check 7: interned `ExtendedFramingId` matches fresh `ExtendedFramingPlan::for_term`.
+        let stop_pos = term.properties.facets.min_exclusive.as_deref() == Some("0");
         if schema.term_extended_framing(term.id)
-            != format::extended_framing_plan_from_props(&term.properties).as_ref()
+            != format::extended_framing_plan_for_term(elem_simple_type, stop_pos, &term.properties)
+                .as_ref()
         {
             return missing(
                 "Internal SIR invariant error: FramingPlan extended framing pool mismatch",

@@ -326,7 +326,7 @@ impl SchemaCompiler<'_> {
                 // defineFormat chains or when compiling the whole schema (no target_root),
                 // deferring missing-ref errors in unused format definitions.
                 if target_root.is_none()
-                    || err.code == Some(dfdl_core::DFDLErrorCode::CircularDefineFormat)
+                    || err.sde_kind() == Some(dfdl_core::SdeKind::CircularDefineFormat)
                 {
                     return Err(err);
                 }
@@ -352,7 +352,7 @@ impl SchemaCompiler<'_> {
                 let mut probe = doc_fmt.clone();
                 if let Err(err) = self.resolve_ref_formats(&mut probe, &schema.defined_formats) {
                     if target_root.is_none()
-                        || err.code == Some(dfdl_core::DFDLErrorCode::CircularDefineFormat)
+                        || err.sde_kind() == Some(dfdl_core::SdeKind::CircularDefineFormat)
                     {
                         return Err(err);
                     }
@@ -437,60 +437,6 @@ impl SchemaCompiler<'_> {
 
         /// Recursively collects all `$var` references appearing anywhere in `ast`.
         ///
-        /// Used during post-fixed-point variable diagnostics to build the dependency
-        /// graph for unresolved `defaultValue` expressions.
-        ///
-        /// # Arguments
-        ///
-        /// - `ast`: Parsed DFDL/XPath expression AST node to traverse.
-        /// - `out`: Accumulator receiving every `QName` from `ExprAst::Variable` nodes
-        ///   in left-to-right traversal order (duplicates preserved).
-        ///
-        /// # Edge Cases
-        ///
-        /// - Path steps (`ExprAst::Path`) and literal expressions cannot reference
-        ///   variables directly and therefore contribute no entries to `out`.
-        fn collect_expr_vars(ast: &dfdl_core::expr::ExprAst, out: &mut Vec<QName>) {
-            match ast {
-                // Leaf variable reference `$pfx:name` or `$name`.
-                dfdl_core::expr::ExprAst::Variable(q) => out.push(q.clone()),
-                // Conditional `if (cond) then then_expr else else_expr`.
-                dfdl_core::expr::ExprAst::IfThenElse {
-                    cond,
-                    then_expr,
-                    else_expr,
-                } => {
-                    collect_expr_vars(cond, out);
-                    collect_expr_vars(then_expr, out);
-                    collect_expr_vars(else_expr, out);
-                }
-                // Unary prefix operators (`+`, `-`, etc.).
-                dfdl_core::expr::ExprAst::Unary { expr, .. } => collect_expr_vars(expr, out),
-                // Binary arithmetic, comparison, and boolean operators.
-                dfdl_core::expr::ExprAst::Binary { left, right, .. } => {
-                    collect_expr_vars(left, out);
-                    collect_expr_vars(right, out);
-                }
-                // Function calls may reference variables in any argument position.
-                dfdl_core::expr::ExprAst::FnCall { args, .. } => {
-                    for a in args {
-                        collect_expr_vars(a, out);
-                    }
-                }
-                // Recurse into path step predicate expressions (e.g. `../arr[$undef]`, `AUD-08`).
-                dfdl_core::expr::ExprAst::Path(path) => {
-                    for step in path.steps() {
-                        if let Some(ref pred_src) = step.predicate_expr {
-                            if let Ok(pred_ast) = dfdl_core::expr::parse_expr(pred_src) {
-                                collect_expr_vars(&pred_ast, out);
-                            }
-                        }
-                    }
-                }
-                // Literals do not introduce variable dependencies.
-                _ => {}
-            }
-        }
         /// Resolves a variable `QName` reference to its 0-based index in
         /// `schema.defined_variables`, or `None` if no matching variable exists.
         ///
@@ -640,7 +586,7 @@ impl SchemaCompiler<'_> {
             // Mark `var_idx` as active on the DFS stack before descending into dependencies.
             visiting.push(var_idx);
             let mut deps = Vec::new();
-            collect_expr_vars(&ast, &mut deps);
+            validation::collect_ast_variables(&ast, &mut deps);
             // Recursively inspect every referenced variable in declaration order.
             for dep in deps {
                 let Some(dep_idx) = resolve_var_index(&dep, &var_def.namespaces, schema) else {
@@ -675,7 +621,7 @@ impl SchemaCompiler<'_> {
                 {
                     if let Ok(ast) = dfdl_core::expr::parse_expr(inner) {
                         let mut deps = Vec::new();
-                        collect_expr_vars(&ast, &mut deps);
+                        validation::collect_ast_variables(&ast, &mut deps);
                         let touches_ext = deps.iter().any(|dep| {
                             resolve_var_index(dep, &var_def.namespaces, schema)
                                 .and_then(|di| schema.defined_variables.get(di))
@@ -706,7 +652,7 @@ impl SchemaCompiler<'_> {
                     {
                         if let Ok(ast) = dfdl_core::expr::parse_expr(inner) {
                             let mut deps = Vec::new();
-                            collect_expr_vars(&ast, &mut deps);
+                            validation::collect_ast_variables(&ast, &mut deps);
                             let touches_ext = deps.iter().any(|dep| {
                                 resolve_var_index(dep, &var_def.namespaces, schema)
                                     .and_then(|di| ext_dep_flags.get(di).copied())
@@ -1128,119 +1074,6 @@ impl SchemaCompiler<'_> {
                 Err(err)
             }
         }
-    }
-
-    /// Rejects `dfdl:inputValueCalc` on direct element members of unordered sequences.
-    ///
-    /// Invoked after static XPath path validation during full compilation so invalid-path
-    /// diagnostics retain precedence over unordered-sequence calculation errors.
-    ///
-    /// # Arguments
-    ///
-    /// - `compiled`: Lowered `CompiledSchema` IR containing resolved sequence terms and
-    ///   member `inputValueCalc` expressions.
-    ///
-    /// # Returns
-    ///
-    /// `Ok(())` when no unordered sequence contains a direct member with `inputValueCalc`.
-    ///
-    /// # Errors
-    ///
-    /// Returns `DFDLErrorKind::SchemaDefinition` naming the offending element and, if the
-    /// expression contains a relative `../<step>` path, the sibling step name that cannot
-    /// be resolved deterministically inside an unordered sequence branch.
-    ///
-    /// # Normative References
-    ///
-    /// - [DFDL 1.0 §14.2.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570184) (Unordered Sequences)
-    /// - [DFDL 1.0 §17](https://daffodil.apache.org/docs/dfdl/#_Toc62570212) (`dfdl:inputValueCalc`)
-    pub(crate) fn validate_unordered_sequence_ivc(compiled: &CompiledSchema) -> DFDLResult<()> {
-        /// Walks an expression AST to find the first relative `../<step>` path and
-        /// return `<step>`'s local name for Daffodil-compatible diagnostic formatting.
-        ///
-        /// # Arguments
-        ///
-        /// - `ast`: Parsed DFDL/XPath expression AST extracted from `dfdl:inputValueCalc`.
-        ///
-        /// # Returns
-        ///
-        /// `Some(local_name)` for the first child step immediately following a leading
-        /// parent (`..`) step in a relative path, or `None` if no such path exists.
-        fn find_unordered_parent_step(ast: &dfdl_core::expr::ExprAst) -> Option<String> {
-            use dfdl_core::expr::ExprAst;
-            match ast {
-                ExprAst::Path(p) => {
-                    let steps = p.steps();
-                    // Look specifically for relative paths whose first step ascends to parent (`..`).
-                    if !p.is_absolute() && p.steps().first().is_some_and(|s| s.is_parent()) {
-                        // Step index 1 (0-based) names the sibling element within the unordered sequence.
-                        if let Some(step) = steps.get(1) {
-                            let name = step.local_name();
-                            if !name.is_empty() {
-                                return Some(String::from(name));
-                            }
-                        }
-                    }
-                    None
-                }
-                // Recurse into compound expression nodes in left-to-right evaluation order.
-                ExprAst::Unary { expr, .. } => find_unordered_parent_step(expr),
-                ExprAst::Binary { left, right, .. } => {
-                    find_unordered_parent_step(left).or_else(|| find_unordered_parent_step(right))
-                }
-                ExprAst::IfThenElse {
-                    cond,
-                    then_expr,
-                    else_expr,
-                } => find_unordered_parent_step(cond)
-                    .or_else(|| find_unordered_parent_step(then_expr))
-                    .or_else(|| find_unordered_parent_step(else_expr)),
-                ExprAst::FnCall { args, .. } => args.iter().find_map(find_unordered_parent_step),
-                // Literals and variable references contain no path steps.
-                _ => None,
-            }
-        }
-        // Scan all lowered terms for sequences marked `SequenceKind::Unordered`.
-        for term in compiled.terms().iter() {
-            if term.properties.sequence_kind == dfdl_sir::types::SequenceKind::Unordered {
-                if let dfdl_hir::ir::TermKind::Sequence(ref seq) = term.kind {
-                    // Check each direct member term in the unordered sequence.
-                    for &mid in &seq.members {
-                        // Look up the member term by its 0-based `TermId` index.
-                        if let Some(mterm) = compiled.terms().get(mid.0 as usize) {
-                            // Any `dfdl:inputValueCalc` on a direct member is invalid in DFDL §14.2.1.
-                            if let Some(ivc_raw) = mterm.properties.input_value_calc_str() {
-                                // Strip optional `{ ... }` delimiters before parsing the XPath AST.
-                                let trimmed = ivc_raw.trim();
-                                let inner = trimmed
-                                    .strip_prefix('{')
-                                    .and_then(|s| s.strip_suffix('}'))
-                                    .unwrap_or(trimmed)
-                                    .trim();
-                                // Ignore parse failures here; static expression compilation reports syntax errors separately.
-                                let sibling_step = dfdl_core::expr::parse_expr(inner)
-                                    .ok()
-                                    .and_then(|ast| find_unordered_parent_step(&ast));
-                                // Include the referenced sibling step if present to mirror Daffodil's error text.
-                                let msg = if let Some(step) = sibling_step {
-                                    alloc::format!(
-                                        "Schema Definition Error: Element '{}' in an unordered sequence cannot specify dfdl:inputValueCalc (No element corresponding to step '{}' in unordered sequence branch)",
-                                        mterm.name.local_name, step
-                                    )
-                                } else {
-                                    alloc::format!(
-                                        "Schema Definition Error: Element '{}' in an unordered sequence cannot specify dfdl:inputValueCalc",
-                                        mterm.name.local_name
-                                    )
-                                };
-                                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        Ok(())
     }
 
     /// Collects `<xs:appinfo>` source/missing-source warnings from a property store,
@@ -1695,9 +1528,7 @@ impl SchemaCompiler<'_> {
                     &dfdl_core::limits::ResourceLimits::default(),
                 ) {
                     let mut w = Vec::new();
-                    element::validation::rep_type_and_facets::check_facets_contradict_warnings(
-                        &rp, &mut w,
-                    );
+                    dfdl_hir::ir::validation::check_facets_contradict_warnings(&rp, &mut w);
                     for msg in w {
                         builder.add_warning(msg);
                     }

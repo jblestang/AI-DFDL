@@ -488,6 +488,46 @@ define_dfdl_enum! {
     }
 }
 
+impl LengthUnits {
+    /// Converts `len` measured in `self` units to bits using `enc` for `Characters`.
+    ///
+    /// # Normative References
+    ///
+    /// - [DFDL 1.0 §12.3.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570152)
+    #[inline]
+    #[must_use]
+    pub fn to_bits(self, len: usize, enc: &dfdl_core::encoding::EncodingKind) -> usize {
+        match self {
+            Self::Bits => len,
+            Self::Bytes => len.saturating_mul(8),
+            Self::Characters => {
+                len.saturating_mul(dfdl_core::encoding::encoding_char_width_bits(enc))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod length_units_tests {
+    use super::LengthUnits;
+    use dfdl_core::encoding::EncodingKind;
+
+    #[test]
+    fn length_units_to_bits_conversions() {
+        assert_eq!(LengthUnits::Bits.to_bits(5, &EncodingKind::Ascii), 5);
+        assert_eq!(LengthUnits::Bytes.to_bits(3, &EncodingKind::Ascii), 24);
+        assert_eq!(LengthUnits::Characters.to_bits(4, &EncodingKind::Ascii), 32);
+        assert_eq!(
+            LengthUnits::Characters.to_bits(2, &EncodingKind::Utf16Be),
+            32
+        );
+        assert_eq!(
+            LengthUnits::Characters.to_bits(2, &EncodingKind::Utf32Be),
+            64
+        );
+    }
+}
+
 // =============================================================================
 // §13.1 Properties Common to All Simple Types
 // =============================================================================

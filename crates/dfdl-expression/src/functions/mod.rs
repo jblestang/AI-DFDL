@@ -66,7 +66,6 @@ use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_types::types::QName;
 
 // Expose term constraint checking (`dfdl:checkConstraints`) to parser/unparser runtime.
-pub(crate) use dfdl::check_term_constraints;
 use namespace::{builtin_fn_arity, format_arity_error, format_fn_display_name};
 
 /// Shared call metadata and phase-specific error context for a built-in function invocation.

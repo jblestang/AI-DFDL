@@ -626,7 +626,18 @@ pub fn try_lower_with_context(
         )?;
 
         // Intern cold extended framing and scan raw IVC/OVC fallbacks for length functions.
-        let ext_framing_plan = format::extended_framing_plan_from_props(&term.properties);
+        let (stop_st, stop_pos) = match &term.kind {
+            TermKind::Element(el) => (
+                match el.type_ir {
+                    CompiledType::Simple(st) => Some(st),
+                    CompiledType::Complex(_) => None,
+                },
+                term.properties.facets.min_exclusive.as_deref() == Some("0"),
+            ),
+            _ => (None, false),
+        };
+        let ext_framing_plan =
+            format::extended_framing_plan_for_term(stop_st, stop_pos, &term.properties);
         if let Some(ref ef) = ext_framing_plan {
             // Unparsed IVC/OVC fallback strings must still trigger `HAS_LENGTH_FN_EXPRS`
             // conservatively if they mention `valueLength` or `contentLength`.
@@ -1001,6 +1012,92 @@ fn tunables_from_hir(hir: &CompiledSchema) -> RuntimeTunables {
     }
 }
 
+/// Precomputes purely static per-term Schema Definition Errors (binary length Rules 1–3)
+/// without aborting schema compilation so unreached DFDL branches preserve TDML semantics.
+fn compute_static_term_sdes(
+    schema: &SemanticSchema,
+) -> Vec<(
+    NodeId,
+    dfdl_sir::semantic::StaticSdeSlot,
+    alloc::boxed::Box<str>,
+)> {
+    use dfdl_infoset::DfdlSimpleType;
+    use dfdl_sir::semantic::StaticSdeSlot;
+    use dfdl_sir::types::{BinaryNumberRep, LengthKind, LengthUnits, Representation};
+    let mut out = Vec::new();
+    for term in schema.terms_iter() {
+        let Some(simple_type) = term.simple_type() else {
+            continue;
+        };
+        if term.framing.representation != Representation::Binary {
+            continue;
+        }
+        let bin_num_rep = term
+            .binary_format(schema)
+            .map_or_else(Default::default, |b| b.binary_number_rep);
+        if simple_type != DfdlSimpleType::String
+            && term.framing.length_units == LengthUnits::Characters
+            && matches!(
+                term.framing.length_kind,
+                LengthKind::Explicit | LengthKind::Prefixed
+            )
+        {
+            out.push((
+                term.id,
+                StaticSdeSlot::BinaryLength,
+                alloc::format!(
+                    "Schema Definition Error: dfdl:lengthUnits=\"characters\" is not allowed with representation=\"binary\" for {}",
+                    simple_type.xsd_name()
+                )
+                .into_boxed_str(),
+            ));
+            continue;
+        }
+        if term.framing.length_kind == LengthKind::Pattern
+            && !matches!(
+                simple_type,
+                DfdlSimpleType::String | DfdlSimpleType::HexBinary
+            )
+        {
+            out.push((
+                term.id,
+                StaticSdeSlot::BinaryLength,
+                alloc::format!(
+                    "Schema Definition Error: lengthKind=\"pattern\" is not allowed for binary {}",
+                    simple_type.xsd_name()
+                )
+                .into_boxed_str(),
+            ));
+            continue;
+        }
+        if matches!(
+            term.framing.length_kind,
+            LengthKind::Delimited | LengthKind::EndOfParent
+        ) && (matches!(
+            simple_type,
+            DfdlSimpleType::Float | DfdlSimpleType::Double | DfdlSimpleType::Boolean
+        ) || (dfdl_core::util::is_binary_number_type(simple_type)
+            && bin_num_rep == BinaryNumberRep::Binary))
+        {
+            let lk_name = match term.framing.length_kind {
+                LengthKind::Delimited => "delimited",
+                _ => "endOfParent",
+            };
+            out.push((
+                term.id,
+                StaticSdeSlot::BinaryLength,
+                alloc::format!(
+                    "Schema Definition Error: lengthKind=\"{}\" is not allowed for binary {}",
+                    lk_name,
+                    simple_type.xsd_name()
+                )
+                .into_boxed_str(),
+            ));
+        }
+    }
+    out
+}
+
 /// Explicit HIR-to-SIR lowering driver converting an HIR [`CompiledSchema`] into a standalone
 /// [`SemanticSchema`].
 pub struct SemanticLowerer;
@@ -1040,6 +1137,8 @@ impl SemanticLowerer {
         let tunables = tunables_from_hir(&hir);
         let parts = hir.into_parts();
         semantic.set_schema_metadata(tunables, parts.warnings, parts.source_name);
+        let sdes = compute_static_term_sdes(&semantic);
+        semantic.set_static_term_sdes(sdes);
         Ok(semantic)
     }
 
@@ -1076,6 +1175,8 @@ impl SemanticLowerer {
             hir.warnings().to_vec(),
             hir.source_name().map(alloc::string::String::from),
         );
+        let sdes = compute_static_term_sdes(&semantic);
+        semantic.set_static_term_sdes(sdes);
         Ok(semantic)
     }
 
@@ -1128,6 +1229,8 @@ impl SemanticLowerer {
             hir.warnings().to_vec(),
             hir.source_name().map(alloc::string::String::from),
         );
+        let sdes = compute_static_term_sdes(&semantic);
+        semantic.set_static_term_sdes(sdes);
         // Run query-style static path validation; return any accumulated warnings on failure.
         if let Err(err) = hir.validate_query_style_paths(&mut semantic) {
             return Err((err, semantic.into_warnings()));

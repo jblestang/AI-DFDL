@@ -1699,6 +1699,41 @@ impl<'a> ParserEngine<'a> {
             }
             let _ = reader.rollback(trial_cp);
         }
+        // Non-destructively measures the longest match length (in bits) of `delimiter` at
+        // `reader`'s current position using pre-tokenized SIR alternatives when available.
+        let _ = reader.rollback(cp);
+        best_len
+    }
+
+    /// Non-destructively measures the longest match length (in bits) of a precompiled static
+    /// delimiter at `reader`'s current position using [`CompiledStaticDelimiter::parse_tokens`].
+    #[allow(dead_code)]
+    pub(crate) fn peek_static_delimiter_bits_on(
+        reader: &mut dfdl_core::io::bitstream::BitReader<dyn ByteSource + '_>,
+        delim_encoding: &dfdl_core::encoding::EncodingKind,
+        delim_ignore_case: bool,
+        sd: &dfdl_sir::semantic::CompiledStaticDelimiter,
+    ) -> Option<usize> {
+        if sd.is_empty || sd.parse_tokens.is_empty() {
+            return sd.can_match_empty.then_some(0);
+        }
+        let cp = reader.checkpoint();
+        let mut best_len: Option<usize> = None;
+        for tokens in sd.parse_tokens.iter() {
+            if tokens.is_empty() {
+                continue;
+            }
+            let trial_cp = reader.checkpoint();
+            if Self::match_single_delim_tokens_on(reader, delim_encoding, tokens, delim_ignore_case)
+                .is_ok()
+            {
+                let consumed = reader.position().0.saturating_sub(trial_cp.bit_position.0);
+                if best_len.is_none() || Some(consumed) > best_len {
+                    best_len = Some(consumed);
+                }
+            }
+            let _ = reader.rollback(trial_cp);
+        }
         let _ = reader.rollback(cp);
         best_len
     }
@@ -2154,74 +2189,7 @@ impl<'a> ParserEngine<'a> {
     ///
     /// - [DFDL 1.0 §14.2.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570185)
     pub(crate) fn peek_only_separators_to_group_end(&mut self, delimiter: &str) -> bool {
-        // Wait-free check: an empty delimiter string cannot match as a separator.
-        if delimiter.is_empty() {
-            return false;
-        }
-        // Save entry position and enforce `max_backtrack_bytes` (`AUD-H13`).
-        let cp = self.reader.checkpoint();
-        let start_bit = self.reader.position().0;
-        let max_bits = self.limits.max_backtrack_bytes.saturating_mul(8);
-        while !self.reader.is_eof() {
-            if self.reader.position().0.saturating_sub(start_bit) > max_bits {
-                let _ = self.reader.rollback(cp);
-                return false;
-            }
-            // Stop successfully once an enclosing delimiter or unmirrored terminator distinct
-            // from `delimiter` is reached; ignore empty or `%ES;` entries.
-            let at_outer_delim = self
-                .delim_scope
-                .in_scope_delimiters
-                .iter()
-                .rev()
-                .chain(
-                    self.delim_scope
-                        .in_scope_terminators
-                        .iter()
-                        .rev()
-                        .filter(|d| !d.mirrored_in_delimiters),
-                )
-                .any(|d| {
-                    !d.text.is_empty()
-                        && d.text != "%ES;"
-                        && d.text != delimiter
-                        && match d.compiled {
-                            // Use pre-compiled delimiter when present for faster lookahead.
-                            Some(ref compiled) => Self::peek_compiled_delimiter_bits_on(
-                                self.reader,
-                                &d.encoding,
-                                d.ignore_case,
-                                compiled,
-                            )
-                            .is_some(),
-                            // Fall back to raw delimiter text probing when uncompiled.
-                            None => Self::peek_literal_delimiter_bits_on(
-                                self.reader,
-                                &d.encoding,
-                                d.ignore_case,
-                                &d.text,
-                            )
-                            .is_some(),
-                        }
-                });
-            if at_outer_delim {
-                break;
-            }
-            // Record pre-match bit offset to detect zero-width separator matches.
-            let pre_sep_bit = self.reader.position().0;
-            // Non-separator data encountered before group end: restore cursor and return `false`.
-            if self.match_literal_delimiter(delimiter).is_err() {
-                let _ = self.reader.rollback(cp);
-                return false;
-            }
-            // Prevent infinite looping if `delimiter` matched zero bits (e.g., `%ES;` or empty `%WSP*;`).
-            if self.reader.position().0 == pre_sep_bit {
-                break;
-            }
-        }
-        // Always restore entry position; this is a pure lookahead predicate.
-        let _ = self.reader.rollback(cp);
-        true
+        self.peek_separators_to_group_end(delimiter, false)
     }
 
     /// Returns `true` when ONE or more occurrences of `delimiter` lead directly to EOF or an
@@ -2244,7 +2212,16 @@ impl<'a> ParserEngine<'a> {
     ///
     /// - [DFDL 1.0 §14.2.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570185)
     pub(crate) fn peek_one_or_more_separators_to_group_end(&mut self, delimiter: &str) -> bool {
-        // An empty separator cannot consume one or more physical separators.
+        self.peek_separators_to_group_end(delimiter, true)
+    }
+
+    /// Shared lookahead implementation checking whether only `delimiter` occurrences remain
+    /// before EOF or a distinct enclosing delimiter.
+    ///
+    /// Always restores `self.reader` to its entry checkpoint before returning. Enforces
+    /// `max_backtrack_bytes` (`AUD-H13`) and stops cleanly on zero-bit delimiter matches.
+    fn peek_separators_to_group_end(&mut self, delimiter: &str, require_one: bool) -> bool {
+        // An empty separator cannot match as a physical separator.
         if delimiter.is_empty() {
             return false;
         }
@@ -2311,8 +2288,8 @@ impl<'a> ParserEngine<'a> {
                 break;
             }
         }
-        // Always restore entry position and require at least one separator matched (`count > 0`).
+        // Always restore entry position; when `require_one` is set require at least one match.
         let _ = self.reader.rollback(cp);
-        count > 0
+        if require_one { count > 0 } else { true }
     }
 }

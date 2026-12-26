@@ -91,6 +91,49 @@ pub(super) struct CalcAndStatementProps {
     )>,
 }
 
+/// Compiles a property value that may be either a plain literal or a braced `{ ... }` expression.
+///
+/// Returns `Ok(Some(ast))` for `{ ... }`, `Ok(None)` for plain literals, and propagates
+/// syntax errors for unterminated `{` or malformed expressions.
+pub(crate) fn compile_braced_expr_opt(raw: &str) -> DFDLResult<Option<dfdl_core::expr::ExprAst>> {
+    match dfdl_core::expr::PropertySyntax::parse(raw) {
+        dfdl_core::expr::PropertySyntax::Expression(body) => {
+            Ok(Some(dfdl_core::expr::parse_expr(body)?))
+        }
+        dfdl_core::expr::PropertySyntax::UnterminatedExpression(unterminated) => Err(
+            dfdl_core::expr::PropertySyntax::unterminated_error(unterminated),
+        ),
+        dfdl_core::expr::PropertySyntax::Literal(_) => Ok(None),
+    }
+}
+
+/// Compiles a `dfdl:choiceDispatchKey` property value per DFDL §15.1.3.
+///
+/// Blank values yield `Ok(None)`; non-empty values must be braced `{ ... }` DFDL expressions.
+pub(crate) fn compile_choice_dispatch_key(
+    raw: &str,
+) -> DFDLResult<Option<dfdl_core::expr::ExprAst>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    match dfdl_core::expr::PropertySyntax::parse(trimmed) {
+        dfdl_core::expr::PropertySyntax::Expression(body) => {
+            Ok(Some(dfdl_core::expr::parse_expr(body)?))
+        }
+        dfdl_core::expr::PropertySyntax::UnterminatedExpression(u) => {
+            Err(dfdl_core::expr::PropertySyntax::unterminated_error(u))
+        }
+        dfdl_core::expr::PropertySyntax::Literal(_) => Err(DFDLError::new(
+            DFDLErrorKind::SchemaDefinition,
+            &alloc::format!(
+                "Schema Definition Error: dfdl:choiceDispatchKey must be a DFDL expression '{{...}}', got '{}'",
+                raw
+            ),
+        )),
+    }
+}
+
 /// Parses and compiles a `dfdl:inputValueCalc` or `dfdl:outputValueCalc` property string.
 ///
 /// Both §17 calculated-value properties strictly require a DFDL expression enclosed in
@@ -543,35 +586,9 @@ pub(super) fn compile_calc_and_statements(
     };
 
     // Compile `dfdl:choiceDispatchKey` (§15.1.3): non-empty values must be braced `{ ... }` expressions.
-    let choice_dispatch_key_ast = if let Some(expr) = ext_exprs.choice_dispatch_key {
-        let trimmed = expr.trim();
-        if !trimmed.is_empty() {
-            match dfdl_core::expr::PropertySyntax::parse(trimmed) {
-                // Braced expression: parse inner XPath AST for dispatch key evaluation.
-                dfdl_core::expr::PropertySyntax::Expression(body) => {
-                    Some(dfdl_core::expr::parse_expr(body)?)
-                }
-                // Unterminated `{`: propagate standard syntax error.
-                dfdl_core::expr::PropertySyntax::UnterminatedExpression(u) => {
-                    return Err(dfdl_core::expr::PropertySyntax::unterminated_error(u));
-                }
-                // Bare literal: `dfdl:choiceDispatchKey` must be a DFDL expression per §15.1.3.
-                dfdl_core::expr::PropertySyntax::Literal(_) => {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
-                        &alloc::format!(
-                            "Schema Definition Error: dfdl:choiceDispatchKey must be a DFDL expression '{{...}}', got '{}'",
-                            expr
-                        ),
-                    ));
-                }
-            }
-        } else {
-            // Blank `choiceDispatchKey` yields no AST.
-            None
-        }
-    } else {
-        None
+    let choice_dispatch_key_ast = match ext_exprs.choice_dispatch_key {
+        Some(expr) => compile_choice_dispatch_key(expr)?,
+        None => None,
     };
 
     // Compile `dfdl:setVariable` value expressions (§7.7.3); static literals retain `None` for AST.
@@ -581,18 +598,7 @@ pub(super) fn compile_calc_and_statements(
         String,
     )> = Vec::with_capacity(store.set_variables.len());
     for (q, val_expr) in &store.set_variables {
-        let ast = match dfdl_core::expr::PropertySyntax::parse(val_expr) {
-            dfdl_core::expr::PropertySyntax::Expression(body) => {
-                Some(dfdl_core::expr::parse_expr(body)?)
-            }
-            dfdl_core::expr::PropertySyntax::UnterminatedExpression(unterminated) => {
-                return Err(dfdl_core::expr::PropertySyntax::unterminated_error(
-                    unterminated,
-                ));
-            }
-            // Literal value: evaluated directly as a typed constant at runtime without an AST.
-            dfdl_core::expr::PropertySyntax::Literal(_) => None,
-        };
+        let ast = compile_braced_expr_opt(val_expr)?;
         try_push(
             &mut set_variables_compiled,
             (q.clone(), ast, val_expr.clone()),
@@ -607,18 +613,7 @@ pub(super) fn compile_calc_and_statements(
     )> = Vec::with_capacity(store.new_variable_instances.len());
     for (q, opt_expr) in &store.new_variable_instances {
         let ast = match opt_expr {
-            Some(val_expr) => match dfdl_core::expr::PropertySyntax::parse(val_expr) {
-                dfdl_core::expr::PropertySyntax::Expression(body) => {
-                    Some(dfdl_core::expr::parse_expr(body)?)
-                }
-                dfdl_core::expr::PropertySyntax::UnterminatedExpression(unterminated) => {
-                    return Err(dfdl_core::expr::PropertySyntax::unterminated_error(
-                        unterminated,
-                    ));
-                }
-                // Literal default value: no AST required, raw string preserved in `opt_expr`.
-                dfdl_core::expr::PropertySyntax::Literal(_) => None,
-            },
+            Some(val_expr) => compile_braced_expr_opt(val_expr)?,
             // Variable instance declared without an inline `defaultValue` override.
             None => None,
         };

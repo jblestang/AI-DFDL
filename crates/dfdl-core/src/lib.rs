@@ -51,6 +51,8 @@ pub mod kernel;
 pub use dfdl_types::limits;
 // DFDL 1.0 Section 19 regular-expression engine re-exports and regression tests.
 pub mod pattern;
+// DFDL property vocabulary, entity codec, dynamic property parsers, and `PropertySyntax`.
+pub mod properties;
 // Normative DFDL 1.0 baseline metadata, conformance levels, and feature profiles.
 pub mod spec;
 // Core domain types (`BitOffset`, `ByteOffset`, `QName`, `Namespace`, `InfosetPath`).
@@ -59,7 +61,10 @@ pub mod types;
 pub mod util;
 
 // Re-export diagnostic error types and result alias at the crate root.
-pub use error::{DFDLError, DFDLErrorCode, DFDLErrorKind, DFDLResult, ErrorMessage};
+pub use error::{
+    DFDLError, DFDLErrorKind, DFDLErrorSubtype, DFDLResult, ErrorMessage, LimitKind,
+    ProcessingKind, SdeKind, ValidationKind,
+};
 // Re-export execution resource limits configuration.
 pub use limits::ResourceLimits;
 // Re-export normative DFDL specification baseline and conformance profile types.

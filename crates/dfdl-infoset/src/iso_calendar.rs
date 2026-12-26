@@ -377,6 +377,39 @@ pub fn is_valid_tz_hm_range(hh: i32, mm: i32) -> bool {
     (0..14).contains(&hh) && (0..=59).contains(&mm) || (hh == 14 && mm == 0)
 }
 
+/// Parses the syntactic form `hh:mm | hhmm | h[h]` without range-checking `(hh, mm)`.
+pub fn parse_tz_hm_spec_parts(rest: &str) -> Option<(i32, i32)> {
+    if let Some((h_str, m_str)) = rest.split_once(':') {
+        if !(1..=2).contains(&h_str.len())
+            || !h_str.bytes().all(|b| b.is_ascii_digit())
+            || m_str.len() != 2
+            || !m_str.bytes().all(|b| b.is_ascii_digit())
+        {
+            return None;
+        }
+        Some((h_str.parse::<i32>().ok()?, m_str.parse::<i32>().ok()?))
+    } else if rest.len() == 4 && rest.bytes().all(|b| b.is_ascii_digit()) {
+        let h = rest.get(..2)?.parse::<i32>().ok()?;
+        let m = rest.get(2..4)?.parse::<i32>().ok()?;
+        Some((h, m))
+    } else if (1..=2).contains(&rest.len()) && rest.bytes().all(|b| b.is_ascii_digit()) {
+        Some((rest.parse::<i32>().ok()?, 0))
+    } else {
+        None
+    }
+}
+
+/// Parses `hh:mm | hhmm | h[h]` and enforces valid DFDL/XSD timezone hour/minute bounds.
+#[inline]
+pub fn parse_tz_hm_spec(rest: &str) -> Option<(i32, i32)> {
+    let (h, m) = parse_tz_hm_spec_parts(rest)?;
+    if is_valid_tz_hm_range(h, m) {
+        Some((h, m))
+    } else {
+        None
+    }
+}
+
 /// Parses a strict XSD timezone suffix (`"Z"`, `"+HH:MM"`, `"-HH:MM"`) into UTC offset minutes.
 ///
 /// Enforces `00..=13` hours with `00..=59` minutes, or exact `14:00` (yielding `[-840..=+840]`).

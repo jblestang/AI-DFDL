@@ -313,7 +313,7 @@ pub fn decode_zoned_overpunch_digit(
 ///
 /// - [DFDL 1.0 §13.6.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570167)
 fn validate_zoned_pattern_tokens(pat: &str) -> DFDLResult<()> {
-    dfdl_sir::semantic::validate_zoned_pattern(pat)
+    crate::shared::numbers::validate_zoned_pattern(pat)
 }
 
 /// Validates encoding compatibility for `dfdl:textNumberRep="zoned"`.
@@ -413,7 +413,8 @@ fn diagnose_invalid_zoned_pattern(pat: &str) -> DFDLError {
                 "Schema Definition Error: textNumberPattern for zoned number cannot contain multiple subpatterns: '{}'",
                 pat
             ),
-        );
+        )
+        .with_sde_kind(dfdl_core::SdeKind::InvalidZonedProperty);
     }
     // Optional '#' digits cannot follow 'V' because virtual fractional width must be fixed.
     if let Some((_, after_v)) = pat.split_once('V') {
@@ -424,19 +425,21 @@ fn diagnose_invalid_zoned_pattern(pat: &str) -> DFDLError {
                     "Schema Definition Error: textNumberPattern for zoned format cannot contain '#' after 'V': '{}'",
                     pat
                 ),
-            );
+            )
+            .with_sde_kind(dfdl_core::SdeKind::InvalidZonedProperty);
         }
     }
     // Delegate remaining syntax issues to the semantic validator or emit a fallback message.
     match validate_zoned_pattern_tokens(pat) {
-        Err(e) => e,
+        Err(e) => e.with_sde_kind(dfdl_core::SdeKind::InvalidZonedProperty),
         Ok(()) => DFDLError::new(
             DFDLErrorKind::SchemaDefinition,
             &alloc::format!(
                 "Schema Definition Error: Invalid textNumberPattern '{}'",
                 pat
             ),
-        ),
+        )
+        .with_sde_kind(dfdl_core::SdeKind::InvalidZonedProperty),
     }
 }
 
@@ -552,7 +555,7 @@ pub fn parse_zoned_number_with_compiled(
         let pat_ref = if let Some(c) = compiled_opt.filter(|c| c.raw == pat) {
             c
         } else {
-            owned_compiled = CompiledNumberPattern::parse_lenient(pat);
+            owned_compiled = crate::shared::numbers::parse_number_pattern_lenient(pat);
             &owned_compiled
         };
         let Some(ref z) = pat_ref.zoned else {
@@ -864,7 +867,7 @@ pub fn encode_zoned_number_with_compiled(
             z
         } else {
             validate_zoned_pattern_tokens(pat)?;
-            let Some(z) = CompiledZonedPattern::compile_optional(pat) else {
+            let Some(z) = crate::shared::numbers::compile_zoned_pattern_optional(pat) else {
                 return Err(diagnose_invalid_zoned_pattern(pat));
             };
             owned_zoned = z;

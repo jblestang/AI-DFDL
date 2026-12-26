@@ -58,10 +58,17 @@ struct UnparseComplexFrame {
     bit_order: dfdl_core::io::traits::BitOrder,
 }
 
+/// Stack frame capacity for shallow schemas (W1/W2a/W2b/W3/W4/W5).
+const SHALLOW_VM_FRAMES: usize = 4;
+
+/// Loop frame capacity for shallow schemas (W1/W2a/W2b/W3/W4/W5).
+const SHALLOW_VM_LOOPS: usize = 2;
+
 /// Blank frame initializer keeping the VM stack compact without `Option` discriminants.
 const EMPTY_FRAME: UnparseComplexFrame = UnparseComplexFrame {
     prev_cursor: ArenaChildCursor {
         next_id: dfdl_core::infoset::ARENA_NONE,
+        contiguous_end: 0,
     },
     prev_parent: ArenaNodeId(0),
     start_bit: 0,
@@ -247,13 +254,334 @@ fn write_encoded_bytes<BS: ByteSink + ?Sized>(
     }
 }
 
+/// Cold handler for `UnparseOp::UnparseDelimitedScalar`.
+#[inline(never)]
+fn handle_unparse_delimited_scalar<BS: ByteSink + ?Sized>(
+    runner: &mut DirectArenaUnparser<'_, '_, BS>,
+    arena: &InfosetArena,
+    cursor: &mut ArenaChildCursor,
+    qnames: &[dfdl_core::QName],
+    fast_names: bool,
+    qname_idx: u16,
+    kind: BytecodeDelimScalarKind,
+) -> DFDLResult<()> {
+    let Some(expected_qname) = qnames.get(usize::from(qname_idx)) else {
+        return Err(DFDLError::new_static(
+            DFDLErrorKind::InternalInvariant,
+            "Bytecode unparse VM qname_idx out of bounds",
+        ));
+    };
+    let (_, node) = cursor.take(arena).ok_or_else(|| {
+        DFDLError::new(
+            DFDLErrorKind::Unparse,
+            &format!(
+                "Unparse Error: Missing expected delimited element '{}'",
+                expected_qname.local_name
+            ),
+        )
+    })?;
+    let name_ok = if fast_names {
+        node.name_id().0 == u32::from(qname_idx)
+    } else {
+        arena.node_name(node) == Some(expected_qname)
+    };
+    if !name_ok {
+        return Err(DFDLError::new(
+            DFDLErrorKind::Unparse,
+            &format!(
+                "Unparse Error: Expected element '{}', found '{}'",
+                expected_qname.local_name,
+                arena
+                    .node_name(node)
+                    .map_or("<unknown>", |n| n.local_name.as_str())
+            ),
+        ));
+    }
+    match kind {
+        BytecodeDelimScalarKind::String {
+            encoding,
+            replace_invalid,
+        } => match node.state {
+            ArenaElementState::Empty => Ok(()),
+            ArenaElementState::Value(ArenaValue::String(span)) => {
+                let raw = arena.bytes_span(span);
+                write_encoded_bytes(runner.writer, raw, encoding, replace_invalid)
+            }
+            _ => Err(DFDLError::new(
+                DFDLErrorKind::Unparse,
+                &format!(
+                    "Unparse Error: Expected string value for '{}'",
+                    expected_qname.local_name
+                ),
+            )),
+        },
+        BytecodeDelimScalarKind::TextInt {
+            simple_type,
+            grouping_size,
+            grouping_sep,
+            ..
+        } => {
+            let av = extract_arena_scalar(node, expected_qname)?;
+            let mut stack = [0u8; 32];
+            let formatted =
+                format_text_int_stack(&mut stack, av, simple_type, grouping_size, grouping_sep)?;
+            runner.writer.write_bytes(formatted)
+        }
+    }
+}
+
+/// Cold handler for `UnparseOp::UnparseDynLenString`.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn handle_unparse_dyn_len_string<BS: ByteSink + ?Sized>(
+    runner: &mut DirectArenaUnparser<'_, '_, BS>,
+    arena: &InfosetArena,
+    cursor: &mut ArenaChildCursor,
+    qnames: &[dfdl_core::QName],
+    fast_names: bool,
+    parent_id: ArenaNodeId,
+    qname_idx: u16,
+    length_expr_id: ExprId,
+    encoding: EncodingKind,
+    replace_invalid: bool,
+    fill_byte: u8,
+) -> DFDLResult<()> {
+    let Some(expected_qname) = qnames.get(usize::from(qname_idx)) else {
+        return Err(DFDLError::new_static(
+            DFDLErrorKind::InternalInvariant,
+            "Bytecode unparse VM qname_idx out of bounds",
+        ));
+    };
+    let (_, node) = cursor.take(arena).ok_or_else(|| {
+        DFDLError::new(
+            DFDLErrorKind::Unparse,
+            &format!(
+                "Unparse Error: Missing expected element '{}'",
+                expected_qname.local_name
+            ),
+        )
+    })?;
+    let name_ok = if fast_names {
+        node.name_id().0 == u32::from(qname_idx)
+    } else {
+        arena.node_name(node) == Some(expected_qname)
+    };
+    if !name_ok {
+        return Err(DFDLError::new(
+            DFDLErrorKind::Unparse,
+            &format!(
+                "Unparse Error: Expected element '{}', found '{}'",
+                expected_qname.local_name,
+                arena
+                    .node_name(node)
+                    .map_or("<unknown>", |n| n.local_name.as_str())
+            ),
+        ));
+    }
+    let expected_len = eval_len_expr_on_arena(runner.schema, length_expr_id, arena, parent_id)?;
+    let raw = match node.state {
+        ArenaElementState::Empty => &[][..],
+        ArenaElementState::Value(ArenaValue::String(span)) => arena.bytes_span(span),
+        _ => {
+            return Err(DFDLError::new(
+                DFDLErrorKind::Unparse,
+                &format!(
+                    "Unparse Error: Expected string value for '{}'",
+                    expected_qname.local_name
+                ),
+            ));
+        }
+    };
+    if raw.len() > expected_len {
+        return Err(DFDLError::new(
+            DFDLErrorKind::Unparse,
+            &format!(
+                "Unparse Error: String '{}' length {} exceeds explicit length {}",
+                expected_qname.local_name,
+                raw.len(),
+                expected_len
+            ),
+        ));
+    }
+    if raw.len() == expected_len && raw.is_ascii() {
+        runner.writer.write_bytes(raw)
+    } else {
+        write_encoded_bytes(runner.writer, raw, encoding, replace_invalid)?;
+        let rem = expected_len.saturating_sub(raw.len());
+        if rem > 0 {
+            let pad = [fill_byte; 64];
+            let mut left = rem;
+            while left > 0 {
+                let take = left.min(pad.len());
+                if let Some(s) = pad.get(..take) {
+                    runner.writer.write_bytes(s)?;
+                }
+                left = left.saturating_sub(take);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Cold handler for `UnparseOp::CallGeneral`.
+#[inline(never)]
+fn handle_unparse_call_general<BS: ByteSink + ?Sized>(
+    runner: &mut DirectArenaUnparser<'_, '_, BS>,
+    arena: &InfosetArena,
+    cursor: &mut ArenaChildCursor,
+    term_id: NodeId,
+    call_general: &mut Option<&mut UnparseCallGeneralFn<'_, BS>>,
+) -> DFDLResult<()> {
+    let (child_id, _) = cursor.take(arena).ok_or_else(|| {
+        DFDLError::new_static(
+            DFDLErrorKind::Unparse,
+            "Unparse Error: Missing arena subtree for CallGeneral",
+        )
+    })?;
+    let elem = arena.materialize_subtree(child_id)?;
+    let mut wrapper = InfosetElement::complex(dfdl_core::QName::local("_"));
+    wrapper
+        .children
+        .push(dfdl_core::infoset::InfosetNode::Element(elem));
+    let Some(cb) = call_general.as_deref_mut() else {
+        return Err(DFDLError::new_static(
+            DFDLErrorKind::InternalInvariant,
+            "Bytecode unparse VM encountered CallGeneral without callback",
+        ));
+    };
+    cb(runner, term_id, &wrapper)
+}
+
+/// Cold error helpers keeping `alloc::fmt` / `String` temporaries off the hot VM stack frame.
+#[cold]
+#[inline(never)]
+fn err_missing_elem(kind: &'static str, expected: &str) -> DFDLError {
+    DFDLError::new(
+        DFDLErrorKind::Unparse,
+        &format!("Unparse Error: Missing expected {kind} '{expected}'"),
+    )
+}
+
+#[cold]
+#[inline(never)]
+fn err_unexpected_elem(expected: &str, found: &str) -> DFDLError {
+    DFDLError::new(
+        DFDLErrorKind::Unparse,
+        &format!("Unparse Error: Expected element '{expected}', found '{found}'"),
+    )
+}
+
+#[cold]
+#[inline(never)]
+fn err_trailing_children(name: &str) -> DFDLError {
+    DFDLError::new(
+        DFDLErrorKind::Unparse,
+        &format!("Unparse Error: Unconsumed trailing children in complex element '{name}'"),
+    )
+}
+
+#[cold]
+#[inline(never)]
+fn err_complex_overflow(name: &str, written: usize, exp_bits: usize) -> DFDLError {
+    DFDLError::new(
+        DFDLErrorKind::Unparse,
+        &format!(
+            "Unparse Error: Complex element '{name}' wrote {written} bits exceeding explicit length {exp_bits} bits"
+        ),
+    )
+}
+
+#[cold]
+#[inline(never)]
+fn err_choice_no_match(name: &str) -> DFDLError {
+    DFDLError::new(
+        DFDLErrorKind::Unparse,
+        &format!("Unparse Error: Choice element '{name}' did not match any branch"),
+    )
+}
+
+#[cold]
+#[inline(never)]
+fn err_loop_missing_required(name: &str, min_occurs: u32) -> DFDLError {
+    DFDLError::new(
+        DFDLErrorKind::Unparse,
+        &format!(
+            "Unparse Error: Required element '{name}' (minOccurs={min_occurs}) missing from infoset"
+        ),
+    )
+}
+
+#[cold]
+#[inline(never)]
+fn err_loop_too_few(name: &str, min_occurs: u32, found: usize) -> DFDLError {
+    DFDLError::new(
+        DFDLErrorKind::Unparse,
+        &format!(
+            "Unparse Error: Element '{name}' expected at least {min_occurs} occurrences, found {found}"
+        ),
+    )
+}
+
 /// Executes a compiled `LinearBytecodePlan::unparse_ops` tape directly from `arena`.
 pub(super) fn run_unparse_bytecode<BS: ByteSink + ?Sized>(
     runner: &mut DirectArenaUnparser<'_, '_, BS>,
     plan: &LinearBytecodePlan,
     arena: &InfosetArena,
     root_arena_id: ArenaNodeId,
+    call_general: Option<&mut UnparseCallGeneralFn<'_, BS>>,
+) -> DFDLResult<()> {
+    if usize::from(plan.max_unparse_frame_depth) <= SHALLOW_VM_FRAMES
+        && usize::from(plan.max_unparse_loop_depth) <= SHALLOW_VM_LOOPS
+    {
+        let mut frames = [EMPTY_FRAME; SHALLOW_VM_FRAMES];
+        let mut loops = [EMPTY_LOOP; SHALLOW_VM_LOOPS];
+        run_unparse_bytecode_inner(
+            runner,
+            plan,
+            arena,
+            root_arena_id,
+            call_general,
+            &mut frames,
+            &mut loops,
+        )
+    } else {
+        run_unparse_bytecode_deep(runner, plan, arena, root_arena_id, call_general)
+    }
+}
+
+/// Cold deep-stack trampoline for schemas exceeding shallow unparse frame/loop budgets.
+#[cold]
+#[inline(never)]
+fn run_unparse_bytecode_deep<BS: ByteSink + ?Sized>(
+    runner: &mut DirectArenaUnparser<'_, '_, BS>,
+    plan: &LinearBytecodePlan,
+    arena: &InfosetArena,
+    root_arena_id: ArenaNodeId,
+    call_general: Option<&mut UnparseCallGeneralFn<'_, BS>>,
+) -> DFDLResult<()> {
+    let mut frames = [EMPTY_FRAME; MAX_BYTECODE_VM_FRAMES];
+    let mut loops = [EMPTY_LOOP; MAX_BYTECODE_VM_LOOPS];
+    run_unparse_bytecode_inner(
+        runner,
+        plan,
+        arena,
+        root_arena_id,
+        call_general,
+        &mut frames,
+        &mut loops,
+    )
+}
+
+/// Shared unparse bytecode VM loop operating on caller-sized `frames` and `loops` slices.
+#[inline(never)]
+fn run_unparse_bytecode_inner<BS: ByteSink + ?Sized>(
+    runner: &mut DirectArenaUnparser<'_, '_, BS>,
+    plan: &LinearBytecodePlan,
+    arena: &InfosetArena,
+    root_arena_id: ArenaNodeId,
     mut call_general: Option<&mut UnparseCallGeneralFn<'_, BS>>,
+    frames: &mut [UnparseComplexFrame],
+    loops: &mut [UnparseLoopFrame],
 ) -> DFDLResult<()> {
     let ops = plan.unparse_ops.as_ref();
     let qnames = plan.qnames.as_ref();
@@ -264,11 +592,7 @@ pub(super) fn run_unparse_bytecode<BS: ByteSink + ?Sized>(
     let mut is_root_pending = true;
     let mut parent_id = root_arena_id;
     let mut cursor = ArenaChildCursor::of_parent(arena, root_arena_id);
-
-    let mut frames = [EMPTY_FRAME; MAX_BYTECODE_VM_FRAMES];
     let mut fsp: usize = 0;
-
-    let mut loops = [EMPTY_LOOP; MAX_BYTECODE_VM_LOOPS];
     let mut lsp: usize = 0;
 
     while let Some(op) = ops.get(pc) {
@@ -306,76 +630,15 @@ pub(super) fn run_unparse_bytecode<BS: ByteSink + ?Sized>(
             UnparseOp::UnparseDelimitedScalar {
                 qname_idx, kind, ..
             } => {
-                let Some(expected_qname) = qnames.get(usize::from(qname_idx)) else {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::InternalInvariant,
-                        "Bytecode unparse VM qname_idx out of bounds",
-                    ));
-                };
-                let (_, node) = cursor.take(arena).ok_or_else(|| {
-                    DFDLError::new(
-                        DFDLErrorKind::Unparse,
-                        &format!(
-                            "Unparse Error: Missing expected delimited element '{}'",
-                            expected_qname.local_name
-                        ),
-                    )
-                })?;
-                let name_ok = if fast_names {
-                    node.name_id().0 == u32::from(qname_idx)
-                } else {
-                    arena.node_name(node) == Some(expected_qname)
-                };
-                if !name_ok {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::Unparse,
-                        &format!(
-                            "Unparse Error: Expected element '{}', found '{}'",
-                            expected_qname.local_name,
-                            arena
-                                .node_name(node)
-                                .map_or("<unknown>", |n| n.local_name.as_str())
-                        ),
-                    ));
-                }
-                match kind {
-                    BytecodeDelimScalarKind::String {
-                        encoding,
-                        replace_invalid,
-                    } => match node.state {
-                        ArenaElementState::Empty => {}
-                        ArenaElementState::Value(ArenaValue::String(span)) => {
-                            let raw = arena.bytes_span(span);
-                            write_encoded_bytes(runner.writer, raw, encoding, replace_invalid)?;
-                        }
-                        _ => {
-                            return Err(DFDLError::new(
-                                DFDLErrorKind::Unparse,
-                                &format!(
-                                    "Unparse Error: Expected string value for '{}'",
-                                    expected_qname.local_name
-                                ),
-                            ));
-                        }
-                    },
-                    BytecodeDelimScalarKind::TextInt {
-                        simple_type,
-                        grouping_size,
-                        grouping_sep,
-                        ..
-                    } => {
-                        let av = extract_arena_scalar(node, expected_qname)?;
-                        let mut stack = [0u8; 32];
-                        let formatted = format_text_int_stack(
-                            &mut stack,
-                            av,
-                            simple_type,
-                            grouping_size,
-                            grouping_sep,
-                        )?;
-                        runner.writer.write_bytes(formatted)?;
-                    }
-                }
+                handle_unparse_delimited_scalar(
+                    runner,
+                    arena,
+                    &mut cursor,
+                    qnames,
+                    fast_names,
+                    qname_idx,
+                    kind,
+                )?;
             }
             UnparseOp::UnparseDynLenString {
                 qname_idx,
@@ -385,81 +648,19 @@ pub(super) fn run_unparse_bytecode<BS: ByteSink + ?Sized>(
                 fill_byte,
                 ..
             } => {
-                let Some(expected_qname) = qnames.get(usize::from(qname_idx)) else {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::InternalInvariant,
-                        "Bytecode unparse VM qname_idx out of bounds",
-                    ));
-                };
-                let (_, node) = cursor.take(arena).ok_or_else(|| {
-                    DFDLError::new(
-                        DFDLErrorKind::Unparse,
-                        &format!(
-                            "Unparse Error: Missing expected element '{}'",
-                            expected_qname.local_name
-                        ),
-                    )
-                })?;
-                let name_ok = if fast_names {
-                    node.name_id().0 == u32::from(qname_idx)
-                } else {
-                    arena.node_name(node) == Some(expected_qname)
-                };
-                if !name_ok {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::Unparse,
-                        &format!(
-                            "Unparse Error: Expected element '{}', found '{}'",
-                            expected_qname.local_name,
-                            arena
-                                .node_name(node)
-                                .map_or("<unknown>", |n| n.local_name.as_str())
-                        ),
-                    ));
-                }
-                let expected_len =
-                    eval_len_expr_on_arena(runner.schema, length_expr_id, arena, parent_id)?;
-                let raw = match node.state {
-                    ArenaElementState::Empty => &[][..],
-                    ArenaElementState::Value(ArenaValue::String(span)) => arena.bytes_span(span),
-                    _ => {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::Unparse,
-                            &format!(
-                                "Unparse Error: Expected string value for '{}'",
-                                expected_qname.local_name
-                            ),
-                        ));
-                    }
-                };
-                if raw.len() > expected_len {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::Unparse,
-                        &format!(
-                            "Unparse Error: String '{}' length {} exceeds explicit length {}",
-                            expected_qname.local_name,
-                            raw.len(),
-                            expected_len
-                        ),
-                    ));
-                }
-                if raw.len() == expected_len && raw.is_ascii() {
-                    runner.writer.write_bytes(raw)?;
-                } else {
-                    write_encoded_bytes(runner.writer, raw, encoding, replace_invalid)?;
-                    let rem = expected_len.saturating_sub(raw.len());
-                    if rem > 0 {
-                        let pad = [fill_byte; 64];
-                        let mut left = rem;
-                        while left > 0 {
-                            let take = left.min(pad.len());
-                            if let Some(s) = pad.get(..take) {
-                                runner.writer.write_bytes(s)?;
-                            }
-                            left = left.saturating_sub(take);
-                        }
-                    }
-                }
+                handle_unparse_dyn_len_string(
+                    runner,
+                    arena,
+                    &mut cursor,
+                    qnames,
+                    fast_names,
+                    parent_id,
+                    qname_idx,
+                    length_expr_id,
+                    encoding,
+                    replace_invalid,
+                    fill_byte,
+                )?;
             }
             UnparseOp::ApplyFraming {
                 align_bits,
@@ -493,9 +694,7 @@ pub(super) fn run_unparse_bytecode<BS: ByteSink + ?Sized>(
                 bit_order,
                 expected_bits,
             } => {
-                if fsp >= MAX_BYTECODE_VM_FRAMES
-                    || runner.current_nesting_depth >= runner.max_nesting_depth
-                {
+                if fsp >= frames.len() || runner.current_nesting_depth >= runner.max_nesting_depth {
                     return Err(DFDLError::new_static(
                         DFDLErrorKind::ImplementationLimit,
                         "Implementation Limit Exceeded: nesting depth exceeded in bytecode unparse VM",
@@ -518,13 +717,7 @@ pub(super) fn run_unparse_bytecode<BS: ByteSink + ?Sized>(
                     (root_arena_id, node)
                 } else {
                     cursor.take(arena).ok_or_else(|| {
-                        DFDLError::new(
-                            DFDLErrorKind::Unparse,
-                            &format!(
-                                "Unparse Error: Missing expected complex element '{}'",
-                                expected_qname.local_name
-                            ),
-                        )
+                        err_missing_elem("complex element", &expected_qname.local_name)
                     })?
                 };
                 let name_ok = if fast_names {
@@ -533,15 +726,11 @@ pub(super) fn run_unparse_bytecode<BS: ByteSink + ?Sized>(
                     arena.node_name(elem_node) == Some(expected_qname)
                 };
                 if !name_ok {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::Unparse,
-                        &format!(
-                            "Unparse Error: Expected element '{}', found '{}'",
-                            expected_qname.local_name,
-                            arena
-                                .node_name(elem_node)
-                                .map_or("<unknown>", |n| n.local_name.as_str())
-                        ),
+                    return Err(err_unexpected_elem(
+                        &expected_qname.local_name,
+                        arena
+                            .node_name(elem_node)
+                            .map_or("<unknown>", |n| n.local_name.as_str()),
                     ));
                 }
                 runner.arena_apply_left_framing(usize::from(align_bits), fill_byte, bit_order)?;
@@ -602,25 +791,13 @@ pub(super) fn run_unparse_bytecode<BS: ByteSink + ?Sized>(
                     ));
                 };
                 if cursor.peek(arena).is_some() {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::Unparse,
-                        &format!(
-                            "Unparse Error: Unconsumed trailing children in complex element '{}'",
-                            qname.local_name
-                        ),
-                    ));
+                    return Err(err_trailing_children(&qname.local_name));
                 }
                 if frame.expected_bits != IMPLICIT_BITS {
                     let exp_bits = frame.expected_bits as usize;
                     let written = runner.writer.position().0.saturating_sub(frame.start_bit);
                     if written > exp_bits {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::Unparse,
-                            &format!(
-                                "Unparse Error: Complex element '{}' wrote {} bits exceeding explicit length {} bits",
-                                qname.local_name, written, exp_bits
-                            ),
-                        ));
+                        return Err(err_complex_overflow(&qname.local_name, written, exp_bits));
                     }
                     if written < exp_bits {
                         runner.ensure_bit_order(frame.bit_order)?;
@@ -669,9 +846,17 @@ pub(super) fn run_unparse_bytecode<BS: ByteSink + ?Sized>(
                     .0
                     .is_multiple_of(fb.required_alignment_bits)
                 {
+                    let tbl = usize::from(name_table_idx);
                     let step_name_ids = if fast_names {
                         plan.fixed_seq_name_ids
-                            .get(usize::from(name_table_idx))
+                            .get(tbl)
+                            .map(alloc::boxed::Box::as_ref)
+                    } else {
+                        None
+                    };
+                    let fused_ops = if fast_names {
+                        plan.fixed_seq_fused_ops
+                            .get(tbl)
                             .map(alloc::boxed::Box::as_ref)
                     } else {
                         None
@@ -679,6 +864,7 @@ pub(super) fn run_unparse_bytecode<BS: ByteSink + ?Sized>(
                     runner.arena_unparse_fixed_binary_seq(
                         fb,
                         step_name_ids,
+                        fused_ops,
                         term.framing.fill_byte,
                         arena,
                         &mut cursor,
@@ -749,13 +935,7 @@ pub(super) fn run_unparse_bytecode<BS: ByteSink + ?Sized>(
                     (root_arena_id, root_node)
                 } else {
                     cursor.take(arena).ok_or_else(|| {
-                        DFDLError::new(
-                            DFDLErrorKind::Unparse,
-                            &format!(
-                                "Unparse Error: Missing expected simple element '{}'",
-                                expected_qname.local_name
-                            ),
-                        )
+                        err_missing_elem("simple element", &expected_qname.local_name)
                     })?
                 };
                 let av = extract_arena_scalar(node, expected_qname)?;
@@ -765,6 +945,34 @@ pub(super) fn run_unparse_bytecode<BS: ByteSink + ?Sized>(
                 choice_term_id,
                 table_idx,
             } => {
+                let Some((_, next_node)) = cursor.peek(arena) else {
+                    return Err(DFDLError::new_static(
+                        DFDLErrorKind::Unparse,
+                        "Unparse Error: Missing element for xs:choice",
+                    ));
+                };
+                let Some(tbl) = plan.unparse_choice_tables.get(usize::from(table_idx)) else {
+                    return Err(DFDLError::new_static(
+                        DFDLErrorKind::InternalInvariant,
+                        "Bytecode unparse VM ChoiceSelect table out of bounds",
+                    ));
+                };
+                // Fast O(branches) integer ID dispatch when every branch has a distinct QName ID.
+                if fast_names && tbl.entries.iter().all(|e| e.first_qname_idx.is_some()) {
+                    let nid = next_node.name_id().0;
+                    if let Some(entry) = tbl
+                        .entries
+                        .iter()
+                        .find(|e| e.first_qname_idx.map(u32::from) == Some(nid))
+                    {
+                        pc = entry.target_pc as usize;
+                        continue;
+                    }
+                    let next_name = arena
+                        .node_name(next_node)
+                        .map_or("<unknown>", |n| n.local_name.as_str());
+                    return Err(err_choice_no_match(next_name));
+                }
                 let Some(term) = runner.schema.semantic_term(choice_term_id) else {
                     return Err(DFDLError::new_static(
                         DFDLErrorKind::InternalInvariant,
@@ -775,12 +983,6 @@ pub(super) fn run_unparse_bytecode<BS: ByteSink + ?Sized>(
                     return Err(DFDLError::new_static(
                         DFDLErrorKind::InternalInvariant,
                         "Bytecode unparse VM ChoiceSelect expected choice",
-                    ));
-                };
-                let Some((_, next_node)) = cursor.peek(arena) else {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::Unparse,
-                        "Unparse Error: Missing element for xs:choice",
                     ));
                 };
                 let next_name = arena.node_name(next_node).ok_or_else(|| {
@@ -796,20 +998,8 @@ pub(super) fn run_unparse_bytecode<BS: ByteSink + ?Sized>(
                         ..
                     }) => first_branch,
                     None => {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::Unparse,
-                            &format!(
-                                "Unparse Error: Choice element '{}' did not match any branch",
-                                next_name.local_name
-                            ),
-                        ));
+                        return Err(err_choice_no_match(&next_name.local_name));
                     }
-                };
-                let Some(tbl) = plan.unparse_choice_tables.get(usize::from(table_idx)) else {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::InternalInvariant,
-                        "Bytecode unparse VM ChoiceSelect table out of bounds",
-                    ));
                 };
                 let Some(entry) = tbl.entries.iter().find(|e| e.branch_id == branch_id) else {
                     return Err(DFDLError::new_static(
@@ -836,7 +1026,7 @@ pub(super) fn run_unparse_bytecode<BS: ByteSink + ?Sized>(
                     pc = end_pc as usize;
                     continue;
                 }
-                if lsp >= MAX_BYTECODE_VM_LOOPS {
+                if lsp >= loops.len() {
                     return Err(DFDLError::new_static(
                         DFDLErrorKind::ImplementationLimit,
                         "Implementation Limit Exceeded: loop stack overflow in bytecode unparse VM",
@@ -895,12 +1085,9 @@ pub(super) fn run_unparse_bytecode<BS: ByteSink + ?Sized>(
                 }
                 if is_expr_array {
                     if cnt == 0 && min_occurs > 0 {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::Unparse,
-                            &format!(
-                                "Unparse Error: Required element '{}' (minOccurs={}) missing from infoset",
-                                expected_qname.local_name, min_occurs
-                            ),
+                        return Err(err_loop_missing_required(
+                            &expected_qname.local_name,
+                            min_occurs,
                         ));
                     }
                     if let Some(term) = runner.schema.semantic_term(term_id) {
@@ -911,12 +1098,10 @@ pub(super) fn run_unparse_bytecode<BS: ByteSink + ?Sized>(
                         }
                     }
                 } else if cnt < min_occurs as usize {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::Unparse,
-                        &format!(
-                            "Unparse Error: Element '{}' expected at least {} occurrences, found {}",
-                            expected_qname.local_name, min_occurs, cnt
-                        ),
+                    return Err(err_loop_too_few(
+                        &expected_qname.local_name,
+                        min_occurs,
+                        cnt,
                     ));
                 }
                 let cnt_u32 = u32::try_from(cnt).unwrap_or(u32::MAX);
@@ -924,7 +1109,7 @@ pub(super) fn run_unparse_bytecode<BS: ByteSink + ?Sized>(
                     pc = end_pc as usize;
                     continue;
                 }
-                if lsp >= MAX_BYTECODE_VM_LOOPS {
+                if lsp >= loops.len() {
                     return Err(DFDLError::new_static(
                         DFDLErrorKind::ImplementationLimit,
                         "Implementation Limit Exceeded: loop stack overflow in bytecode unparse VM",
@@ -959,26 +1144,13 @@ pub(super) fn run_unparse_bytecode<BS: ByteSink + ?Sized>(
                 }
             }
             UnparseOp::CallGeneral { term_id } => {
-                let (child_id, _) = cursor.take(arena).ok_or_else(|| {
-                    DFDLError::new_static(
-                        DFDLErrorKind::Unparse,
-                        "Unparse Error: Missing arena subtree for CallGeneral",
-                    )
-                })?;
-                let elem = arena.materialize_subtree(child_id)?;
-                // `UnparserEngine::unparse_term` expects the enclosing parent element whose
-                // `children` contain the target element occurrence.
-                let mut wrapper = InfosetElement::complex(dfdl_core::QName::local("_"));
-                wrapper
-                    .children
-                    .push(dfdl_core::infoset::InfosetNode::Element(elem));
-                let Some(cb) = call_general.as_deref_mut() else {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::InternalInvariant,
-                        "Bytecode unparse VM encountered CallGeneral without callback",
-                    ));
-                };
-                cb(runner, term_id, &wrapper)?;
+                handle_unparse_call_general(
+                    runner,
+                    arena,
+                    &mut cursor,
+                    term_id,
+                    &mut call_general,
+                )?;
             }
         }
     }

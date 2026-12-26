@@ -50,6 +50,16 @@ use dfdl_types::limits::ResourceLimits;
 use dfdl_types::util::{try_extend_from_slice, try_push};
 use dfdl_types::QName;
 
+/// Cold error constructor for [`ArenaChildBatch`] capacity overflow.
+#[cold]
+#[inline(never)]
+fn err_batch_capacity_exceeded() -> DFDLError {
+    DFDLError::new_static(
+        DFDLErrorKind::ImplementationLimit,
+        "InfosetArena child batch capacity exceeded",
+    )
+}
+
 /// Sentinel index indicating an absent parent, child, or sibling link in `ArenaNode`.
 ///
 /// Reserves `u32::MAX` instead of wrapping each link in `Option<ArenaNodeId>` so intrusive
@@ -79,18 +89,41 @@ const FLAG_HAS_NIL_ATTR: u8 = 1 << 1;
 /// - [DFDL 1.0 §13.15](https://daffodil.apache.org/docs/dfdl/#_Toc62570179) (Nil Properties)
 const FLAG_NIL_ATTR_VAL: u8 = 1 << 2;
 
+/// Bit-mask flag (bit 3) certifying that a container's direct children occupy the contiguous
+/// slice `nodes[first_child .. first_child + child_count]` in exact document order.
+///
+/// Maintained strictly by [`ArenaChildBatch::commit_inner`], [`InfosetArena::alloc_and_link_node_id`],
+/// [`InfosetArena::rollback`], and [`InfosetArena::try_strip_hidden_subtree`] so unparsing can
+/// iterate linearly without following `next_sibling` pointer chains.
+pub const ARENA_FLAG_CHILDREN_CONTIGUOUS: u8 = 1 << 3;
+
+/// Internal alias for [`ARENA_FLAG_CHILDREN_CONTIGUOUS`].
+const FLAG_CHILDREN_CONTIGUOUS: u8 = ARENA_FLAG_CHILDREN_CONTIGUOUS;
+
+/// Pre-shifted mask for clearing or setting [`FLAG_CHILDREN_CONTIGUOUS`] in `name_and_flags`.
+pub const ARENA_CONTIGUOUS_FLAG_MASK: u32 = (FLAG_CHILDREN_CONTIGUOUS as u32) << ARENA_FLAGS_SHIFT;
+
+/// Internal alias for [`ARENA_CONTIGUOUS_FLAG_MASK`].
+const CONTIGUOUS_FLAG_MASK: u32 = ARENA_CONTIGUOUS_FLAG_MASK;
+
 /// Bit mask extracting the 24-bit [`ArenaNameId`] index packed into `ArenaNode::name_and_flags`.
-const NAME_ID_MASK: u32 = 0x00FF_FFFF;
+pub const ARENA_NAME_ID_MASK: u32 = 0x00FF_FFFF;
+
+/// Internal alias for [`ARENA_NAME_ID_MASK`].
+const NAME_ID_MASK: u32 = ARENA_NAME_ID_MASK;
 
 /// Bit shift locating the 8-bit element flag byte in `ArenaNode::name_and_flags`.
-const FLAGS_SHIFT: u32 = 24;
+pub const ARENA_FLAGS_SHIFT: u32 = 24;
+
+/// Internal alias for [`ARENA_FLAGS_SHIFT`].
+const FLAGS_SHIFT: u32 = ARENA_FLAGS_SHIFT;
 
 /// Dense 24-bit interned element-name handle inside an [`InfosetArena`].
 ///
 /// Indexes first into the schema-shared `bound_names: Option<Arc<[QName]>>` pool and then
 /// into `local_names: Vec<QName>` for ad-hoc programmatic insertions. Packed alongside flags
-/// in a single `u32` so [`ArenaNode`] stays **64 bytes** (`1` cache line) and `Copy` with
-/// zero atomic `Arc` reference-count traffic during parsing, unparsing, and `reset()`.
+/// in a single `u32` so [`ArenaNode`] stays **48 bytes** and `Copy` with zero atomic `Arc`
+/// reference-count traffic during parsing, unparsing, and `reset()`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ArenaNameId(pub u32);
 
@@ -112,6 +145,7 @@ pub struct ArenaNodeId(pub u32);
 ///
 /// Encodes a contiguous `[offset .. offset + len]` byte range inside the arena's shared
 /// slab so `ArenaValue` remains `Copy` without per-value heap allocations.
+#[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ArenaBytesSpan {
     /// 0-based byte offset within the arena's byte slab (`InfosetArena::bytes`).
@@ -131,54 +165,55 @@ pub struct ArenaBytesSpan {
 /// - [DFDL 1.0 §4.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570051) (Element Information Item)
 /// - [DFDL 1.0 §5.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570057) (DFDL Simple Types)
 /// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/) (Built-in Datatypes)
+#[repr(C, u8)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ArenaValue {
     /// Slab-backed UTF-8 string (`xs:string`).
-    String(ArenaBytesSpan),
+    String(ArenaBytesSpan) = 0,
     /// 32-bit signed integer (`xs:int`), stored inline.
-    Int(i32),
+    Int(i32) = 1,
     /// 64-bit signed integer (`xs:long`), stored inline.
-    Long(i64),
+    Long(i64) = 2,
     /// 16-bit signed integer (`xs:short`), stored inline.
-    Short(i16),
+    Short(i16) = 3,
     /// 8-bit signed integer (`xs:byte`), stored inline.
-    Byte(i8),
+    Byte(i8) = 4,
     /// 64-bit unsigned integer (`xs:unsignedLong`), stored inline.
-    UnsignedLong(u64),
+    UnsignedLong(u64) = 5,
     /// 32-bit unsigned integer (`xs:unsignedInt`), stored inline.
-    UnsignedInt(u32),
+    UnsignedInt(u32) = 6,
     /// 16-bit unsigned integer (`xs:unsignedShort`), stored inline.
-    UnsignedShort(u16),
+    UnsignedShort(u16) = 7,
     /// 8-bit unsigned integer (`xs:unsignedByte`), stored inline.
-    UnsignedByte(u8),
+    UnsignedByte(u8) = 8,
     /// Logical boolean (`xs:boolean`), stored inline.
-    Boolean(bool),
+    Boolean(bool) = 9,
     /// 32-bit IEEE-754 single-precision float (`xs:float`), stored inline.
-    Float(f32),
+    Float(f32) = 10,
     /// 64-bit IEEE-754 double-precision float (`xs:double`), stored inline.
-    Double(f64),
+    Double(f64) = 11,
     /// Slab-backed raw octets (`xs:hexBinary`).
-    HexBinary(ArenaBytesSpan),
+    HexBinary(ArenaBytesSpan) = 12,
     /// Compact 16-byte binary `xs:dateTime` (canonical XSD lexical form).
-    DateTime(BinaryDateTime),
+    DateTime(BinaryDateTime) = 13,
     /// Compact 8-byte binary `xs:date` (canonical XSD lexical form).
-    Date(BinaryDate),
+    Date(BinaryDate) = 14,
     /// Compact 12-byte binary `xs:time` (canonical XSD lexical form).
-    Time(BinaryTime),
+    Time(BinaryTime) = 15,
     /// Slab-backed non-canonical `xs:dateTime` fallback string preserving exact lexical form.
-    DateTimeRaw(ArenaBytesSpan),
+    DateTimeRaw(ArenaBytesSpan) = 16,
     /// Slab-backed non-canonical `xs:date` fallback string preserving exact lexical form.
-    DateRaw(ArenaBytesSpan),
+    DateRaw(ArenaBytesSpan) = 17,
     /// Slab-backed non-canonical `xs:time` fallback string preserving exact lexical form.
-    TimeRaw(ArenaBytesSpan),
+    TimeRaw(ArenaBytesSpan) = 18,
     /// Slab-backed canonical decimal or arbitrary-precision integer lexical string (`xs:decimal`, `xs:integer`).
-    Decimal(ArenaBytesSpan),
+    Decimal(ArenaBytesSpan) = 19,
 }
 
 /// Compact `Copy` element presence/value state stored inside `ArenaNode`.
 ///
-/// Mirrors `ElementState` while keeping `size_of::<ArenaElementState>() <= 24` so every
-/// `ArenaNode` remains cache-friendly.
+/// Mirrors `ElementState` with a stable `#[repr(C, u8)]` ABI (`32` bytes) so native Cranelift
+/// JIT codecs can read and write [`ArenaNode`] slots directly without per-field trampolines.
 ///
 /// # Normative References
 /// - [DFDL 1.0 §4.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570051) (Element Information Item)
@@ -186,36 +221,35 @@ pub enum ArenaValue {
 /// - [DFDL 1.0 §9.2.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570109) (Empty Representation)
 /// - [DFDL 1.0 §9.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570121) (Defaulting and Nil Values)
 /// - [DFDL 1.0 §13.15](https://daffodil.apache.org/docs/dfdl/#_Toc62570179) (Nil Properties)
+#[repr(C, u8)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ArenaElementState {
     /// Element carries a typed scalar value (`ElementState::Value`).
-    Value(ArenaValue),
+    Value(ArenaValue) = 0,
     /// Element has an empty representation (`ElementState::Empty`).
-    Empty,
+    Empty = 1,
     /// Element is explicitly nilled (`ElementState::Nil`).
-    Nil,
+    Nil = 2,
     /// Complex element container with no scalar value (`ElementState::NoValue`).
-    NoValue,
+    NoValue = 3,
     /// Absent optional occurrence (`ElementState::Absent`).
-    Absent,
+    Absent = 4,
 }
 
 /// Flat Infoset element node stored contiguously inside `InfosetArena::nodes`.
 ///
 /// Represents a single DFDL Element Information Item using 32-bit intrusive child/sibling
-/// indices rather than a heap-allocated `Vec<InfosetNode>`. Location spans are stored in
-/// bits using `LOC_NONE` (`u64::MAX`) when unrecorded.
+/// indices rather than a heap-allocated `Vec<InfosetNode>`. Optional `(start_bit, bit_length)`
+/// source locations live in the opt-in sidecar `InfosetArena::locations` vector so every node
+/// stays compact at **56 bytes** with a deterministic `#[repr(C)]` ABI for JIT codegen.
 ///
 /// # Normative References
 /// - [DFDL 1.0 §4.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570051) (Element Information Item)
+#[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ArenaNode {
     /// Semantic value or container state.
     pub state: ArenaElementState,
-    /// 0-based start bit position in the input/output bitstream, or `LOC_NONE` (`u64::MAX`) when absent.
-    pub loc_start: u64,
-    /// Bit length of this element's representation, or `LOC_NONE` (`u64::MAX`) when absent.
-    pub loc_len: u64,
     /// 0-based index of enclosing parent node, or `ARENA_NONE` at the document root.
     pub parent: u32,
     /// 0-based index of the first direct child node, or `ARENA_NONE` when childless.
@@ -230,10 +264,17 @@ pub struct ArenaNode {
     pub name_and_flags: u32,
 }
 
-// Compile-time layout assertions guaranteeing 1-cache-line `Copy`, drop-free arena nodes.
-const _: () = assert!(core::mem::size_of::<ArenaValue>() <= 24);
-const _: () = assert!(core::mem::size_of::<ArenaElementState>() <= 24);
-const _: () = assert!(core::mem::size_of::<ArenaNode>() == 64);
+// Compile-time layout assertions locking the `#[repr(C)]` ABI consumed by `dfdl-jit`.
+const _: () = assert!(core::mem::size_of::<ArenaValue>() == 24);
+const _: () = assert!(core::mem::size_of::<ArenaElementState>() == 32);
+const _: () = assert!(core::mem::size_of::<ArenaNode>() == 56);
+const _: () = assert!(core::mem::offset_of!(ArenaNode, state) == 0);
+const _: () = assert!(core::mem::offset_of!(ArenaNode, parent) == 32);
+const _: () = assert!(core::mem::offset_of!(ArenaNode, first_child) == 36);
+const _: () = assert!(core::mem::offset_of!(ArenaNode, last_child) == 40);
+const _: () = assert!(core::mem::offset_of!(ArenaNode, next_sibling) == 44);
+const _: () = assert!(core::mem::offset_of!(ArenaNode, child_count) == 48);
+const _: () = assert!(core::mem::offset_of!(ArenaNode, name_and_flags) == 52);
 const _: () = assert!(!core::mem::needs_drop::<ArenaNode>());
 
 /// Packs `is_hidden` and optional `xsi:nil` attribute metadata into a single `u8` bitfield.
@@ -259,6 +300,21 @@ const fn encode_flags(is_hidden: bool, nil_attribute: Option<bool>) -> u8 {
 }
 
 impl ArenaNode {
+    /// Returns a blank leaf-node template attached to `parent` for pre-sized direct batch writes.
+    #[inline]
+    #[must_use]
+    pub const fn leaf_template(parent: u32) -> Self {
+        Self {
+            state: ArenaElementState::Empty,
+            parent,
+            first_child: ARENA_NONE,
+            last_child: ARENA_NONE,
+            next_sibling: ARENA_NONE,
+            child_count: 0,
+            name_and_flags: 0,
+        }
+    }
+
     /// Returns the packed 24-bit interned [`ArenaNameId`] for this node.
     #[inline]
     #[must_use]
@@ -266,11 +322,20 @@ impl ArenaNode {
         ArenaNameId(self.name_and_flags & NAME_ID_MASK)
     }
 
-    /// Returns the packed 8-bit flag byte (`FLAG_HIDDEN`, `FLAG_HAS_NIL_ATTR`, `FLAG_NIL_ATTR_VAL`).
+    /// Returns the packed 8-bit flag byte (`FLAG_HIDDEN`, `FLAG_HAS_NIL_ATTR`, `FLAG_NIL_ATTR_VAL`,
+    /// `FLAG_CHILDREN_CONTIGUOUS`).
     #[inline]
     #[must_use]
     pub const fn flags(&self) -> u8 {
         (self.name_and_flags >> FLAGS_SHIFT) as u8
+    }
+
+    /// Returns `true` when this container's direct children occupy the contiguous slice
+    /// `nodes[first_child .. first_child + child_count]` in exact document order.
+    #[inline]
+    #[must_use]
+    pub const fn children_contiguous(&self) -> bool {
+        (self.flags() & FLAG_CHILDREN_CONTIGUOUS) != 0
     }
 
     /// Returns `true` if this element originated in a DFDL hidden group.
@@ -310,29 +375,111 @@ impl ArenaNode {
             None
         }
     }
+}
 
-    /// Returns the optional `(start_bit, bit_length)` representation span when recorded.
-    ///
-    /// # Arguments
-    /// - `&self`: The node whose location fields are decoded.
-    ///
-    /// # Returns
-    /// `Some((start_bit, bit_length))` in 0-based bit units if both `loc_start` and `loc_len`
-    /// differ from `LOC_NONE`, or `None` if location tracking was not attached. Values above
-    /// `usize::MAX` on 32-bit platforms saturate to `usize::MAX`.
+/// Fast path for appending `data` into a pre-allocated byte slab with `u32` span checking.
+#[inline]
+fn push_bytes_vec_fast(bytes: &mut Vec<u8>, data: &[u8]) -> DFDLResult<ArenaBytesSpan> {
+    let cur_len = bytes.len();
+    let add_len = data.len();
+    if let Some(new_len) = cur_len.checked_add(add_len) {
+        if new_len <= (u32::MAX as usize) && new_len <= bytes.capacity() {
+            bytes.extend_from_slice(data);
+            return Ok(ArenaBytesSpan {
+                offset: cur_len as u32,
+                len: add_len as u32,
+            });
+        }
+    }
+    push_bytes_vec_slow(bytes, data)
+}
+
+/// Cold slow path for [`push_bytes_vec_fast`] handling `u32` overflow checks and fallible growth.
+#[cold]
+#[inline(never)]
+fn push_bytes_vec_slow(bytes: &mut Vec<u8>, data: &[u8]) -> DFDLResult<ArenaBytesSpan> {
+    let offset = u32::try_from(bytes.len()).map_err(|_| {
+        DFDLError::new_static(
+            DFDLErrorKind::ImplementationLimit,
+            "InfosetArena byte slab offset exceeds u32::MAX",
+        )
+    })?;
+    let len = u32::try_from(data.len()).map_err(|_| {
+        DFDLError::new_static(
+            DFDLErrorKind::ImplementationLimit,
+            "InfosetArena value byte length exceeds u32::MAX",
+        )
+    })?;
+    if offset.checked_add(len).is_none() {
+        return Err(DFDLError::new_static(
+            DFDLErrorKind::ImplementationLimit,
+            "InfosetArena byte slab size exceeds u32::MAX",
+        ));
+    }
+    try_extend_from_slice(bytes, data)?;
+    Ok(ArenaBytesSpan { offset, len })
+}
+
+/// Encodes an optional `(start_bit, bit_length)` span into raw sentinel-clamped `u64` coordinates.
+#[inline]
+fn encode_opt_location(location: Option<(usize, usize)>) -> (u64, u64) {
+    match location {
+        Some((s, l)) => (
+            (s as u64).min(LOC_NONE.saturating_sub(1)),
+            (l as u64).min(LOC_NONE.saturating_sub(1)),
+        ),
+        None => (LOC_NONE, LOC_NONE),
+    }
+}
+
+/// Decodes a raw `(start_bit, bit_length)` sidecar entry into `Option<(usize, usize)>`.
+#[inline]
+fn decode_opt_location(entry: (u64, u64)) -> Option<(usize, usize)> {
+    if entry.0 == LOC_NONE || entry.1 == LOC_NONE {
+        None
+    } else {
+        Some((
+            usize::try_from(entry.0).unwrap_or(usize::MAX),
+            usize::try_from(entry.1).unwrap_or(usize::MAX),
+        ))
+    }
+}
+
+/// Disjoint mutable view over pre-sized trailing node, slab, and optional location slices.
+///
+/// Created by [`ArenaChildBatch::prepare_direct_write`] so hot aligned-binary loops can write
+/// directly into `&mut [ArenaNode]` without per-field capacity checks or `ArenaValue` spills.
+pub struct ArenaDirectBatchWriter<'a> {
+    /// Pre-sized trailing slice of `ArenaNode` slots ready for direct field writes.
+    pub nodes: &'a mut [ArenaNode],
+    /// Arena's shared byte slab for inline ASCII/bytes appends.
+    pub bytes: &'a mut Vec<u8>,
+    /// Optional trailing sidecar location slice (`Some` only when location tracking is enabled).
+    pub locations: Option<&'a mut [(u64, u64)]>,
+    /// 0-based `ArenaNodeId` corresponding to `self.nodes[0]`.
+    pub base_raw_id: u32,
+    /// Element flag byte shared by every leaf node written in this batch.
+    pub flags: u8,
+}
+
+impl ArenaDirectBatchWriter<'_> {
+    /// Appends raw bytes into the shared arena byte slab using the capacity-checked fast path.
+    #[inline]
+    pub fn push_bytes(&mut self, data: &[u8]) -> DFDLResult<ArenaBytesSpan> {
+        push_bytes_vec_fast(self.bytes, data)
+    }
+
+    /// Appends UTF-8 string bytes into the shared arena byte slab.
+    #[inline]
+    pub fn push_str(&mut self, s: &str) -> DFDLResult<ArenaBytesSpan> {
+        push_bytes_vec_fast(self.bytes, s.as_bytes())
+    }
+
+    /// Packs `name_id` with this batch's shared element flags into `name_and_flags`.
     #[inline]
     #[must_use]
-    pub fn location(&self) -> Option<(usize, usize)> {
-        // Either sentinel missing means no valid bit span is recorded.
-        if self.loc_start == LOC_NONE || self.loc_len == LOC_NONE {
-            None
-        } else {
-            // Saturate to `usize::MAX` on 32-bit targets rather than panicking or truncating.
-            Some((
-                usize::try_from(self.loc_start).unwrap_or(usize::MAX),
-                usize::try_from(self.loc_len).unwrap_or(usize::MAX),
-            ))
-        }
+    pub const fn pack_name(&self, name_id: ArenaNameId) -> u32 {
+        pack_name_and_flags(name_id, self.flags)
     }
 }
 
@@ -366,6 +513,8 @@ pub struct ArenaCheckpoint {
     top_last_child: u32,
     /// Saved `child_count` of `top_parent_id`.
     top_child_count: u32,
+    /// Saved `name_and_flags` of `top_parent_id` (restores `FLAG_CHILDREN_CONTIGUOUS` on rollback).
+    top_parent_name_and_flags: u32,
     /// Saved `next_sibling` link of `top_last_child` (typically `ARENA_NONE`).
     top_prev_last_next_sibling: u32,
 }
@@ -441,27 +590,18 @@ impl<'a> ArenaChildBatch<'a> {
     ) -> DFDLResult<ArenaNodeId> {
         // Guard against pushing past the capacity reserved in `begin_child_batch`.
         if (self.pushed as usize) >= self.max_count {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::ImplementationLimit,
-                "InfosetArena child batch capacity exceeded",
-            ));
+            return Err(err_batch_capacity_exceeded());
         }
         let raw_id = self.next_raw_id;
         let next_id = raw_id.saturating_add(1);
         self.next_raw_id = next_id;
-        // Encode absent locations as `LOC_NONE` sentinels; clamp real values below `LOC_NONE`.
-        let (loc_start, loc_len) = match location {
-            Some((s, l)) => (
-                (s as u64).min(LOC_NONE.saturating_sub(1)),
-                (l as u64).min(LOC_NONE.saturating_sub(1)),
-            ),
-            None => (LOC_NONE, LOC_NONE),
-        };
+        // Record sidecar location only when location tracking is opted in.
+        if let Some(locs) = self.arena.locations.as_mut() {
+            try_push(locs, encode_opt_location(location))?;
+        }
         // Non-allocating push into the slice pre-reserved by `begin_child_batch`.
         self.arena.nodes.push(ArenaNode {
             state: ArenaElementState::Value(value),
-            loc_start,
-            loc_len,
             parent: self.parent_raw,
             first_child: ARENA_NONE,
             last_child: ARENA_NONE,
@@ -471,6 +611,159 @@ impl<'a> ArenaChildBatch<'a> {
         });
         self.pushed = self.pushed.saturating_add(1);
         Ok(ArenaNodeId(raw_id))
+    }
+
+    /// Appends a leaf simple-value element with pre-validated raw bit-span coordinates.
+    ///
+    /// Caller must guarantee `loc_start < LOC_NONE` and `loc_len < LOC_NONE` (when recording
+    /// real bit spans). Avoids `Option` wrapping and clamping overhead inside fixed-binary loops.
+    ///
+    /// # Errors
+    /// Returns `DFDLErrorKind::ImplementationLimit` if more than `expected_count` nodes are pushed.
+    #[inline]
+    pub fn push_simple_id_loc(
+        &mut self,
+        name_id: ArenaNameId,
+        value: ArenaValue,
+        loc_start: u64,
+        loc_len: u64,
+    ) -> DFDLResult<ArenaNodeId> {
+        if (self.pushed as usize) >= self.max_count {
+            return Err(err_batch_capacity_exceeded());
+        }
+        let raw_id = self.next_raw_id;
+        let next_id = raw_id.saturating_add(1);
+        self.next_raw_id = next_id;
+        if let Some(locs) = self.arena.locations.as_mut() {
+            try_push(locs, (loc_start, loc_len))?;
+        }
+        self.arena.nodes.push(ArenaNode {
+            state: ArenaElementState::Value(value),
+            parent: self.parent_raw,
+            first_child: ARENA_NONE,
+            last_child: ARENA_NONE,
+            next_sibling: next_id,
+            child_count: 0,
+            name_and_flags: pack_name_and_flags(name_id, self.flags),
+        });
+        self.pushed = self.pushed.saturating_add(1);
+        Ok(ArenaNodeId(raw_id))
+    }
+
+    /// Extends the batch with a homogeneous sequence of fixed-stride scalar values in one pass.
+    ///
+    /// Performs a single batch-capacity check up front and populates `self.arena.nodes` via
+    /// `Vec::extend`, eliminating per-element capacity/limit checks on fixed arrays (e.g., `u32×64`).
+    ///
+    /// Caller must guarantee `base_bit + count * bit_stride < LOC_NONE`.
+    ///
+    /// # Errors
+    /// Returns `DFDLErrorKind::ImplementationLimit` if appending `iter.len()` nodes would exceed
+    /// `expected_count` reserved in `begin_child_batch`.
+    #[inline]
+    pub fn extend_fixed_scalars<I>(
+        &mut self,
+        name_id: ArenaNameId,
+        base_bit: u64,
+        bit_stride: u64,
+        iter: I,
+    ) -> DFDLResult<()>
+    where
+        I: ExactSizeIterator<Item = ArenaValue>,
+    {
+        let count = iter.len();
+        if (self.pushed as usize).saturating_add(count) > self.max_count {
+            return Err(err_batch_capacity_exceeded());
+        }
+        if let Some(locs) = self.arena.locations.as_mut() {
+            locs.try_reserve(count).map_err(|_| {
+                DFDLError::new_static(
+                    DFDLErrorKind::ImplementationLimit,
+                    "InfosetArena location sidecar allocation failed",
+                )
+            })?;
+            for i in 0..count {
+                let loc_start = base_bit.saturating_add((i as u64).saturating_mul(bit_stride));
+                locs.push((loc_start, bit_stride));
+            }
+        }
+        let parent_raw = self.parent_raw;
+        let name_and_flags = pack_name_and_flags(name_id, self.flags);
+        let start_raw_id = self.next_raw_id;
+        self.arena.nodes.extend(iter.enumerate().map(|(i, value)| {
+            let i_u32 = i as u32;
+            let next_id = start_raw_id.saturating_add(i_u32).saturating_add(1);
+            ArenaNode {
+                state: ArenaElementState::Value(value),
+                parent: parent_raw,
+                first_child: ARENA_NONE,
+                last_child: ARENA_NONE,
+                next_sibling: next_id,
+                child_count: 0,
+                name_and_flags,
+            }
+        }));
+        self.next_raw_id = start_raw_id.saturating_add(count as u32);
+        self.pushed = self.pushed.saturating_add(count as u32);
+        Ok(())
+    }
+
+    /// Pre-sizes `count` trailing node slots and returns a disjoint [`ArenaDirectBatchWriter`].
+    ///
+    /// Call [`Self::commit_direct_write`] with the number of initialized nodes before finishing
+    /// or dropping the batch so any trailing unwritten slots are truncated cleanly.
+    ///
+    /// # Errors
+    /// Returns `DFDLErrorKind::ImplementationLimit` if `count` exceeds remaining batch capacity
+    /// or if growing the optional location sidecar fails.
+    #[inline]
+    pub fn prepare_direct_write(&mut self, count: usize) -> DFDLResult<ArenaDirectBatchWriter<'_>> {
+        if (self.pushed as usize).saturating_add(count) > self.max_count {
+            return Err(err_batch_capacity_exceeded());
+        }
+        let start = self.next_raw_id as usize;
+        let new_len = start
+            .checked_add(count)
+            .ok_or_else(err_batch_capacity_exceeded)?;
+        self.arena
+            .nodes
+            .resize(new_len, ArenaNode::leaf_template(self.parent_raw));
+        let locs_tail = if let Some(locs) = self.arena.locations.as_mut() {
+            locs.try_reserve(count).map_err(|_| {
+                self.arena.nodes.truncate(start);
+                DFDLError::new_static(
+                    DFDLErrorKind::ImplementationLimit,
+                    "InfosetArena location sidecar allocation failed",
+                )
+            })?;
+            locs.resize(new_len, (LOC_NONE, LOC_NONE));
+            locs.get_mut(start..new_len)
+        } else {
+            None
+        };
+        let Some(nodes_tail) = self.arena.nodes.get_mut(start..new_len) else {
+            return Err(err_batch_capacity_exceeded());
+        };
+        Ok(ArenaDirectBatchWriter {
+            nodes: nodes_tail,
+            bytes: &mut self.arena.bytes,
+            locations: locs_tail,
+            base_raw_id: self.next_raw_id,
+            flags: self.flags,
+        })
+    }
+
+    /// Commits `written` nodes populated via [`Self::prepare_direct_write`], truncating any tail.
+    #[inline]
+    pub fn commit_direct_write(&mut self, written: usize) {
+        let clamped = written.min(self.max_count.saturating_sub(self.pushed as usize));
+        let final_len = (self.next_raw_id as usize).saturating_add(clamped);
+        self.arena.nodes.truncate(final_len);
+        if let Some(locs) = self.arena.locations.as_mut() {
+            locs.truncate(final_len);
+        }
+        self.next_raw_id = self.next_raw_id.saturating_add(clamped as u32);
+        self.pushed = self.pushed.saturating_add(clamped as u32);
     }
 
     /// Appends a leaf simple-value element into the pre-reserved batch without per-node linking.
@@ -515,6 +808,11 @@ impl<'a> ArenaChildBatch<'a> {
         if let Some(parent) = self.arena.nodes.get_mut(self.parent_raw as usize) {
             if parent.first_child == ARENA_NONE {
                 parent.first_child = first_id;
+                parent.name_and_flags |= CONTIGUOUS_FLAG_MASK;
+            } else if parent.children_contiguous() && self.prev_last.saturating_add(1) == first_id {
+                parent.name_and_flags |= CONTIGUOUS_FLAG_MASK;
+            } else {
+                parent.name_and_flags &= !CONTIGUOUS_FLAG_MASK;
             }
             parent.last_child = last_id;
             parent.child_count = parent.child_count.saturating_add(self.pushed);
@@ -596,6 +894,11 @@ pub struct InfosetArena {
     limits: ResourceLimits,
     /// Contiguous node table indexed by `ArenaNodeId`.
     nodes: Vec<ArenaNode>,
+    /// Opt-in sidecar storing `(start_bit, bit_length)` spans aligned 1:1 with `nodes`.
+    ///
+    /// Kept `None` by default so hot parsing avoids computing, storing, and widening 16 bytes
+    /// per node when location metadata is not requested.
+    locations: Option<Vec<(u64, u64)>>,
     /// Contiguous byte slab holding UTF-8 strings, `hexBinary` octets, decimals, and raw calendars.
     bytes: Vec<u8>,
     /// Schema-shared pre-interned QName pool bound via [`Self::reset_for_qnames`] (indices `0..bound_len`).
@@ -630,6 +933,7 @@ impl InfosetArena {
         Self {
             limits: ResourceLimits::default(),
             nodes: Vec::new(),
+            locations: None,
             bytes: Vec::new(),
             bound_names: None,
             local_names: Vec::new(),
@@ -653,6 +957,7 @@ impl InfosetArena {
         Self {
             limits,
             nodes: Vec::new(),
+            locations: None,
             bytes: Vec::new(),
             bound_names: None,
             local_names: Vec::new(),
@@ -700,6 +1005,9 @@ impl InfosetArena {
     pub fn reset(&mut self) {
         // Clear lengths without shrinking backing allocations so steady-state parses allocate zero bytes.
         self.nodes.clear();
+        if let Some(locs) = self.locations.as_mut() {
+            locs.clear();
+        }
         self.bytes.clear();
         self.stack.clear();
         if !self.local_names.is_empty() {
@@ -718,6 +1026,9 @@ impl InfosetArena {
     #[inline]
     pub fn reset_for_qnames(&mut self, pool: &Arc<[QName]>) {
         self.nodes.clear();
+        if let Some(locs) = self.locations.as_mut() {
+            locs.clear();
+        }
         self.bytes.clear();
         self.stack.clear();
         if !self.local_names.is_empty() {
@@ -867,6 +1178,14 @@ impl InfosetArena {
                     "InfosetArena node capacity allocation failed",
                 )
             })?;
+            if let Some(locs) = self.locations.as_mut() {
+                locs.try_reserve(extra_nodes).map_err(|_| {
+                    DFDLError::new_static(
+                        DFDLErrorKind::ImplementationLimit,
+                        "InfosetArena location sidecar allocation failed",
+                    )
+                })?;
+            }
         }
         if extra_bytes > 0 {
             self.bytes.try_reserve(extra_bytes).map_err(|_| {
@@ -877,6 +1196,42 @@ impl InfosetArena {
             })?;
         }
         Ok(())
+    }
+
+    /// Enables or disables optional per-node `(start_bit, bit_length)` location tracking.
+    ///
+    /// When enabled on a non-empty arena, pre-existing nodes are backfilled with `LOC_NONE`.
+    #[inline]
+    pub fn set_track_locations(&mut self, enable: bool) {
+        if enable {
+            if self.locations.is_none() {
+                let mut v = Vec::new();
+                if !self.nodes.is_empty() && v.try_reserve(self.nodes.len()).is_ok() {
+                    v.resize(self.nodes.len(), (LOC_NONE, LOC_NONE));
+                }
+                self.locations = Some(v);
+            }
+        } else {
+            self.locations = None;
+        }
+    }
+
+    /// Returns `true` when optional sidecar location tracking is enabled on this arena.
+    #[inline]
+    #[must_use]
+    pub const fn tracks_locations(&self) -> bool {
+        self.locations.is_some()
+    }
+
+    /// Returns the optional `(start_bit, bit_length)` representation span recorded for `id`.
+    #[inline]
+    #[must_use]
+    pub fn node_location(&self, id: ArenaNodeId) -> Option<(usize, usize)> {
+        self.locations
+            .as_ref()?
+            .get(id.0 as usize)
+            .copied()
+            .and_then(decode_opt_location)
     }
 
     /// Returns the root `ArenaNodeId`, if populated.
@@ -955,6 +1310,13 @@ impl InfosetArena {
     #[must_use]
     pub fn bytes_slab(&self) -> &[u8] {
         self.bytes.as_slice()
+    }
+
+    /// Borrows the contiguous backing `ArenaNode` slice for zero-overhead unparse traversal.
+    #[inline]
+    #[must_use]
+    pub fn nodes_slice(&self) -> &[ArenaNode] {
+        self.nodes.as_slice()
     }
 
     /// Returns an immutable reference to `id`, if valid.
@@ -1036,30 +1398,7 @@ impl InfosetArena {
     /// `u32::MAX`, or if fallible capacity growth in `try_extend_from_slice` fails.
     #[inline]
     pub fn push_bytes(&mut self, data: &[u8]) -> DFDLResult<ArenaBytesSpan> {
-        // Guard slab offset against `u32::MAX` overflow before appending.
-        let offset = u32::try_from(self.bytes.len()).map_err(|_| {
-            DFDLError::new_static(
-                DFDLErrorKind::ImplementationLimit,
-                "InfosetArena byte slab offset exceeds u32::MAX",
-            )
-        })?;
-        // Guard payload length against `u32::MAX` so `ArenaBytesSpan::len` stays lossless.
-        let len = u32::try_from(data.len()).map_err(|_| {
-            DFDLError::new_static(
-                DFDLErrorKind::ImplementationLimit,
-                "InfosetArena value byte length exceeds u32::MAX",
-            )
-        })?;
-        // Ensure total slab length after append never exceeds `u32::MAX` on 64-bit targets.
-        if offset.checked_add(len).is_none() {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::ImplementationLimit,
-                "InfosetArena byte slab size exceeds u32::MAX",
-            ));
-        }
-        // Fallibly reserve and extend `self.bytes` without aborting on OOM.
-        try_extend_from_slice(&mut self.bytes, data)?;
-        Ok(ArenaBytesSpan { offset, len })
+        push_bytes_vec_fast(&mut self.bytes, data)
     }
 
     /// Appends a UTF-8 string into the internal slab and returns its `ArenaBytesSpan`.
@@ -1199,20 +1538,31 @@ impl InfosetArena {
     pub fn checkpoint(&self) -> ArenaCheckpoint {
         let top_parent_id = self.stack.last().copied();
         // Snapshot the open parent's child-list tail so speculative siblings appended later can be unlinked.
-        let (top_first_child, top_last_child, top_child_count, top_prev_last_next_sibling) =
-            match top_parent_id.and_then(|pid| self.node(pid)) {
-                Some(p) => {
-                    let prev_next = if p.last_child != ARENA_NONE {
-                        self.nodes
-                            .get(p.last_child as usize)
-                            .map_or(ARENA_NONE, |last| last.next_sibling)
-                    } else {
-                        ARENA_NONE
-                    };
-                    (p.first_child, p.last_child, p.child_count, prev_next)
-                }
-                None => (ARENA_NONE, ARENA_NONE, 0, ARENA_NONE),
-            };
+        let (
+            top_first_child,
+            top_last_child,
+            top_child_count,
+            top_parent_name_and_flags,
+            top_prev_last_next_sibling,
+        ) = match top_parent_id.and_then(|pid| self.node(pid)) {
+            Some(p) => {
+                let prev_next = if p.last_child != ARENA_NONE {
+                    self.nodes
+                        .get(p.last_child as usize)
+                        .map_or(ARENA_NONE, |last| last.next_sibling)
+                } else {
+                    ARENA_NONE
+                };
+                (
+                    p.first_child,
+                    p.last_child,
+                    p.child_count,
+                    p.name_and_flags,
+                    prev_next,
+                )
+            }
+            None => (ARENA_NONE, ARENA_NONE, 0, 0, ARENA_NONE),
+        };
         ArenaCheckpoint {
             nodes_len: self.nodes.len(),
             bytes_len: self.bytes.len(),
@@ -1224,6 +1574,7 @@ impl InfosetArena {
             top_first_child,
             top_last_child,
             top_child_count,
+            top_parent_name_and_flags,
             top_prev_last_next_sibling,
         }
     }
@@ -1241,6 +1592,9 @@ impl InfosetArena {
                 || self.stack.get(cp.stack_len.saturating_sub(1)).copied() == cp.top_parent_id);
         // Truncate contiguous vectors in O(1) without releasing capacity.
         self.nodes.truncate(cp.nodes_len);
+        if let Some(locs) = self.locations.as_mut() {
+            locs.truncate(cp.nodes_len);
+        }
         self.bytes.truncate(cp.bytes_len);
         self.root = cp.root;
         self.visible_nodes = cp.visible_nodes;
@@ -1254,6 +1608,7 @@ impl InfosetArena {
                     p.first_child = cp.top_first_child;
                     p.last_child = cp.top_last_child;
                     p.child_count = cp.top_child_count;
+                    p.name_and_flags = cp.top_parent_name_and_flags;
                 }
                 if cp.top_last_child != ARENA_NONE {
                     if let Some(last) = self.nodes.get_mut(cp.top_last_child as usize) {
@@ -1286,6 +1641,7 @@ impl InfosetArena {
                 p.first_child = cp.top_first_child;
                 p.last_child = cp.top_last_child;
                 p.child_count = cp.top_child_count;
+                p.name_and_flags = cp.top_parent_name_and_flags;
             }
             if cp.top_last_child != ARENA_NONE {
                 if let Some(last) = self.nodes.get_mut(cp.top_last_child as usize) {
@@ -1336,6 +1692,7 @@ impl InfosetArena {
                 a.first_child = new_first;
                 a.last_child = new_last;
                 a.child_count = new_count;
+                a.name_and_flags &= !CONTIGUOUS_FLAG_MASK;
             }
         }
     }
@@ -1417,18 +1774,8 @@ impl InfosetArena {
                 "InfosetArena already has a root element",
             ));
         }
-        // Encode absent locations as `LOC_NONE` sentinels; clamp real values below `LOC_NONE`.
-        let (loc_start, loc_len) = match location {
-            Some((s, l)) => (
-                (s as u64).min(LOC_NONE.saturating_sub(1)),
-                (l as u64).min(LOC_NONE.saturating_sub(1)),
-            ),
-            None => (LOC_NONE, LOC_NONE),
-        };
         let node = ArenaNode {
             state,
-            loc_start,
-            loc_len,
             parent: parent_raw,
             first_child: ARENA_NONE,
             last_child: ARENA_NONE,
@@ -1436,11 +1783,21 @@ impl InfosetArena {
             child_count: 0,
             name_and_flags: pack_name_and_flags(name_id, encode_flags(is_hidden, nil_attribute)),
         };
+        // Fallibly append optional location entry before pushing the node so OOM stays atomic.
+        if let Some(locs) = self.locations.as_mut() {
+            try_push(locs, encode_opt_location(location))?;
+        }
         // Fallibly push before mutating parent links so OOM leaves the tree untouched.
-        try_push(&mut self.nodes, node)?;
+        if let Err(e) = try_push(&mut self.nodes, node) {
+            if let Some(locs) = self.locations.as_mut() {
+                let _ = locs.pop();
+            }
+            return Err(e);
+        }
         let id = ArenaNodeId(raw_id);
         if parent_raw != ARENA_NONE {
-            // Append to the parent's singly-linked child tail in O(1).
+            // Append to the parent's singly-linked child tail in O(1); clear contiguity flag
+            // because non-batch insertions are not guaranteed to stay contiguous.
             let prev_last = if let Some(p) = self.nodes.get_mut(parent_raw as usize) {
                 let prev = p.last_child;
                 if p.first_child == ARENA_NONE {
@@ -1448,6 +1805,7 @@ impl InfosetArena {
                 }
                 p.last_child = raw_id;
                 p.child_count = p.child_count.saturating_add(1);
+                p.name_and_flags &= !CONTIGUOUS_FLAG_MASK;
                 prev
             } else {
                 ARENA_NONE
@@ -1566,10 +1924,14 @@ impl InfosetArena {
     /// - `bit_length`: Total representation length in bits.
     #[inline]
     pub fn set_node_location(&mut self, id: ArenaNodeId, start_bit: usize, bit_length: usize) {
-        if let Some(node) = self.nodes.get_mut(id.0 as usize) {
-            // Clamp to `LOC_NONE - 1` so `Some((usize::MAX, _))` never collapses to `None`.
-            node.loc_start = (start_bit as u64).min(LOC_NONE.saturating_sub(1));
-            node.loc_len = (bit_length as u64).min(LOC_NONE.saturating_sub(1));
+        if let Some(locs) = self.locations.as_mut() {
+            if let Some(slot) = locs.get_mut(id.0 as usize) {
+                // Clamp to `LOC_NONE - 1` so `Some((usize::MAX, _))` never collapses to `None`.
+                *slot = (
+                    (start_bit as u64).min(LOC_NONE.saturating_sub(1)),
+                    (bit_length as u64).min(LOC_NONE.saturating_sub(1)),
+                );
+            }
         }
     }
 
@@ -1864,6 +2226,7 @@ impl InfosetArena {
                 p.first_child = new_first;
                 p.last_child = new_last;
                 p.child_count = new_count;
+                p.name_and_flags &= !CONTIGUOUS_FLAG_MASK;
             }
         }
         Ok(surviving)
@@ -2076,7 +2439,7 @@ impl InfosetArena {
                         children,
                         is_hidden: node.is_hidden(),
                         nil_attribute: node.nil_attribute(),
-                        location: node.location(),
+                        location: self.node_location(id),
                     };
                     try_push(&mut built, elem)?;
                     try_push(&mut work, MatFrame::Exit)?;
@@ -2111,6 +2474,173 @@ impl InfosetArena {
             "InfosetArena materialization ended without root",
         ))
     }
+
+    /// Pre-sizes the node and byte-slab backing buffers for a native JIT parse invocation.
+    ///
+    /// Returns disjoint mutable slices `(&mut [ArenaNode], &mut [u8])` with initialized
+    /// default values so external JIT code can populate `nodes[0..written_nodes]` and
+    /// `bytes[0..written_bytes]` without touching `Vec` internals or risking UB on bailout.
+    /// Callers must call [`Self::reset_for_qnames`] beforehand and finalize with
+    /// [`Self::commit_jit_write`] upon success.
+    ///
+    /// # Errors
+    /// Returns `DFDLErrorKind::ImplementationLimit` when location tracking is enabled,
+    /// `max_nodes` exceeds `limits.max_infoset_nodes` or `u32::MAX`, `max_bytes` exceeds
+    /// `u32::MAX`, or fallible buffer reservation fails.
+    pub fn prepare_jit_write(
+        &mut self,
+        max_nodes: usize,
+        max_bytes: usize,
+    ) -> DFDLResult<(&mut [ArenaNode], &mut [u8])> {
+        if self.locations.is_some() {
+            return Err(DFDLError::new_static(
+                DFDLErrorKind::ImplementationLimit,
+                "InfosetArena JIT write is disabled when location tracking is enabled",
+            ));
+        }
+        if max_nodes > self.limits.max_infoset_nodes
+            || max_nodes > (u32::MAX as usize)
+            || max_bytes > (u32::MAX as usize)
+        {
+            return Err(DFDLError::new_static(
+                DFDLErrorKind::ImplementationLimit,
+                "InfosetArena JIT write exceeds configured node or byte slab limits",
+            ));
+        }
+        if max_nodes > self.nodes.len() {
+            self.nodes
+                .try_reserve(max_nodes.saturating_sub(self.nodes.len()))
+                .map_err(|_| {
+                    DFDLError::new_static(
+                        DFDLErrorKind::ImplementationLimit,
+                        "InfosetArena JIT node buffer allocation failed",
+                    )
+                })?;
+        }
+        if max_bytes > self.bytes.len() {
+            self.bytes
+                .try_reserve(max_bytes.saturating_sub(self.bytes.len()))
+                .map_err(|_| {
+                    DFDLError::new_static(
+                        DFDLErrorKind::ImplementationLimit,
+                        "InfosetArena JIT byte slab allocation failed",
+                    )
+                })?;
+        }
+        self.nodes
+            .resize(max_nodes, ArenaNode::leaf_template(ARENA_NONE));
+        self.bytes.resize(max_bytes, 0);
+        Ok((&mut self.nodes[..], &mut self.bytes[..]))
+    }
+
+    /// Binds `qnames` (zero atomic traffic on `Arc::ptr_eq` reuse) and ensures backing slices
+    /// hold at least `max_nodes` / `max_bytes` **without** clearing or zeroing existing capacity.
+    ///
+    /// Unlike calling [`Self::reset_for_qnames`] followed by [`Self::prepare_jit_write`], warm
+    /// parses over identically sized schemas skip `memset` completely and reuse initialized
+    /// `Copy` node/byte memory directly. Callers must finalize with [`Self::commit_jit_write`]
+    /// on success or [`Self::reset`] on bailout.
+    ///
+    /// # Errors
+    /// Returns `DFDLErrorKind::ImplementationLimit` when location tracking is enabled,
+    /// `max_nodes` exceeds `limits.max_infoset_nodes` or `u32::MAX`, `max_bytes` exceeds
+    /// `u32::MAX`, or fallible buffer reservation fails.
+    #[inline]
+    pub fn prepare_jit_write_for_qnames(
+        &mut self,
+        qnames: &Arc<[QName]>,
+        max_nodes: usize,
+        max_bytes: usize,
+    ) -> DFDLResult<(&mut [ArenaNode], &mut [u8])> {
+        if self.locations.is_some() {
+            return Err(DFDLError::new_static(
+                DFDLErrorKind::ImplementationLimit,
+                "InfosetArena JIT write is disabled when location tracking is enabled",
+            ));
+        }
+        if max_nodes > self.limits.max_infoset_nodes
+            || max_nodes > (u32::MAX as usize)
+            || max_bytes > (u32::MAX as usize)
+        {
+            return Err(DFDLError::new_static(
+                DFDLErrorKind::ImplementationLimit,
+                "InfosetArena JIT write exceeds configured node or byte slab limits",
+            ));
+        }
+        // Reset logical tree metadata; skip clearing empty auxiliary vectors.
+        if !self.stack.is_empty() {
+            self.stack.clear();
+        }
+        if !self.local_names.is_empty() {
+            self.local_names.clear();
+        }
+        if !self
+            .bound_names
+            .as_ref()
+            .is_some_and(|b| Arc::ptr_eq(b, qnames))
+        {
+            self.bound_names = Some(Arc::clone(qnames));
+        }
+        self.root = None;
+        self.visible_nodes = 0;
+        self.any_hidden = false;
+
+        // Grow only the uninitialized delta when current length is below the requested bound.
+        if max_nodes > self.nodes.len() {
+            self.nodes
+                .try_reserve(max_nodes.saturating_sub(self.nodes.len()))
+                .map_err(|_| {
+                    DFDLError::new_static(
+                        DFDLErrorKind::ImplementationLimit,
+                        "InfosetArena JIT node buffer allocation failed",
+                    )
+                })?;
+            self.nodes
+                .resize(max_nodes, ArenaNode::leaf_template(ARENA_NONE));
+        }
+        if max_bytes > self.bytes.len() {
+            self.bytes
+                .try_reserve(max_bytes.saturating_sub(self.bytes.len()))
+                .map_err(|_| {
+                    DFDLError::new_static(
+                        DFDLErrorKind::ImplementationLimit,
+                        "InfosetArena JIT byte slab allocation failed",
+                    )
+                })?;
+            self.bytes.resize(max_bytes, 0);
+        }
+        match (
+            self.nodes.get_mut(..max_nodes),
+            self.bytes.get_mut(..max_bytes),
+        ) {
+            (Some(nodes), Some(bytes)) => Ok((nodes, bytes)),
+            _ => Err(DFDLError::new_static(
+                DFDLErrorKind::InternalInvariant,
+                "InfosetArena JIT slice bounds mismatch",
+            )),
+        }
+    }
+
+    /// Commits nodes and slab bytes populated via [`Self::prepare_jit_write`].
+    ///
+    /// Clamps and truncates backing vectors to `written_nodes` / `written_bytes`, resets the
+    /// open-element stack, and installs `root_id`.
+    #[inline]
+    pub fn commit_jit_write(
+        &mut self,
+        written_nodes: usize,
+        written_bytes: usize,
+        root_id: Option<ArenaNodeId>,
+    ) {
+        let final_nodes = written_nodes.min(self.nodes.len());
+        let final_bytes = written_bytes.min(self.bytes.len());
+        self.nodes.truncate(final_nodes);
+        self.bytes.truncate(final_bytes);
+        self.root = root_id.filter(|id| (id.0 as usize) < final_nodes);
+        self.visible_nodes = final_nodes;
+        self.any_hidden = false;
+        self.stack.clear();
+    }
 }
 
 /// Unit tests covering `InfosetArena` memory layout invariants, O(1) reuse, rollback,
@@ -2124,10 +2654,17 @@ mod tests {
     /// Verifies compile-time type size budgets and zero-growth capacity reuse across `reset()`.
     #[test]
     fn test_arena_layout_sizes_and_reusable_capacity() {
-        // Assert runtime size checks match compile-time 64-byte `Copy` layout budgets.
-        assert!(size_of::<ArenaValue>() <= 24);
-        assert!(size_of::<ArenaElementState>() <= 24);
-        assert_eq!(size_of::<ArenaNode>(), 64);
+        // Assert runtime size and field-offset checks match the `#[repr(C)]` 56-byte JIT ABI.
+        assert_eq!(size_of::<ArenaValue>(), 24);
+        assert_eq!(size_of::<ArenaElementState>(), 32);
+        assert_eq!(size_of::<ArenaNode>(), 56);
+        assert_eq!(core::mem::offset_of!(ArenaNode, state), 0);
+        assert_eq!(core::mem::offset_of!(ArenaNode, parent), 32);
+        assert_eq!(core::mem::offset_of!(ArenaNode, first_child), 36);
+        assert_eq!(core::mem::offset_of!(ArenaNode, last_child), 40);
+        assert_eq!(core::mem::offset_of!(ArenaNode, next_sibling), 44);
+        assert_eq!(core::mem::offset_of!(ArenaNode, child_count), 48);
+        assert_eq!(core::mem::offset_of!(ArenaNode, name_and_flags), 52);
         assert!(!core::mem::needs_drop::<ArenaNode>());
 
         // Arrange: pre-allocate arena and populate a 3-node Infoset tree with slab string + uint.
@@ -2307,9 +2844,11 @@ mod tests {
         root.try_add_child(InfosetNode::Element(nil_complex_with_child))
             .unwrap();
 
-        // Act: ingest into `InfosetArena` and materialize back to `InfosetDocument`.
+        // Act: ingest into `InfosetArena` with opt-in location tracking and materialize back.
         let doc = InfosetDocument::with_root(root);
-        let arena = InfosetArena::from_document(&doc).unwrap();
+        let mut arena = InfosetArena::new();
+        arena.set_track_locations(true);
+        arena.ingest_document(&doc).unwrap();
         let roundtrip = arena.to_document().unwrap();
 
         // Assert: tree structure, values, locations, and total node counts match identically.
@@ -2353,9 +2892,11 @@ mod tests {
             DFDLErrorKind::Parse
         );
 
-        // LOC_NONE sentinel collision guard at `usize::MAX`.
+        // LOC_NONE sentinel collision guard at `usize::MAX` with opt-in location tracking.
+        arena.set_track_locations(true);
+        assert!(arena.tracks_locations());
         arena.set_node_location(root_id, usize::MAX, 0);
-        assert!(arena.node(root_id).unwrap().location().is_some());
+        assert!(arena.node_location(root_id).is_some());
 
         // `try_to_dfdl_value` round-trips slab-backed values.
         let sp = arena.push_str("ok").unwrap();
@@ -2421,6 +2962,7 @@ mod tests {
 
         // Opening a batch with no active parent fails with `Parse`.
         let mut arena = InfosetArena::new();
+        arena.set_track_locations(true);
         assert_eq!(
             arena.begin_child_batch(2, false).err().map(|e| e.kind),
             Some(dfdl_types::error::DFDLErrorKind::Parse)
@@ -2463,8 +3005,8 @@ mod tests {
         assert_eq!(root.last_child, b_id.0);
         assert_eq!(arena.node(a_id).unwrap().next_sibling, b_id.0);
         assert_eq!(arena.node(b_id).unwrap().next_sibling, ARENA_NONE);
-        assert_eq!(arena.node(a_id).unwrap().location(), Some((0, 32)));
-        assert_eq!(arena.node(b_id).unwrap().location(), Some((32, 16)));
+        assert_eq!(arena.node_location(a_id), Some((0, 32)));
+        assert_eq!(arena.node_location(b_id), Some((32, 16)));
         assert_eq!(arena.visible_nodes, 3);
 
         // Partial batch dropped early stitches onto existing tail and seals new tail.
@@ -2523,5 +3065,214 @@ mod tests {
         ok_batch.push_simple(q_a, ArenaValue::Int(1), None).unwrap();
         ok_batch.finish();
         assert_eq!(limited.node_count(), 2);
+    }
+
+    /// Verifies `push_simple_id_loc`, `extend_fixed_scalars`, and `nodes_slice` semantics.
+    #[test]
+    fn test_batch_loc_and_extend_fixed_scalars() {
+        let qnames = alloc::sync::Arc::from([QName::local("root"), QName::local("item")]);
+        let mut arena = InfosetArena::with_capacity(8, 0);
+        arena.reset_for_qnames(&qnames);
+        let root_id = arena.start_element_id(ArenaNameId(0), false, None).unwrap();
+
+        arena.set_track_locations(true);
+        let mut batch = arena.begin_child_batch(4, false).unwrap();
+        let id0 = batch
+            .push_simple_id_loc(ArenaNameId(1), ArenaValue::UnsignedInt(10), 0, 32)
+            .unwrap();
+        let vals = [20u32, 30, 40].into_iter().map(ArenaValue::UnsignedInt);
+        batch
+            .extend_fixed_scalars(ArenaNameId(1), 32, 32, vals)
+            .unwrap();
+        // Overflowing remaining batch capacity must fail without mutating pushed count.
+        assert_eq!(
+            batch
+                .extend_fixed_scalars(
+                    ArenaNameId(1),
+                    128,
+                    32,
+                    [50u32].into_iter().map(ArenaValue::UnsignedInt),
+                )
+                .err()
+                .map(|e| e.kind),
+            Some(dfdl_types::error::DFDLErrorKind::ImplementationLimit)
+        );
+        batch.finish();
+
+        let nodes = arena.nodes_slice();
+        assert_eq!(nodes.len(), 5);
+        assert_eq!(arena.node(root_id).unwrap().child_count, 4);
+        assert!(arena.node(root_id).unwrap().children_contiguous());
+        assert_eq!(arena.node_location(id0), Some((0, 32)));
+        assert_eq!(arena.node_location(ArenaNodeId(2)), Some((32, 32)));
+        assert_eq!(arena.node_location(ArenaNodeId(3)), Some((64, 32)));
+        assert_eq!(arena.node_location(ArenaNodeId(4)), Some((96, 32)));
+        assert_eq!(nodes.get(4).map(|n| n.next_sibling), Some(ARENA_NONE));
+        assert_eq!(nodes.get(1).map(|n| n.next_sibling), Some(2));
+        assert_eq!(nodes.get(2).map(|n| n.next_sibling), Some(3));
+        assert_eq!(nodes.get(3).map(|n| n.next_sibling), Some(4));
+    }
+
+    /// Verifies `push_bytes` cold slab growth from empty capacity and warm fast-path reuse.
+    #[test]
+    fn test_push_bytes_cold_grow_and_warm_fast_path() {
+        let mut arena = InfosetArena::with_capacity(0, 0);
+        assert_eq!(arena.bytes.capacity(), 0);
+
+        // First append takes `push_bytes_slow` to allocate initial slab capacity.
+        let sp0 = arena.push_bytes(b"hello").unwrap();
+        assert_eq!(arena.bytes_span(sp0), b"hello");
+        let warm_cap = arena.bytes.capacity();
+        assert!(warm_cap >= 5);
+
+        // Subsequent append that fits in existing capacity takes the fast path without growing.
+        let sp1 = arena.push_bytes(b"").unwrap();
+        assert_eq!(sp1, ArenaBytesSpan { offset: 5, len: 0 });
+        assert_eq!(arena.bytes_span(sp1), b"");
+        assert_eq!(arena.bytes.capacity(), warm_cap);
+
+        // Pre-warmed arena appends multiple slices strictly via the fast path.
+        let mut warm = InfosetArena::with_capacity(0, 32);
+        let cap0 = warm.bytes.capacity();
+        let a = warm.push_bytes(b"abcde").unwrap();
+        let b = warm.push_bytes(b"12345678").unwrap();
+        assert_eq!(warm.bytes.capacity(), cap0);
+        assert_eq!(warm.bytes_span(a), b"abcde");
+        assert_eq!(warm.bytes_span(b), b"12345678");
+    }
+
+    /// Verifies `prepare_direct_write`, `commit_direct_write`, optional locations, and
+    /// `FLAG_CHILDREN_CONTIGUOUS` maintenance across batch, non-batch, rollback, and strip.
+    #[test]
+    fn test_direct_batch_write_and_children_contiguous_flag() {
+        let qnames = alloc::sync::Arc::from([QName::local("root"), QName::local("x")]);
+        let mut arena = InfosetArena::with_capacity(16, 32);
+        // Default arena disables location tracking cleanly.
+        assert!(!arena.tracks_locations());
+        arena.reset_for_qnames(&qnames);
+        let root_id = arena.start_element_id(ArenaNameId(0), false, None).unwrap();
+        assert_eq!(arena.node_location(root_id), None);
+
+        // Full direct write sets `FLAG_CHILDREN_CONTIGUOUS`.
+        let mut batch = arena.begin_child_batch(3, false).unwrap();
+        let w = batch.prepare_direct_write(3).unwrap();
+        let nid = w.pack_name(ArenaNameId(1));
+        for (i, slot) in w.nodes.iter_mut().enumerate() {
+            slot.state = ArenaElementState::Value(ArenaValue::UnsignedInt(i as u32));
+            slot.name_and_flags = nid;
+            slot.next_sibling = w.base_raw_id + (i as u32) + 1;
+        }
+        batch.commit_direct_write(3);
+        batch.finish();
+        assert!(arena.node(root_id).unwrap().children_contiguous());
+        assert_eq!(arena.node(root_id).unwrap().child_count, 3);
+
+        // Partial direct write truncates trailing slots and stays contiguous when appended right after.
+        let cp = arena.checkpoint();
+        let mut b2 = arena.begin_child_batch(3, false).unwrap();
+        let w2 = b2.prepare_direct_write(3).unwrap();
+        let nid2 = w2.pack_name(ArenaNameId(1));
+        let slot0 = w2.nodes.first_mut().unwrap();
+        slot0.state = ArenaElementState::Value(ArenaValue::UnsignedInt(9));
+        slot0.name_and_flags = nid2;
+        slot0.next_sibling = w2.base_raw_id + 1;
+        b2.commit_direct_write(1);
+        b2.finish();
+        assert!(arena.node(root_id).unwrap().children_contiguous());
+        assert_eq!(arena.node(root_id).unwrap().child_count, 4);
+        assert_eq!(arena.nodes_slice().len(), 5);
+
+        // Rollback restores exact pre-batch state including `FLAG_CHILDREN_CONTIGUOUS`.
+        arena.rollback(cp);
+        assert!(arena.node(root_id).unwrap().children_contiguous());
+        assert_eq!(arena.node(root_id).unwrap().child_count, 3);
+
+        // Non-batch child insertion clears `FLAG_CHILDREN_CONTIGUOUS`.
+        arena
+            .push_simple_arena_value_id(ArenaNameId(1), ArenaValue::UnsignedInt(7), false, None)
+            .unwrap();
+        assert!(!arena.node(root_id).unwrap().children_contiguous());
+
+        // Stripping hidden children clears `FLAG_CHILDREN_CONTIGUOUS` on modified parents.
+        let mut h_arena = InfosetArena::with_capacity(8, 8);
+        h_arena.reset_for_qnames(&qnames);
+        let hr = h_arena
+            .start_element_id(ArenaNameId(0), false, None)
+            .unwrap();
+        let mut hb = h_arena.begin_child_batch(1, true).unwrap();
+        hb.push_simple_id(ArenaNameId(1), ArenaValue::UnsignedInt(1), None)
+            .unwrap();
+        hb.finish();
+        assert!(h_arena.node(hr).unwrap().children_contiguous());
+        h_arena.try_strip_hidden_in_place().unwrap();
+        assert!(!h_arena.node(hr).unwrap().children_contiguous());
+    }
+
+    /// Verifies `prepare_jit_write` / `commit_jit_write` bounds checks and `#[repr(C)]` reuse.
+    #[test]
+    fn test_prepare_and_commit_jit_write_bounds_and_reuse() {
+        let qnames: Arc<[QName]> = Arc::from([QName::local("root"), QName::local("x")]);
+        let mut arena = InfosetArena::with_capacity(8, 32);
+        arena.reset_for_qnames(&qnames);
+
+        // Location tracking rejects direct JIT writes cleanly.
+        arena.set_track_locations(true);
+        assert!(arena.prepare_jit_write(2, 4).is_err());
+        arena.set_track_locations(false);
+
+        // Populate root + 1 child directly via slices returned by `prepare_jit_write`.
+        let (nodes, bytes) = arena.prepare_jit_write(4, 16).unwrap();
+        assert_eq!(nodes.len(), 4);
+        assert_eq!(bytes.len(), 16);
+        bytes.get_mut(..2).unwrap().copy_from_slice(b"hi");
+        *nodes.first_mut().unwrap() = ArenaNode {
+            state: ArenaElementState::NoValue,
+            parent: ARENA_NONE,
+            first_child: 1,
+            last_child: 1,
+            next_sibling: ARENA_NONE,
+            child_count: 1,
+            name_and_flags: pack_name_and_flags(ArenaNameId(0), ARENA_FLAG_CHILDREN_CONTIGUOUS),
+        };
+        *nodes.get_mut(1).unwrap() = ArenaNode {
+            state: ArenaElementState::Value(ArenaValue::String(ArenaBytesSpan {
+                offset: 0,
+                len: 2,
+            })),
+            parent: 0,
+            first_child: ARENA_NONE,
+            last_child: ARENA_NONE,
+            next_sibling: ARENA_NONE,
+            child_count: 0,
+            name_and_flags: pack_name_and_flags(ArenaNameId(1), 0),
+        };
+        arena.commit_jit_write(2, 2, Some(ArenaNodeId(0)));
+        assert_eq!(arena.node_count(), 2);
+        assert_eq!(arena.root(), Some(ArenaNodeId(0)));
+        assert_eq!(arena.str_span(ArenaBytesSpan { offset: 0, len: 2 }), "hi");
+        let doc = arena.to_document().unwrap();
+        assert_eq!(doc.root.unwrap().children.len(), 1);
+
+        // Two consecutive warm `prepare_jit_write_for_qnames` calls reuse capacity without
+        // reallocation or zeroing, and `commit_jit_write` truncates to exact written lengths.
+        let (n1, b1) = arena.prepare_jit_write_for_qnames(&qnames, 2, 2).unwrap();
+        assert_eq!(n1.len(), 2);
+        assert_eq!(b1.len(), 2);
+        let cap_nodes_after_1 = arena.nodes_capacity();
+        let cap_bytes_after_1 = arena.bytes_capacity();
+        arena.commit_jit_write(2, 2, Some(ArenaNodeId(0)));
+
+        let (n2, b2) = arena.prepare_jit_write_for_qnames(&qnames, 2, 2).unwrap();
+        assert_eq!(n2.len(), 2);
+        assert_eq!(b2.len(), 2);
+        // Existing initialized bytes remain intact on warm reuse (zero redundant memset).
+        assert_eq!(b2, b"hi");
+        arena.commit_jit_write(2, 2, Some(ArenaNodeId(0)));
+        assert_eq!(arena.nodes_capacity(), cap_nodes_after_1);
+        assert_eq!(arena.bytes_capacity(), cap_bytes_after_1);
+        assert_eq!(arena.node_count(), 2);
+        assert_eq!(arena.bytes_slab().len(), 2);
+        assert_eq!(arena.str_span(ArenaBytesSpan { offset: 0, len: 2 }), "hi");
+        assert!(arena.is_bound_to_qnames(&qnames));
     }
 }

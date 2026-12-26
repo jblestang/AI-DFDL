@@ -773,7 +773,8 @@ impl<S: ByteSource + ?Sized> BitReader<S> {
             return Err(DFDLError::new_static(
                 DFDLErrorKind::Parse,
                 "Insufficient binary data to skip bits",
-            ));
+            )
+            .with_processing_kind(dfdl_types::error::ProcessingKind::InsufficientData));
         }
 
         let cp = self.checkpoint();
@@ -843,7 +844,8 @@ impl<S: ByteSource + ?Sized> BitReader<S> {
                 return Err(DFDLError::new_static(
                     DFDLErrorKind::Parse,
                     "Insufficient binary data for byte block",
-                ));
+                )
+                .with_processing_kind(dfdl_types::error::ProcessingKind::InsufficientData));
             }
         }
 
@@ -857,7 +859,8 @@ impl<S: ByteSource + ?Sized> BitReader<S> {
                 return Err(DFDLError::new_static(
                     DFDLErrorKind::Parse,
                     "Insufficient binary data for byte block",
-                ));
+                )
+                .with_processing_kind(dfdl_types::error::ProcessingKind::InsufficientData));
             }
             let cp = self.checkpoint();
             for b in buf.iter_mut() {

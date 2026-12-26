@@ -43,7 +43,7 @@ pub mod semantic;
 pub mod types;
 
 // Re-export core Semantic IR (SIR) types for convenient top-level `dfdl_sir::*` imports.
-pub use common::{parse_binary_float_rep, validate_binary_calendar_pattern};
+pub use common::parse_binary_float_rep;
 pub use semantic::{
     BitLengthBounds, EffectFlags, PhysicalCodecPlan, Presence, SemanticSchema, SemanticTerm,
     SemanticTermKind, TermAnalysis,

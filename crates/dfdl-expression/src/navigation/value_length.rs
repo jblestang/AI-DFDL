@@ -105,7 +105,6 @@ pub fn calc_elem_value_length_bits(
         elem: &InfosetElement,
         current_path: &InfosetPath,
     ) -> Option<&'a dfdl_sir::semantic::SemanticTerm> {
-        // Prefer path-qualified term resolution to disambiguate same-named local elements.
         sch.find_term_by_path(current_path).or_else(|| {
             sch.find_term_by_name(&elem.name.local_name)
                 .and_then(|id| sch.semantic_term(id))
@@ -184,13 +183,7 @@ pub fn calc_elem_value_length_bits(
                         // the actual padding character does not change the occupied bit span.
                         if let Some(len) = resolve_term_length_usize(sch, term, ctx, current_path) {
                             // Convert explicit length from schema `lengthUnits` into bits.
-                            return match term.framing.length_units {
-                                dfdl_sir::types::LengthUnits::Bits => len,
-                                dfdl_sir::types::LengthUnits::Bytes => len.saturating_mul(8),
-                                dfdl_sir::types::LengthUnits::Characters => len.saturating_mul(
-                                    dfdl_core::encoding::encoding_char_width_bits(eff_enc),
-                                ),
-                            };
+                            return term.framing.length_units.to_bits(len, &eff_enc);
                         }
                     } else if nil_kind == dfdl_sir::types::NilKind::LogicalValue {
                         // LogicalValue formats the coerced `nilValue` according to the element's
@@ -569,13 +562,7 @@ pub fn calc_elem_value_length_bits(
                     if term.framing.length_kind == dfdl_sir::types::LengthKind::Explicit {
                         if let Some(len) = resolve_term_length_usize(sch, term, ctx, current_path) {
                             // Scale explicit `dfdl:length` from `lengthUnits` into bits.
-                            return match term.framing.length_units {
-                                dfdl_sir::types::LengthUnits::Bits => len,
-                                dfdl_sir::types::LengthUnits::Bytes => len.saturating_mul(8),
-                                dfdl_sir::types::LengthUnits::Characters => len.saturating_mul(
-                                    dfdl_core::encoding::encoding_char_width_bits(eff_enc),
-                                ),
-                            };
+                            return term.framing.length_units.to_bits(len, &eff_enc);
                         }
                     }
                     if matches!(v, DfdlValue::Boolean(_)) {

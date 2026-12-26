@@ -422,7 +422,7 @@ pub fn format_calendar_with_compiled_opts(
             c.validate_for_type(inferred_st)?;
             alloc::borrow::Cow::Borrowed(c)
         }
-        _ => alloc::borrow::Cow::Owned(CompiledCalendarPattern::compile(
+        _ => alloc::borrow::Cow::Owned(crate::shared::calendar::compile_calendar_pattern(
             pattern,
             Some(inferred_st),
         )?),

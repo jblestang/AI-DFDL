@@ -184,10 +184,8 @@ impl SchemaCompiler<'_> {
                 if msg.contains(&elem.name.local_name) {
                     e
                 } else {
-                    DFDLError::new(
-                        e.kind,
-                        &alloc::format!("{} on element '{}'", msg, elem.name.local_name),
-                    )
+                    let wrapped = alloc::format!("{} on element '{}'", msg, elem.name.local_name);
+                    e.wrap_message(wrapped)
                 }
             })?;
         // Drain resolution warnings into the builder before entering type lowering.
@@ -293,10 +291,8 @@ impl SchemaCompiler<'_> {
                     if msg.contains(&elem.name.local_name) {
                         e
                     } else {
-                        DFDLError::new(
-                            e.kind,
-                            &alloc::format!("{} on element '{}'", msg, elem.name.local_name),
-                        )
+                        let wrapped = alloc::format!("{} on element '{}'", msg, elem.name.local_name);
+                        e.wrap_message(wrapped)
                     }
                 })?;
 

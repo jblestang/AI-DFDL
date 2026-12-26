@@ -460,53 +460,60 @@ fn fixed_binary_value_fits_codec(
 ) -> bool {
     use dfdl_core::infoset::{DfdlSimpleType, DfdlValue};
     use dfdl_sir::semantic::FixedBinaryScalarCodec;
-    use dfdl_sir::types::TextJustification;
 
     match *codec {
         FixedBinaryScalarCodec::Int {
             simple_type, bits, ..
         } => {
-            // Check signed two's-complement range `[-2^(bits-1) .. 2^(bits-1) - 1]`.
-            let fits_signed = |v: i128| -> bool {
-                // Any Rust primitive integer up to `i64` fits in 64+ bits without truncation.
-                if bits >= 64 {
-                    return true;
-                }
-                // Compute `2^(bits - 1)` in `i128` safely with `checked_shl`.
-                let half = 1i128
-                    .checked_shl(u32::from(bits.saturating_sub(1)))
-                    .unwrap_or(i128::MAX);
-                let min = 0i128.saturating_sub(half);
-                let max = half.saturating_sub(1);
-                v >= min && v <= max
-            };
-            // Check unsigned range `[0 .. 2^bits - 1]`.
-            let fits_unsigned = |v: u64| -> bool {
-                // Any Rust primitive integer up to `u64` fits in 64+ bits without truncation.
-                if bits >= 64 {
-                    return true;
-                }
-                // `bits < 64` guarantees `(1u64 << bits)` never overflows.
-                v <= (1u64 << u32::from(bits)).saturating_sub(1)
-            };
+            let w = usize::from(bits);
             // Require exact `DfdlSimpleType` <-> `DfdlValue` variant pairing plus bit-width fit.
             match (simple_type, val) {
                 // Signed integer types: widen to `i128` for uniform range validation.
-                (DfdlSimpleType::Byte, DfdlValue::Byte(v)) => fits_signed(i128::from(*v)),
-                (DfdlSimpleType::Short, DfdlValue::Short(v)) => fits_signed(i128::from(*v)),
-                (DfdlSimpleType::Int, DfdlValue::Int(v)) => fits_signed(i128::from(*v)),
-                (DfdlSimpleType::Long, DfdlValue::Long(v)) => fits_signed(i128::from(*v)),
+                (DfdlSimpleType::Byte, DfdlValue::Byte(v)) => {
+                    dfdl_kernel::shared::binary_scalar::signed_int_fits_bits(
+                        i128::from(*v),
+                        w,
+                        false,
+                        false,
+                    )
+                }
+                (DfdlSimpleType::Short, DfdlValue::Short(v)) => {
+                    dfdl_kernel::shared::binary_scalar::signed_int_fits_bits(
+                        i128::from(*v),
+                        w,
+                        false,
+                        false,
+                    )
+                }
+                (DfdlSimpleType::Int, DfdlValue::Int(v)) => {
+                    dfdl_kernel::shared::binary_scalar::signed_int_fits_bits(
+                        i128::from(*v),
+                        w,
+                        false,
+                        false,
+                    )
+                }
+                (DfdlSimpleType::Long, DfdlValue::Long(v)) => {
+                    dfdl_kernel::shared::binary_scalar::signed_int_fits_bits(
+                        i128::from(*v),
+                        w,
+                        false,
+                        false,
+                    )
+                }
                 // Unsigned integer types: widen to `u64` for uniform bitmask validation.
                 (DfdlSimpleType::UnsignedByte, DfdlValue::UnsignedByte(v)) => {
-                    fits_unsigned(u64::from(*v))
+                    dfdl_kernel::shared::binary_scalar::unsigned_int_fits_bits(u64::from(*v), w)
                 }
                 (DfdlSimpleType::UnsignedShort, DfdlValue::UnsignedShort(v)) => {
-                    fits_unsigned(u64::from(*v))
+                    dfdl_kernel::shared::binary_scalar::unsigned_int_fits_bits(u64::from(*v), w)
                 }
                 (DfdlSimpleType::UnsignedInt, DfdlValue::UnsignedInt(v)) => {
-                    fits_unsigned(u64::from(*v))
+                    dfdl_kernel::shared::binary_scalar::unsigned_int_fits_bits(u64::from(*v), w)
                 }
-                (DfdlSimpleType::UnsignedLong, DfdlValue::UnsignedLong(v)) => fits_unsigned(*v),
+                (DfdlSimpleType::UnsignedLong, DfdlValue::UnsignedLong(v)) => {
+                    dfdl_kernel::shared::binary_scalar::unsigned_int_fits_bits(*v, w)
+                }
                 // Mismatched type/value variant falls back to general unparser error reporting.
                 _ => false,
             }
@@ -515,24 +522,23 @@ fn fixed_binary_value_fits_codec(
         FixedBinaryScalarCodec::Float32 { .. } => matches!(val, DfdlValue::Float(_)),
         FixedBinaryScalarCodec::Float64 { .. } => matches!(val, DfdlValue::Double(_)),
         FixedBinaryScalarCodec::Bool { .. } => matches!(val, DfdlValue::Boolean(_)),
-        // Accept ASCII strings matching `byte_len`, or shorter strings when padding is active.
+        // Accept ASCII strings matching `byte_len`, shorter padded strings, or `replace_invalid` UTF-8.
         FixedBinaryScalarCodec::FixedAsciiString {
             byte_len,
+            replace_invalid,
             pad_byte,
             justification,
             ..
         } => matches!(
             val,
             DfdlValue::String(s)
-                if s.is_ascii()
-                    && usize::try_from(byte_len).ok().is_some_and(|len| {
-                        // Exact-length strings need no padding; shorter strings require both
-                        // `pad_byte` and a non-`None` `textStringJustification`.
-                        s.len() == len
-                            || (pad_byte.is_some()
-                                && justification != TextJustification::None
-                                && s.len() < len)
-                    })
+                if dfdl_kernel::shared::binary_scalar::fixed_ascii_bytes_fit_codec(
+                    s.as_bytes(),
+                    byte_len,
+                    replace_invalid,
+                    pad_byte,
+                    justification,
+                )
         ),
         // Require matching XSD calendar variant (`DateTime`, `Date`, or `Time`) for BCD layouts.
         FixedBinaryScalarCodec::BinaryBcdCalendar { simple_type, .. } => matches!(

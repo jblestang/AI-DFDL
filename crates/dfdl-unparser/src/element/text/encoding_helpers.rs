@@ -696,20 +696,31 @@ pub(super) fn truncate_str_to_encoded_bytes(
 ///
 /// - [DFDL 1.0 §6.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570071) (DFDL raw byte entities)
 /// - [DFDL 1.0 §13.2.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570161) (Text pad characters)
+///
+/// Reuses pre-decoded SIR [`DecodedPadChar`](dfdl_sir::semantic::DecodedPadChar) when available.
 pub(crate) fn encode_pad_bytes_for_unparse(
     pad_str: &str,
+    decoded_pad: Option<dfdl_sir::semantic::DecodedPadChar>,
     eff_enc: &dfdl_core::encoding::EncodingKind,
     encoding_error_policy_error: bool,
 ) -> DFDLResult<Vec<u8>> {
+    // Fast path: reuse pre-decoded SIR pad character/raw-byte without re-parsing entities.
+    let (pad_raw_byte, pad_ch) = match decoded_pad {
+        Some(dfdl_sir::semantic::DecodedPadChar::RawByte(rb)) => (Some(rb), '\0'),
+        Some(dfdl_sir::semantic::DecodedPadChar::Char(ch)) => (None, ch),
+        None => {
+            if let Some(rb) = dfdl_core::expr::properties::parse_raw_byte_entity(pad_str) {
+                (Some(rb), '\0')
+            } else {
+                (None, pad_str.chars().next().unwrap_or(' '))
+            }
+        }
+    };
     // Raw byte entities bypass character encoding, provided the encoding's code unit is <= 8 bits.
-    if let Some(rb) = dfdl_core::expr::properties::parse_raw_byte_entity(pad_str) {
+    if let Some(rb) = pad_raw_byte {
         dfdl_kernel::shared::framing::check_raw_byte_pad_encoding(rb, eff_enc)?;
         return Ok(alloc::vec![rb]);
     }
-    // Extract the first scalar from `pad_str` (DFDL pad character properties specify one char;
-    // empty values default to ASCII space), validate encodability against `encodingErrorPolicy`,
-    // and encode into target bytes.
-    let pad_ch = pad_str.chars().next().unwrap_or(' ');
     let mut pad_char_buf = [0u8; 4];
     let pad_char_str = pad_ch.encode_utf8(&mut pad_char_buf);
     check_unmappable_text(pad_char_str, eff_enc, encoding_error_policy_error)?;
@@ -752,17 +763,24 @@ pub(crate) fn encode_pad_bytes_for_unparse(
 /// - [DFDL 1.0 §13.2.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570161) (Text pad characters)
 pub(super) fn sub_byte_pad_code(
     pad_str: &str,
+    decoded_pad: Option<dfdl_sir::semantic::DecodedPadChar>,
     eff_enc: &dfdl_core::encoding::EncodingKind,
     cb: usize,
     encoding_error_policy_error: bool,
 ) -> DFDLResult<u64> {
-    // Mask `%#rXX;` raw byte pad entities to the low `cb` bits of the character width
-    // so the entity value fits inside a single `cb`-bit sub-byte code slot.
-    if let Some(rb) = dfdl_core::expr::properties::parse_raw_byte_entity(pad_str) {
-        return Ok(u64::from(rb) & (1u64 << cb).saturating_sub(1));
-    }
-    // Default to ASCII space when `pad_str` is empty, mirroring byte-oriented pad resolution.
-    let pad_ch = pad_str.chars().next().unwrap_or(' ');
+    // Fast path: reuse pre-decoded SIR pad character/raw-byte without re-parsing entities.
+    let pad_ch = match decoded_pad {
+        Some(dfdl_sir::semantic::DecodedPadChar::RawByte(rb)) => {
+            return Ok(u64::from(rb) & (1u64 << cb).saturating_sub(1));
+        }
+        Some(dfdl_sir::semantic::DecodedPadChar::Char(ch)) => ch,
+        None => {
+            if let Some(rb) = dfdl_core::expr::properties::parse_raw_byte_entity(pad_str) {
+                return Ok(u64::from(rb) & (1u64 << cb).saturating_sub(1));
+            }
+            pad_str.chars().next().unwrap_or(' ')
+        }
+    };
     // Look up `pad_ch` in the sub-byte encoding table, honoring `encodingErrorPolicy` on miss.
     match dfdl_core::encoding::strict_sub_byte_code(pad_ch, eff_enc) {
         Some(c) => Ok(c),

@@ -35,6 +35,7 @@
 //! - [XPath 2.0](https://www.w3.org/TR/xpath20/)
 
 extern crate alloc;
+use dfdl_core::infoset::InfosetBuilderQueryExt;
 
 /// Extensible registry for user-defined functions (`UserDefinedFunction`) and providers.
 pub mod registry;

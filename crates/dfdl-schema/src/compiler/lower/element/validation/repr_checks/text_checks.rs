@@ -250,34 +250,10 @@ impl SchemaCompiler<'_> {
                     }
                 }
 
-                // Scan `textNumberPattern` for an unquoted `'E'` exponent specifier.
-                // Single quotes delimit literal text; doubled `''` inside quotes represents
-                // a literal apostrophe and must not toggle `in_q`.
-                let pat = elem_scope
-                    .get_property(PropertyKey::TextNumberPattern)
-                    .unwrap_or("");
-                let pat_has_exp = {
-                    // Track whether the scanner is currently inside single-quoted literal text.
-                    let mut in_q = false;
-                    let mut found = false;
-                    let mut it = pat.chars().peekable();
-                    while let Some(c) = it.next() {
-                        if c == '\'' {
-                            // Consume escaped `''` inside a quoted literal without exiting quote mode.
-                            if in_q && it.peek() == Some(&'\'') {
-                                let _ = it.next();
-                            } else {
-                                // Toggle literal-quote state on an unescaped single quote.
-                                in_q = !in_q;
-                            }
-                        } else if !in_q && c == 'E' {
-                            // Found an unquoted exponent pattern symbol; no need to scan further.
-                            found = true;
-                            break;
-                        }
-                    }
-                    found
-                };
+                // Reuse the pre-compiled `CompiledNumberPattern::has_exp` flag instead of re-scanning.
+                let pat_has_exp = resolved_props
+                    .compiled_number_pattern()
+                    .is_some_and(|c| c.has_exp);
                 // Require `textStandardExponentRep` for IEEE floats/doubles (even without explicit 'E')
                 // and for any numeric simple type whose pattern uses an unquoted 'E'.
                 let requires_exp_rep = matches!(
@@ -321,34 +297,38 @@ impl SchemaCompiler<'_> {
                         ));
                     }
                 }
-                // Validate `textNumberRoundingIncrement` whenever rounding is explicitly enabled
-                // on a numeric type with a mode other than `RoundUnnecessary` (DFDL 1.0 §13.6.2).
-                if st.is_numeric()
-                    && resolved_props.text_number_rounding_explicit()
-                    && resolved_props.text_number_rounding_mode()
-                        != dfdl_sir::types::TextNumberRoundingMode::RoundUnnecessary
-                {
-                    if let Some(inc_str) = resolved_props.text_number_rounding_increment() {
-                        // Trim surrounding XML whitespace before numeric parsing.
-                        let trimmed_inc = inc_str.trim();
-                        // Accept finite values >= 0.0 (0.0 disables increment multiple rounding);
-                        // reject negative numbers, NaN, infinities, and non-numeric strings.
-                        let valid_inc = trimmed_inc
-                            .parse::<f64>()
-                            .is_ok_and(|v| v >= 0.0 && v.is_finite());
-                        if !valid_inc {
-                            // Surface the unparsed raw `inc_str` and element name in the error.
-                            return Err(DFDLError::new(
-                                DFDLErrorKind::SchemaDefinition,
-                                &alloc::format!(
-                                    "Schema Definition Error: Invalid textNumberRoundingIncrement '{}' on element '{}'",
-                                    inc_str, elem.name.local_name
-                                ),
-                            ));
-                        }
-                    }
-                }
+                // `textNumberRoundingIncrement` syntax/finiteness is already validated by
+                // `dfdl-hir::properties::resolution::number_text`.
             }
+        }
+
+        // Validate that text integer elements do not use virtual decimal point (`V`) or scaling (`P`)
+        // pattern symbols, reusing `CompiledNumberPattern::has_vp` (DFDL 1.0 §13.6).
+        if resolved_props.representation == dfdl_sir::types::Representation::Text
+            && resolved_props
+                .compiled_number_pattern()
+                .is_some_and(|c| c.has_vp)
+            && matches!(
+                compiled_type,
+                CompiledType::Simple(
+                    dfdl_core::infoset::DfdlSimpleType::Byte
+                        | dfdl_core::infoset::DfdlSimpleType::Short
+                        | dfdl_core::infoset::DfdlSimpleType::Int
+                        | dfdl_core::infoset::DfdlSimpleType::Long
+                        | dfdl_core::infoset::DfdlSimpleType::UnsignedByte
+                        | dfdl_core::infoset::DfdlSimpleType::UnsignedShort
+                        | dfdl_core::infoset::DfdlSimpleType::UnsignedInt
+                        | dfdl_core::infoset::DfdlSimpleType::UnsignedLong
+                        | dfdl_core::infoset::DfdlSimpleType::Integer
+                        | dfdl_core::infoset::DfdlSimpleType::NonNegativeInteger
+                )
+            )
+        {
+            let msg = alloc::format!(
+                "Schema Definition Error: textNumberPattern with virtual decimal point 'V' is only valid for types xs:decimal, xs:float, xs:double, but element '{}' has type xs:byte/int/long",
+                elem.name.local_name
+            );
+            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
         }
 
         Ok(())

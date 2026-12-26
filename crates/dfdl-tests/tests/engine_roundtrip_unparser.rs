@@ -22,7 +22,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use dfdl_core::encoding::EncodingKind;
-use dfdl_core::error::{DFDLError, DFDLErrorCode, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::infoset::{
     DfdlSimpleType, DfdlValue, ElementState, InfosetArena, InfosetDocument, InfosetElement,
     InfosetNode,
@@ -3314,7 +3314,7 @@ fn test_wave_pu36_domain1_unparser() {
     // 3. P1-5: Layer unparse sub-engine propagates sequence_depth, measuring_length, and suppress_stop_value_side_effects.
     {
         // Initialize test layers so `stlOk1` is available in the layer registry.
-        dfdl_core::kernel::layer::init_test_layers();
+        dfdl_layers::init();
         let mut sb = SchemaBuilder::new();
         // `a`: 2-byte unsigned short inside `stlOk1` layer, computed as `../../tail + 1` (41 + 1 = 42).
         let a_expr = "{ ../../tail + 1 }";

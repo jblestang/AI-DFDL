@@ -352,13 +352,13 @@ fn test_aud_m02_h22_xml_and_layers() {
 fn test_aud_h17_l03_wave5_cleanups() {
     // 1. `AUD-H17`: normative GFD.240 §13.6 rejects `#` after leading `P` at schema compile time.
     assert_eq!(
-        dfdl_sir::common::CompiledNumberPattern::compile_and_validate("PP00#", false, true, true)
+        dfdl_kernel::shared::numbers::compile_and_validate_number_pattern("PP00#", false, true, true)
             .unwrap_err()
             .kind,
         DFDLErrorKind::SchemaDefinition
     );
     assert_eq!(
-        dfdl_sir::common::validate_zoned_pattern("+PP00#")
+        dfdl_kernel::shared::numbers::validate_zoned_pattern("+PP00#")
             .unwrap_err()
             .kind,
         DFDLErrorKind::SchemaDefinition

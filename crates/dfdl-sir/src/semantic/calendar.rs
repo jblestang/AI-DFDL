@@ -259,6 +259,72 @@ impl BcdNumericLayout {
     }
 }
 
+/// Pre-parsed static `dfdl:binaryCalendarEpoch` timestamp lowered once into SIR.
+///
+/// Eliminates runtime `parse_xs_date_time_wall_ms` and timezone offset parsing on
+/// `binarySeconds` and `binaryMilliseconds` calendar elements. When the schema epoch
+/// string is malformed or uses a named IANA timezone outside the `dfdl-sir` offset
+/// table, `CalendarPlan::compiled_binary_epoch` remains `None` so runtime execution
+/// preserves exact schema-definition diagnostics or full IANA lookup semantics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct CompiledBinaryEpoch {
+    /// Epoch wall-clock timestamp in milliseconds since `0001-01-01T00:00:00`.
+    pub wall_ms: i64,
+    /// Signed UTC offset in milliseconds (east positive; `0` when unzoned or UTC).
+    pub tz_offset_ms: i64,
+    /// Byte offset of the timezone suffix within the raw epoch string.
+    pub tz_byte_offset: u16,
+    /// `true` when the epoch string carried an explicit timezone suffix (`Z` or `±HH:MM`).
+    pub has_tz: bool,
+}
+
+impl CompiledBinaryEpoch {
+    /// Parses a static `dfdl:binaryCalendarEpoch` literal into a [`CompiledBinaryEpoch`].
+    ///
+    /// Returns `None` if `raw` fails `xs:dateTime` parsing or carries a timezone suffix
+    /// other than `Z` or `±HH:MM` (deferring named IANA zones and SDEs to runtime).
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        let (wall_ms, tz_str) = dfdl_infoset::iso_calendar::parse_xs_date_time_wall_ms(raw).ok()?;
+        let tz_byte_offset = u16::try_from(raw.len().saturating_sub(tz_str.len())).ok()?;
+        if tz_str.is_empty() {
+            return Some(Self {
+                wall_ms,
+                tz_offset_ms: 0,
+                tz_byte_offset,
+                has_tz: false,
+            });
+        }
+        let tz_mins: i32 = if tz_str == "Z" {
+            0
+        } else if let Some(rest) = tz_str.strip_prefix('+') {
+            let (h, m) = dfdl_infoset::iso_calendar::parse_tz_hm_spec(rest)?;
+            h.saturating_mul(60).saturating_add(m)
+        } else {
+            // Named IANA zone or invalid timezone: defer to runtime resolver.
+            let rest = tz_str.strip_prefix('-')?;
+            let (h, m) = dfdl_infoset::iso_calendar::parse_tz_hm_spec(rest)?;
+            h.saturating_mul(60).saturating_add(m).saturating_neg()
+        };
+        Some(Self {
+            wall_ms,
+            tz_offset_ms: i64::from(tz_mins).saturating_mul(60_000),
+            tz_byte_offset,
+            has_tz: true,
+        })
+    }
+
+    /// Borrows the original timezone suffix slice from `raw` in O(1) without re-parsing.
+    #[inline]
+    #[must_use]
+    pub fn tz_slice(self, raw: &str) -> &str {
+        if !self.has_tz {
+            return "";
+        }
+        raw.get(usize::from(self.tz_byte_offset)..).unwrap_or("")
+    }
+}
+
 /// Lowered SIR calendar formatting plan pooled on `SemanticSchema`.
 ///
 /// Captures all DFDL §13.11–§13.13 calendar representation, validation, timezone, locale,
@@ -306,6 +372,14 @@ pub struct CalendarPlan {
     pub text_calendar_pad_decoded: Option<super::format::DecodedPadChar>,
     /// Reference epoch for binary seconds/milliseconds (`dfdl:binaryCalendarEpoch`).
     pub binary_epoch: Option<String>,
+    /// Pre-parsed static epoch timestamp when [`Self::binary_epoch`] (or default Unix epoch)
+    /// parses cleanly without requiring named IANA timezone resolution.
+    pub compiled_binary_epoch: Option<CompiledBinaryEpoch>,
+    /// `true` when [`Self::language`] is absent or static and passed BCP-47 syntax validation.
+    pub language_valid: bool,
+    /// `true` when the effective binary calendar pattern (explicit or implicit) is static and
+    /// passed both binary-token and target-type validation.
+    pub binary_pattern_valid: bool,
     /// Generic packed BCD numeric layout when statically valid for fast-path execution.
     pub bcd_layout: Option<BcdNumericLayout>,
 }

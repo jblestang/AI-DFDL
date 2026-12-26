@@ -71,7 +71,7 @@ use super::OccurrenceFrameState;
 use crate::ParserEngine;
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::infoset::events::InfosetEvent;
-use dfdl_core::infoset::InfosetBuilder;
+use dfdl_core::infoset::{InfosetBuilder, InfosetBuilderQueryExt};
 use dfdl_core::util::try_push;
 use dfdl_sir::semantic::SemanticTerm;
 use dfdl_sir::types::{LengthKind, LengthUnits, NodeId, Utf16Width};

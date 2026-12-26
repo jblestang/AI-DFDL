@@ -212,7 +212,7 @@ pub(crate) fn parse_calendar_from_text_with_compiled_opts(
             c.validate_for_type(simple_type)?;
             Some(alloc::borrow::Cow::Borrowed(c))
         }
-        (Some(pat), _) => Some(alloc::borrow::Cow::Owned(CompiledCalendarPattern::compile(
+        (Some(pat), _) => Some(alloc::borrow::Cow::Owned(dfdl_kernel::shared::calendar::compile_calendar_pattern(
             pat,
             Some(simple_type),
         )?)),
@@ -392,13 +392,13 @@ pub(crate) fn parse_calendar_from_text_with_compiled_opts(
             if let Ok(y) = year_str.parse::<u64>() {
                 if y > 9999 {
                     // Emit fatal `ImplementationLimit` so enclosing PoUs cannot backtrack silently,
-                    // while preserving `DFDLErrorCode::TunableLimitExceeded` and message text for TDML parity.
+                    // while preserving `LimitKind::YearOutOfRange` and message text for TDML parity.
                     let msg = alloc::format!(
                         "Parse Error: Tunable Limit Exceeded Error: Year {} is not within the limits of minValidYear (0) and maxValidYear (9999)",
                         y
                     );
                     return Err(DFDLError::new(DFDLErrorKind::ImplementationLimit, &msg)
-                        .with_code(dfdl_core::error::DFDLErrorCode::TunableLimitExceeded));
+                        .with_limit_kind(dfdl_core::LimitKind::YearOutOfRange));
                 }
             }
             // Require at least 3 `-`-separated segments (`parts.len() >= 3` permits a 4th segment when a negative
@@ -625,8 +625,8 @@ pub(crate) fn parse_calendar_from_text_with_compiled_opts(
                 date_only_opts,
             )
             .map_err(|e| {
-                // Preserve `TunableLimitExceeded` error code if the year exceeded `maxValidYear`.
-                if e.code == Some(dfdl_core::error::DFDLErrorCode::TunableLimitExceeded) {
+                // Preserve `YearOutOfRange` limit subtype if the year exceeded `maxValidYear`.
+                if e.limit_kind() == Some(dfdl_core::LimitKind::YearOutOfRange) {
                     e
                 } else {
                     // Wrap underlying date failure with outer `xs:dateTime` context.

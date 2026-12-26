@@ -81,7 +81,6 @@
 //! - [DFDL 1.0 §13.14](https://daffodil.apache.org/docs/dfdl/#_Toc62570178) (`dfdl:calendarPattern` and `dfdl:calendarPatternKind`)
 //! - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/) (Built-in `date`, `time`, `dateTime`, and numeric types)
 
-use alloc::vec::Vec;
 
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::expr::PropertyKey;
@@ -220,105 +219,8 @@ impl SchemaCompiler<'_> {
                     }
                 }
 
-                // 2. Validate `dfdl:calendarTimeZone` syntax (deferring valid DFDL expressions).
-                if let Some(tz_raw) = elem_scope.get_property(PropertyKey::CalendarTimeZone) {
-                    // Distinguish runtime `{...}` expressions from static literal time-zone names.
-                    let tz_lit = match dfdl_core::expr::PropertySyntax::parse(tz_raw) {
-                        // Runtime expressions cannot be validated statically; treat as empty literal.
-                        dfdl_core::expr::PropertySyntax::Expression(_) => "",
-                        // Reject malformed `{...` expressions immediately during schema compilation.
-                        dfdl_core::expr::PropertySyntax::UnterminatedExpression(u) => {
-                            return Err(dfdl_core::expr::PropertySyntax::unterminated_error(u));
-                        }
-                        // Trim whitespace around static time-zone literals before matching formats.
-                        dfdl_core::expr::PropertySyntax::Literal(lit) => lit.trim(),
-                    };
-                    // Empty literal means either no time zone or a runtime expression skipped above.
-                    if !tz_lit.is_empty() {
-                        let tz = tz_lit;
-                        // Allow optional "UTC" or "GMT" prefix before a signed numeric offset.
-                        let rest = tz
-                            .strip_prefix("UTC")
-                            .or_else(|| tz.strip_prefix("GMT"))
-                            .unwrap_or(tz);
-                        // Accept `+H`, `-HH`, `+H:MM`, `-HH:MM`, etc. (1-2 hour digits, optional 2-digit minutes).
-                        let is_offset = if let Some(digits) =
-                            rest.strip_prefix('+').or_else(|| rest.strip_prefix('-'))
-                        {
-                            // Split on ':' to distinguish hour-only offsets from `HH:MM` offsets.
-                            let parts: Vec<&str> = digits.split(':').collect();
-                            match parts.as_slice() {
-                                // Hour-only offset: 1 or 2 ASCII digits (e.g. `UTC+5`, `-08`).
-                                [h] => {
-                                    (1..=2).contains(&h.len())
-                                        && h.chars().all(|c| c.is_ascii_digit())
-                                }
-                                // Hour-and-minute offset: 1-2 hour digits and exactly 2 minute digits (e.g. `+05:30`).
-                                [h, m] => {
-                                    (1..=2).contains(&h.len())
-                                        && m.len() == 2
-                                        && h.chars().all(|c| c.is_ascii_digit())
-                                        && m.chars().all(|c| c.is_ascii_digit())
-                                }
-                                // More than one colon or empty split cannot form a valid offset.
-                                _ => false,
-                            }
-                        } else {
-                            // Missing leading '+' or '-' sign disqualifies numeric offset syntax.
-                            false
-                        };
-                        // Accept Olson/IANA zone IDs structured as non-empty `/`-separated segments (e.g., `America/New_York`, `Etc/GMT+5`).
-                        let is_olson = tz.contains('/')
-                            && tz.split('/').all(|seg| {
-                                !seg.is_empty()
-                                    && seg.chars().all(|c| {
-                                        c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '+')
-                                    })
-                            });
-                        // Accept standard UTC/GMT/Z and common North American, European, and Asia-Pacific abbreviations.
-                        let is_known_abbr = matches!(
-                            tz,
-                            "UTC"
-                                | "GMT"
-                                | "Z"
-                                | "EST"
-                                | "EDT"
-                                | "CST"
-                                | "CDT"
-                                | "MST"
-                                | "MDT"
-                                | "PST"
-                                | "PDT"
-                                | "HST"
-                                | "AKST"
-                                | "AKDT"
-                                | "AST"
-                                | "ADT"
-                                | "CET"
-                                | "CEST"
-                                | "EET"
-                                | "EEST"
-                                | "WET"
-                                | "WEST"
-                                | "BST"
-                                | "IST"
-                                | "JST"
-                                | "KST"
-                                | "AEST"
-                                | "AEDT"
-                        );
-                        // Fail if the non-empty literal matches none of the recognized time-zone forms.
-                        if !is_offset && !is_olson && !is_known_abbr {
-                            return Err(DFDLError::new(
-                                DFDLErrorKind::SchemaDefinition,
-                                &alloc::format!(
-                                    "Schema Definition Error: Invalid dfdl:calendarTimeZone '{}' on element '{}'",
-                                    tz_raw, elem.name.local_name
-                                ),
-                            ));
-                        }
-                    }
-                }
+                // 2. `dfdl:calendarTimeZone` is validated eagerly by `dfdl-hir::properties::resolution::calendar`
+                //    via `validate_calendar_time_zone`.
 
                 // 3. Validate `dfdl:calendarPattern` presence, quoting, letters, and type compatibility.
                 // DFDL §13.14: `dfdl:calendarPattern` is required when `calendarPatternKind` is `explicit`
@@ -340,176 +242,22 @@ impl SchemaCompiler<'_> {
                 if cal_pattern_kind == "explicit" || elem_has_direct_pat {
                     if let Some(cal_pattern) = effective_elem_props.get_property("calendarPattern")
                     {
-                        // A calendar pattern must contain at least one ASCII pattern letter (not only literals/punctuation).
-                        if !cal_pattern.chars().any(|c| c.is_ascii_alphabetic()) {
+                        let compiled =
+                            dfdl_hir::properties::compile_calendar_pattern(cal_pattern, Some(*st))?;
+                        // Reject quarter `'Q'` on `xs:date` at schema-validation time (per SimpleTypes.tdml::date14)
+                        // while preserving runtime ICU quarter formatting/parsing inside `dfdl-parser`.
+                        if *st == dfdl_core::infoset::DfdlSimpleType::Date
+                            && compiled.tokens.iter().any(|t| {
+                                matches!(
+                                    t,
+                                    dfdl_sir::common::CalendarPatternToken::Field { ch: 'Q', .. }
+                                )
+                            })
+                        {
                             return Err(DFDLError::new_static(
                                 DFDLErrorKind::SchemaDefinition,
-                                "Schema Definition Error: dfdl:calendarPattern contains no pattern letters",
+                                "Schema Definition Error: Character 'Q' not allowed in dfdl:calendarPattern for xs:date",
                             ));
-                        }
-                        // Track ICU/LDML single-quoted literal spans and consecutive `'S'` fractional-second letters.
-                        let mut in_quote = false;
-                        let mut s_count: usize = 0;
-                        let mut pat_chars = cal_pattern.chars().peekable();
-                        while let Some(ch) = pat_chars.next() {
-                            if ch == '\'' {
-                                // Inside quotes, doubled `''` represents an escaped literal apostrophe without closing.
-                                if in_quote && pat_chars.peek() == Some(&'\'') {
-                                    // Consume the second apostrophe of the `''` escape pair.
-                                    let _ = pat_chars.next();
-                                } else {
-                                    // Toggle literal-quote mode on an unescaped single quote.
-                                    in_quote = !in_quote;
-                                }
-                                // Any quote boundary breaks a contiguous `'S'` run.
-                                s_count = 0;
-                            } else if !in_quote && ch.is_ascii_alphabetic() {
-                                // Reject ASCII letters that are not valid ICU/LDML calendar pattern symbols per DFDL §13.11:
-                                // era/year (`G,y,Y,u,U,r`), quarter/month/week (`Q,q,M,L,w,W`), day (`d,D,F,g,E,e,c`),
-                                // day-period/hour/min/sec (`a,b,B,h,H,K,k,m,s,S,A`), and time zone (`z,Z,O,v,V,X,x`).
-                                if !matches!(
-                                    ch,
-                                    'G' | 'y'
-                                        | 'Y'
-                                        | 'u'
-                                        | 'U'
-                                        | 'r'
-                                        | 'Q'
-                                        | 'q'
-                                        | 'M'
-                                        | 'L'
-                                        | 'w'
-                                        | 'W'
-                                        | 'd'
-                                        | 'D'
-                                        | 'F'
-                                        | 'g'
-                                        | 'E'
-                                        | 'e'
-                                        | 'c'
-                                        | 'a'
-                                        | 'b'
-                                        | 'B'
-                                        | 'h'
-                                        | 'H'
-                                        | 'K'
-                                        | 'k'
-                                        | 'm'
-                                        | 's'
-                                        | 'S'
-                                        | 'A'
-                                        | 'z'
-                                        | 'Z'
-                                        | 'O'
-                                        | 'v'
-                                        | 'V'
-                                        | 'X'
-                                        | 'x'
-                                ) {
-                                    let msg = alloc::format!(
-                                    "Schema Definition Error: Invalid pattern character '{}' in dfdl:calendarPattern '{}'",
-                                    ch, cal_pattern
-                                );
-                                    return Err(DFDLError::new(
-                                        DFDLErrorKind::SchemaDefinition,
-                                        &msg,
-                                    ));
-                                }
-                                // Cap consecutive `'S'` fractional-second precision at 9 digits (nanoseconds).
-                                if ch == 'S' {
-                                    // Use saturating addition to avoid overflow on pathological long `'S'` runs.
-                                    s_count = s_count.saturating_add(1);
-                                    if s_count > 9 {
-                                        // Format the XSD type name for the diagnostic message.
-                                        let type_name = match st {
-                                            dfdl_core::infoset::DfdlSimpleType::Time => "xs:time",
-                                            dfdl_core::infoset::DfdlSimpleType::DateTime => {
-                                                "xs:dateTime"
-                                            }
-                                            dfdl_core::infoset::DfdlSimpleType::Date => "xs:date",
-                                            _ => "calendar",
-                                        };
-                                        let msg = alloc::format!(
-                                        "Schema Definition Error: More than 9 fractional seconds unsupported in dfdl:calendarPattern for {}",
-                                        type_name
-                                    );
-                                        return Err(DFDLError::new(
-                                            DFDLErrorKind::SchemaDefinition,
-                                            &msg,
-                                        ));
-                                    }
-                                } else {
-                                    // Non-`'S'` pattern letter resets the fractional-second run counter.
-                                    s_count = 0;
-                                }
-                                if resolved_props.representation
-                                    == dfdl_sir::types::Representation::Binary
-                                {
-                                    // Validate binary calendar pattern once cleanly outside the per-character loop below.
-                                }
-                                // Enforce type-specific pattern restrictions per DFDL §13.11:
-                                // `xs:date` carries no time-of-day or quarter fields (`H,h,K,k,m,s,S,a,A,Q`),
-                                // while `xs:time` carries no era, year, quarter, month, day, or week fields.
-                                if *st == dfdl_core::infoset::DfdlSimpleType::Date {
-                                    // Reject hour, minute, second, AM/PM, millisecond-in-day, and quarter symbols on `xs:date`.
-                                    if matches!(
-                                        ch,
-                                        'H' | 'h' | 'K' | 'k' | 'm' | 's' | 'S' | 'a' | 'A' | 'Q'
-                                    ) {
-                                        let msg = alloc::format!(
-                                        "Schema Definition Error: Character '{}' not allowed in dfdl:calendarPattern for xs:date",
-                                        ch
-                                    );
-                                        return Err(DFDLError::new(
-                                            DFDLErrorKind::SchemaDefinition,
-                                            &msg,
-                                        ));
-                                    }
-                                } else if *st == dfdl_core::infoset::DfdlSimpleType::Time
-                                    && matches!(
-                                        ch,
-                                        'G' | 'y'
-                                            | 'Y'
-                                            | 'u'
-                                            | 'r'
-                                            | 'U'
-                                            | 'Q'
-                                            | 'q'
-                                            | 'M'
-                                            | 'L'
-                                            | 'd'
-                                            | 'D'
-                                            | 'F'
-                                            | 'g'
-                                            | 'E'
-                                            | 'e'
-                                            | 'c'
-                                            | 'w'
-                                            | 'W'
-                                            | 'b'
-                                    )
-                                {
-                                    // Reject calendar-date, week, and flexible day-period `'b'` symbols on `xs:time`.
-                                    let msg = alloc::format!(
-                                    "Schema Definition Error: Character '{}' not allowed in dfdl:calendarPattern for xs:time",
-                                    ch
-                                );
-                                    return Err(DFDLError::new(
-                                        DFDLErrorKind::SchemaDefinition,
-                                        &msg,
-                                    ));
-                                }
-                            } else {
-                                // Quoted characters and non-alphabetic separators reset consecutive `'S'` tracking.
-                                s_count = 0;
-                            }
-                        }
-                        // Ensure all single-quoted literal spans in `dfdl:calendarPattern` were properly closed.
-                        if in_quote {
-                            return Err(DFDLError::new_static(
-                            DFDLErrorKind::SchemaDefinition,
-                            "Schema Definition Error: Unclosed single quote in dfdl:calendarPattern",
-                        ));
                         }
                     }
                 }
@@ -748,7 +496,7 @@ impl SchemaCompiler<'_> {
                     {
                         if let Some(pat) = resolved_props.calendar_pattern_str() {
                             // Delegate full token-level validation for binary digits (`y`, `M`, `d`, `H`, `m`, `s`, etc.).
-                            dfdl_sir::common::validate_binary_calendar_pattern(pat, *st, rep_name)?;
+                            dfdl_hir::properties::validate_binary_calendar_pattern(pat, *st, rep_name)?;
                         }
                     }
                 }

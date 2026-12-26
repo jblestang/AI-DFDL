@@ -896,7 +896,7 @@ fn validate_occurs_stop_value(term: &CompiledTerm, elem: &CompiledElement) -> DF
                         // Checking `facets.min_exclusive == Some("0")` handles derived `xs:positiveInteger` (`> 0`).
                         let decoded =
                             dfdl_core::expr::properties::decode_dfdl_character_entities(tok);
-                        if dfdl_sir::common::coercion::parse_typed_literal_token_with_positive(
+                        if dfdl_kernel::shared::coercion::parse_typed_literal_token_with_positive(
                             &decoded,
                             st,
                             term.properties.facets.min_exclusive.as_deref() == Some("0"),
@@ -1397,7 +1397,8 @@ fn validate_choice_branch_keys(
         return Err(DFDLError::new(
             DFDLErrorKind::SchemaDefinition,
             "Schema Definition Error: dfdl:choiceBranchKey cannot be empty or whitespace-only",
-        ));
+        )
+        .with_sde_kind(dfdl_core::SdeKind::EmptyOrWhitespaceProperty));
     }
     Ok(())
 }
@@ -1684,6 +1685,144 @@ fn check_pattern_complex_descendants(
     visited.pop();
     Ok(())
 }
+
+/// Validates that no direct member of an unordered sequence specifies `dfdl:inputValueCalc`.
+///
+/// Prefers the pre-compiled AST stored on `input_value_calc_prop` when diagnosing a sibling
+/// relative path (`../<step>`), falling back to `parse_expr` only for uncompiled expressions.
+///
+/// # Errors
+///
+/// Returns `DFDLErrorKind::SchemaDefinition` if any direct member of a
+/// `SequenceKind::Unordered` sequence defines `dfdl:inputValueCalc`.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §14.2.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570184) (Unordered Sequences)
+/// - [DFDL 1.0 §17](https://daffodil.apache.org/docs/dfdl/#_Toc62570212) (`dfdl:inputValueCalc`)
+pub fn validate_unordered_sequence_ivc(compiled: &CompiledSchema) -> DFDLResult<()> {
+    use alloc::string::String;
+    use dfdl_core::expr::ExprAst;
+
+    /// Walks an expression AST to find the first relative `../<step>` path local name.
+    fn find_unordered_parent_step(ast: &ExprAst) -> Option<String> {
+        match ast {
+            ExprAst::Path(p) => {
+                let steps = p.steps();
+                if !p.is_absolute() && steps.first().is_some_and(|s| s.is_parent()) {
+                    if let Some(step) = steps.get(1) {
+                        let name = step.local_name();
+                        if !name.is_empty() {
+                            return Some(String::from(name));
+                        }
+                    }
+                }
+                None
+            }
+            ExprAst::Unary { expr, .. } => find_unordered_parent_step(expr),
+            ExprAst::Binary { left, right, .. } => {
+                find_unordered_parent_step(left).or_else(|| find_unordered_parent_step(right))
+            }
+            ExprAst::IfThenElse {
+                cond,
+                then_expr,
+                else_expr,
+            } => find_unordered_parent_step(cond)
+                .or_else(|| find_unordered_parent_step(then_expr))
+                .or_else(|| find_unordered_parent_step(else_expr)),
+            ExprAst::FnCall { args, .. } => args.iter().find_map(find_unordered_parent_step),
+            _ => None,
+        }
+    }
+
+    for term in compiled.terms().iter() {
+        if term.properties.sequence_kind == dfdl_sir::types::SequenceKind::Unordered {
+            if let TermKind::Sequence(ref seq) = term.kind {
+                for &mid in &seq.members {
+                    if let Some(mterm) = compiled.terms().get(mid.0 as usize) {
+                        if let Some(ivc_raw) = mterm.properties.input_value_calc_str() {
+                            // Prefer the pre-compiled AST; fall back to parsing raw text only if absent.
+                            let sibling_step = mterm
+                                .properties
+                                .input_value_calc_prop
+                                .as_ref()
+                                .and_then(|p| p.expr_ast())
+                                .and_then(find_unordered_parent_step)
+                                .or_else(|| {
+                                    let trimmed = ivc_raw.trim();
+                                    let inner = trimmed
+                                        .strip_prefix('{')
+                                        .and_then(|s| s.strip_suffix('}'))
+                                        .unwrap_or(trimmed)
+                                        .trim();
+                                    dfdl_core::expr::parse_expr(inner)
+                                        .ok()
+                                        .and_then(|ast| find_unordered_parent_step(&ast))
+                                });
+                            let msg = if let Some(step) = sibling_step {
+                                alloc::format!(
+                                    "Schema Definition Error: Element '{}' in an unordered sequence cannot specify dfdl:inputValueCalc (No element corresponding to step '{}' in unordered sequence branch)",
+                                    mterm.name.local_name, step
+                                )
+                            } else {
+                                alloc::format!(
+                                    "Schema Definition Error: Element '{}' in an unordered sequence cannot specify dfdl:inputValueCalc",
+                                    mterm.name.local_name
+                                )
+                            };
+                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Emits non-fatal `FacetsContradict` warnings when `xs:enumeration` members conflict with
+/// `xs:minLength`, `xs:maxLength`, or `xs:length` facets on `props`.
+///
+/// # Normative References
+///
+/// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/) (§4.3.1–§4.3.5)
+pub fn check_facets_contradict_warnings(
+    props: &crate::ir::ResolvedProperties,
+    warnings: &mut Vec<alloc::string::String>,
+) {
+    let facets = &props.facets;
+    if facets.enumeration.is_empty() {
+        return;
+    }
+    for ev in &facets.enumeration {
+        let ev_len = ev.chars().count();
+        if let Some(min_l) = facets.min_length {
+            if ev_len < min_l {
+                warnings.push(alloc::format!(
+                    "Schema Definition Warning: FacetsContradict: Enumeration value '{}' contradicts facet minLength ({})",
+                    ev, min_l
+                ));
+            }
+        }
+        if let Some(max_l) = facets.max_length {
+            if ev_len > max_l {
+                warnings.push(alloc::format!(
+                    "Schema Definition Warning: FacetsContradict: Enumeration value '{}' contradicts facet maxLength ({})",
+                    ev, max_l
+                ));
+            }
+        }
+        if let Some(exact_l) = facets.length {
+            if ev_len != exact_l {
+                warnings.push(alloc::format!(
+                    "Schema Definition Warning: FacetsContradict: Enumeration value '{}' contradicts facet length ({})",
+                    ev, exact_l
+                ));
+            }
+        }
+    }
+}
+
 
 #[cfg(test)]
 #[allow(clippy::expect_used)]

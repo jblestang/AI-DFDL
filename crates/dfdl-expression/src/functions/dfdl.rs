@@ -62,9 +62,7 @@ use super::shared::{cast_to_int, eval_hex_binary_cast};
 use super::FnCallCtx;
 use crate::context::ExprContext;
 use crate::helpers::*;
-use dfdl_core::infoset::InfosetDocumentQueryExt;
 use dfdl_core::util::get_checked;
-use dfdl_infoset::state::ElementState;
 use dfdl_infoset::value::DfdlValue;
 use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 
@@ -303,151 +301,6 @@ fn eval_dfdl_property(args: &[DfdlValue], ctx: &ExprContext) -> DFDLResult<DfdlV
     ))
 }
 
-/// Evaluates XML Schema facets, `fixed` value equality, and primitive integer bounds
-/// on `target_val` against `term`.
-///
-/// Re-exported as `pub(crate)` via `functions::check_term_constraints` so both
-/// `dfdl:checkConstraints` and external validation paths share identical
-/// facet and integer-range semantics. Validation short-circuits across three stages:
-/// 1. XSD restricting facets (`validation().validate_facets`).
-/// 2. XSD `fixed` attribute logical equality for the declared `simple_type`.
-/// 3. Primitive integer integrality and signed/unsigned bit-width limits
-///    (`xs:integer` passes directly when `as_i128()` succeeds; out-of-`i128`
-///    `Decimal` strings still undergo fractional-digit and sign checks).
-///
-/// # Arguments
-/// - `_schema`: Semantic schema containing `term` (retained for signature parity).
-/// - `term`: Schema element or simple-type component carrying validation facets,
-///   `fixed` value, and `DfdlSimpleType`.
-/// - `target_val`: Candidate infoset or expression value to validate.
-///
-/// # Returns
-/// `true` if `target_val` satisfies every facet, `fixed` constraint, and
-/// primitive numeric-type range restriction of `term`; `false` otherwise.
-///
-/// # Normative References
-/// - [DFDL 1.0 §5.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570057)
-/// - [DFDL 1.0 §18.5.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570225)
-/// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/)
-pub(crate) fn check_term_constraints(
-    _schema: &dfdl_sir::semantic::SemanticSchema,
-    term: &dfdl_sir::semantic::SemanticTerm,
-    target_val: &DfdlValue,
-) -> DFDLResult<bool> {
-    // Stage 1: Validate XSD restricting facets (enumerations, patterns, min/max, lengths),
-    // propagating regex VM resource aborts as fatal `ImplementationLimit`.
-    let mut is_valid = match term.validation() {
-        Some(v) => v.try_validate_facets(target_val)?,
-        None => true,
-    };
-    if is_valid {
-        if let Some(st) = term.simple_type() {
-            // Stage 2: Enforce XSD `fixed` attribute using logical equality for the declared type.
-            if let Some(expected_fixed) = term.fixed_value() {
-                if !dfdl_kernel::shared::coercion::dfdl_values_logically_equal(
-                    target_val,
-                    expected_fixed,
-                    st,
-                    false,
-                ) {
-                    is_valid = false;
-                }
-            }
-            // Stage 3: Enforce primitive XSD integer type bounds and integrality.
-            if is_valid {
-                if let Some(v) = target_val.as_i128() {
-                    let is_neg = target_val.is_negative();
-                    // Check signed/unsigned bit-width limits when `target_val` fits in `i128`.
-                    // Note: `!is_neg` guards unsigned types against negative values even if
-                    // `as_i128()` could normalize sign separately.
-                    match st {
-                        // `xs:int`: signed 32-bit `[-2_147_483_648..=2_147_483_647]`.
-                        dfdl_infoset::DfdlSimpleType::Int => {
-                            is_valid = i32::try_from(v).is_ok();
-                        }
-                        // `xs:long`: signed 64-bit `[-9_223_372_036_854_775_808..=9_223_372_036_854_775_807]`.
-                        dfdl_infoset::DfdlSimpleType::Long => {
-                            is_valid = i64::try_from(v).is_ok();
-                        }
-                        // `xs:short`: signed 16-bit `[-32_768..=32_767]`.
-                        dfdl_infoset::DfdlSimpleType::Short => {
-                            is_valid = i16::try_from(v).is_ok();
-                        }
-                        // `xs:byte`: signed 8-bit `[-128..=127]`.
-                        dfdl_infoset::DfdlSimpleType::Byte => {
-                            is_valid = i8::try_from(v).is_ok();
-                        }
-                        // `xs:unsignedInt`: unsigned 32-bit `[0..=4_294_967_295]`.
-                        dfdl_infoset::DfdlSimpleType::UnsignedInt => {
-                            is_valid = !is_neg && u32::try_from(v).is_ok();
-                        }
-                        // `xs:unsignedShort`: unsigned 16-bit `[0..=65_535]`.
-                        dfdl_infoset::DfdlSimpleType::UnsignedShort => {
-                            is_valid = !is_neg && u16::try_from(v).is_ok();
-                        }
-                        // `xs:unsignedByte`: unsigned 8-bit `[0..=255]`.
-                        dfdl_infoset::DfdlSimpleType::UnsignedByte => {
-                            is_valid = !is_neg && u8::try_from(v).is_ok();
-                        }
-                        // `xs:unsignedLong`: unsigned 64-bit `[0..=18_446_744_073_709_551_615]`.
-                        dfdl_infoset::DfdlSimpleType::UnsignedLong => {
-                            is_valid = !is_neg && u64::try_from(v).is_ok();
-                        }
-                        // `xs:nonNegativeInteger`: unbounded integer `>= 0` (unbounded `xs:integer` falls
-                        // through to `_` because any `i128` value is already an exact integer).
-                        dfdl_infoset::DfdlSimpleType::NonNegativeInteger => {
-                            is_valid = !is_neg && v >= 0;
-                        }
-                        // Non-integer types (`String`, `Decimal`, `Float`, `Double`, etc.) rely on Stage 1 facets.
-                        _ => {}
-                    }
-                } else if matches!(
-                    st,
-                    dfdl_infoset::DfdlSimpleType::Int
-                        | dfdl_infoset::DfdlSimpleType::Long
-                        | dfdl_infoset::DfdlSimpleType::Short
-                        | dfdl_infoset::DfdlSimpleType::Byte
-                        | dfdl_infoset::DfdlSimpleType::UnsignedInt
-                        | dfdl_infoset::DfdlSimpleType::UnsignedShort
-                        | dfdl_infoset::DfdlSimpleType::UnsignedByte
-                        | dfdl_infoset::DfdlSimpleType::UnsignedLong
-                ) {
-                    // Values that cannot convert to `i128` (non-integral or out-of-range decimals)
-                    // cannot satisfy any fixed-width signed/unsigned primitive integer type.
-                    is_valid = false;
-                } else if matches!(
-                    st,
-                    dfdl_infoset::DfdlSimpleType::Integer
-                        | dfdl_infoset::DfdlSimpleType::NonNegativeInteger
-                ) {
-                    // Arbitrarily wide decimal strings for `xs:integer` / `xs:nonNegativeInteger`
-                    // must have no non-zero fractional digits (so `"42.00"` passes while
-                    // `"42.5"` fails) and (for `xs:nonNegativeInteger`) no leading `'-'`.
-                    if let DfdlValue::Decimal(s) = target_val {
-                        let trimmed = s.trim();
-                        let has_non_zero_frac = trimmed
-                            .split_once('.')
-                            .is_some_and(|(_, f)| f.chars().any(|c| c != '0'));
-                        let is_neg_nonzero = trimmed.starts_with('-')
-                            && trimmed
-                                .bytes()
-                                .skip(1)
-                                .any(|b| b.is_ascii_digit() && b != b'0');
-                        // Reject fractional values or strictly negative values on `xs:nonNegativeInteger`.
-                        if has_non_zero_frac
-                            || (st == dfdl_infoset::DfdlSimpleType::NonNegativeInteger
-                                && is_neg_nonzero)
-                        {
-                            is_valid = false;
-                        }
-                    }
-                }
-            }
-        }
-    }
-    Ok(is_valid)
-}
-
 /// Evaluates a built-in function in the DFDL 1.0 (`dfdl:`) namespace.
 ///
 /// Dispatches on `call.name.local_name` against pre-evaluated `args` and the
@@ -582,67 +435,14 @@ pub(super) fn eval(
             }
             // Check XSD facets, `fixed`, and primitive numeric bounds for a node or value.
             "checkConstraints" => {
-                // Match `lib.rs:1374`: 1-arg scalar non-path calls are SDEs (`AUD-F20`).
+                // Match `lib.rs`: 1-arg scalar non-path calls are SDEs (`AUD-F20`).
                 if !args.is_empty() {
                     return Err(DFDLError::new_static(
                         DFDLErrorKind::SchemaDefinition,
                         "Schema Definition Error: dfdl:checkConstraints argument must be a path expression",
                     ));
                 }
-                // Look up the current context element's materialized value in `ctx.doc` (0-arg form).
-                let target_val = if let Some(val) = ctx
-                    .doc
-                    .and_then(|doc| {
-                        doc.find_element_with_context(ctx.current_path, ctx.occurs_index)
-                    })
-                    .and_then(|elem| match &elem.state {
-                        // Extract element value for 0-arg calls; missing values (e.g., forward/self
-                        // references during unparsing) trigger a retryable suspension below.
-                        ElementState::Value(val) => Some(val.clone()),
-                        _ => None,
-                    }) {
-                    val
-                } else {
-                    // Element does not have a value yet: raise a retryable suspension error
-                    // (`NodeHasNoValue`) so unparsing/validation can resume once populated.
-                    let elem_name = ctx
-                        .current_path
-                        .last_step()
-                        .map(|s| s.raw_target())
-                        .unwrap_or("");
-                    let msg = alloc::format!(
-                    "Expression Evaluation Error: Self referencing element '{}' does not have a value",
-                    elem_name
-                );
-                    return Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg)
-                        .with_code(dfdl_types::error::DFDLErrorCode::NodeHasNoValue)
-                        .into_suspension_retryable());
-                };
-                let target_path = ctx.current_path;
-                // Locate the schema term by full path first, falling back to a local-name
-                // scan across `terms_iter()` when the runtime path differs from schema nesting.
-                if let Some(sch) = ctx.schema {
-                    let term_opt = sch.find_term_by_path(target_path).or_else(|| {
-                        target_path
-                            .last_step()
-                            .map(|s| s.local_name())
-                            .and_then(|last_name| {
-                                sch.terms_iter()
-                                    .find(|t| t.name.local_name.as_str() == last_name)
-                            })
-                    });
-                    // Delegate facet, `fixed`, and integer-range checks to `check_term_constraints`.
-                    if let Some(term) = term_opt {
-                        return Ok(Some(DfdlValue::Boolean(check_term_constraints(
-                            sch,
-                            term,
-                            &target_val,
-                        )?)));
-                    }
-                }
-                // Without a matching schema term in scope (e.g., standalone expression tests),
-                // there are no schema facets or `fixed` restrictions to fail, so constraints pass.
-                Ok(DfdlValue::Boolean(true))
+                crate::eval_check_constraints_0arg(ctx)
             }
             // Return the 1-based index of the current array element occurrence (`xs:long`).
             "occursIndex" => {

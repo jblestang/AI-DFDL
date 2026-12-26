@@ -784,7 +784,7 @@ fn numeric_val_as_f64(val: &DfdlValue) -> Option<f64> {
 ///
 /// # Normative References
 /// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/)
-fn parse_bound_f64(s: &str) -> Option<f64> {
+pub fn parse_bound_f64(s: &str) -> Option<f64> {
     match s.trim() {
         "INF" | "+INF" => Some(f64::INFINITY),
         "-INF" => Some(f64::NEG_INFINITY),
@@ -806,7 +806,7 @@ fn parse_bound_f64(s: &str) -> Option<f64> {
 ///
 /// # Normative References
 /// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/)
-fn parse_bound_f32(s: &str) -> Option<f32> {
+pub fn parse_bound_f32(s: &str) -> Option<f32> {
     match s.trim() {
         "INF" | "+INF" => Some(f32::INFINITY),
         "-INF" => Some(f32::NEG_INFINITY),
@@ -1130,7 +1130,7 @@ pub fn dfdl_values_logically_equal(
                 other => alloc::borrow::Cow::Owned(alloc::format!("{}", other)),
             };
             if ignore_case {
-                super::delimiter_match::eq_unicode_ignore_case(ls.as_ref(), rs.as_ref())
+                dfdl_types::util::eq_unicode_ignore_case(ls.as_ref(), rs.as_ref())
             } else {
                 ls.as_ref() == rs.as_ref()
             }

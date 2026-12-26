@@ -677,7 +677,7 @@ impl CompiledSchema {
     /// 1. Rejects the XPath attribute axis (`@`) anywhere in `raw_target` or unquoted inside
     ///    `predicate_expr` (string literals `'@'` / `"@"` are ignored).
     /// 2. Rejects `..` navigation that attempts to climb past the schema root when
-    ///    `context_stack` is `Some(...)`, returning `DFDLErrorCode::PastRootNavigation`.
+    ///    `context_stack` is `Some(...)`, returning `SdeKind::PastRootNavigation`.
     /// 3. Emits a deduplicated `deprecatedLastUpStepToResolveToArray` warning if a terminal `..`
     ///    step lands on an array element.
     /// 4. For named/wildcard child steps, checks multiplicity across all direct child matches:
@@ -846,7 +846,7 @@ impl CompiledSchema {
                         DFDLErrorKind::SchemaDefinition,
                         "Schema Definition Error: Relative path step '..' navigates past root element",
                     )
-                    .with_code(dfdl_types::error::DFDLErrorCode::PastRootNavigation));
+                    .with_sde_kind(dfdl_types::error::SdeKind::PastRootNavigation));
                 }
                 if let Some(parent) = stack.last() {
                     // Update `curr_term` to the enclosing parent term.

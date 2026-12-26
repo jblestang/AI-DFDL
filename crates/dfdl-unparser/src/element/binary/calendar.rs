@@ -281,6 +281,11 @@ impl<'a> UnparserEngine<'a> {
         }
         let cal_rep = cal_opt.map(|c| c.binary_rep).unwrap_or_default();
         // Validate pattern tokens for packed/BCD/IBM4690 calendar representations (digits-only tokens).
+        let cal_st = match val {
+            DfdlValue::Date(_) => dfdl_core::infoset::DfdlSimpleType::Date,
+            DfdlValue::Time(_) => dfdl_core::infoset::DfdlSimpleType::Time,
+            _ => dfdl_core::infoset::DfdlSimpleType::DateTime,
+        };
         if let Some(p) = pat_raw {
             if !p.is_empty()
                 && matches!(
@@ -290,38 +295,14 @@ impl<'a> UnparserEngine<'a> {
                         | BinaryCalendarRep::Ibm4690Packed
                 )
             {
-                // Validate binary pattern tokens (packed/BCD calendars disallow literal/alphabetic tokens).
-                let rep_name = match cal_rep {
-                    BinaryCalendarRep::Packed => "packed",
-                    BinaryCalendarRep::Ibm4690Packed => "ibm4690Packed",
-                    _ => "bcd",
-                };
-                // Determine target XSD calendar simple type for pattern token validation.
-                let cal_st = match val {
-                    DfdlValue::Date(_) => dfdl_core::infoset::DfdlSimpleType::Date,
-                    DfdlValue::Time(_) => dfdl_core::infoset::DfdlSimpleType::Time,
-                    _ => dfdl_core::infoset::DfdlSimpleType::DateTime,
-                };
-                // Reuse the compile-time CompiledCalendarPattern when present to avoid
-                // re-parsing the pattern through Pest on every binary calendar field.
-                if let Some(compiled) = cal_opt
-                    .and_then(|c| c.compiled_pattern.as_ref())
-                    .filter(|c| c.raw == p)
-                {
-                    compiled.validate_binary_tokens(cal_st, rep_name)?;
-                    compiled.validate_for_type(cal_st)?;
-                } else {
-                    // Fallback: parse and validate the pattern string dynamically.
-                    dfdl_sir::common::validate_binary_calendar_pattern(p, cal_st, rep_name)?;
-                }
+                dfdl_kernel::shared::calendar::validate_binary_calendar_pattern_for_plan(
+                    cal_opt, p, cal_rep, cal_st,
+                )?;
             }
         }
         // Select DFDL §13.11 implicit patterns when no explicit pattern string is provided.
-        let implicit_pat = match val {
-            DfdlValue::Date(_) => "yyyyMMdd",
-            DfdlValue::Time(_) => "HHmmss",
-            _ => "yyyyMMddHHmmss",
-        };
+        let implicit_pat =
+            dfdl_kernel::shared::calendar::implicit_binary_calendar_pattern(cal_st);
         // Prefer explicit non-empty `pattern_raw` over the type-specific implicit pattern.
         let pat = match pat_raw {
             Some(p) if !p.is_empty() => p,
@@ -333,10 +314,12 @@ impl<'a> UnparserEngine<'a> {
             "calendarLanguage",
             cal_opt.and_then(|c| c.language.as_deref()),
         )?;
-        if let Some(ref lang) = lang_ref {
-            // Non-English language tags must conform to BCP-47/DFDL calendarLanguage syntax.
-            if lang != "en" {
-                dfdl_kernel::shared::calendar::validate_calendar_language_syntax(lang)?;
+        if !cal_opt.is_some_and(|c| c.language_valid) {
+            if let Some(ref lang) = lang_ref {
+                // Non-English language tags must conform to BCP-47/DFDL calendarLanguage syntax.
+                if lang != "en" {
+                    dfdl_kernel::shared::calendar::validate_calendar_language_syntax(lang)?;
+                }
             }
         }
         // Resolve optional `dfdl:calendarTimeZone` (static or dynamic DFDL expression).
@@ -749,30 +732,11 @@ impl<'a> UnparserEngine<'a> {
                     }
                 }
                 let byte_len = if is_sec { 4usize } else { 8usize };
-                // Parse schema `binaryCalendarEpoch` (defaults to Unix epoch 1970-01-01T00:00:00+00:00).
-                let epoch_str = cal_opt
-                    .and_then(|c| c.binary_epoch.as_deref())
-                    .unwrap_or("1970-01-01T00:00:00+00:00");
-                let (epoch_wall_ms, epoch_tz) =
-                    dfdl_kernel::shared::calendar::parse_xs_date_time_wall_ms(epoch_str).map_err(
-                        |e| DFDLError::new(DFDLErrorKind::SchemaDefinition, e.message.as_str()),
-                    )?;
-                // Convert optional epoch timezone suffix to signed minutes east of UTC.
-                let epoch_off = if epoch_tz.is_empty() {
-                    0
-                } else {
-                    dfdl_kernel::shared::calendar::parse_tz_offset_minutes(epoch_tz).ok_or_else(
-                        || {
-                            DFDLError::new(
-                                DFDLErrorKind::SchemaDefinition,
-                                &alloc::format!(
-                                    "Schema Definition Error: Invalid binaryCalendarEpoch timezone '{}'",
-                                    epoch_tz
-                                ),
-                            )
-                        },
-                    )?
-                };
+                // Reuse pre-parsed SIR `CompiledBinaryEpoch` when available; fall back to runtime
+                // parsing only for malformed epochs (SDE) or named IANA timezone suffixes.
+                let (epoch_wall_ms, epoch_tz_off_ms, epoch_tz) =
+                    dfdl_kernel::shared::calendar::resolve_binary_calendar_epoch(cal_opt)?;
+                let epoch_off = (epoch_tz_off_ms / 60_000) as i32;
                 // Parse runtime xs:dateTime wall-clock milliseconds and optional timezone offset.
                 let (val_wall_ms, val_tz) =
                     dfdl_kernel::shared::calendar::parse_xs_date_time_wall_ms(s_val.trim())

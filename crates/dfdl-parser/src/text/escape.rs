@@ -558,8 +558,13 @@ impl<'a> ParserEngine<'a> {
         let Some(raw) = raw_opt else {
             return Ok(None);
         };
-        // Fast path for static property values (non-expression literals):
-        // unwrap literal syntax if wrapped and map empty `escapeEscapeCharacter` to `None`.
+        // Fast path: reuse pre-decoded static escape character from `SemanticSchema` when present.
+        if let Some(cached) =
+            dfdl_kernel::shared::escape::resolve_cached_escape_char(self.schema, term, is_escape_escape)
+        {
+            return Ok(cached);
+        }
+        // Fallback path for dynamic expressions or multi-char/invalid static values.
         if !dfdl_core::expr::is_expression(raw) {
             let lit = match dfdl_core::expr::PropertySyntax::parse(raw) {
                 dfdl_core::expr::PropertySyntax::Literal(l) => l,
@@ -582,25 +587,7 @@ impl<'a> ParserEngine<'a> {
         } else {
             self.evaluate_property_str_at_with_namespaces(raw, builder, elem_name, Some(ns))?
         };
-        // Validate DFDL entity syntax produced by the expression and decode character entities
-        // (e.g., `%SP;`, `%NL;`, `%#x0A;`) before checking character count.
-        dfdl_core::expr::properties::entities::validate_dfdl_property_entities_evaluated(
-            key, &evaluated,
-        )?;
-        let decoded = dfdl_core::expr::properties::decode_dfdl_character_entities(&evaluated);
-        // Enforce DFDL §13.2.1 length: exactly 1 char for escapeCharacter, 0 or 1 for escapeEscapeCharacter.
-        let char_len = decoded.chars().count();
-        if (!allow_empty && char_len != 1) || (allow_empty && char_len > 1) {
-            return Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
-                &alloc::format!(
-                    "Schema Definition Error: Property '{}' must evaluate to a single character, got '{}'",
-                    key, decoded
-                ),
-            ));
-        }
-        // Normalize empty `escapeEscapeCharacter` result to `None` so callers only check `Some`.
-        Ok((!allow_empty || !decoded.is_empty()).then_some(decoded))
+        dfdl_kernel::shared::escape::finalize_evaluated_escape_char(&evaluated, key, allow_empty)
     }
 
     /// Collects all currently active delimiters in priority order without duplicates.
@@ -2320,9 +2307,6 @@ fn validate_escape_delim_conflicts(
     delims: &[EscapeDelimSpec],
     encoding: &dfdl_core::encoding::EncodingKind,
 ) -> DFDLResult<()> {
-    // Check both `escapeCharacter` and `escapeEscapeCharacter` against every active delimiter.
-    // `delim_starts_with_char` handles DFDL character-class entities (e.g. `%WSP*;`, `%NL;`)
-    // as well as case-insensitive delimiter comparison under `d.ignore_case`.
     for (prop_opt, key) in [
         (ec_opt, "escapeCharacter"),
         (eec_opt, "escapeEscapeCharacter"),
@@ -2330,20 +2314,14 @@ fn validate_escape_delim_conflicts(
         let Some(ch_str) = prop_opt else {
             continue;
         };
-        // Both properties are single-character strings per DFDL §13.2.1; inspect their scalar char.
-        if let Some(ch) = ch_str.chars().next() {
-            for d in delims {
-                if crate::delimiters::delim_starts_with_char(&d.text, ch, d.ignore_case, encoding) {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
-                        &alloc::format!(
-                            "Schema Definition Error: dfdl:terminator and dfdl:separator may not begin with the dfdl:{} '{}'",
-                            key, ch_str
-                        ),
-                    ));
-                }
-            }
-        }
+        dfdl_kernel::shared::escape::check_escape_char_delim_conflict(
+            ch_str,
+            key,
+            false,
+            encoding,
+            delims.iter().map(|d| (d.text.as_str(), d.ignore_case, false)),
+            DFDLErrorKind::SchemaDefinition,
+        )?;
     }
     Ok(())
 }

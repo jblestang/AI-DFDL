@@ -150,7 +150,7 @@ impl DfdlSimpleType {
     /// canonicalizing negative zero (`"-0"`, `"-0.0"`) to `"0"`, and trimming superfluous
     /// leading zeros while preserving trailing fractional scale (e.g. `"+12.0"` -> `"12.0"`,
     /// `"0012.50"` -> `"12.50"`, `"+00.5"` -> `"0.5"`, `"+00"` -> `"0"`).
-    fn canonicalize_decimal_lexical(trimmed: &str) -> Option<alloc::string::String> {
+    pub fn canonicalize_decimal_lexical(trimmed: &str) -> Option<alloc::string::String> {
         let no_plus = trimmed.strip_prefix('+').unwrap_or(trimmed);
         let (is_neg, body) = match no_plus.strip_prefix('-') {
             Some(rest) => (true, rest),
@@ -190,7 +190,7 @@ impl DfdlSimpleType {
     /// Normalizes a valid XSD `xs:integer` lexical string per XSD 1.0 Part 2 §3.3.13.2:
     /// strips leading `'+'`, trims superfluous leading zeros, and collapses `"-0"`/`"+00"`/`"00"`
     /// to `"0"`.
-    fn canonicalize_integer_lexical(trimmed: &str) -> Option<alloc::string::String> {
+    pub fn canonicalize_integer_lexical(trimmed: &str) -> Option<alloc::string::String> {
         let is_neg = trimmed.starts_with('-');
         let body = trimmed.strip_prefix(['+', '-']).unwrap_or(trimmed);
         let stripped = body.trim_start_matches('0');
@@ -509,7 +509,7 @@ impl DfdlSimpleType {
 /// # Normative References
 ///
 /// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/)
-fn is_valid_integer_lexical(s: &str) -> bool {
+pub fn is_valid_integer_lexical(s: &str) -> bool {
     // Strip at most one leading sign character before checking for non-empty ASCII digits.
     let body = s
         .strip_prefix('+')
@@ -564,19 +564,7 @@ fn is_valid_non_neg_integer_lexical(s: &str) -> bool {
 ///
 /// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/)
 fn decode_hex_str(s: &str) -> Option<Vec<u8>> {
-    // Each octet requires exactly two ASCII hex nibbles.
-    if !s.len().is_multiple_of(2) || !s.is_ascii() {
-        return None;
-    }
-    let mut out = Vec::new();
-    out.try_reserve(s.len() / 2).ok()?;
-    // Chunk into exact 2-byte pairs and pack high/low nibbles into each output byte.
-    for &[hi_b, lo_b] in s.as_bytes().as_chunks::<2>().0 {
-        let hi = char::from(hi_b).to_digit(16)? as u8;
-        let lo = char::from(lo_b).to_digit(16)? as u8;
-        dfdl_types::util::try_push(&mut out, (hi << 4) | lo).ok()?;
-    }
-    Some(out)
+    dfdl_types::util::decode_hex_bytes(s).ok()
 }
 
 // Reuse shared XSD decimal validator (`allow_exponent` parameterizable).
@@ -1005,7 +993,8 @@ impl DfdlValue {
                 Err(dfdl_types::error::DFDLError::new_static(
                     dfdl_types::error::DFDLErrorKind::ExpressionError,
                     "FORG0006: Effective boolean value is not defined for this type",
-                ))
+                )
+                .with_sde_kind(dfdl_types::error::SdeKind::TypeMismatch))
             }
         }
     }

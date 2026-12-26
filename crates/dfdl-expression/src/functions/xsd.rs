@@ -38,7 +38,7 @@
 //!   `DfdlValue::Decimal`, while `xs:date`, `xs:time`, and `xs:dateTime` results store
 //!   trimmed ISO-8601 / XSD 1.0 strings (preserving optional `Z` or `[+-]HH:MM` suffixes).
 //! - **Diagnostic codes**: Numeric/boolean constructors attach
-//!   `DFDLErrorCode::ConversionFailed` (or `ValueOutOfRange` inside `cast_to_int!`) for
+//!   `ProcessingKind::ConversionFailed` (or `ValueOutOfRange` inside `cast_to_int!`) for
 //!   runtime failures, whereas calendar string/format failures emit phase-prefixed
 //!   `DFDLError::new(proc_kind, ...)` errors matching Daffodil TDML expectations.
 //! - **No exponent in `xs:decimal`**: Scientific notation produced when formatting finite
@@ -155,30 +155,14 @@ fn normalize_xs_datetime_24h_date(date_part: &str, time_core: &str) -> String {
     }
     // Decompose `[-]YYYY+-MM-DD` into numeric year, month, and day for calendar addition.
     if let Some((y, m, d)) = parse_date_components(date_part) {
-        // XSD 1.0 skips year 0 (`-0001-12-31T24:00:00` -> `0001-01-01`).
-        // Convert XSD year to astronomical year before epoch-day arithmetic (`-1 -> 0`, `-2 -> -1`).
-        let eff_y = if y < 0 { y.saturating_add(1) } else { y };
-        // Advance by exactly one proleptic Gregorian day in epoch-day space.
-        let next_days =
-            dfdl_kernel::shared::calendar::ymd_to_days(eff_y, m as usize, d).saturating_add(1);
-        // Convert the incremented epoch-day count back to `(year, month, day)`.
-        let (ny_astro, nm, nd) = dfdl_kernel::shared::calendar::days_to_ymd(next_days);
-        // Convert astronomical year back to XSD year (`0` becomes `-1`, `-1` becomes `-2`, etc.).
-        let ny_xsd = if ny_astro <= 0 {
-            ny_astro.saturating_sub(1)
-        } else {
-            ny_astro
-        };
-        // Format with leading `-` for BCE years and at least 4 zero-padded year digits.
-        if ny_xsd < 0 {
-            format!("-{:04}-{:02}-{:02}", ny_xsd.unsigned_abs(), nm, nd)
-        } else {
-            format!("{:04}-{:02}-{:02}", ny_xsd, nm, nd)
+        if let Some((ny_xsd, nm, nd)) = crate::helpers::advance_xsd_date_by_one_day(y, m, d, false) {
+            if ny_xsd < 0 {
+                return format!("-{:04}-{:02}-{:02}", ny_xsd.unsigned_abs(), nm, nd);
+            }
+            return format!("{:04}-{:02}-{:02}", ny_xsd, nm, nd);
         }
-    } else {
-        // Defensive fallback if `date_part` could not be decomposed; preserve raw input.
-        String::from(date_part)
     }
+    String::from(date_part)
 }
 
 /// Evaluates an XML Schema (`xs:` / `xsd:`) constructor function.
@@ -207,8 +191,8 @@ fn normalize_xs_datetime_24h_date(date_part: &str, time_core: &str) -> String {
 /// - `DFDLErrorKind::SchemaDefinition`: Returned when the argument's static `DfdlValue` type
 ///   cannot be cast to the target type (e.g., `xs:time` to `xs:date`, `xs:date` to `xs:time`,
 ///   non-string/non-hexBinary to `xs:hexBinary`, or non-numeric/non-string to numeric types).
-/// - `call.proc_kind` (`Parse` or `Unparse`) with `DFDLErrorCode::ConversionFailed` or
-///   `DFDLErrorCode::ValueOutOfRange`: Returned when runtime lexical parsing fails, a float is
+/// - `call.proc_kind` (`Parse` or `Unparse`) with `ProcessingKind::ConversionFailed` or
+///   `ProcessingKind::ValueOutOfRange`: Returned when runtime lexical parsing fails, a float is
 ///   non-finite for `xs:decimal`/`xs:integer`, or an integer overflows the target bit width.
 /// - `call.proc_kind` without a specific error code: Returned when `xs:date`, `xs:dateTime`, or
 ///   `xs:time` lexical validation fails or `xs:date` detects a `DAY_OF_MONTH` bounds error.
@@ -282,7 +266,7 @@ pub(super) fn eval(
                                     proc_pfx, s
                                 ),
                             )
-                            .with_code(dfdl_types::error::DFDLErrorCode::ConversionFailed));
+                            .with_processing_kind(dfdl_types::error::ProcessingKind::ConversionFailed));
                         }
                         // Parse trimmed lexical form into IEEE-754 `f64` (overflows past `f64::MAX`
                         // saturate to `±INF` per XPath 2.0 / IEEE-754 rules).
@@ -295,7 +279,7 @@ pub(super) fn eval(
                                     proc_pfx, s
                                 ),
                             )
-                            .with_code(dfdl_types::error::DFDLErrorCode::ConversionFailed)
+                            .with_processing_kind(dfdl_types::error::ProcessingKind::ConversionFailed)
                         })?;
                         // Wrap parsed `f64` into `DfdlValue::Double`.
                         Ok(DfdlValue::Double(val))
@@ -355,7 +339,7 @@ pub(super) fn eval(
                                     proc_pfx, s
                                 ),
                             )
-                            .with_code(dfdl_types::error::DFDLErrorCode::ConversionFailed));
+                            .with_processing_kind(dfdl_types::error::ProcessingKind::ConversionFailed));
                         }
                         // Parse validated lexical string to IEEE-754 `f32`.
                         // Catches malformed numeric literals without letters (e.g. `""` is caught above,
@@ -368,7 +352,7 @@ pub(super) fn eval(
                                     proc_pfx, s
                                 ),
                             )
-                            .with_code(dfdl_types::error::DFDLErrorCode::ConversionFailed)
+                            .with_processing_kind(dfdl_types::error::ProcessingKind::ConversionFailed)
                         })?;
                         // Wrap parsed `f32` into `DfdlValue::Float`.
                         Ok(DfdlValue::Float(val))
@@ -406,7 +390,7 @@ pub(super) fn eval(
                                 proc_kind,
                                 &format!("{}: Cannot convert '{}' to xs:decimal", proc_pfx, s),
                             )
-                            .with_code(dfdl_types::error::DFDLErrorCode::ConversionFailed));
+                            .with_processing_kind(dfdl_types::error::ProcessingKind::ConversionFailed));
                         }
                         // Canonicalize negative zero (`"-0"`, `"-0.0"`) to `"0"` per XSD 1.0 §3.2.3.
                         if trimmed.starts_with('-')
@@ -423,13 +407,13 @@ pub(super) fn eval(
                         proc_kind,
                         &format!("{}: Cannot convert '{}' to xs:decimal", proc_pfx, f),
                     )
-                    .with_code(dfdl_types::error::DFDLErrorCode::ConversionFailed)),
+                    .with_processing_kind(dfdl_types::error::ProcessingKind::ConversionFailed)),
                     // Same non-finite guard for `f64` (`NaN`, `INF`, `-INF`).
                     DfdlValue::Double(f) if !f.is_finite() => Err(DFDLError::new(
                         proc_kind,
                         &format!("{}: Cannot convert '{}' to xs:decimal", proc_pfx, f),
                     )
-                    .with_code(dfdl_types::error::DFDLErrorCode::ConversionFailed)),
+                    .with_processing_kind(dfdl_types::error::ProcessingKind::ConversionFailed)),
                     // Finite numeric values (integers and finite floats) format via `Display`;
                     // scientific notation is expanded without exponents up to 10,000 digits.
                     _ if arg.simple_type().is_numeric() => {
@@ -458,7 +442,7 @@ pub(super) fn eval(
                                         proc_pfx, canon
                                     ),
                                 )
-                                .with_code(dfdl_types::error::DFDLErrorCode::ConversionFailed)
+                                .with_processing_kind(dfdl_types::error::ProcessingKind::ConversionFailed)
                             })?;
                             // Store the expanded plain-decimal lexical representation.
                             Ok(DfdlValue::Decimal(expanded))
@@ -497,7 +481,7 @@ pub(super) fn eval(
                                 proc_kind,
                                 &format!("{}: Cannot convert '{}' to {}", proc_pfx, f, target_name),
                             )
-                            .with_code(dfdl_types::error::DFDLErrorCode::ConversionFailed));
+                            .with_processing_kind(dfdl_types::error::ProcessingKind::ConversionFailed));
                         }
                         // Format finite `f32` to decimal string for integer-part extraction below.
                         format!("{}", f)
@@ -509,7 +493,7 @@ pub(super) fn eval(
                                 proc_kind,
                                 &format!("{}: Cannot convert '{}' to {}", proc_pfx, f, target_name),
                             )
-                            .with_code(dfdl_types::error::DFDLErrorCode::ConversionFailed));
+                            .with_processing_kind(dfdl_types::error::ProcessingKind::ConversionFailed));
                         }
                         // Format finite `f64` to decimal string for integer-part extraction below.
                         format!("{}", f)
@@ -542,7 +526,7 @@ pub(super) fn eval(
                             proc_pfx, raw_str, target_name
                         ),
                     )
-                    .with_code(dfdl_types::error::DFDLErrorCode::ConversionFailed));
+                    .with_processing_kind(dfdl_types::error::ProcessingKind::ConversionFailed));
                 }
                 // Validate decimal lexical syntax and discard any fractional digits (truncation toward zero).
                 // Note: `parse_decimal_lexical` splits `(neg, int_part, frac_part)` for `[+-]?(\d+(\.\d*)?|\.\d+)`.
@@ -555,7 +539,7 @@ pub(super) fn eval(
                             proc_pfx, raw_str, target_name
                         ),
                     )
-                    .with_code(dfdl_types::error::DFDLErrorCode::ConversionFailed));
+                    .with_processing_kind(dfdl_types::error::ProcessingKind::ConversionFailed));
                 };
                 // Strip leading zeros to canonicalize zero representations (`-0`, `000`, `0.9` -> `0`).
                 let digits = int_part.trim_start_matches('0');
@@ -570,7 +554,7 @@ pub(super) fn eval(
                             proc_pfx, raw_str
                         ),
                     )
-                    .with_code(dfdl_types::error::DFDLErrorCode::ConversionFailed));
+                    .with_processing_kind(dfdl_types::error::ProcessingKind::ConversionFailed));
                 }
                 // Reassemble canonical signed/unsigned integer lexical form inside `DfdlValue::Decimal`.
                 let normalized = if is_zero {
@@ -717,7 +701,10 @@ pub(super) fn eval(
                             );
                             // Attach `ConversionFailed` under the active `Parse`/`Unparse` kind.
                             Err(DFDLError::new(proc_kind, &msg)
-                                .with_code(dfdl_types::error::DFDLErrorCode::ConversionFailed))
+                                .with_processing_kind(dfdl_types::error::ProcessingKind::ConversionFailed)
+                                .with_processing_kind(
+                                    dfdl_types::error::ProcessingKind::InvalidBooleanLexical,
+                                ))
                         }
                     },
                     // Calendar and hexBinary types cannot be converted to `xs:boolean`; emits
@@ -726,7 +713,10 @@ pub(super) fn eval(
                         proc_kind,
                         "Cannot convert value to xs:boolean: Must be one of 0, 1, true, or false",
                     )
-                    .with_code(dfdl_types::error::DFDLErrorCode::ConversionFailed)),
+                    .with_processing_kind(dfdl_types::error::ProcessingKind::ConversionFailed)
+                    .with_processing_kind(
+                        dfdl_types::error::ProcessingKind::InvalidBooleanLexical,
+                    )),
                 }
             }
             // `xs:hexBinary($arg)`: delegates with `is_xsd = true` (only HexBinary/String allowed;
