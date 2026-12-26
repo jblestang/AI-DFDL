@@ -1463,7 +1463,7 @@ impl<'a> UnparserEngine<'a> {
                             return Err(DFDLError::sde(dfdl_core::SdeKind::RuntimeSde, &msg));
                         }
                         let encoded =
-                            dfdl_core::encoding::encode_text_string(&decoded, parsed_kind);
+                            dfdl_core::encoding::try_encode_text_string(&decoded, parsed_kind)?;
                         // DFDL §12.1: A character-based `fillByte` must encode to a single byte.
                         if encoded.len() != 1 {
                             let msg = alloc::format!(

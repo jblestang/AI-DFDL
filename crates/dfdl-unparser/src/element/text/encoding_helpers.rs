@@ -712,10 +712,10 @@ pub(crate) fn encode_pad_bytes_for_unparse(
     let mut pad_char_buf = [0u8; 4];
     let pad_char_str = pad_ch.encode_utf8(&mut pad_char_buf);
     check_unmappable_text(pad_char_str, eff_enc, encoding_error_policy_error)?;
-    Ok(dfdl_core::encoding::encode_text_string(
+    dfdl_core::encoding::try_encode_text_string(
         pad_char_str,
         eff_enc,
-    ))
+    )
 }
 
 /// Resolves the `cb`-bit integer code word for a pad character or `%#rXX;` raw byte entity

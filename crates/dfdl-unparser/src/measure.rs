@@ -976,18 +976,21 @@ fn measure_element_content_core(
                                         if let Some(cb) = eff_enc_ref.char_bits() {
                                             esc_s.chars().count().saturating_mul(cb)
                                         } else {
-                                            dfdl_core::encoding::encode_text_string(
+                                            dfdl_core::encoding::try_encode_text_string(
                                                 &esc_s,
                                                 eff_enc_ref,
-                                            )
+                                            )?
                                             .len()
                                             .saturating_mul(8)
                                         }
                                     }
                                     // For byte units, encode using the effective character encoding.
                                     LengthUnits::Bytes => {
-                                        dfdl_core::encoding::encode_text_string(&esc_s, eff_enc_ref)
-                                            .len()
+                                        dfdl_core::encoding::try_encode_text_string(
+                                            &esc_s,
+                                            eff_enc_ref,
+                                        )?
+                                        .len()
                                     }
                                     // For character units, count UTF-16 code units under `Fixed` or Unicode scalars otherwise.
                                     _ => {

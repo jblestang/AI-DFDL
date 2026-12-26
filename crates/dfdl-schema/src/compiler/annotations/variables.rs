@@ -406,7 +406,10 @@ impl SchemaCompiler<'_> {
     /// # Normative References
     /// - [DFDL 1.0 §7.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570080)
     /// - [DFDL 1.0 §7.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570086)
-    pub(crate) fn resolve_qname_properties(reader: &XmlReader, store: &mut PropertyStore) {
+    pub(crate) fn resolve_qname_properties(
+        reader: &XmlReader,
+        store: &mut PropertyStore,
+    ) -> DFDLResult<()> {
         // Both `escapeSchemeRef` (referencing `<dfdl:defineEscapeScheme>`) and
         // `ref` (referencing `<dfdl:defineFormat>`) carry QNames in schema scope.
         for prop in &["escapeSchemeRef", "ref"] {
@@ -429,7 +432,7 @@ impl SchemaCompiler<'_> {
                         if let Some(uri) = uri_opt {
                             let clark = alloc::format!("{{{}}}{}", uri, local);
                             // Property is already registered; update its value in place.
-                            let _ = store.set_property(prop, &clark);
+                            store.set_property(prop, &clark)?;
                         }
                     } else {
                         // Unprefixed QName uses default `xmlns` if bound, else empty URI `""`.
@@ -444,11 +447,12 @@ impl SchemaCompiler<'_> {
                             })
                             .unwrap_or("");
                         let clark = alloc::format!("{{{}}}{}", uri, val);
-                        let _ = store.set_property(prop, &clark);
+                        store.set_property(prop, &clark)?;
                     }
                 }
             }
         }
+        Ok(())
     }
 
     /// Parses a `<dfdl:setVariable>` statement annotation inside `<xs:appinfo>`

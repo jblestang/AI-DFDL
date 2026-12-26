@@ -75,6 +75,19 @@ pub fn decode_text_bytes_with_utf16_width(
 
 /// Decodes raw bytes with per-character byte offsets, preserving lone UTF-16 surrogates
 /// via PUA when `is_utf16_variable_width == false` (`AUD-F10`).
+/// Fallible variant of [`decode_text_bytes_with_offsets_and_utf16_width`] (`SF-10`).
+#[inline]
+pub fn try_decode_text_bytes_with_offsets_and_utf16_width(
+    bytes: &[u8],
+    encoding: impl Borrow<EncodingKind>,
+    is_utf16_variable_width: bool,
+) -> EncodingResult<(String, Vec<usize>)> {
+    encoding
+        .borrow()
+        .try_decode_text_bytes_with_offsets_and_utf16_width(bytes, is_utf16_variable_width)
+}
+
+/// Infallible convenience wrapper over [`try_decode_text_bytes_with_offsets_and_utf16_width`].
 #[must_use]
 #[inline]
 pub fn decode_text_bytes_with_offsets_and_utf16_width(
@@ -85,6 +98,18 @@ pub fn decode_text_bytes_with_offsets_and_utf16_width(
     encoding
         .borrow()
         .decode_text_bytes_with_offsets_and_utf16_width(bytes, is_utf16_variable_width)
+}
+
+/// Fallible variant of [`encode_text_string_with_utf16_width`] (`SF-10`).
+#[inline]
+pub fn try_encode_text_string_with_utf16_width(
+    text: &str,
+    encoding: impl Borrow<EncodingKind>,
+    is_utf16_variable_width: bool,
+) -> EncodingResult<Vec<u8>> {
+    encoding
+        .borrow()
+        .try_encode_text_string_with_utf16_width(text, is_utf16_variable_width)
 }
 
 /// Encodes a Unicode string into raw bytes, restoring PUA-encoded lone UTF-16 surrogates
@@ -99,6 +124,15 @@ pub fn encode_text_string_with_utf16_width(
     encoding
         .borrow()
         .encode_text_string_with_utf16_width(text, is_utf16_variable_width)
+}
+
+/// Fallible variant of [`encode_text_string`] propagating OOM errors (`SF-10`).
+#[inline]
+pub fn try_encode_text_string(
+    text: &str,
+    encoding: impl Borrow<EncodingKind>,
+) -> EncodingResult<Vec<u8>> {
+    encoding.borrow().try_encode_text_string(text)
 }
 
 /// Encodes a Unicode string into raw bytes according to a typed `EncodingKind`.
@@ -160,6 +194,17 @@ pub fn find_unmappable_char(text: &str, encoding: impl Borrow<EncodingKind>) -> 
 /// # Normative References
 /// - [DFDL 1.0 §11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570135)
 /// - [DFDL 1.0 §12.3.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570151)
+///
+/// Fallible variant of [`decode_text_bytes_with_offsets`] propagating OOM errors (`SF-10`).
+#[inline]
+pub fn try_decode_text_bytes_with_offsets(
+    bytes: &[u8],
+    encoding: impl Borrow<EncodingKind>,
+) -> EncodingResult<(String, Vec<usize>)> {
+    Encoding::try_decode_text_bytes_with_offsets(encoding.borrow(), bytes)
+}
+
+/// Infallible convenience wrapper over [`try_decode_text_bytes_with_offsets`].
 #[must_use]
 #[inline]
 pub fn decode_text_bytes_with_offsets(

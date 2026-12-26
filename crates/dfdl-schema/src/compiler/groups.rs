@@ -484,10 +484,10 @@ impl SchemaCompiler<'_> {
             // Synthesize an `XsdTerm::GroupRef` flagged as a hidden group; `members.len()` is 1.
             // Later, `check_hidden_group_cycles` keys off `is_hidden_group` to start DFS.
             let mut hg_props = PropertyStore::new();
-            let _ = hg_props.set_property("is_hidden_group", "true");
+            hg_props.set_property("is_hidden_group", "true")?;
             members.push(XsdTerm::GroupRef(g_qname, hg_props));
             // Normalize stored `hiddenGroupRef` value and record attribute-form provenance.
-            let _ = seq_props.set_property("hiddenGroupRef", hgr.trim());
+            seq_props.set_property("hiddenGroupRef", hgr.trim())?;
             seq_props.meta_mut().hidden_group_ref_attr = true;
         }
 
@@ -645,9 +645,9 @@ impl SchemaCompiler<'_> {
                 )?;
                 // Synthesize the hidden `GroupRef` term and record normalized property value.
                 let mut hg_props = PropertyStore::new();
-                let _ = hg_props.set_property("is_hidden_group", "true");
+                hg_props.set_property("is_hidden_group", "true")?;
                 members.push(XsdTerm::GroupRef(g_qname, hg_props));
-                let _ = seq_props.set_property("hiddenGroupRef", hg_trimmed);
+                seq_props.set_property("hiddenGroupRef", hg_trimmed)?;
             }
         }
 

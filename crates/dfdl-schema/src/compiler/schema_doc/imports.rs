@@ -438,7 +438,7 @@ impl SchemaCompiler<'_> {
                         // Chameleon include: a targetless schema included into a namespaced parent
                         // adopts the parent's `targetNamespace` across all its components.
                         let tns_str = schema.target_namespace.as_deref().unwrap_or("");
-                        adopt_chameleon_include(&mut imported_schema, tns_str);
+                        adopt_chameleon_include(&mut imported_schema, tns_str)?;
                         imported_schema.target_namespace = schema.target_namespace.clone();
                     }
                     // Merge all parsed definitions, warnings, errors, and conflicts into `schema`.
@@ -609,7 +609,7 @@ fn is_builtin_unfetched_import(ns_opt: Option<&str>, location: &str) -> bool {
 /// - [DFDL 1.0 §5.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570058)
 /// - [DFDL 1.0 §6.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570069)
 /// - [XML Schema 1.0 Part 1](https://www.w3.org/TR/xmlschema-1/) (§4.2.1 Chameleon inclusion)
-fn adopt_chameleon_include(imported_schema: &mut XsdSchema, tns_str: &str) {
+fn adopt_chameleon_include(imported_schema: &mut XsdSchema, tns_str: &str) -> DFDLResult<()> {
     // Wrap `tns_str` once and reuse across all adopted QNames and property stores.
     let tns_ns = dfdl_core::types::Namespace::new(tns_str);
     // Capture the included document's `elementFormDefault` flag to govern local element qualification.
@@ -626,29 +626,23 @@ fn adopt_chameleon_include(imported_schema: &mut XsdSchema, tns_str: &str) {
         }
     };
     // Rewrites targetless format/escape-scheme references and property metadata to `tns_str`.
-    let update_props = |props: &mut PropertyStore| {
-        // Both `ref` (named `<dfdl:format>` ref) and `escapeSchemeRef` resolve in the schema's
-        // targetNamespace when unprefixed or encoded in empty `{}` Clark notation.
+    let update_props = |props: &mut PropertyStore| -> DFDLResult<()> {
         for prop in &["ref", "escapeSchemeRef"] {
             if let Some(val) = props.get_property(prop) {
-                // Upgrade empty Clark-notation `{}` names or bare unprefixed local names to `{tns}local`.
-                // Prefixed names (containing `:`) and non-empty `{ns}local` refs already name a
-                // specific namespace and are left untouched.
                 if let Some(clean) = val.strip_prefix("{}") {
                     let new_val = alloc::format!("{{{}}}{}", tns_str, clean);
-                    let _ = props.set_property(prop, &new_val);
+                    props.set_property(prop, &new_val)?;
                 } else if !val.starts_with('{') && !val.contains(':') {
                     let new_val = alloc::format!("{{{}}}{}", tns_str, val);
-                    let _ = props.set_property(prop, &new_val);
+                    props.set_property(prop, &new_val)?;
                 }
             }
         }
-        // Replace empty `target_ns` metadata sentinel before delegating property-store adoption.
         if props.meta().target_ns.as_deref() == Some("") {
             props.meta_mut().target_ns = Some(String::from(tns_str));
         }
-        // Delegate internal QName/expression namespace rewriting inside `PropertyStore`.
         props.adopt_chameleon_namespace(&tns_ns);
+        Ok(())
     };
     /// Recursively adopts `tns_ns` on an `XsdElement`, its type QName, properties, and inline model groups.
     ///
@@ -673,17 +667,15 @@ fn adopt_chameleon_include(imported_schema: &mut XsdSchema, tns_str: &str) {
         tns_ns: &dfdl_core::types::Namespace,
         update_props: &F,
         adopt_qname: &Q,
-    ) where
-        F: Fn(&mut PropertyStore),
+    ) -> DFDLResult<()>
+    where
+        F: Fn(&mut PropertyStore) -> DFDLResult<()>,
         Q: Fn(&mut QName),
     {
-        // Local elements stay unqualified unless `elementFormDefault="qualified"`, `form="qualified"`,
-        // or the element is an `<xs:element ref="..."/>`; top-level elements are always qualified.
         let should_qualify = is_top_level
             || elem_form_default
             || el.properties.meta().form_qualified
             || el.properties.meta().element_ref.is_some();
-        // Only assign `tns_ns` if the element name is unprefixed and has no explicit namespace yet.
         if should_qualify
             && el.name.prefix.is_none()
             && el
@@ -694,30 +686,26 @@ fn adopt_chameleon_include(imported_schema: &mut XsdSchema, tns_str: &str) {
         {
             el.name.set_namespace(Some(tns_ns.clone()));
         }
-        // Qualify named complex/simple type references resolved through `XsdType::Complex`.
         if let crate::xsd_ast::XsdType::Complex(ref mut qn) = el.elem_type {
             adopt_qname(qn);
         }
-        update_props(&mut el.properties);
-        // Recurse into anonymous inline sequence or choice containers attached to this element.
+        update_props(&mut el.properties)?;
         match &mut el.elem_type {
             crate::xsd_ast::XsdType::InlineSequence(seq) => {
-                // Propagate namespace into the sequence's own DFDL properties and each member particle.
-                update_props(&mut seq.properties);
+                update_props(&mut seq.properties)?;
                 for m in &mut seq.members {
-                    adopt_term(m, elem_form_default, tns_ns, update_props, adopt_qname);
+                    adopt_term(m, elem_form_default, tns_ns, update_props, adopt_qname)?;
                 }
             }
             crate::xsd_ast::XsdType::InlineChoice(ch) => {
-                // Propagate namespace into the choice's own DFDL properties and each branch particle.
-                update_props(&mut ch.properties);
+                update_props(&mut ch.properties)?;
                 for o in &mut ch.options {
-                    adopt_term(o, elem_form_default, tns_ns, update_props, adopt_qname);
+                    adopt_term(o, elem_form_default, tns_ns, update_props, adopt_qname)?;
                 }
             }
-            // Built-in simple types, `EmptyComplex`, and already-handled `Complex` QNames need no recursion.
             _ => {}
         }
+        Ok(())
     }
     /// Recursively adopts `tns_ns` across an `XsdTerm` (`Element`, `Sequence`, `Choice`, or `GroupRef`).
     ///
@@ -739,13 +727,13 @@ fn adopt_chameleon_include(imported_schema: &mut XsdSchema, tns_str: &str) {
         tns_ns: &dfdl_core::types::Namespace,
         update_props: &F,
         adopt_qname: &Q,
-    ) where
-        F: Fn(&mut PropertyStore),
+    ) -> DFDLResult<()>
+    where
+        F: Fn(&mut PropertyStore) -> DFDLResult<()>,
         Q: Fn(&mut QName),
     {
         match term {
             crate::xsd_ast::XsdTerm::Element(el) => {
-                // Nested elements inside model groups are local (`is_top_level = false`).
                 adopt_elem(
                     el,
                     false,
@@ -753,56 +741,47 @@ fn adopt_chameleon_include(imported_schema: &mut XsdSchema, tns_str: &str) {
                     tns_ns,
                     update_props,
                     adopt_qname,
-                );
+                )?;
             }
             crate::xsd_ast::XsdTerm::Sequence(seq) => {
-                // Update properties on nested `<xs:sequence>` and walk its member terms.
-                update_props(&mut seq.properties);
+                update_props(&mut seq.properties)?;
                 for m in &mut seq.members {
-                    adopt_term(m, elem_form_default, tns_ns, update_props, adopt_qname);
+                    adopt_term(m, elem_form_default, tns_ns, update_props, adopt_qname)?;
                 }
             }
             crate::xsd_ast::XsdTerm::Choice(ch) => {
-                // Update properties on nested `<xs:choice>` and walk its option terms.
-                update_props(&mut ch.properties);
+                update_props(&mut ch.properties)?;
                 for o in &mut ch.options {
-                    adopt_term(o, elem_form_default, tns_ns, update_props, adopt_qname);
+                    adopt_term(o, elem_form_default, tns_ns, update_props, adopt_qname)?;
                 }
             }
             crate::xsd_ast::XsdTerm::GroupRef(qname, props) => {
-                // `<xs:group ref="..."/>` carries both a referenced group QName and local properties.
                 adopt_qname(qname);
-                update_props(props);
+                update_props(props)?;
             }
         }
+        Ok(())
     }
 
-    // Adopt enclosing namespace on named `<dfdl:defineFormat>` definitions; any format already
-    // carrying a non-empty namespace (from a nested import) keeps its original namespace.
     for (fmt_name, fmt_props) in &mut imported_schema.defined_formats {
         if is_targetless(&fmt_name.namespace) {
             fmt_name.set_namespace(Some(tns_ns.clone()));
         }
-        update_props(fmt_props);
+        update_props(fmt_props)?;
     }
-    // Adopt enclosing namespace on named `<dfdl:defineEscapeScheme>` definitions.
     for (es_name, es_props) in &mut imported_schema.defined_escape_schemes {
         if is_targetless(&es_name.namespace) {
             es_name.set_namespace(Some(tns_ns.clone()));
         }
-        update_props(es_props);
+        update_props(es_props)?;
     }
-    // Update the schema-level default `<dfdl:format>` and per-document format map keys
-    // so targetless `None`/`""` document entries resolve under the enclosing `tns_str`.
-    update_props(&mut imported_schema.global_format);
+    update_props(&mut imported_schema.global_format)?;
     for (doc_key, fmt_props) in &mut imported_schema.doc_formats {
-        // Only adopt into entries keyed as targetless (`None` or `""`); preserve keys from nested schemas.
         if doc_key.as_deref().is_none_or(str::is_empty) {
             *doc_key = Some(String::from(tns_str));
         }
-        update_props(fmt_props);
+        update_props(fmt_props)?;
     }
-    // Qualify all global `<xs:element>` declarations (`is_top_level = true`) and their nested particles.
     for elem in &mut imported_schema.top_level_elements {
         adopt_elem(
             elem,
@@ -811,61 +790,51 @@ fn adopt_chameleon_include(imported_schema: &mut XsdSchema, tns_str: &str) {
             &tns_ns,
             &update_props,
             &adopt_qname,
-        );
+        )?;
     }
-    // Qualify top-level named `<xs:group>` definitions and their member terms.
     for (gname, seq) in &mut imported_schema.named_groups {
         if is_targetless(&gname.namespace) {
             gname.set_namespace(Some(tns_ns.clone()));
         }
-        // Named model groups store their body as an `XsdSequence`, so update its properties and members.
-        update_props(&mut seq.properties);
+        update_props(&mut seq.properties)?;
         for m in &mut seq.members {
-            adopt_term(m, elem_form_default, &tns_ns, &update_props, &adopt_qname);
+            adopt_term(m, elem_form_default, &tns_ns, &update_props, &adopt_qname)?;
         }
     }
-    // Qualify top-level named `<xs:complexType>` definitions and their inline particles.
     for (ctname, cttype) in &mut imported_schema.named_complex_types {
         if is_targetless(&ctname.namespace) {
             ctname.set_namespace(Some(tns_ns.clone()));
         }
         match cttype {
             crate::xsd_ast::XsdType::InlineSequence(seq) => {
-                // Adopt namespace on the complexType's sequence properties and member particles.
-                update_props(&mut seq.properties);
+                update_props(&mut seq.properties)?;
                 for m in &mut seq.members {
-                    adopt_term(m, elem_form_default, &tns_ns, &update_props, &adopt_qname);
+                    adopt_term(m, elem_form_default, &tns_ns, &update_props, &adopt_qname)?;
                 }
             }
             crate::xsd_ast::XsdType::InlineChoice(ch) => {
-                // Adopt namespace on the complexType's choice properties and option particles.
-                update_props(&mut ch.properties);
+                update_props(&mut ch.properties)?;
                 for o in &mut ch.options {
-                    adopt_term(o, elem_form_default, &tns_ns, &update_props, &adopt_qname);
+                    adopt_term(o, elem_form_default, &tns_ns, &update_props, &adopt_qname)?;
                 }
             }
-            // EmptyComplex and non-inline variants have no child model-group particles to traverse.
             _ => {}
         }
     }
-    // Qualify top-level named `<xs:simpleType>` definitions, base type QNames, and property layers.
     for st in &mut imported_schema.named_simple_types {
         if is_targetless(&st.name.namespace) {
             st.name.set_namespace(Some(tns_ns.clone()));
         }
-        // Named restriction/union/list base types stored via `XsdType::Complex` must adopt `tns_ns`.
         if let crate::xsd_ast::XsdType::Complex(ref mut base_q) = st.xsd_type {
             adopt_qname(base_q);
         }
-        // Both local annotations and pre-merged effective properties may carry `ref`/`escapeSchemeRef`.
-        update_props(&mut st.local_props);
-        update_props(&mut st.effective_props);
+        update_props(&mut st.local_props)?;
+        update_props(&mut st.effective_props)?;
     }
-    // Qualify top-level `<dfdl:defineVariable>` declarations; variable QNames without a namespace
-    // belong to the enclosing schema's targetNamespace per DFDL 1.0 §5.2.
     for var in &mut imported_schema.defined_variables {
         if is_targetless(&var.name.namespace) {
             var.name.set_namespace(Some(tns_ns.clone()));
         }
     }
+    Ok(())
 }

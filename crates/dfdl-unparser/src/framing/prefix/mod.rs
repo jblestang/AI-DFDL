@@ -173,7 +173,7 @@ impl<'a> UnparserEngine<'a> {
                 ));
             }
         }
-        let encoded = dfdl_core::encoding::encode_text_string(s, eff_enc);
+        let encoded = dfdl_core::encoding::try_encode_text_string(s, eff_enc)?;
         self.writer.write_bytes(&encoded)
     }
 
@@ -262,12 +262,12 @@ impl<'a> UnparserEngine<'a> {
         term: &SemanticTerm,
         eff_enc: &dfdl_core::encoding::EncodingKind,
         prefix_bits: usize,
-    ) -> (usize, usize) {
+    ) -> DFDLResult<(usize, usize)> {
         let s = Self::format_prefix_text(raw_val, desc, schema, term);
         let is_pad_none = desc.text_pad_kind == Some(dfdl_sir::types::TextPadKind::None);
         let pad_c = desc.pad_char.unwrap_or(' ');
         let is_sub_byte = eff_enc.char_bits().is_some();
-        if desc.length_units == dfdl_sir::types::LengthUnits::Characters || is_sub_byte {
+        let res = if desc.length_units == dfdl_sir::types::LengthUnits::Characters || is_sub_byte {
             // Compute nominal character count `target_chars` from `prefix_bits` and character width.
             let cb = eff_enc
                 .char_bits()
@@ -282,7 +282,7 @@ impl<'a> UnparserEngine<'a> {
                 let written_bits = if is_sub_byte {
                     s_chars.saturating_mul(cb)
                 } else {
-                    dfdl_core::encoding::encode_text_string(&s, eff_enc)
+                    dfdl_core::encoding::try_encode_text_string(&s, eff_enc)?
                         .len()
                         .saturating_mul(8)
                 };
@@ -296,9 +296,9 @@ impl<'a> UnparserEngine<'a> {
                 let pad_len = target_chars.saturating_sub(s_chars);
                 let mut pb = [0u8; 4];
                 let pad_b =
-                    dfdl_core::encoding::encode_text_string(pad_c.encode_utf8(&mut pb), eff_enc)
+                    dfdl_core::encoding::try_encode_text_string(pad_c.encode_utf8(&mut pb), eff_enc)?
                         .len();
-                let total_b = dfdl_core::encoding::encode_text_string(&s, eff_enc)
+                let total_b = dfdl_core::encoding::try_encode_text_string(&s, eff_enc)?
                     .len()
                     .saturating_add(pad_len.saturating_mul(pad_b));
                 (total_b.saturating_mul(8), target_chars.max(s_chars))
@@ -306,7 +306,7 @@ impl<'a> UnparserEngine<'a> {
         } else {
             // Byte-length text prefix: fill/pad to `target_bytes = prefix_bits / 8`.
             let target_bytes = prefix_bits / 8;
-            let s_bytes = dfdl_core::encoding::encode_text_string(&s, eff_enc).len();
+            let s_bytes = dfdl_core::encoding::try_encode_text_string(&s, eff_enc)?.len();
             let actual_chars = if is_pad_none {
                 // Under `textPadKind="none"`, each remaining byte is a 1-byte `fillByte`.
                 s.chars()
@@ -316,7 +316,7 @@ impl<'a> UnparserEngine<'a> {
                 // Encode `pad_c` to count how many full pad characters fit in `target_bytes - s_bytes`.
                 let mut pb = [0u8; 4];
                 let pad_b =
-                    dfdl_core::encoding::encode_text_string(pad_c.encode_utf8(&mut pb), eff_enc)
+                    dfdl_core::encoding::try_encode_text_string(pad_c.encode_utf8(&mut pb), eff_enc)?
                         .len()
                         .max(1);
                 let rem = target_bytes.saturating_sub(s_bytes);
@@ -329,7 +329,8 @@ impl<'a> UnparserEngine<'a> {
                     .saturating_add(fill_bytes)
             };
             (prefix_bits, actual_chars)
-        }
+        };
+        Ok(res)
     }
 
     /// Emits a prefixed-length field (and any nested prefix-length header) according to `desc`.
@@ -670,7 +671,7 @@ impl<'a> UnparserEngine<'a> {
                         } else {
                             // Byte-aligned charset: encode text to determine exact byte * 8 bit width.
                             (
-                                dfdl_core::encoding::encode_text_string(&outer_txt, eff_enc)
+                                dfdl_core::encoding::try_encode_text_string(&outer_txt, eff_enc)?
                                     .len()
                                     .saturating_mul(8),
                                 outer_txt.chars().count(),
@@ -719,7 +720,7 @@ impl<'a> UnparserEngine<'a> {
                         term,
                         eff_enc,
                         prefix_bits,
-                    );
+                    )?;
                     let self_units = units_from_wire(actual_bits, Some(actual_chars))?;
                     let next_total = val_len.saturating_add(self_units);
                     // Fixed point reached when the candidate length equals payload + its own wire width.
@@ -883,7 +884,7 @@ impl<'a> UnparserEngine<'a> {
                         }
                     }
                 } else {
-                    let encoded = dfdl_core::encoding::encode_text_string(&prefix_text, eff_enc);
+                    let encoded = dfdl_core::encoding::try_encode_text_string(&prefix_text, eff_enc)?;
                     match desc.length_units {
                         dfdl_sir::types::LengthUnits::Characters => prefix_text.chars().count(),
                         dfdl_sir::types::LengthUnits::Bytes => encoded.len(),

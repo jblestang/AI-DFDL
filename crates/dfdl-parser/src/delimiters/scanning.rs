@@ -337,7 +337,7 @@ impl<'a> ParserEngine<'a> {
             ));
         }
         // `match_delim_char_on` is always case-sensitive; ignore-case uses `match_str_ignore_case_on`.
-        let encoded = dfdl_core::encoding::encode_text_string(ch_str, delim_encoding);
+        let encoded = dfdl_core::encoding::try_encode_text_string(ch_str, delim_encoding)?;
         Self::match_byte_slice_on(reader, &encoded, false)
     }
 
@@ -843,8 +843,10 @@ impl<'a> ParserEngine<'a> {
                                     continue;
                                 }
                                 // Encode candidate into target byte order/codepage (e.g. UTF-16BE/EBCDIC).
-                                let encoded =
-                                    dfdl_core::encoding::encode_text_string(cand, delim_encoding);
+                                let encoded = dfdl_core::encoding::try_encode_text_string(
+                                    cand,
+                                    delim_encoding,
+                                )?;
                                 let trial = reader.checkpoint();
                                 if Self::match_byte_slice_on(reader, &encoded, false).is_ok() {
                                     matched = true;
@@ -1058,8 +1060,10 @@ impl<'a> ParserEngine<'a> {
                             || (expected_bytes.is_ascii() && delim_encoding.is_ascii_superset()))
                         {
                             if let Ok(s) = core::str::from_utf8(expected_bytes) {
-                                dyn_bytes =
-                                    dfdl_core::encoding::encode_text_string(s, delim_encoding);
+                                dyn_bytes = dfdl_core::encoding::try_encode_text_string(
+                                    s,
+                                    delim_encoding,
+                                )?;
                                 &dyn_bytes
                             } else {
                                 expected_bytes.as_slice()

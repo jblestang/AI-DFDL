@@ -633,35 +633,31 @@ impl<'a> ParserEngine<'a> {
         &self,
         sep_str: Option<&str>,
         term_str: Option<&str>,
-    ) -> Vec<EscapeDelimSpec> {
+    ) -> DFDLResult<Vec<EscapeDelimSpec>> {
         let mut delims: Vec<EscapeDelimSpec> = Vec::new();
         // Helper closure to skip empty strings and deduplicate `(text, ignore_case)` pairs.
-        let mut push_unique = |spec: EscapeDelimSpec| {
+        let mut push_unique = |spec: EscapeDelimSpec| -> DFDLResult<()> {
             if !spec.text.is_empty()
                 && !delims
                     .iter()
                     .any(|e| e.text == spec.text && e.ignore_case == spec.ignore_case)
             {
-                let _ = try_push(&mut delims, spec);
+                try_push(&mut delims, spec)?;
             }
+            Ok(())
         };
-        // Add local terminator and separator first (innermost scope).
-        // Order places innermost delimiters first for diagnostic clarity; longest-match
-        // selection in `unescape_escape_character_text` evaluates all entries regardless of order.
         if let Some(t) = term_str {
             push_unique(EscapeDelimSpec {
                 text: String::from(t),
                 ignore_case: self.delim_scope.ignore_case,
-            });
+            })?;
         }
         if let Some(s) = sep_str {
             push_unique(EscapeDelimSpec {
                 text: String::from(s),
                 ignore_case: self.delim_scope.ignore_case,
-            });
+            })?;
         }
-        // Append enclosing delimiters and terminators from innermost to outermost scope.
-        // Reverse iteration walks the parser stack from closest enclosing group/sequence outward.
         for d in self
             .delim_scope
             .in_scope_delimiters
@@ -672,9 +668,9 @@ impl<'a> ParserEngine<'a> {
             push_unique(EscapeDelimSpec {
                 text: d.text.clone(),
                 ignore_case: d.ignore_case,
-            });
+            })?;
         }
-        delims
+        Ok(delims)
     }
 
     /// Scans delimited text in sub-byte encodings while honoring `dfdl:escapeScheme`, returning `true` if padding was already trimmed.
@@ -1024,7 +1020,7 @@ impl<'a> ParserEngine<'a> {
             EscapeKind::EscapeCharacter => {
                 let ec_str = ec.as_deref().unwrap_or("");
                 // Gather active delimiters and verify none starts with `ec` or `eec` (DFDL §13.2.1).
-                let delims = self.collect_escape_delimiters(sep_str, term_str);
+                let delims = self.collect_escape_delimiters(sep_str, term_str)?;
                 validate_escape_delim_conflicts(
                     ec.as_deref(),
                     eec.as_deref(),
@@ -1362,7 +1358,7 @@ impl<'a> ParserEngine<'a> {
         // Under `EscapeCharacter`, collect active delimiters and enforce DFDL §13.2.1 conflict rules.
         // The resulting `all_delimiters` list is also returned to the caller for post-decode unescaping.
         let all_delimiters = if scheme.escape_kind == EscapeKind::EscapeCharacter {
-            let delims = self.collect_escape_delimiters(sep_str, term_str);
+            let delims = self.collect_escape_delimiters(sep_str, term_str)?;
             validate_escape_delim_conflicts(
                 ec_str_opt.as_deref(),
                 eec_str_opt.as_deref(),

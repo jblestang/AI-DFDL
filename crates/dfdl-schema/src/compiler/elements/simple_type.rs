@@ -885,7 +885,7 @@ impl SchemaCompiler<'_> {
                             extract_dfdl_attributes_for_element(attributes, props, Some(comp_tag))?;
                         }
                         // Merge any `xmlns:*` declarations on the child tag into the simpleType's namespace map.
-                        props.update_namespaces(&reader.current_element_namespace_bindings());
+                        props.update_namespaces(&reader.try_current_element_namespace_bindings().map_err(crate::xml_error_to_dfdl)?);
                     }
                     // Reject XML Schema constructs outside the DFDL 1.0 schema subset (§5).
                     if super::is_xsd_element_name(child_name, xsd_prefixes)
@@ -1134,7 +1134,7 @@ impl SchemaCompiler<'_> {
                                     None => String::from(val),
                                 };
                                 // Persist combined regex pattern on the store (ignoring redundant return status).
-                                let _ = target_store.set_property("pattern", &combined);
+                                target_store.set_property("pattern", &combined)?;
                             } else {
                                 // Map XSD `length` facet to `xsdLength` so it does not collide with `dfdl:length`.
                                 let prop_name = if child_local == "length" {
@@ -1143,7 +1143,7 @@ impl SchemaCompiler<'_> {
                                     child_local
                                 };
                                 // Record scalar facet (`minInclusive`, `maxLength`, `totalDigits`, etc.) on the store.
-                                let _ = target_store.set_property(prop_name, val);
+                                target_store.set_property(prop_name, val)?;
                             }
                         }
                     } else if matches!(child_local, "annotation" | "appinfo" | "format") {
@@ -1200,7 +1200,7 @@ impl SchemaCompiler<'_> {
                     } else if end_n.local_name == "simpleType" && depth == 2 && in_union {
                         // Commit the completed inline union member store to the parent union property store.
                         if let Some(ms) = union_member_store.take() {
-                            props.add_union_member(ms);
+                            props.try_add_union_member(ms)?;
                         }
                     } else if end_n.local_name == "union" && depth == 1 {
                         // Exited `<xs:union>` back into `<xs:simpleType>`.

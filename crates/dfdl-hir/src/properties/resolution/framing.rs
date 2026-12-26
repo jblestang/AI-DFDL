@@ -696,7 +696,9 @@ pub(super) fn resolve_framing(
                     0
                 } else {
                     // Encode the single character and verify it occupies exactly 1 byte in `encoding`.
-                    let encoded = encoding.encode_text_string(&decoded);
+                    let encoded = encoding
+                        .try_encode_text_string(&decoded)
+                        .map_err(dfdl_core::encoding::encoding_error_to_dfdl)?;
                     if encoded.len() != 1 {
                         return Err(DFDLError::sde(dfdl_types::SdeKind::InvalidPropertyValue,
                             &alloc::format!(

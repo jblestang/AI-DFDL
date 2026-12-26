@@ -87,6 +87,25 @@ impl EncodingKind {
         }
     }
 
+    /// Fallible variant of [`Self::decode_text_bytes_with_offsets_and_utf16_width`] (`SF-10`).
+    #[inline]
+    pub fn try_decode_text_bytes_with_offsets_and_utf16_width(
+        &self,
+        bytes: &[u8],
+        is_utf16_variable_width: bool,
+    ) -> EncodingResult<(String, Vec<usize>)> {
+        match self {
+            Self::Utf16Be | Self::Utf16Le if !is_utf16_variable_width => {
+                crate::utf16::try_decode_utf16_with_offsets_and_width(
+                    bytes,
+                    matches!(self, Self::Utf16Be),
+                    false,
+                )
+            }
+            _ => Encoding::try_decode_text_bytes_with_offsets(self, bytes),
+        }
+    }
+
     /// Decodes raw bytes with per-character byte offsets, preserving lone UTF-16 surrogates
     /// via PUA when `is_utf16_variable_width == false` (`AUD-F10`).
     #[inline]
@@ -96,15 +115,22 @@ impl EncodingKind {
         bytes: &[u8],
         is_utf16_variable_width: bool,
     ) -> (String, Vec<usize>) {
+        self.try_decode_text_bytes_with_offsets_and_utf16_width(bytes, is_utf16_variable_width)
+            .unwrap_or_default()
+    }
+
+    /// Fallible variant of [`Self::encode_text_string_with_utf16_width`] (`SF-10`).
+    #[inline]
+    pub fn try_encode_text_string_with_utf16_width(
+        &self,
+        s: &str,
+        is_utf16_variable_width: bool,
+    ) -> EncodingResult<Vec<u8>> {
         match self {
             Self::Utf16Be | Self::Utf16Le if !is_utf16_variable_width => {
-                crate::utf16::decode_utf16_with_offsets_and_width(
-                    bytes,
-                    matches!(self, Self::Utf16Be),
-                    false,
-                )
+                crate::utf16::try_encode_utf16_with_width(s, matches!(self, Self::Utf16Be), false)
             }
-            _ => Encoding::decode_text_bytes_with_offsets(self, bytes),
+            _ => Encoding::try_encode_text_string(self, s),
         }
     }
 
@@ -117,12 +143,8 @@ impl EncodingKind {
         s: &str,
         is_utf16_variable_width: bool,
     ) -> Vec<u8> {
-        match self {
-            Self::Utf16Be | Self::Utf16Le if !is_utf16_variable_width => {
-                crate::utf16::encode_utf16_with_width(s, matches!(self, Self::Utf16Be), false)
-            }
-            _ => self.encode_text_string(s),
-        }
+        self.try_encode_text_string_with_utf16_width(s, is_utf16_variable_width)
+            .unwrap_or_default()
     }
 
     /// Returns whether each character occupies strictly fewer than 8 bits (`char_bits() < 8`).
@@ -462,6 +484,13 @@ impl EncodingKind {
     ///
     /// # Returns
     /// Newly allocated `Vec<u8>` containing the encoded representation.
+    /// Fallible variant of [`Self::encode_text_string`] propagating OOM errors (`SF-10`).
+    #[inline]
+    pub fn try_encode_text_string(&self, s: &str) -> EncodingResult<Vec<u8>> {
+        Encoding::try_encode_text_string(self, s)
+    }
+
+    /// Infallible convenience wrapper over [`Self::try_encode_text_string`].
     #[inline]
     #[must_use]
     pub fn encode_text_string(&self, s: &str) -> Vec<u8> {
@@ -571,145 +600,133 @@ impl Encoding for EncodingKind {
     /// # Returns
     /// Tuple `(decoded_string, byte_offsets)` mapping each character index to its start byte.
     #[inline]
-    fn decode_text_bytes_with_offsets(&self, bytes: &[u8]) -> (String, Vec<usize>) {
+    fn try_decode_text_bytes_with_offsets(
+        &self,
+        bytes: &[u8],
+    ) -> EncodingResult<(String, Vec<usize>)> {
         match self {
-            // Standard byte-aligned and multi-byte Unicode codecs.
-            Self::Utf8 => Utf8Encoding.decode_text_bytes_with_offsets(bytes),
-            Self::Utf16Be => Utf16Encoding::BE.decode_text_bytes_with_offsets(bytes),
-            Self::Utf16Le => Utf16Encoding::LE.decode_text_bytes_with_offsets(bytes),
-            Self::Ucs2Be => Ucs2Encoding::BE.decode_text_bytes_with_offsets(bytes),
-            Self::Ucs2Le => Ucs2Encoding::LE.decode_text_bytes_with_offsets(bytes),
-            Self::Utf32Be => Utf32Encoding::BE.decode_text_bytes_with_offsets(bytes),
-            Self::Utf32Le => Utf32Encoding::LE.decode_text_bytes_with_offsets(bytes),
-            Self::Ascii => AsciiEncoding.decode_text_bytes_with_offsets(bytes),
-            Self::Iso8859_1 => Iso8859_1Encoding.decode_text_bytes_with_offsets(bytes),
-            Self::Cp1252 => Cp1252Encoding.decode_text_bytes_with_offsets(bytes),
-            Self::Iso8859_13 => Iso8859_13Encoding.decode_text_bytes_with_offsets(bytes),
-            Self::Ebcdic => EbcdicEncoding.decode_text_bytes_with_offsets(bytes),
-            // Sub-byte and packed codecs (1-to-1 per unpacked code byte).
+            Self::Utf8 => Utf8Encoding.try_decode_text_bytes_with_offsets(bytes),
+            Self::Utf16Be => Utf16Encoding::BE.try_decode_text_bytes_with_offsets(bytes),
+            Self::Utf16Le => Utf16Encoding::LE.try_decode_text_bytes_with_offsets(bytes),
+            Self::Ucs2Be => Ucs2Encoding::BE.try_decode_text_bytes_with_offsets(bytes),
+            Self::Ucs2Le => Ucs2Encoding::LE.try_decode_text_bytes_with_offsets(bytes),
+            Self::Utf32Be => Utf32Encoding::BE.try_decode_text_bytes_with_offsets(bytes),
+            Self::Utf32Le => Utf32Encoding::LE.try_decode_text_bytes_with_offsets(bytes),
+            Self::Ascii => AsciiEncoding.try_decode_text_bytes_with_offsets(bytes),
+            Self::Iso8859_1 => Iso8859_1Encoding.try_decode_text_bytes_with_offsets(bytes),
+            Self::Cp1252 => Cp1252Encoding.try_decode_text_bytes_with_offsets(bytes),
+            Self::Iso8859_13 => Iso8859_13Encoding.try_decode_text_bytes_with_offsets(bytes),
+            Self::Ebcdic => EbcdicEncoding.try_decode_text_bytes_with_offsets(bytes),
             Self::Bits | Self::BitsMsbf | Self::BitsLsbf => {
-                SubByteEncoding::BITS.decode_text_bytes_with_offsets(bytes)
+                SubByteEncoding::BITS.try_decode_text_bytes_with_offsets(bytes)
             }
             Self::Base4 | Self::Base4Msbf | Self::Base4Lsbf => {
-                SubByteEncoding::BASE4.decode_text_bytes_with_offsets(bytes)
+                SubByteEncoding::BASE4.try_decode_text_bytes_with_offsets(bytes)
             }
             Self::Octal | Self::OctalMsbf | Self::OctalLsbf => {
-                SubByteEncoding::OCTAL.decode_text_bytes_with_offsets(bytes)
+                SubByteEncoding::OCTAL.try_decode_text_bytes_with_offsets(bytes)
             }
             Self::Hex | Self::HexMsbf | Self::HexLsbf => {
-                SubByteEncoding::HEX.decode_text_bytes_with_offsets(bytes)
+                SubByteEncoding::HEX.try_decode_text_bytes_with_offsets(bytes)
             }
             Self::Packed5Bit | Self::Packed5BitMsbf | Self::Packed5BitLsbf => {
-                SubByteEncoding::PACKED_5BIT.decode_text_bytes_with_offsets(bytes)
+                SubByteEncoding::PACKED_5BIT.try_decode_text_bytes_with_offsets(bytes)
             }
             Self::Packed6Bit | Self::Packed6BitMsbf | Self::Packed6BitLsbf => {
-                SubByteEncoding::PACKED_6BIT.decode_text_bytes_with_offsets(bytes)
+                SubByteEncoding::PACKED_6BIT.try_decode_text_bytes_with_offsets(bytes)
             }
-            Self::Icao => SubByteEncoding::ICAO.decode_text_bytes_with_offsets(bytes),
-            Self::Packed7Bit => SubByteEncoding::PACKED_7BIT.decode_text_bytes_with_offsets(bytes),
+            Self::Icao => SubByteEncoding::ICAO.try_decode_text_bytes_with_offsets(bytes),
+            Self::Packed7Bit => {
+                SubByteEncoding::PACKED_7BIT.try_decode_text_bytes_with_offsets(bytes)
+            }
             Self::Packed8Bit | Self::Packed8BitMsbf | Self::Packed8BitLsbf => {
-                SubByteEncoding::PACKED_8BIT.decode_text_bytes_with_offsets(bytes)
+                SubByteEncoding::PACKED_8BIT.try_decode_text_bytes_with_offsets(bytes)
             }
             Self::Packed8BitReverse => {
-                SubByteEncoding::PACKED_8BIT_REVERSE.decode_text_bytes_with_offsets(bytes)
+                SubByteEncoding::PACKED_8BIT_REVERSE.try_decode_text_bytes_with_offsets(bytes)
             }
-            // Parameterized aviation/tactical DFI codecs.
             Self::DfiAlpha { bit_width, table } => SubByteEncoding {
                 variant: SubByteVariant::DfiAlpha {
                     bit_width: *bit_width,
                     table: *table,
                 },
             }
-            .decode_text_bytes_with_offsets(bytes),
+            .try_decode_text_bytes_with_offsets(bytes),
             Self::Dfi264Dui001 { bit_width } => SubByteEncoding {
                 variant: SubByteVariant::Dfi264Dui001 {
                     bit_width: *bit_width,
                 },
             }
-            .decode_text_bytes_with_offsets(bytes),
+            .try_decode_text_bytes_with_offsets(bytes),
             Self::Dfi1661Dui001 { bit_width } => SubByteEncoding {
                 variant: SubByteVariant::Dfi1661Dui001 {
                     bit_width: *bit_width,
                 },
             }
-            .decode_text_bytes_with_offsets(bytes),
+            .try_decode_text_bytes_with_offsets(bytes),
         }
     }
 
-    /// Encodes a UTF-8 string into raw bytes by dispatching to the concrete codec.
-    ///
-    /// Unmappable characters are substituted with the codec's replacement byte/code;
-    /// callers requiring `dfdl:encodingErrorPolicy="error"` must preflight with
-    /// `find_unmappable_char`.
-    ///
-    /// # Arguments
-    /// * `text` - UTF-8 source string slice to encode.
-    ///
-    /// # Returns
-    /// Newly allocated `Vec<u8>` containing the encoded byte stream.
     #[inline]
-    fn encode_text_string(&self, text: &str) -> Vec<u8> {
+    fn try_encode_text_string(&self, text: &str) -> EncodingResult<Vec<u8>> {
         match self {
-            // Standard byte-aligned and multi-byte Unicode codecs.
-            Self::Utf8 => Utf8Encoding.encode_text_string(text),
-            Self::Utf16Be => Utf16Encoding::BE.encode_text_string(text),
-            Self::Utf16Le => Utf16Encoding::LE.encode_text_string(text),
-            Self::Ucs2Be => Ucs2Encoding::BE.encode_text_string(text),
-            Self::Ucs2Le => Ucs2Encoding::LE.encode_text_string(text),
-            Self::Utf32Be => Utf32Encoding::BE.encode_text_string(text),
-            Self::Utf32Le => Utf32Encoding::LE.encode_text_string(text),
-            Self::Ascii => AsciiEncoding.encode_text_string(text),
-            Self::Iso8859_1 => Iso8859_1Encoding.encode_text_string(text),
-            Self::Iso8859_13 => Iso8859_13Encoding.encode_text_string(text),
-            Self::Cp1252 => Cp1252Encoding.encode_text_string(text),
-            Self::Ebcdic => EbcdicEncoding.encode_text_string(text),
-            // Sub-byte and packed codecs (producing one unpacked code byte per character).
+            Self::Utf8 => Utf8Encoding.try_encode_text_string(text),
+            Self::Utf16Be => Utf16Encoding::BE.try_encode_text_string(text),
+            Self::Utf16Le => Utf16Encoding::LE.try_encode_text_string(text),
+            Self::Ucs2Be => Ucs2Encoding::BE.try_encode_text_string(text),
+            Self::Ucs2Le => Ucs2Encoding::LE.try_encode_text_string(text),
+            Self::Utf32Be => Utf32Encoding::BE.try_encode_text_string(text),
+            Self::Utf32Le => Utf32Encoding::LE.try_encode_text_string(text),
+            Self::Ascii => AsciiEncoding.try_encode_text_string(text),
+            Self::Iso8859_1 => Iso8859_1Encoding.try_encode_text_string(text),
+            Self::Iso8859_13 => Iso8859_13Encoding.try_encode_text_string(text),
+            Self::Cp1252 => Cp1252Encoding.try_encode_text_string(text),
+            Self::Ebcdic => EbcdicEncoding.try_encode_text_string(text),
             Self::Bits | Self::BitsMsbf | Self::BitsLsbf => {
-                SubByteEncoding::BITS.encode_text_string(text)
+                SubByteEncoding::BITS.try_encode_text_string(text)
             }
             Self::Base4 | Self::Base4Msbf | Self::Base4Lsbf => {
-                SubByteEncoding::BASE4.encode_text_string(text)
+                SubByteEncoding::BASE4.try_encode_text_string(text)
             }
             Self::Octal | Self::OctalMsbf | Self::OctalLsbf => {
-                SubByteEncoding::OCTAL.encode_text_string(text)
+                SubByteEncoding::OCTAL.try_encode_text_string(text)
             }
             Self::Hex | Self::HexMsbf | Self::HexLsbf => {
-                SubByteEncoding::HEX.encode_text_string(text)
+                SubByteEncoding::HEX.try_encode_text_string(text)
             }
             Self::Packed5Bit | Self::Packed5BitMsbf | Self::Packed5BitLsbf => {
-                SubByteEncoding::PACKED_5BIT.encode_text_string(text)
+                SubByteEncoding::PACKED_5BIT.try_encode_text_string(text)
             }
             Self::Packed6Bit | Self::Packed6BitMsbf | Self::Packed6BitLsbf => {
-                SubByteEncoding::PACKED_6BIT.encode_text_string(text)
+                SubByteEncoding::PACKED_6BIT.try_encode_text_string(text)
             }
-            Self::Icao => SubByteEncoding::ICAO.encode_text_string(text),
-            Self::Packed7Bit => SubByteEncoding::PACKED_7BIT.encode_text_string(text),
+            Self::Icao => SubByteEncoding::ICAO.try_encode_text_string(text),
+            Self::Packed7Bit => SubByteEncoding::PACKED_7BIT.try_encode_text_string(text),
             Self::Packed8Bit | Self::Packed8BitMsbf | Self::Packed8BitLsbf => {
-                SubByteEncoding::PACKED_8BIT.encode_text_string(text)
+                SubByteEncoding::PACKED_8BIT.try_encode_text_string(text)
             }
             Self::Packed8BitReverse => {
-                SubByteEncoding::PACKED_8BIT_REVERSE.encode_text_string(text)
+                SubByteEncoding::PACKED_8BIT_REVERSE.try_encode_text_string(text)
             }
-            // Parameterized aviation/tactical DFI codecs.
             Self::DfiAlpha { bit_width, table } => SubByteEncoding {
                 variant: SubByteVariant::DfiAlpha {
                     bit_width: *bit_width,
                     table: *table,
                 },
             }
-            .encode_text_string(text),
+            .try_encode_text_string(text),
             Self::Dfi264Dui001 { bit_width } => SubByteEncoding {
                 variant: SubByteVariant::Dfi264Dui001 {
                     bit_width: *bit_width,
                 },
             }
-            .encode_text_string(text),
+            .try_encode_text_string(text),
             Self::Dfi1661Dui001 { bit_width } => SubByteEncoding {
                 variant: SubByteVariant::Dfi1661Dui001 {
                     bit_width: *bit_width,
                 },
             }
-            .encode_text_string(text),
+            .try_encode_text_string(text),
         }
     }
 

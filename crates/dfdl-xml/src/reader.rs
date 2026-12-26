@@ -628,32 +628,38 @@ impl<'a> XmlReader<'a> {
     ///
     /// A vector of `(prefix, namespace_uri)` pairs declared on the innermost open element,
     /// where `""` represents `xmlns="..."`. Returns an empty vector if no element is open.
-    #[must_use]
-    pub fn current_element_namespace_bindings(&self) -> Vec<(String, String)> {
+    /// Returns prefix-to-URI bindings declared explicitly on the current element,
+    /// propagating allocation failures as `XmlError` (`SF-11`).
+    pub fn try_current_element_namespace_bindings(&self) -> XmlResult<Vec<(String, String)>> {
         let mut res = Vec::new();
         if let Some(frame) = self.ns_stack.last() {
-            // Include the element's explicit `xmlns="..."` declaration (including `""` unbinding).
             if let Some(ref def_uri) = frame.default_ns {
-                let _ = try_push(
+                try_push(
                     &mut res,
                     (
                         String::new(),
                         alloc::string::ToString::to_string(def_uri.as_ref()),
                     ),
-                );
+                )?;
             }
-            // Include each explicit `xmlns:prefix="..."` attribute on this element.
             for (p, u) in &frame.bindings {
-                let _ = try_push(
+                try_push(
                     &mut res,
                     (
                         alloc::string::ToString::to_string(*p),
                         alloc::string::ToString::to_string(u.as_ref()),
                     ),
-                );
+                )?;
             }
         }
-        res
+        Ok(res)
+    }
+
+    /// Infallible convenience wrapper over [`Self::try_current_element_namespace_bindings`].
+    #[must_use]
+    pub fn current_element_namespace_bindings(&self) -> Vec<(String, String)> {
+        self.try_current_element_namespace_bindings()
+            .unwrap_or_default()
     }
 
     /// Returns `true` if `cp` is a valid XML 1.0 §2.2 character code point.

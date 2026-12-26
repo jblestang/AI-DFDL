@@ -360,11 +360,11 @@ impl<'a> ParserEngine<'a> {
             // Decode lossily to UTF-8 `text` while recording source byte offsets per decoded char.
             // `offsets[i]` holds the starting byte offset in `trimmed` of decoded character `i`.
             let (text, offsets) =
-                dfdl_core::encoding::decode_text_bytes_with_offsets_and_utf16_width(
+                dfdl_core::encoding::try_decode_text_bytes_with_offsets_and_utf16_width(
                     trimmed,
                     encoding,
                     is_utf16_variable_width,
-                );
+                )?;
             // Match anchored at byte offset 0 of `text` with runtime `max_regex_steps` budget (`AUD-F09`).
             let max_steps = self.limits.max_regex_steps;
             let (match_opt, touched_end) = re

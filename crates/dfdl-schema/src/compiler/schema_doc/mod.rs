@@ -467,7 +467,7 @@ impl SchemaCompiler<'_> {
             }
         }
         // Normalize `escapeSchemeRef` and `ref` lexical QNames using schema-root namespaces.
-        Self::resolve_qname_properties(reader, &mut schema.global_format);
+        Self::resolve_qname_properties(reader, &mut schema.global_format)?;
         Ok(())
     }
 

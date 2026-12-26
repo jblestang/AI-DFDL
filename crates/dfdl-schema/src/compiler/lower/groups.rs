@@ -107,7 +107,7 @@ use crate::xsd_ast::{XsdChoice, XsdElement, XsdSchema, XsdSequence, XsdTerm, Xsd
 fn apply_structural_parent_props(
     effective_props: &mut PropertyStore,
     parent_props: &PropertyStore,
-) {
+) -> DFDLResult<()> {
     // Propagate structural metadata flags only when the group itself did not
     // explicitly bind them, preserving inner overrides.
     for meta_key in [
@@ -119,7 +119,7 @@ fn apply_structural_parent_props(
     ] {
         if effective_props.get_property(meta_key).is_none() {
             if let Some(val) = parent_props.get_property(meta_key) {
-                let _ = effective_props.set_property(meta_key, val);
+                effective_props.set_property(meta_key, val)?;
             }
         }
     }
@@ -130,6 +130,7 @@ fn apply_structural_parent_props(
         merged_ns.extend_from_slice(effective_props.in_scope_namespaces());
         effective_props.set_in_scope_namespaces(merged_ns);
     }
+    Ok(())
 }
 
 /// Canonicalized type signature for an element declaration used when checking
@@ -588,7 +589,7 @@ impl SchemaCompiler<'_> {
         if is_root_doc {
             effective_props.try_extend(&resolved_global_format)?;
         }
-        apply_structural_parent_props(&mut effective_props, parent_props);
+        apply_structural_parent_props(&mut effective_props, parent_props)?;
         // Validate assert/discriminator test expressions and patterns early.
         Self::validate_term_assertions(&effective_props)?;
 
@@ -637,7 +638,7 @@ impl SchemaCompiler<'_> {
         // Convert merged PropertyStore into typed IR ResolvedProperties using
         // only structural parent context and compiler resource limits.
         let structural_parent =
-            crate::compiler::lower::helpers::structural_parent_context(parent_props);
+            crate::compiler::lower::helpers::structural_parent_context(parent_props)?;
         let resolved_props = effective_props.to_resolved_properties_with_limits(
             Some(&structural_parent),
             &self.resource_limits(),
@@ -798,7 +799,7 @@ impl SchemaCompiler<'_> {
             parent_props,
             &seq.properties,
             effective_props.get_property("separator"),
-        );
+        )?;
 
         // Lower each sequence member using saturating depth increments so the
         // `depth >= 128` guard cannot wrap around.
@@ -1174,13 +1175,13 @@ impl SchemaCompiler<'_> {
         if is_root_doc {
             effective_props.try_extend(&resolved_global_format)?;
         }
-        apply_structural_parent_props(&mut effective_props, parent_props);
+        apply_structural_parent_props(&mut effective_props, parent_props)?;
         // Validate choice-level assert/discriminator test syntax early.
         Self::validate_term_assertions(&effective_props)?;
         // Materialize typed IR properties with only structural parent flags and
         // configured compiler resource limits.
         let structural_parent =
-            crate::compiler::lower::helpers::structural_parent_context(parent_props);
+            crate::compiler::lower::helpers::structural_parent_context(parent_props)?;
         let resolved_props = effective_props.to_resolved_properties_with_limits(
             Some(&structural_parent),
             &self.resource_limits(),
@@ -1435,7 +1436,7 @@ impl SchemaCompiler<'_> {
         // Lower each branch option under lexical parent scoping (choices do
         // not introduce a sequence separator, so pass `None`).
         let child_parent_props =
-            super::helpers::lexical_child_parent_props(parent_props, &choice.properties, None);
+            super::helpers::lexical_child_parent_props(parent_props, &choice.properties, None)?;
 
         for option in &choice.options {
             let child_id = self.lower_term_to_ir_with_state(

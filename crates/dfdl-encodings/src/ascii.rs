@@ -91,22 +91,21 @@ impl Encoding for AsciiEncoding {
     ///
     /// # Normative References
     /// - [DFDL 1.0 §11](https://daffodil.apache.org/docs/dfdl/#_Toc62570133)
-    fn decode_text_bytes_with_offsets(&self, bytes: &[u8]) -> (String, Vec<usize>) {
+    fn try_decode_text_bytes_with_offsets(
+        &self,
+        bytes: &[u8],
+    ) -> EncodingResult<(String, Vec<usize>)> {
         let mut text = String::new();
         let mut offsets = Vec::new();
-        let _ = try_reserve_string(&mut text, bytes.len());
-        let _ = try_reserve_vec(&mut offsets, bytes.len().saturating_add(1));
+        try_reserve_string(&mut text, bytes.len())?;
+        try_reserve_vec(&mut offsets, bytes.len().saturating_add(1))?;
         for (i, &b) in bytes.iter().enumerate() {
             let ch = if b <= 127 { b as char } else { '\u{FFFD}' };
-            if try_push(&mut offsets, i).is_err() || try_push_char(&mut text, ch).is_err() {
-                if offsets.len() > text.chars().count() {
-                    offsets.pop();
-                }
-                return (text, offsets);
-            }
+            try_push(&mut offsets, i)?;
+            try_push_char(&mut text, ch)?;
         }
-        let _ = try_push(&mut offsets, bytes.len());
-        (text, offsets)
+        try_push(&mut offsets, bytes.len())?;
+        Ok((text, offsets))
     }
 
     /// Encodes a Unicode string into US-ASCII bytes.
@@ -124,17 +123,14 @@ impl Encoding for AsciiEncoding {
     ///
     /// # Normative References
     /// - [DFDL 1.0 §11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570135)
-    fn encode_text_string(&self, text: &str) -> Vec<u8> {
+    fn try_encode_text_string(&self, text: &str) -> EncodingResult<Vec<u8>> {
         let mut out = Vec::new();
-        let _ = try_reserve_vec(&mut out, text.len());
+        try_reserve_vec(&mut out, text.len())?;
         for ch in text.chars() {
-            // Replace any scalar above U+007F with the ASCII fallback byte '?'.
             let b = if ch.is_ascii() { ch as u8 } else { b'?' };
-            if try_push(&mut out, b).is_err() {
-                break;
-            }
+            try_push(&mut out, b)?;
         }
-        out
+        Ok(out)
     }
 
     /// Checks whether `bytes` contains any non-ASCII byte (`0x80..=0xFF`).

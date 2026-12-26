@@ -1136,7 +1136,7 @@ impl SchemaCompiler<'_> {
         effective_elem_props.remove_property("sequenceKind");
         // Ensure `nillable="true"` is visible in the property store if either ref or global is nillable.
         if is_nillable {
-            let _ = effective_elem_props.set_property("nillable", "true");
+            effective_elem_props.set_property("nillable", "true")?;
         }
         // Backfill `initiator`/`terminator` from `resolved_global_format` for root-doc elements
         // if still unset after merging parent/document properties.
@@ -1144,13 +1144,13 @@ impl SchemaCompiler<'_> {
             // Only populate `initiator` if no closer scope already bound it.
             if effective_elem_props.get_property("initiator").is_none() {
                 if let Some(init) = resolved_global_format.get_property("initiator") {
-                    let _ = effective_elem_props.set_property("initiator", init);
+                    effective_elem_props.set_property("initiator", init)?;
                 }
             }
             // Only populate `terminator` if no closer scope already bound it.
             if effective_elem_props.get_property("terminator").is_none() {
                 if let Some(term) = resolved_global_format.get_property("terminator") {
-                    let _ = effective_elem_props.set_property("terminator", term);
+                    effective_elem_props.set_property("terminator", term)?;
                 }
             }
         }

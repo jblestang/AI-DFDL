@@ -3149,3 +3149,49 @@ fn test_category_b_no_silent_validation_fallbacks() {
         ErrorClass::SchemaDefinition(SdeKind::InvalidFacetRestriction)
     );
 }
+
+/// Regression tests for Category D silent-fallback remediations (`SF-10`, `SF-11`, `SF-15`).
+#[test]
+fn test_category_d_fallible_encoding_oom_and_property_store() {
+    use dfdl_core::encoding::{
+        try_decode_text_bytes_with_offsets_and_utf16_width, try_encode_text_string, EncodingKind,
+    };
+
+    // SF-10: fallible encoding/decoding APIs round-trip cleanly across byte and UTF-16 codecs.
+    let encoded = try_encode_text_string("hello", EncodingKind::Utf8).unwrap();
+    assert_eq!(encoded, b"hello");
+    let (decoded, offsets) =
+        try_decode_text_bytes_with_offsets_and_utf16_width(&encoded, EncodingKind::Utf8, true)
+            .unwrap();
+    assert_eq!(decoded, "hello");
+    assert_eq!(offsets, alloc::vec![0, 1, 2, 3, 4, 5]);
+    // Fixed-width UTF-16BE preserves unpaired surrogates via PUA without erroring.
+    let u16_fixed =
+        try_decode_text_bytes_with_offsets_and_utf16_width(&[0xD8, 0x00], EncodingKind::Utf16Be, false)
+            .unwrap();
+    assert_eq!(u16_fixed.1, alloc::vec![0, 2]);
+
+    // SF-11: fallible union member addition, XML namespace snapshot, and millisecond truncation.
+    let mut store = PropertyStore::new();
+    store.try_add_union_member(PropertyStore::new()).unwrap();
+    assert_eq!(store.union_members().len(), 1);
+    let reader = dfdl_xml::XmlReader::new(r#"<root xmlns:p="urn:p"/>"#);
+    let _ = reader.try_current_element_namespace_bindings().unwrap();
+    assert_eq!(
+        dfdl_core::infoset::iso_calendar::try_truncate_iso_datetime_to_millis(
+            "2024-01-01T12:00:00.123456Z"
+        )
+        .unwrap(),
+        "2024-01-01T12:00:00.123Z"
+    );
+
+    // SF-15: `set_property` enforces `max_bindings_limit` and propagates `ImplementationLimit`.
+    let mut bounded = PropertyStore::new();
+    bounded.meta_mut().max_bindings_limit = Some(1);
+    bounded.set_property("encoding", "UTF-8").unwrap();
+    let limit_err = bounded.set_property("byteOrder", "bigEndian").unwrap_err();
+    assert_eq!(
+        limit_err.kind,
+        dfdl_core::error::DFDLErrorKind::ImplementationLimit
+    );
+}

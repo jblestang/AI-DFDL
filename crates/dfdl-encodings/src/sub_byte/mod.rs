@@ -75,44 +75,39 @@ pub(crate) fn sub_byte_decode_text_bytes<E: Encoding>(
     Ok(out)
 }
 
-/// Shared `decode_text_bytes_with_offsets` implementation keeping `offsets` aligned on OOM.
+/// Shared `try_decode_text_bytes_with_offsets` propagating OOM errors (`SF-10`).
 #[inline]
-pub(crate) fn sub_byte_decode_text_bytes_with_offsets<E: Encoding>(
+pub(crate) fn try_sub_byte_decode_text_bytes_with_offsets<E: Encoding>(
     enc: &E,
     bytes: &[u8],
-) -> (String, Vec<usize>) {
+) -> EncodingResult<(String, Vec<usize>)> {
     let mut text = String::new();
     let mut offsets = Vec::new();
-    let _ = try_reserve_string(&mut text, bytes.len());
-    let _ = try_reserve_vec(&mut offsets, bytes.len().saturating_add(1));
+    try_reserve_string(&mut text, bytes.len())?;
+    try_reserve_vec(&mut offsets, bytes.len().saturating_add(1))?;
     for (i, &b) in bytes.iter().enumerate() {
-        if try_push(&mut offsets, i).is_err()
-            || try_push_char(&mut text, enc.decode_sub_byte_char(u64::from(b))).is_err()
-        {
-            if offsets.len() > text.chars().count() {
-                offsets.pop();
-            }
-            return (text, offsets);
-        }
+        try_push(&mut offsets, i)?;
+        try_push_char(&mut text, enc.decode_sub_byte_char(u64::from(b)))?;
     }
-    let _ = try_push(&mut offsets, bytes.len());
-    (text, offsets)
+    try_push(&mut offsets, bytes.len())?;
+    Ok((text, offsets))
 }
 
-/// Shared `encode_text_string` implementation emitting unpacked per-character code-unit bytes.
+/// Shared `try_encode_text_string` emitting unpacked per-character code-unit bytes (`SF-10`).
 #[inline]
-pub(crate) fn sub_byte_encode_text_string<E: Encoding>(enc: &E, text: &str) -> Vec<u8> {
+pub(crate) fn try_sub_byte_encode_text_string<E: Encoding>(
+    enc: &E,
+    text: &str,
+) -> EncodingResult<Vec<u8>> {
     let mut out = Vec::new();
-    let _ = try_reserve_vec(&mut out, text.len());
+    try_reserve_vec(&mut out, text.len())?;
     for ch in text.chars() {
         let (code, _) = enc
             .encode_sub_byte_char(ch)
             .unwrap_or((enc.sub_byte_replacement_code(), 8));
-        if try_push(&mut out, code as u8).is_err() {
-            break;
-        }
+        try_push(&mut out, code as u8)?;
     }
-    out
+    Ok(out)
 }
 
 /// Implements the 5 boilerplate `Encoding` slice/validation methods by delegating to
@@ -130,17 +125,20 @@ macro_rules! impl_sub_byte_common_encoding_methods {
 
         /// Decodes unpacked code-unit bytes alongside 0-based byte offset mappings.
         #[inline]
-        fn decode_text_bytes_with_offsets(
+        fn try_decode_text_bytes_with_offsets(
             &self,
             bytes: &[u8],
-        ) -> (alloc::string::String, alloc::vec::Vec<usize>) {
-            crate::sub_byte::sub_byte_decode_text_bytes_with_offsets(self, bytes)
+        ) -> crate::error::EncodingResult<(alloc::string::String, alloc::vec::Vec<usize>)> {
+            crate::sub_byte::try_sub_byte_decode_text_bytes_with_offsets(self, bytes)
         }
 
         /// Encodes characters into unpacked per-character code-unit bytes.
         #[inline]
-        fn encode_text_string(&self, text: &str) -> alloc::vec::Vec<u8> {
-            crate::sub_byte::sub_byte_encode_text_string(self, text)
+        fn try_encode_text_string(
+            &self,
+            text: &str,
+        ) -> crate::error::EncodingResult<alloc::vec::Vec<u8>> {
+            crate::sub_byte::try_sub_byte_encode_text_string(self, text)
         }
 
         /// Returns `true` if any unpacked byte in `bytes` fails strict sub-byte decoding.
@@ -448,68 +446,65 @@ impl Encoding for SubByteEncoding {
     /// A `(String, Vec<usize>)` tuple where `offsets[i]` is the 0-based index in
     /// `bytes` where character `i` begins and the trailing entry equals `bytes.len()`.
     /// For an empty slice, returns `(String::new(), vec![0])` (or empty if push fails).
-    fn decode_text_bytes_with_offsets(&self, bytes: &[u8]) -> (String, Vec<usize>) {
+    fn try_decode_text_bytes_with_offsets(
+        &self,
+        bytes: &[u8],
+    ) -> EncodingResult<(String, Vec<usize>)> {
         match self.variant {
-            // Fixed-width 1-byte-per-unit unpacked offsets (`0..=bytes.len()`).
-            SubByteVariant::Bits => BitsEncoding.decode_text_bytes_with_offsets(bytes),
-            SubByteVariant::Base4 => Base4Encoding.decode_text_bytes_with_offsets(bytes),
-            SubByteVariant::Octal => OctalEncoding.decode_text_bytes_with_offsets(bytes),
-            SubByteVariant::Hex => HexEncoding.decode_text_bytes_with_offsets(bytes),
-            SubByteVariant::Packed5Bit => Packed5BitEncoding.decode_text_bytes_with_offsets(bytes),
-            SubByteVariant::Packed6Bit => Packed6BitEncoding.decode_text_bytes_with_offsets(bytes),
-            SubByteVariant::Icao => IcaoEncoding.decode_text_bytes_with_offsets(bytes),
-            SubByteVariant::Packed7Bit => Packed7BitEncoding.decode_text_bytes_with_offsets(bytes),
-            SubByteVariant::Packed8Bit => Packed8BitEncoding.decode_text_bytes_with_offsets(bytes),
+            SubByteVariant::Bits => BitsEncoding.try_decode_text_bytes_with_offsets(bytes),
+            SubByteVariant::Base4 => Base4Encoding.try_decode_text_bytes_with_offsets(bytes),
+            SubByteVariant::Octal => OctalEncoding.try_decode_text_bytes_with_offsets(bytes),
+            SubByteVariant::Hex => HexEncoding.try_decode_text_bytes_with_offsets(bytes),
+            SubByteVariant::Packed5Bit => {
+                Packed5BitEncoding.try_decode_text_bytes_with_offsets(bytes)
+            }
+            SubByteVariant::Packed6Bit => {
+                Packed6BitEncoding.try_decode_text_bytes_with_offsets(bytes)
+            }
+            SubByteVariant::Icao => IcaoEncoding.try_decode_text_bytes_with_offsets(bytes),
+            SubByteVariant::Packed7Bit => {
+                Packed7BitEncoding.try_decode_text_bytes_with_offsets(bytes)
+            }
+            SubByteVariant::Packed8Bit => {
+                Packed8BitEncoding.try_decode_text_bytes_with_offsets(bytes)
+            }
             SubByteVariant::Packed8BitReverse => {
-                Packed8BitReverseEncoding.decode_text_bytes_with_offsets(bytes)
+                Packed8BitReverseEncoding.try_decode_text_bytes_with_offsets(bytes)
             }
             SubByteVariant::DfiAlpha { bit_width, table } => {
-                DfiAlphaEncoding { bit_width, table }.decode_text_bytes_with_offsets(bytes)
+                DfiAlphaEncoding { bit_width, table }.try_decode_text_bytes_with_offsets(bytes)
             }
             SubByteVariant::Dfi264Dui001 { bit_width } => {
-                Dfi264Dui001Encoding { bit_width }.decode_text_bytes_with_offsets(bytes)
+                Dfi264Dui001Encoding { bit_width }.try_decode_text_bytes_with_offsets(bytes)
             }
             SubByteVariant::Dfi1661Dui001 { bit_width } => {
-                Dfi1661Dui001Encoding { bit_width }.decode_text_bytes_with_offsets(bytes)
+                Dfi1661Dui001Encoding { bit_width }.try_decode_text_bytes_with_offsets(bytes)
             }
         }
     }
 
-    /// Encodes a Unicode string into unpacked code-unit bytes using replacement fallback.
-    ///
-    /// # Arguments
-    ///
-    /// * `text` - Input Unicode string; each `char` is mapped independently.
-    ///
-    /// # Returns
-    ///
-    /// A `Vec<u8>` with one byte per input `char`. Any character not representable
-    /// in the variant's repertoire is substituted with `sub_byte_replacement_code()`.
-    ///
-    /// # Normative References
-    ///
-    /// - [DFDL 1.0 §11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570135)
-    fn encode_text_string(&self, text: &str) -> Vec<u8> {
+    fn try_encode_text_string(&self, text: &str) -> EncodingResult<Vec<u8>> {
         match self.variant {
-            // Map each scalar char to its right-aligned code byte (or replacement code).
-            SubByteVariant::Bits => BitsEncoding.encode_text_string(text),
-            SubByteVariant::Base4 => Base4Encoding.encode_text_string(text),
-            SubByteVariant::Octal => OctalEncoding.encode_text_string(text),
-            SubByteVariant::Hex => HexEncoding.encode_text_string(text),
-            SubByteVariant::Packed5Bit => Packed5BitEncoding.encode_text_string(text),
-            SubByteVariant::Packed6Bit => Packed6BitEncoding.encode_text_string(text),
-            SubByteVariant::Icao => IcaoEncoding.encode_text_string(text),
-            SubByteVariant::Packed7Bit => Packed7BitEncoding.encode_text_string(text),
-            SubByteVariant::Packed8Bit => Packed8BitEncoding.encode_text_string(text),
-            SubByteVariant::Packed8BitReverse => Packed8BitReverseEncoding.encode_text_string(text),
+            SubByteVariant::Bits => BitsEncoding.try_encode_text_string(text),
+            SubByteVariant::Base4 => Base4Encoding.try_encode_text_string(text),
+            SubByteVariant::Octal => OctalEncoding.try_encode_text_string(text),
+            SubByteVariant::Hex => HexEncoding.try_encode_text_string(text),
+            SubByteVariant::Packed5Bit => Packed5BitEncoding.try_encode_text_string(text),
+            SubByteVariant::Packed6Bit => Packed6BitEncoding.try_encode_text_string(text),
+            SubByteVariant::Icao => IcaoEncoding.try_encode_text_string(text),
+            SubByteVariant::Packed7Bit => Packed7BitEncoding.try_encode_text_string(text),
+            SubByteVariant::Packed8Bit => Packed8BitEncoding.try_encode_text_string(text),
+            SubByteVariant::Packed8BitReverse => {
+                Packed8BitReverseEncoding.try_encode_text_string(text)
+            }
             SubByteVariant::DfiAlpha { bit_width, table } => {
-                DfiAlphaEncoding { bit_width, table }.encode_text_string(text)
+                DfiAlphaEncoding { bit_width, table }.try_encode_text_string(text)
             }
             SubByteVariant::Dfi264Dui001 { bit_width } => {
-                Dfi264Dui001Encoding { bit_width }.encode_text_string(text)
+                Dfi264Dui001Encoding { bit_width }.try_encode_text_string(text)
             }
             SubByteVariant::Dfi1661Dui001 { bit_width } => {
-                Dfi1661Dui001Encoding { bit_width }.encode_text_string(text)
+                Dfi1661Dui001Encoding { bit_width }.try_encode_text_string(text)
             }
         }
     }

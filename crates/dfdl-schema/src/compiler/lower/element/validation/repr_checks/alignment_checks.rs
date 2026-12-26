@@ -379,17 +379,22 @@ impl SchemaCompiler<'_> {
                                     // Measure token length either in Unicode scalar characters or encoded bytes.
                                     // Byte-based comparison encodes each decoded token with the resolved charset
                                     // so multi-byte UTF-8/UTF-16 characters are measured at their wire byte width.
-                                    let measure = |tok: &str| {
+                                    let measure = |tok: &str| -> DFDLResult<usize> {
                                         if len_units == "characters" {
-                                            tok.chars().count()
+                                            Ok(tok.chars().count())
                                         } else {
-                                            resolved_props.encoding.encode_text_string(tok).len()
+                                            Ok(resolved_props
+                                                .encoding
+                                                .try_encode_text_string(tok)
+                                                .map_err(dfdl_core::encoding::encoding_error_to_dfdl)?
+                                                .len())
                                         }
                                     };
                                     // Collect measured lengths across both true and false token lists and verify uniformity.
-                                    let mut all_lens: Vec<usize> =
-                                        tr_tokens.iter().map(|s| measure(s)).collect();
-                                    all_lens.extend(fr_tokens.iter().map(|s| measure(s)));
+                                    let mut all_lens: Vec<usize> = Vec::new();
+                                    for s in tr_tokens.iter().chain(fr_tokens.iter()) {
+                                        all_lens.push(measure(s)?);
+                                    }
                                     // Compare every token's measured length against the first token's length.
                                     if all_lens
                                         .first()

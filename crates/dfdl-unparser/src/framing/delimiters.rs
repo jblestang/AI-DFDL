@@ -506,7 +506,7 @@ impl<'a> UnparserEngine<'a> {
             Ok(text.as_bytes().to_vec())
         } else {
             // Non-ASCII or non-ASCII-superset (e.g., UTF-16, EBCDIC, ISO-8859-1) uses the full encoder.
-            Ok(dfdl_core::encoding::encode_text_string(text, eff_encoding))
+            dfdl_core::encoding::try_encode_text_string(text, eff_encoding)
         }
     }
 

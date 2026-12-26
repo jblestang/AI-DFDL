@@ -112,49 +112,34 @@ fn decode_utf32(bytes: &[u8], is_big_endian: bool) -> EncodingResult<String> {
 ///
 /// # Normative References
 /// - [DFDL 1.0 §11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570135)
-fn decode_utf32_with_offsets(bytes: &[u8], is_big_endian: bool) -> (String, Vec<usize>) {
+fn try_decode_utf32_with_offsets(
+    bytes: &[u8],
+    is_big_endian: bool,
+) -> EncodingResult<(String, Vec<usize>)> {
     let mut out = String::new();
     let mut offsets = Vec::new();
     let mut i = 0usize;
-    let mut oom = false;
-    // Iterate over full 4-byte code units using saturating arithmetic for bounds safety.
     while i.saturating_add(3) < bytes.len() {
         let b0 = *bytes.get(i).unwrap_or(&0) as u32;
         let b1 = *bytes.get(i.saturating_add(1)).unwrap_or(&0) as u32;
         let b2 = *bytes.get(i.saturating_add(2)).unwrap_or(&0) as u32;
         let b3 = *bytes.get(i.saturating_add(3)).unwrap_or(&0) as u32;
-        // Reconstruct the 32-bit scalar candidate respecting BE or LE byte ordering.
         let code_point = if is_big_endian {
             (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
         } else {
             (b3 << 24) | (b2 << 16) | (b1 << 8) | b0
         };
-        // Map invalid scalar values (surrogates or values > 0x10FFFF) to U+FFFD.
         let ch = char::from_u32(code_point).unwrap_or('\u{FFFD}');
-        if try_push(&mut offsets, i).is_err() || try_push_char(&mut out, ch).is_err() {
-            if offsets.len() > out.chars().count() {
-                offsets.pop();
-            }
-            oom = true;
-            break;
-        }
+        try_push(&mut offsets, i)?;
+        try_push_char(&mut out, ch)?;
         i = i.saturating_add(4);
     }
-    // Emit a single U+FFFD and its starting byte offset for any truncated trailing unit.
-    if !oom
-        && i < bytes.len()
-        && (try_push(&mut offsets, i).is_err() || try_push_char(&mut out, '\u{FFFD}').is_err())
-    {
-        if offsets.len() > out.chars().count() {
-            offsets.pop();
-        }
-        oom = true;
+    if i < bytes.len() {
+        try_push(&mut offsets, i)?;
+        try_push_char(&mut out, '\u{FFFD}')?;
     }
-    if !oom {
-        // Append the total byte length as the end-of-stream sentinel offset.
-        let _ = try_push(&mut offsets, bytes.len());
-    }
-    (out, offsets)
+    try_push(&mut offsets, bytes.len())?;
+    Ok((out, offsets))
 }
 
 /// Checks whether `bytes` contains any malformed UTF-32 data under strict validation.
@@ -229,15 +214,15 @@ impl Encoding for Utf32Encoding {
     /// # Returns
     /// `(String, Vec<usize>)` mapping each decoded character index to its starting byte offset.
     #[inline]
-    fn decode_text_bytes_with_offsets(&self, bytes: &[u8]) -> (String, Vec<usize>) {
-        decode_utf32_with_offsets(bytes, self.is_big_endian)
+    fn try_decode_text_bytes_with_offsets(
+        &self,
+        bytes: &[u8],
+    ) -> EncodingResult<(String, Vec<usize>)> {
+        try_decode_utf32_with_offsets(bytes, self.is_big_endian)
     }
 
     /// Serializes a Unicode `&str` into 4-byte UTF-32 code units in the configured endianness.
-    ///
-    /// Every Rust `char` is already a valid Unicode scalar value, so encoding is lossless and
-    /// requires no replacement characters. Truncates cleanly on OOM without panicking.
-    fn encode_text_string(&self, text: &str) -> Vec<u8> {
+    fn try_encode_text_string(&self, text: &str) -> EncodingResult<Vec<u8>> {
         let mut out = Vec::new();
         for c in text.chars() {
             let u = c as u32;
@@ -246,11 +231,9 @@ impl Encoding for Utf32Encoding {
             } else {
                 u.to_le_bytes()
             };
-            if try_extend_from_slice(&mut out, &bytes).is_err() {
-                break;
-            }
+            try_extend_from_slice(&mut out, &bytes)?;
         }
-        out
+        Ok(out)
     }
 
     /// Returns `true` if `bytes` has a non-multiple-of-4 length or invalid scalar values.

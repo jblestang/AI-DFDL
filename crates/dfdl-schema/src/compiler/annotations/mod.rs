@@ -638,7 +638,7 @@ impl SchemaCompiler<'_> {
         let line_u32 = store.meta().source_line.and_then(|l| u32::try_from(l).ok());
         let ns_bindings = reader.in_scope_namespace_bindings();
         store.set_property_with_provenance(clean_key, &inner_text, line_u32, Some(&ns_bindings))?;
-        Self::resolve_qname_properties(reader, store);
+        Self::resolve_qname_properties(reader, store)?;
         Ok(())
     }
 
@@ -737,7 +737,7 @@ impl SchemaCompiler<'_> {
                 } => {
                     // Refresh `store`'s namespace table on every element entry so QName
                     // properties and expressions see namespaces declared on annotations.
-                    store.update_namespaces(&reader.current_element_namespace_bindings());
+                    store.update_namespaces(&reader.try_current_element_namespace_bindings().map_err(crate::xml_error_to_dfdl)?);
                     let local = name.local_name.as_str();
                     // Recognize XSD `<xs:annotation>` / `<xs:appinfo>` even when written
                     // unprefixed inside a schema whose `targetNamespace` equals the XSD NS.

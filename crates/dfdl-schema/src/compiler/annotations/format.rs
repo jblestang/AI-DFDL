@@ -191,8 +191,8 @@ impl SchemaCompiler<'_> {
                             format_seen_keys.push(String::from(b.key.as_str()));
                         }
                         // Merge `<dfdl:format>`-local namespace declarations and resolve QName props.
-                        fmt_props.update_namespaces(&reader.current_element_namespace_bindings());
-                        Self::resolve_qname_properties(reader, &mut fmt_props);
+                        fmt_props.update_namespaces(&reader.try_current_element_namespace_bindings().map_err(crate::xml_error_to_dfdl)?);
+                        Self::resolve_qname_properties(reader, &mut fmt_props)?;
                     } else if sub_local == "property"
                         && is_any_dfdl_ns(sub_n.namespace.as_deref(), sub_n.prefix.as_deref())
                     {
@@ -229,14 +229,14 @@ impl SchemaCompiler<'_> {
                 } => {
                     if end_n.local_name == "format" && in_format {
                         // Resolve QName properties while `<dfdl:format>` local namespaces are still active (`AUD-018`).
-                        fmt_props.update_namespaces(&reader.current_element_namespace_bindings());
-                        Self::resolve_qname_properties(reader, &mut fmt_props);
+                        fmt_props.update_namespaces(&reader.try_current_element_namespace_bindings().map_err(crate::xml_error_to_dfdl)?);
+                        Self::resolve_qname_properties(reader, &mut fmt_props)?;
                         // Leave `<dfdl:format>` scope; subsequent `<dfdl:property>` tags are rejected.
                         in_format = false;
                     } else if end_n.local_name == "defineFormat" {
                         // Merge `<dfdl:defineFormat>` namespace bindings before popping its scope.
-                        fmt_props.update_namespaces(&reader.current_element_namespace_bindings());
-                        Self::resolve_qname_properties(reader, &mut fmt_props);
+                        fmt_props.update_namespaces(&reader.try_current_element_namespace_bindings().map_err(crate::xml_error_to_dfdl)?);
+                        Self::resolve_qname_properties(reader, &mut fmt_props)?;
                         // Exit when the matching `</dfdl:defineFormat>` closes depth 1 -> 0.
                         depth = depth.saturating_sub(1);
                         if depth == 0 {
@@ -576,7 +576,7 @@ impl SchemaCompiler<'_> {
         }
         // Extract annotation attributes into `store` and expand QName-valued properties.
         extract_dfdl_attributes(attributes, store)?;
-        Self::resolve_qname_properties(reader, store);
+        Self::resolve_qname_properties(reader, store)?;
         Ok(())
     }
 }

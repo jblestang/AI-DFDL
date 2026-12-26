@@ -608,7 +608,7 @@ impl<'a> ParserEngine<'a> {
         // alternatives at byte level before text decoding / malformed checks.
         // Skipped for sub-byte encodings because `read_nil_text_sub_byte` emits UTF-8 bytes.
         let mut nil_matched = char_bits.is_none()
-            && self.match_nil_raw_byte_alternatives(term, nil_kind, alternatives, &text_bytes);
+            && self.match_nil_raw_byte_alternatives(term, nil_kind, alternatives, &text_bytes)?;
 
         // If no raw-byte alternative matched, decode `text_bytes` and evaluate text/entity
         // alternatives (also checking `encodingErrorPolicy="error"` for malformed sequences).
@@ -1227,7 +1227,7 @@ impl<'a> ParserEngine<'a> {
         nil_kind: NilKind,
         alternatives: &[String],
         text_bytes: &[u8],
-    ) -> bool {
+    ) -> DFDLResult<bool> {
         let raw_eff_enc = self.eff_encoding_sir(term);
         let (raw_pad_str, raw_trim_kind) = self.nil_pad_char_and_trim(term);
         // Convert the active pad character (raw-byte entity or text character) to bytes
@@ -1236,7 +1236,7 @@ impl<'a> ParserEngine<'a> {
             if let Some(rb) = dfdl_core::properties::parse_raw_byte_entity(raw_pad_str) {
                 alloc::vec![rb]
             } else {
-                dfdl_core::encoding::encode_text_string(raw_pad_str, raw_eff_enc)
+                dfdl_core::encoding::try_encode_text_string(raw_pad_str, raw_eff_enc)?
             };
         for alt in alternatives {
             // Tokenize each nil alternative; skip unparseable delimiter tokens.
@@ -1298,10 +1298,10 @@ impl<'a> ParserEngine<'a> {
             };
             // Return immediately on first matching alternative.
             if matched_raw {
-                return true;
+                return Ok(true);
             }
         }
-        false
+        Ok(false)
     }
 
     /// Decodes `text_bytes` into Unicode text and evaluates all `alternatives` under

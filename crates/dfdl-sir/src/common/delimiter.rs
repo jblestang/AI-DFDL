@@ -367,7 +367,7 @@ impl CompiledDelimiter {
                                 }
                                 Ok(s) if !is_utf8_or_ascii => {
                                     let encoded =
-                                        dfdl_core::encoding::encode_text_string(s, encoding);
+                                        dfdl_core::encoding::try_encode_text_string(s, encoding)?;
                                     out.push(CompiledDelimToken::PreEncodedBytes(encoded));
                                 }
                                 _ => {
@@ -384,9 +384,9 @@ impl CompiledDelimiter {
                             let mut enc_cands = Vec::with_capacity(candidates.len());
                             for cand in candidates {
                                 if encoding.find_unmappable_char(cand).is_none() {
-                                    enc_cands.push(dfdl_core::encoding::encode_text_string(
+                                    enc_cands.push(dfdl_core::encoding::try_encode_text_string(
                                         cand, encoding,
-                                    ));
+                                    )?);
                                 }
                             }
                             *nl_cands = Some(enc_cands);

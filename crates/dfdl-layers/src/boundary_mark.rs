@@ -32,7 +32,7 @@
 extern crate alloc;
 use alloc::vec::Vec;
 
-use dfdl_core::encoding::{encode_text_string, EncodingKind};
+use dfdl_core::encoding::EncodingKind;
 use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::expr::variables::VariableMap;
 use dfdl_core::infoset::value::DfdlValue;
@@ -116,7 +116,7 @@ fn resolve_boundary_mark_bytes(
         ));
     }
     // Encode the delimiter string to wire bytes and guard against zero-length encodings.
-    let bytes = encode_text_string(mark, enc);
+    let bytes = dfdl_core::encoding::try_encode_text_string(mark, enc)?;
     if bytes.is_empty() {
         return Err(DFDLError::sde_static(
             dfdl_core::SdeKind::InvalidPropertyValue,

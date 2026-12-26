@@ -106,12 +106,13 @@ fn decode_utf16(bytes: &[u8], is_big_endian: bool) -> EncodingResult<String> {
 /// begins (advancing by 4 bytes for surrogate pairs and 2 bytes for BMP or lone-surrogate
 /// replacement characters), followed by a final sentinel equal to `bytes.len()`.
 /// On OOM, stops cleanly without emitting a spurious trailing `U+FFFD`.
-fn decode_utf16_with_offsets(bytes: &[u8], is_big_endian: bool) -> (String, Vec<usize>) {
+fn try_decode_utf16_with_offsets(
+    bytes: &[u8],
+    is_big_endian: bool,
+) -> EncodingResult<(String, Vec<usize>)> {
     let mut u16_units = Vec::new();
     let mut unit_offsets = Vec::new();
     let mut i = 0usize;
-    let mut oom = false;
-    // Collect each 2-byte UTF-16 code unit alongside its starting byte offset in `bytes`.
     while i.saturating_add(1) < bytes.len() {
         let b1 = *bytes.get(i).unwrap_or(&0) as u16;
         let b2 = *bytes.get(i.saturating_add(1)).unwrap_or(&0) as u16;
@@ -120,50 +121,27 @@ fn decode_utf16_with_offsets(bytes: &[u8], is_big_endian: bool) -> (String, Vec<
         } else {
             (b2 << 8) | b1
         };
-        // Stop cleanly if either buffer hits an allocation limit.
-        if try_push(&mut u16_units, unit).is_err() || try_push(&mut unit_offsets, i).is_err() {
-            oom = true;
-            break;
-        }
+        try_push(&mut u16_units, unit)?;
+        try_push(&mut unit_offsets, i)?;
         i = i.saturating_add(2);
     }
     let mut out = String::new();
     let mut offsets = Vec::new();
     let mut u16_idx = 0usize;
-    // Walk decoded Unicode scalars and advance `u16_idx` by 1 or 2 code units accordingly.
     for res in char::decode_utf16(u16_units.iter().copied()) {
-        // Unpaired surrogates produce U+FFFD (`len_utf16() == 1`), matching 1 consumed unit.
         let ch = res.unwrap_or('\u{FFFD}');
         if let Some(&off) = unit_offsets.get(u16_idx) {
-            if try_push(&mut offsets, off).is_err() || try_push_char(&mut out, ch).is_err() {
-                if offsets.len() > out.chars().count() {
-                    offsets.pop();
-                }
-                oom = true;
-                break;
-            }
-        } else if try_push_char(&mut out, ch).is_err() {
-            oom = true;
-            break;
+            try_push(&mut offsets, off)?;
         }
-        // Surrogate-pair characters span 2 `u16` code units (`len_utf16() == 2`); others span 1.
+        try_push_char(&mut out, ch)?;
         u16_idx = u16_idx.saturating_add(if ch.len_utf16() == 2 { 2 } else { 1 });
     }
-    // Only treat remaining bytes as an incomplete odd trailing byte when we did not stop on OOM.
-    if !oom
-        && i < bytes.len()
-        && (try_push(&mut offsets, i).is_err() || try_push_char(&mut out, '\u{FFFD}').is_err())
-    {
-        if offsets.len() > out.chars().count() {
-            offsets.pop();
-        }
-        oom = true;
+    if i < bytes.len() {
+        try_push(&mut offsets, i)?;
+        try_push_char(&mut out, '\u{FFFD}')?;
     }
-    if !oom {
-        // Append the total byte length as the end sentinel for slice-length calculations.
-        let _ = try_push(&mut offsets, bytes.len());
-    }
-    (out, offsets)
+    try_push(&mut offsets, bytes.len())?;
+    Ok((out, offsets))
 }
 
 /// Checks whether a UTF-16 byte slice contains malformed sequences respecting `dfdl:utf16Width`.
@@ -294,18 +272,18 @@ pub fn decode_utf16_with_width(
 
 /// Decodes raw UTF-16 bytes with per-character byte offsets, preserving lone surrogates via PUA
 /// when `is_utf16_variable_width == false` (`dfdl:utf16Width="fixed"`) (`AUD-F10`).
-pub fn decode_utf16_with_offsets_and_width(
+/// Fallible variant of [`decode_utf16_with_offsets_and_width`] propagating OOM errors (`SF-10`).
+pub fn try_decode_utf16_with_offsets_and_width(
     bytes: &[u8],
     is_big_endian: bool,
     is_utf16_variable_width: bool,
-) -> (String, Vec<usize>) {
+) -> EncodingResult<(String, Vec<usize>)> {
     if is_utf16_variable_width {
-        return decode_utf16_with_offsets(bytes, is_big_endian);
+        return try_decode_utf16_with_offsets(bytes, is_big_endian);
     }
     let mut u16_units = Vec::new();
     let mut unit_offsets = Vec::new();
     let mut i = 0usize;
-    let mut oom = false;
     while i.saturating_add(1) < bytes.len() {
         let b1 = *bytes.get(i).unwrap_or(&0) as u16;
         let b2 = *bytes.get(i.saturating_add(1)).unwrap_or(&0) as u16;
@@ -314,10 +292,8 @@ pub fn decode_utf16_with_offsets_and_width(
         } else {
             (b2 << 8) | b1
         };
-        if try_push(&mut u16_units, unit).is_err() || try_push(&mut unit_offsets, i).is_err() {
-            oom = true;
-            break;
-        }
+        try_push(&mut u16_units, unit)?;
+        try_push(&mut unit_offsets, i)?;
         i = i.saturating_add(2);
     }
     let mut out = String::new();
@@ -331,73 +307,73 @@ pub fn decode_utf16_with_offsets_and_width(
             }
         };
         if let Some(&off) = unit_offsets.get(u16_idx) {
-            if try_push(&mut offsets, off).is_err() || try_push_char(&mut out, ch).is_err() {
-                if offsets.len() > out.chars().count() {
-                    offsets.pop();
-                }
-                oom = true;
-                break;
-            }
-        } else if try_push_char(&mut out, ch).is_err() {
-            oom = true;
-            break;
+            try_push(&mut offsets, off)?;
         }
+        try_push_char(&mut out, ch)?;
         u16_idx = u16_idx.saturating_add(if ch.len_utf16() == 2 { 2 } else { 1 });
     }
-    if !oom
-        && i < bytes.len()
-        && (try_push(&mut offsets, i).is_err() || try_push_char(&mut out, '\u{FFFD}').is_err())
-    {
-        if offsets.len() > out.chars().count() {
-            offsets.pop();
-        }
-        oom = true;
+    if i < bytes.len() {
+        try_push(&mut offsets, i)?;
+        try_push_char(&mut out, '\u{FFFD}')?;
     }
-    if !oom {
-        let _ = try_push(&mut offsets, bytes.len());
-    }
-    (out, offsets)
+    try_push(&mut offsets, bytes.len())?;
+    Ok((out, offsets))
+}
+
+/// Infallible convenience wrapper over [`try_decode_utf16_with_offsets_and_width`].
+pub fn decode_utf16_with_offsets_and_width(
+    bytes: &[u8],
+    is_big_endian: bool,
+    is_utf16_variable_width: bool,
+) -> (String, Vec<usize>) {
+    try_decode_utf16_with_offsets_and_width(bytes, is_big_endian, is_utf16_variable_width)
+        .unwrap_or_default()
 }
 
 /// Encodes a UTF-8 string into UTF-16 bytes, restoring PUA-encoded lone surrogates
 /// (`U+E800..=U+EFFF` -> `0xD800..=0xDFFF`) when `is_utf16_variable_width == false` (`AUD-F10`).
-pub fn encode_utf16_with_width(
+/// Fallible variant of [`encode_utf16_with_width`] propagating OOM errors (`SF-10`).
+pub fn try_encode_utf16_with_width(
     text: &str,
     is_big_endian: bool,
     is_utf16_variable_width: bool,
-) -> Vec<u8> {
+) -> EncodingResult<Vec<u8>> {
     let mut out = Vec::new();
-    let emit_u16 = |out: &mut Vec<u8>, u: u16| -> bool {
+    let emit_u16 = |out: &mut Vec<u8>, u: u16| -> EncodingResult<()> {
         let (first, second) = if is_big_endian {
             ((u >> 8) as u8, (u & 0xFF) as u8)
         } else {
             ((u & 0xFF) as u8, (u >> 8) as u8)
         };
-        try_push(out, first).is_ok() && try_push(out, second).is_ok()
+        try_push(out, first)?;
+        try_push(out, second)
     };
     if is_utf16_variable_width {
         for u in text.encode_utf16() {
-            if !emit_u16(&mut out, u) {
-                break;
-            }
+            emit_u16(&mut out, u)?;
         }
-        return out;
+        return Ok(out);
     }
     for ch in text.chars() {
         if let Some(raw_surr) = pua_to_lone_surrogate(ch) {
-            if !emit_u16(&mut out, raw_surr) {
-                break;
-            }
+            emit_u16(&mut out, raw_surr)?;
         } else {
             let mut buf = [0u16; 2];
             for u in ch.encode_utf16(&mut buf) {
-                if !emit_u16(&mut out, *u) {
-                    return out;
-                }
+                emit_u16(&mut out, *u)?;
             }
         }
     }
-    out
+    Ok(out)
+}
+
+/// Infallible convenience wrapper over [`try_encode_utf16_with_width`].
+pub fn encode_utf16_with_width(
+    text: &str,
+    is_big_endian: bool,
+    is_utf16_variable_width: bool,
+) -> Vec<u8> {
+    try_encode_utf16_with_width(text, is_big_endian, is_utf16_variable_width).unwrap_or_default()
 }
 
 /// Decodes raw UTF-16 wire bytes into raw 16-bit code units without rejecting or combining surrogates.
@@ -526,28 +502,27 @@ impl Encoding for Utf16Encoding {
 
     /// Decodes UTF-16 wire bytes along with 0-based starting byte offsets per character.
     #[inline]
-    fn decode_text_bytes_with_offsets(&self, bytes: &[u8]) -> (String, Vec<usize>) {
-        decode_utf16_with_offsets(bytes, self.is_big_endian)
+    /// Fallible variant of [`Encoding::decode_text_bytes_with_offsets`] for UTF-16 (`SF-10`).
+    fn try_decode_text_bytes_with_offsets(
+        &self,
+        bytes: &[u8],
+    ) -> EncodingResult<(String, Vec<usize>)> {
+        try_decode_utf16_with_offsets(bytes, self.is_big_endian)
     }
 
-    /// Encodes a UTF-8 string into UTF-16 bytes in the configured endianness.
-    ///
-    /// Uses `str::encode_utf16` so supplementary Unicode scalars (`> U+FFFF`) automatically
-    /// emit high/low surrogate pairs. Truncates cleanly on OOM without panicking.
-    fn encode_text_string(&self, text: &str) -> Vec<u8> {
+    /// Encodes a UTF-8 string into UTF-16 bytes in the configured endianness, propagating OOM (`SF-10`).
+    fn try_encode_text_string(&self, text: &str) -> EncodingResult<Vec<u8>> {
         let mut out = Vec::new();
         for u in text.encode_utf16() {
-            // Split each 16-bit code unit according to `is_big_endian`.
             let (first, second) = if self.is_big_endian {
                 ((u >> 8) as u8, (u & 0xFF) as u8)
             } else {
                 ((u & 0xFF) as u8, (u >> 8) as u8)
             };
-            if try_push(&mut out, first).is_err() || try_push(&mut out, second).is_err() {
-                break;
-            }
+            try_push(&mut out, first)?;
+            try_push(&mut out, second)?;
         }
-        out
+        Ok(out)
     }
 
     /// Returns `true` if `bytes` contains an odd trailing byte or unpaired UTF-16 surrogates.
@@ -653,12 +628,14 @@ pub fn decode_ucs2(bytes: &[u8], is_big_endian: bool) -> EncodingResult<String> 
 /// Decodes raw UCS-2 bytes into a `String` with 0-based starting byte offsets per character.
 ///
 /// On OOM, stops cleanly without emitting a spurious trailing `U+FFFD`.
-#[must_use]
-pub fn decode_ucs2_with_offsets(bytes: &[u8], is_big_endian: bool) -> (String, Vec<usize>) {
+/// Fallible variant of [`decode_ucs2_with_offsets`] propagating OOM errors (`SF-10`).
+pub fn try_decode_ucs2_with_offsets(
+    bytes: &[u8],
+    is_big_endian: bool,
+) -> EncodingResult<(String, Vec<usize>)> {
     let mut out = String::new();
     let mut offsets = Vec::new();
     let mut i = 0usize;
-    let mut oom = false;
     while i.saturating_add(1) < bytes.len() {
         let b1 = *bytes.get(i).unwrap_or(&0) as u16;
         let b2 = *bytes.get(i.saturating_add(1)).unwrap_or(&0) as u16;
@@ -668,28 +645,22 @@ pub fn decode_ucs2_with_offsets(bytes: &[u8], is_big_endian: bool) -> (String, V
             (b2 << 8) | b1
         };
         let ch = char::from_u32(u32::from(unit)).unwrap_or('\u{FFFD}');
-        if try_push(&mut offsets, i).is_err() || try_push_char(&mut out, ch).is_err() {
-            if offsets.len() > out.chars().count() {
-                offsets.pop();
-            }
-            oom = true;
-            break;
-        }
+        try_push(&mut offsets, i)?;
+        try_push_char(&mut out, ch)?;
         i = i.saturating_add(2);
     }
-    if !oom
-        && i < bytes.len()
-        && (try_push(&mut offsets, i).is_err() || try_push_char(&mut out, '\u{FFFD}').is_err())
-    {
-        if offsets.len() > out.chars().count() {
-            offsets.pop();
-        }
-        oom = true;
+    if i < bytes.len() {
+        try_push(&mut offsets, i)?;
+        try_push_char(&mut out, '\u{FFFD}')?;
     }
-    if !oom {
-        let _ = try_push(&mut offsets, bytes.len());
-    }
-    (out, offsets)
+    try_push(&mut offsets, bytes.len())?;
+    Ok((out, offsets))
+}
+
+/// Infallible convenience wrapper over [`try_decode_ucs2_with_offsets`].
+#[must_use]
+pub fn decode_ucs2_with_offsets(bytes: &[u8], is_big_endian: bool) -> (String, Vec<usize>) {
+    try_decode_ucs2_with_offsets(bytes, is_big_endian).unwrap_or_default()
 }
 
 impl Encoding for Ucs2Encoding {
@@ -711,12 +682,15 @@ impl Encoding for Ucs2Encoding {
 
     /// Decodes UCS-2 wire bytes alongside 0-based byte offsets per character.
     #[inline]
-    fn decode_text_bytes_with_offsets(&self, bytes: &[u8]) -> (String, Vec<usize>) {
-        decode_ucs2_with_offsets(bytes, self.is_big_endian)
+    fn try_decode_text_bytes_with_offsets(
+        &self,
+        bytes: &[u8],
+    ) -> EncodingResult<(String, Vec<usize>)> {
+        try_decode_ucs2_with_offsets(bytes, self.is_big_endian)
     }
 
     /// Encodes a string to UCS-2 bytes, substituting `U+FFFD` for supplementary characters (`> U+FFFF`).
-    fn encode_text_string(&self, text: &str) -> Vec<u8> {
+    fn try_encode_text_string(&self, text: &str) -> EncodingResult<Vec<u8>> {
         let mut out = Vec::new();
         for ch in text.chars() {
             let unit = u16::try_from(ch as u32).unwrap_or(0xFFFD);
@@ -725,11 +699,10 @@ impl Encoding for Ucs2Encoding {
             } else {
                 ((unit & 0xFF) as u8, (unit >> 8) as u8)
             };
-            if try_push(&mut out, first).is_err() || try_push(&mut out, second).is_err() {
-                break;
-            }
+            try_push(&mut out, first)?;
+            try_push(&mut out, second)?;
         }
-        out
+        Ok(out)
     }
 
     /// Returns `true` if `bytes` has an odd trailing byte or any surrogate code unit.

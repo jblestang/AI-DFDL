@@ -88,7 +88,7 @@ impl<'a> UnparserEngine<'a> {
                 let written_bits = if is_sub_byte {
                     s_chars.saturating_mul(cb)
                 } else {
-                    dfdl_core::encoding::encode_text_string(&s, eff_enc)
+                    dfdl_core::encoding::try_encode_text_string(&s, eff_enc)?
                         .len()
                         .saturating_mul(8)
                 };
@@ -171,7 +171,7 @@ impl<'a> UnparserEngine<'a> {
                 ));
             }
         }
-        let mut encoded_s = dfdl_core::encoding::encode_text_string(&s, eff_enc);
+        let mut encoded_s = dfdl_core::encoding::try_encode_text_string(&s, eff_enc)?;
         // Reject encoded prefix numbers wider than `target_bytes`.
         if encoded_s.len() > target_bytes {
             return Err(DFDLError::unparse(dfdl_core::UnparseKind::EncodingError,
@@ -201,7 +201,7 @@ impl<'a> UnparserEngine<'a> {
                     ));
                 }
             }
-            let pad_bytes = dfdl_core::encoding::encode_text_string(&pad_str, eff_enc);
+            let pad_bytes = dfdl_core::encoding::try_encode_text_string(&pad_str, eff_enc)?;
             if !pad_bytes.is_empty() {
                 let rem = target_bytes.saturating_sub(encoded_s.len());
                 // Only insert whole encoded `pad_char` units; sub-char leftover bytes use `fillByte`.

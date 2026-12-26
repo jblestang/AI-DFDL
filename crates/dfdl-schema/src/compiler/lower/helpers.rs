@@ -277,7 +277,7 @@ pub(super) fn lexical_child_parent_props(
     parent_props: &dfdl_hir::properties::PropertyStore,
     local_props: &dfdl_hir::properties::PropertyStore,
     enclosing_separator: Option<&str>,
-) -> dfdl_hir::properties::PropertyStore {
+) -> DFDLResult<dfdl_hir::properties::PropertyStore> {
     let mut out = parent_props.clone();
     // Propagate source document key and target namespace metadata when defined locally.
     if let Some(ref dk) = local_props.meta().doc_key {
@@ -296,7 +296,7 @@ pub(super) fn lexical_child_parent_props(
         "parseUnparsePolicy",
     ] {
         if let Some(val) = local_props.get_property(meta_key) {
-            let _ = out.set_property(meta_key, val);
+            out.set_property(meta_key, val)?;
         }
     }
     // Merge any new XML namespace prefix bindings declared on the current component.
@@ -306,11 +306,11 @@ pub(super) fn lexical_child_parent_props(
     // Replace or clear `separator` so only an immediate separated sequence exposes its separator
     // to direct children for escape-scheme conflict validation.
     if let Some(sep) = enclosing_separator {
-        let _ = out.set_property("separator", sep);
+        out.set_property("separator", sep)?;
     } else {
         out.remove_property("separator");
     }
-    out
+    Ok(out)
 }
 
 /// Extracts only non-format structural parent context for
@@ -335,7 +335,7 @@ pub(super) fn lexical_child_parent_props(
 /// - [DFDL 1.0 §14.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570192) (Hidden group propagation)
 pub(super) fn structural_parent_context(
     parent_props: &dfdl_hir::properties::PropertyStore,
-) -> dfdl_hir::properties::PropertyStore {
+) -> DFDLResult<dfdl_hir::properties::PropertyStore> {
     let mut ctx = dfdl_hir::properties::PropertyStore::new();
     // Copy structural flags without carrying over any format property or `separator`.
     for key in [
@@ -346,12 +346,12 @@ pub(super) fn structural_parent_context(
         "parseUnparsePolicy",
     ] {
         if let Some(val) = parent_props.get_property(key) {
-            let _ = ctx.set_property(key, val);
+            ctx.set_property(key, val)?;
         }
     }
     // Preserve in-scope XML namespaces for QName / XPath resolution on the child component.
     if !parent_props.in_scope_namespaces().is_empty() {
         ctx.update_namespaces(parent_props.in_scope_namespaces());
     }
-    ctx
+    Ok(ctx)
 }

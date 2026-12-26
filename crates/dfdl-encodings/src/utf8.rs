@@ -131,27 +131,22 @@ fn decode_utf8_lossy(bytes: &[u8]) -> EncodingResult<String> {
 ///
 /// # Normative References
 /// - [DFDL 1.0 §11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570135)
-#[must_use]
-pub fn utf8_lossy_with_offsets(bytes: &[u8]) -> (String, Vec<usize>) {
+///
+/// Fallible variant of [`utf8_lossy_with_offsets`] propagating OOM errors (`SF-10`).
+pub fn try_utf8_lossy_with_offsets(bytes: &[u8]) -> EncodingResult<(String, Vec<usize>)> {
     let mut text = String::new();
     let mut offsets = Vec::new();
     let mut pos = 0usize;
-    let mut oom = false;
-    // Scan remaining input slices until `pos` reaches `bytes.len()`.
     while let Some(rest) = bytes.get(pos..).filter(|r| !r.is_empty()) {
-        // Split `rest` into a valid UTF-8 prefix and the byte length of any trailing error.
         let (valid, bad) = match core::str::from_utf8(rest) {
             Ok(s) => (s, 0),
             Err(e) => {
                 let valid_len = e.valid_up_to();
                 let valid = core::str::from_utf8(rest.get(..valid_len).unwrap_or_default())
                     .unwrap_or_default();
-                // Truncated sequence at EOF has `error_len() == None`; consume all remaining bytes.
                 let mut bad = e
                     .error_len()
                     .unwrap_or(rest.len().saturating_sub(valid_len));
-                // Collapse overlong 2-byte sequences (0xC0..=0xC1 + continuation byte) into one U+FFFD
-                // for Apache Daffodil TDML compatibility (`PatternTests.tdml::lengthPatternEncodingErrorReplace`).
                 if bad == 1 {
                     let rem = rest.get(valid_len..).unwrap_or_default();
                     if rem.len() >= 2
@@ -164,40 +159,25 @@ pub fn utf8_lossy_with_offsets(bytes: &[u8]) -> (String, Vec<usize>) {
                 (valid, bad)
             }
         };
-        // Emit each valid character along with its 0-based byte offset in `bytes`.
         for (i, c) in valid.char_indices() {
-            if try_push(&mut offsets, pos.saturating_add(i)).is_err()
-                || try_push_char(&mut text, c).is_err()
-            {
-                if offsets.len() > text.chars().count() {
-                    offsets.pop();
-                }
-                oom = true;
-                break;
-            }
-        }
-        if oom {
-            break;
+            try_push(&mut offsets, pos.saturating_add(i))?;
+            try_push_char(&mut text, c)?;
         }
         pos = pos.saturating_add(valid.len());
-        // If a malformed sequence immediately follows, emit one U+FFFD and advance past `bad`.
         if bad > 0 {
-            if try_push(&mut offsets, pos).is_err() || try_push_char(&mut text, '\u{FFFD}').is_err()
-            {
-                if offsets.len() > text.chars().count() {
-                    offsets.pop();
-                }
-                oom = true;
-                break;
-            }
+            try_push(&mut offsets, pos)?;
+            try_push_char(&mut text, '\u{FFFD}')?;
             pos = pos.saturating_add(bad);
         }
     }
-    if !oom {
-        // Append total byte length as the end-of-stream sentinel offset.
-        let _ = try_push(&mut offsets, bytes.len());
-    }
-    (text, offsets)
+    try_push(&mut offsets, bytes.len())?;
+    Ok((text, offsets))
+}
+
+/// Infallible convenience wrapper over [`try_utf8_lossy_with_offsets`].
+#[must_use]
+pub fn utf8_lossy_with_offsets(bytes: &[u8]) -> (String, Vec<usize>) {
+    try_utf8_lossy_with_offsets(bytes).unwrap_or_default()
 }
 
 impl Encoding for Utf8Encoding {
@@ -229,18 +209,21 @@ impl Encoding for Utf8Encoding {
         }
     }
 
-    /// Decodes UTF-8 bytes via `utf8_lossy_with_offsets`, returning text and 0-based byte offsets.
+    /// Decodes UTF-8 bytes via `try_utf8_lossy_with_offsets`, returning text and 0-based byte offsets.
     #[inline]
-    fn decode_text_bytes_with_offsets(&self, bytes: &[u8]) -> (String, Vec<usize>) {
-        utf8_lossy_with_offsets(bytes)
+    fn try_decode_text_bytes_with_offsets(
+        &self,
+        bytes: &[u8],
+    ) -> EncodingResult<(String, Vec<usize>)> {
+        try_utf8_lossy_with_offsets(bytes)
     }
 
     /// Encodes a Rust `&str` directly as UTF-8 bytes using fallible reservation.
     #[inline]
-    fn encode_text_string(&self, text: &str) -> Vec<u8> {
+    fn try_encode_text_string(&self, text: &str) -> EncodingResult<Vec<u8>> {
         let mut out = Vec::new();
-        let _ = try_extend_from_slice(&mut out, text.as_bytes());
-        out
+        try_extend_from_slice(&mut out, text.as_bytes())?;
+        Ok(out)
     }
 
     /// Always returns `None` because UTF-8 can represent every Unicode scalar value (`char`).

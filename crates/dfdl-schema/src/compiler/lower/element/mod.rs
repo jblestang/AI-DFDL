@@ -241,7 +241,7 @@ impl SchemaCompiler<'_> {
                 parent_props,
                 meta.effective_props_ref,
                 None,
-            );
+            )?;
             let (mut compiled_type, default_value) = self.lower_element_type_to_ir(
                 builder,
                 schema,
@@ -278,7 +278,7 @@ impl SchemaCompiler<'_> {
             // Forward only structural flags/namespaces when resolving effective properties against
             // configured compiler resource limits.
             let structural_parent =
-                crate::compiler::lower::helpers::structural_parent_context(parent_props);
+                crate::compiler::lower::helpers::structural_parent_context(parent_props)?;
             let mut resolved_props = meta
                 .effective_elem_props
                 .to_resolved_properties_with_limits(

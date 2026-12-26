@@ -584,11 +584,11 @@ impl<'a> ParserEngine<'a> {
                     };
 
                     let (dec_text, dec_offsets) =
-                        dfdl_core::encoding::decode_text_bytes_with_offsets_and_utf16_width(
+                        dfdl_core::encoding::try_decode_text_bytes_with_offsets_and_utf16_width(
                             &slice_owned,
                             eff_encoding,
                             utf16_var,
-                        );
+                        )?;
                     let (m_opt, touched_end) = re
                         .try_match_prefix_len_with_scratch_steps_and_eof_probe(
                             &dec_text,

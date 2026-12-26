@@ -134,14 +134,17 @@ impl Encoding for Iso8859_13Encoding {
 
     /// Decodes raw ISO-8859-13 bytes and computes character-to-byte offset mappings.
     #[inline]
-    fn decode_text_bytes_with_offsets(&self, bytes: &[u8]) -> (String, Vec<usize>) {
-        crate::single_byte::decode_single_byte_with_offsets(bytes, Self::decode_byte)
+    fn try_decode_text_bytes_with_offsets(
+        &self,
+        bytes: &[u8],
+    ) -> EncodingResult<(String, Vec<usize>)> {
+        crate::single_byte::try_decode_single_byte_with_offsets(bytes, Self::decode_byte)
     }
 
     /// Encodes a UTF-8 `&str` into ISO-8859-13 bytes, replacing unmappable chars with `b'?'`.
     #[inline]
-    fn encode_text_string(&self, text: &str) -> Vec<u8> {
-        crate::single_byte::encode_single_byte_string(text, Self::encode_char, b'?')
+    fn try_encode_text_string(&self, text: &str) -> EncodingResult<Vec<u8>> {
+        crate::single_byte::try_encode_single_byte_string(text, Self::encode_char, b'?')
     }
 
     /// Scans `text` for the first character that cannot be represented in ISO-8859-13.

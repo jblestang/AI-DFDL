@@ -540,7 +540,7 @@ impl SchemaCompiler<'_> {
                         // derived `simpleType` closer to `rep_st` (most-derived binding wins).
                         for b in next_st.effective_props.bindings() {
                             if rep_props_resolved.get_property(&b.key).is_none() {
-                                let _ = rep_props_resolved.set_property(&b.key, &b.value);
+                                rep_props_resolved.set_property(&b.key, &b.value)?;
                             }
                         }
                         // Advance to the next base type and switch namespace scope to `next_st`.
@@ -624,7 +624,7 @@ impl SchemaCompiler<'_> {
                 // without leaking unrelated element-level overrides into `repType`.
                 // Passing `self.resource_limits()` enforces the compiler's regex/expression caps.
                 let structural_parent =
-                    crate::compiler::lower::helpers::structural_parent_context(parent_props);
+                    crate::compiler::lower::helpers::structural_parent_context(parent_props)?;
                 let resolved_rep_props = rep_props_resolved.to_resolved_properties_with_limits(
                     Some(&structural_parent),
                     &self.resource_limits(),

@@ -454,7 +454,7 @@ impl SchemaCompiler<'_> {
             }
             // Canonicalize `escapeSchemeRef` and `ref` QNames to `{namespace}local` Clark notation
             // and refresh in-scope namespace bindings on `st_props` before cloning `effective_props`.
-            Self::resolve_qname_properties(reader, &mut st_props);
+            Self::resolve_qname_properties(reader, &mut st_props)?;
             st_props.add_namespaces(&reader.in_scope_namespace_bindings());
             // Keep `local_props` unmerged for derivation-chain and element-scoping precedence (DFDL
             // §8.1), while precomputing `effective_props` by filling unset keys from `global_format`.

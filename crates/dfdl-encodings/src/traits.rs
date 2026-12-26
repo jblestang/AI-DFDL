@@ -56,6 +56,13 @@ pub trait Encoding: Send + Sync + 'static {
     /// implementation limit.
     fn decode_text_bytes(&self, bytes: &[u8]) -> EncodingResult<String>;
 
+    /// Fallible variant of [`Self::decode_text_bytes_with_offsets`] returning
+    /// `EncodingError::AllocationFailed` on OOM instead of truncating silently (`SF-10`).
+    fn try_decode_text_bytes_with_offsets(
+        &self,
+        bytes: &[u8],
+    ) -> EncodingResult<(String, Vec<usize>)>;
+
     /// Decodes raw wire bytes into a Unicode `String` along with character byte-offset mappings.
     ///
     /// The returned `offsets` vector satisfies `offsets[i]` equal to the 0-based byte index
@@ -68,7 +75,14 @@ pub trait Encoding: Send + Sync + 'static {
     /// # Returns
     /// A `(text, offsets)` tuple where `text` is the decoded string and `offsets` maps each
     /// character position to its starting byte index in `bytes`.
-    fn decode_text_bytes_with_offsets(&self, bytes: &[u8]) -> (String, Vec<usize>);
+    fn decode_text_bytes_with_offsets(&self, bytes: &[u8]) -> (String, Vec<usize>) {
+        self.try_decode_text_bytes_with_offsets(bytes)
+            .unwrap_or_default()
+    }
+
+    /// Fallible variant of [`Self::encode_text_string`] returning
+    /// `EncodingError::AllocationFailed` on OOM instead of truncating silently (`SF-10`).
+    fn try_encode_text_string(&self, text: &str) -> EncodingResult<Vec<u8>>;
 
     /// Encodes a Unicode string slice into raw bytes under this encoding.
     ///
@@ -81,7 +95,9 @@ pub trait Encoding: Send + Sync + 'static {
     ///
     /// # Returns
     /// Newly allocated byte vector containing the encoded representation.
-    fn encode_text_string(&self, text: &str) -> Vec<u8>;
+    fn encode_text_string(&self, text: &str) -> Vec<u8> {
+        self.try_encode_text_string(text).unwrap_or_default()
+    }
 
     /// Scans `text` for the first character that cannot be represented in this encoding.
     ///

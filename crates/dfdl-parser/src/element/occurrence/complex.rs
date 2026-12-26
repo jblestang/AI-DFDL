@@ -176,12 +176,11 @@ impl<'a> ParserEngine<'a> {
                     enc_path.try_push(&term.name.local_name)?;
                     let enc_str = dfdl_expression::navigation::strip_path_namespaces(&enc_path);
                     let eff_enc = self.eff_encoding_sir(term);
-                    // Store `(path, raw_len, effective_units, encoding)` on the ancestor stack;
-                    // bounded stack overflow is ignored because normal parsing still proceeds.
-                    let _ = try_push(
+                    // Propagate enclosing-stack capacity exhaustion instead of silently dropping (`SF-11`).
+                    try_push(
                         &mut self.enclosing_complex_elements,
                         (enc_str, l, complex_len_units, eff_enc),
-                    );
+                    )?;
                 }
             }
             // Run the bounded/delimited complex parse inside a closure so we unconditionally

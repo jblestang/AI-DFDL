@@ -174,8 +174,10 @@ pub enum InvalidRestrictionPolicy {
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub enum MissingPropertyPolicy {
-    /// Daffodil/legacy compatibility mode: relies on fallback defaults except for
-    /// properties enforced by existing checks or individual `require_*` tunables.
+    /// **Non-conformant with OGF GFD.240 §7.1** (prohibited processor defaults).
+    /// Opt-in legacy Daffodil compatibility mode: relies on built-in fallback defaults except
+    /// for properties enforced by existing checks or individual `require_*` tunables.
+    /// Production DFDL 1.0 conformance checks must use [`Self::StrictDfdl10`].
     Compat,
     /// Strict DFDL 1.0 §10 conformance mode (default): raises a Schema Definition Error whenever
     /// any applicable representation property is not defined in scope.

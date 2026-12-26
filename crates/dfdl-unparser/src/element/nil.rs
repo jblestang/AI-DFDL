@@ -463,10 +463,10 @@ impl<'a> UnparserEngine<'a> {
                     }
                     // Byte-aligned complex nil literal: complex elements lack simple-type
                     // `textPadKind` / justification rules, so encode text bytes and pad with `fillByte`.
-                    let encoded = dfdl_core::encoding::encode_text_string(
+                    let encoded = dfdl_core::encoding::try_encode_text_string(
                         &decoded,
                         self.eff_encoding_ref(term),
-                    );
+                    )?;
                     return self
                         .unparse_bounded_nil_bytes(&encoded, &dummy_val, eff_rep, term, None);
                 }

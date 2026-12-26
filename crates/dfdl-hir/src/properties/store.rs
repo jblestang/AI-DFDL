@@ -259,16 +259,22 @@ impl PropertyStore {
         self.union_members = members;
     }
 
+    /// Appends one `xs:union` member property store, propagating OOM / limit errors (`SF-11`).
+    #[inline]
+    pub fn try_add_union_member(&mut self, member: PropertyStore) -> DFDLResult<()> {
+        try_push(&mut self.union_members, member)
+    }
+
     /// Appends one `xs:union` member property store.
     ///
     /// Uses fallible `try_push`, silently ignoring allocation failures when invoked
-    /// from this infallible convenience setter.
+    /// from this infallible convenience setter. Prefer [`Self::try_add_union_member`].
     ///
     /// # Arguments
     /// * `member` — Member simple type `PropertyStore` to append.
     #[inline]
     pub fn add_union_member(&mut self, member: PropertyStore) {
-        let _ = try_push(&mut self.union_members, member);
+        let _ = self.try_add_union_member(member);
     }
 
     /// Returns the effective maximum number of property bindings permitted in this store.

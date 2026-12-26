@@ -154,6 +154,40 @@ pub fn decode_text_bytes_with_utf16_width(
         .map_err(encoding_error_to_dfdl)
 }
 
+/// Fallible DFDL wrapper over [`dfdl_encodings::try_encode_text_string`] (`SF-10`).
+#[inline]
+pub fn try_encode_text_string(
+    text: &str,
+    encoding: impl Borrow<EncodingKind>,
+) -> DFDLResult<alloc::vec::Vec<u8>> {
+    dfdl_encodings::try_encode_text_string(text, encoding).map_err(encoding_error_to_dfdl)
+}
+
+/// Fallible DFDL wrapper over [`dfdl_encodings::try_decode_text_bytes_with_offsets`] (`SF-10`).
+#[inline]
+pub fn try_decode_text_bytes_with_offsets(
+    bytes: &[u8],
+    encoding: impl Borrow<EncodingKind>,
+) -> DFDLResult<(String, alloc::vec::Vec<usize>)> {
+    dfdl_encodings::try_decode_text_bytes_with_offsets(bytes, encoding)
+        .map_err(encoding_error_to_dfdl)
+}
+
+/// Fallible DFDL wrapper over [`dfdl_encodings::try_decode_text_bytes_with_offsets_and_utf16_width`] (`SF-10`).
+#[inline]
+pub fn try_decode_text_bytes_with_offsets_and_utf16_width(
+    bytes: &[u8],
+    encoding: impl Borrow<EncodingKind>,
+    is_utf16_variable_width: bool,
+) -> DFDLResult<(String, alloc::vec::Vec<usize>)> {
+    dfdl_encodings::try_decode_text_bytes_with_offsets_and_utf16_width(
+        bytes,
+        encoding,
+        is_utf16_variable_width,
+    )
+    .map_err(encoding_error_to_dfdl)
+}
+
 /// Returns the inherent `BitOrder` required by `encoding`, if any.
 ///
 /// Bit-qualified and packed sub-byte encodings mandate a fixed physical bit order within bytes.

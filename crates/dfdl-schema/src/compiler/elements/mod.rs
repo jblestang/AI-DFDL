@@ -843,7 +843,7 @@ impl SchemaCompiler<'_> {
                             Some("xs:simpleType"),
                         )?;
                         // Capture namespace bindings declared directly on `<xs:simpleType>` for facet/QName lookup.
-                        local_props.update_namespaces(&reader.current_element_namespace_bindings());
+                        local_props.update_namespaces(&reader.try_current_element_namespace_bindings().map_err(crate::xml_error_to_dfdl)?);
                         let mut dummy_val_errs = Vec::new();
                         // Parse `<xs:restriction>` / `<xs:union>` / constraining facets into `local_props`.
                         let res = self.parse_simple_type_body(
