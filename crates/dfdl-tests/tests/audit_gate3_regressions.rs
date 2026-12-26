@@ -388,6 +388,28 @@ fn test_aud_m09_unparser_validation_and_bit_padding() {
     let _ = std::fs::remove_file(&tmp_path);
     assert!(ok_res.is_ok(), "readable file: URI should pass: {ok_res:?}");
 
+    // Percent-encoded space (`%20`) in `file:` blob URI resolves cleanly under `std`.
+    let tmp_space_path =
+        std::env::temp_dir().join(format!("dfdl aud m09 blob {}.bin", std::process::id()));
+    std::fs::write(&tmp_space_path, b"xyz").unwrap();
+    let encoded_path = tmp_space_path.display().to_string().replace(' ', "%20");
+    let ok_space_doc = InfosetDocument::with_root(InfosetElement::simple(
+        QName::local("blob"),
+        ElementState::Value(DfdlValue::String(format!("file://{encoded_path}"))),
+    ));
+    let mut sink_bs = VecByteSink::new();
+    let mut w_bs = BitWriter::new(
+        &mut sink_bs,
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    let ok_space_res = UnparserEngine::new(&sch_blob, &mut w_bs).unparse_document(&ok_space_doc);
+    let _ = std::fs::remove_file(&tmp_space_path);
+    assert!(
+        ok_space_res.is_ok(),
+        "percent-encoded file: URI should pass: {ok_space_res:?}"
+    );
+
     let bad_doc = InfosetDocument::with_root(InfosetElement::simple(
         QName::local("blob"),
         ElementState::Value(DfdlValue::String(
@@ -489,7 +511,7 @@ fn test_aud_m09_unparser_validation_and_bit_padding() {
             <xs:restriction base="xs:unsignedByte"/>
           </xs:simpleType>
           <xs:element name="r"><xs:complexType><xs:sequence>
-            <xs:element name="s" dfdl:lengthKind="prefixed" dfdl:prefixLengthType="pfxU8" dfdl:prefixIncludesPrefixLength="no" dfdl:lengthUnits="bits" dfdl:textPadKind="padChar" dfdl:textStringPadCharacter="%SP;" dfdl:fillByte="%#rF0;">
+            <xs:element name="s" dfdl:lengthKind="prefixed" dfdl:prefixLengthType="pfxU8" dfdl:prefixIncludesPrefixLength="no" dfdl:lengthUnits="bits" dfdl:textPadKind="padChar" dfdl:textStringPadCharacter="%SP;" dfdl:fillByte="%#r0F;">
               <xs:simpleType>
                 <xs:restriction base="xs:string">
                   <xs:minLength value="12"/>

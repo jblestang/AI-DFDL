@@ -151,14 +151,13 @@ impl Layer for FixedLengthLayer {
         ctx: &mut LayerParseContext<'_>,
     ) -> DFDLResult<LayerParseInput> {
         let fixed_len = read_fixed_length_var(ctx.variable_map, true)?;
-        /// Maximum parse buffer size allowed for a single `fixedLength` layer (64 MiB, `AUD-M13`).
-        const MAX_FIXED_LAYER_LEN: usize = 64 * 1024 * 1024;
-        if fixed_len > MAX_FIXED_LAYER_LEN {
+        if fixed_len > crate::MAX_LAYER_BUFFER_LEN {
             return Err(DFDLError::new(
                 DFDLErrorKind::ImplementationLimit,
                 &alloc::format!(
-                    "Implementation Limit: fixedLength {} exceeds maximum layer buffer size ({MAX_FIXED_LAYER_LEN})",
-                    fixed_len
+                    "Implementation Limit: fixedLength {} exceeds maximum layer buffer size ({})",
+                    fixed_len,
+                    crate::MAX_LAYER_BUFFER_LEN
                 ),
             ));
         }

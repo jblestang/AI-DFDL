@@ -175,14 +175,13 @@ impl Layer for CheckDigitLayer {
         ctx: &mut LayerParseContext<'_>,
     ) -> DFDLResult<LayerParseInput> {
         let layer_len = read_check_digit_length(ctx.variable_map, true)?;
-        /// Maximum parse buffer size allowed for a single `checkDigit` layer (64 MiB, `AUD-M13`).
-        const MAX_CHECK_DIGIT_LAYER_LEN: usize = 64 * 1024 * 1024;
-        if layer_len > MAX_CHECK_DIGIT_LAYER_LEN {
+        if layer_len > crate::MAX_LAYER_BUFFER_LEN {
             return Err(DFDLError::new(
                 DFDLErrorKind::ImplementationLimit,
                 &alloc::format!(
-                    "Implementation Limit: checkDigit length {} exceeds maximum layer buffer size ({MAX_CHECK_DIGIT_LAYER_LEN})",
-                    layer_len
+                    "Implementation Limit: checkDigit length {} exceeds maximum layer buffer size ({})",
+                    layer_len,
+                    crate::MAX_LAYER_BUFFER_LEN
                 ),
             ));
         }

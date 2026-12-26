@@ -2,13 +2,14 @@
 
 use super::*;
 
-/// Verifies post-lowering Semantic IR structural completeness, graph correspondence,
-/// bound [`ExprId`] integrity, physical/logical type compatibility, and optimization invariants.
+/// Verifies cross-IR structural correspondence between compiled HIR and lowered SIR.
 ///
 /// Cross-checks every lowered `SemanticTerm` against the source HIR `CompiledTerm` slice
-/// to catch pool-interning mismatches, dangling handles, bit-length contradictions,
-/// invalid fixed-binary fusion steps, out-of-range choice dispatch targets, unresolved
-/// non-cyclic `GroupRef` targets, malformed `BoundExprOp` bounds, or missing capability bits.
+/// to catch pool-interning mismatches, dangling handles, codec/logical type mismatches,
+/// and statement/expression ownership inconsistencies. Pure-SIR invariants (constant-length
+/// soundness, direct `TermExprPlan` handles, `FixedBinarySequencePlan`, choice dispatch
+/// tables, `BoundExprOp` bounds, and capability coverage) are enforced unconditionally in
+/// release builds by `SemanticSchema::verify_self_invariants()` (`AUD-M02`).
 ///
 /// # Arguments
 ///

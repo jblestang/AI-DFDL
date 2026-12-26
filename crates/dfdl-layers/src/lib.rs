@@ -130,6 +130,12 @@ pub mod stl;
 
 use dfdl_core::kernel::layer::LayerRegistry;
 
+/// Maximum buffer length permitted for a single bounded layer transform (`64 MiB`, `AUD-M13`).
+///
+/// Shared across `byteSwap`, `checkDigit`, and `fixedLength` layers so oversized inputs
+/// fail consistently with `DFDLErrorKind::ImplementationLimit`.
+pub const MAX_LAYER_BUFFER_LEN: usize = 64 * 1024 * 1024;
+
 /// Registers all standard and extension layers into the given `LayerRegistry`.
 ///
 /// Populates `registry` with every production DFDL layer implemented by this

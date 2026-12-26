@@ -161,14 +161,13 @@ impl Layer for ByteSwapLayer {
         raw_bytes: &[u8],
         ctx: &mut LayerParseContext<'_>,
     ) -> DFDLResult<LayerParseInput> {
-        /// Maximum parse buffer size allowed for a single `byteSwap` layer (64 MiB, `AUD-M13`).
-        const MAX_BYTESWAP_LAYER_LEN: usize = 64 * 1024 * 1024;
-        if raw_bytes.len() > MAX_BYTESWAP_LAYER_LEN {
+        if raw_bytes.len() > crate::MAX_LAYER_BUFFER_LEN {
             return Err(DFDLError::new(
                 DFDLErrorKind::ImplementationLimit,
                 &alloc::format!(
-                    "Implementation Limit: byteSwap input length {} exceeds maximum layer buffer size ({MAX_BYTESWAP_LAYER_LEN})",
-                    raw_bytes.len()
+                    "Implementation Limit: byteSwap input length {} exceeds maximum layer buffer size ({})",
+                    raw_bytes.len(),
+                    crate::MAX_LAYER_BUFFER_LEN
                 ),
             ));
         }
@@ -242,14 +241,13 @@ impl Layer for ByteSwapLayer {
         buffer: &mut Vec<u8>,
         ctx: &mut LayerUnparseContext<'_>,
     ) -> DFDLResult<()> {
-        /// Maximum buffer size allowed for a single `byteSwap` layer (64 MiB, `AUD-M13`).
-        const MAX_BYTESWAP_LAYER_LEN: usize = 64 * 1024 * 1024;
-        if buffer.len() > MAX_BYTESWAP_LAYER_LEN {
+        if buffer.len() > crate::MAX_LAYER_BUFFER_LEN {
             return Err(DFDLError::new(
                 DFDLErrorKind::ImplementationLimit,
                 &alloc::format!(
-                    "Implementation Limit: byteSwap buffer length {} exceeds maximum layer buffer size ({MAX_BYTESWAP_LAYER_LEN})",
-                    buffer.len()
+                    "Implementation Limit: byteSwap buffer length {} exceeds maximum layer buffer size ({})",
+                    buffer.len(),
+                    crate::MAX_LAYER_BUFFER_LEN
                 ),
             ));
         }

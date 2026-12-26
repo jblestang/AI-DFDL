@@ -252,28 +252,14 @@ impl<'a> UnparserEngine<'a> {
                     )?;
                     self.writer.write_bytes(&padded_bytes)?;
                     if rem_bits > 0 {
-                        let fill = self.eff_fill_byte_value(term)? as u8;
-                        let bits_val = if self.writer.bit_order()
-                            == dfdl_core::io::BitOrder::MostSignificantBitFirst
-                        {
-                            u64::from(fill >> (8usize.saturating_sub(rem_bits)))
-                        } else {
-                            u64::from(fill & ((1u8 << rem_bits).saturating_sub(1)))
-                        };
-                        self.writer.write_bits(bits_val, rem_bits)?;
+                        let fill = self.eff_fill_byte_value(term)?;
+                        crate::framing::write_fill_padding(self.writer, fill, rem_bits)?;
                     }
                     return Ok(());
                 } else if encoded.len() == target_bytes && rem_bits > 0 {
                     self.writer.write_bytes(&encoded)?;
-                    let fill = self.eff_fill_byte_value(term)? as u8;
-                    let bits_val = if self.writer.bit_order()
-                        == dfdl_core::io::BitOrder::MostSignificantBitFirst
-                    {
-                        u64::from(fill >> (8usize.saturating_sub(rem_bits)))
-                    } else {
-                        u64::from(fill & ((1u8 << rem_bits).saturating_sub(1)))
-                    };
-                    self.writer.write_bits(bits_val, rem_bits)?;
+                    let fill = self.eff_fill_byte_value(term)?;
+                    crate::framing::write_fill_padding(self.writer, fill, rem_bits)?;
                     return Ok(());
                 }
             }
