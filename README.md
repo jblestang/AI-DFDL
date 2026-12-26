@@ -37,33 +37,34 @@ A `#![no_std]` + `alloc` Rust implementation of the [OGF DFDL 1.0 (GFD-R-P.240)]
 | `dfdl-example` | Example host integrations |
 | `dfdl-payload-generator` | Synthetic binary payload generator for testing |
 
-*(Six fuzz targets live under `fuzz/`, excluded from the default workspace.)*
+*(Nine fuzz targets live under `fuzz/`, excluded from the default workspace; host-only `fuzz_jit` is excluded from the default `scripts/fuzz.sh` core sweep.)*
 
 ## Common Commands
 
 ```bash
 # Formatting and linting
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets
+cargo clippy --locked --workspace --all-targets -- -D warnings
 
 # Verify no_std compilation of all 16 core crates
-cargo check --no-default-features \
+cargo check --locked --no-default-features \
   -p dfdl-types -p dfdl-io -p dfdl-encodings -p dfdl-xml \
   -p dfdl-regex -p dfdl-infoset -p dfdl-core -p dfdl-sir \
   -p dfdl-kernel -p dfdl-expression -p dfdl-hir -p dfdl-parser \
   -p dfdl-unparser -p dfdl-validator -p dfdl-schema -p dfdl-layers
 
 # Run tests
-cargo test --workspace -- --skip test_apache_daffodil_official_tdml_suite --skip test_dfdlschema_jpeg
-cargo test --release -p dfdl-tests --lib tests::dfdl_schemas::test_dfdlschema_jpeg -- --exact
-cargo test --release -p dfdl-tests --lib tests::tdml_core::test_apache_daffodil_official_tdml_suite -- --exact
-cargo test -p dfdl-tests --test differential_backend_parity
-cargo test -p dfdl-fallback-conformance
+cargo test --locked --workspace -- --skip test_apache_daffodil_official_tdml_suite --skip test_dfdlschema_jpeg
+cargo test --locked --release -p dfdl-tests --lib tests::dfdl_schemas::test_dfdlschema_jpeg -- --exact
+cargo test --locked --release -p dfdl-tests --lib tests::tdml_core::test_apache_daffodil_official_tdml_suite -- --exact
+cargo test --locked -p dfdl-tests --test differential_backend_parity
+cargo test --locked -p dfdl-fallback-conformance
 
 # Supply-chain checks
 cargo deny check
 cargo vet --locked
-cargo audit
+cargo audit --deny warnings
+cargo audit --deny warnings --file fuzz/Cargo.lock
 ```
 
 ## Documentation

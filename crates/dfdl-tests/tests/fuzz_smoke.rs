@@ -564,3 +564,142 @@ fn fuzz_smoke_jit_expression_and_unparser_arbitrary() {
             .unparse_document(&doc);
     }
 }
+
+/// Deterministic property-style smoke test (`AUD-M14`) exercising 500+ randomized
+/// arbitrary infoset trees (mixed `Value`/`Empty`/`Nil`/`NoValue` states, extra and
+/// missing children) plus parse→unparse→reparse invariants across binary and text schemas.
+#[test]
+fn fuzz_smoke_unparser_arbitrary_trees_and_roundtrip_properties() {
+    use dfdl_core::infoset::state::ElementState;
+    use dfdl_core::infoset::tree::{InfosetDocument, InfosetElement, InfosetNode};
+    use dfdl_core::infoset::DfdlValue;
+    use dfdl_core::types::QName;
+
+    let bin_choice_xsd = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+        xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+      <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+        <dfdl:format representation="binary" byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+          alignment="8" alignmentUnits="bits" lengthKind="explicit" lengthUnits="bytes"
+          encoding="ISO-8859-1" encodingErrorPolicy="error" fillByte="%#r00;"
+          binaryNumberRep="binary" binaryNumberCheckPolicy="lax" binaryFloatRep="ieee"
+          sequenceKind="ordered" initiatedContent="no" initiator="" terminator="" separator=""
+          floating="no" leadingSkip="0" trailingSkip="0"/>
+      </xs:appinfo></xs:annotation>
+      <xs:element name="pkt"><xs:complexType><xs:sequence>
+        <xs:element name="tag" type="xs:unsignedByte" dfdl:length="1"/>
+        <xs:choice dfdl:choiceDispatchKey="{ xs:string(./tag) }">
+          <xs:element name="i" type="xs:int" dfdl:length="4" dfdl:choiceBranchKey="1"/>
+          <xs:element name="u" type="xs:unsignedShort" dfdl:length="2" dfdl:choiceBranchKey="2"/>
+        </xs:choice>
+      </xs:sequence></xs:complexType></xs:element>
+    </xs:schema>"#;
+    let text_csv_xsd = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+        xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+      <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+        <dfdl:format representation="text" encoding="UTF-8" encodingErrorPolicy="replace"
+          byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+          alignment="1" alignmentUnits="bytes" lengthKind="delimited"
+          sequenceKind="ordered" initiatedContent="no" initiator="" terminator="" separator=""
+          textPadKind="none" textTrimKind="none" fillByte="%#r20;"
+          separatorPosition="infix" separatorSuppressionPolicy="trailingEmpty"
+          emptyValueDelimiterPolicy="both" escapeSchemeRef=""
+          floating="no" leadingSkip="0" trailingSkip="0"/>
+      </xs:appinfo></xs:annotation>
+      <xs:element name="csv"><xs:complexType><xs:sequence dfdl:separator=",">
+        <xs:element name="item" type="xs:string" nillable="true" dfdl:nilValue="NIL" minOccurs="0" maxOccurs="8" dfdl:occursCountKind="parsed"/>
+      </xs:sequence></xs:complexType></xs:element>
+    </xs:schema>"#;
+
+    let bin_schema = SchemaCompiler::compat()
+        .compile_str(bin_choice_xsd)
+        .unwrap();
+    let csv_schema = SchemaCompiler::compat().compile_str(text_csv_xsd).unwrap();
+    let mut rng = SmokePrng(0xA1DF_D401);
+
+    // 1. 500 arbitrary infoset trees unparsed without panics under bounded sink.
+    for iter in 0..500usize {
+        let is_bin = (iter & 1) == 0;
+        let schema = if is_bin { &bin_schema } else { &csv_schema };
+        let mut root = InfosetElement::complex(QName::local(if is_bin { "pkt" } else { "csv" }));
+        let count = (rng.next_u64() as usize) % 6;
+        for c in 0..count {
+            let name = if is_bin {
+                match c {
+                    0 => "tag",
+                    1 if (rng.next_u64() & 1) == 0 => "i",
+                    1 => "u",
+                    _ => "extra",
+                }
+            } else {
+                "item"
+            };
+            let state = match rng.next_u64() % 8 {
+                0 => ElementState::Nil,
+                1 => ElementState::Empty,
+                2 => ElementState::NoValue,
+                3 => ElementState::Value(DfdlValue::UnsignedByte((rng.next_u64() & 0xff) as u8)),
+                4 => ElementState::Value(DfdlValue::Int(rng.next_u64() as i32)),
+                5 => ElementState::Value(DfdlValue::Double(f64::from_bits(rng.next_u64()))),
+                6 => ElementState::Value(DfdlValue::Boolean((rng.next_u64() & 1) == 1)),
+                _ => {
+                    let len = (rng.next_u64() as usize) % 12;
+                    let raw = rng.ascii_bytes(len);
+                    let s = String::from_utf8_lossy(&raw).into_owned();
+                    ElementState::Value(DfdlValue::String(s))
+                }
+            };
+            let mut el = InfosetElement::simple(QName::local(name), state);
+            if matches!(el.state, ElementState::Nil) {
+                el.nil_attribute = Some(true);
+            }
+            root.children.push(InfosetNode::Element(el));
+        }
+        let doc = InfosetDocument::with_root(root);
+        let mut w = BitWriter::new(
+            VecByteSink::with_max_bytes(4096),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        let _ = UnparserEngine::new(schema, &mut w)
+            .with_limits(ResourceLimits::default())
+            .unparse_document(&doc);
+    }
+
+    // 2. Round-trip property check: any valid binary choice payload satisfies
+    //    parse -> unparse -> byte-identical output and identical re-parsed infoset.
+    for _ in 0..200 {
+        let len = if (rng.next_u64() & 1) == 0 { 5 } else { 3 };
+        let mut bytes = rng.fill_bytes(len);
+        if let Some(tag) = bytes.first_mut() {
+            *tag = if len == 5 { 1 } else { 2 };
+        }
+        let mut r1 = BitReader::new(
+            SliceByteSource::new(&bytes),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        let doc1 = ParserEngine::new(&bin_schema, &mut r1)
+            .parse_document()
+            .unwrap();
+        let mut w = BitWriter::new(
+            VecByteSink::with_max_bytes(64),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        UnparserEngine::new(&bin_schema, &mut w)
+            .unparse_document(&doc1)
+            .unwrap();
+        w.flush().unwrap();
+        let out = w.into_sink().into_vec();
+        assert_eq!(out, bytes);
+        let mut r2 = BitReader::new(
+            SliceByteSource::new(&out),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        let doc2 = ParserEngine::new(&bin_schema, &mut r2)
+            .parse_document()
+            .unwrap();
+        assert_eq!(doc1, doc2);
+    }
+}

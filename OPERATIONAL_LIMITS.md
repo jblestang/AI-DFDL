@@ -53,6 +53,8 @@ All runtime limits are enforced inclusively (`value <= limit` allowed; `limit + 
 | `regex-syntax` property lookup | `64`-byte ASCII allowlist, `72`-byte snippet cap, `ParserBuilder::nest_limit(4)` | `crates/dfdl-regex/src/unicode.rs` |
 | `jiff` timezone database | Bundled rearguard TZDB only (`jiff/std` disabled); `64`-byte ASCII allowlist; zero host `TZ`/`TZDIR`/`/usr/share/zoneinfo` FS reads | `crates/dfdl-kernel/Cargo.toml`, `crates/dfdl-kernel/src/shared/calendar/tz.rs` |
 | `miniz_oxide` gzip / raw DEFLATE | `MAX_GZIP_DECOMPRESSED_BYTES = 64 MiB` (inflate & upfront deflate/gzip input cap), heap-boxed `CompressorOxide`, `try_reserve_exact`, zero-progress stall guard | `crates/dfdl-layers/src/gzip.rs` |
+| Bounded layers (`byteSwap`, `checkDigit`, `fixedLength`) | `MAX_LAYER_BUFFER_LEN = 64 MiB` (`ImplementationLimit` raised on oversized parse/unparse windows) | `crates/dfdl-layers/src/lib.rs` |
+| `file:` blob URI validation (`std`) | Percent-decodes `%XX` sequences and strips `file://localhost` / `file://` / `file:` before checking readability via `std::fs::File::open` | `crates/dfdl-unparser/src/element/validation.rs` |
 | Pattern assertion lookahead | `MAX_PEEK = 65_536` chars (`ImplementationLimit` raised when match hits truncation boundary) | `crates/dfdl-parser/src/element/checks/asserts.rs` |
 | `dfdl:lengthPattern` lookahead | `1 MiB` buffer window (`ImplementationLimit` raised on truncated full-buffer match) | `crates/dfdl-parser/src/element/checks/length.rs` |
 | `dfdl-schema` compile-time graph caps | `MAX_COMPILE_SCHEMA_TERMS = 100_000`, `MAX_COMPILE_GRAPH_DEPTH = 256`, `MAX_COMPILE_FIXED_POINT_ITERS = 1_024`, `MAX_COMPILE_PROPERTY_BINDINGS = 16_384` | `crates/dfdl-types/src/limits.rs` |

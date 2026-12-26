@@ -54,6 +54,7 @@ use dfdl_sir::SemanticSchema;
 ///
 /// Aggregates errors from the underlying DFDL engine, network capture parser, standard I/O,
 /// and high-level validation checks into a single `std::error::Error` type.
+#[non_exhaustive]
 #[derive(Debug)]
 pub enum ExampleError {
     /// DFDL schema compilation, expression evaluation, or binary/text parsing error (`DFDLError`).

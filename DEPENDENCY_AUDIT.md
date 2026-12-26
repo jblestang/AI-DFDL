@@ -6,19 +6,19 @@ To support `#![no_std]` + `alloc` targets, predictable allocation behavior, and 
 
 ## 2. Verification Tooling & `cargo vet` Criteria
 
-| Check | Command | Current Status (2026-12-22) |
+| Check | Command | Current Status (2026-12-26) |
 | :--- | :--- | :--- |
-| Supply-chain vetting | `cargo vet check --locked` | **PASS** (`29 fully audited, 82 exempted`) |
-| RustSec advisories | `cargo audit --deny warnings` | **PASS** (0 vulnerabilities across 134 workspace + third-party crates; 1,683 advisories loaded) |
-| Licenses / bans / sources | `cargo deny check licenses bans sources` | **PASS** (`bans ok, licenses ok, sources ok`) |
-| `cargo-deny` advisories | `cargo deny check` | **PASS** (`advisories ok, bans ok, licenses ok, sources ok`; verified 2026-12-22) |
+| Supply-chain vetting | `cargo vet --locked` | **PASS** (`29 fully audited, 82 exempted`; all 16 core crates covered by `[policy.*]`) |
+| RustSec advisories (workspace) | `cargo audit --deny warnings` | **PASS** (0 vulnerabilities across 134 workspace + third-party crates; 1,691 advisories loaded) |
+| RustSec advisories (fuzz) | `cargo audit --deny warnings --file fuzz/Cargo.lock` | **PASS** (0 vulnerabilities across 141 fuzz + third-party crates; 1,691 advisories loaded) |
+| Licenses / bans / sources | `cargo deny check` | **PASS** (`advisories ok, bans ok, licenses ok, sources ok`) |
 
 ### Custom `cargo vet` Criteria (`supply-chain/audits.toml` & `supply-chain/config.toml`)
 - **`security-reviewed`**: Clean `build.rs` and proc-macro behavior, no known RustSec advisories, `unsafe` blocks reviewed or `#![forbid(unsafe_code)]`, and untrusted-input DoS / memory-safety boundaries assessed.
 - **`panic-free`**: Free of reachable panics in non-test production runtime code under AI-DFDL's active features (no unguarded `.unwrap()`, `.expect()`, `panic!()`, `todo!()`, `unimplemented!()`, `unreachable!()`, unchecked indexing/slicing, or unbounded recursion on untrusted inputs).
 - **Per-crate `[policy.*]` enforcement**:
-  - `dfdl-core`, `dfdl-kernel`, `dfdl-layers`, `dfdl-parser`, `dfdl-regex`, `dfdl-sir`, `dfdl-xml`: require `["safe-to-deploy", "security-reviewed", "panic-free"]` (`dfdl-core` and `dfdl-sir`'s `pest_derive` edge scoped to `["safe-to-run", "security-reviewed"]`).
-  - `dfdl-jit`: requires `["safe-to-deploy", "security-reviewed"]` (host-only Cranelift is excluded from `panic-free`).
+  - All 16 core `#![no_std]` crates (`dfdl-core`, `dfdl-encodings`, `dfdl-expression`, `dfdl-hir`, `dfdl-infoset`, `dfdl-io`, `dfdl-kernel`, `dfdl-layers`, `dfdl-parser`, `dfdl-regex`, `dfdl-schema`, `dfdl-sir`, `dfdl-types`, `dfdl-unparser`, `dfdl-validator`, `dfdl-xml`): require `["safe-to-deploy", "security-reviewed", "panic-free"]` (`pest_derive` edge scoped to `["safe-to-run", "security-reviewed"]` on `dfdl-core`, `dfdl-expression`, `dfdl-hir`, `dfdl-schema`, and `dfdl-sir`).
+  - `dfdl-jit`: requires `["safe-to-deploy", "security-reviewed"]` (host-only Cranelift is excluded from `panic-free` and out of core audit scope).
 
 > **Note**: Audit criteria are only assigned when source code was actually read and verified. Remaining third-party crates carry annotated `[[exemptions.*]]` in `supply-chain/config.toml` recording exact non-test scan metrics and why they remain open.
 

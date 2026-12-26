@@ -153,6 +153,7 @@ pub(crate) struct AnnotationParseTargets<'a> {
 ///
 /// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/) (§4.3 constraining facets)
 /// - [DFDL 1.0 §5.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570058)
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub enum InvalidRestrictionPolicy {
     /// Allow invalid restrictions during compilation and evaluate them during infoset validation.

@@ -53,15 +53,15 @@ Currently targeted initial release profile: **Extended Profile** with bare-metal
 - `xs:dateTime` / `xs:time` fractional seconds preserve full sub-millisecond precision (up to 9 digits) by default per GFD.240 §13.11 / XSD 1.0; opt-in millisecond truncation for JVM `XMLGregorianCalendar` / Apache Daffodil compatibility is controlled by the `truncate_datetime_to_millis` engine tunable (`truncateDateTimeToMillis` in TDML).
 - Extending DFDL §20 segmented `DataOutputStream` unparser suspensions (`crates/dfdl-unparser/src/suspensions.rs`) beyond forward/chained `outputValueCalc` sequences (e.g., deferred cross-choice/alignment suspensions).
 - Arbitrary-precision `xs:integer` / `xs:nonNegativeInteger` >64-bit parsing and infoset representation are **implemented** (`DfdlSimpleType::Decimal` + `DfdlValue::Decimal(String)` with `fraction_digits = 0`, verified for 128-bit binary and 30-digit text values).
-- Packed decimal / BCD / IBM 390 zoned decimal formats **are implemented** (`crates/dfdl-parser/src/numbers/mod.rs`, `crates/dfdl-parser/src/calendar/`, `crates/dfdl-unparser/src/element/`) alongside standalone DFDL §19 regular expressions (`crates/dfdl-regex` with `StartPrefilter` + reusable `RegexScratch`), `Arc`-interned `QName` / `ResolvedProperties`, memoized content-length measurement, a 64-bit `BitReader` shift-register accumulator, `crates/dfdl-tests/tests/escape_scheme_conformance.rs` (23 tests covering skipped `escapeScheme.tdml`), `crates/dfdl-tests/tests/differential_backend_parity.rs` (27 schemas, 950 vectors across `ParserEngine`, `DirectArenaParser`, `PortableValidator`, `JitDecoder`/`JitEncoder`, `UnparserEngine`, and `unparse_arena`), and `fuzz/` (6 libFuzzer targets incl. `fuzz_differential_parity`) + `crates/dfdl-tests/tests/fuzz_smoke.rs` (7 tests).
+- Packed decimal / BCD / IBM 390 zoned decimal formats **are implemented** (`crates/dfdl-parser/src/numbers/mod.rs`, `crates/dfdl-parser/src/calendar/`, `crates/dfdl-unparser/src/element/`) alongside standalone DFDL §19 regular expressions (`crates/dfdl-regex` with `StartPrefilter` + reusable `RegexScratch`), `Arc`-interned `QName` / `ResolvedProperties`, memoized content-length measurement, a 64-bit `BitReader` shift-register accumulator, `crates/dfdl-tests/tests/escape_scheme_conformance.rs` (23 tests covering skipped `escapeScheme.tdml`), `crates/dfdl-tests/tests/differential_backend_parity.rs` (27 schemas, 950 vectors across `ParserEngine`, `DirectArenaParser`, `PortableValidator`, `JitDecoder`/`JitEncoder`, `UnparserEngine`, and `unparse_arena`), `audit_gate1_regressions.rs`–`audit_gate4_regressions.rs`, and `fuzz/` (9 libFuzzer targets incl. `fuzz_differential_parity`, `fuzz_expression`, `fuzz_unparser_arbitrary`, and host-only `fuzz_jit`) + `crates/dfdl-tests/tests/fuzz_smoke.rs`.
 
 ## 6. Apache Daffodil Official TDML Test Suite & Coverage Baseline
 
-Test Execution Benchmark across discovered official Apache Daffodil TDML test cases (`dfdl-tests::tests::tdml_core::test_apache_daffodil_official_tdml_suite`, 188 suites executed across 190 discovered files, 2 known malformed XML files skipped):
+Test Execution Benchmark across discovered official Apache Daffodil TDML test cases (`dfdl-tests::tests::tdml_core::test_apache_daffodil_official_tdml_suite`, 190 suites executed across 192 discovered files, 2 known malformed XML files skipped):
 
-- **Total Test Cases Evaluated**: 4,687
-- **Passing (strict)**: 4,607 (98.3%)
-- **XFailed (cataloged upstream defects / JVM SPI / ICU4J millisecond fixtures / §12.3.4, §12.3.7 & §13.11 updates)**: 80 (1.7%)
+- **Total Test Cases Evaluated**: 4,689
+- **Passing (strict)**: 4,608 (98.3%)
+- **XFailed (cataloged upstream defects / JVM SPI / ICU4J millisecond fixtures / §12.3.4, §12.3.7 & §13.11 updates)**: 81 (1.7%)
 - **Failing**: 0 (0.0%)
 - **Schema Compilation Rejections**: 0
 - **Parse / Unparse / Infoset Verification Failures**: 0

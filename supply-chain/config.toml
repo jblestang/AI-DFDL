@@ -17,6 +17,23 @@ url = "https://raw.githubusercontent.com/mozilla/supply-chain/main/audits.toml"
 criteria = ["safe-to-deploy", "security-reviewed", "panic-free"]
 dependency-criteria = { pest_derive = ["safe-to-run", "security-reviewed"] }
 
+[policy.dfdl-encodings]
+criteria = ["safe-to-deploy", "security-reviewed", "panic-free"]
+
+[policy.dfdl-expression]
+criteria = ["safe-to-deploy", "security-reviewed", "panic-free"]
+dependency-criteria = { pest_derive = ["safe-to-run", "security-reviewed"] }
+
+[policy.dfdl-hir]
+criteria = ["safe-to-deploy", "security-reviewed", "panic-free"]
+dependency-criteria = { pest_derive = ["safe-to-run", "security-reviewed"] }
+
+[policy.dfdl-infoset]
+criteria = ["safe-to-deploy", "security-reviewed", "panic-free"]
+
+[policy.dfdl-io]
+criteria = ["safe-to-deploy", "security-reviewed", "panic-free"]
+
 [policy.dfdl-jit]
 criteria = ["safe-to-deploy", "security-reviewed"]
 
@@ -32,9 +49,22 @@ criteria = ["safe-to-deploy", "security-reviewed", "panic-free"]
 [policy.dfdl-regex]
 criteria = ["safe-to-deploy", "security-reviewed", "panic-free"]
 
+[policy.dfdl-schema]
+criteria = ["safe-to-deploy", "security-reviewed", "panic-free"]
+dependency-criteria = { pest_derive = ["safe-to-run", "security-reviewed"] }
+
 [policy.dfdl-sir]
 criteria = ["safe-to-deploy", "security-reviewed", "panic-free"]
 dependency-criteria = { pest_derive = ["safe-to-run", "security-reviewed"] }
+
+[policy.dfdl-types]
+criteria = ["safe-to-deploy", "security-reviewed", "panic-free"]
+
+[policy.dfdl-unparser]
+criteria = ["safe-to-deploy", "security-reviewed", "panic-free"]
+
+[policy.dfdl-validator]
+criteria = ["safe-to-deploy", "security-reviewed", "panic-free"]
 
 [policy.dfdl-xml]
 criteria = ["safe-to-deploy", "security-reviewed", "panic-free"]
