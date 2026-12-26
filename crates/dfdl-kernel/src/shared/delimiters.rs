@@ -27,6 +27,24 @@ pub fn strip_prefix_ignore_case<'s>(s: &'s str, prefix: &str) -> Option<&'s str>
     s.get(consumed_len..)
 }
 
+/// Matches a complete in-memory string `s` against a single DFDL string literal `pattern`,
+/// propagating malformed DFDL entity syntax as `DFDLError` (`SF-09`).
+pub fn try_match_dfdl_string_literal(
+    pattern: &str,
+    s: &str,
+    ignore_case: bool,
+) -> dfdl_types::error::DFDLResult<bool> {
+    if !pattern.contains('%') {
+        return Ok(if ignore_case {
+            eq_unicode_ignore_case(s, pattern)
+        } else {
+            s == pattern
+        });
+    }
+    let tokens = parse_single_delim_tokens(pattern)?;
+    Ok(match_delim_tokens_against_str(&tokens, s, ignore_case))
+}
+
 /// Matches a complete in-memory string `s` against a single DFDL string literal `pattern`.
 pub fn match_dfdl_string_literal(pattern: &str, s: &str, ignore_case: bool) -> bool {
     if !pattern.contains('%') {
@@ -74,6 +92,30 @@ pub fn match_dfdl_string_literal_list(pattern_list: &str, s: &str, ignore_case: 
 /// Matches a parsed slice of `DelimToken` values against the entirety of an in-memory string `s`.
 pub fn match_delim_tokens_against_str(tokens: &[DelimToken], s: &str, ignore_case: bool) -> bool {
     match_delim_tokens_prefix_str(tokens, s, ignore_case, true, None).is_some()
+}
+
+/// Fallible variant of [`match_delim_prefix_str_with_encoding`] propagating invalid DFDL entity
+/// syntax instead of silently skipping malformed alternatives (`SF-09`).
+pub fn try_match_delim_prefix_str_with_encoding(
+    delim: &str,
+    s: &str,
+    ignore_case: bool,
+    encoding: Option<&dfdl_core::encoding::EncodingKind>,
+) -> dfdl_types::error::DFDLResult<Option<usize>> {
+    if delim.is_empty() {
+        return Ok(None);
+    }
+    let alts = split_delimiter_alternatives(delim);
+    let mut best: Option<usize> = None;
+    for alt in &alts {
+        let tokens = parse_single_delim_tokens(alt)?;
+        if let Some(len) = match_delim_tokens_prefix_str(&tokens, s, ignore_case, false, encoding) {
+            if best.is_none_or(|b| len > b) {
+                best = Some(len);
+            }
+        }
+    }
+    Ok(best)
 }
 
 /// Matches a DFDL delimiter specification at the start of `s`, optionally resolving `%#rXX;` raw
@@ -516,6 +558,25 @@ fn tokens_start_with_char(
         }
     }
     false
+}
+
+/// Fallible variant of [`delim_starts_with_char`] propagating invalid DFDL entity syntax (`SF-09`).
+pub fn try_delim_starts_with_char(
+    delim: &str,
+    ch: char,
+    ignore_case: bool,
+    encoding: &dfdl_core::encoding::EncodingKind,
+) -> dfdl_types::error::DFDLResult<bool> {
+    for alt in split_delimiter_alternatives(delim) {
+        if alt.is_empty() || alt == "%ES;" {
+            continue;
+        }
+        let tokens = parse_single_delim_tokens(&alt)?;
+        if tokens_start_with_char(&tokens, ch, ignore_case, encoding) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Returns `true` if any non-empty alternative of DFDL delimiter `delim` can begin with `ch`.

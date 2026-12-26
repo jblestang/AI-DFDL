@@ -339,7 +339,7 @@ pub(super) struct SequenceTailCaptureSpec<'a, 'b> {
 /// at the current suspension replay pass.
 pub(super) struct SegmentEvalEnv<'a> {
     /// Active delimiter stack threaded in and out of the isolated sub-engine.
-    pub shared_delims: &'a mut Vec<(alloc::string::String, bool, bool)>,
+    pub shared_delims: &'a mut Vec<crate::ActiveDelimiter>,
     /// Variable map reflecting all assignments committed prior to this segment.
     pub active_vmap: Option<&'a dfdl_core::expr::variables::VariableMap>,
     /// Converged `dfdl:outputValueCalc` values keyed by canonical infoset path.

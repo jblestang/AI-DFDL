@@ -844,7 +844,25 @@ impl<'a> UnparserEngine<'a> {
 ///
 /// - [DFDL 1.0 §13.12](https://daffodil.apache.org/docs/dfdl/#_Toc62570176) (Properties for Calendar Values)
 /// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/) (Lexical representations of `dateTime`, `date`, `time`)
+#[cfg(test)]
+pub(crate) fn implicit_calendar_string(
+    s_val: &str,
+    val: &DfdlValue,
+    cal_opt: Option<&CalendarPlan>,
+) -> DFDLResult<String> {
+    implicit_calendar_string_impl(s_val, val, cal_opt)
+}
+
+#[cfg(not(test))]
 pub(super) fn implicit_calendar_string(
+    s_val: &str,
+    val: &DfdlValue,
+    cal_opt: Option<&CalendarPlan>,
+) -> DFDLResult<String> {
+    implicit_calendar_string_impl(s_val, val, cal_opt)
+}
+
+fn implicit_calendar_string_impl(
     s_val: &str,
     val: &DfdlValue,
     cal_opt: Option<&CalendarPlan>,
@@ -855,7 +873,13 @@ pub(super) fn implicit_calendar_string(
     if let Some(tz) = tz_str {
         dfdl_kernel::shared::calendar::validate_calendar_time_zone(tz)?;
     }
-    // Extract `(year, month, day)` for DST offset lookup; `Time`-only values use a fallback date.
+    // Extract `(year, month, day)` for DST offset lookup; `Time`-only values use a neutral date.
+    let invalid_cal = |msg: &str| {
+        DFDLError::unparse(
+            dfdl_core::UnparseKind::InvalidCalendarValue,
+            &alloc::format!("Unparse Error: Invalid calendar value '{}': {}", s_val, msg),
+        )
+    };
     let has_date = matches!(val, DfdlValue::Date(_) | DfdlValue::DateTime(_));
     let (y_dst, m_dst, d_dst) = if has_date {
         // Split off any `T...` time portion to isolate the `[-]YYYY-MM-DD[TZ]` date prefix.
@@ -866,46 +890,71 @@ pub(super) fn implicit_calendar_string(
             None => (false, date_part),
         };
         let mut it = abs_d.split('-');
-        match (it.next(), it.next(), it.next()) {
-            (Some(ys), Some(ms), Some(ds)) => {
-                // Parse year magnitude and reapply negative sign if the date was BCE/negative.
-                let raw_y = ys.parse::<i64>().unwrap_or(2020);
-                let y = if is_neg {
-                    raw_y.checked_neg().unwrap_or(2020)
-                } else {
-                    raw_y
-                };
-                // Parse 1-based month (`1..=12`).
-                let m = ms.parse::<usize>().unwrap_or(1);
-                // Strip any trailing `Z` or `±HH:MM` timezone suffix attached directly to the day field.
-                let d_no_z = ds.strip_suffix('Z').unwrap_or(ds);
-                let d_clean = d_no_z
-                    .split_once('+')
-                    .or_else(|| d_no_z.split_once('-'))
-                    .map_or(d_no_z, |(dp, _)| dp);
-                let d = d_clean.parse::<i64>().unwrap_or(1);
-                (y, m, d)
-            }
-            // Malformed date strings fall back to a safe neutral Gregorian date `(2020, 1, 1)`.
-            _ => (2020, 1, 1),
+        let (Some(ys), Some(ms), Some(ds)) = (it.next(), it.next(), it.next()) else {
+            return Err(invalid_cal("expected ISO date YYYY-MM-DD"));
+        };
+        let raw_y = ys
+            .parse::<i64>()
+            .map_err(|_| invalid_cal("invalid year component"))?;
+        if raw_y == 0 {
+            return Err(invalid_cal("year 0 is invalid in XML Schema dates"));
         }
+        let y = if is_neg {
+            raw_y
+                .checked_neg()
+                .ok_or_else(|| invalid_cal("year overflow"))?
+        } else {
+            raw_y
+        };
+        let m = ms
+            .parse::<usize>()
+            .map_err(|_| invalid_cal("invalid month component"))?;
+        if !(1..=12).contains(&m) {
+            return Err(invalid_cal("month out of range 1..=12"));
+        }
+        // Strip any trailing `Z` or `±HH:MM` timezone suffix attached directly to the day field.
+        let d_no_z = ds.strip_suffix('Z').unwrap_or(ds);
+        let d_clean = d_no_z
+            .split_once('+')
+            .or_else(|| d_no_z.split_once('-'))
+            .map_or(d_no_z, |(dp, _)| dp);
+        let d = d_clean
+            .parse::<i64>()
+            .map_err(|_| invalid_cal("invalid day component"))?;
+        if !(1..=31).contains(&d) {
+            return Err(invalid_cal("day out of range 1..=31"));
+        }
+        (y, m, d)
     } else {
+        // Synthetic neutral date used solely for `xs:time` timezone lookup (`SF-12`).
         (2020, 1, 1)
     };
-    // Extract `(hour, minute, second)` from `DateTime` for exact DST transition comparison;
-    // `Date`-only values default to noon (`12:00:00`) so midnight DST edges do not skew the date's offset.
+    // Extract `(hour, minute, second)` from `DateTime` strictly; `Date`/`Time`-only values
+    // use noon `(12, 0, 0)` only when no dateTime time component applies (`SF-12`).
     let (h_dst, min_dst, sec_dst) = if matches!(val, DfdlValue::DateTime(_)) {
-        if let Some((_, t)) = s_val.split_once('T') {
-            // Slice fixed-width `HH`, `MM`, `SS` positions from the ISO time suffix (`HH:MM:SS...`).
-            // Falls back to `12:00:00` if any slice is out of bounds or non-numeric.
-            (
-                t.get(..2).and_then(|s| s.parse::<u32>().ok()).unwrap_or(12),
-                t.get(3..5).and_then(|s| s.parse::<u32>().ok()).unwrap_or(0),
-                t.get(6..8).and_then(|s| s.parse::<u32>().ok()).unwrap_or(0),
-            )
-        } else {
-            (12, 0, 0)
+        let Some((_, t)) = s_val.split_once('T') else {
+            return Err(invalid_cal("expected 'T' separator in xs:dateTime"));
+        };
+        if t.len() < 8 || t.as_bytes().get(2) != Some(&b':') || t.as_bytes().get(5) != Some(&b':') {
+            return Err(invalid_cal("expected ISO time HH:MM:SS in xs:dateTime"));
         }
+        let h = t
+            .get(..2)
+            .and_then(|s| s.parse::<u32>().ok())
+            .ok_or_else(|| invalid_cal("invalid hour component"))?;
+        let min = t
+            .get(3..5)
+            .and_then(|s| s.parse::<u32>().ok())
+            .ok_or_else(|| invalid_cal("invalid minute component"))?;
+        let sec = t
+            .get(6..8)
+            .and_then(|s| s.parse::<u32>().ok())
+            .ok_or_else(|| invalid_cal("invalid second component"))?;
+        let valid_midnight = h == 24 && min == 0 && sec == 0;
+        if !valid_midnight && (h > 23 || min > 59 || sec > 59) {
+            return Err(invalid_cal("time component out of range"));
+        }
+        (h, min, sec)
     } else {
         (12, 0, 0)
     };

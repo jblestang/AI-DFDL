@@ -164,10 +164,14 @@ fn test_escape_scheme_unparsing() {
         ByteOrder::BigEndian,
     );
     let mut unparser = UnparserEngine::new(&schema, &mut writer);
-    // Push an active delimiter tuple `(delimiter, is_initiator, is_terminator)` representing ",".
+    // Push an active delimiter entry representing ",".
     unparser
         .active_delimiters
-        .push((alloc::string::String::from(","), false, false));
+        .push(crate::ActiveDelimiter::Resolved {
+            text: alloc::string::String::from(","),
+            ignore_case: false,
+            is_dynamic: false,
+        });
 
     // Act & Assert 1: EscapeCharacter scheme with '/' as both escapeCharacter and escapeEscapeCharacter.
     // In this mode, '/' escapes delimiters and also escapes literal '/' occurrences.
@@ -2662,4 +2666,127 @@ fn test_wave_pu1_unparse_msbf_fill_endian_signed_bounds_and_validation() {
     // Property resolution succeeds lazily, then `fill_byte_value` rejects unrepresentable fillByte.
     let p_fill = ps_fill.to_resolved_properties(None).unwrap();
     assert!(crate::framing::fill_byte_value(&p_fill).is_err());
+}
+
+/// Regression tests for Category C silent-fallback remediations (`SF-09`, `SF-12`, `SF-14`).
+#[test]
+fn test_category_c_no_silent_delimiter_calendar_or_pattern_fallbacks() {
+    use dfdl_core::encoding::EncodingKind;
+    use dfdl_core::error::DFDLErrorKind;
+    use dfdl_core::infoset::DfdlValue;
+    use dfdl_sir::common::CompiledDelimiter;
+
+    // SF-09: malformed delimiter entities fail compilation and matching instead of skipping.
+    assert!(CompiledDelimiter::try_compile("%NO_SUCH_ENTITY;", &EncodingKind::Utf8).is_err());
+    assert!(dfdl_kernel::shared::delimiters::try_match_dfdl_string_literal(
+        "%NO_SUCH_ENTITY;",
+        "x",
+        false
+    )
+    .is_err());
+    assert!(dfdl_kernel::shared::delimiters::try_delim_starts_with_char(
+        "%NO_SUCH_ENTITY;",
+        'x',
+        false,
+        &EncodingKind::Utf8
+    )
+    .is_err());
+
+    // SF-12: malformed ISO date / dateTime values error instead of substituting `(2020, 1, 1)` / `(12, 0, 0)`.
+    let bad_date = DfdlValue::Date(alloc::string::String::from("not-a-date").into());
+    assert_eq!(
+        crate::element::text::implicit_calendar_string("not-a-date", &bad_date, None)
+            .unwrap_err()
+            .kind,
+        DFDLErrorKind::Unparse
+    );
+    let bad_dt = DfdlValue::DateTime(alloc::string::String::from("2024-05-01").into());
+    assert_eq!(
+        crate::element::text::implicit_calendar_string("2024-05-01", &bad_dt, None)
+            .unwrap_err()
+            .kind,
+        DFDLErrorKind::Unparse
+    );
+    // Valid `xs:time` still succeeds without a date component.
+    let good_time = DfdlValue::Time(alloc::string::String::from("08:15:30Z").into());
+    assert!(crate::element::text::implicit_calendar_string("08:15:30Z", &good_time, None).is_ok());
+
+    // SF-12: `ActiveDelimiter::Deferred` suspends escape-scheme child emission.
+    use dfdl_core::types::QName;
+    use dfdl_hir::ir::{CompiledElement, CompiledType};
+    use dfdl_sir::common::{CompiledEscapeScheme, EscapeCharacterPolicy};
+
+    let mut b = SchemaBuilder::new();
+    let e_id = b
+        .add_term(
+            QName::local("e"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("e"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+        )
+        .unwrap();
+    b.set_root(e_id);
+    let sch = b.build_semantic().unwrap();
+    let mut writer = BitWriter::new(
+        VecByteSink::new(),
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    let mut unparser = UnparserEngine::new(&sch, &mut writer);
+    unparser
+        .active_delimiters
+        .push(crate::ActiveDelimiter::Deferred {
+            prop_name: "terminator",
+        });
+    let scheme = CompiledEscapeScheme {
+        escape_kind: EscapeKind::EscapeCharacter,
+        escape_character: Some(alloc::string::String::from("/")),
+        escape_escape_character: Some(alloc::string::String::from("/")),
+        escape_block_start: None,
+        escape_block_end: None,
+        extra_escaped_characters: alloc::vec![],
+        escape_character_policy: EscapeCharacterPolicy::All,
+        generate_escape_block: GenerateEscapeBlock::WhenNeeded,
+        escape_character_ast: None,
+        escape_escape_character_ast: None,
+    };
+    let esc_err = unparser
+        .apply_escape_scheme_with_delims("a,b", &scheme, true, Some(&EncodingKind::Utf8))
+        .unwrap_err();
+    assert!(esc_err.is_suspension_retryable());
+
+    // SF-14: `try_resolve_compiled_pattern` rejects malformed raw number patterns (unclosed quote).
+    assert!(dfdl_kernel::shared::numbers::try_resolve_compiled_pattern(
+        Some("0'unclosed"),
+        None
+    )
+    .is_err());
+
+    // SF-14: `dfdlx:currentPosition` validates unit before stream check and rejects >1 args.
+    let root_path = dfdl_core::types::InfosetPath::parse("/r");
+    let ctx = dfdl_expression::ExprContext::new(None, &root_path, &[]);
+    assert_eq!(
+        dfdl_expression::eval_expr(
+            &dfdl_core::expr::parse_expr("dfdlx:currentPosition('bad')").unwrap(),
+            &mut dfdl_expression::ExprContext::new(None, &root_path, &[])
+        )
+        .unwrap_err()
+        .kind,
+        DFDLErrorKind::SchemaDefinition
+    );
+    assert_eq!(
+        dfdl_expression::eval_expr(
+            &dfdl_core::expr::parse_expr("dfdlx:currentPosition('bytes')").unwrap(),
+            &mut dfdl_expression::ExprContext::new(None, &root_path, &[])
+        )
+        .unwrap_err()
+        .kind,
+        DFDLErrorKind::SchemaDefinition
+    );
+    let _ = ctx;
 }

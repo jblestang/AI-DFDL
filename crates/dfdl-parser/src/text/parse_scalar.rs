@@ -118,7 +118,7 @@ use super::super::numbers::{
     convert_big_radix_to_dec, normalize_text_number_with_compiled, parse_flexible_float_with_props,
     parse_lax_decimal_int_i64_with_exp, parse_lax_decimal_uint_u64_with_exp,
     parse_strict_float_with_compiled, parse_strict_int_i64_with_compiled,
-    parse_strict_uint_u64_with_compiled, resolve_compiled_pattern,
+    parse_strict_uint_u64_with_compiled,
     resolve_pattern_affixes_and_sign_compiled, NormalizeTextNumberOpts, ParsedFloat,
     StrictFloatOptions, StrictIntParseOpts,
 };
@@ -1704,7 +1704,7 @@ impl<'a> ParserEngine<'a> {
             }
             PhysicalCodecPlan::TextHexBinary { .. } => {
                 // Decode hex text using raw bytes rather than `val_str` so binary fallback remains exact.
-                Ok(self.decode_text_hex_binary(term, payload.bytes))
+                self.decode_text_hex_binary(term, payload.bytes)
             }
             PhysicalCodecPlan::TextBoolean { .. } => {
                 // Match `val_str` against decoded `textBooleanTrueRep` / `textBooleanFalseRep` token lists.
@@ -1774,38 +1774,41 @@ impl<'a> ParserEngine<'a> {
     /// # Normative References
     ///
     /// * [DFDL 1.0 §13.12](https://daffodil.apache.org/docs/dfdl/#_Toc62570176) (`xs:hexBinary` representation)
-    fn decode_text_hex_binary(&self, term: &SemanticTerm, bytes: Vec<u8>) -> DfdlValue {
-        // First attempt to interpret the extracted bytes as text under the term's encoding
-        // (e.g., ASCII/EBCDIC hex representation such as `"0A1F"`).
-        if let Ok(s) =
-            dfdl_core::encoding::decode_text_bytes(&bytes, self.eff_encoding_ref_sir(term))
-        {
-            let trimmed = s.trim();
-            // Only interpret as ASCII hex digits when non-empty, even-length, and purely hex
-            // so arbitrary binary data or malformed strings fall back to raw octets.
-            if !trimmed.is_empty()
-                && trimmed.len().checked_rem(2) == Some(0)
-                && trimmed.chars().all(|c| c.is_ascii_hexdigit())
-            {
-                let mut parsed_bytes =
-                    Vec::with_capacity(trimmed.len().checked_div(2).unwrap_or(0));
-                let b_arr = trimmed.as_bytes();
-                // Pack each pair of ASCII hex nibbles (high nibble first) into one byte
-                // using checked `.get()` and `saturating_add` to avoid unchecked indexing.
-                for i in (0..b_arr.len()).step_by(2) {
-                    if let (Some(&b1), Some(&b2)) = (b_arr.get(i), b_arr.get(i.saturating_add(1))) {
-                        if let (Some(h1), Some(h2)) =
-                            ((b1 as char).to_digit(16), (b2 as char).to_digit(16))
-                        {
-                            parsed_bytes.push(((h1 << 4) | h2) as u8);
-                        }
-                    }
-                }
-                return DfdlValue::HexBinary(parsed_bytes);
-            }
+    fn decode_text_hex_binary(&self, term: &SemanticTerm, bytes: Vec<u8>) -> DFDLResult<DfdlValue> {
+        let s = dfdl_core::encoding::decode_text_bytes(&bytes, self.eff_encoding_ref_sir(term))?;
+        let trimmed = s.trim();
+        if trimmed.is_empty() {
+            return Ok(DfdlValue::HexBinary(Vec::new()));
         }
-        // Fallback: preserve the raw wire bytes as opaque octets.
-        DfdlValue::HexBinary(bytes)
+        if trimmed.len().checked_rem(2) != Some(0)
+            || !trimmed.chars().all(|c| c.is_ascii_hexdigit())
+        {
+            return Err(DFDLError::parse(
+                dfdl_core::ParseKind::ConversionFailed,
+                &alloc::format!(
+                    "Parse Error: Invalid xs:hexBinary text value '{}' (expected even number of hex digits)",
+                    trimmed
+                ),
+            ));
+        }
+        let mut parsed_bytes = Vec::with_capacity(trimmed.len() / 2);
+        let b_arr = trimmed.as_bytes();
+        for i in (0..b_arr.len()).step_by(2) {
+            let (Some(&b1), Some(&b2)) = (b_arr.get(i), b_arr.get(i.saturating_add(1))) else {
+                return Err(DFDLError::parse_static(
+                    dfdl_core::ParseKind::ConversionFailed,
+                    "Parse Error: Truncated hex digit pair in xs:hexBinary",
+                ));
+            };
+            let (Some(h1), Some(h2)) = ((b1 as char).to_digit(16), (b2 as char).to_digit(16)) else {
+                return Err(DFDLError::parse_static(
+                    dfdl_core::ParseKind::ConversionFailed,
+                    "Parse Error: Non-hex character in xs:hexBinary",
+                ));
+            };
+            parsed_bytes.push(((h1 << 4) | h2) as u8);
+        }
+        Ok(DfdlValue::HexBinary(parsed_bytes))
     }
 
     /// Decodes an `xs:boolean` text value against `dfdl:textBooleanTrueRep` and `dfdl:textBooleanFalseRep`.
@@ -2138,11 +2141,11 @@ impl<'a> ParserEngine<'a> {
         // Extract check policy, optional pattern string, and pre-compiled pattern metadata.
         let check_policy = tf.map_or_else(Default::default, |t| t.text_number_check_policy);
         let pattern_opt = tf.and_then(|t| t.text_number_pattern.as_deref());
-        // Reuse pre-compiled number pattern metadata from the schema when available.
-        let compiled_pat_cow = resolve_compiled_pattern(
+        // Reuse pre-compiled number pattern metadata from the schema; reject invalid raw patterns (`SF-14`).
+        let compiled_pat_cow = dfdl_kernel::shared::numbers::try_resolve_compiled_pattern(
             pattern_opt,
             tf.and_then(|t| t.compiled_number_pattern.as_deref()),
-        );
+        )?;
         let compiled_pat_opt = compiled_pat_cow.as_deref();
         let text_num_rep = tf.map_or_else(Default::default, |t| t.text_number_rep);
         // Standard base-10 properties (`decimalSeparator`, `groupingSeparator`, `exponentRep`)

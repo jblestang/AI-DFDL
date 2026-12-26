@@ -111,6 +111,21 @@ pub fn resolve_compiled_pattern<'a>(
     pat_opt.map(|p| Cow::Owned(CompiledNumberPattern::parse_lenient(p)))
 }
 
+/// Fallible variant of [`resolve_compiled_pattern`] propagating invalid pattern syntax (`SF-14`).
+#[inline]
+pub fn try_resolve_compiled_pattern<'a>(
+    pat_opt: Option<&'a str>,
+    compiled_opt: Option<&'a CompiledNumberPattern>,
+) -> dfdl_types::error::DFDLResult<Option<Cow<'a, CompiledNumberPattern>>> {
+    if let Some(c) = compiled_opt {
+        return Ok(Some(Cow::Borrowed(c)));
+    }
+    match pat_opt {
+        Some(p) => Ok(Some(Cow::Owned(CompiledNumberPattern::try_compile(p)?))),
+        None => Ok(None),
+    }
+}
+
 /// Shifts the decimal point of a signed decimal or scientific-notation string by `shift` powers of 10.
 ///
 /// Positive `shift` multiplies the value by `10^shift` (used when unparsing `%` (`+2`) or `‰` (`+3`)

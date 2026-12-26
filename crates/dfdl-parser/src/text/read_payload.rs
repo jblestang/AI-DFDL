@@ -605,7 +605,7 @@ impl<'a> ParserEngine<'a> {
                         trim_trailing: layout.trim_trailing,
                         encoding: Some(&eff_enc),
                     },
-                );
+                )?;
                 // `unescape_escape_character_text` handles character-level pad trimming internally.
                 already_trimmed = true;
             }
@@ -1196,12 +1196,14 @@ impl<'a> ParserEngine<'a> {
         } else {
             // Precompile local separator/terminator against the effective delimiter encoding.
             let eff_delim_enc = self.eff_encoding_sir(term);
-            let compiled_sep = sep_str
-                .filter(|s| !s.is_empty())
-                .and_then(|s| dfdl_sir::semantic::CompiledDelimiter::compile(s, &eff_delim_enc));
-            let compiled_term = term_str
-                .filter(|t| !t.is_empty())
-                .and_then(|t| dfdl_sir::semantic::CompiledDelimiter::compile(t, &eff_delim_enc));
+            let compiled_sep = match sep_str.filter(|s| !s.is_empty()) {
+                Some(s) => dfdl_sir::semantic::CompiledDelimiter::try_compile(s, &eff_delim_enc)?,
+                None => None,
+            };
+            let compiled_term = match term_str.filter(|t| !t.is_empty()) {
+                Some(t) => dfdl_sir::semantic::CompiledDelimiter::try_compile(t, &eff_delim_enc)?,
+                None => None,
+            };
             // Both delimiters must compile cleanly (absent or empty counts as ok) to guarantee
             // Tier 2 stop-table completeness; otherwise Tier 3 handles every character unit.
             let sep_compiled_ok = sep_str.is_none_or(|s| s.is_empty() || compiled_sep.is_some());

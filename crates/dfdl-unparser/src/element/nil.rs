@@ -569,8 +569,13 @@ impl<'a> UnparserEngine<'a> {
                         (Some(len.saturating_mul(mult)), 0)
                     }
                 },
-                // Dynamic/unresolved explicit length absent: fall back to unbounded emission.
-                None => (None, 0),
+                // Missing explicit length on nillable element is an SDE (`SF-12`).
+                None => {
+                    return Err(DFDLError::sde_static(
+                        dfdl_core::SdeKind::MissingRequiredProperty,
+                        "Schema Definition Error: lengthKind='explicit' on nillable element requires dfdl:length",
+                    ));
+                }
             }
         } else if eff_len_kind == LengthKind::Implicit {
             if eff_rep == Representation::Text {

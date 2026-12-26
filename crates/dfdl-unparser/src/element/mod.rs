@@ -38,6 +38,9 @@ mod binary;
 // Nilled-element unparsers and bounded raw-byte emission helpers.
 mod nil;
 // Text simple-type unparsers, padding, radix conversion, and encoding checks.
+#[cfg(test)]
+pub(crate) mod text;
+#[cfg(not(test))]
 mod text;
 // Unparse-time facet, fixed-value, and rounding validation routines.
 mod validation;

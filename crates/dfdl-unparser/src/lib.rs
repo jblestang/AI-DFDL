@@ -276,6 +276,27 @@ pub(crate) struct FusedExecTelemetry {
     pub(crate) fallbacks: usize,
 }
 
+/// Entry on [`UnparserEngine::active_delimiters`] tracking either a resolved delimiter
+/// alternative or an unresolved forward-referenced dynamic delimiter (`SF-12`).
+#[derive(Debug, Clone)]
+pub(crate) enum ActiveDelimiter {
+    /// Delimiter text ready for escape-scheme generation and conflict checks.
+    Resolved {
+        /// Decoded DFDL delimiter string literal.
+        text: String,
+        /// Whether delimiter matching is case-insensitive.
+        ignore_case: bool,
+        /// Whether this delimiter came from a dynamic DFDL expression.
+        is_dynamic: bool,
+    },
+    /// Dynamic delimiter expression suspended on a forward reference; escape-scheme
+    /// children must suspend rather than silently omitting this delimiter.
+    Deferred {
+        /// Property name (`"separator"`, `"terminator"`, or `"initiator"`).
+        prop_name: &'static str,
+    },
+}
+
 /// DFDL Runtime Streaming Unparser Engine.
 ///
 /// Drives schema-directed unparsing of an `InfosetDocument` into a `BitWriter<dyn ByteSink>`,
@@ -338,11 +359,13 @@ pub struct UnparserEngine<'a> {
     ///
     /// Saved and reset to `0` whenever descending into a child complex element's model group.
     pub(crate) child_cursor: usize,
-    /// Stack of enclosing delimiters `(decoded_delim, ignore_case, is_dynamic)` for escape-conflict checks.
+    /// Stack of enclosing delimiters for escape-conflict checks (`SF-12`).
     ///
+    /// Tracks both resolved delimiter alternatives and deferred forward-referenced dynamic
+    /// delimiters so escape-scheme child elements suspend until the delimiter resolves.
     /// Cleared temporarily inside bounded containers (`Explicit`/`Pattern` complex elements and
     /// `Explicit` `choiceLength` choices) whose children cannot be terminated by outer delimiters.
-    pub(crate) active_delimiters: Vec<(String, bool, bool)>,
+    pub(crate) active_delimiters: Vec<ActiveDelimiter>,
     /// In-scope `(prefix, namespace_uri)` bindings for QName/XPath resolution on the active term.
     ///
     /// Saved and restored around every `unparse_term` and `unparse_element_with_index` call.
@@ -3496,11 +3519,29 @@ impl<'a> UnparserEngine<'a> {
         let eff_enc = self.eff_encoding(term);
         if let Some(ch) = ch_str.chars().next() {
             let is_dyn = dfdl_core::expr::is_expression(raw);
-            for (delim, ic, delim_is_dynamic) in &self.active_delimiters {
-                if dfdl_kernel::shared::delimiters::delim_starts_with_char(delim, ch, *ic, &eff_enc)
-                {
+            for entry in &self.active_delimiters {
+                let (delim, ic, delim_is_dynamic) = match entry {
+                    ActiveDelimiter::Resolved {
+                        text,
+                        ignore_case,
+                        is_dynamic,
+                    } => (text.as_str(), *ignore_case, *is_dynamic),
+                    ActiveDelimiter::Deferred { prop_name } => {
+                        return Err(DFDLError::unparse(
+                            dfdl_core::UnparseKind::General,
+                            &alloc::format!(
+                                "Unparse Error: Deferred dynamic dfdl:{} must resolve before checking escape-character conflict",
+                                prop_name
+                            ),
+                        )
+                        .into_suspension_retryable());
+                    }
+                };
+                if dfdl_kernel::shared::delimiters::try_delim_starts_with_char(
+                    delim, ch, ic, &eff_enc,
+                )? {
                     // Dynamic conflicts are runtime Unparse Errors; purely static conflicts are SDEs.
-                    let err_kind = if *delim_is_dynamic || is_dyn {
+                    let err_kind = if delim_is_dynamic || is_dyn {
                         DFDLErrorKind::Unparse
                     } else {
                         DFDLErrorKind::SchemaDefinition

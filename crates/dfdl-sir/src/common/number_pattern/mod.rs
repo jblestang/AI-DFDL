@@ -760,6 +760,11 @@ impl CompiledNumberPattern {
             .unwrap_or_else(|_| Self::compile_fallback(pat))
     }
 
+    /// Compiles a `textNumberPattern` without falling back to `compile_fallback` (`SF-14`).
+    pub fn try_compile(pat: &str) -> DFDLResult<Self> {
+        Self::compile_inner(pat, false, true, true, true)
+    }
+
     /// Best-effort fallback compiler used only by `parse_lenient` when `strict_pattern` rejects `pat`.
     ///
     /// Tokenizes `pat` via `tokenize_diag` and classifies the positive body

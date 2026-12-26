@@ -12,7 +12,7 @@ use dfdl_sir::common::{
 };
 use dfdl_types::error::{DFDLError, DFDLResult};
 
-use super::delimiters::{match_delim_prefix_str_with_encoding, strip_prefix_ignore_case};
+use super::delimiters::{strip_prefix_ignore_case, try_match_delim_prefix_str_with_encoding};
 
 /// Computes the UTF-8 byte length of `delim` if it matches at the start of `text`.
 ///
@@ -43,27 +43,26 @@ fn match_unparse_delim_at(
     ignore_case: bool,
     text: &str,
     encoding: Option<&dfdl_core::encoding::EncodingKind>,
-) -> Option<usize> {
+) -> DFDLResult<Option<usize>> {
     // Empty delimiter specifications cannot match any non-empty prefix.
     if delim.is_empty() {
-        return None;
+        return Ok(None);
     }
     // Delegate patterns containing DFDL `%` entities or whitespace-separated alternatives to the
-    // full token-based delimiter matcher, rejecting zero-byte matches (`%ES;`, `%WSP*;`).
+    // fallible token-based delimiter matcher, rejecting zero-byte matches (`%ES;`, `%WSP*;`) (`SF-09`).
     if delim.contains('%') || delim.bytes().any(|b| b.is_ascii_whitespace()) {
-        return match_delim_prefix_str_with_encoding(delim, text, ignore_case, encoding)
-            .filter(|&n| n > 0);
+        return try_match_delim_prefix_str_with_encoding(delim, text, ignore_case, encoding)
+            .map(|opt| opt.filter(|&n| n > 0));
     }
     // Fast path for single literal delimiters without entities or alternatives.
     if ignore_case {
-        // Derive consumed UTF-8 byte count from the remaining tail slice returned by case folding.
-        strip_prefix_ignore_case(text, delim)
+        Ok(strip_prefix_ignore_case(text, delim)
             .map(|tail| text.len().saturating_sub(tail.len()))
-            .filter(|&n| n > 0)
+            .filter(|&n| n > 0))
     } else if text.starts_with(delim) {
-        Some(delim.len())
+        Ok(Some(delim.len()))
     } else {
-        None
+        Ok(None)
     }
 }
 
@@ -95,20 +94,24 @@ fn text_contains_unparse_delim(
     delim: &str,
     ignore_case: bool,
     encoding: Option<&dfdl_core::encoding::EncodingKind>,
-) -> bool {
+) -> DFDLResult<bool> {
     // Empty delimiter specifications never trigger escape-block generation.
     if delim.is_empty() {
-        return false;
+        return Ok(false);
     }
     // Fast path: plain case-sensitive literal without entities or alternatives.
     if !delim.contains('%') && !delim.bytes().any(|b| b.is_ascii_whitespace()) && !ignore_case {
-        return text.contains(delim);
+        return Ok(text.contains(delim));
     }
     // General path: probe every UTF-8 character boundary with entity/case-aware matching.
-    text.char_indices().any(|(idx, _)| {
-        match_unparse_delim_at(delim, ignore_case, text.get(idx..).unwrap_or(""), encoding)
+    for (idx, _) in text.char_indices() {
+        if match_unparse_delim_at(delim, ignore_case, text.get(idx..).unwrap_or(""), encoding)?
             .is_some()
-    })
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Runtime extension trait attaching `escape_text` and `escape_text_with_encoding`
@@ -270,7 +273,7 @@ impl CompiledEscapeSchemeExt for CompiledEscapeScheme {
                                     delimiters,
                                     extra_escaped,
                                     encoding,
-                                )
+                                )?
                             }
                         };
                         if should_escape_ec {
@@ -309,7 +312,7 @@ impl CompiledEscapeSchemeExt for CompiledEscapeScheme {
                                 delimiters,
                                 extra_escaped,
                                 encoding,
-                            ) || (self.escape_character_policy
+                            )? || (self.escape_character_policy
                                 == EscapeCharacterPolicy::Delimiters
                                 && probe.starts_with(escape_char)
                                 && {
@@ -322,7 +325,7 @@ impl CompiledEscapeSchemeExt for CompiledEscapeScheme {
                                         delimiters,
                                         extra_escaped,
                                         encoding,
-                                    )
+                                    )?
                                 });
                             if next_emits_ec {
                                 // Emit `ec + eec` for every `eec` in the run so parsing recovers
@@ -355,7 +358,7 @@ impl CompiledEscapeSchemeExt for CompiledEscapeScheme {
                     // Case 3: Longest active delimiter match at the current position.
                     let mut best_len = 0usize;
                     for &(d, ic) in delimiters {
-                        if let Some(m_len) = match_unparse_delim_at(d, ic, rest, encoding) {
+                        if let Some(m_len) = match_unparse_delim_at(d, ic, rest, encoding)? {
                             if m_len > best_len {
                                 best_len = m_len;
                             }
@@ -436,9 +439,13 @@ impl CompiledEscapeSchemeExt for CompiledEscapeScheme {
                 let needs_block = match self.generate_escape_block {
                     GenerateEscapeBlock::Always => true,
                     GenerateEscapeBlock::WhenNeeded => {
-                        let contains_delim = delimiters
-                            .iter()
-                            .any(|&(d, ic)| text_contains_unparse_delim(text, d, ic, encoding));
+                        let mut contains_delim = false;
+                        for &(d, ic) in delimiters {
+                            if text_contains_unparse_delim(text, d, ic, encoding)? {
+                                contains_delim = true;
+                                break;
+                            }
+                        }
                         let starts_with_start = text.starts_with(block_start);
                         // TDML-governed (escapeSchemeUnparse.tdml unparseDelimitedEscapedString12/13/14):
                         // wrap when data contains escapeBlockEnd even outside escapeBlockStart.
@@ -562,17 +569,20 @@ fn starts_with_delim_or_extra(
     delimiters: &[(&str, bool)],
     extra_escaped: &[char],
     encoding: Option<&dfdl_core::encoding::EncodingKind>,
-) -> bool {
+) -> DFDLResult<bool> {
     // Check single-character `extraEscapedCharacters` before running delimiter matching.
     if let Some(ch) = s.chars().next() {
         if extra_escaped.contains(&ch) {
-            return true;
+            return Ok(true);
         }
     }
     // Fall back to checking each active in-scope delimiter at the start of `s`.
-    delimiters
-        .iter()
-        .any(|&(d, ic)| match_unparse_delim_at(d, ic, s, encoding).is_some_and(|l| l > 0))
+    for &(d, ic) in delimiters {
+        if match_unparse_delim_at(d, ic, s, encoding)?.is_some_and(|l| l > 0) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 #[cfg(test)]

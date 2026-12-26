@@ -299,38 +299,28 @@ impl CompiledDelimiter {
     ///
     /// Performs fast-path recognition for simple ASCII literals (under UTF-8/ASCII) and
     /// standalone `"%NL;"` (under standard single-byte-compatible encodings), and otherwise
-    /// splits alternatives, parses DFDL entities, and pre-encodes literal tokens for `encoding`.
+    /// Compiles a DFDL delimiter specification strictly, propagating invalid entity syntax (`SF-09`).
     ///
-    /// # Arguments
-    /// - `text`: Raw DFDL delimiter property value (may contain whitespace-separated alternatives and `%...;` entities).
-    /// - `encoding`: Target character encoding (`EncodingKind`) active for the delimited component.
-    ///
-    /// # Returns
-    /// `Some(CompiledDelimiter)` on success, or `None` if `text` is empty, whitespace-only,
-    /// or contains invalid DFDL entity syntax.
+    /// Returns `Ok(None)` only for empty or whitespace-only specifications.
     ///
     /// # Normative References
     /// - [DFDL 1.0 §6.3.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570072)
     /// - [DFDL 1.0 §12.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570149)
     /// - [DFDL 1.0 §12.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570150)
-    #[must_use]
-    pub fn compile(text: &str, encoding: &EncodingKind) -> Option<Self> {
-        // An empty delimiter specification cannot match and produces no compiled entry.
+    pub fn try_compile(text: &str, encoding: &EncodingKind) -> DFDLResult<Option<Self>> {
         if text.is_empty() {
-            return None;
+            return Ok(None);
         }
-        // Fast path: non-empty 7-bit ASCII literal without spaces or '%' under UTF-8/ASCII needs no entity parsing.
         if matches!(encoding, EncodingKind::Utf8 | EncodingKind::Ascii)
             && is_simple_ascii_delimiter(text)
         {
             let raw = text.as_bytes().to_vec();
-            return Some(Self {
+            return Ok(Some(Self {
                 simple_ascii: Some(raw.clone()),
                 alternatives: alloc::vec![alloc::vec![CompiledDelimToken::PreEncodedBytes(raw)]],
                 nl_candidates: None,
-            });
+            }));
         }
-        // Fast path: standalone `%NL;` under UTF-8/ASCII/ISO-8859-1/CP1252 is handled natively without `nl_candidates`.
         if text == "%NL;"
             && matches!(
                 encoding,
@@ -340,14 +330,13 @@ impl CompiledDelimiter {
                     | EncodingKind::Cp1252
             )
         {
-            return Some(Self {
+            return Ok(Some(Self {
                 simple_ascii: None,
                 alternatives: alloc::vec![alloc::vec![CompiledDelimToken::Control(DelimToken::NL)]],
                 nl_candidates: None,
-            });
+            }));
         }
 
-        // Classify encoding characteristics once before compiling all alternatives.
         let is_sub_byte = dfdl_core::encoding::encoding_char_bits(encoding).is_some();
         let is_utf8_or_ascii = matches!(encoding, EncodingKind::Utf8 | EncodingKind::Ascii);
         let is_standard_single_byte = matches!(
@@ -361,47 +350,39 @@ impl CompiledDelimiter {
         let mut compiled_alts = Vec::new();
         let mut nl_candidates: Option<Vec<Vec<u8>>> = None;
 
-        // Compile one delimiter alternative into `CompiledDelimToken`s and lazily populate `nl_cands` if `%NL;` appears.
         let compile_alt = |alt: &str,
                            nl_cands: &mut Option<Vec<Vec<u8>>>|
-         -> Option<Vec<CompiledDelimToken>> {
-            let tokens = parse_single_delim_tokens(alt).ok()?;
+         -> DFDLResult<Vec<CompiledDelimToken>> {
+            let tokens = parse_single_delim_tokens(alt)?;
             let mut out = Vec::with_capacity(tokens.len());
             for tok in tokens {
                 match tok {
                     DelimToken::Literal(expected_bytes) => {
                         if is_sub_byte {
-                            // Sub-byte encodings decode characters bit-by-bit, so keep UTF-8 literal bytes.
                             out.push(CompiledDelimToken::SubByteLiteral(expected_bytes));
                         } else if !matches!(encoding, EncodingKind::Utf8) {
                             match core::str::from_utf8(&expected_bytes) {
-                                // Any unmappable character makes the whole literal token impossible to match in this encoding.
                                 Ok(s) if encoding.find_unmappable_char(s).is_some() => {
                                     out.push(CompiledDelimToken::Unmatchable);
                                 }
-                                // Non-UTF-8/non-ASCII byte-aligned encodings (e.g. UTF-16, EBCDIC, ISO-8859-1) require pre-encoding.
                                 Ok(s) if !is_utf8_or_ascii => {
                                     let encoded =
                                         dfdl_core::encoding::encode_text_string(s, encoding);
                                     out.push(CompiledDelimToken::PreEncodedBytes(encoded));
                                 }
-                                // ASCII with all-mappable characters (or non-UTF-8 fallback) already matches raw UTF-8 bytes.
                                 _ => {
                                     out.push(CompiledDelimToken::PreEncodedBytes(expected_bytes));
                                 }
                             }
                         } else {
-                            // UTF-8 literals already match the raw UTF-8 byte sequence directly.
                             out.push(CompiledDelimToken::PreEncodedBytes(expected_bytes));
                         }
                     }
                     DelimToken::NL => {
-                        // Pre-encode representable DFDL newline sequences once for multi-byte, EBCDIC, or sub-byte encodings.
                         if !is_standard_single_byte && nl_cands.is_none() {
                             let candidates = ["\r\n", "\n", "\r", "\u{0085}", "\u{2028}"];
                             let mut enc_cands = Vec::with_capacity(candidates.len());
                             for cand in candidates {
-                                // Skip newlines unrepresentable in the target charset (e.g. U+2028 in EBCDIC).
                                 if encoding.find_unmappable_char(cand).is_none() {
                                     enc_cands.push(dfdl_core::encoding::encode_text_string(
                                         cand, encoding,
@@ -412,14 +393,12 @@ impl CompiledDelimiter {
                         }
                         out.push(CompiledDelimToken::Control(DelimToken::NL));
                     }
-                    // Remaining control, whitespace-class, char-ref, and raw-byte tokens stay as `Control`.
                     other => out.push(CompiledDelimToken::Control(other)),
                 }
             }
-            Some(out)
+            Ok(out)
         };
 
-        // Avoid invoking the alternative splitter when `text` contains no ASCII list-separator whitespace.
         if !text
             .bytes()
             .any(|b| b == b' ' || b == b'\t' || b == b'\r' || b == b'\n')
@@ -427,20 +406,26 @@ impl CompiledDelimiter {
             compiled_alts.push(compile_alt(text, &mut nl_candidates)?);
         } else {
             let alts = split_delimiter_alternatives(text);
-            // Reject whitespace-only delimiter specs that yield zero alternatives.
             if alts.is_empty() {
-                return None;
+                return Ok(None);
             }
             for alt in &alts {
                 compiled_alts.push(compile_alt(alt, &mut nl_candidates)?);
             }
         }
 
-        Some(Self {
+        Ok(Some(Self {
             alternatives: compiled_alts,
             simple_ascii: None,
             nl_candidates,
-        })
+        }))
+    }
+
+    /// Compiles a DFDL delimiter specification for `encoding`, returning `None` on empty or
+    /// invalid syntax. Prefer [`Self::try_compile`] whenever errors must be propagated.
+    #[must_use]
+    pub fn compile(text: &str, encoding: &EncodingKind) -> Option<Self> {
+        Self::try_compile(text, encoding).ok().flatten()
     }
 }
 

@@ -1181,7 +1181,7 @@ impl<'a> ParserEngine<'a> {
                         trim_trailing,
                         encoding: Some(sub_byte_encoding),
                     },
-                );
+                )?;
                 return Ok(true);
             }
         }
@@ -2104,7 +2104,7 @@ impl<'a> ParserEngine<'a> {
                             trim_trailing,
                             encoding: Some(&eff_enc),
                         },
-                    ),
+                    )?,
                     true,
                 ))
             }
@@ -2148,7 +2148,10 @@ impl<'a> ParserEngine<'a> {
 /// - [DFDL 1.0 §13.2.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570161)
 /// - [DFDL 1.0 §13.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570162)
 /// - [Apache Daffodil TDML](https://daffodil.apache.org/tdml/)
-pub(super) fn unescape_escape_character_text(raw: &str, opts: &EscapeCharTextOpts<'_>) -> String {
+pub(super) fn unescape_escape_character_text(
+    raw: &str,
+    opts: &EscapeCharTextOpts<'_>,
+) -> DFDLResult<String> {
     let ec = opts.ec;
     let eec = opts.eec;
     let extra_escaped = opts.extra_escaped;
@@ -2220,17 +2223,21 @@ pub(super) fn unescape_escape_character_text(raw: &str, opts: &EscapeCharTextOpt
                 // or a paired `eec` parity chain; otherwise `ec` is kept literally.
                 // Longest-match (`max()`) ensures multi-char delimiters win over shorter prefix matches.
                 if policy == dfdl_sir::types::EscapeCharacterPolicy::Delimiters {
-                    let max_delim = delimiters
-                        .iter()
-                        .filter_map(|d| {
-                            crate::delimiters::match_delim_prefix_str_with_encoding(
+                    let mut max_delim: Option<usize> = None;
+                    for d in delimiters {
+                        if let Some(len) =
+                            crate::delimiters::try_match_delim_prefix_str_with_encoding(
                                 &d.text,
                                 after_ec,
                                 d.ignore_case,
                                 encoding,
-                            )
-                        })
-                        .max();
+                            )?
+                        {
+                            if max_delim.is_none_or(|b| len > b) {
+                                max_delim = Some(len);
+                            }
+                        }
+                    }
                     if let Some(dlen) = max_delim {
                         // `dlen` is a UTF-8 byte offset on `after_ec`; `get` avoids panic on boundary mismatch.
                         if dlen > 0 {
@@ -2268,17 +2275,21 @@ pub(super) fn unescape_escape_character_text(raw: &str, opts: &EscapeCharTextOpt
                 }
                 // Under `all` policy, match the longest active delimiter before single-char
                 // escaping so multi-char delimiters are not split across escape handling (`AUD-H07`).
-                let max_delim = delimiters
-                    .iter()
-                    .filter_map(|d| {
-                        crate::delimiters::match_delim_prefix_str_with_encoding(
+                let mut max_delim: Option<usize> = None;
+                for d in delimiters {
+                    if let Some(len) =
+                        crate::delimiters::try_match_delim_prefix_str_with_encoding(
                             &d.text,
                             after_ec,
                             d.ignore_case,
                             encoding,
-                        )
-                    })
-                    .max();
+                        )?
+                    {
+                        if max_delim.is_none_or(|b| len > b) {
+                            max_delim = Some(len);
+                        }
+                    }
+                }
                 if let Some(dlen) = max_delim {
                     if dlen > 0 {
                         out.push_str(after_ec.get(..dlen).unwrap_or(""));
@@ -2314,7 +2325,7 @@ pub(super) fn unescape_escape_character_text(raw: &str, opts: &EscapeCharTextOpt
             break;
         }
     }
-    out
+    Ok(out)
 }
 
 /// Validates `escapeCharacter` and `escapeEscapeCharacter` do not prefix any active delimiter (§13.2.1).
@@ -2368,7 +2379,8 @@ fn validate_escape_delim_conflicts(
         // Both properties are single-character strings per DFDL §13.2.1; inspect their scalar char.
         if let Some(ch) = ch_str.chars().next() {
             for d in delims {
-                if crate::delimiters::delim_starts_with_char(&d.text, ch, d.ignore_case, encoding) {
+                if crate::delimiters::try_delim_starts_with_char(&d.text, ch, d.ignore_case, encoding)?
+                {
                     return Err(DFDLError::sde(dfdl_core::SdeKind::General,
                         &alloc::format!(
                             "Schema Definition Error: dfdl:terminator and dfdl:separator may not begin with the dfdl:{} '{}'",
@@ -2454,8 +2466,8 @@ mod aud05_pad_escape_tests {
             encoding: None,
         };
         assert_eq!(
-            unescape_escape_character_text(r"\\\word/\\\", &opts),
-            "word"
+            unescape_escape_character_text(r"\\\word/\\\", &opts).as_deref(),
+            Ok("word")
         );
     }
 }

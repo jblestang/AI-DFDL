@@ -105,11 +105,26 @@ impl<'a> UnparserEngine<'a> {
         // Active delimiters determine when `escapeBlock` quoting triggers and which delimiter
         // characters/prefixes must be escaped by `escapeCharacter`.
         let delims: Vec<(&str, bool)> = if use_active_delims {
-            self.active_delimiters
-                .iter()
-                .filter(|(s, _, _)| !s.is_empty())
-                .map(|(s, ic, _)| (s.as_str(), *ic))
-                .collect()
+            let mut out = Vec::with_capacity(self.active_delimiters.len());
+            for entry in &self.active_delimiters {
+                match entry {
+                    crate::ActiveDelimiter::Resolved {
+                        text, ignore_case, ..
+                    } if !text.is_empty() => out.push((text.as_str(), *ignore_case)),
+                    crate::ActiveDelimiter::Resolved { .. } => {}
+                    crate::ActiveDelimiter::Deferred { prop_name } => {
+                        return Err(dfdl_core::DFDLError::unparse(
+                            dfdl_core::UnparseKind::General,
+                            &alloc::format!(
+                                "Unparse Error: Deferred dynamic dfdl:{} must resolve before applying escape scheme",
+                                prop_name
+                            ),
+                        )
+                        .into_suspension_retryable());
+                    }
+                }
+            }
+            out
         } else {
             Vec::new()
         };

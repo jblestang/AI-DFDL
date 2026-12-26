@@ -56,8 +56,8 @@ pub use pattern::{
     apply_virtual_decimal_and_scaling_kind, format_grouped_integer, has_outer_whitespace,
     normalize_text_number_with_compiled, normalize_text_number_with_opts, resolve_compiled_pattern,
     resolve_pattern_affixes_and_sign_compiled, scale_decimal_str_pow10, split_exponent_parts,
-    trim_pad_directional, validate_and_clean_integer_grouping, validate_and_clean_v_grouping,
-    NormalizeTextNumberOpts, PatternPadPos,
+    trim_pad_directional, try_resolve_compiled_pattern, validate_and_clean_integer_grouping,
+    validate_and_clean_v_grouping, NormalizeTextNumberOpts, PatternPadPos,
 };
 // Test-only uncompiled pattern helpers that parse `textNumberPattern` on demand.
 #[cfg(any(test, feature = "test-helpers"))]

@@ -395,10 +395,14 @@ pub fn codec_from_text_simple_type(
                 trim_kind,
             }
         }
-        DfdlSimpleType::HexBinary => PhysicalCodecPlan::TextHexBinary {
-            encoding,
-            trim_kind,
-        },
+        DfdlSimpleType::HexBinary => {
+            // DFDL 1.0 §13.12 forbids text representation on `xs:hexBinary`; reject instead of
+            // lowering to the legacy `TextHexBinary` variant (kept for `dfdl-jit` match exhaustiveness) (`SF-08`).
+            return Err(dfdl_types::error::DFDLError::sde_static(
+                dfdl_types::SdeKind::IncompatiblePropertyForType,
+                "Schema Definition Error: dfdl:representation='text' is not allowed for xs:hexBinary",
+            ));
+        }
         // Remaining simple types (`Byte`..`UnsignedLong`, `Integer`, `Decimal`, `Float`,
         // `Double`) are numeric and share `TextNumber`.
         _ => PhysicalCodecPlan::TextNumber {

@@ -907,8 +907,11 @@ impl<'a> UnparserEngine<'a> {
                     for alt in alts {
                         // `%ES;` matches empty string and never needs escaping in element text.
                         if !alt.is_empty() && alt != "%ES;" {
-                            // Tag static entries with `false` (non-dynamic).
-                            self.active_delimiters.push((alt, ic, false));
+                            self.active_delimiters.push(crate::ActiveDelimiter::Resolved {
+                                text: alt,
+                                ignore_case: ic,
+                                is_dynamic: false,
+                            });
                         }
                     }
                 }
@@ -928,14 +931,22 @@ impl<'a> UnparserEngine<'a> {
                 let raw_or_placeholder = raw.unwrap_or("{}");
                 match self.extract_delimiter_tokens(prop_name, raw_or_placeholder, term) {
                     Ok(tokens) => {
-                        // Tag dynamically evaluated alternatives with `true`.
-                        self.active_delimiters
-                            .extend(tokens.into_iter().map(|(tok, ic)| (tok, ic, true)));
+                        self.active_delimiters.extend(tokens.into_iter().map(
+                            |(text, ignore_case)| crate::ActiveDelimiter::Resolved {
+                                text,
+                                ignore_case,
+                                is_dynamic: true,
+                            },
+                        ));
                         Ok(())
                     }
-                    // Allow callers (e.g. sequences with forward-referenced delimiters) to proceed
-                    // when evaluation must suspend for an as-yet-unwritten infoset node.
-                    Err(e) if allow_defer && e.is_suspension_retryable() => Ok(()),
+                    // Record deferred dynamic delimiters explicitly so escape-scheme children
+                    // suspend instead of silently omitting the unresolved delimiter (`SF-12`).
+                    Err(e) if allow_defer && e.is_suspension_retryable() => {
+                        self.active_delimiters
+                            .push(crate::ActiveDelimiter::Deferred { prop_name });
+                        Ok(())
+                    }
                     Err(e) => Err(e),
                 }
             }

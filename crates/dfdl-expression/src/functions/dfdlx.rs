@@ -354,26 +354,48 @@ pub(super) fn eval(
                 }
             }
             "currentPosition" => {
-                // Convert 0-based internal `current_bit_pos` to 1-based DFDL position when both stream
-                // position and unit argument are present; otherwise fall back to 0.
-                if let (Some(bit_pos), Some(unit_arg)) = (ctx.current_bit_pos, args.first()) {
+                // Enforce arity `0..=1`; reject extra arguments as SDE (`SF-14`).
+                if args.len() > 1 {
+                    return Err(DFDLError::sde(
+                        dfdl_types::SdeKind::ExpressionSyntax,
+                        &format!(
+                            "Schema Definition Error: dfdlx:currentPosition expects 0 or 1 arguments, got {}",
+                            args.len()
+                        ),
+                    ));
+                }
+                if let Some(unit_arg) = args.first() {
+                    // Validate the unit literal FIRST so invalid units always error even without a stream.
                     let unit = format!("{}", unit_arg);
-                    match unit.as_str() {
-                        // 1-based bit offset (`bit_pos + 1`), saturating on extreme stream lengths.
-                        "bits" => Ok(DfdlValue::Long(bit_pos.saturating_add(1) as i64)),
-                        // 1-based byte offset (`(bit_pos / 8) + 1`) identifying the byte containing `bit_pos`.
-                        "bytes" => Ok(DfdlValue::Long((bit_pos >> 3).saturating_add(1) as i64)),
-                        // Reject unrecognized unit strings as a Schema Definition Error.
-                        _ => Err(DFDLError::sde(dfdl_types::SdeKind::ExpressionSyntax,
-                            &format!(
-                                "Schema Definition Error: Invalid unit '{}' for dfdlx:currentPosition (expected 'bits' or 'bytes')",
-                                unit
-                            ),
-                        )),
-                    }
+                    let is_bits = match unit.as_str() {
+                        "bits" => true,
+                        "bytes" => false,
+                        _ => {
+                            return Err(DFDLError::sde(
+                                dfdl_types::SdeKind::ExpressionSyntax,
+                                &format!(
+                                    "Schema Definition Error: Invalid unit '{}' for dfdlx:currentPosition (expected 'bits' or 'bytes')",
+                                    unit
+                                ),
+                            ));
+                        }
+                    };
+                    // 1-arg form requires an active bitstream position instead of silently returning `0`.
+                    let bit_pos = ctx.current_bit_pos.ok_or_else(|| {
+                        DFDLError::sde_static(
+                            dfdl_types::SdeKind::ExpressionSyntax,
+                            "Schema Definition Error: dfdlx:currentPosition(unit) requires an active bitstream position",
+                        )
+                    })?;
+                    let pos = if is_bits {
+                        bit_pos.saturating_add(1)
+                    } else {
+                        (bit_pos >> 3).saturating_add(1)
+                    };
+                    Ok(DfdlValue::Long(pos as i64))
                 } else {
-                    // No active bitstream position or 0-arg call: return 0 per fallback convention.
-                    Ok(DfdlValue::Long(0))
+                    // Preserve 0-arg compatibility (returns `0` when no stream position is active).
+                    Ok(DfdlValue::Long(ctx.current_bit_pos.unwrap_or(0) as i64))
                 }
             }
             "doubleFromRawLong" => {

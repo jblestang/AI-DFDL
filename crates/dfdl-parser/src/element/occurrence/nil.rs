@@ -1564,11 +1564,11 @@ impl<'a> ParserEngine<'a> {
                         } else {
                             trimmed_str
                         };
-                        crate::delimiters::match_dfdl_string_literal(
+                        crate::delimiters::try_match_dfdl_string_literal(
                             nil_str,
                             match_haystack,
                             term.framing.ignore_case,
-                        )
+                        )?
                     }
                 }
             };
