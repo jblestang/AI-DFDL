@@ -386,7 +386,9 @@ impl SchemaCompiler<'_> {
                                             Ok(resolved_props
                                                 .encoding
                                                 .try_encode_text_string(tok)
-                                                .map_err(dfdl_core::encoding::encoding_error_to_dfdl)?
+                                                .map_err(
+                                                    dfdl_core::encoding::encoding_error_to_dfdl,
+                                                )?
                                                 .len())
                                         }
                                     };

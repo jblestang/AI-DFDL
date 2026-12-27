@@ -59,6 +59,7 @@ mod escape;
 use crate::unicode::{dot_class, xsd_dot};
 
 /// Selects the active regular expression grammar dialect (`AUD-M10`).
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum RegexFlavor {
     /// DFDL 1.0 Section 19 (Java 7+ / ICU subset).

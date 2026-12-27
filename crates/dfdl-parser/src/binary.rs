@@ -185,13 +185,13 @@ impl<'a> ParserEngine<'a> {
     ///
     /// * [DFDL 1.0 §13.7.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570169)
     /// * [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/)
-    pub(crate) fn bytes_to_decimal_string(bytes: &[u8]) -> String {
+    pub(crate) fn bytes_to_decimal_string(bytes: &[u8]) -> DFDLResult<String> {
         // Skip leading zero bytes to minimize the number of 32-bit limbs processed.
         let start = bytes.iter().position(|&b| b != 0).unwrap_or(bytes.len());
         let sig_bytes = bytes.get(start..).unwrap_or(&[]);
         // Fast-exit with `"0"` when the slice is empty or contains only zero bytes.
         if sig_bytes.is_empty() {
-            return String::from("0");
+            return Ok(String::from("0"));
         }
 
         // Pack big-endian bytes into base-2^32 limbs stored in little-endian limb order.
@@ -208,7 +208,7 @@ impl<'a> ParserEngine<'a> {
                     limb = (limb << 8) | (b as u32);
                 }
             }
-            limbs.push(limb);
+            dfdl_core::util::try_push(&mut limbs, limb)?;
             // Advance slice window toward the most-significant bytes.
             rem_bytes = rem_bytes.get(..split_idx).unwrap_or(&[]);
         }
@@ -225,7 +225,7 @@ impl<'a> ParserEngine<'a> {
                 rem = cur % 1_000_000_000;
             }
             // Store the 9-digit base-10 remainder (0..=999_999_999).
-            dec_chunks.push(rem as u32);
+            dfdl_core::util::try_push(&mut dec_chunks, rem as u32)?;
             // Trim newly zeroed high-order limbs so the outer loop terminates cleanly.
             while limbs.last() == Some(&0) {
                 limbs.pop();
@@ -235,17 +235,31 @@ impl<'a> ParserEngine<'a> {
         // Format the most-significant chunk without zero-padding, then zero-pad all lower chunks to 9 digits.
         let mut s = String::new();
         if let Some(&highest) = dec_chunks.last() {
-            s.push_str(&alloc::format!("{}", highest));
+            let part = alloc::format!("{}", highest);
+            s.try_reserve(part.len()).map_err(|_| {
+                DFDLError::limit_static(
+                    dfdl_core::LimitKind::OutOfMemory,
+                    "Implementation Limit: out of memory formatting decimal magnitude",
+                )
+            })?;
+            s.push_str(&part);
         }
         // Emit remaining base-10^9 chunks from most-significant to least-significant with 9-digit padding.
         for &chunk in dec_chunks.iter().rev().skip(1) {
-            s.push_str(&alloc::format!("{:09}", chunk));
+            let part = alloc::format!("{:09}", chunk);
+            s.try_reserve(part.len()).map_err(|_| {
+                DFDLError::limit_static(
+                    dfdl_core::LimitKind::OutOfMemory,
+                    "Implementation Limit: out of memory formatting decimal magnitude",
+                )
+            })?;
+            s.push_str(&part);
         }
         // Guard against unexpected empty output.
         if s.is_empty() {
-            String::from("0")
+            Ok(String::from("0"))
         } else {
-            s
+            Ok(s)
         }
     }
 
@@ -2375,7 +2389,7 @@ impl<'a> ParserEngine<'a> {
             }
 
             // Convert unsigned big-endian magnitude into base-10 string and re-apply sign + virtual point.
-            let dec_str = Self::bytes_to_decimal_string(&raw_bytes);
+            let dec_str = Self::bytes_to_decimal_string(&raw_bytes)?;
             let val_str = if is_neg {
                 alloc::format!("-{}", dec_str)
             } else {

@@ -40,4 +40,4 @@ pub mod reader;
 pub use error::{SourceLocation, XmlError, XmlErrorKind, XmlErrorMessage, XmlResult};
 pub use event::{Attribute, QNameRef, XmlEvent, XmlQName};
 pub use limits::XmlReaderLimits;
-pub use reader::XmlReader;
+pub use reader::{validate_well_formed_xml_document, XmlReader};

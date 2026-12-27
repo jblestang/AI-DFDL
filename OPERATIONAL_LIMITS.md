@@ -41,7 +41,7 @@ All runtime limits are enforced inclusively (`value <= limit` allowed; `limit + 
 | `max_regex_steps` | `16_000_000` | VM step budget for `dfdl:lengthPattern` and pattern assertions/discriminators (aligned with `dfdl_regex::DEFAULT_MAX_STEPS` and 1 MiB `MAX_PATTERN_LOOKAHEAD_BYTES`, independently tunable from `max_expression_work`) |
 | `max_infoset_nodes` | `500_000` | Total Infoset nodes permitted per parsed or unparsed document |
 | `max_schema_bytes` | `10_485_760` (10 MiB) | Raw schema input byte ceiling enforced at `SchemaCompiler` entry, propagated via `resource_limits()`, and enforced in `layer_exec.rs` |
-| `max_skip_length_in_bytes` | `1_024` (1 KiB) | `dfdl:leadingSkip` and `dfdl:trailingSkip` byte cap (`DEFAULT_MAX_SKIP_LENGTH_IN_BYTES`) |
+| `max_skip_length_in_bytes` | `1_024` (1 KiB) | `dfdl:leadingSkip` and `dfdl:trailingSkip` byte cap (`DEFAULT_MAX_SKIP_LENGTH_IN_BYTES`), emitted as `ImplementationLimit(LimitKind::SkipLength)` (`AUD-H01`) |
 | `max_suspension_replays` | `1_024` | Global unparser suspension replay iteration ceiling |
 
 ## 4. Parser, Codec & Third-Party Boundary Caps
@@ -58,6 +58,7 @@ All runtime limits are enforced inclusively (`value <= limit` allowed; `limit + 
 | `file:` blob URI streaming & validation (`std`) | `MAX_BLOB_URI_BYTES = 4_096`, `DEFAULT_MAX_BLOB_READ_BYTES = 64 MiB` (tightened to `max_hex_binary_length_in_bytes` and explicit `dfdl:length`), percent-decodes `%XX` sequences with fallible allocation and Windows `/C:` normalization, streams actual file bytes in 8 KiB chunks into `unparse_binary_hex_binary`; fails closed with `Unparse` under `#![no_std]` | `crates/dfdl-unparser/src/element/validation.rs`, `crates/dfdl-unparser/src/element/binary/mod.rs` |
 | Pattern assertion lookahead | `MAX_PEEK = 65_536` chars (`ImplementationLimit` raised when match hits truncation boundary) | `crates/dfdl-parser/src/element/checks/asserts.rs` |
 | `dfdl:lengthPattern` lookahead | `1 MiB` buffer window (`ImplementationLimit` raised on truncated full-buffer match) | `crates/dfdl-parser/src/element/checks/length.rs` |
+| `stringAsXml` embedded XML validation | `max_depth = limits.max_nesting_depth`, DTD/XXE prohibited, duplicate attrs & prefix matching via `dfdl-xml` (`ImplementationLimit(LimitKind::XmlLimit)` on depth/size caps, `AUD-B03`) | `crates/dfdl-xml/src/reader.rs`, `crates/dfdl-parser/src/element/checks/xml_validate.rs` |
 | `dfdl-schema` compile-time graph caps | `MAX_COMPILE_SCHEMA_TERMS = 100_000`, `MAX_COMPILE_GRAPH_DEPTH = 256`, `MAX_COMPILE_FIXED_POINT_ITERS = 1_024`, `MAX_COMPILE_PROPERTY_BINDINGS = 16_384` | `crates/dfdl-types/src/limits.rs` |
 | `dfdl-jit` host record buffer | `MAX_JIT_RECORD_BYTES = 16 MiB`, `JitRecordLayout::validate()` fail-closed gate | `crates/dfdl-jit/src/layout.rs` |
 

@@ -221,8 +221,8 @@ notes = "Core no_std transitive runtime dep; pending full source panic/security 
 
 [[exemptions.icu_locale_core]]
 version = "2.4.0"
-criteria = ["safe-to-deploy", "panic-free", "security-reviewed"]
-notes = "Pending full source audit. LOC=4965, unsafe=6, unw=86, exp=1, pan=7, unr=1, tod=0, clippy-denies=unwrap_used,expect_used,panic,indexing_slicing. ICU4X denies unwrap/expect/panic/indexing; 1 #[allow(clippy::unwrap_used)] in helpers.rs:374; macros/tests contribute remaining hits."
+criteria = "panic-free"
+notes = "Audited as [safe-to-deploy, security-reviewed] in audits.toml (2026-12-27). Exemption covers transitive panic-free propagation pending full macro/helper audit."
 
 [[exemptions.icu_pattern]]
 version = "0.5.1"
@@ -311,8 +311,8 @@ notes = "Host-only JIT stack (excluded from panic-free); pending security audit.
 
 [[exemptions.miniz_oxide]]
 version = "0.8.9"
-criteria = ["panic-free", "security-reviewed"]
-notes = "Phase 3 hardened (AUD-F18): heap-boxed CompressorOxide, upfront MAX_GZIP_DECOMPRESSED_BYTES cap, try_reserve_exact, zero-progress stall guard in try_deflate_raw; inflate uses decompress_to_vec_with_limit cap. Full panic audit pending. LOC=4152, forbid(unsafe_code), unw=6, exp=0, pan=1, unr=2, tod=0."
+criteria = "panic-free"
+notes = "Audited as [safe-to-deploy, security-reviewed] in audits.toml (2026-12-27). panic-free remains exempted due to unreachable!() at src/inflate/core.rs:1446 and try_into().unwrap() at src/deflate/core.rs:1188,1200 and src/deflate/buffer.rs:49-51."
 
 [[exemptions.pest]]
 version = "2.9.2"
@@ -416,8 +416,8 @@ notes = "Core no_std transitive runtime dep; pending full source panic/security 
 
 [[exemptions.ucd-trie]]
 version = "0.1.7"
-criteria = ["safe-to-deploy", "panic-free", "security-reviewed"]
-notes = "Pending panic-free indexing refactor. LOC=6898, unsafe=0, unw=0, exp=0, pan=0, unr=0, tod=0. 0 unwrap/expect/panic/unsafe, but contains() performs direct slice indexing (src/lib.rs:95,101,108,109) assuming valid static tables."
+criteria = "panic-free"
+notes = "Audited as [safe-to-deploy, security-reviewed] in audits.toml (2026-12-27). panic-free remains exempted due to direct static-table slice indexing (src/lib.rs:95,101,108,109)."
 
 [[exemptions.unicode-ident]]
 version = "1.0.26"

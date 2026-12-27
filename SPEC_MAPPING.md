@@ -111,7 +111,7 @@ graph LR
 ### Section K — Position, Alignment, Length, Padding & Bounded Regions
 - **Normative Reference**: [DFDL 1.0 §12](https://daffodil.apache.org/docs/dfdl/#_Toc62570143) ([§12.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570144)–[§12.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570150))
 - **Dependencies**: Section G, Section I, Section J
-- **Module Mapping**: `dfdl-kernel::shared::framing`, `dfdl-parser::element::{checks, occurrence}`, `dfdl-unparser::{framing, prefix, measure}`
+- **Module Mapping**: `dfdl-kernel::shared::framing`, `dfdl-hir::properties::resolution::framing` (`leadingSkip`/`trailingSkip` caps emit `ImplementationLimit(LimitKind::SkipLength)`, `AUD-H01`), `dfdl-parser::element::{checks, occurrence}`, `dfdl-unparser::{framing, prefix, measure}`
 - **Target Verification**: Skips, implicit/MTA/packed alignment, `explicit`/`delimited`/`implicit`/`prefixed`/`pattern`/`endOfParent` lengths
 
 ### Section L — Text Encodings and Scalar Text Representation
@@ -141,17 +141,17 @@ graph LR
 ### Section P — Defaults, Nils, Variables, Calculated Values & Hidden Groups
 - **Normative Reference**: [DFDL 1.0 §7.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570090), [DFDL 1.0 §9.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570121), [DFDL 1.0 §9.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570131), [DFDL 1.0 §13.15](https://daffodil.apache.org/docs/dfdl/#_Toc62570179), [DFDL 1.0 §13.16](https://daffodil.apache.org/docs/dfdl/#_Toc62570180), [DFDL 1.0 §14.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570192), [DFDL 1.0 §17](https://daffodil.apache.org/docs/dfdl/#_Toc62570212), [DFDL 1.0 §18.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570217), [DFDL 1.0 §18.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570228)
 - **Dependencies**: Section G, Section I, Section N, Section O
-- **Module Mapping**: `dfdl-core::expr::variables`, `dfdl-parser::element::occurrence::{nil, ivc}`, `dfdl-unparser::{suspensions, groups::suspension_replay, element::nil}`
+- **Module Mapping**: `dfdl-core::expr::variables`, `dfdl-parser::element::occurrence::{nil, ivc}`, `dfdl-parser::element::checks::asserts` (`MissingNode` RSDE gated by `compat_ivc_infoset_rsde` per GFD.240 §7.3.1 / §23.5.3, `AUD-B05`), `dfdl-unparser::{suspensions, groups::suspension_replay, element::nil}`
 - **Target Verification**: Element defaults, nil representations, `inputValueCalc`/`outputValueCalc` suspensions, `hiddenGroupRef`
 
 ### Section Q — Calendars, Localization & Layer Transforms
 - **Normative Reference**: [DFDL 1.0 §§13.11–13.13](https://daffodil.apache.org/docs/dfdl/#_Toc62570173), [BCP 47](https://www.rfc-editor.org/info/bcp47), [IANA Time Zone Database](https://www.iana.org/time-zones), [Unicode LDML Dates](https://unicode.org/reports/tr35/tr35-dates.html), [Apache Daffodil Layers](https://daffodil.apache.org/layers/)
 - **Dependencies**: Sections A through P
-- **Module Mapping**: `dfdl-infoset::iso_calendar`, `dfdl-kernel::shared::calendar` (bundled `jiff` TZDB + ICU4X), `dfdl-parser::calendar`, `dfdl-unparser::element::calendar`, `dfdl-layers` (plus opt-in `truncate_datetime_to_millis` engine tunable)
+- **Module Mapping**: `dfdl-infoset::iso_calendar`, `dfdl-sir::common::validate_calendar_time_zone` (single canonical timezone validator shared by HIR and schema compiler, `AUD-H03`), `dfdl-kernel::shared::calendar` (bundled `jiff` TZDB + ICU4X), `dfdl-parser::calendar`, `dfdl-unparser::element::calendar`, `dfdl-layers` (plus opt-in `truncate_datetime_to_millis` engine tunable). Note: `dfdl:textBidi="yes"` (§13.3) and `dfdl:floating="yes"` (§14.3) are explicitly rejected with `SchemaDefinition`.
 - **Target Verification**: ICU4X pattern formatting/parsing, IANA timezone/DST resolution, binary calendar epochs, built-in layer transforms (`base64`, `gzip`, `ipv4_checksum`, `byteswap`, `ais`, `linefold`, etc.)
 
 ### Section R — Conformance, Interoperability, Tooling & Hardening
 - **Normative Reference**: [DFDL 1.0 §22](https://daffodil.apache.org/docs/dfdl/#_Toc62570232), [DFDL 1.0 Appendix F](https://daffodil.apache.org/docs/dfdl/#_Toc62570273), [Apache Daffodil TDML](https://daffodil.apache.org/tdml/)
 - **Dependencies**: Sections A through Q
-- **Module Mapping**: `dfdl-tests` (including `escape_scheme_conformance`, `differential_backend_parity`, `fast_path_differential_parity`, and `fuzz_smoke`), `dfdl-fallback-conformance`, `fuzz/` (6 libFuzzer targets incl. `fuzz_differential_parity`), `dfdl-dump`, `dfdl-benchmark`, `dfdl-example`, `dfdl-payload-generator`
+- **Module Mapping**: `dfdl-tests` (including `escape_scheme_conformance`, `differential_backend_parity`, `fast_path_differential_parity`, and `fuzz_smoke`), `dfdl-fallback-conformance` (7 TDML suites), `fuzz/` (9 libFuzzer targets incl. `fuzz_differential_parity`, `fuzz_expression`, `fuzz_unparser_arbitrary`, and host-only `fuzz_jit`), `dfdl-dump`, `dfdl-benchmark`, `dfdl-example`, `dfdl-payload-generator`
 - **Target Verification**: TDML conformance suites, parse/unparse roundtrip suites, fuzzing & PCAP/protocol examples

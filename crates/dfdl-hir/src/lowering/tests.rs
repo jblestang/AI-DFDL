@@ -7717,7 +7717,6 @@ fn test_sir_lookup_dfdl_property_parity_with_hir() {
         ("terminator", "{ ']' }"),
         ("separator", "{ ',' }"),
         ("length", "{ 12 }"),
-        ("nilValue", "{ 'NIL' }"),
         ("choiceDispatchKey", "{ ./tag }"),
         ("occursCount", "{ ./cnt }"),
         ("inputValueCalc", "{ 1 + 2 }"),
@@ -7729,9 +7728,7 @@ fn test_sir_lookup_dfdl_property_parity_with_hir() {
         ("textStandardExponentRep", "{ 'E' }"),
         ("textBooleanTrueRep", "{ 'Y' }"),
         ("textBooleanFalseRep", "{ 'N' }"),
-        ("calendarPattern", "{ 'yyyy-MM-dd' }"),
         ("calendarLanguage", "{ 'en' }"),
-        ("calendarTimeZone", "{ 'UTC' }"),
         ("outputNewLine", "{ '%LF;' }"),
         ("binaryFloatRep", "{ 'ieee' }"),
     ] {

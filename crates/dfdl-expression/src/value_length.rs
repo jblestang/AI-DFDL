@@ -438,7 +438,7 @@ fn normalize_target_path<'a>(path: &InfosetPath, ctx: &ExprContext<'a>) -> DFDLR
         // Preserve fatal errors (`SchemaDefinition`, `ImplementationLimit`, `InternalInvariant`)
         // and suspension signals; fall back only on non-fatal misses.
         Err(e) if e.is_fatal() || e.is_suspension_retryable() => Err(e),
-        Err(_) => Ok(path.normalized_against(ctx.current_path)),
+        Err(_) => path.try_normalized_against(ctx.current_path),
     }
 }
 

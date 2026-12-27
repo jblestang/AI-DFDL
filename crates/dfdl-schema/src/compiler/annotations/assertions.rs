@@ -141,17 +141,17 @@ impl SchemaCompiler<'_> {
         if test_attr.is_some() && test_pattern_attr.is_some() {
             store.add_deferred_schema_error(
                 "Schema Definition Error: You may not specify both test and testPattern attributes",
-            );
+            )?;
         }
         if test_attr.is_some() && !body_text.is_empty() {
             store.add_deferred_schema_error(
                 "Schema Definition Error: You may not specify both test attribute and a body expression",
-            );
+            )?;
         }
         if test_pattern_attr.is_some() && !body_text.is_empty() {
             store.add_deferred_schema_error(
                 "Schema Definition Error: You may not specify both testPattern attribute and a body expression",
-            );
+            )?;
         }
 
         // Select the effective test string in priority order: `test`, then `testPattern`, then body text.
@@ -168,7 +168,7 @@ impl SchemaCompiler<'_> {
                 if test_pattern_attr.is_some() {
                     store.add_deferred_schema_error(
                         "Schema Definition Error: Cannot specify 'testPattern' attribute when testKind='expression'",
-                    );
+                    )?;
                 }
                 dfdl_sir::types::TestKind::Expression
             }
@@ -177,7 +177,7 @@ impl SchemaCompiler<'_> {
                 if test_attr.is_some() {
                     store.add_deferred_schema_error(
                         "Schema Definition Error: Cannot specify 'test' attribute when testKind='pattern'",
-                    );
+                    )?;
                 }
                 dfdl_sir::types::TestKind::Pattern
             }
@@ -187,7 +187,7 @@ impl SchemaCompiler<'_> {
                     "Schema Definition Error: Invalid testKind '{}' on dfdl:{} (expected 'expression' or 'pattern')",
                     other, local
                 );
-                store.add_deferred_schema_error(&msg);
+                store.add_deferred_schema_error(&msg)?;
                 dfdl_sir::types::TestKind::Expression
             }
             None => {
@@ -207,7 +207,7 @@ impl SchemaCompiler<'_> {
             } else {
                 "Schema Definition Error: dfdl:assert/discriminator requires a non-empty test expression or testPattern"
             };
-            store.add_deferred_schema_error(msg);
+            store.add_deferred_schema_error(msg)?;
         }
 
         // Preserve `message` verbatim (untrimmed) for runtime failure diagnostics.
@@ -231,12 +231,12 @@ impl SchemaCompiler<'_> {
                         "Schema Definition Error: Invalid failureType '{}' on dfdl:assert (expected 'processingError' or 'recoverableError')",
                         other
                     );
-                    store.add_deferred_schema_error(&msg);
+                    store.add_deferred_schema_error(&msg)?;
                     dfdl_sir::types::FailureType::ProcessingError
                 }
             };
             // Append the compiled assertion entry (pre-parsing XPath or regex when valid).
-            store.add_assert_with_failure_type(test_kind, final_test, msg_opt, failure_type);
+            store.add_assert_with_failure_type(test_kind, final_test, msg_opt, failure_type)?;
         } else {
             // Store discriminator settings as flat properties on `store` for lowering.
             let tk_str = match test_kind {

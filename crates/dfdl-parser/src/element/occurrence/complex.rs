@@ -483,7 +483,7 @@ impl<'a> ParserEngine<'a> {
                             t.clone(),
                             term.framing.ignore_case,
                             eff_enc,
-                        );
+                        )?;
                     }
                 }
                 // Capture remaining bits before child parsing so post-failure diagnostics can

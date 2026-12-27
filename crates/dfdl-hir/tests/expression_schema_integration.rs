@@ -3422,9 +3422,12 @@ fn test_category_a_semantic_no_silent_fallbacks() {
     let e_path = InfosetPath::parse("/e");
     let mut e_ctx = ExprContext::new(Some(&e_doc), &e_path, &[]).with_schema(&sch_enc);
     assert_eq!(
-        eval_expr(&parse_expr("dfdl:valueLength(., 'bytes')").unwrap(), &mut e_ctx)
-            .unwrap_err()
-            .kind,
+        eval_expr(
+            &parse_expr("dfdl:valueLength(., 'bytes')").unwrap(),
+            &mut e_ctx
+        )
+        .unwrap_err()
+        .kind,
         DFDLErrorKind::SchemaDefinition
     );
 

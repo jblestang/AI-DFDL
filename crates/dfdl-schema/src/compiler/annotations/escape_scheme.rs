@@ -265,7 +265,7 @@ impl SchemaCompiler<'_> {
         // an element actually resolves this escape scheme via `escapeSchemeRef`.
         if let Err(err) = scheme_store.validate_property_entities() {
             let msg = alloc::format!("{}", err);
-            scheme_store.add_deferred_schema_error(&msg);
+            scheme_store.add_deferred_schema_error(&msg)?;
         }
 
         // Reject duplicate escape scheme names within the same target namespace.

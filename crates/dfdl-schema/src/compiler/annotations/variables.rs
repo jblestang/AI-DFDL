@@ -531,7 +531,7 @@ impl SchemaCompiler<'_> {
         ) {
             Ok(v) => v.unwrap_or_default(),
             Err(e) => {
-                store.add_deferred_schema_error(&alloc::format!("{}", e));
+                store.add_deferred_schema_error(&alloc::format!("{}", e))?;
                 String::new()
             }
         };
@@ -555,7 +555,7 @@ impl SchemaCompiler<'_> {
                 "Schema Definition Error: Variables set by setVariable must be distinct at the same location: {}",
                 resolved_r.local_name
             );
-            store.add_deferred_schema_error(&msg);
+            store.add_deferred_schema_error(&msg)?;
         }
         set_refs.push(key);
         // Preserve 1-based line number for diagnostics and deterministic statement ordering.
@@ -622,7 +622,7 @@ impl SchemaCompiler<'_> {
                 return Err(DFDLError::sde_static(dfdl_core::SdeKind::General, msg));
             }
             Self::skip_element_subtree(reader, local)?;
-            store.add_deferred_schema_error(msg);
+            store.add_deferred_schema_error(msg)?;
             return Ok(());
         }
         // Only unprefixed `ref` and `defaultValue` attributes are permitted.
@@ -648,7 +648,7 @@ impl SchemaCompiler<'_> {
         ) {
             Ok(v) => v,
             Err(e) => {
-                store.add_deferred_schema_error(&alloc::format!("{}", e));
+                store.add_deferred_schema_error(&alloc::format!("{}", e))?;
                 None
             }
         };
@@ -680,7 +680,7 @@ impl SchemaCompiler<'_> {
                 "Schema Definition Error: newVariableInstances must all be distinct within the same scope: {}",
                 var_qname.local_name
             );
-            store.add_deferred_schema_error(&msg);
+            store.add_deferred_schema_error(&msg)?;
         }
         nvi_refs.push(key);
         // Attach the 1-based source line number and register the instance on `store`.

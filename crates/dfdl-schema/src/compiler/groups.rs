@@ -460,7 +460,7 @@ impl SchemaCompiler<'_> {
         extract_dfdl_attributes_for_element(attributes, &mut seq_props, Some("xs:sequence"))?;
         // Snapshot in-scope `xmlns` bindings before child events mutate the reader's scope
         // stack, so annotation-form QNames can still resolve after `</xs:sequence>`.
-        seq_props.add_namespaces(&reader.in_scope_namespace_bindings());
+        seq_props.add_namespaces(&reader.in_scope_namespace_bindings())?;
         let mut members = Vec::new();
 
         // Attribute-form `dfdl:hiddenGroupRef`: handle upfront so namespace resolution uses the
@@ -762,7 +762,7 @@ impl SchemaCompiler<'_> {
         // Extract DFDL short-form attributes and snapshot active namespace bindings before reading
         // nested children.
         extract_dfdl_attributes_for_element(attributes, &mut choice_props, Some("xs:choice"))?;
-        choice_props.add_namespaces(&reader.in_scope_namespace_bindings());
+        choice_props.add_namespaces(&reader.in_scope_namespace_bindings())?;
         let mut options = Vec::new();
 
         // Parse choice branches and annotations until the matching `</xs:choice>` end tag.
@@ -967,7 +967,7 @@ impl SchemaCompiler<'_> {
             }
         }
         // Snapshot in-scope namespaces for downstream property/QName resolution.
-        group_props.add_namespaces(&reader.in_scope_namespace_bindings());
+        group_props.add_namespaces(&reader.in_scope_namespace_bindings())?;
         // Locate the mandatory `ref` attribute identifying the target global `<xs:group>`.
         let ref_val = attributes
             .iter()

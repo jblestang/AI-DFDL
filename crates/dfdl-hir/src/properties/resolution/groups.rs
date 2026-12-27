@@ -302,7 +302,7 @@ pub(super) fn resolve_groups(
         "stopValue" => OccursCountKind::StopValue,
         other => {
             return Err(DFDLError::sde(
-                dfdl_types::SdeKind::ExpressionSyntax,
+                dfdl_types::SdeKind::InvalidPropertyValue,
                 &alloc::format!(
                     "Schema Definition Error: Invalid occursCountKind '{}'",
                     other

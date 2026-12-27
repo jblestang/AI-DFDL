@@ -159,7 +159,7 @@ impl<'a> ParserEngine<'a> {
                 t.to_string(),
                 term.framing.ignore_case,
                 eff_enc,
-            );
+            )?;
         }
         // Cache local element name for expression/SIR error context and codec calls.
         let elem_local_name = term.name.local_name.as_str();

@@ -987,13 +987,10 @@ fn eval_expr_fn_call<'a>(
                         // normalization so relative paths still work without full schema/infoset metadata.
                         let norm = match navigation::normalize_infoset_path(path, ctx, ctx.doc) {
                             Ok(n) => n,
-                            Err(e)
-                                if e.kind == DFDLErrorKind::SchemaDefinition
-                                    || e.is_suspension_retryable() =>
-                            {
+                            Err(e) if e.is_fatal() || e.is_suspension_retryable() => {
                                 return Err(e);
                             }
-                            Err(_) => path.normalized_against(ctx.current_path),
+                            Err(_) => path.try_normalized_against(ctx.current_path)?,
                         };
                         // Exclude `ElementState::Absent` slots (optional/unpopulated placeholders).
                         evaled_branch = ctx.find_elements_sequence(&norm)?;
@@ -1048,13 +1045,10 @@ fn eval_expr_fn_call<'a>(
                         // Normalize path; keep SchemaDefinition and retryable suspension errors intact.
                         let norm = match navigation::normalize_infoset_path(path, ctx, ctx.doc) {
                             Ok(n) => n,
-                            Err(e)
-                                if e.kind == DFDLErrorKind::SchemaDefinition
-                                    || e.is_suspension_retryable() =>
-                            {
+                            Err(e) if e.is_fatal() || e.is_suspension_retryable() => {
                                 return Err(e);
                             }
-                            Err(_) => path.normalized_against(ctx.current_path),
+                            Err(_) => path.try_normalized_against(ctx.current_path)?,
                         };
                         // Filter out `Absent` placeholders before verifying singleton cardinality.
                         let matches: Vec<&InfosetElement> = ctx
@@ -1410,13 +1404,10 @@ fn eval_expr_fn_call<'a>(
             let norm = if let Some(path) = path_arg {
                 match navigation::normalize_infoset_path(path, ctx, ctx.doc) {
                     Ok(n) => n,
-                    Err(e)
-                        if e.kind == DFDLErrorKind::SchemaDefinition
-                            || e.is_suspension_retryable() =>
-                    {
+                    Err(e) if e.is_fatal() || e.is_suspension_retryable() => {
                         return Err(e);
                     }
-                    Err(_) => path.normalized_against(ctx.current_path),
+                    Err(_) => path.try_normalized_against(ctx.current_path)?,
                 }
             } else {
                 ctx.current_path.clone()
@@ -1627,7 +1618,8 @@ pub fn try_eval_prop_str_with_ctx(
                         dfdl_types::SdeKind::ExpressionSyntax,
                         &alloc::format!(
                             "Schema Definition Error: Invalid expression in property '{}': {}",
-                            raw, e
+                            raw,
+                            e
                         ),
                     )
                 }
@@ -1640,9 +1632,9 @@ pub fn try_eval_prop_str_with_ctx(
         // Static string literal property (with escaped `{{` unescaped by `PropertySyntax::parse`).
         dfdl_core::expr::PropertySyntax::Literal(lit) => Ok(Some(String::from(lit))),
         // Malformed unclosed `{ ...` property expression is a static SDE.
-        dfdl_core::expr::PropertySyntax::UnterminatedExpression(unterminated) => {
-            Err(dfdl_core::expr::PropertySyntax::unterminated_error(unterminated))
-        }
+        dfdl_core::expr::PropertySyntax::UnterminatedExpression(unterminated) => Err(
+            dfdl_core::expr::PropertySyntax::unterminated_error(unterminated),
+        ),
     }
 }
 

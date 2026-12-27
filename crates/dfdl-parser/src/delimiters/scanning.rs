@@ -1060,10 +1060,8 @@ impl<'a> ParserEngine<'a> {
                             || (expected_bytes.is_ascii() && delim_encoding.is_ascii_superset()))
                         {
                             if let Ok(s) = core::str::from_utf8(expected_bytes) {
-                                dyn_bytes = dfdl_core::encoding::try_encode_text_string(
-                                    s,
-                                    delim_encoding,
-                                )?;
+                                dyn_bytes =
+                                    dfdl_core::encoding::try_encode_text_string(s, delim_encoding)?;
                                 &dyn_bytes
                             } else {
                                 expected_bytes.as_slice()

@@ -586,12 +586,12 @@ impl<'a> UnparserEngine<'a> {
             match piece {
                 UnparseDelimPiece::RawByte(b) => {
                     // Preserve raw byte octets without running them through character encoding.
-                    let _ = dfdl_core::util::try_push(&mut out, b);
+                    dfdl_core::util::try_push(&mut out, b)?;
                 }
                 UnparseDelimPiece::Text(t) if !t.is_empty() => {
                     // Encode non-empty text runs in the term's effective charset (with error policy).
                     let enc_bytes = self.encode_delimiter_text_bytes(&t, term)?;
-                    let _ = dfdl_core::util::try_extend_from_slice(&mut out, &enc_bytes);
+                    dfdl_core::util::try_extend_from_slice(&mut out, &enc_bytes)?;
                 }
                 UnparseDelimPiece::Text(_) => {}
             }
@@ -907,11 +907,12 @@ impl<'a> UnparserEngine<'a> {
                     for alt in alts {
                         // `%ES;` matches empty string and never needs escaping in element text.
                         if !alt.is_empty() && alt != "%ES;" {
-                            self.active_delimiters.push(crate::ActiveDelimiter::Resolved {
-                                text: alt,
-                                ignore_case: ic,
-                                is_dynamic: false,
-                            });
+                            self.active_delimiters
+                                .push(crate::ActiveDelimiter::Resolved {
+                                    text: alt,
+                                    ignore_case: ic,
+                                    is_dynamic: false,
+                                });
                         }
                     }
                 }

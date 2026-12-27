@@ -77,6 +77,12 @@ criteria = ["safe-to-deploy", "security-reviewed", "panic-free"]
 version = "2.4.0"
 notes = "#![no_std] baked CLDR 49.0.0 data crate (24 LOC wrapper, 11-line build.rs checking only ICU4X_DATA_DIR). 0 unsafe, 0 panics."
 
+[[audits.icu_locale_core]]
+who = "AI-DFDL Gate C source audit (2026-12-27)"
+criteria = ["safe-to-deploy", "security-reviewed"]
+version = "2.4.0"
+notes = "Inspected all 5 unsafe sites (src/parser/mod.rs:30,69 split_at_unchecked guarded by prefix/while-loop invariants; src/extensions/other/mod.rs:161 from_utf8_unchecked on ASCII-validated byte; src/helpers.rs:82 const unsafe fn from_raw_unchecked; src/helpers.rs:277 ULE impl validating length & try_from_raw). No build.rs, 0 fs/net/env/process I/O. panic-free remains exempted pending full macro/helper audit."
+
 [[audits.icu_locale_fallback]]
 who = "AI-DFDL automated+manual dependency audit (2026-12-22)"
 criteria = ["safe-to-deploy", "security-reviewed", "panic-free"]
@@ -107,6 +113,12 @@ criteria = ["safe-to-deploy", "security-reviewed"]
 version = "1.0.0"
 notes = "Pure embedded IANA TZif data (lib.rs 205 lines, tzname.rs 602 lines). 0 unsafe, 0 unwrap/expect/panic/unreachable. Kept out of panic-free due to direct slice indexing on static tables at lib.rs:126-127."
 
+[[audits.miniz_oxide]]
+who = "AI-DFDL Gate C source audit (2026-12-27)"
+criteria = ["safe-to-deploy", "security-reviewed"]
+version = "0.8.9"
+notes = "#![forbid(unsafe_code)], no build.rs, 0 fs/net/env/process I/O. Pure DEFLATE/zlib compression and decompression; runtime callers enforce upfront MAX_GZIP_DECOMPRESSED_BYTES and stall guards. panic-free remains exempted due to unreachable!() at src/inflate/core.rs:1446 and try_into().unwrap() at src/deflate/core.rs:1188,1200 and src/deflate/buffer.rs:49-51."
+
 [[audits.pest_derive]]
 who = "AI-DFDL automated+manual dependency audit (2026-12-22)"
 criteria = ["safe-to-run", "security-reviewed"]
@@ -124,6 +136,12 @@ who = "AI-DFDL automated+manual dependency audit (2026-12-22)"
 criteria = ["safe-to-deploy", "security-reviewed", "panic-free"]
 version = "1.2.1"
 notes = "#![no_std], 68 non-test LOC (full file reviewed). Pure unsafe marker traits StableDeref/CloneStableDeref with std/alloc impls; 0 functions, 0 panics."
+
+[[audits.ucd-trie]]
+who = "AI-DFDL Gate C source audit (2026-12-27)"
+criteria = ["safe-to-deploy", "security-reviewed"]
+version = "0.1.7"
+notes = "Read src/lib.rs in full: #![no_std]-capable compressed Unicode trie set, 0 unsafe, no build.rs, 0 fs/net/env/process I/O, 0 unwrap/expect/panic. panic-free remains exempted because TrieSetSlice::contains uses direct static-table slice indexing (src/lib.rs:95,101,108,109)."
 
 [[audits.windows-link]]
 who = "AI-DFDL automated+manual dependency audit (2026-12-22)"

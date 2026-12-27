@@ -3086,7 +3086,10 @@ fn test_category_b_no_silent_validation_fallbacks() {
         </xs:element>
     </xs:schema>"#;
     let err = compiler.compile_str(bad_pat_xsd).unwrap_err();
-    assert_eq!(err.class(), ErrorClass::SchemaDefinition(SdeKind::InvalidRegex));
+    assert_eq!(
+        err.class(),
+        ErrorClass::SchemaDefinition(SdeKind::InvalidRegex)
+    );
 
     // SF-05: DisallowedConstruct (`(?=\d+)`) stays deferred to runtime facet validation.
     let lookahead_xsd = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
@@ -3102,8 +3105,8 @@ fn test_category_b_no_silent_validation_fallbacks() {
     assert!(compiler.compile_str(lookahead_xsd).is_ok());
 
     // SF-06: `try_for_builtin` rejects unknown built-in prefix types.
-    let plt_err = dfdl_sir::common::PrefixLengthDescriptor::try_for_builtin("xs:bogus")
-        .unwrap_err();
+    let plt_err =
+        dfdl_sir::common::PrefixLengthDescriptor::try_for_builtin("xs:bogus").unwrap_err();
     assert_eq!(
         plt_err.class(),
         ErrorClass::SchemaDefinition(SdeKind::InvalidPropertyValue)
@@ -3166,9 +3169,12 @@ fn test_category_d_fallible_encoding_oom_and_property_store() {
     assert_eq!(decoded, "hello");
     assert_eq!(offsets, alloc::vec![0, 1, 2, 3, 4, 5]);
     // Fixed-width UTF-16BE preserves unpaired surrogates via PUA without erroring.
-    let u16_fixed =
-        try_decode_text_bytes_with_offsets_and_utf16_width(&[0xD8, 0x00], EncodingKind::Utf16Be, false)
-            .unwrap();
+    let u16_fixed = try_decode_text_bytes_with_offsets_and_utf16_width(
+        &[0xD8, 0x00],
+        EncodingKind::Utf16Be,
+        false,
+    )
+    .unwrap();
     assert_eq!(u16_fixed.1, alloc::vec![0, 2]);
 
     // SF-11: fallible union member addition, XML namespace snapshot, and millisecond truncation.

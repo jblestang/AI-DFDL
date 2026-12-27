@@ -778,12 +778,32 @@ fn test_wave_pu4b_binary_numbers_booleans_and_calendars() {
             .kind,
         DFDLErrorKind::Unparse
     );
-    // Same 33-bit width under `lengthKind="prefixed"` also classifies as `DFDLErrorKind::Parse`:
+    // Same 33-bit width under `lengthKind="prefixed"` with a real 1-byte unsigned prefix
+    // descriptor also classifies as `DFDLErrorKind::Parse`; omitting `prefix_length_type`
+    // is a fail-closed `SchemaDefinition(MissingRequiredProperty)` (`SF-06`).
     p_dyn_int.length_kind = LengthKind::Prefixed;
     assert_eq!(
         parse_bin(&[0; 8], DfdlSimpleType::Int, &p_dyn_int, Some(33))
             .unwrap_err()
             .kind,
+        DFDLErrorKind::SchemaDefinition
+    );
+    let mut p_pref_desc = PrefixLengthDescriptor::for_builtin("xs:unsignedByte");
+    p_pref_desc.representation = Representation::Binary;
+    p_pref_desc.length = Some(1);
+    p_pref_desc.length_units = LengthUnits::Bytes;
+    p_pref_desc.is_signed = false;
+    p_pref_desc.byte_order = Some(ByteOrder::BigEndian);
+    p_dyn_int.prefix_length_type = Some(alloc::boxed::Box::new(p_pref_desc));
+    assert_eq!(
+        parse_bin(
+            &[33, 0, 0, 0, 0, 0, 0, 0],
+            DfdlSimpleType::Int,
+            &p_dyn_int,
+            None
+        )
+        .unwrap_err()
+        .kind,
         DFDLErrorKind::Parse
     );
 

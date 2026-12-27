@@ -905,10 +905,12 @@ impl<'a> XmlReader<'a> {
             }
             _ => {
                 // Reject arbitrary DTD entities (e.g., `&foo;`) since DTDs are forbidden.
-                return Err(XmlError::new_static(
-                    XmlErrorKind::Parse,
-                    "Unsupported or custom DTD entity reference prohibited",
-                ));
+                let preview: alloc::string::String = entity_str.chars().take(64).collect();
+                let msg = alloc::format!(
+                    "Unsupported or custom DTD entity reference '&{};' prohibited",
+                    preview
+                );
+                return Err(XmlError::new(XmlErrorKind::Parse, &msg));
             }
         };
         Self::try_push_entity_char_bounded(out, ch, expanded_entity_bytes, max_bytes)
@@ -1860,6 +1862,107 @@ impl<'a> XmlReader<'a> {
             }
         }
     }
+}
+
+/// Validates that `input` is a single well-formed XML 1.0 document under `limits`.
+///
+/// Drives [`XmlReader::with_limits`] in a single streaming pass while enforcing
+/// document-level well-formedness rules that a pull tokenizer alone does not reject:
+///
+/// - Rejects `<!DOCTYPE>` and `<!ENTITY>` declarations (anti-XXE).
+/// - Rejects duplicate attributes, undeclared/unterminated entities, invalid XML 1.0
+///   characters, mismatched start/end tag names or prefixes, and (when
+///   `limits.strict_namespaces` is `true`) unbound namespace prefixes.
+/// - Enforces `limits.max_depth`, `limits.max_attributes`, `limits.max_token_length`,
+///   and `limits.max_entity_expansion_bytes`, returning [`XmlErrorKind::LimitExceeded`]
+///   without downgrading to a parse error.
+/// - Requires **exactly one** root element (`root_count == 1`), rejecting empty input,
+///   multiple root elements (`<a/><b/>`), non-whitespace character data outside the root,
+///   and CDATA sections outside the root element.
+///
+/// # Arguments
+///
+/// * `input` - Candidate XML 1.0 document text.
+/// * `limits` - Defensive resource limits and namespace-strictness configuration.
+///
+/// # Errors
+///
+/// Returns [`XmlError`] with [`XmlErrorKind::LimitExceeded`] when any resource limit
+/// or fallible allocation bound is exceeded, [`XmlErrorKind::DisallowedDtd`] on
+/// `<!DOCTYPE>`/`<!ENTITY>`, [`XmlErrorKind::NamespaceViolation`] on illegal namespace
+/// declarations, or [`XmlErrorKind::Parse`] on any XML 1.0 well-formedness violation.
+///
+/// # Normative References
+///
+/// - [XML 1.0 (Fifth Edition)](https://www.w3.org/TR/xml/) (§2.1 Well-Formed XML Documents)
+/// - [Namespaces in XML 1.0](https://www.w3.org/TR/xml-names/)
+pub fn validate_well_formed_xml_document(input: &str, limits: XmlReaderLimits) -> XmlResult<()> {
+    let mut reader = XmlReader::with_limits(input, limits);
+    let mut depth: usize = 0;
+    let mut root_count: usize = 0;
+
+    while let Some(ev) = reader.next_event()? {
+        match ev {
+            XmlEvent::StartElement { location, .. } => {
+                if depth == 0 {
+                    root_count = root_count.saturating_add(1);
+                    if root_count > 1 {
+                        return Err(XmlError::new_static(
+                            XmlErrorKind::Parse,
+                            "XML document must not contain multiple root elements",
+                        )
+                        .with_location(location));
+                    }
+                }
+                depth = depth.saturating_add(1);
+            }
+            XmlEvent::EndElement { .. } => {
+                depth = depth.saturating_sub(1);
+            }
+            XmlEvent::Text {
+                ref content,
+                location,
+            } => {
+                if depth == 0
+                    && !content
+                        .chars()
+                        .all(|c| matches!(c, ' ' | '\t' | '\r' | '\n'))
+                {
+                    return Err(XmlError::new_static(
+                        XmlErrorKind::Parse,
+                        "Unexpected character data outside root XML element",
+                    )
+                    .with_location(location));
+                }
+            }
+            XmlEvent::CData { location, .. } => {
+                if depth == 0 {
+                    return Err(XmlError::new_static(
+                        XmlErrorKind::Parse,
+                        "CDATA section not allowed outside root XML element",
+                    )
+                    .with_location(location));
+                }
+            }
+            XmlEvent::StartDocument { .. }
+            | XmlEvent::Comment { .. }
+            | XmlEvent::ProcessingInstruction { .. } => {}
+        }
+    }
+
+    if depth != 0 {
+        return Err(XmlError::new_static(
+            XmlErrorKind::Parse,
+            "XML document ended with unclosed tags",
+        ));
+    }
+    if root_count == 0 {
+        return Err(XmlError::new_static(
+            XmlErrorKind::Parse,
+            "XML document must contain at least one element",
+        ));
+    }
+    Ok(())
 }
 
 // Unit test suite located in `reader_tests.rs`.

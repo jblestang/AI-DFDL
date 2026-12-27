@@ -408,7 +408,7 @@ impl SchemaCompiler<'_> {
             // active XML namespace prefix bindings for QName/XPath resolution.
             let mut st_props = PropertyStore::new();
             extract_dfdl_attributes_for_element(attributes, &mut st_props, Some("xs:simpleType"))?;
-            st_props.add_namespaces(&reader.in_scope_namespace_bindings());
+            st_props.add_namespaces(&reader.in_scope_namespace_bindings())?;
             // Accumulate parsed `dfdlx:repValues` / `dfdlx:repValueRanges` entries across enums
             // to validate uniqueness/non-overlap and detect whether representation values exist.
             let mut seen_rep_items: Vec<(String, RepRangeOrVal)> = Vec::new();
@@ -455,7 +455,7 @@ impl SchemaCompiler<'_> {
             // Canonicalize `escapeSchemeRef` and `ref` QNames to `{namespace}local` Clark notation
             // and refresh in-scope namespace bindings on `st_props` before cloning `effective_props`.
             Self::resolve_qname_properties(reader, &mut st_props)?;
-            st_props.add_namespaces(&reader.in_scope_namespace_bindings());
+            st_props.add_namespaces(&reader.in_scope_namespace_bindings())?;
             // Keep `local_props` unmerged for derivation-chain and element-scoping precedence (DFDL
             // §8.1), while precomputing `effective_props` by filling unset keys from `global_format`.
             // `try_extend` only populates keys absent from `effective_props` and preserves local

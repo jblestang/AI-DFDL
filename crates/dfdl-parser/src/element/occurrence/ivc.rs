@@ -114,7 +114,7 @@ impl<'a> ParserEngine<'a> {
                 if e.kind == DFDLErrorKind::SchemaDefinition {
                     e
                 } else {
-                    DFDLError::sde(dfdl_core::SdeKind::MalformedSchemaXml,
+                    DFDLError::sde(dfdl_core::SdeKind::ExpressionSyntax,
                         &alloc::format!("Schema Definition Error: Invalid expression '{}': Unable to parse expression: {}", trimmed, e),
                     )
                 }

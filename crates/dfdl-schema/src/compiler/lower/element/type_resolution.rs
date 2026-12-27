@@ -1904,23 +1904,24 @@ impl SchemaCompiler<'_> {
                 // itself uses `lengthKind="prefixed"` (guaranteed `depth == 0` by guard above).
                 // Carry `first_plt_st`'s namespaces so the nested `prefixLengthType` QName resolves.
                 let len_kind = resolved_st.get_property("lengthKind").unwrap_or("implicit");
-                let nested_descriptor: Option<Box<PrefixLengthDescriptor>> =
-                    if len_kind == "prefixed" {
-                        // Clone `resolved_st` and attach `first_plt_st` namespaces for QName lookup.
-                        let mut nested_props = resolved_st.clone();
-                        nested_props.add_namespaces(first_plt_st.local_props.in_scope_namespaces());
-                        self.resolve_prefix_length_descriptor_with_depth(
-                            schema,
-                            elem,
-                            &nested_props,
-                            resolved_global_format,
-                            depth.saturating_add(1),
-                            visited_plts,
-                        )?
-                        .map(Box::new)
-                    } else {
-                        None
-                    };
+                let nested_descriptor: Option<Box<PrefixLengthDescriptor>> = if len_kind
+                    == "prefixed"
+                {
+                    // Clone `resolved_st` and attach `first_plt_st` namespaces for QName lookup.
+                    let mut nested_props = resolved_st.clone();
+                    nested_props.add_namespaces(first_plt_st.local_props.in_scope_namespaces())?;
+                    self.resolve_prefix_length_descriptor_with_depth(
+                        schema,
+                        elem,
+                        &nested_props,
+                        resolved_global_format,
+                        depth.saturating_add(1),
+                        visited_plts,
+                    )?
+                    .map(Box::new)
+                } else {
+                    None
+                };
                 // If length is explicitly specified on the simpleType, take it into account for bounds validation.
                 let effective_len = if len_kind == "explicit" || len.is_some() {
                     // Explicit `dfdl:length` overrides any implicit type width.
@@ -2470,11 +2471,7 @@ fn build_prefix_length_descriptor_from_store(
                 let n = trimmed
                     .parse::<usize>()
                     .map_err(|_| invalid_prop("alignment", s))?;
-                Ok(Some(if units_bytes {
-                    n.saturating_mul(8)
-                } else {
-                    n
-                }))
+                Ok(Some(if units_bytes { n.saturating_mul(8) } else { n }))
             }
         })
         .transpose()?

@@ -297,6 +297,7 @@ impl std::error::Error for RegexError {}
 /// # Normative References
 ///
 /// - [DFDL 1.0 §19](https://daffodil.apache.org/docs/dfdl/#_Toc62570229) — Portability advisory on `\w` and `\W`
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RegexWarning {
     /// DFDL §19 warns that `\w` / `\W` differs between ICU and Java 7 Unicode definitions.
@@ -328,6 +329,7 @@ impl fmt::Display for RegexWarning {
 /// Enforces deterministic safety bounds on the iterative backtracking bytecode VM so
 /// pathological patterns or inputs cannot trigger exponential ReDoS stalls or unbounded
 /// heap growth in `#![no_std]` + `alloc` environments.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MatchError {
     /// Backtracking VM exceeded the configured step budget (ReDoS protection).

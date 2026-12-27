@@ -402,6 +402,7 @@ fn unprefixed_sibling_path_ok(schema: &SemanticSchema, term: &SemanticTerm) -> b
             .term_namespaces(term.id)
             .iter()
             .any(|(pfx, uri)| pfx.is_empty() && !uri.is_empty()),
+        _ => false,
     }
 }
 

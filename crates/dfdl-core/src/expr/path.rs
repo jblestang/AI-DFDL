@@ -908,8 +908,9 @@ impl InfosetPath {
     /// # Returns
     ///
     /// Normalized `InfosetPath` with redundant `.` and resolved `..` steps folded.
-    #[must_use]
-    pub fn normalized_against(&self, base: &InfosetPath) -> Self {
+    /// Fallibly normalizes this relative or absolute path against a `base` path,
+    /// propagating allocation failures instead of silently dropping path steps.
+    pub fn try_normalized_against(&self, base: &InfosetPath) -> DFDLResult<Self> {
         // Absolute paths ignore `base`; relative paths extend a clone of `base`.
         let mut norm = if self.is_absolute {
             Self::root()
@@ -922,11 +923,11 @@ impl InfosetPath {
                 if step.target != StepTarget::SelfNode {
                     if let Some(last) = norm.steps.last() {
                         if last.local_name() != step.local_name() {
-                            let _ = norm.try_push_step(step.clone());
+                            norm.try_push_step(step.clone())?;
                             continue;
                         }
                     } else {
-                        let _ = norm.try_push_step(step.clone());
+                        norm.try_push_step(step.clone())?;
                         continue;
                     }
                 }
@@ -938,21 +939,31 @@ impl InfosetPath {
                     if step.target != StepTarget::ParentNode {
                         if let Some(last) = norm.steps.last() {
                             if last.local_name() != step.local_name() {
-                                let _ = norm.try_push_step(step.clone());
+                                norm.try_push_step(step.clone())?;
                             }
                         } else {
-                            let _ = norm.try_push_step(step.clone());
+                            norm.try_push_step(step.clone())?;
                         }
                     }
                 } else {
                     // Stepping above root must not silently clamp to root.
-                    let _ = norm.try_push_step(step.clone());
+                    norm.try_push_step(step.clone())?;
                 }
             } else {
-                let _ = norm.try_push_step(step.clone());
+                norm.try_push_step(step.clone())?;
             }
         }
-        norm
+        Ok(norm)
+    }
+
+    /// Infallible compatibility wrapper around [`Self::try_normalized_against`].
+    ///
+    /// Prefer [`Self::try_normalized_against`] in runtime and compiler paths so
+    /// allocation failures propagate as `ImplementationLimit(OutOfMemory)`.
+    #[must_use]
+    pub fn normalized_against(&self, base: &InfosetPath) -> Self {
+        self.try_normalized_against(base)
+            .unwrap_or_else(|_| Self::root())
     }
 }
 
@@ -1112,6 +1123,7 @@ pub fn axis_step_ns_mismatch_with_ns(
                 }
                 UnqualifiedPathStepPolicy::DefaultNamespace => def_ns != Some(cu),
                 UnqualifiedPathStepPolicy::NoNamespace => true,
+                _ => true,
             }
         }
         (StepTarget::Unprefixed(_), None) | (StepTarget::QName(_), None) => {

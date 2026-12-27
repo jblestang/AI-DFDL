@@ -87,6 +87,10 @@ pub fn encoding_error_to_dfdl(err: EncodingError) -> DFDLError {
             crate::LimitKind::OutOfMemory,
             "Implementation Limit Exceeded: Allocation failure in character encoding codec",
         ),
+        _ => DFDLError::parse(
+            crate::ParseKind::EncodingError,
+            &alloc::format!("Parse Error: {}", err),
+        ),
     }
 }
 

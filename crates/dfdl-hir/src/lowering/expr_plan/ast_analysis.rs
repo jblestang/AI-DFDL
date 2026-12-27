@@ -872,15 +872,9 @@ pub(super) fn collect_term_dynamic_and_statement_exprs(
             true,
         ));
     }
-    if let Some(a) = props.nil_value_prop.as_ref().and_then(DfdlProp::expr_ast) {
-        // Dynamic nil representation marker (`dfdl:nilValue`).
-        out.push((
-            ExprOrigin::DynamicProperty("nilValue"),
-            Some(a.clone()),
-            true,
-        ));
-    }
-    // Extended dynamic text-number, boolean, newline, and calendar formatting properties.
+    // Extended dynamic text-number, boolean, newline, and calendar language properties.
+    // Per GFD.240 §13.11 & §13.15, `calendarPattern`, `calendarTimeZone`, and `nilValue`
+    // are literal-only and never lowered as dynamic expression ASTs.
     for (prop_name, prop_opt) in [
         // Line-ending token expansion (`%NL;`) during text unparsing.
         ("outputNewLine", props.output_new_line_prop()),
@@ -902,10 +896,8 @@ pub(super) fn collect_term_dynamic_and_statement_exprs(
         // Text representation tokens for boolean `true` and `false`.
         ("textBooleanTrueRep", props.text_boolean_true_rep_prop()),
         ("textBooleanFalseRep", props.text_boolean_false_rep_prop()),
-        // ICU-style calendar format pattern, locale language, and time zone.
-        ("calendarPattern", props.calendar_pattern_prop()),
+        // BCP-47 calendar locale language tag (expression-capable per GFD.240 §13.11).
         ("calendarLanguage", props.calendar_language_prop()),
-        ("calendarTimeZone", props.calendar_time_zone_prop()),
     ] {
         if let Some(a) = prop_opt.and_then(DfdlProp::expr_ast) {
             out.push((

@@ -2,7 +2,7 @@
 name = "dfdl-parser"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.98.1"
+rust-version.workspace = true
 publish = false
 authors = ["DFDL Engine Developers"]
 description = "Streaming backtracking DFDL 1.0 parser engine"
@@ -17,7 +17,7 @@ dfdl-core = { path = "../dfdl-core", default-features = false }
 dfdl-expression = { path = "../dfdl-expression", default-features = false }
 dfdl-kernel = { path = "../dfdl-kernel", default-features = false }
 dfdl-sir = { path = "../dfdl-sir", default-features = false }
-xmlparser = { version = "0.13", default-features = false }
+dfdl-xml = { path = "../dfdl-xml", default-features = false }
 
 [dev-dependencies]
 dfdl-core = { path = "../dfdl-core", features = ["test-helpers"] }

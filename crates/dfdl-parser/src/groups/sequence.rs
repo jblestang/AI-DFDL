@@ -551,22 +551,30 @@ impl<'a> ParserEngine<'a> {
         };
         // Push separator before terminator using the sequence's effective encoding and `ignoreCase`
         // setting so inner delimited members scan against the complete active delimiter set.
+        let mut pushed_sep = false;
         if let Some(ref sep) = eval_sep {
             let seq_enc = self.eff_encoding_sir(term);
             self.push_in_scope_delimiter(
                 sep.clone().into_owned(),
                 term.framing.ignore_case,
                 seq_enc,
-            );
+            )?;
+            pushed_sep = !sep.is_empty();
         }
         // Push terminator to both the terminator stack (for precedence/lookahead) and delimiter stack.
+        // Roll back the separator pushed above if reserving terminator/delimiter capacity fails.
         if let Some(ref t) = eval_term {
             let seq_enc = self.eff_encoding_sir(term);
-            self.push_in_scope_terminator_and_delimiter(
+            if let Err(err) = self.push_in_scope_terminator_and_delimiter(
                 t.clone().into_owned(),
                 term.framing.ignore_case,
                 seq_enc,
-            );
+            ) {
+                if pushed_sep {
+                    self.delim_scope.in_scope_delimiters.pop();
+                }
+                return Err(err);
+            }
         }
         Ok((eval_sep, eval_term))
     }

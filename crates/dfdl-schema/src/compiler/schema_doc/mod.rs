@@ -169,7 +169,7 @@ impl SchemaCompiler<'_> {
         // Snapshot namespace prefix bindings visible at the schema root for QName resolution.
         schema
             .global_format
-            .add_namespaces(&reader.in_scope_namespace_bindings());
+            .add_namespaces(&reader.in_scope_namespace_bindings())?;
         Ok(())
     }
 
@@ -417,7 +417,7 @@ impl SchemaCompiler<'_> {
         extract_dfdl_attributes(attributes, &mut schema.global_format)?;
         schema
             .global_format
-            .add_namespaces(&reader.in_scope_namespace_bindings());
+            .add_namespaces(&reader.in_scope_namespace_bindings())?;
         // Seed duplicate-property tracking with keys already present on `global_format`,
         // then consume child `<dfdl:property>` elements inside top-level `<dfdl:format>`.
         let mut fmt_keys: Vec<String> = schema

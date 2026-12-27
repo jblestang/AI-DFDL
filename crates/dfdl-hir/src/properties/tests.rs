@@ -582,25 +582,29 @@ fn test_property_store_namespace_transparent_get_and_set() {
 fn test_property_store_update_namespaces_and_inheritance() {
     let mut store = PropertyStore::new();
     // Seed default namespace and initial ex1 binding.
-    store.add_namespaces(&[
-        (String::new(), alloc::string::String::from("urn:default")),
-        (
-            alloc::string::String::from("ex1"),
-            alloc::string::String::from("urn:old"),
-        ),
-    ]);
+    store
+        .add_namespaces(&[
+            (String::new(), alloc::string::String::from("urn:default")),
+            (
+                alloc::string::String::from("ex1"),
+                alloc::string::String::from("urn:old"),
+            ),
+        ])
+        .unwrap();
 
     // Update namespaces simulates an inner element shadowing a prefix and adding ex2.
-    store.update_namespaces(&[
-        (
-            alloc::string::String::from("ex1"),
-            alloc::string::String::from("http://example.com/new"),
-        ),
-        (
-            alloc::string::String::from("ex2"),
-            alloc::string::String::from("http://example.com/2"),
-        ),
-    ]);
+    store
+        .update_namespaces(&[
+            (
+                alloc::string::String::from("ex1"),
+                alloc::string::String::from("http://example.com/new"),
+            ),
+            (
+                alloc::string::String::from("ex2"),
+                alloc::string::String::from("http://example.com/2"),
+            ),
+        ])
+        .unwrap();
 
     // Verify ex1 was shadowed while default namespace remained intact:
     let ns = store.in_scope_namespaces();
@@ -624,10 +628,12 @@ fn test_property_store_update_namespaces_and_inheritance() {
 
     // Test extending another store preserves target's existing prefix binding.
     let mut child_store = PropertyStore::new();
-    child_store.add_namespaces(&[(
-        alloc::string::String::from("ex1"),
-        alloc::string::String::from("http://example.com/child"),
-    )]);
+    child_store
+        .add_namespaces(&[(
+            alloc::string::String::from("ex1"),
+            alloc::string::String::from("http://example.com/child"),
+        )])
+        .unwrap();
     child_store.extend(&store);
     let child_ns = child_store.in_scope_namespaces();
     // Child's own ex1 must NOT be overwritten by parent's ex1.
@@ -817,7 +823,7 @@ fn test_property_store_methods_and_character_entities() {
     s.add_new_variable_instance("ex:newVar", Some("42"));
     assert_eq!(s.new_variable_instances().len(), 1);
 
-    s.add_deferred_schema_error("some error");
+    s.add_deferred_schema_error("some error").unwrap();
     assert_eq!(s.deferred_schema_errors(), &["some error"]);
 
     // 3. override_with overwrites matching properties and appends distinct variable/error entries.
@@ -825,7 +831,7 @@ fn test_property_store_methods_and_character_entities() {
     other.set_property("byteOrder", "littleEndian").unwrap();
     other.add_set_variable("otherVar", "99");
     other.add_new_variable_instance("otherInst", None);
-    other.add_deferred_schema_error("other error");
+    other.add_deferred_schema_error("other error").unwrap();
     // Apply override_with from other onto s.
     s.override_with(&other);
     // Scalar property from other takes precedence; variable/error lists accumulate.
@@ -978,8 +984,12 @@ fn test_property_store_additional_coverage() {
     assert_eq!(store.in_scope_namespaces().len(), 1);
 
     // 2. Assertion builder methods record both expression and pattern assertions.
-    store.add_assert("true()", Some("Assertion message"));
-    store.add_assert_with_kind(crate::ir::TestKind::Pattern, "[a-z]+", None);
+    store
+        .add_assert("true()", Some("Assertion message"))
+        .unwrap();
+    store
+        .add_assert_with_kind(crate::ir::TestKind::Pattern, "[a-z]+", None)
+        .unwrap();
     // Both assertions are appended to store.asserts.
     assert_eq!(store.asserts.len(), 2);
 
@@ -1137,10 +1147,12 @@ fn test_property_key_and_scope() {
 fn test_property_store_resolves_arbitrary_namespace_prefixes_on_variables() {
     // Arrange: register two prefixes bound to distinct namespace URIs.
     let mut store = PropertyStore::new();
-    store.add_namespaces(&[
-        (String::from("p1"), String::from("urn:ns1")),
-        (String::from("p2"), String::from("urn:ns2")),
-    ]);
+    store
+        .add_namespaces(&[
+            (String::from("p1"), String::from("urn:ns1")),
+            (String::from("p2"), String::from("urn:ns2")),
+        ])
+        .unwrap();
     // Add setVariable and newVariableInstance entries using both prefixes.
     store.add_set_variable("p1:sharedName", "10");
     store.add_set_variable("p2:sharedName", "20");
@@ -1190,7 +1202,7 @@ fn test_property_store_btree_index_consistency() {
     store.set_property("customKey", "v1").unwrap();
     store.add_enumeration("A").unwrap();
     store.add_enumeration("B").unwrap();
-    store.add_enumeration_rep("A", "1");
+    store.add_enumeration_rep("A", "1").unwrap();
 
     // Initial lookups must resolve every binding accurately:
     // - standard DFDL known keys
@@ -2162,11 +2174,12 @@ fn test_hir04_fallible_merges_are_atomic_under_capacity_limit() {
     // Arrange base with 1 binding, 1 assert, 1 namespace, and cap = 2 bindings.
     let mut base = PropertyStore::new();
     base.set_property("byteOrder", "bigEndian").unwrap();
-    base.add_assert("{ . gt 0 }", None);
+    base.add_assert("{ . gt 0 }", None).unwrap();
     base.add_namespaces(&[(
         alloc::string::String::from("p"),
         alloc::string::String::from("urn:base"),
-    )]);
+    )])
+    .unwrap();
     // Restrict total bindings to 2 so merging 3 incoming properties overflows capacity.
     base.set_max_bindings_for_test(2);
     // Snapshot the exact pre-failure state for equality assertions below.
@@ -2177,11 +2190,13 @@ fn test_hir04_fallible_merges_are_atomic_under_capacity_limit() {
     incoming.set_property("encoding", "UTF-8").unwrap();
     incoming.set_property("calendarTimeZone", "UTC").unwrap();
     incoming.set_property("binaryNumberRep", "binary").unwrap();
-    incoming.add_assert("{ . lt 10 }", None);
-    incoming.add_namespaces(&[(
-        alloc::string::String::from("q"),
-        alloc::string::String::from("urn:incoming"),
-    )]);
+    incoming.add_assert("{ . lt 10 }", None).unwrap();
+    incoming
+        .add_namespaces(&[(
+            alloc::string::String::from("q"),
+            alloc::string::String::from("urn:incoming"),
+        )])
+        .unwrap();
 
     // try_extend must fail with ImplementationLimit and leave base bit-for-bit identical.
     let err = base.try_extend(&incoming).unwrap_err();

@@ -197,9 +197,9 @@ jobs:
   strict-tdml:
     name: Strict-Property TDML Telemetry
     runs-on: ubuntu-latest
-    # Advisory telemetry: upstream Daffodil TDML includes legacy Compat-only schemas.
-    # Keep `continue-on-error` at the step level so GitHub Actions does not mark the
-    # job and overall workflow run as failed when strict mode rejects legacy schemas.
+    # Regression ceiling: upstream Daffodil TDML includes legacy Compat-only schemas
+    # and Daffodil RSDE expectations. Enforce `TDML_STRICT_MAX_FAILURES` so strict-mode
+    # regressions fail CI immediately without masking new property/backtracking breaks.
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -211,9 +211,9 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Run TDML suite under strict property checking
-        continue-on-error: true
         env:
           TDML_STRICT_PROPS: "1"
+          TDML_STRICT_MAX_FAILURES: "198"
         run: cargo test --locked --release -p dfdl-tests tests::tdml_core::test_apache_daffodil_official_tdml_suite -- --exact --nocapture
 
   build:

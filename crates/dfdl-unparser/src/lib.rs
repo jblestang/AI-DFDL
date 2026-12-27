@@ -265,6 +265,15 @@ pub(crate) struct UnparseDiagnostics {
     pub(crate) warnings: Vec<String>,
 }
 
+impl UnparseDiagnostics {
+    /// Appends a non-fatal validation diagnostic, tracking overflow via `errors_dropped`.
+    pub(crate) fn push_error(&mut self, err: DFDLError) {
+        if dfdl_core::util::try_push(&mut self.errors, err).is_err() {
+            self.errors_dropped = self.errors_dropped.saturating_add(1);
+        }
+    }
+}
+
 /// Fused fixed-binary sequence execution switch and hit/fallback counters.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct FusedExecTelemetry {
@@ -2384,11 +2393,10 @@ impl<'a> UnparserEngine<'a> {
                 count,
                 min_occurs
             );
-            // Ignore allocation failure on bounded diagnostic buffer.
-            let _ = dfdl_core::util::try_push(
-                &mut self.diagnostics.errors,
-                DFDLError::validation(dfdl_core::ValidationKind::MinOccurs, &msg),
-            );
+            self.diagnostics.push_error(DFDLError::validation(
+                dfdl_core::ValidationKind::MinOccurs,
+                &msg,
+            ));
         }
     }
 
@@ -2416,11 +2424,10 @@ impl<'a> UnparserEngine<'a> {
                     count,
                     max
                 );
-                // Ignore allocation failure on bounded diagnostic buffer.
-                let _ = dfdl_core::util::try_push(
-                    &mut self.diagnostics.errors,
-                    DFDLError::validation(dfdl_core::ValidationKind::MinOccurs, &msg),
-                );
+                self.diagnostics.push_error(DFDLError::validation(
+                    dfdl_core::ValidationKind::MinOccurs,
+                    &msg,
+                ));
             }
         }
     }
@@ -4535,5 +4542,13 @@ mod state_substruct_tests {
         assert!(!tel.force_general_exec);
         assert_eq!(tel.hits, 0);
         assert_eq!(tel.fallbacks, 0);
+
+        let mut d = UnparseDiagnostics::default();
+        d.push_error(dfdl_core::DFDLError::validation(
+            dfdl_core::ValidationKind::MinOccurs,
+            "count below minOccurs",
+        ));
+        assert_eq!(d.errors.len(), 1);
+        assert_eq!(d.errors_dropped, 0);
     }
 }

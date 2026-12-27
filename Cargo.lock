@@ -394,7 +394,7 @@ dependencies = [
  "dfdl-kernel",
  "dfdl-layers",
  "dfdl-sir",
- "xmlparser",
+ "dfdl-xml",
 ]
 
 [[package]]

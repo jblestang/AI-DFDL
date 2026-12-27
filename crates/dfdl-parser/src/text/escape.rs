@@ -1382,7 +1382,10 @@ impl<'a> ParserEngine<'a> {
         let pad_bytes = if let Some(rb) = pad_raw_byte {
             alloc::vec![rb]
         } else {
-            dfdl_core::encoding::try_encode_text_string(pad_decoded, self.eff_encoding_ref_sir(term))?
+            dfdl_core::encoding::try_encode_text_string(
+                pad_decoded,
+                self.eff_encoding_ref_sir(term),
+            )?
         };
 
         let mut already_trimmed = false;
@@ -2279,14 +2282,12 @@ pub(super) fn unescape_escape_character_text(
                 // escaping so multi-char delimiters are not split across escape handling (`AUD-H07`).
                 let mut max_delim: Option<usize> = None;
                 for d in delimiters {
-                    if let Some(len) =
-                        crate::delimiters::try_match_delim_prefix_str_with_encoding(
-                            &d.text,
-                            after_ec,
-                            d.ignore_case,
-                            encoding,
-                        )?
-                    {
+                    if let Some(len) = crate::delimiters::try_match_delim_prefix_str_with_encoding(
+                        &d.text,
+                        after_ec,
+                        d.ignore_case,
+                        encoding,
+                    )? {
                         if max_delim.is_none_or(|b| len > b) {
                             max_delim = Some(len);
                         }
@@ -2381,8 +2382,12 @@ fn validate_escape_delim_conflicts(
         // Both properties are single-character strings per DFDL §13.2.1; inspect their scalar char.
         if let Some(ch) = ch_str.chars().next() {
             for d in delims {
-                if crate::delimiters::try_delim_starts_with_char(&d.text, ch, d.ignore_case, encoding)?
-                {
+                if crate::delimiters::try_delim_starts_with_char(
+                    &d.text,
+                    ch,
+                    d.ignore_case,
+                    encoding,
+                )? {
                     return Err(DFDLError::sde(dfdl_core::SdeKind::General,
                         &alloc::format!(
                             "Schema Definition Error: dfdl:terminator and dfdl:separator may not begin with the dfdl:{} '{}'",

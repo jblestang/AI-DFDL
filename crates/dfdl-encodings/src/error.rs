@@ -37,6 +37,7 @@ use crate::EncodingKind;
 /// # Normative References
 /// - [DFDL 1.0 §11](https://daffodil.apache.org/docs/dfdl/#_Toc62570133) — `dfdl:encoding`
 /// - [DFDL 1.0 §11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570135) — `dfdl:encodingErrorPolicy`
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EncodingError {
     /// The encoding identifier string is empty or unrecognized.

@@ -204,7 +204,7 @@ pub(crate) fn normalize_infoset_path(
                 // Consult the schema to reject array indexing on strictly scalar (`1..1`) elements.
                 if let Some(schema) = ctx.schema {
                     let mut candidate_path = norm.clone();
-                    let _ = candidate_path.try_push(clean_head);
+                    candidate_path.try_push(clean_head)?;
                     // Try full candidate path first, falling back to global/local element name.
                     let term_opt = schema.find_term_by_path(&candidate_path).or_else(|| {
                         schema

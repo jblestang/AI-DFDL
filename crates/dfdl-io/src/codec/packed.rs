@@ -285,6 +285,11 @@ pub fn validate_packed_sign_nibble(
                 }
             }
         }
+        _ => {
+            return Err(DFDLError::internal_invariant(
+                "Unsupported BinaryNumberCheckPolicy",
+            ));
+        }
     };
     // Even under Lax policy, a negative sign nibble violates dfdl:decimalSigned="no".
     if is_negative && !decimal_signed {

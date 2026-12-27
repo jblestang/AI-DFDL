@@ -146,7 +146,7 @@ impl SchemaCompiler<'_> {
         // Initialize the format's PropertyStore with in-scope namespace bindings so
         // `ref` and `escapeSchemeRef` QNames can be resolved accurately.
         let mut fmt_props = PropertyStore::new();
-        fmt_props.add_namespaces(&reader.in_scope_namespace_bindings());
+        fmt_props.add_namespaces(&reader.in_scope_namespace_bindings())?;
         // Track the single `<dfdl:format>` child, nesting depth, and duplicate keys.
         let mut format_count: usize = 0;
         let mut in_format = false;
@@ -191,7 +191,11 @@ impl SchemaCompiler<'_> {
                             format_seen_keys.push(String::from(b.key.as_str()));
                         }
                         // Merge `<dfdl:format>`-local namespace declarations and resolve QName props.
-                        fmt_props.update_namespaces(&reader.try_current_element_namespace_bindings().map_err(crate::xml_error_to_dfdl)?);
+                        fmt_props.update_namespaces(
+                            &reader
+                                .try_current_element_namespace_bindings()
+                                .map_err(crate::xml_error_to_dfdl)?,
+                        )?;
                         Self::resolve_qname_properties(reader, &mut fmt_props)?;
                     } else if sub_local == "property"
                         && is_any_dfdl_ns(sub_n.namespace.as_deref(), sub_n.prefix.as_deref())
@@ -229,13 +233,21 @@ impl SchemaCompiler<'_> {
                 } => {
                     if end_n.local_name == "format" && in_format {
                         // Resolve QName properties while `<dfdl:format>` local namespaces are still active (`AUD-018`).
-                        fmt_props.update_namespaces(&reader.try_current_element_namespace_bindings().map_err(crate::xml_error_to_dfdl)?);
+                        fmt_props.update_namespaces(
+                            &reader
+                                .try_current_element_namespace_bindings()
+                                .map_err(crate::xml_error_to_dfdl)?,
+                        )?;
                         Self::resolve_qname_properties(reader, &mut fmt_props)?;
                         // Leave `<dfdl:format>` scope; subsequent `<dfdl:property>` tags are rejected.
                         in_format = false;
                     } else if end_n.local_name == "defineFormat" {
                         // Merge `<dfdl:defineFormat>` namespace bindings before popping its scope.
-                        fmt_props.update_namespaces(&reader.try_current_element_namespace_bindings().map_err(crate::xml_error_to_dfdl)?);
+                        fmt_props.update_namespaces(
+                            &reader
+                                .try_current_element_namespace_bindings()
+                                .map_err(crate::xml_error_to_dfdl)?,
+                        )?;
                         Self::resolve_qname_properties(reader, &mut fmt_props)?;
                         // Exit when the matching `</dfdl:defineFormat>` closes depth 1 -> 0.
                         depth = depth.saturating_sub(1);
@@ -509,7 +521,7 @@ impl SchemaCompiler<'_> {
                 return Err(DFDLError::sde(dfdl_core::SdeKind::General, &msg));
             }
             Self::skip_element_subtree(reader, local)?;
-            store.add_deferred_schema_error(&msg);
+            store.add_deferred_schema_error(&msg)?;
             return Ok(());
         }
         // Record that a format annotation is active and reset per-`<dfdl:format>` key list.
@@ -539,7 +551,7 @@ impl SchemaCompiler<'_> {
                     if component_tag == Some("xs:schema") {
                         return Err(DFDLError::sde(dfdl_core::SdeKind::General, &msg));
                     }
-                    store.add_deferred_schema_error(&msg);
+                    store.add_deferred_schema_error(&msg)?;
                 } else {
                     state.format_local_keys.push(String::from(attr_local));
                 }
@@ -555,7 +567,7 @@ impl SchemaCompiler<'_> {
                     "Schema Definition Error: Property '{}' is defined in both short and long form on component '{}'",
                     attr_local, component_tag.unwrap_or("")
                 );
-                store.add_deferred_schema_error(&msg);
+                store.add_deferred_schema_error(&msg)?;
             }
         }
         // Separately check `ref` conflict between component annotation attribute and short-form `dfdl:ref`.
@@ -571,7 +583,7 @@ impl SchemaCompiler<'_> {
             if has_long_ref && store.get_property("ref").is_some() {
                 store.add_deferred_schema_error(
                     "Schema Definition Error: Both long form and short form ref attribute found",
-                );
+                )?;
             }
         }
         // Extract annotation attributes into `store` and expand QName-valued properties.

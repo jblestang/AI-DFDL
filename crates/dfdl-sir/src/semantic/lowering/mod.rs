@@ -323,9 +323,9 @@ pub struct RuntimeTunables {
     pub truncate_datetime_to_millis: bool,
     /// When `true`, rejects proprietary `dfdlx:*` / `daf:*` extension functions at runtime (`AUD-H05`).
     pub disallow_extensions: bool,
-    /// When `true`, promotes `inputValueCalc` missing-node / OOB infoset errors to fatal
-    /// `SchemaDefinition` errors (Apache Daffodil RSDE compatibility). When `false`, they stay
-    /// backtrackable `Parse` errors per GFD.240 §23.5.3 (`R2-M04`).
+    /// When `true`, promotes `inputValueCalc` and `dfdl:assert` missing-node / OOB infoset errors
+    /// to fatal `SchemaDefinition` errors (Apache Daffodil RSDE compatibility). When `false`, they
+    /// stay backtrackable `Parse` errors per GFD.240 §7.3.1 and §23.5.3 (`R2-M04`, `AUD-B05`).
     pub compat_ivc_infoset_rsde: bool,
 }
 

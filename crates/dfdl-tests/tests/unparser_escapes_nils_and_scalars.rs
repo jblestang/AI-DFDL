@@ -1004,14 +1004,30 @@ fn test_exclusions_reassessment_fixes() {
     );
 
     let packed_wire = &[0x02, 0x02, 0x40, 0x50, 0x1C];
+    // `dfdl:calendarTimeZone` is static-only per GFD.240 §13.11; expressions must fail with SDE.
+    let dyn_err = run_cal_parse_len(
+        BinaryCalendarRep::Packed,
+        5,
+        "yyyyMMdd",
+        dyn_tz_prop,
+        CalendarCheckPolicy::Lax,
+        packed_wire,
+        Some("+02:00"),
+    )
+    .unwrap_err();
+    assert_eq!(
+        dyn_err.class(),
+        dfdl_core::ErrorClass::SchemaDefinition(dfdl_core::SdeKind::InvalidCalendarConfig)
+    );
+
     let ok_packed = run_cal_parse_len(
         BinaryCalendarRep::Packed,
         5,
         "yyyyMMdd",
-        dyn_tz_prop.clone(),
+        DfdlProp::constant("+02:00".into()),
         CalendarCheckPolicy::Lax,
         packed_wire,
-        Some("+02:00"),
+        None,
     )
     .unwrap();
     assert_eq!(
@@ -1024,10 +1040,10 @@ fn test_exclusions_reassessment_fixes() {
             BinaryCalendarRep::Packed,
             5,
             "yyyyMMdd",
-            dyn_tz_prop.clone(),
+            DfdlProp::constant("Not/A_Zone".into()),
             CalendarCheckPolicy::Lax,
             packed_wire,
-            Some("Not/A_Zone"),
+            None,
         )
         .unwrap_err()
         .kind,
@@ -1038,10 +1054,10 @@ fn test_exclusions_reassessment_fixes() {
             BinaryCalendarRep::Bcd,
             4,
             "yyyyMMdd",
-            dyn_tz_prop,
+            DfdlProp::constant("Not/A_Zone".into()),
             CalendarCheckPolicy::Lax,
             &[0x20, 0x24, 0x05, 0x01],
-            Some("Not/A_Zone"),
+            None,
         )
         .unwrap_err()
         .kind,

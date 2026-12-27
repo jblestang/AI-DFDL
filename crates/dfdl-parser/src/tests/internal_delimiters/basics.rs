@@ -269,7 +269,9 @@ fn test_delimiters_extended_coverage() {
         ByteOrder::BigEndian,
     );
     let mut eng_term = ParserEngine::new(&schema, &mut r_term);
-    eng_term.push_in_scope_terminator("long_term".into(), false, EncodingKind::Utf8);
+    eng_term
+        .push_in_scope_terminator("long_term".into(), false, EncodingKind::Utf8)
+        .unwrap();
     // Comparing against a 32-bit (4-byte) candidate must see the 72-bit (9-byte) terminator as longer.
     assert!(eng_term.is_in_scope_terminator_longer(32)); // 32 bits = 4 bytes, terminator is 9 bytes
                                                          // Comparing against a 100-bit candidate must return false since 72 <= 100.
@@ -1370,7 +1372,8 @@ fn test_nl_stop_table_utf8_false_positives_and_mirrored_terminators() {
         ByteOrder::BigEndian,
     );
     let mut eng2 = ParserEngine::new(&schema, &mut r2);
-    eng2.push_in_scope_terminator_and_delimiter("%NL;".into(), false, EncodingKind::Utf8);
+    eng2.push_in_scope_terminator_and_delimiter("%NL;".into(), false, EncodingKind::Utf8)
+        .unwrap();
     // Verify both stacks hold one entry, with only the terminator entry flagged as mirrored.
     assert_eq!(eng2.delim_scope.in_scope_delimiters.len(), 1);
     assert_eq!(eng2.delim_scope.in_scope_terminators.len(), 1);
@@ -1385,6 +1388,7 @@ fn test_nl_stop_table_utf8_false_positives_and_mirrored_terminators() {
     assert!(eng2.is_in_scope_terminator_longer(0));
     // A direct `push_in_scope_terminator` call is not mirrored in `in_scope_delimiters`,
     // so `in_scope_terminators[1]` keeps `mirrored_in_delimiters = false` and must still be scanned.
-    eng2.push_in_scope_terminator(";".into(), false, EncodingKind::Utf8);
+    eng2.push_in_scope_terminator(";".into(), false, EncodingKind::Utf8)
+        .unwrap();
     assert!(!eng2.delim_scope.in_scope_terminators[1].mirrored_in_delimiters);
 }

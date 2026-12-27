@@ -102,6 +102,7 @@ fn unprefixed_local_matches(
             def_ns.is_none_or(|du| du == cu)
         }
         (UnqualifiedPathStepPolicy::PreferDefaultNamespace, None) => true,
+        _ => false,
     }
 }
 

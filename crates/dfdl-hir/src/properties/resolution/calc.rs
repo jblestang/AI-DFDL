@@ -290,7 +290,7 @@ pub(super) fn resolve_asserts_and_discriminator_meta(
             None
         };
         // Append the compiled property-form assertion with default `ProcessingError` failure severity.
-        let _ = try_push(
+        try_push(
             &mut asserts,
             CompiledAssert {
                 test_kind,
@@ -300,7 +300,7 @@ pub(super) fn resolve_asserts_and_discriminator_meta(
                 message: None,
                 failure_type: FailureType::ProcessingError,
             },
-        );
+        )?;
     }
 
     // DFDL §7.6: at most one discriminator statement is permitted per annotation point.

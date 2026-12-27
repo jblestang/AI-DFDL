@@ -301,7 +301,7 @@ pub(super) fn lexical_child_parent_props(
     }
     // Merge any new XML namespace prefix bindings declared on the current component.
     if !local_props.in_scope_namespaces().is_empty() {
-        out.update_namespaces(local_props.in_scope_namespaces());
+        out.update_namespaces(local_props.in_scope_namespaces())?;
     }
     // Replace or clear `separator` so only an immediate separated sequence exposes its separator
     // to direct children for escape-scheme conflict validation.
@@ -351,7 +351,7 @@ pub(super) fn structural_parent_context(
     }
     // Preserve in-scope XML namespaces for QName / XPath resolution on the child component.
     if !parent_props.in_scope_namespaces().is_empty() {
-        ctx.update_namespaces(parent_props.in_scope_namespaces());
+        ctx.update_namespaces(parent_props.in_scope_namespaces())?;
     }
     Ok(ctx)
 }

@@ -2421,6 +2421,8 @@ fn test_wave_pu32_domain3_unparser() {
             // Complex element framing `[...]` still emits around `%ES;` nil content (`"[]"`).
             representation: Representation::Text,
             encoding: EncodingKind::Ascii,
+            // Explicit length_kind=Delimited so the complex element does not require dfdl:length.
+            length_kind: LengthKind::Delimited,
             // Opening `[` and closing `]` delimiters surround the complex nil body.
             initiator_prop: Some("[".into()),
             terminator_prop: Some("]".into()),

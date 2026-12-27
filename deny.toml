@@ -14,9 +14,15 @@ allow = [
 ]
 
 [bans]
-multiple-versions = "allow"
+multiple-versions = "deny"
 wildcards = "deny"
 allow-wildcard-paths = true
+skip = [
+    { crate = "hashbrown@0.16.1", reason = "Transitive duplicate pulled by host-only JIT (cranelift) stack alongside hashbrown@0.17.1" },
+    { crate = "mach2@0.4.3", reason = "Transitive duplicate pulled by host-only JIT (region) stack alongside mach2@0.6.0" },
+    { crate = "syn@2.0.119", reason = "Transitive compile-time proc-macro duplicate alongside syn@3.0.10" },
+    { crate = "windows-sys@0.52.0", reason = "Transitive Windows-only duplicate pulled by host/build deps alongside windows-sys@0.61.2" },
+]
 
 [sources]
 unknown-registry = "deny"

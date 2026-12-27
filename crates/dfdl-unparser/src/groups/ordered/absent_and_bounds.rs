@@ -931,11 +931,10 @@ impl<'a> UnparserEngine<'a> {
                 count,
                 min_occurs
             );
-            // Ignore push overflow if validation diagnostic capacity is saturated.
-            let _ = dfdl_core::util::try_push(
-                &mut self.diagnostics.errors,
-                DFDLError::validation(dfdl_core::ValidationKind::MinOccurs, &msg),
-            );
+            self.diagnostics.push_error(DFDLError::validation(
+                dfdl_core::ValidationKind::MinOccurs,
+                &msg,
+            ));
         }
     }
 
@@ -969,11 +968,10 @@ impl<'a> UnparserEngine<'a> {
                     count,
                     max
                 );
-                // Ignore push overflow if validation diagnostic capacity is saturated.
-                let _ = dfdl_core::util::try_push(
-                    &mut self.diagnostics.errors,
-                    DFDLError::validation(dfdl_core::ValidationKind::MinOccurs, &msg),
-                );
+                self.diagnostics.push_error(DFDLError::validation(
+                    dfdl_core::ValidationKind::MinOccurs,
+                    &msg,
+                ));
             }
         }
     }

@@ -1459,13 +1459,14 @@ fn test_aud_17_02_zero_runtime_reparsing_on_compiled_schemas() {
             )),
             ..Default::default()
         })),
-        // Dynamic nil value `'NIL'` with poisoned raw text and valid AST.
+        // Static nil value literal per GFD.240 §13.15 (`nilValue` is literal-only, never an expression).
         nil_kind: NilKind::LiteralValue,
-        nil_value_prop: Some(DfdlProp::Expression(alloc::boxed::Box::new(DfdlPropExpr {
-            // Unparseable raw string retained for `dfdl:property('nilValue')` introspection.
+        nil_value_prop: Some(DfdlProp::constant(alloc::string::String::from("NIL"))),
+        // Poisoned raw terminator paired with valid AST evaluating to empty string so any
+        // runtime reparsing of terminator fails immediately.
+        terminator_prop: Some(DfdlProp::Expression(alloc::boxed::Box::new(DfdlPropExpr {
             raw: alloc::string::String::from(poisoned_raw),
-            // Valid precompiled AST evaluated by runtime nil matching/unparsing.
-            ast: dfdl_core::expr::parse_expr("'NIL'").unwrap(),
+            ast: dfdl_core::expr::parse_expr("''").unwrap(),
         }))),
         ..Default::default()
     };

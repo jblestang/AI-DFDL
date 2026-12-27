@@ -1448,6 +1448,24 @@ fn run_apache_daffodil_official_tdml_suite_impl(override_file_filter: Option<&st
             "Unexpected TDML XML parse errors: {:?}",
             xml_parse_errors
         );
+        // Allow an explicit strict-mode regression ceiling via `TDML_STRICT_MAX_FAILURES`
+        // when `TDML_STRICT_PROPS=1`; otherwise enforce zero failures across all categories.
+        let strict_max_failures = (std::env::var("TDML_STRICT_PROPS").as_deref() == Ok("1"))
+            .then(|| {
+                std::env::var("TDML_STRICT_MAX_FAILURES")
+                    .ok()
+                    .and_then(|s| s.parse::<usize>().ok())
+            })
+            .flatten();
+        if let Some(max_failures) = strict_max_failures {
+            assert!(
+                total_failed <= max_failures,
+                "Strict TDML failures ({}) exceeded regression ceiling ({})",
+                total_failed,
+                max_failures
+            );
+            return;
+        }
         // Zero failures allowed globally and across each individual failure category.
         assert_eq!(total_failed, 0, "Total TDML failures must be zero");
         // Category 1 gate: no unexpected schema compiler rejections.

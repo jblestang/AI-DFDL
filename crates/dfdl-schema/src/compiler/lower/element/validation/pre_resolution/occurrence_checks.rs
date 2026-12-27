@@ -209,7 +209,7 @@ impl SchemaCompiler<'_> {
                             elem.name.local_name
                         );
                         return Err(DFDLError::sde(
-                            dfdl_core::SdeKind::InvalidFacetRestriction,
+                            dfdl_core::SdeKind::InvalidPropertyValue,
                             &msg,
                         ));
                     }

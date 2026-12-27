@@ -244,6 +244,10 @@ impl<'a> ParserEngine<'a> {
             if let Some(lp_str) = ext_framing.and_then(|e| e.length_pattern.as_deref()) {
                 return self.evaluate_pattern_length(term, lp_str).map(Some);
             }
+            return Err(DFDLError::sde_static(
+                dfdl_core::SdeKind::MissingRequiredProperty,
+                "Schema Definition Error: dfdl:lengthPattern is required when dfdl:lengthKind='pattern'",
+            ));
         }
 
         if term.framing.length_kind == LengthKind::EndOfParent {
@@ -484,15 +488,34 @@ impl<'a> ParserEngine<'a> {
                             if let Some(ch) =
                                 dfdl_core::encoding::decode_sub_byte_char_strict(code, eff_encoding)
                             {
+                                if sub_byte_text.try_reserve(ch.len_utf8()).is_err() {
+                                    let _ = self.reader.rollback(reader_cp);
+                                    if switched_bo {
+                                        self.reader.set_bit_order(prev_bo);
+                                    }
+                                    return Err(DFDLError::limit_static(
+                                        dfdl_core::LimitKind::OutOfMemory,
+                                        "Implementation Limit: out of memory buffering sub-byte pattern lookahead",
+                                    ));
+                                }
                                 sub_byte_text.push(ch);
                             } else {
                                 if first_sub_byte_unmapped.is_none() {
                                     first_sub_byte_unmapped = Some(sub_byte_char_count);
                                 }
-                                sub_byte_text.push(dfdl_core::encoding::decode_sub_byte_char(
-                                    code,
-                                    eff_encoding,
-                                ));
+                                let repl =
+                                    dfdl_core::encoding::decode_sub_byte_char(code, eff_encoding);
+                                if sub_byte_text.try_reserve(repl.len_utf8()).is_err() {
+                                    let _ = self.reader.rollback(reader_cp);
+                                    if switched_bo {
+                                        self.reader.set_bit_order(prev_bo);
+                                    }
+                                    return Err(DFDLError::limit_static(
+                                        dfdl_core::LimitKind::OutOfMemory,
+                                        "Implementation Limit: out of memory buffering sub-byte pattern lookahead",
+                                    ));
+                                }
+                                sub_byte_text.push(repl);
                             }
                             sub_byte_char_count = sub_byte_char_count.saturating_add(1);
                         }
@@ -546,7 +569,9 @@ impl<'a> ParserEngine<'a> {
                         } else {
                             super::trim_incomplete_trailing_char(win_slice, eff_encoding, utf16_var)
                         };
-                        (trimmed.to_vec(), eof)
+                        let mut owned = Vec::new();
+                        dfdl_core::util::try_extend_from_slice(&mut owned, trimmed)?;
+                        (owned, eof)
                     } else {
                         // Unaligned or fragmented bitstream fallback: read up to `win + 1` bytes and roll back.
                         let mut tmp = Vec::new();

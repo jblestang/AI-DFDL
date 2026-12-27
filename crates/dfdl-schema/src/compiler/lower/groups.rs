@@ -1709,7 +1709,7 @@ impl SchemaCompiler<'_> {
                             ref_clean.meta_mut().doc_key = None;
                             ref_clean.meta_mut().target_ns = None;
                             base.try_override_with(&ref_clean)?;
-                            base.add_namespaces(ref_props.in_scope_namespaces());
+                            base.add_namespaces(ref_props.in_scope_namespaces())?;
                             if let Some(dk) = saved_doc_key {
                                 base.meta_mut().doc_key = Some(dk);
                             }

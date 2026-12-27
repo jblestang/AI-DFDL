@@ -295,7 +295,9 @@ fn test_parser_edge_cases_and_delimiters_extended() {
     let mut eng_bin_sec = ParserEngine::new(&schema, &mut r_bin_sec);
     // Push an in-scope ';' delimiter so Delimited mode would have a valid framing target
     // if binarySeconds allowed delimited parsing.
-    eng_bin_sec.push_in_scope_delimiter(";".into(), false, EncodingKind::Utf8);
+    eng_bin_sec
+        .push_in_scope_delimiter(";".into(), false, EncodingKind::Utf8)
+        .unwrap();
     // Configure binary calendar properties with BinarySeconds representation.
     let mut props_bin_sec = ResolvedProperties::default();
     // Set binary physical representation and BinarySeconds calendar encoding.

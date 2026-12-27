@@ -344,6 +344,13 @@ impl InfosetBuilder {
         self.stack.capacity()
     }
 
+    /// Strips all hidden (`dfdl:hiddenGroupRef`) element subtrees from the completed document,
+    /// propagating allocation failures cleanly.
+    #[inline]
+    pub fn try_strip_hidden_in_place(&mut self) -> dfdl_types::error::DFDLResult<()> {
+        self.doc.try_strip_hidden_in_place()
+    }
+
     /// Strips all hidden (`dfdl:hiddenGroupRef`) element subtrees from the completed document.
     #[inline]
     pub fn strip_hidden_in_place(&mut self) {

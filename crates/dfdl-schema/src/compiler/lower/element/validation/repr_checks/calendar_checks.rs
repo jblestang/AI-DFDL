@@ -81,8 +81,6 @@
 //! - [DFDL 1.0 §13.14](https://daffodil.apache.org/docs/dfdl/#_Toc62570178) (`dfdl:calendarPattern` and `dfdl:calendarPatternKind`)
 //! - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/) (Built-in `date`, `time`, `dateTime`, and numeric types)
 
-use alloc::vec::Vec;
-
 use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::expr::PropertyKey;
 use dfdl_hir::ir::{CompiledType, ResolvedProperties};
@@ -238,87 +236,17 @@ impl SchemaCompiler<'_> {
                     };
                     // Empty literal means either no time zone or a runtime expression skipped above.
                     if !tz_lit.is_empty() {
-                        let tz = tz_lit;
-                        // Allow optional "UTC" or "GMT" prefix before a signed numeric offset.
-                        let rest = tz
-                            .strip_prefix("UTC")
-                            .or_else(|| tz.strip_prefix("GMT"))
-                            .unwrap_or(tz);
-                        // Accept `+H`, `-HH`, `+H:MM`, `-HH:MM`, etc. (1-2 hour digits, optional 2-digit minutes).
-                        let is_offset = if let Some(digits) =
-                            rest.strip_prefix('+').or_else(|| rest.strip_prefix('-'))
-                        {
-                            // Split on ':' to distinguish hour-only offsets from `HH:MM` offsets.
-                            let parts: Vec<&str> = digits.split(':').collect();
-                            match parts.as_slice() {
-                                // Hour-only offset: 1 or 2 ASCII digits (e.g. `UTC+5`, `-08`).
-                                [h] => {
-                                    (1..=2).contains(&h.len())
-                                        && h.chars().all(|c| c.is_ascii_digit())
-                                }
-                                // Hour-and-minute offset: 1-2 hour digits and exactly 2 minute digits (e.g. `+05:30`).
-                                [h, m] => {
-                                    (1..=2).contains(&h.len())
-                                        && m.len() == 2
-                                        && h.chars().all(|c| c.is_ascii_digit())
-                                        && m.chars().all(|c| c.is_ascii_digit())
-                                }
-                                // More than one colon or empty split cannot form a valid offset.
-                                _ => false,
-                            }
-                        } else {
-                            // Missing leading '+' or '-' sign disqualifies numeric offset syntax.
-                            false
-                        };
-                        // Accept Olson/IANA zone IDs structured as non-empty `/`-separated segments (e.g., `America/New_York`, `Etc/GMT+5`).
-                        let is_olson = tz.contains('/')
-                            && tz.split('/').all(|seg| {
-                                !seg.is_empty()
-                                    && seg.chars().all(|c| {
-                                        c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '+')
-                                    })
-                            });
-                        // Accept standard UTC/GMT/Z and common North American, European, and Asia-Pacific abbreviations.
-                        let is_known_abbr = matches!(
-                            tz,
-                            "UTC"
-                                | "GMT"
-                                | "Z"
-                                | "EST"
-                                | "EDT"
-                                | "CST"
-                                | "CDT"
-                                | "MST"
-                                | "MDT"
-                                | "PST"
-                                | "PDT"
-                                | "HST"
-                                | "AKST"
-                                | "AKDT"
-                                | "AST"
-                                | "ADT"
-                                | "CET"
-                                | "CEST"
-                                | "EET"
-                                | "EEST"
-                                | "WET"
-                                | "WEST"
-                                | "BST"
-                                | "IST"
-                                | "JST"
-                                | "KST"
-                                | "AEST"
-                                | "AEDT"
-                        );
-                        // Fail if the non-empty literal matches none of the recognized time-zone forms.
-                        if !is_offset && !is_olson && !is_known_abbr {
-                            return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidCalendarConfig,
+                        // Reuse the canonical `dfdl_sir::common::validate_calendar_time_zone`
+                        // validator (`AUD-H03`, `TD-05`) so compile-time and runtime checks agree.
+                        dfdl_sir::common::validate_calendar_time_zone(tz_lit).map_err(|e| {
+                            DFDLError::sde(
+                                dfdl_core::SdeKind::InvalidCalendarConfig,
                                 &alloc::format!(
-                                    "Schema Definition Error: Invalid dfdl:calendarTimeZone '{}' on element '{}'",
-                                    tz_raw, elem.name.local_name
+                                    "Schema Definition Error: Invalid dfdl:calendarTimeZone '{}' on element '{}': {}",
+                                    tz_raw, elem.name.local_name, e
                                 ),
-                            ));
-                        }
+                            )
+                        })?;
                     }
                 }
 

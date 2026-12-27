@@ -1044,3 +1044,51 @@ fn test_aud15_xml_declaration_and_ambient_default_ns() {
     r.add_namespace_binding("", "urn:ambient-default");
     assert_eq!(r.resolve_default_ns(), Some("urn:ambient-default"));
 }
+
+/// Verifies `validate_well_formed_xml_document` enforces single root, no text/CDATA outside root,
+/// DTD rejection, duplicate attribute detection, end-tag prefix matching, and `max_depth`.
+#[test]
+fn test_validate_well_formed_xml_document() {
+    let default_limits = XmlReaderLimits::default();
+    for valid in [
+        "<root/>",
+        "<?xml version=\"1.0\"?><!-- c --><root attr=\"1\"><child>hello &amp; world</child></root>",
+        "<p:root xmlns:p=\"urn:test\"><p:child/></p:root>",
+    ] {
+        assert!(
+            validate_well_formed_xml_document(valid, default_limits).is_ok(),
+            "expected valid XML for {valid:?}"
+        );
+    }
+
+    for invalid in [
+        "",
+        "   ",
+        "text<root/>",
+        "<root/>text",
+        "<a/><b/>",
+        "<![CDATA[x]]><root/>",
+        "<!DOCTYPE root><root/>",
+        "<root a=\"1\" a=\"2\"/>",
+        "<p1:root xmlns:p1=\"urn:same\" xmlns:p2=\"urn:same\"></p2:root>",
+        "<root>&unknown;</root>",
+        "<root><a></root>",
+    ] {
+        assert!(
+            validate_well_formed_xml_document(invalid, default_limits).is_err(),
+            "expected error for {invalid:?}"
+        );
+    }
+
+    let shallow = XmlReaderLimits {
+        max_depth: 1,
+        ..Default::default()
+    };
+    assert!(validate_well_formed_xml_document("<root/>", shallow).is_ok());
+    assert_eq!(
+        validate_well_formed_xml_document("<root><child/></root>", shallow)
+            .unwrap_err()
+            .kind,
+        XmlErrorKind::LimitExceeded
+    );
+}

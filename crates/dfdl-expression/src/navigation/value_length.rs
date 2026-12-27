@@ -732,8 +732,7 @@ pub fn calc_elem_value_length_bits(
                                                 first_alt,
                                             );
                                         total = total.saturating_add(encoded_text_bit_len(
-                                            &decoded,
-                                            &child_enc,
+                                            &decoded, &child_enc,
                                         )?);
                                     }
                                 }

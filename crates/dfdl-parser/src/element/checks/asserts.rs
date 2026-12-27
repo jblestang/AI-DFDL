@@ -462,7 +462,13 @@ impl<'a> ParserEngine<'a> {
             }
             // Read 8 bits per byte via `read_bits(8)` to handle arbitrary bit alignments uniformly.
             if let Ok(b) = self.reader.read_bits(8) {
-                let _ = dfdl_core::util::try_push(&mut buf, b as u8);
+                if dfdl_core::util::try_push(&mut buf, b as u8).is_err() {
+                    let _ = self.reader.rollback(reader_cp);
+                    return Err(DFDLError::limit_static(
+                        dfdl_core::LimitKind::OutOfMemory,
+                        "Implementation Limit: out of memory buffering assertion pattern lookahead",
+                    ));
+                }
             } else {
                 // Fewer than 8 bits left at stream tail also counts as EOF for byte decoding.
                 hit_eof = true;
@@ -1359,23 +1365,32 @@ impl<'a> ParserEngine<'a> {
                             Ok((b, msg))
                         }
                         Err(e) => {
-                            // Promote `MissingNode` only for `ProcessingError` asserts; recoverable
-                            // assertions preserve the original `ExpressionError`.
+                            // Promote `MissingNode` to fatal Runtime SDE only for `ProcessingError`
+                            // asserts when `compat_ivc_infoset_rsde` is enabled (Daffodil TDML parity,
+                            // e.g. `discriminator.tdml::assertSDENotPE1`). Under `StrictDfdl10`, missing
+                            // infoset nodes remain backtrackable `Parse` Processing Errors per GFD.240
+                            // §7.3.1 and §23.5.3 (`AUD-B05`, `R2-M04`).
                             if assert_item.failure_type != FailureType::RecoverableError
                                 && e.kind == DFDLErrorKind::ExpressionError
                                 && e.code == Some(dfdl_core::error::DFDLErrorCode::MissingNode)
                             {
-                                // Daffodil TDML parity (discriminator.tdml::assertSDENotPE1): missing-node
-                                // ExpressionError on a ProcessingError assert is a fatal Runtime SDE, not PE.
-                                return Err(DFDLError::sde(
-                                    dfdl_core::SdeKind::ExpressionSyntax,
-                                    &alloc::format!(
-                                        "Runtime Schema Definition Error: {} (Schema context: {})",
-                                        e,
-                                        elem_name.unwrap_or("assert")
-                                    ),
-                                )
-                                .with_schema_context());
+                                if self.schema.compat_ivc_infoset_rsde() {
+                                    return Err(DFDLError::sde(
+                                        dfdl_core::SdeKind::ExpressionSyntax,
+                                        &alloc::format!(
+                                            "Runtime Schema Definition Error: {} (Schema context: {})",
+                                            e,
+                                            elem_name.unwrap_or("assert")
+                                        ),
+                                    )
+                                    .with_schema_context());
+                                }
+                                let msg = alloc::format!(
+                                    "Parse Error: {} (Schema context: {})",
+                                    e,
+                                    elem_name.unwrap_or("assert")
+                                );
+                                return Err(e.with_kind_and_message(DFDLErrorKind::Parse, msg));
                             }
                             // Propagate remaining expression errors (or MissingNode on recoverable asserts).
                             Err(e)

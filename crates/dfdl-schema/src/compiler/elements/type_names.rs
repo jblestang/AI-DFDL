@@ -462,7 +462,7 @@ pub(crate) fn parse_and_validate_enumeration_rep_attributes(
     if let Some(attr) = values_attr {
         for tok in attr.value.split_whitespace() {
             // Bind physical token `tok` to logical enumeration `val`.
-            st_props.add_enumeration_rep(val, tok);
+            st_props.add_enumeration_rep(val, tok)?;
         }
     }
 
@@ -479,11 +479,11 @@ pub(crate) fn parse_and_validate_enumeration_rep_attributes(
                         for r in low..=high {
                             // Format integer value lexically and associate it with logical `val`.
                             let r_str = alloc::format!("{}", r);
-                            st_props.add_enumeration_rep(val, &r_str);
+                            st_props.add_enumeration_rep(val, &r_str)?;
                         }
                     } else {
                         // Store only the lower-bound token when expansion exceeds the 100k safety cap.
-                        st_props.add_enumeration_rep(val, c0);
+                        st_props.add_enumeration_rep(val, c0)?;
                     }
                 }
             }

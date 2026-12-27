@@ -120,18 +120,21 @@ impl SemanticSchema {
     /// `{ expr }` expression on `term_id`.
     ///
     /// Authoritative SIR lookup using only lowered SIR expression and escape-scheme pools (`AUD-21`).
-    /// Handles all 23 dynamic-capable DFDL
-    /// properties (`16` `DynamicProperty` entries, `5` dedicated `ExprOrigin`
+    /// Handles all 20 dynamic-capable DFDL
+    /// properties (`13` `DynamicProperty` entries, `5` dedicated `ExprOrigin`
     /// entries, and `2` escape-scheme character expressions).
+    ///
+    /// Per OGF GFD.240 §13.11 and §13.15, `calendarPattern`, `calendarTimeZone`,
+    /// and `nilValue` are static string literals (never DFDL expressions).
     ///
     /// # ExprOrigin Mapping
     ///
-    /// - `ExprOrigin::DynamicProperty(name)`: 16 DFDL properties supporting runtime
+    /// - `ExprOrigin::DynamicProperty(name)`: 13 DFDL properties supporting runtime
     ///   `{ expr }` values (`byteOrder`, `encoding`, `outputNewLine`, `initiator`,
     ///   `terminator`, `separator`, `textStandardDecimalSeparator`,
     ///   `textStandardGroupingSeparator`, `textStandardExponentRep`,
     ///   `textBooleanTrueRep`, `textBooleanFalseRep`, `calendarLanguage`,
-    ///   `calendarTimeZone`, `calendarPattern`, `nilValue`, and `binaryFloatRep`).
+    ///   and `binaryFloatRep`).
     /// - Dedicated `ExprOrigin` variants: `Length`, `OccursCount`,
     ///   `InputValueCalc`, `OutputValueCalc`, and `ChoiceDispatchKey`.
     /// - `CompiledEscapeScheme`: `escapeCharacter` and `escapeEscapeCharacter`
@@ -234,18 +237,6 @@ impl SemanticSchema {
             // Dynamic BCP-47 calendar locale tag (DFDL §13.11).
             PropertyKey::CalendarLanguage => {
                 self.term_expr_ast(term_id, ExprOrigin::DynamicProperty("calendarLanguage"))
-            }
-            // Dynamic calendar time zone offset or zone ID (DFDL §13.11).
-            PropertyKey::CalendarTimeZone => {
-                self.term_expr_ast(term_id, ExprOrigin::DynamicProperty("calendarTimeZone"))
-            }
-            // Dynamic calendar formatting/parsing pattern string (DFDL §13.11).
-            PropertyKey::CalendarPattern => {
-                self.term_expr_ast(term_id, ExprOrigin::DynamicProperty("calendarPattern"))
-            }
-            // Dynamic nil-value literal list expression (DFDL §13.15).
-            PropertyKey::NilValue => {
-                self.term_expr_ast(term_id, ExprOrigin::DynamicProperty("nilValue"))
             }
             // Dynamic binary float format (`"ieee"` vs `"ibm390Hex"`, DFDL §13.8).
             PropertyKey::BinaryFloatRep => {

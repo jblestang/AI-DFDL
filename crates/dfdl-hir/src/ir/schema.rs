@@ -446,7 +446,8 @@ impl CompiledSchema {
         self.tunables.disallow_extensions
     }
 
-    /// Returns `true` when `inputValueCalc` missing-node / OOB infoset errors are promoted to RSDE (`R2-M04`).
+    /// Returns `true` when `inputValueCalc` and `dfdl:assert` missing-node / OOB infoset errors
+    /// are promoted to RSDE (`R2-M04`, `AUD-B05`).
     #[inline]
     #[must_use]
     pub const fn compat_ivc_infoset_rsde(&self) -> bool {

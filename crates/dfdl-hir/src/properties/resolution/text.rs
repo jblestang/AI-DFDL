@@ -227,7 +227,7 @@ pub(super) fn resolve_text_common(
             Some(raw) => raw.trim().parse::<usize>().map_err(|_| {
                 // Non-integer or negative values violate xs:nonNegativeInteger domain.
                 dfdl_types::error::DFDLError::sde(
-                    dfdl_types::SdeKind::InvalidFacetRestriction,
+                    dfdl_types::SdeKind::InvalidPropertyValue,
                     &alloc::format!(
                         "Schema Definition Error: Invalid textOutputMinLength value: {}",
                         raw

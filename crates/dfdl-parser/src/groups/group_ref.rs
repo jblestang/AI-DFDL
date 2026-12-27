@@ -202,7 +202,7 @@ impl<'a> ParserEngine<'a> {
                     t.clone(),
                     term.framing.ignore_case,
                     grp_enc,
-                );
+                )?;
             }
             // Phase 3: If this GroupRef already matched its own initiator, `target_id` does not
             // inherit `parent_initiated_content` responsibility; otherwise propagate it downward.

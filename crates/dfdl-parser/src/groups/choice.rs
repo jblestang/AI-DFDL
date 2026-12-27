@@ -319,7 +319,7 @@ impl<'a> ParserEngine<'a> {
                         t.clone(),
                         term.framing.ignore_case,
                         seq_enc,
-                    );
+                    )?;
                 }
             }
 

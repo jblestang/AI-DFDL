@@ -838,6 +838,7 @@ pub struct SymbolId(pub u32);
 ///
 /// - [DFDL 1.0 §18.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570221)
 /// - [Namespaces in XML 1.0](https://www.w3.org/TR/xml-names/)
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub enum UnqualifiedPathStepPolicy {
     /// Matches only elements defined without a namespace (default Daffodil policy).
@@ -854,6 +855,7 @@ pub enum UnqualifiedPathStepPolicy {
 /// # Normative References
 ///
 /// - [DFDL 1.0 §13.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570168) (Numbers with Binary Representation)
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum BinaryNumberCheckPolicy {
     /// Lax sign nibble acceptance (e.g., accepts non-preferred sign nibbles when unambiguous).

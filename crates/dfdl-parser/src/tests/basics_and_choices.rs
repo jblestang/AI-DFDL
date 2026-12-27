@@ -2757,140 +2757,156 @@ fn test_wave_pu13_pou_statements_and_backtracking() {
     }
 
     // Part 2: assert missing optional sibling path raises fatal SDE under ProcessingError
-    // (assertSDENotPE1), while missing-node eval error propagates as backtrackable PE under RecoverableError.
-    // Helper closure constructs `(opt[0..1], choice(b1[assert(../opt eq 1)], b2))`
-    // parameterized by the assert's `FailureType`.
-    let build_bm_assert = |failure_type: FailureType| -> dfdl_sir::semantic::SemanticSchema {
-        let mut bm = SchemaBuilder::new();
-        // Optional element `opt` initiated by "X:"; absent on input "hi" (`min_occurs = 0`).
-        let opt_s = bm
-            .add_term_with_props(
-                QName::local("opt"),
-                TermKind::Element(CompiledElement {
-                    name: QName::local("opt"),
-                    type_ir: CompiledType::Simple(DfdlSimpleType::Int),
-                    // Optional element: missing initiator "X:" causes 0 occurrences to be parsed.
-                    min_occurs: 0,
-                    max_occurs: Some(1),
-                    is_nillable: false,
-                    default_value: None,
-                }),
-                ResolvedProperties {
-                    // Explicit 1-byte integer following initiator "X:".
-                    representation: Representation::Text,
-                    length_kind: LengthKind::Explicit,
-                    length_prop: Some(dfdl_sir::types::DfdlProp::Constant(1)),
-                    length: Some(1),
-                    length_units: LengthUnits::Bytes,
-                    // Initiator "X:" acts as the discriminator for `opt` presence.
-                    initiator_prop: Some(dfdl_sir::types::DfdlProp::Constant("X:".into())),
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-        // Choice branch 1 (`b1`): asserts `../opt eq 1`, which triggers MissingNode when `opt` is absent.
-        let b_assert = bm
-            .add_term_with_props(
-                QName::local("b1"),
-                TermKind::Element(CompiledElement {
-                    name: QName::local("b1"),
-                    type_ir: CompiledType::Simple(DfdlSimpleType::String),
-                    min_occurs: 1,
-                    max_occurs: Some(1),
-                    is_nillable: false,
-                    default_value: None,
-                }),
-                ResolvedProperties {
-                    // Delimited string reads "hi" before evaluating the path assertion.
-                    representation: Representation::Text,
-                    length_kind: LengthKind::Delimited,
-                    asserts: vec![CompiledAssert {
-                        // Path `../opt` fails with MissingNode because `opt` had 0 occurrences.
-                        test_expr: "{ ../opt eq 1 }".into(),
-                        test_ast: Some(dfdl_core::expr::parse_expr("../opt eq 1").unwrap()),
-                        compiled_regex: None,
-                        test_kind: TestKind::Expression,
-                        message: None,
-                        // Caller toggles ProcessingError (fatal SDE) vs RecoverableError (backtrack).
-                        failure_type,
-                    }],
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-        // Choice branch 2 (`b2`): unconditional delimited fallback.
-        let b_fallback = bm
-            .add_term_with_props(
-                QName::local("b2"),
-                TermKind::Element(CompiledElement {
-                    name: QName::local("b2"),
-                    type_ir: CompiledType::Simple(DfdlSimpleType::String),
-                    min_occurs: 1,
-                    max_occurs: Some(1),
-                    is_nillable: false,
-                    default_value: None,
-                }),
-                ResolvedProperties {
-                    // Consumes "hi" once `b1` backtracks under RecoverableError.
-                    representation: Representation::Text,
-                    length_kind: LengthKind::Delimited,
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-        // Choice between asserted branch `b1` and fallback branch `b2`.
-        let ch_m = bm
-            .add_term(
-                QName::local("ch"),
-                TermKind::Choice(CompiledChoice {
-                    branches: vec![b_assert, b_fallback],
-                }),
-            )
-            .unwrap();
-        // Sequence `[opt, ch]` ensures `opt` is attempted (and absent) before `ch`.
-        let seq_m = bm
-            .add_term(
-                QName::local("s"),
-                TermKind::Sequence(CompiledSequence {
-                    members: vec![opt_s, ch_m],
-                }),
-            )
-            .unwrap();
-        // Document root element `root`.
-        let rm = bm
-            .add_term(
-                QName::local("root"),
-                TermKind::Element(CompiledElement {
-                    name: QName::local("root"),
-                    type_ir: CompiledType::Complex(seq_m),
-                    min_occurs: 1,
-                    max_occurs: Some(1),
-                    is_nillable: false,
-                    default_value: None,
-                }),
-            )
-            .unwrap();
-        // Finalize and validate Part 2 schema for the caller-specified FailureType.
-        bm.set_root(rm);
-        bm.build_semantic().unwrap()
-    };
-    // Under ProcessingError, MissingNode in assert escalates to fatal SchemaDefinition.
-    let schm = build_bm_assert(FailureType::ProcessingError);
+    // only when `compat_ivc_infoset_rsde` is enabled (assertSDENotPE1 / Compat mode);
+    // under StrictDfdl10 and under RecoverableError, missing-node eval errors remain
+    // backtrackable PE per GFD.240 §7.3.1 / §23.5.3 (`AUD-B05`).
+    let build_bm_assert =
+        |failure_type: FailureType, compat_rsde: bool| -> dfdl_sir::semantic::SemanticSchema {
+            let mut bm = SchemaBuilder::new();
+            bm.set_compat_ivc_infoset_rsde(compat_rsde);
+            // Optional element `opt` initiated by "X:"; absent on input "hi" (`min_occurs = 0`).
+            let opt_s = bm
+                .add_term_with_props(
+                    QName::local("opt"),
+                    TermKind::Element(CompiledElement {
+                        name: QName::local("opt"),
+                        type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                        // Optional element: missing initiator "X:" causes 0 occurrences to be parsed.
+                        min_occurs: 0,
+                        max_occurs: Some(1),
+                        is_nillable: false,
+                        default_value: None,
+                    }),
+                    ResolvedProperties {
+                        // Explicit 1-byte integer following initiator "X:".
+                        representation: Representation::Text,
+                        length_kind: LengthKind::Explicit,
+                        length_prop: Some(dfdl_sir::types::DfdlProp::Constant(1)),
+                        length: Some(1),
+                        length_units: LengthUnits::Bytes,
+                        // Initiator "X:" acts as the discriminator for `opt` presence.
+                        initiator_prop: Some(dfdl_sir::types::DfdlProp::Constant("X:".into())),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            // Choice branch 1 (`b1`): asserts `../opt eq 1`, which triggers MissingNode when `opt` is absent.
+            let b_assert = bm
+                .add_term_with_props(
+                    QName::local("b1"),
+                    TermKind::Element(CompiledElement {
+                        name: QName::local("b1"),
+                        type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                        min_occurs: 1,
+                        max_occurs: Some(1),
+                        is_nillable: false,
+                        default_value: None,
+                    }),
+                    ResolvedProperties {
+                        // Delimited string reads "hi" before evaluating the path assertion.
+                        representation: Representation::Text,
+                        length_kind: LengthKind::Delimited,
+                        asserts: vec![CompiledAssert {
+                            // Path `../opt` fails with MissingNode because `opt` had 0 occurrences.
+                            test_expr: "{ ../opt eq 1 }".into(),
+                            test_ast: Some(dfdl_core::expr::parse_expr("../opt eq 1").unwrap()),
+                            compiled_regex: None,
+                            test_kind: TestKind::Expression,
+                            message: None,
+                            // Caller toggles ProcessingError (fatal SDE) vs RecoverableError (backtrack).
+                            failure_type,
+                        }],
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            // Choice branch 2 (`b2`): unconditional delimited fallback.
+            let b_fallback = bm
+                .add_term_with_props(
+                    QName::local("b2"),
+                    TermKind::Element(CompiledElement {
+                        name: QName::local("b2"),
+                        type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                        min_occurs: 1,
+                        max_occurs: Some(1),
+                        is_nillable: false,
+                        default_value: None,
+                    }),
+                    ResolvedProperties {
+                        // Consumes "hi" once `b1` backtracks under RecoverableError.
+                        representation: Representation::Text,
+                        length_kind: LengthKind::Delimited,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            // Choice between asserted branch `b1` and fallback branch `b2`.
+            let ch_m = bm
+                .add_term(
+                    QName::local("ch"),
+                    TermKind::Choice(CompiledChoice {
+                        branches: vec![b_assert, b_fallback],
+                    }),
+                )
+                .unwrap();
+            // Sequence `[opt, ch]` ensures `opt` is attempted (and absent) before `ch`.
+            let seq_m = bm
+                .add_term(
+                    QName::local("s"),
+                    TermKind::Sequence(CompiledSequence {
+                        members: vec![opt_s, ch_m],
+                    }),
+                )
+                .unwrap();
+            // Document root element `root`.
+            let rm = bm
+                .add_term(
+                    QName::local("root"),
+                    TermKind::Element(CompiledElement {
+                        name: QName::local("root"),
+                        type_ir: CompiledType::Complex(seq_m),
+                        min_occurs: 1,
+                        max_occurs: Some(1),
+                        is_nillable: false,
+                        default_value: None,
+                    }),
+                )
+                .unwrap();
+            // Finalize and validate Part 2 schema for the caller-specified FailureType.
+            bm.set_root(rm);
+            bm.build_semantic().unwrap()
+        };
+    // Under Compat mode + ProcessingError, MissingNode in assert escalates to fatal SchemaDefinition.
+    let schm = build_bm_assert(FailureType::ProcessingError, true);
     // Input "hi" lacks initiator "X:", so `opt` has 0 occurrences and `../opt` is missing.
     let mut rdm = BitReader::new(
         SliceByteSource::new(b"hi"),
         BitOrder::MostSignificantBitFirst,
         ByteOrder::BigEndian,
     );
-    // Assert failure must NOT backtrack to `b2` under ProcessingError.
+    // Assert failure must NOT backtrack to `b2` under Compat ProcessingError.
     let sde_err = ParserEngine::new(&schm, &mut rdm)
         .parse_document()
         .unwrap_err();
     // Verify fatal SchemaDefinitionError (assertSDENotPE1) was raised.
     assert_eq!(sde_err.kind, DFDLErrorKind::SchemaDefinition);
 
+    // Under StrictDfdl10 + ProcessingError, MissingNode in assert backtracks to `b2`.
+    let schm_strict = build_bm_assert(FailureType::ProcessingError, false);
+    let mut rdm_strict = BitReader::new(
+        SliceByteSource::new(b"hi"),
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    let docm_strict = ParserEngine::new(&schm_strict, &mut rdm_strict)
+        .parse_document()
+        .unwrap();
+    match &docm_strict.root.as_ref().unwrap().children[0] {
+        InfosetNode::Element(e) => assert_eq!(e.name.local_name, "b2"),
+    }
+
     // Under RecoverableError, MissingNode in assert backtracks cleanly to fallback branch `b2`.
-    let schm_rec = build_bm_assert(FailureType::RecoverableError);
+    let schm_rec = build_bm_assert(FailureType::RecoverableError, false);
     // Fresh BitReader over "hi" at byte 0.
     let mut rdm2 = BitReader::new(
         SliceByteSource::new(b"hi"),

@@ -27,6 +27,9 @@ members = [
 ]
 exclude = ["fuzz"]
 
+[workspace.package]
+rust-version = "1.98.1"
+
 [workspace.lints.rust]
 missing_docs = "warn"
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(dfdl_no_std)'] }

@@ -118,9 +118,8 @@ use super::super::numbers::{
     convert_big_radix_to_dec, normalize_text_number_with_compiled, parse_flexible_float_with_props,
     parse_lax_decimal_int_i64_with_exp, parse_lax_decimal_uint_u64_with_exp,
     parse_strict_float_with_compiled, parse_strict_int_i64_with_compiled,
-    parse_strict_uint_u64_with_compiled,
-    resolve_pattern_affixes_and_sign_compiled, NormalizeTextNumberOpts, ParsedFloat,
-    StrictFloatOptions, StrictIntParseOpts,
+    parse_strict_uint_u64_with_compiled, resolve_pattern_affixes_and_sign_compiled,
+    NormalizeTextNumberOpts, ParsedFloat, StrictFloatOptions, StrictIntParseOpts,
 };
 use super::super::ParserEngine;
 use super::zoned::parse_zoned_text_scalar;
@@ -1800,7 +1799,8 @@ impl<'a> ParserEngine<'a> {
                     "Parse Error: Truncated hex digit pair in xs:hexBinary",
                 ));
             };
-            let (Some(h1), Some(h2)) = ((b1 as char).to_digit(16), (b2 as char).to_digit(16)) else {
+            let (Some(h1), Some(h2)) = ((b1 as char).to_digit(16), (b2 as char).to_digit(16))
+            else {
                 return Err(DFDLError::parse_static(
                     dfdl_core::ParseKind::ConversionFailed,
                     "Parse Error: Non-hex character in xs:hexBinary",

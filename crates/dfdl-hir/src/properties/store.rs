@@ -459,13 +459,14 @@ impl PropertyStore {
     ///
     /// # Arguments
     /// * `ns` — Candidate `(prefix, uri)` namespace declarations to add if absent.
-    pub fn add_namespaces(&mut self, ns: &[(String, String)]) {
+    pub fn add_namespaces(&mut self, ns: &[(String, String)]) -> DFDLResult<()> {
         // Only insert prefixes not already bound in `self.in_scope_namespaces`.
         for (prefix, uri) in ns {
             if !self.in_scope_namespaces.iter().any(|(p, _)| p == prefix) {
-                let _ = try_push(&mut self.in_scope_namespaces, (prefix.clone(), uri.clone()));
+                try_push(&mut self.in_scope_namespaces, (prefix.clone(), uri.clone()))?;
             }
         }
+        Ok(())
     }
 
     /// Adds or updates namespace bindings in the in-scope namespaces of this property store.
@@ -474,7 +475,7 @@ impl PropertyStore {
     ///
     /// # Arguments
     /// * `ns` — `(prefix, uri)` namespace declarations from an inner XML scope.
-    pub fn update_namespaces(&mut self, ns: &[(String, String)]) {
+    pub fn update_namespaces(&mut self, ns: &[(String, String)]) -> DFDLResult<()> {
         // Update matching prefixes in place to honor inner XML namespace shadowing, or append new ones.
         for (prefix, uri) in ns {
             if let Some(existing) = self
@@ -484,9 +485,10 @@ impl PropertyStore {
             {
                 existing.1 = uri.clone();
             } else {
-                let _ = try_push(&mut self.in_scope_namespaces, (prefix.clone(), uri.clone()));
+                try_push(&mut self.in_scope_namespaces, (prefix.clone(), uri.clone()))?;
             }
         }
+        Ok(())
     }
 
     /// Returns `true` if the property store contains no bindings, statements, namespaces, validation errors, or metadata.
@@ -693,8 +695,8 @@ impl PropertyStore {
     ///
     /// Errors recorded here are propagated across non-lexical merges so malformed
     /// annotations surface at schema compilation rather than being silently dropped.
-    pub fn add_deferred_schema_error(&mut self, err: &str) {
-        let _ = try_push(&mut self.deferred_schema_errors, err.to_string());
+    pub fn add_deferred_schema_error(&mut self, err: &str) -> DFDLResult<()> {
+        try_push(&mut self.deferred_schema_errors, err.to_string())
     }
 
     /// Returns recorded assertion definition errors for this property store.
@@ -1382,8 +1384,8 @@ impl PropertyStore {
     ///
     /// # Normative References
     /// - [DFDL 1.0 §7.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570088)
-    pub fn add_assert(&mut self, test_expr: &str, message: Option<&str>) {
-        self.add_assert_with_kind(crate::ir::TestKind::Expression, test_expr, message);
+    pub fn add_assert(&mut self, test_expr: &str, message: Option<&str>) -> DFDLResult<()> {
+        self.add_assert_with_kind(crate::ir::TestKind::Expression, test_expr, message)
     }
 
     /// Adds a DFDL assertion definition with explicit TestKind.
@@ -1402,13 +1404,13 @@ impl PropertyStore {
         test_kind: crate::ir::TestKind,
         test_expr: &str,
         message: Option<&str>,
-    ) {
+    ) -> DFDLResult<()> {
         self.add_assert_with_failure_type(
             test_kind,
             test_expr,
             message,
             crate::ir::FailureType::ProcessingError,
-        );
+        )
     }
 
     /// Adds a DFDL assertion definition with explicit TestKind and FailureType.
@@ -1431,7 +1433,7 @@ impl PropertyStore {
         test_expr: &str,
         message: Option<&str>,
         failure_type: crate::ir::FailureType,
-    ) {
+    ) -> DFDLResult<()> {
         // Pre-parse expression ASTs so runtime assertion checks avoid repeated parsing.
         let test_ast = if test_kind == crate::ir::TestKind::Expression {
             dfdl_core::expr::parse_expr(test_expr).ok()
@@ -1444,7 +1446,7 @@ impl PropertyStore {
         } else {
             None
         };
-        let _ = try_push(
+        try_push(
             &mut self.asserts,
             CompiledAssert {
                 test_kind,
@@ -1454,7 +1456,7 @@ impl PropertyStore {
                 message: message.map(String::from),
                 failure_type,
             },
-        );
+        )
     }
 
     /// Validates DFDL entity syntax and validity across all stored property bindings.
@@ -1599,11 +1601,11 @@ impl PropertyStore {
     /// # Arguments
     /// * `enum_val` — Logical XSD enumeration string value.
     /// * `rep_val` — Corresponding physical representation value string.
-    pub fn add_enumeration_rep(&mut self, enum_val: &str, rep_val: &str) {
-        let _ = self.push_binding_indexed(PropertyBinding::new(
+    pub fn add_enumeration_rep(&mut self, enum_val: &str, rep_val: &str) -> DFDLResult<()> {
+        self.push_binding_indexed(PropertyBinding::new(
             PropertyKeyName::Custom(alloc::format!("repValue:{}", enum_val)),
             rep_val.to_string(),
-        ));
+        ))
     }
 
     /// Looks up a pre-converted `PropertyKeyName` without re-interning or allocating a key.

@@ -118,15 +118,16 @@ fn facets_from_store(store: &PropertyStore) -> DFDLResult<SimpleTypeFacets> {
     let primary_pattern = pattern_iter.next().map(String::from);
     // Pre-compile the primary XSD regex; defer only `DisallowedConstruct` to runtime (`SF-05`).
     let compiled_pattern = match primary_pattern.as_deref() {
-        Some(pat) => dfdl_core::pattern::compile_xsd_pattern_or_defer(pat)?
-            .map(alloc::sync::Arc::new),
+        Some(pat) => {
+            dfdl_core::pattern::compile_xsd_pattern_or_defer(pat)?.map(alloc::sync::Arc::new)
+        }
         None => None,
     };
     // Pre-compile any additional `pattern` facets into a compact boxed slice.
     let mut extra_vec = Vec::new();
     for pat in pattern_iter {
-        let compiled = dfdl_core::pattern::compile_xsd_pattern_or_defer(pat)?
-            .map(alloc::sync::Arc::new);
+        let compiled =
+            dfdl_core::pattern::compile_xsd_pattern_or_defer(pat)?.map(alloc::sync::Arc::new);
         extra_vec.push((String::from(pat), compiled));
     }
     let extra_patterns: alloc::boxed::Box<

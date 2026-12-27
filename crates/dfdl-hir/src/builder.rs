@@ -283,8 +283,9 @@ impl SchemaBuilder {
         self.disallow_extensions = disallow;
     }
 
-    /// Configures whether `inputValueCalc` missing-node / OOB infoset errors are promoted to
-    /// fatal `SchemaDefinition` errors (`Compat`) vs backtrackable `Parse` errors (`StrictDfdl10`).
+    /// Configures whether `inputValueCalc` and `dfdl:assert` missing-node / OOB infoset errors
+    /// are promoted to fatal `SchemaDefinition` errors (`Compat`) vs backtrackable `Parse` errors
+    /// (`StrictDfdl10`).
     #[inline]
     pub fn set_compat_ivc_infoset_rsde(&mut self, enable: bool) {
         self.compat_ivc_infoset_rsde = enable;

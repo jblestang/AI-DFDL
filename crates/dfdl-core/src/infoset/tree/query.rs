@@ -570,6 +570,7 @@ fn non_prefixed_step_matches(
                 elem.name.namespace.is_none() && elem.name.prefix.is_none()
             }
         }
+        _ => false,
     }
 }
 

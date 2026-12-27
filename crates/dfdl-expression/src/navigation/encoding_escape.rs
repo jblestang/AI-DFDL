@@ -271,9 +271,7 @@ pub fn eval_escape_char_property<'a>(
         alloc::format!("{}", val)
     };
     // Validate and decode any DFDL character entities produced by the evaluated expression.
-    dfdl_core::properties::entities::validate_dfdl_property_entities_evaluated(
-        key, &evaluated,
-    )?;
+    dfdl_core::properties::entities::validate_dfdl_property_entities_evaluated(key, &evaluated)?;
     let decoded = dfdl_core::properties::decode_dfdl_character_entities(&evaluated);
     // DFDL §13.2.1 requires `escapeCharacter` to be exactly 1 char and `escapeEscapeCharacter` <= 1 char.
     let char_len = decoded.chars().count();
@@ -401,63 +399,62 @@ pub fn apply_escape_scheme_for_elem(
     let mut delims: Vec<(String, bool)> = Vec::new();
     // Evaluates static or dynamic terminator/separator on `t`, splits whitespace-separated
     // alternatives, and appends non-empty alternatives with `t.framing.ignore_case` to `out`.
-    let push_delim_alts_for_term =
-        |t: &dfdl_sir::semantic::SemanticTerm,
-         is_terminator: bool,
-         target_path: &InfosetPath,
-         out: &mut Vec<(String, bool)>|
-         -> DFDLResult<()> {
-            // Select either terminator or separator descriptor depending on caller flag.
-            let kind = if is_terminator {
-                t.framing.terminator
-            } else {
-                t.framing.separator
-            };
-            // Resolve the delimiter string from static table or runtime SIR expression.
-            let evaluated = match kind {
-                dfdl_sir::semantic::DelimiterKind::None => return Ok(()),
-                dfdl_sir::semantic::DelimiterKind::Static(sd_id) => {
-                    // Empty static delimiters do not trigger escaping and are skipped.
-                    let lit = sch.static_delim(sd_id).map(|sd| sd.raw.as_ref());
-                    match lit {
-                        Some(v) if !v.is_empty() => v.to_string(),
-                        _ => return Ok(()),
-                    }
-                }
-                dfdl_sir::semantic::DelimiterKind::Dynamic => {
-                    // Map boolean flag to the SIR `ExprOrigin::DynamicProperty` key.
-                    let prop_name = if is_terminator {
-                        "terminator"
-                    } else {
-                        "separator"
-                    };
-                    let Some(v) = eval_sir_dynamic_prop(
-                        sch,
-                        t.id,
-                        dfdl_sir::semantic::ExprOrigin::DynamicProperty(prop_name),
-                        ctx,
-                        target_path,
-                    )?
-                    else {
-                        return Ok(());
-                    };
-                    let s_val = alloc::format!("{}", v);
-                    // An empty evaluated delimiter means no delimiter is active.
-                    if s_val.is_empty() {
-                        return Ok(());
-                    }
-                    s_val
-                }
-            };
-            // DFDL allows whitespace-separated delimiter alternatives in a single property value.
-            for alt in dfdl_kernel::shared::delimiters::split_delimiter_alternatives(&evaluated) {
-                if !alt.is_empty() {
-                    // Pair each concrete alternative with `t`'s case-sensitivity flag.
-                    out.push((alt, t.framing.ignore_case));
+    let push_delim_alts_for_term = |t: &dfdl_sir::semantic::SemanticTerm,
+                                    is_terminator: bool,
+                                    target_path: &InfosetPath,
+                                    out: &mut Vec<(String, bool)>|
+     -> DFDLResult<()> {
+        // Select either terminator or separator descriptor depending on caller flag.
+        let kind = if is_terminator {
+            t.framing.terminator
+        } else {
+            t.framing.separator
+        };
+        // Resolve the delimiter string from static table or runtime SIR expression.
+        let evaluated = match kind {
+            dfdl_sir::semantic::DelimiterKind::None => return Ok(()),
+            dfdl_sir::semantic::DelimiterKind::Static(sd_id) => {
+                // Empty static delimiters do not trigger escaping and are skipped.
+                let lit = sch.static_delim(sd_id).map(|sd| sd.raw.as_ref());
+                match lit {
+                    Some(v) if !v.is_empty() => v.to_string(),
+                    _ => return Ok(()),
                 }
             }
-            Ok(())
+            dfdl_sir::semantic::DelimiterKind::Dynamic => {
+                // Map boolean flag to the SIR `ExprOrigin::DynamicProperty` key.
+                let prop_name = if is_terminator {
+                    "terminator"
+                } else {
+                    "separator"
+                };
+                let Some(v) = eval_sir_dynamic_prop(
+                    sch,
+                    t.id,
+                    dfdl_sir::semantic::ExprOrigin::DynamicProperty(prop_name),
+                    ctx,
+                    target_path,
+                )?
+                else {
+                    return Ok(());
+                };
+                let s_val = alloc::format!("{}", v);
+                // An empty evaluated delimiter means no delimiter is active.
+                if s_val.is_empty() {
+                    return Ok(());
+                }
+                s_val
+            }
         };
+        // DFDL allows whitespace-separated delimiter alternatives in a single property value.
+        for alt in dfdl_kernel::shared::delimiters::split_delimiter_alternatives(&evaluated) {
+            if !alt.is_empty() {
+                // Pair each concrete alternative with `t`'s case-sensitivity flag.
+                out.push((alt, t.framing.ignore_case));
+            }
+        }
+        Ok(())
+    };
     // Only delimited elements need enclosing delimiter awareness for escapeCharacter/escapeBlock.
     if term.framing.length_kind == dfdl_sir::types::LengthKind::Delimited {
         // Include the element's own terminator and separator alternatives first.

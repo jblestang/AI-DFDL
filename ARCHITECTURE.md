@@ -74,6 +74,7 @@ graph TD
     dfdl-parser --> dfdl-sir
     dfdl-parser --> dfdl-kernel
     dfdl-parser --> dfdl-expression
+    dfdl-parser --> dfdl-xml
     dfdl-unparser --> dfdl-core
     dfdl-unparser --> dfdl-sir
     dfdl-unparser --> dfdl-kernel
@@ -95,15 +96,15 @@ graph TD
 - **`dfdl-encodings`** (L0): Panic-free DFDL 1.0 §11 character encoding registry and codecs (`#![forbid(unsafe_code)]`, `#![no_std]` + `alloc`, zero external dependencies).
 - **`dfdl-xml`** (L0): Streaming, panic-free XML parser (`#![no_std]`). Depends only on `xmlparser`.
 - **`dfdl-regex`** (L0): DFDL 1.0 §19 regular expression compiler and VM (`#![no_std]` + `alloc`).
-- **`dfdl-types`** (L1): Shared foundation types (`DFDLError`, `DFDLErrorKind`, `DFDLErrorCode`, `DFDLResult`, `QName`, `Namespace`, `SourceLocation`, `BitOffset`, `ByteOffset`, `SymbolId`, `UnqualifiedPathStepPolicy`, `BinaryNumberCheckPolicy`, `ResourceLimits`, and pure numeric/decimal utility helpers). Depends only on `dfdl-xml`.
+- **`dfdl-types`** (L1): Shared foundation types (`DFDLError`, `DFDLErrorKind`, `ErrorClass` Level-2 taxonomy incl. `LimitKind::SkipLength`, `DFDLErrorCode`, `DFDLResult`, `QName`, `Namespace`, `SourceLocation`, `BitOffset`, `ByteOffset`, `SymbolId`, `UnqualifiedPathStepPolicy`, `BinaryNumberCheckPolicy`, `ResourceLimits`, and pure numeric/decimal utility helpers). Zero internal workspace dependencies; targeted `#[non_exhaustive]` on user-facing extensible error/policy enums. Workspace MSRV (`rust-version = "1.98.1"`) is centralized in root `Cargo.toml` `[workspace.package]`.
 - **`dfdl-io`** (L2): Transactional bit/byte I/O streams (`io`) and binary/text wire codecs (`codec`). Depends only on `dfdl-types`.
 - **`dfdl-infoset`** (L2): Pure DFDL Infoset data model (`InfosetDocument`, `InfosetElement`, `InfosetNode`, `InfosetArena`, `DfdlValue`, `DfdlSimpleType`, `ElementState`, calendar/PUA helpers, `iso_calendar`, and `is_valid_decimal_lexical`). Depends only on `dfdl-types`.
-- **`dfdl-core`** (L3a): Expression AST/parser/path/variables/function-signature metadata (`expr::{ast,parser,path,variables,fn_signatures}`), property vocabulary & entity codecs (`expr::properties::{entities,keys,parsers}`), encoding/regex/infoset re-exports, and layer/state/`ValidationMode` contracts (`kernel::{layer,state,ValidationMode}`). Zero normal or dev dependencies on `dfdl-sir`, `dfdl-kernel`, `dfdl-expression`, `dfdl-hir`, `dfdl-parser`, `dfdl-unparser`, `dfdl-validator`, `dfdl-schema`, `dfdl-layers`, or `dfdl-jit`, and zero `icu_*` or `jiff` dependencies.
+- **`dfdl-core`** (L3a): Expression AST/parser/path/variables/function-signature metadata (`expr::{ast,parser,path,variables,fn_signatures}`), property vocabulary & entity codecs (`expr::properties::{entities,keys,parsers}`), encoding/regex/infoset re-exports, and layer/state/`ValidationMode` contracts (`kernel::{layer,state,ValidationMode}`). Zero normal or dev dependencies on `dfdl-xml`, `dfdl-sir`, `dfdl-kernel`, `dfdl-expression`, `dfdl-hir`, `dfdl-parser`, `dfdl-unparser`, `dfdl-validator`, `dfdl-schema`, `dfdl-layers`, or `dfdl-jit`, and zero `icu_*` or `jiff` dependencies.
 - **`dfdl-sir`** (L3b): Pure compiled Semantic IR (`SemanticSchema`, `SemanticTerm`, SIR plan pools, `capability`, `arena_eligibility`, `path_match`, `common`, `types`). Depends only on `dfdl-core`, `dfdl-types`, `dfdl-io`, `dfdl-infoset`, and `pest`; zero `icu_*` or `jiff` dependencies.
 - **`dfdl-kernel`** (L3c): Direction-agnostic runtime primitives (`shared::{binary_scalar,calendar,coercion,delimiters,framing,iso_calendar,numbers,rounding}`). Sole workspace owner of `icu_datetime`, `icu_locale_*`, `icu_provider`, and `jiff`.
 - **`dfdl-expression`** (L4): DFDL 1.0 §18 / XPath 2.0 expression evaluator, built-in function library (`fn:`, `xs:`, `dfdl:`, `dfdlx:`, `math:`), `ExprContext`, `FunctionRegistry`, and `ContentLengthMeasurer` trait dispatch. Zero external crate dependencies and zero normal or dev dependencies on `dfdl-hir`.
 - **`dfdl-hir`** (L4): Compile-time High-Level Schema IR (`CompiledSchema`, `CompiledTerm`, `ResolvedProperties`), `PropertyStore`/`PropertyScope`/`PropertyMeta`/resolution engine, `SchemaBuilder`, structural/SIR validation (`ir::validation`), static path/expression validation (calling `dfdl-expression` directly for constant folding and UDF resolution), and `SemanticLowerer` (HIR → SIR lowering). Cross-IR `verify_invariants` runs automatically in debug/test builds (`#[cfg(any(debug_assertions, test))]`) and remains callable directly for verification, while pure-SIR invariants run unconditionally in release builds via `SemanticSchema::verify_self_invariants()` (`AUD-M02`); `ResolvedProperties::lookup_dfdl_property` is test-gated (`#[cfg(any(test, feature = "test-helpers"))]`).
-- **`dfdl-parser`** (L4): Streaming backtracking DFDL 1.0 parser engine (`ParserEngine`, direct `parse_into_arena`, XML validation via `xmlparser`). Depends on `dfdl-core`, `dfdl-sir`, `dfdl-kernel`, and `dfdl-expression` (`dfdl-hir` is `[dev-dependencies]` only).
+- **`dfdl-parser`** (L4): Streaming backtracking DFDL 1.0 parser engine (`ParserEngine`, direct `parse_into_arena`, `stringAsXml` validation unified on Layer-0 `dfdl_xml::validate_well_formed_xml_document`). Depends on `dfdl-core`, `dfdl-sir`, `dfdl-kernel`, `dfdl-expression`, and `dfdl-xml` (`dfdl-hir` is `[dev-dependencies]` only; direct `xmlparser` dependency removed).
 - **`dfdl-unparser`** (L4): Streaming suspension-replay DFDL 1.0 unparser engine (`UnparserEngine`, direct `unparse_arena`, `UNPARSER_CONTENT_MEASURER`). Depends on `dfdl-core`, `dfdl-sir`, `dfdl-kernel`, and `dfdl-expression` (`dfdl-hir` is `[dev-dependencies]` only).
 - **`dfdl-validator`** (L4): Portable zero-allocation fixed-binary streaming validator (`PortableValidator`, `ValidatorPlan`, `ValidatorConfig`, `ValidationOutcome`, `ProcessingFailure`). Depends solely on `dfdl-core` and `dfdl-sir` (zero `dfdl-kernel`, `icu_*`, or `jiff`; `dfdl-hir` is `[dev-dependencies]` only).
 - **`dfdl-layers`** (L4): Concrete DFDL `dfdlx:layer` transforms (`gzip`, `base64`, `lineFold`, `ipv4Checksum`, `ais`, `byteswap`, `fixedLength`, `checkDigit`, `boundaryMark`). Depends on `dfdl-core` and `miniz_oxide`.
@@ -111,7 +112,7 @@ graph TD
 
 ### Optional Host / `std` Crates (NOT `#![no_std]`)
 - **`dfdl-jit`**: Cranelift-based native decoder/encoder JIT compiler for eligible fixed/choice binary schemas.
-- **`dfdl-fallback-conformance`**: Optional host/`std` mandatory-property and no-default conformance suite (156 cases across 6 TDML files verifying GFD.240 §10 required properties and absence of processor defaults).
+- **`dfdl-fallback-conformance`**: Optional host/`std` mandatory-property and no-default conformance suite across **7** TDML files (`01_no_property_defaults.tdml`..`07_unparser_conformance.tdml`) verifying GFD.240 §10 required properties and absence of processor defaults.
 - **`dfdl-tests`**: Integration suite, Apache Daffodil TDML conformance runner, `escape_scheme_conformance`, `differential_backend_parity` (27 schemas, 950 vectors across 4 parse + 3 unparse backends), `fast_path_differential_parity`, and deterministic `fuzz_smoke` suite.
 - **`dfdl-dump`**: CLI binary (`dfdl-dump`) that compiles a DFDL schema file, parses a binary input file, and emits the resulting XML Infoset.
 - **`dfdl-benchmark`**: Benchmarking and validation harness using FakeTDL messaging assets (thread-safe, panic-safe allocation tracking).
@@ -130,7 +131,7 @@ graph TD
 
 1. **Acyclic Crate DAG**: Dependency cycles are strictly prohibited across all workspace crates:
    - `dfdl-encodings`, `dfdl-xml`, and `dfdl-regex` are leaf crates (no internal workspace dependencies).
-   - `dfdl-types` depends only on `dfdl-xml`. `dfdl-io` and `dfdl-infoset` depend only on `dfdl-types`.
+   - `dfdl-types` has zero internal workspace dependencies. `dfdl-io` and `dfdl-infoset` depend only on `dfdl-types`.
    - `dfdl-core` has zero normal or dev dependencies on `dfdl-sir`, `dfdl-kernel`, `dfdl-expression`, `dfdl-hir`, `dfdl-parser`, `dfdl-unparser`, `dfdl-validator`, `dfdl-schema`, `dfdl-layers`, or `dfdl-jit`.
    - `dfdl-expression` has zero normal or dev dependencies on `dfdl-hir`, `dfdl-parser`, `dfdl-unparser`, or `dfdl-validator`.
    - `dfdl-parser`, `dfdl-unparser`, and `dfdl-validator` operate purely on lowered SIR and have zero normal dependencies on `dfdl-hir` or one another.

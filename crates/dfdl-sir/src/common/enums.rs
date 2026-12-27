@@ -323,14 +323,8 @@ impl PrefixLengthDescriptor {
             "byte" | "unsignedByte" => 1,
             "short" | "unsignedShort" => 2,
             "int" | "unsignedInt" => 4,
-            "long"
-            | "unsignedLong"
-            | "integer"
-            | "nonNegativeInteger"
-            | "positiveInteger"
-            | "negativeInteger"
-            | "nonPositiveInteger"
-            | "decimal" => 8,
+            "long" | "unsignedLong" | "integer" | "nonNegativeInteger" | "positiveInteger"
+            | "negativeInteger" | "nonPositiveInteger" | "decimal" => 8,
             other => {
                 return Err(dfdl_types::error::DFDLError::sde(
                     dfdl_types::SdeKind::InvalidPropertyValue,

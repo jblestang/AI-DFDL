@@ -414,7 +414,7 @@ impl<'a> ParserEngine<'a> {
                 t.clone(),
                 term.framing.ignore_case,
                 eff_enc,
-            );
+            )?;
         }
         // When `nvdp` does not expect a terminator (`None` or `Initiator`), suppress the element's
         // own terminator inside `parse_simple_value_with_plan` so `try_parse_nil` leaves any

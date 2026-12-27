@@ -355,7 +355,7 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
         suite_suffix: "section11/content_framing_properties/ContentFramingProps.tdml",
         kind: UpstreamDefectKind::TruncatedTestInput,
         error_substring: "Consumed 13 bit(s)",
-        required_error_kind: None,
+        required_error_kind: Some(DFDLErrorKind::Parse),
         override_expected_xml: None,
         _rationale: "Element e7 requires 20 bits (5 skip + 1 fill + 14 chars), but test document only provides 19 bits",
     },
@@ -744,6 +744,16 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
         required_error_kind: None,
         override_expected_xml: None,
         _rationale: "Invokes JVM custom validator SPI 'TestStringAsXmlValidator' to validate embedded XML inside a string field; infoset still strictly verified",
+    },
+    // Internal DTD subset triggers anti-XXE rejection in `dfdl-xml` before entity lookup.
+    UpstreamDefect {
+        test_name: "stringAsXml_09",
+        suite_suffix: "infoset/stringAsXML.tdml",
+        kind: UpstreamDefectKind::ExpectedParseError,
+        error_substring: "DOCTYPE is disallowed",
+        required_error_kind: Some(DFDLErrorKind::Parse),
+        override_expected_xml: None,
+        _rationale: "binMessage_08.dat embeds `<!DOCTYPE root [ <!ENTITY name \"Entity\"> ]>` and expects Woodstox's `Undeclared general entity \"name\"`, whereas AI-DFDL's `dfdl-xml` strictly prohibits `<!DOCTYPE` declarations (anti-XXE) with `DFDLErrorKind::Parse`",
     },
     // Daffodil/ICU `XMLGregorianCalendar` drops sub-millisecond digits (DAFFODIL-3086).
     UpstreamDefect {

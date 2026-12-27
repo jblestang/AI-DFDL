@@ -47,13 +47,13 @@ fn test_validate_string_as_xml_valid() {
     let xml =
         "<p:root xmlns:p=\"urn:payload\"><field foo=\"bar\">hello &amp; world</field></p:root>";
     // Assert: single-pass streaming validation succeeds with no diagnostics.
-    assert!(validate_string_as_xml(xml).is_ok());
+    assert!(validate_string_as_xml(xml, 128).is_ok());
 }
 
 /// Verifies that `validate_string_as_xml` rejects an unterminated attribute literal.
 ///
-/// Confirms that missing the closing quote on `foo="...` causes `xmlparser::Tokenizer`
-/// to surface a `Parse` error prefixed with `"XML parsing error"`.
+/// Confirms that missing the closing quote on `foo="...` surfaces a `Parse` error
+/// prefixed with `"XML parsing error"`.
 ///
 /// # Normative References
 /// - [XML 1.0 (Fifth Edition)](https://www.w3.org/TR/xml/) — Attribute value lexical grammar
@@ -62,7 +62,7 @@ fn test_validate_string_as_xml_unclosed_attr() {
     // Arrange: `<field>` start tag whose `foo` attribute omits its closing double quote.
     let xml = "<field foo=\"unclosed attr>invalid xml</field>";
     // Act: run streaming XML validator.
-    let res = validate_string_as_xml(xml);
+    let res = validate_string_as_xml(xml, 128);
     // Assert: fails with a parse diagnostic mentioning `"XML parsing error"`.
     assert!(res.is_err());
     let err = alloc::format!("{}", res.unwrap_err());
@@ -79,19 +79,21 @@ fn test_validate_string_as_xml_unclosed_attr() {
 #[test]
 fn test_validate_string_as_xml_undeclared_entity() {
     // Arrange: element text referencing an undeclared `&name;` entity without a DTD.
-    let xml = "<p:root><field>&name;</field></p:root>";
+    let xml = "<p:root xmlns:p=\"urn:test\"><field>&name;</field></p:root>";
     // Act: run streaming XML validator.
-    let res = validate_string_as_xml(xml);
-    // Assert: entity scanner reports the exact undeclared entity name.
+    let res = validate_string_as_xml(xml, 128);
+    // Assert: entity scanner reports an undeclared entity error.
     assert!(res.is_err());
     let err = alloc::format!("{}", res.unwrap_err());
-    assert!(err.contains("Undeclared general entity \"name\""));
+    assert!(
+        err.to_ascii_lowercase().contains("entity") && err.contains("name"),
+        "unexpected error: {err}"
+    );
 }
 
 /// Verifies that `validate_string_as_xml` rejects improperly nested closing tags.
 ///
-/// Confirms that closing `<field>` with `</wrong>` fails the LIFO open-tag stack check
-/// with a `"Mismatched closing tag"` parse diagnostic.
+/// Confirms that closing `<field>` with `</wrong>` fails with a parse diagnostic.
 ///
 /// # Normative References
 /// - [XML 1.0 (Fifth Edition)](https://www.w3.org/TR/xml/) — Element start/end tag matching
@@ -100,11 +102,31 @@ fn test_validate_string_as_xml_mismatched_tag() {
     // Arrange: `<field>` closed by a mismatched `</wrong>` end tag inside `<root>`.
     let xml = "<root><field>value</wrong></root>";
     // Act: run streaming XML validator.
-    let res = validate_string_as_xml(xml);
-    // Assert: tag stack check fails with `"Mismatched closing tag"`.
+    let res = validate_string_as_xml(xml, 128);
+    // Assert: tag stack check fails with a mismatched closing tag error.
     assert!(res.is_err());
     let err = alloc::format!("{}", res.unwrap_err());
-    assert!(err.contains("Mismatched closing tag"));
+    assert!(
+        err.to_ascii_lowercase().contains("mismatch") || err.contains("expected"),
+        "unexpected error: {err}"
+    );
+}
+
+/// Verifies `AUD-B03` protections: `<!DOCTYPE>`, multiple roots, mismatched prefixes,
+/// duplicate attributes, and `max_depth` (`ImplementationLimit` / `LimitKind::XmlLimit`).
+#[test]
+fn test_validate_string_as_xml_aud_b03_hardening() {
+    assert!(validate_string_as_xml("<!DOCTYPE a><a/>", 128).is_err());
+    assert!(validate_string_as_xml("<a/><b/>", 128).is_err());
+    assert!(
+        validate_string_as_xml("<p:a xmlns:p=\"urn:1\" xmlns:q=\"urn:1\"></q:a>", 128).is_err()
+    );
+    assert!(validate_string_as_xml("<a x=\"1\" x=\"2\"/>", 128).is_err());
+    let err = validate_string_as_xml("<a><a><a></a></a></a>", 2).unwrap_err();
+    assert_eq!(
+        err.class(),
+        dfdl_core::ErrorClass::ImplementationLimit(dfdl_core::LimitKind::XmlLimit)
+    );
 }
 
 /// Verifies type-name mappings, expression coercion rules, and IVC value conversions.

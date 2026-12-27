@@ -1442,11 +1442,10 @@ impl<'a> UnparserEngine<'a> {
                                 "Validation Error: element '{}' occurs {} times, less than minOccurs {}",
                                 m_term.name.local_name, cnt, m_term.min_occurs()
                             );
-                            // Bounded push ignores capacity overflow in `validation_errors`.
-                            let _ = dfdl_core::util::try_push(
-                                &mut self.diagnostics.errors,
-                                DFDLError::validation(dfdl_core::ValidationKind::MinOccurs, &msg),
-                            );
+                            self.diagnostics.push_error(DFDLError::validation(
+                                dfdl_core::ValidationKind::MinOccurs,
+                                &msg,
+                            ));
                         }
                         // Record non-fatal validation error if count exceeds finite `maxOccurs`.
                         if let Some(max) = m_term.max_occurs() {
@@ -1455,14 +1454,10 @@ impl<'a> UnparserEngine<'a> {
                                     "Validation Error: element '{}' occurs {} times, exceeding maxOccurs {}",
                                     m_term.name.local_name, cnt, max
                                 );
-                                // Bounded push ignores capacity overflow in `validation_errors`.
-                                let _ = dfdl_core::util::try_push(
-                                    &mut self.diagnostics.errors,
-                                    DFDLError::validation(
-                                        dfdl_core::ValidationKind::MinOccurs,
-                                        &msg,
-                                    ),
-                                );
+                                self.diagnostics.push_error(DFDLError::validation(
+                                    dfdl_core::ValidationKind::MinOccurs,
+                                    &msg,
+                                ));
                             }
                         }
                     }
@@ -1491,11 +1486,10 @@ impl<'a> UnparserEngine<'a> {
                         "Validation Error: element '{}' occurs {} times, less than minOccurs {}",
                         m_term.name.local_name, cnt, m_term.min_occurs()
                     );
-                    // Bounded push ignores capacity overflow in `validation_errors`.
-                    let _ = dfdl_core::util::try_push(
-                        &mut self.diagnostics.errors,
-                        DFDLError::validation(dfdl_core::ValidationKind::MinOccurs, &msg),
-                    );
+                    self.diagnostics.push_error(DFDLError::validation(
+                        dfdl_core::ValidationKind::MinOccurs,
+                        &msg,
+                    ));
                 }
                 if let Some(max) = m_term.max_occurs() {
                     // Report upper-bound `maxOccurs` violation under `Parsed` / `StopValue`.
@@ -1504,11 +1498,10 @@ impl<'a> UnparserEngine<'a> {
                             "Validation Error: element '{}' occurs {} times, exceeding maxOccurs {}",
                             m_term.name.local_name, cnt, max
                         );
-                        // Bounded push ignores capacity overflow in `validation_errors`.
-                        let _ = dfdl_core::util::try_push(
-                            &mut self.diagnostics.errors,
-                            DFDLError::validation(dfdl_core::ValidationKind::MinOccurs, &msg),
-                        );
+                        self.diagnostics.push_error(DFDLError::validation(
+                            dfdl_core::ValidationKind::MinOccurs,
+                            &msg,
+                        ));
                     }
                 }
             }

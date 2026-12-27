@@ -2,7 +2,7 @@
 name = "dfdl-kernel"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.98.1"
+rust-version.workspace = true
 publish = false
 authors = ["DFDL Engine Developers"]
 description = "Direction-agnostic DFDL 1.0 runtime primitives (numbers, ICU calendars, coercion, delimiters, framing)"

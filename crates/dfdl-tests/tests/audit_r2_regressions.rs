@@ -361,3 +361,250 @@ fn test_r2_ivc_oob_backtracks_in_strict_and_rsde_in_compat() {
         .unwrap_err();
     assert_eq!(err_c.kind, DFDLErrorKind::SchemaDefinition);
 }
+
+/// Verifies `AUD-B05`: under `StrictDfdl10`, a `dfdl:assert` referencing a missing infoset node
+/// remains a backtrackable `Parse` Processing Error (GFD.240 §7.3.1 / §23.5.3) so `<xs:choice>`
+/// advances to the next branch; under `Compat`, it promotes to a fatal Runtime SDE.
+#[test]
+fn test_aud_b05_assert_missing_node_backtracks_in_strict_and_rsde_in_compat() {
+    let xsd = format!(
+        r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+                      xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+          <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+            <dfdl:format {BIN_BASE_FMT}/>
+          </xs:appinfo></xs:annotation>
+          <xs:element name="r">
+            <xs:complexType>
+              <xs:choice dfdl:choiceLengthKind="implicit">
+                <xs:element name="bad" type="xs:unsignedByte">
+                  <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+                    <dfdl:assert test="{{ ../doesNotExist eq 1 }}"/>
+                  </xs:appinfo></xs:annotation>
+                </xs:element>
+                <xs:element name="ok" type="xs:unsignedByte"/>
+              </xs:choice>
+            </xs:complexType>
+          </xs:element>
+        </xs:schema>"#
+    );
+    let data = [42u8];
+
+    // Strict DFDL 1.0 (default): missing node in assert backtracks to branch `ok`.
+    let strict_schema = SchemaCompiler::new().compile_str(&xsd).unwrap();
+    assert!(!strict_schema.compat_ivc_infoset_rsde());
+    let src_s = SliceByteSource::new(&data);
+    let mut br_s = BitReader::new(
+        src_s,
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    let doc_s = ParserEngine::new(&strict_schema, &mut br_s)
+        .parse_document()
+        .expect("strict mode must backtrack choice on assert MissingNode per GFD.240 §7.3.1");
+    let root_s = doc_s.root.unwrap();
+    let ok_val =
+        root_s
+            .children
+            .iter()
+            .find_map(|dfdl_core::infoset::tree::InfosetNode::Element(e)| {
+                (e.name.local_name == "ok").then_some(&e.state)
+            });
+    assert_eq!(
+        ok_val,
+        Some(&ElementState::Value(DfdlValue::UnsignedByte(42)))
+    );
+
+    // Compat mode (Daffodil TDML compatibility): missing node promotes to fatal Runtime SDE.
+    let compat_schema = SchemaCompiler::compat().compile_str(&xsd).unwrap();
+    assert!(compat_schema.compat_ivc_infoset_rsde());
+    let src_c = SliceByteSource::new(&data);
+    let mut br_c = BitReader::new(
+        src_c,
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    let err_c = ParserEngine::new(&compat_schema, &mut br_c)
+        .parse_document()
+        .unwrap_err();
+    assert_eq!(err_c.kind, DFDLErrorKind::SchemaDefinition);
+}
+
+/// Verifies Gate B1 (`AUD-H01`, `AUD-H02`) and B3 Level-2 `ErrorClass` classifications:
+/// - `SliceByteSource::read_byte` / `read_bytes` EOF -> `Parse(InsufficientData)`
+/// - `leadingSkip` / `trailingSkip` exceeding `max_skip_length_in_bytes` -> `ImplementationLimit(SkipLength)`
+/// - Sub-byte `fillByte` -> `SchemaDefinition(InvalidPropertyValue)`
+/// - Invalid `occursCountKind` -> `SchemaDefinition(InvalidPropertyValue)`
+/// - Invalid `textOutputMinLength` -> `SchemaDefinition(InvalidPropertyValue)`
+/// - Malformed `ivc_fallback_raw` -> `SchemaDefinition(ExpressionSyntax)`
+/// - `LengthKind::Pattern` missing `lengthPattern` -> `SchemaDefinition(MissingRequiredProperty)`
+#[test]
+fn test_gate_b1_b3_error_taxonomy_classes() {
+    use dfdl_core::io::ByteSource;
+    use dfdl_core::{ErrorClass, LimitKind, ParseKind, SdeKind};
+
+    // 1. SliceByteSource EOF -> Parse(InsufficientData)
+    let mut src = SliceByteSource::new(&[]);
+    assert_eq!(
+        src.read_byte().unwrap_err().class(),
+        ErrorClass::Parse(ParseKind::InsufficientData)
+    );
+    let mut buf = [0u8; 2];
+    assert_eq!(
+        src.read_bytes(&mut buf).unwrap_err().class(),
+        ErrorClass::Parse(ParseKind::InsufficientData)
+    );
+
+    // 2. leadingSkip / trailingSkip over limit -> ImplementationLimit(SkipLength)
+    for attr in ["leadingSkip=\"10\"", "trailingSkip=\"10\""] {
+        let fmt = BIN_BASE_FMT.replace(
+            if attr.starts_with("leading") {
+                "leadingSkip=\"0\""
+            } else {
+                "trailingSkip=\"0\""
+            },
+            attr,
+        );
+        let xsd = format!(
+            r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+                          xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+              <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+                <dfdl:format {fmt}/>
+              </xs:appinfo></xs:annotation>
+              <xs:element name="r" type="xs:unsignedByte"/>
+            </xs:schema>"#
+        );
+        let err = SchemaCompiler::new()
+            .with_max_skip_length_in_bytes(4)
+            .compile_str(&xsd)
+            .unwrap_err();
+        assert_eq!(
+            err.class(),
+            ErrorClass::ImplementationLimit(LimitKind::SkipLength),
+            "unexpected error class for {attr}: {err}"
+        );
+    }
+
+    // 3. Invalid `occursCountKind` -> SchemaDefinition(InvalidPropertyValue)
+    {
+        let mut s = dfdl_hir::PropertyStore::new();
+        s.set_property("occursCountKind", "bogus").unwrap();
+        assert_eq!(
+            s.to_resolved_properties(None).unwrap_err().class(),
+            ErrorClass::SchemaDefinition(SdeKind::InvalidPropertyValue)
+        );
+    }
+
+    // 4. Invalid `textOutputMinLength` -> SchemaDefinition(InvalidPropertyValue)
+    {
+        let mut s = dfdl_hir::PropertyStore::new();
+        s.set_property("textOutputMinLength", "notanumber").unwrap();
+        assert_eq!(
+            s.to_resolved_properties(None).unwrap_err().class(),
+            ErrorClass::SchemaDefinition(SdeKind::InvalidPropertyValue)
+        );
+    }
+
+    // 5. Sub-byte encoding with character `fillByte` -> SchemaDefinition(InvalidPropertyValue)
+    {
+        let mut s = dfdl_hir::PropertyStore::new();
+        s.set_property("encoding", "X-DFDL-US-ASCII-7-BIT-PACKED")
+            .unwrap();
+        s.set_property("fillByte", " ").unwrap();
+        assert_eq!(
+            s.to_resolved_properties(None).unwrap_err().class(),
+            ErrorClass::SchemaDefinition(SdeKind::InvalidPropertyValue)
+        );
+    }
+
+    // 6. `LengthKind::Pattern` missing `lengthPattern` at runtime -> MissingRequiredProperty
+    {
+        use dfdl_core::infoset::value::DfdlSimpleType;
+        use dfdl_hir::{
+            CompiledElement, CompiledType, ResolvedProperties, SchemaBuilder, TermKind,
+        };
+        use dfdl_sir::types::{LengthKind, Representation};
+        let mut b = SchemaBuilder::new();
+        let r = b
+            .add_term_with_props(
+                QName::local("r"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("r"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                ResolvedProperties {
+                    representation: Representation::Text,
+                    length_kind: LengthKind::Pattern,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        b.set_root(r);
+        let schema = b.build_semantic().unwrap();
+        let mut br = BitReader::new(
+            SliceByteSource::new(b"abc"),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        let err = ParserEngine::new(&schema, &mut br)
+            .parse_document()
+            .unwrap_err();
+        assert_eq!(
+            err.class(),
+            ErrorClass::SchemaDefinition(SdeKind::MissingRequiredProperty)
+        );
+    }
+
+    // 7. Malformed `ivc_fallback_raw` -> SchemaDefinition(ExpressionSyntax)
+    {
+        use dfdl_core::infoset::value::DfdlSimpleType;
+        use dfdl_hir::{
+            CompiledElement, CompiledType, ResolvedProperties, SchemaBuilder, TermKind,
+        };
+        use dfdl_sir::types::{LengthKind, Representation};
+        let mut b = SchemaBuilder::new();
+        let mut props = ResolvedProperties {
+            representation: Representation::Text,
+            length_kind: LengthKind::Implicit,
+            ..Default::default()
+        };
+        props.input_value_calc_prop = Some(dfdl_hir::DfdlProp::Constant("1 + (".into()));
+        let err = match b.add_term_with_props(
+            QName::local("r"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("r"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            props,
+        ) {
+            Err(e) => e,
+            Ok(r) => {
+                b.set_root(r);
+                match b.build_semantic() {
+                    Err(e) => e,
+                    Ok(schema) => {
+                        let mut br = BitReader::new(
+                            SliceByteSource::new(b""),
+                            BitOrder::MostSignificantBitFirst,
+                            ByteOrder::BigEndian,
+                        );
+                        ParserEngine::new(&schema, &mut br)
+                            .parse_document()
+                            .unwrap_err()
+                    }
+                }
+            }
+        };
+        assert_eq!(
+            err.class(),
+            ErrorClass::SchemaDefinition(SdeKind::ExpressionSyntax)
+        );
+    }
+}

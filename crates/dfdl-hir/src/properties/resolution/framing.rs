@@ -604,10 +604,7 @@ pub(super) fn resolve_framing(
             leading_skip_bytes,
             max_skip_limit
         );
-        return Err(DFDLError::sde(
-            dfdl_types::SdeKind::InvalidPropertyRange,
-            &msg,
-        ));
+        return Err(DFDLError::limit(dfdl_types::LimitKind::SkipLength, &msg));
     }
 
     // --- 13. Trailing skip (DFDL §12.1.3, local only / non-inherited, default 0) ---
@@ -640,10 +637,7 @@ pub(super) fn resolve_framing(
             trailing_skip_bytes,
             max_skip_limit
         );
-        return Err(DFDLError::sde(
-            dfdl_types::SdeKind::InvalidPropertyRange,
-            &msg,
-        ));
+        return Err(DFDLError::limit(dfdl_types::LimitKind::SkipLength, &msg));
     }
 
     // --- 14. Fill byte for alignment/skip padding (DFDL §12.1.3, inherited, optional) ---
@@ -683,7 +677,7 @@ pub(super) fn resolve_framing(
             } else {
                 // Sub-byte encodings (e.g., 4-bit/6-bit) cannot define a single-byte character fillByte.
                 if encoding.is_sub_byte() {
-                    return Err(DFDLError::sde(dfdl_types::SdeKind::ExpressionSyntax,
+                    return Err(DFDLError::sde(dfdl_types::SdeKind::InvalidPropertyValue,
                         &alloc::format!(
                             "Schema Definition Error: fillByte property requires a single-byte character for encoding '{}', but '{}' is not a byte-sized encoding",
                             encoding.as_str(),

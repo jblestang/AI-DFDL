@@ -463,8 +463,6 @@ impl TdmlRunner {
                             | dfdl_core::ExprKind::General
                     )
             );
-            let is_runtime_kind = is_parse_kind || is_unparse_kind;
-
             // Tier 4: Assertion diagnostics normalization (Daffodil "Assertion failed:" prefix).
             // Strictly gated on structured `ErrorClass` variants — never scans AI-DFDL prose.
             if matches!(
@@ -903,7 +901,6 @@ impl TdmlRunner {
                     },
                 },
             ];
-            let _ = is_runtime_kind;
             DAFFODIL_BRIDGES
                 .iter()
                 .any(|b| (b.matches_expectation)(&exp_lower) && (b.matches_class)(class))

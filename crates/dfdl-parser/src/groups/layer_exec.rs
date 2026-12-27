@@ -377,16 +377,19 @@ impl<'a> ParserEngine<'a> {
                 self.has_following_enclosing_sibling = false;
                 // Push the sequence's own separator into the freshly isolated delimiter stack so
                 // inner elements recognize separator boundaries without leaking outer delimiters.
-                if let Some(sep) = sep_opt {
-                    let seq_enc = self.eff_encoding_sir(term);
-                    self.push_in_scope_delimiter(
-                        alloc::string::String::from(sep),
-                        term.framing.ignore_case,
-                        seq_enc,
-                    );
-                }
-                // Parse members starting at occurrence/member index 0 inside the isolated layer scope.
-                let res = self.parse_sequence_members(term, seq, builder, sep_opt, sep_pos, 0);
+                // Parse members inside an inner closure so pushing the separator and parsing
+                // share the unconditional state restoration below on every exit path.
+                let res = (|| -> DFDLResult<Option<usize>> {
+                    if let Some(sep) = sep_opt {
+                        let seq_enc = self.eff_encoding_sir(term);
+                        self.push_in_scope_delimiter(
+                            alloc::string::String::from(sep),
+                            term.framing.ignore_case,
+                            seq_enc,
+                        )?;
+                    }
+                    self.parse_sequence_members(term, seq, builder, sep_opt, sep_pos, 0)
+                })();
                 // Unconditionally restore saved layer origin and delimiter/sibling state.
                 self.layer_bit_origin = saved_layer_origin;
                 self.delim_scope.in_scope_delimiters = saved_delims;
@@ -510,7 +513,7 @@ impl<'a> ParserEngine<'a> {
                     alloc::string::String::from(sep),
                     term.framing.ignore_case,
                     seq_enc,
-                );
+                )?;
             }
             sub.parse_sequence_members(term, seq, builder, sep_opt, sep_pos, 0)
         });

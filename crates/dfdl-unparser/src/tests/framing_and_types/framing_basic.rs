@@ -2678,12 +2678,14 @@ fn test_category_c_no_silent_delimiter_calendar_or_pattern_fallbacks() {
 
     // SF-09: malformed delimiter entities fail compilation and matching instead of skipping.
     assert!(CompiledDelimiter::try_compile("%NO_SUCH_ENTITY;", &EncodingKind::Utf8).is_err());
-    assert!(dfdl_kernel::shared::delimiters::try_match_dfdl_string_literal(
-        "%NO_SUCH_ENTITY;",
-        "x",
-        false
-    )
-    .is_err());
+    assert!(
+        dfdl_kernel::shared::delimiters::try_match_dfdl_string_literal(
+            "%NO_SUCH_ENTITY;",
+            "x",
+            false
+        )
+        .is_err()
+    );
     assert!(dfdl_kernel::shared::delimiters::try_delim_starts_with_char(
         "%NO_SUCH_ENTITY;",
         'x',
@@ -2761,11 +2763,10 @@ fn test_category_c_no_silent_delimiter_calendar_or_pattern_fallbacks() {
     assert!(esc_err.is_suspension_retryable());
 
     // SF-14: `try_resolve_compiled_pattern` rejects malformed raw number patterns (unclosed quote).
-    assert!(dfdl_kernel::shared::numbers::try_resolve_compiled_pattern(
-        Some("0'unclosed"),
-        None
-    )
-    .is_err());
+    assert!(
+        dfdl_kernel::shared::numbers::try_resolve_compiled_pattern(Some("0'unclosed"), None)
+            .is_err()
+    );
 
     // SF-14: `dfdlx:currentPosition` validates unit before stream check and rejects >1 args.
     let root_path = dfdl_core::types::InfosetPath::parse("/r");

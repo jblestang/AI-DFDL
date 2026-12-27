@@ -428,7 +428,7 @@ impl SchemaCompiler<'_> {
         )?;
         // Snapshot namespace bindings in scope on this element for XPath/QName resolution.
         // Stored on `local_props` before child traversal pops any locally declared `xmlns:*` attributes.
-        local_props.add_namespaces(&reader.in_scope_namespace_bindings());
+        local_props.add_namespaces(&reader.in_scope_namespace_bindings())?;
 
         // Validate that `@name` (when present) is a legal XML NCName (no colons or invalid chars).
         if let Some(ref raw_name) = name_opt {
@@ -450,7 +450,7 @@ impl SchemaCompiler<'_> {
                         ));
                     } else {
                         // Defer general invalid-NCName error to lowering so unrelated roots can still compile.
-                        local_props.add_deferred_schema_error(&msg);
+                        local_props.add_deferred_schema_error(&msg)?;
                     }
                 } else {
                     // Local particle elements fail immediately on invalid NCNames.
@@ -467,7 +467,7 @@ impl SchemaCompiler<'_> {
             // Defer to component lowering so unused global declarations in multi-root schemas do not break unrelated roots.
             local_props.add_deferred_schema_error(
                 "Schema Definition Error: Global xs:element cannot specify 'minOccurs', 'maxOccurs', or 'form'",
-            );
+            )?;
         }
 
         // XSD §3.3.2: `default` and `fixed` are mutually exclusive on an element declaration.
@@ -843,7 +843,11 @@ impl SchemaCompiler<'_> {
                             Some("xs:simpleType"),
                         )?;
                         // Capture namespace bindings declared directly on `<xs:simpleType>` for facet/QName lookup.
-                        local_props.update_namespaces(&reader.try_current_element_namespace_bindings().map_err(crate::xml_error_to_dfdl)?);
+                        local_props.update_namespaces(
+                            &reader
+                                .try_current_element_namespace_bindings()
+                                .map_err(crate::xml_error_to_dfdl)?,
+                        )?;
                         let mut dummy_val_errs = Vec::new();
                         // Parse `<xs:restriction>` / `<xs:union>` / constraining facets into `local_props`.
                         let res = self.parse_simple_type_body(
@@ -1041,7 +1045,7 @@ impl SchemaCompiler<'_> {
                     "Schema Definition Error: Error loading schema: '{}' is not a valid value for 'QName' (Unknown type '{}' on element '{}')",
                     type_name, type_name, name_str
                 );
-                local_props.add_deferred_schema_error(&msg);
+                local_props.add_deferred_schema_error(&msg)?;
             } else if type_is_xsd && matches!(parsed, XsdType::Complex(_)) {
                 // `type_is_xsd` matched XMLSchema, yet `parse_xsd_type_name_resolved` did not recognize a built-in type.
                 let msg = alloc::format!(
@@ -1050,7 +1054,7 @@ impl SchemaCompiler<'_> {
                 );
                 // Defer to component lowering so unused top-level elements in multi-root
                 // schemas do not abort compilation of unrelated valid roots.
-                local_props.add_deferred_schema_error(&msg);
+                local_props.add_deferred_schema_error(&msg)?;
             }
             parsed
         } else {

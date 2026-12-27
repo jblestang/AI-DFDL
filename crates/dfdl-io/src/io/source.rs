@@ -76,7 +76,7 @@ impl<'a> ByteSource for SliceByteSource<'a> {
         // Perform checked single-byte lookup before advancing the cursor.
         let b = *get_checked(self.data, self.position).map_err(|_| {
             DFDLError::parse(
-                dfdl_types::ParseKind::ValueOutOfRange,
+                dfdl_types::ParseKind::InsufficientData,
                 "Unexpected end of data in slice byte source",
             )
         })?;
@@ -98,7 +98,7 @@ impl<'a> ByteSource for SliceByteSource<'a> {
         // Validate the entire `[position .. position + buf.len()]` span before copying.
         let sub = get_slice_checked(self.data, self.position, buf.len()).map_err(|_| {
             DFDLError::parse(
-                dfdl_types::ParseKind::ValueOutOfRange,
+                dfdl_types::ParseKind::InsufficientData,
                 "Unexpected end of data reading byte block",
             )
         })?;

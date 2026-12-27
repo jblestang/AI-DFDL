@@ -363,7 +363,7 @@ impl<'a> ParserEngine<'a> {
         // Validate decoded string values for XML well-formedness when `stringAsXml` is enabled.
         if check_xml {
             if let DfdlValue::String(ref s) = val {
-                validate_string_as_xml(s)?;
+                validate_string_as_xml(s, self.limits.max_nesting_depth)?;
             }
         }
         Ok((val, content_start_bit))

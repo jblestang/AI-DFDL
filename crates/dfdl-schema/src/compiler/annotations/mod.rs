@@ -600,7 +600,7 @@ impl SchemaCompiler<'_> {
                 if err_on_dup {
                     return Err(DFDLError::sde(dfdl_core::SdeKind::General, &msg));
                 }
-                store.add_deferred_schema_error(&msg);
+                store.add_deferred_schema_error(&msg)?;
             } else {
                 keys.push(String::from(clean_key));
             }
@@ -624,7 +624,7 @@ impl SchemaCompiler<'_> {
                     "Schema Definition Error: Property '{}' is defined in multiple forms on component '{}'",
                     clean_key, comp_tag
                 );
-                store.add_deferred_schema_error(&msg);
+                store.add_deferred_schema_error(&msg)?;
             }
         }
         // Emit a deprecation warning when legacy `daf:parseUnparsePolicy` is used.
@@ -737,7 +737,11 @@ impl SchemaCompiler<'_> {
                 } => {
                     // Refresh `store`'s namespace table on every element entry so QName
                     // properties and expressions see namespaces declared on annotations.
-                    store.update_namespaces(&reader.try_current_element_namespace_bindings().map_err(crate::xml_error_to_dfdl)?);
+                    store.update_namespaces(
+                        &reader
+                            .try_current_element_namespace_bindings()
+                            .map_err(crate::xml_error_to_dfdl)?,
+                    )?;
                     let local = name.local_name.as_str();
                     // Recognize XSD `<xs:annotation>` / `<xs:appinfo>` even when written
                     // unprefixed inside a schema whose `targetNamespace` equals the XSD NS.
@@ -879,11 +883,11 @@ impl SchemaCompiler<'_> {
                                     {
                                         store.add_deferred_schema_error(&alloc::format!(
                                             "{}", attr_err
-                                        ));
+                                        ))?;
                                     }
                                 }
                                 Self::skip_element_subtree(reader, local)?;
-                                store.add_deferred_schema_error(&msg);
+                                store.add_deferred_schema_error(&msg)?;
                                 continue;
                             }
                         }
@@ -936,7 +940,7 @@ impl SchemaCompiler<'_> {
                                 ));
                             }
                             Self::skip_element_subtree(reader, local)?;
-                            store.add_deferred_schema_error(&msg);
+                            store.add_deferred_schema_error(&msg)?;
                             continue;
                         }
                         Self::parse_assert_like_attributes(reader, &attributes, store, false)?;
@@ -956,7 +960,7 @@ impl SchemaCompiler<'_> {
                                 ));
                             }
                             Self::skip_element_subtree(reader, local)?;
-                            store.add_deferred_schema_error(&msg);
+                            store.add_deferred_schema_error(&msg)?;
                             continue;
                         }
                         Self::parse_assert_like_attributes(reader, &attributes, store, true)?;
@@ -976,7 +980,7 @@ impl SchemaCompiler<'_> {
                             }
                             // Consume the body of the misplaced `<dfdl:property>` before continuing.
                             let _ = Self::read_annotation_inner_text_static(reader, "property")?;
-                            store.add_deferred_schema_error(&msg);
+                            store.add_deferred_schema_error(&msg)?;
                             continue;
                         }
                         // Check for short-form conflicts only when the host component allows short form.

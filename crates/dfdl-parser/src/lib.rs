@@ -1299,7 +1299,7 @@ impl<'a> ParserEngine<'a> {
         // receive a public DFDL 1.0 §14.5 Infoset without hidden nodes (`AUD-18`), skipping
         // the tree walk and worklist allocation when the schema has zero hidden groups.
         if self.schema.capabilities().has_hidden_groups() {
-            builder.strip_hidden_in_place();
+            builder.try_strip_hidden_in_place()?;
         }
 
         self.finish_document_parse(root_id)
@@ -1598,19 +1598,22 @@ impl<'a> ParserEngine<'a> {
         text: String,
         ignore_case: bool,
         encoding: dfdl_core::encoding::EncodingKind,
-    ) {
+    ) -> DFDLResult<()> {
         if !text.is_empty() {
-            let _ = dfdl_core::util::try_push(
+            dfdl_core::util::try_push(
                 &mut self.delim_scope.in_scope_delimiters,
                 dfdl_sir::semantic::InScopeDelimiter::new(text, ignore_case, encoding),
-            );
+            )?;
         }
+        Ok(())
     }
 
     /// Pushes an in-scope terminator and mirrors it into `in_scope_delimiters` while compiling once.
     ///
     /// Mirroring ensures `lengthKind="delimited"` scans inside the terminated group/element stop
     /// at the enclosing terminator without compiling the delimiter matcher twice.
+    /// Capacity is reserved atomically on both stacks before pushing so OOM leaves both stacks
+    /// symmetric and unchanged.
     ///
     /// # Arguments
     ///
@@ -1627,9 +1630,9 @@ impl<'a> ParserEngine<'a> {
         text: String,
         ignore_case: bool,
         encoding: dfdl_core::encoding::EncodingKind,
-    ) {
+    ) -> DFDLResult<()> {
         if text.is_empty() {
-            return;
+            return Ok(());
         }
         // Compile the delimiter matcher once, then share its `compiled` matcher across both stacks.
         let delim_entry = dfdl_sir::semantic::InScopeDelimiter::new(text, ignore_case, encoding);
@@ -1640,8 +1643,28 @@ impl<'a> ParserEngine<'a> {
             encoding: delim_entry.encoding,
             compiled: delim_entry.compiled.clone(),
         };
-        let _ = dfdl_core::util::try_push(&mut self.delim_scope.in_scope_terminators, term_entry);
-        let _ = dfdl_core::util::try_push(&mut self.delim_scope.in_scope_delimiters, delim_entry);
+        // Reserve capacity on BOTH stacks before mutating either so OOM keeps them symmetric.
+        self.delim_scope
+            .in_scope_terminators
+            .try_reserve(1)
+            .map_err(|_| {
+                DFDLError::limit_static(
+                    dfdl_core::LimitKind::OutOfMemory,
+                    "Implementation Limit: out of memory pushing in-scope terminator",
+                )
+            })?;
+        self.delim_scope
+            .in_scope_delimiters
+            .try_reserve(1)
+            .map_err(|_| {
+                DFDLError::limit_static(
+                    dfdl_core::LimitKind::OutOfMemory,
+                    "Implementation Limit: out of memory pushing mirrored in-scope delimiter",
+                )
+            })?;
+        self.delim_scope.in_scope_terminators.push(term_entry);
+        self.delim_scope.in_scope_delimiters.push(delim_entry);
+        Ok(())
     }
 
     /// Pushes an in-scope terminator paired with its case sensitivity and encoding (test-only).
@@ -1657,13 +1680,14 @@ impl<'a> ParserEngine<'a> {
         text: String,
         ignore_case: bool,
         encoding: dfdl_core::encoding::EncodingKind,
-    ) {
+    ) -> DFDLResult<()> {
         if !text.is_empty() {
-            let _ = dfdl_core::util::try_push(
+            dfdl_core::util::try_push(
                 &mut self.delim_scope.in_scope_terminators,
                 dfdl_sir::semantic::InScopeDelimiter::new(text, ignore_case, encoding),
-            );
+            )?;
         }
+        Ok(())
     }
 
     /// Peeks whether the given in-scope delimiter matches at the current bitstream position,

@@ -451,8 +451,12 @@ fn test_parser_engine_mod_extended_coverage() {
     let mut eng_peek = ParserEngine::new(&schema, &mut r_peek);
     // Push both a generic delimiter (`,`) and a terminator (`;`) onto the engine's delimiter stacks.
     // The `false` flag indicates no WSP* whitespace-collapsing class is attached to the literal.
-    eng_peek.push_in_scope_delimiter(",".into(), false, EncodingKind::Utf8);
-    eng_peek.push_in_scope_terminator(";".into(), false, EncodingKind::Utf8);
+    eng_peek
+        .push_in_scope_delimiter(",".into(), false, EncodingKind::Utf8)
+        .unwrap();
+    eng_peek
+        .push_in_scope_terminator(";".into(), false, EncodingKind::Utf8)
+        .unwrap();
     // Construct the lookup descriptor matching `,` in UTF-8 without whitespace-folding (`false`).
     let delim_in_scope =
         dfdl_sir::common::InScopeDelimiter::new(",".into(), false, EncodingKind::Utf8);
@@ -872,8 +876,12 @@ fn test_parser_engine_mod_extended_coverage() {
     // Empty strings must not be treated as zero-width matches on every read position,
     // which would otherwise terminate delimited field scans prematurely at 0 bytes.
     // Guarding at push time guarantees `in_scope_delimiters` never holds zero-length needles.
-    eng_bm.push_in_scope_delimiter("".into(), false, EncodingKind::Utf8);
-    eng_bm.push_in_scope_terminator("".into(), false, EncodingKind::Utf8);
+    eng_bm
+        .push_in_scope_delimiter("".into(), false, EncodingKind::Utf8)
+        .unwrap();
+    eng_bm
+        .push_in_scope_terminator("".into(), false, EncodingKind::Utf8)
+        .unwrap();
 
     // 18. `TrailingEmptyStrict` separator suppression policy rejects trailing empty separators `",,,"` per DFDL §14.2.2.
     let mut b_tes = SchemaBuilder::new();

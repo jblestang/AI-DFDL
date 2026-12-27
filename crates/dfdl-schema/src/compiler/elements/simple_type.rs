@@ -885,7 +885,11 @@ impl SchemaCompiler<'_> {
                             extract_dfdl_attributes_for_element(attributes, props, Some(comp_tag))?;
                         }
                         // Merge any `xmlns:*` declarations on the child tag into the simpleType's namespace map.
-                        props.update_namespaces(&reader.try_current_element_namespace_bindings().map_err(crate::xml_error_to_dfdl)?);
+                        props.update_namespaces(
+                            &reader
+                                .try_current_element_namespace_bindings()
+                                .map_err(crate::xml_error_to_dfdl)?,
+                        )?;
                     }
                     // Reject XML Schema constructs outside the DFDL 1.0 schema subset (§5).
                     if super::is_xsd_element_name(child_name, xsd_prefixes)
@@ -976,7 +980,7 @@ impl SchemaCompiler<'_> {
                         // Start collecting facets/enumerations for an inline union member into its own store.
                         // Snapshot all in-scope XML namespaces so member facets/patterns resolve prefixes properly.
                         let mut ms = PropertyStore::new();
-                        ms.update_namespaces(&reader.in_scope_namespace_bindings());
+                        ms.update_namespaces(&reader.in_scope_namespace_bindings())?;
                         union_member_store = Some(ms);
                     } else if depth == 2 && child_local == "restriction" {
                         // Direct `<xs:restriction>` under `<xs:simpleType>`: resolve `@base`.

@@ -295,9 +295,11 @@ impl<'a> UnparserEngine<'a> {
                 // Multi-byte pad characters can expand `total_b` beyond `prefix_bits`.
                 let pad_len = target_chars.saturating_sub(s_chars);
                 let mut pb = [0u8; 4];
-                let pad_b =
-                    dfdl_core::encoding::try_encode_text_string(pad_c.encode_utf8(&mut pb), eff_enc)?
-                        .len();
+                let pad_b = dfdl_core::encoding::try_encode_text_string(
+                    pad_c.encode_utf8(&mut pb),
+                    eff_enc,
+                )?
+                .len();
                 let total_b = dfdl_core::encoding::try_encode_text_string(&s, eff_enc)?
                     .len()
                     .saturating_add(pad_len.saturating_mul(pad_b));
@@ -315,10 +317,12 @@ impl<'a> UnparserEngine<'a> {
             } else {
                 // Encode `pad_c` to count how many full pad characters fit in `target_bytes - s_bytes`.
                 let mut pb = [0u8; 4];
-                let pad_b =
-                    dfdl_core::encoding::try_encode_text_string(pad_c.encode_utf8(&mut pb), eff_enc)?
-                        .len()
-                        .max(1);
+                let pad_b = dfdl_core::encoding::try_encode_text_string(
+                    pad_c.encode_utf8(&mut pb),
+                    eff_enc,
+                )?
+                .len()
+                .max(1);
                 let rem = target_bytes.saturating_sub(s_bytes);
                 let pad_slots = rem.checked_div(pad_b).unwrap_or(0);
                 // Any leftover bytes smaller than one `pad_char` are emitted as 1-byte `fillByte`s.
@@ -884,7 +888,8 @@ impl<'a> UnparserEngine<'a> {
                         }
                     }
                 } else {
-                    let encoded = dfdl_core::encoding::try_encode_text_string(&prefix_text, eff_enc)?;
+                    let encoded =
+                        dfdl_core::encoding::try_encode_text_string(&prefix_text, eff_enc)?;
                     match desc.length_units {
                         dfdl_sir::types::LengthUnits::Characters => prefix_text.chars().count(),
                         dfdl_sir::types::LengthUnits::Bytes => encoded.len(),
