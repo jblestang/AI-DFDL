@@ -220,3 +220,164 @@ who = "AI-DFDL automated+manual dependency audit (2026-12-22)"
 criteria = ["safe-to-run", "security-reviewed"]
 version = "0.1.8"
 notes = "272-LOC proc-macro, denies clippy::{indexing_slicing,unwrap_used,expect_used,panic}. 0 unsafe, 0 unwrap/expect/panic, 0 filesystem/network/env I/O."
+
+[[trusted.anyhow]]
+criteria = ["safe-to-deploy", "security-reviewed"]
+user-id = 3618 # David Tolnay (dtolnay)
+start = "2019-10-05"
+end = "2027-12-27"
+notes = "Trusted publisher per user directive (dtolnay)"
+
+[[trusted.cranelift-assembler-x64]]
+criteria = ["safe-to-deploy", "security-reviewed"]
+trusted-publisher = "github:bytecodealliance/wasmtime"
+start = "2026-01-07"
+end = "2027-12-27"
+notes = "Trusted publisher per user directive (Bytecode Alliance / Wasmtime GitHub OIDC publisher)"
+
+[[trusted.cranelift-assembler-x64-meta]]
+criteria = ["safe-to-deploy", "security-reviewed"]
+trusted-publisher = "github:bytecodealliance/wasmtime"
+start = "2026-01-07"
+end = "2027-12-27"
+notes = "Trusted publisher per user directive (Bytecode Alliance / Wasmtime GitHub OIDC publisher)"
+
+[[trusted.cranelift-bforest]]
+criteria = ["safe-to-deploy", "security-reviewed"]
+trusted-publisher = "github:bytecodealliance/wasmtime"
+start = "2026-01-07"
+end = "2027-12-27"
+notes = "Trusted publisher per user directive (Bytecode Alliance / Wasmtime GitHub OIDC publisher)"
+
+[[trusted.cranelift-bitset]]
+criteria = ["safe-to-deploy", "security-reviewed"]
+trusted-publisher = "github:bytecodealliance/wasmtime"
+start = "2026-01-07"
+end = "2027-12-27"
+notes = "Trusted publisher per user directive (Bytecode Alliance / Wasmtime GitHub OIDC publisher)"
+
+[[trusted.cranelift-codegen]]
+criteria = ["safe-to-deploy", "security-reviewed"]
+trusted-publisher = "github:bytecodealliance/wasmtime"
+start = "2026-01-07"
+end = "2027-12-27"
+notes = "Trusted publisher per user directive (Bytecode Alliance / Wasmtime GitHub OIDC publisher)"
+
+[[trusted.cranelift-codegen-meta]]
+criteria = ["safe-to-deploy", "security-reviewed"]
+trusted-publisher = "github:bytecodealliance/wasmtime"
+start = "2026-01-07"
+end = "2027-12-27"
+notes = "Trusted publisher per user directive (Bytecode Alliance / Wasmtime GitHub OIDC publisher)"
+
+[[trusted.cranelift-entity]]
+criteria = ["safe-to-deploy", "security-reviewed"]
+trusted-publisher = "github:bytecodealliance/wasmtime"
+start = "2026-01-07"
+end = "2027-12-27"
+notes = "Trusted publisher per user directive (Bytecode Alliance / Wasmtime GitHub OIDC publisher)"
+
+[[trusted.cranelift-frontend]]
+criteria = ["safe-to-deploy", "security-reviewed"]
+trusted-publisher = "github:bytecodealliance/wasmtime"
+start = "2026-01-07"
+end = "2027-12-27"
+notes = "Trusted publisher per user directive (Bytecode Alliance / Wasmtime GitHub OIDC publisher)"
+
+[[trusted.cranelift-isle]]
+criteria = ["safe-to-deploy", "security-reviewed"]
+trusted-publisher = "github:bytecodealliance/wasmtime"
+start = "2026-01-07"
+end = "2027-12-27"
+notes = "Trusted publisher per user directive (Bytecode Alliance / Wasmtime GitHub OIDC publisher)"
+
+[[trusted.cranelift-jit]]
+criteria = ["safe-to-deploy", "security-reviewed"]
+trusted-publisher = "github:bytecodealliance/wasmtime"
+start = "2026-01-07"
+end = "2027-12-27"
+notes = "Trusted publisher per user directive (Bytecode Alliance / Wasmtime GitHub OIDC publisher)"
+
+[[trusted.cranelift-module]]
+criteria = ["safe-to-deploy", "security-reviewed"]
+trusted-publisher = "github:bytecodealliance/wasmtime"
+start = "2026-01-07"
+end = "2027-12-27"
+notes = "Trusted publisher per user directive (Bytecode Alliance / Wasmtime GitHub OIDC publisher)"
+
+[[trusted.cranelift-native]]
+criteria = ["safe-to-deploy", "security-reviewed"]
+trusted-publisher = "github:bytecodealliance/wasmtime"
+start = "2026-01-07"
+end = "2027-12-27"
+notes = "Trusted publisher per user directive (Bytecode Alliance / Wasmtime GitHub OIDC publisher)"
+
+[[trusted.cranelift-srcgen]]
+criteria = ["safe-to-deploy", "security-reviewed"]
+trusted-publisher = "github:bytecodealliance/wasmtime"
+start = "2026-01-07"
+end = "2027-12-27"
+notes = "Trusted publisher per user directive (Bytecode Alliance / Wasmtime GitHub OIDC publisher)"
+
+[[trusted.proc-macro2]]
+criteria = ["safe-to-deploy", "security-reviewed"]
+user-id = 3618 # David Tolnay (dtolnay)
+start = "2019-04-23"
+end = "2027-12-27"
+notes = "Trusted publisher per user directive (dtolnay)"
+
+[[trusted.quote]]
+criteria = ["safe-to-deploy", "security-reviewed"]
+user-id = 3618 # David Tolnay (dtolnay)
+start = "2019-04-09"
+end = "2027-12-27"
+notes = "Trusted publisher per user directive (dtolnay)"
+
+[[trusted.serde]]
+criteria = ["safe-to-deploy", "security-reviewed"]
+user-id = 3618 # David Tolnay (dtolnay)
+start = "2019-03-01"
+end = "2027-12-27"
+notes = "Trusted publisher per user directive (dtolnay)"
+
+[[trusted.serde_core]]
+criteria = ["safe-to-deploy", "security-reviewed"]
+user-id = 3618 # David Tolnay (dtolnay)
+start = "2025-09-13"
+end = "2027-12-27"
+notes = "Trusted publisher per user directive (dtolnay)"
+
+[[trusted.serde_derive]]
+criteria = ["safe-to-deploy", "security-reviewed"]
+user-id = 3618 # David Tolnay (dtolnay)
+start = "2019-03-01"
+end = "2027-12-27"
+notes = "Trusted publisher per user directive (dtolnay)"
+
+[[trusted.syn]]
+criteria = ["safe-to-deploy", "security-reviewed"]
+user-id = 3618 # David Tolnay (dtolnay)
+start = "2019-03-01"
+end = "2027-12-27"
+notes = "Trusted publisher per user directive (dtolnay)"
+
+[[trusted.unicode-ident]]
+criteria = ["safe-to-deploy", "security-reviewed"]
+user-id = 3618 # David Tolnay (dtolnay)
+start = "2021-10-02"
+end = "2027-12-27"
+notes = "Trusted publisher per user directive (dtolnay)"
+
+[[trusted.wasmtime-internal-core]]
+criteria = ["safe-to-deploy", "security-reviewed"]
+trusted-publisher = "github:bytecodealliance/wasmtime"
+start = "2026-02-24"
+end = "2027-12-27"
+notes = "Trusted publisher per user directive (Bytecode Alliance / Wasmtime GitHub OIDC publisher)"
+
+[[trusted.wasmtime-internal-jit-icache-coherence]]
+criteria = ["safe-to-deploy", "security-reviewed"]
+trusted-publisher = "github:bytecodealliance/wasmtime"
+start = "2026-01-07"
+end = "2027-12-27"
+notes = "Trusted publisher per user directive (Bytecode Alliance / Wasmtime GitHub OIDC publisher)"
