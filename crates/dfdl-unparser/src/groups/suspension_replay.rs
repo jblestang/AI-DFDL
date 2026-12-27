@@ -442,7 +442,7 @@ impl<'a> UnparserEngine<'a> {
         // Rewind the main writer to the exact bit position before the suspended item began.
         self.writer.rollback(writer_cp)?;
         let start_pos = writer_cp.bit_position.0;
-        let m_term = self.schema.semantic_term(member_id);
+        let m_term = self.core.schema.semantic_term(member_id);
         // Fall back to the active writer's bit order when no semantic term framing is available.
         let ovc_term_bo = m_term.map_or(self.writer.bit_order(), |t| t.framing.bit_order);
         // Bit order can only change on a byte boundary (DFDL §11.3); mid-byte suspensions must
@@ -461,8 +461,8 @@ impl<'a> UnparserEngine<'a> {
             namespaces: self.current_namespaces.to_vec(),
             occurs_index,
             // Fall back to enclosing sequence's `occursIndex` when the suspended term is a scalar.
-            context_occurs_index: occurs_index.unwrap_or(self.current_occurs_index),
-            in_array_context: self.in_array_context || occurs_index.is_some(),
+            context_occurs_index: occurs_index.unwrap_or(self.core.current_occurs_index),
+            in_array_context: self.core.in_array_context || occurs_index.is_some(),
             bit_order: susp_bit_order,
             // Byte order is a per-term framing property independent of mid-byte bit alignment.
             byte_order: m_term.map_or(self.writer.byte_order(), |t| t.framing.byte_order),
@@ -475,7 +475,7 @@ impl<'a> UnparserEngine<'a> {
         let assumed_ovc_bits = if write_leading_prefix_infix || write_only_postfix {
             0
         } else {
-            Self::fixed_term_bit_width(self.schema, member_id).unwrap_or(0)
+            Self::fixed_term_bit_width(self.core.schema, member_id).unwrap_or(0)
         };
         // Advance the speculative tail start bit by the assumed width (overflow-safe).
         let tail_base_bit = start_pos.saturating_add(assumed_ovc_bits);
@@ -488,11 +488,11 @@ impl<'a> UnparserEngine<'a> {
         };
         // Terms with `dfdl:inputValueCalc` or zero physical representation do not count toward
         // separated element counts unless a trailing postfix separator alone suspended.
-        let term_is_non_repr = self.schema.semantic_term(member_id).is_some_and(|m| {
+        let term_is_non_repr = self.core.schema.semantic_term(member_id).is_some_and(|m| {
             m.analysis
                 .local_effects
                 .contains(dfdl_sir::semantic::EffectFlags::HAS_INPUT_VALUE_CALC)
-                || !self.schema.term_has_representation(member_id)
+                || !self.core.schema.term_has_representation(member_id)
         });
         // Pre-separator total count is initialized to 0 as a placeholder here and populated by
         // the caller from `*total_element_count` before advancing the count for this term.
@@ -591,11 +591,11 @@ impl<'a> UnparserEngine<'a> {
         let member_id = origin.member_id;
         // Identify terms with `dfdl:inputValueCalc` or zero representation so they do not
         // increment the separated-element counter.
-        let term_is_non_repr = self.schema.semantic_term(member_id).is_some_and(|m| {
+        let term_is_non_repr = self.core.schema.semantic_term(member_id).is_some_and(|m| {
             m.analysis
                 .local_effects
                 .contains(dfdl_sir::semantic::EffectFlags::HAS_INPUT_VALUE_CALC)
-                || !self.schema.term_has_representation(member_id)
+                || !self.core.schema.term_has_representation(member_id)
         });
         let (mut prep, m_idx, pre_sep_cp, write_leading_prefix_infix, write_only_postfix, _) =
             self.prepare_tail_capture(eval_ctx, origin, false)?;
@@ -606,12 +606,13 @@ impl<'a> UnparserEngine<'a> {
             *total_element_count = total_element_count.saturating_add(1);
         }
         // Snapshot diagnostic lengths and engine state at tail entry for replay restoration.
-        let pre_tail_val_err_len = self.diagnostics.errors.len();
-        let pre_tail_warn_len = self.diagnostics.warnings.len();
+        let pre_tail_val_err_len = self.core.diagnostics.errors.len();
+        let pre_tail_warn_len = self.core.diagnostics.warnings.len();
         let tail_start_cursor = self.child_cursor;
         let tail_start_total_count = *total_element_count;
         // Clone without undo log so speculative replay starts from a clean variable checkpoint.
         let tail_start_vmap = self
+            .core
             .active_variable_map
             .as_ref()
             .map(dfdl_core::expr::variables::VariableMap::clone_without_undo_log);
@@ -634,33 +635,22 @@ impl<'a> UnparserEngine<'a> {
         let tail_res = {
             // Execute the tail in a dedicated sub-engine sharing schema/registries and taking
             // ownership of mutable maps so updates flow sequentially through the tail.
-            let mut sub = UnparserEngine::new(self.schema, &mut tail_writer);
-            // Copy immutable schema/infoset/path context and enclosing array `occursIndex` state.
+            let mut sub = UnparserEngine::new(self.core.schema, &mut tail_writer);
+            sub.core = self.core.fork_for_subengine(false, false);
+            sub.core.current_occurs_index = eval_ctx.seq_occurs_index;
+            sub.core.in_array_context = eval_ctx.seq_in_array_context;
+            sub.core.current_term_id = Some(eval_ctx.term.id);
+            sub.core.active_variable_map = self.core.active_variable_map.take();
+            // Copy immutable infoset/path context and move mutable non-core maps into `sub`.
             sub.doc = self.doc;
             sub.base_path = sub_base;
             sub.current_namespaces = &local_ns;
-            sub.current_occurs_index = eval_ctx.seq_occurs_index;
-            sub.in_array_context = eval_ctx.seq_in_array_context;
-            // Move variable, OVC, and delimiter state into `sub` to avoid unnecessary clones;
-            // everything is moved back into `self` immediately after the closure finishes.
-            // `unparsed_start_bits` is cloned instead of moved so parent start-bit entries remain
-            // intact while tail additions are merged back below.
-            sub.active_variable_map = self.active_variable_map.take();
             sub.ovc_values = core::mem::take(&mut self.ovc_values);
             sub.unparsed_start_bits = self.unparsed_start_bits.clone();
             sub.active_delimiters = core::mem::take(&mut self.active_delimiters);
-            // If a leading prefix/infix separator suspended, `sub` must not emit a duplicate
-            // separator before the member that follows it.
             sub.skip_next_leading_sep = write_leading_prefix_infix;
-            // Propagate infoset cursor, validation mode, sequence nesting depth, and registries.
-            // `current_term_id` identifies the enclosing unordered sequence for diagnostics/scopes.
             sub.child_cursor = self.child_cursor;
-            sub.validation_mode = self.validation_mode;
             sub.sequence_depth = self.sequence_depth;
-            sub.current_term_id = Some(eval_ctx.term.id);
-            sub.function_registry = self.function_registry;
-            sub.layer_registry = self.layer_registry;
-            sub.limits = self.limits;
             sub.suspension_replay_budget = self.suspension_replay_budget;
             sub.current_nesting_depth = self.current_nesting_depth;
             sub.start_bit_base_offset = self.start_bit_base_offset;
@@ -737,12 +727,9 @@ impl<'a> UnparserEngine<'a> {
                 }
                 Ok(())
             })();
-            // Propagate updated variable/OVC/delimiter/start-bit/diagnostic state back to `self`
-            // so earlier suspended segments can see values produced by the tail.
-            self.active_variable_map = sub.active_variable_map;
+            // Merge runtime core (variables, diagnostics, telemetry) and remaining maps back into `self`.
+            self.core.merge_subengine(sub.core, false);
             self.ovc_values = sub.ovc_values;
-            // Insert each newly recorded start bit rather than overwriting earlier parent entries,
-            // preserving any pre-existing ancestor start bits in `self.unparsed_start_bits`.
             for (k, v) in sub.unparsed_start_bits {
                 self.unparsed_start_bits.insert(k, v);
             }
@@ -750,9 +737,6 @@ impl<'a> UnparserEngine<'a> {
             self.child_cursor = sub.child_cursor;
             self.suspension_replay_budget = sub.suspension_replay_budget;
             *self.content_length_cache.borrow_mut() = sub.content_length_cache.into_inner();
-            // Append speculative tail diagnostics; `resolve_suspensions` truncates on replay.
-            self.diagnostics.errors.extend(sub.diagnostics.errors);
-            self.diagnostics.warnings.extend(sub.diagnostics.warnings);
             (r, skipped_leading_postfix)
         };
         // Propagate any fatal error from the tail before inspecting `tail_writer` output.
@@ -871,11 +855,11 @@ impl<'a> UnparserEngine<'a> {
         // tail must emit the omitted slots directly without skipping their leading separator.
         let reserve_omitted = cont.remaining_omitted_slots.is_some();
         // Terms with `dfdl:inputValueCalc` or zero representation do not advance element count.
-        let term_is_non_repr = self.schema.semantic_term(member_id).is_some_and(|m| {
+        let term_is_non_repr = self.core.schema.semantic_term(member_id).is_some_and(|m| {
             m.analysis
                 .local_effects
                 .contains(dfdl_sir::semantic::EffectFlags::HAS_INPUT_VALUE_CALC)
-                || !self.schema.term_has_representation(member_id)
+                || !self.core.schema.term_has_representation(member_id)
         });
         let (prep, m_idx, pre_sep_cp, write_leading_prefix_infix, write_only_postfix, _) =
             self.prepare_tail_capture(eval_ctx, origin, reserve_omitted)?;
@@ -893,6 +877,7 @@ impl<'a> UnparserEngine<'a> {
         let tail_start_total_count = *total_element_count;
         // Strip the undo log when snapshotting so replay starts with a clean variable history.
         let tail_start_vmap = self
+            .core
             .active_variable_map
             .as_ref()
             .map(dfdl_core::expr::variables::VariableMap::clone_without_undo_log);
@@ -911,8 +896,8 @@ impl<'a> UnparserEngine<'a> {
             m_idx.saturating_add(1)
         };
         // Record diagnostic vector lengths prior to tail execution for replay truncation.
-        let pre_tail_val_err_len = self.diagnostics.errors.len();
-        let pre_tail_warn_len = self.diagnostics.warnings.len();
+        let pre_tail_val_err_len = self.core.diagnostics.errors.len();
+        let pre_tail_warn_len = self.core.diagnostics.warnings.len();
         // Clone continuation for `capture_sequence_tail` while retaining the original for
         // `DeferredSegment` storage below.
         let tail_cont_clone = OrderedTailContinuation {
@@ -1067,29 +1052,21 @@ impl<'a> UnparserEngine<'a> {
         let tail_res = {
             // Isolate tail execution in a sub-engine while transferring mutable runtime maps so
             // downstream writes become visible to earlier suspended elements.
-            let mut sub = UnparserEngine::new(self.schema, &mut tail_writer);
+            let mut sub = UnparserEngine::new(self.core.schema, &mut tail_writer);
+            sub.core = self.core.fork_for_subengine(false, false);
+            sub.core.current_occurs_index = seq_occurs_index;
+            sub.core.in_array_context = seq_in_array_context;
+            sub.core.current_term_id = Some(term.id);
+            sub.core.active_variable_map = self.core.active_variable_map.take();
             sub.doc = self.doc;
             sub.base_path = sub_base;
             sub.current_namespaces = &local_ns;
-            sub.current_occurs_index = seq_occurs_index;
-            sub.in_array_context = seq_in_array_context;
-            // Move active maps into `sub` and restore them below to avoid deep clones;
-            // `unparsed_start_bits` is cloned so parent start bits survive while new tail entries
-            // are merged back after execution.
-            sub.active_variable_map = self.active_variable_map.take();
             sub.ovc_values = core::mem::take(&mut self.ovc_values);
             sub.unparsed_start_bits = self.unparsed_start_bits.clone();
             sub.active_delimiters = core::mem::take(&mut self.active_delimiters);
-            // Suppress duplicate leading separator if the member itself re-runs from `next_m_idx`.
             sub.skip_next_leading_sep = skip_next_leading_sep;
-            // Propagate infoset cursor, validation/nesting state, and extension registries.
             sub.child_cursor = self.child_cursor;
-            sub.validation_mode = self.validation_mode;
             sub.sequence_depth = self.sequence_depth;
-            sub.current_term_id = Some(term.id);
-            sub.function_registry = self.function_registry;
-            sub.layer_registry = self.layer_registry;
-            sub.limits = self.limits;
             sub.suspension_replay_budget = self.suspension_replay_budget;
             sub.current_nesting_depth = self.current_nesting_depth;
             sub.start_bit_base_offset = self.start_bit_base_offset;
@@ -1196,10 +1173,9 @@ impl<'a> UnparserEngine<'a> {
                 Ok(())
             })();
 
-            // Restore updated runtime maps, cursor, caches, and diagnostics back into `self`.
-            self.active_variable_map = sub.active_variable_map;
+            // Merge runtime core (variables, diagnostics, telemetry) and remaining maps back into `self`.
+            self.core.merge_subengine(sub.core, false);
             self.ovc_values = sub.ovc_values;
-            // Merge new start-bit records without discarding enclosing-scope entries.
             for (k, v) in sub.unparsed_start_bits {
                 self.unparsed_start_bits.insert(k, v);
             }
@@ -1207,9 +1183,6 @@ impl<'a> UnparserEngine<'a> {
             self.child_cursor = sub.child_cursor;
             self.suspension_replay_budget = sub.suspension_replay_budget;
             *self.content_length_cache.borrow_mut() = sub.content_length_cache.into_inner();
-            // Append speculative tail diagnostics; `resolve_suspensions` trims on fixed-point replay.
-            self.diagnostics.errors.extend(sub.diagnostics.errors);
-            self.diagnostics.warnings.extend(sub.diagnostics.warnings);
             (run_res, skipped_leading_postfix)
         };
         // Propagate any fatal error from the tail before extracting `tail_writer` bytes.
@@ -1495,7 +1468,7 @@ impl<'a> UnparserEngine<'a> {
             return false;
         }
         // Without a resolved semantic term, conservatively retain the separator.
-        let Some(m_term) = self.schema.semantic_term(seg.suspended.term_id) else {
+        let Some(m_term) = self.core.schema.semantic_term(seg.suspended.term_id) else {
             return false;
         };
         if m_term.is_element() {
@@ -1530,8 +1503,11 @@ impl<'a> UnparserEngine<'a> {
             }
         } else {
             // Pure statement-carrier sequences have no representation and never emit/suppress seps.
-            let can_suppress = self.schema.term_has_representation(seg.suspended.term_id)
-                && !term_is_empty_statement_sequence(self.schema, seg.suspended.term_id, 0);
+            let can_suppress = self
+                .core
+                .schema
+                .term_has_representation(seg.suspended.term_id)
+                && !term_is_empty_statement_sequence(self.core.schema, seg.suspended.term_id, 0);
             match seq_args.seq.separator_policy {
                 // `never` keeps model-group separators even when the group yields 0 bits.
                 SeparatorSuppressionPolicy::Never => false,
@@ -1617,13 +1593,14 @@ impl<'a> UnparserEngine<'a> {
             ovc.start_bit_pos,
         );
         let mut replayed_group_cursor = None;
-        let mut sub = UnparserEngine::new(self.schema, &mut seg_writer);
-        // Restore infoset document handle, OVC base path, namespace bindings, and occurs index.
+        let mut sub = UnparserEngine::new(self.core.schema, &mut seg_writer);
+        sub.core = self.core.fork_for_subengine(false, false);
+        sub.core.current_occurs_index = ovc.context_occurs_index;
+        sub.core.in_array_context = ovc.in_array_context;
+        // Restore infoset document handle, OVC base path, and namespace bindings.
         sub.doc = self.doc;
         sub.base_path = ovc.base_path.clone();
         sub.current_namespaces = &ovc.namespaces;
-        sub.current_occurs_index = ovc.context_occurs_index;
-        sub.in_array_context = ovc.in_array_context;
         // Isolate variables modified after `seg` so tail mutations do not mask `seg`'s reads/writes.
         let (prepared_vm, tail_mutated_vars) = Self::prepare_suspended_seg_vmap(
             active_vmap,
@@ -1637,22 +1614,18 @@ impl<'a> UnparserEngine<'a> {
                 .map(|v| v.state.get())
                 .collect::<Vec<_>>()
         });
-        sub.active_variable_map = prepared_vm;
+        sub.core.active_variable_map = prepared_vm;
         // Seed resolved OVC values into a fresh UndoMap (skipping clone when empty).
         if !ovc_values.is_empty() {
             sub.ovc_values = super::suspensions::UndoMap::from_map(ovc_values.clone());
         }
         // Only copy `unparsed_start_bits` when the schema uses start-bit expressions.
-        if self.schema.needs_unparsed_start_bits() && !unparsed_start_bits.is_empty() {
+        if self.core.schema.needs_unparsed_start_bits() && !unparsed_start_bits.is_empty() {
             sub.unparsed_start_bits = unparsed_start_bits.clone();
         }
         // Temporarily move delimiter stack into `sub`; restored unconditionally below.
         sub.active_delimiters = core::mem::take(shared_delims);
-        sub.validation_mode = self.validation_mode;
         sub.sequence_depth = self.sequence_depth;
-        sub.function_registry = self.function_registry;
-        sub.layer_registry = self.layer_registry;
-        sub.limits = self.limits;
         sub.suspension_replay_budget = self.suspension_replay_budget;
         sub.current_nesting_depth = self.current_nesting_depth;
         sub.start_bit_base_offset = self.start_bit_base_offset;
@@ -1670,6 +1643,7 @@ impl<'a> UnparserEngine<'a> {
         let is_nested_group = allow_empty_parent_fallback
             && ovc.child_elem.is_none()
             && !self
+                .core
                 .schema
                 .semantic_term(ovc.term_id)
                 .is_some_and(|t| t.is_element());
@@ -1727,20 +1701,21 @@ impl<'a> UnparserEngine<'a> {
         // Extract variable transitions performed by this segment before restoring tail variables.
         let mut var_updates = Vec::new();
         if let (Some(ref pre_states), Some(ref post_vm)) =
-            (&pre_vmap_states, &sub.active_variable_map)
+            (&pre_vmap_states, &sub.core.active_variable_map)
         {
             Self::collect_seg0_var_updates(pre_states, post_vm, &mut var_updates);
         }
         // Detect if a later segment touched a variable that was also modified by the tail after
         // it, signaling `resolve_suspensions` to replay the tail cleanly.
         let later_var_conflict = tail_mutated_vars.iter().any(|&(v_i, ..)| {
-            sub.active_variable_map
+            sub.core
+                .active_variable_map
                 .as_ref()
                 .and_then(|vm| vm.variables.get(v_i))
                 .is_some_and(|v| v.state.get() != VariableState::Defined)
         });
         // Reconcile any tail-mutated slots that this segment left untouched in `Defined` state.
-        let post_vm = sub.active_variable_map.map(|mut vm| {
+        let post_vm = sub.core.active_variable_map.map(|mut vm| {
             Self::restore_unupdated_tail_vars(&mut vm, &tail_mutated_vars);
             vm
         });
@@ -1757,7 +1732,7 @@ impl<'a> UnparserEngine<'a> {
             .filter(|(k, v)| unparsed_start_bits.get(k) != Some(v))
             .collect::<Vec<_>>();
         // Extract diagnostics, updated length cache, and exact net bit length written past `start_bit_pos`.
-        let diags = (sub.diagnostics.errors, sub.diagnostics.warnings);
+        let diags = (sub.core.diagnostics.errors, sub.core.diagnostics.warnings);
         let post_clen_cache = sub.content_length_cache.into_inner();
         let remaining_replay_budget = sub.suspension_replay_budget;
         let bits = seg_writer.position().0.saturating_sub(ovc.start_bit_pos);
@@ -1895,7 +1870,7 @@ impl<'a> UnparserEngine<'a> {
             }
             let mut made_progress = false;
             // Prioritize segments with no statically known unresolved producers ahead of others.
-            let order = order_ready_segments(self.schema, segments, &resolved_flags);
+            let order = order_ready_segments(self.core.schema, segments, &resolved_flags);
             for idx in order {
                 let Some(seg) = segments.get(idx) else {
                     continue;
@@ -1912,7 +1887,7 @@ impl<'a> UnparserEngine<'a> {
                     seg,
                     SegmentEvalEnv {
                         shared_delims: &mut shared_delims,
-                        active_vmap: self.active_variable_map.as_ref(),
+                        active_vmap: self.core.active_variable_map.as_ref(),
                         ovc_values: self.ovc_values.as_map(),
                         unparsed_start_bits: &self.unparsed_start_bits,
                         clen_cache: clen_snapshot.as_ref(),
@@ -1948,7 +1923,7 @@ impl<'a> UnparserEngine<'a> {
                         }
                         // Propagate the updated variable map and content-length cache to later
                         // segments evaluated in this pass and subsequent passes.
-                        self.active_variable_map = ev.post_vm;
+                        self.core.active_variable_map = ev.post_vm;
                         *self.content_length_cache.borrow_mut() = ev.post_clen_cache;
                         self.suspension_replay_budget = ev.remaining_replay_budget;
                         // Store per-segment diagnostics and bit chunk in `segments` order for splice.
@@ -2069,7 +2044,7 @@ impl<'a> UnparserEngine<'a> {
                 // Checkpoint right before `seg0`'s own bits (after any already-emitted separator).
                 let pre_seg0_writer_cp = self.writer.checkpoint();
                 let mut rolled_back_pre_sep = false;
-                let track_start_bits = self.schema.needs_unparsed_start_bits();
+                let track_start_bits = self.core.schema.needs_unparsed_start_bits();
                 // Baseline post-tail state from the initial speculative pass; updated after each
                 // non-converged replay iteration to detect fixed-point stabilization.
                 let mut last_seg0_start_bits = if track_start_bits {
@@ -2079,7 +2054,7 @@ impl<'a> UnparserEngine<'a> {
                 };
                 let mut last_seg0_ovc_values = self.ovc_values.clone_map();
                 let mut last_seg0_var_snapshot =
-                    snapshot_var_values(self.active_variable_map.as_ref());
+                    snapshot_var_values(self.core.active_variable_map.as_ref());
                 // Effective replay budget scales with segment count and `MAX_SUSPENSION_PASSES`.
                 for _fp_iter in 0..max_replays {
                     // Charge every fixed-point iteration directly against the live engine-global budget (`AUD-16`).
@@ -2092,11 +2067,17 @@ impl<'a> UnparserEngine<'a> {
                     self.suspension_replay_budget = self.suspension_replay_budget.saturating_sub(1);
                     // Truncate diagnostics back to pre-tail counts before re-applying `seg0` diags
                     // so failed/superseded replay iterations never duplicate warnings or errors.
-                    self.diagnostics.errors.truncate(seg0.pre_tail_val_err_len);
-                    self.diagnostics.warnings.truncate(seg0.pre_tail_warn_len);
+                    self.core
+                        .diagnostics
+                        .errors
+                        .truncate(seg0.pre_tail_val_err_len);
+                    self.core
+                        .diagnostics
+                        .warnings
+                        .truncate(seg0.pre_tail_warn_len);
                     if let Some((ref errs, ref warns)) = seg0_diags {
-                        self.diagnostics.errors.extend(errs.iter().cloned());
-                        self.diagnostics.warnings.extend(warns.iter().cloned());
+                        self.core.diagnostics.errors.extend(errs.iter().cloned());
+                        self.core.diagnostics.warnings.extend(warns.iter().cloned());
                     }
                     let (ref ovc_bytes, ovc_bits, ovc_pad, ovc_init_bo, ovc_end_bo) = cur_chunk;
                     // Recompute prefix/infix and postfix separator suppression on each pass in case
@@ -2151,11 +2132,11 @@ impl<'a> UnparserEngine<'a> {
                         ReplayMode::Unordered => seg0.tail_start_cursor,
                     };
                     // Restore `seg0`'s pre-tail variable map without undo log and layer `seg0` writes.
-                    self.active_variable_map = seg0
+                    self.core.active_variable_map = seg0
                         .tail_start_vmap
                         .as_ref()
                         .map(dfdl_core::expr::variables::VariableMap::clone_without_undo_log);
-                    if let Some(ref mut vm) = self.active_variable_map {
+                    if let Some(ref mut vm) = self.core.active_variable_map {
                         Self::apply_seg0_var_updates(vm, &seg0_var_updates);
                     }
                     // Restore pre-tail start bits and overlay `seg0`'s recorded start-bit deltas.
@@ -2215,7 +2196,7 @@ impl<'a> UnparserEngine<'a> {
                     if (!track_start_bits || self.unparsed_start_bits == last_seg0_start_bits)
                         && ovc_map_bitwise_eq(self.ovc_values.as_map(), &last_seg0_ovc_values)
                         && vars_match_snapshot(
-                            self.active_variable_map.as_ref(),
+                            self.core.active_variable_map.as_ref(),
                             &last_seg0_var_snapshot,
                         )
                     {
@@ -2235,7 +2216,7 @@ impl<'a> UnparserEngine<'a> {
                         seg0,
                         SegmentEvalEnv {
                             shared_delims: &mut fp_delims,
-                            active_vmap: self.active_variable_map.as_ref(),
+                            active_vmap: self.core.active_variable_map.as_ref(),
                             ovc_values: self.ovc_values.as_map(),
                             unparsed_start_bits: &self.unparsed_start_bits,
                             clen_cache: None,
@@ -2303,6 +2284,7 @@ impl<'a> UnparserEngine<'a> {
                     }
                     // Simulate post-`seg0` variable state for Convergence Check 1 next iteration.
                     let mut post_vmap = self
+                        .core
                         .active_variable_map
                         .as_ref()
                         .map(dfdl_core::expr::variables::VariableMap::clone_without_undo_log);
@@ -2328,8 +2310,8 @@ impl<'a> UnparserEngine<'a> {
         // Phase 3b: Fast splice path when all assumed widths and separator predictions matched.
         // Emit collected per-segment validation errors and warnings in capture order.
         for diag in resolved_diags.into_iter().flatten() {
-            self.diagnostics.errors.extend(diag.0);
-            self.diagnostics.warnings.extend(diag.1);
+            self.core.diagnostics.errors.extend(diag.0);
+            self.core.diagnostics.warnings.extend(diag.1);
         }
 
         // Preserve the writer's initial bit order so splicing byte-aligned chunks restores it.

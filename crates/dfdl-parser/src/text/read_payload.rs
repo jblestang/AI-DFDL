@@ -396,7 +396,7 @@ impl<'a> ParserEngine<'a> {
         let eval_sep = if term.framing.separator.is_none() {
             None
         } else {
-            let static_sep = self.schema.static_delim_raw(term.framing.separator);
+            let static_sep = self.core.schema.static_delim_raw(term.framing.separator);
             self.eval_sir_string_prop_opt(term, "separator", static_sep, builder, elem_name)?
                 .filter(|s| !s.is_empty())
         };
@@ -408,7 +408,7 @@ impl<'a> ParserEngine<'a> {
         let eval_term = if self.suppress_own_terminator || term.framing.terminator.is_none() {
             None
         } else {
-            let static_term = self.schema.static_delim_raw(term.framing.terminator);
+            let static_term = self.core.schema.static_delim_raw(term.framing.terminator);
             self.eval_sir_string_prop_opt(term, "terminator", static_term, builder, elem_name)?
                 .filter(|s| !s.is_empty())
         };
@@ -419,8 +419,8 @@ impl<'a> ParserEngine<'a> {
         // (e.g. numeric/calendar/boolean defaults vs string preservation).
         let eff_trim = TextFormatPlan::effective_trim_kind(
             term.framing.text_trim_kind,
-            term.text_format(self.schema),
-            term.calendar_plan(self.schema),
+            term.text_format(self.core.schema),
+            term.calendar_plan(self.core.schema),
             simple_type,
         );
         // `Head`, `Both`, and `PadChar` trim leading pad characters; `Tail`, `Both`, and `PadChar` trim trailing ones.
@@ -434,8 +434,8 @@ impl<'a> ParserEngine<'a> {
         );
         // Resolve type-specific pad character (`textNumberPadCharacter`, `textCalendarPadCharacter`,
         // `textBooleanPadCharacter`, or `textPadChar`) and check whether it is a `%#rXX;` raw byte.
-        let esc_scheme = term.escape_scheme(self.schema);
-        let pad_raw_str = super::pad_char_for_type(simple_type, self.schema, term);
+        let esc_scheme = term.escape_scheme(self.core.schema);
+        let pad_raw_str = super::pad_char_for_type(simple_type, self.core.schema, term);
         let pad_raw_byte = dfdl_core::properties::parse_raw_byte_entity(pad_raw_str);
         // Decoded pad string is only needed when an escape scheme performs character-level trimming
         // (raw-byte pads trim before decoding; plain reads without escape schemes trim in `parse_scalar`).
@@ -758,7 +758,7 @@ impl<'a> ParserEngine<'a> {
                 )?;
                 already_trimmed = raw_trimmed;
                 Ok(decoded_s)
-            } else if let Some(scheme) = term.escape_scheme(self.schema).filter(|s| {
+            } else if let Some(scheme) = term.escape_scheme(self.core.schema).filter(|s| {
                 // DFDL §13.2.1: EscapeBlock applies only to xs:string; EscapeCharacter is tolerated elsewhere.
                 simple_type == dfdl_core::infoset::DfdlSimpleType::String
                     || s.escape_kind != dfdl_sir::types::EscapeKind::EscapeBlock

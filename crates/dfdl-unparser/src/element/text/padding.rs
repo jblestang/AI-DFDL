@@ -106,8 +106,8 @@ impl<'a> UnparserEngine<'a> {
         // Query resolved framing properties from the term and schema plans.
         let eff_len_kind = self.eff_length_kind(term);
         let eff_pad_kind = self.eff_text_pad_kind(term);
-        let tf_opt = term.text_format(self.schema);
-        let cal_opt = term.calendar_plan(self.schema);
+        let tf_opt = term.text_format(self.core.schema);
+        let cal_opt = term.calendar_plan(self.core.schema);
         let enc_err_policy = term.framing.encoding_error_policy_error;
 
         // Fast path for delimited elements that require neither padding nor transcoding:
@@ -132,7 +132,7 @@ impl<'a> UnparserEngine<'a> {
         }
 
         // Resolve pad specification: either a raw byte entity (`%#rXX;`) or a Unicode character.
-        let pad_str = pad_char_for_value(self.schema, term, val);
+        let pad_str = pad_char_for_value(self.core.schema, term, val);
         let pad_raw_byte = dfdl_core::properties::parse_raw_byte_entity(pad_str);
         // Use NUL as a dummy `char` when `pad_raw_byte` is `Some` so `pad_char_str` stays initialized;
         // raw-byte branches never read `pad_ch` or `pad_char_str`.
@@ -302,8 +302,8 @@ impl<'a> UnparserEngine<'a> {
                                 eff_len, fl
                             );
                             // Avoid repeating identical warnings on repeated/array elements.
-                            if !self.diagnostics.warnings.contains(&w) {
-                                self.diagnostics.warnings.push(w);
+                            if !self.core.diagnostics.warnings.contains(&w) {
+                                self.core.diagnostics.warnings.push(w);
                             }
                         }
                     } else {
@@ -315,8 +315,8 @@ impl<'a> UnparserEngine<'a> {
                                     eff_len, min_l
                                 );
                                 // Deduplicate `minLength` facet warnings across iterations.
-                                if !self.diagnostics.warnings.contains(&w) {
-                                    self.diagnostics.warnings.push(w);
+                                if !self.core.diagnostics.warnings.contains(&w) {
+                                    self.core.diagnostics.warnings.push(w);
                                 }
                             }
                         }
@@ -328,8 +328,8 @@ impl<'a> UnparserEngine<'a> {
                                     eff_len, max_l
                                 );
                                 // Deduplicate `maxLength` facet warnings across iterations.
-                                if !self.diagnostics.warnings.contains(&w) {
-                                    self.diagnostics.warnings.push(w);
+                                if !self.core.diagnostics.warnings.contains(&w) {
+                                    self.core.diagnostics.warnings.push(w);
                                 }
                             }
                         }

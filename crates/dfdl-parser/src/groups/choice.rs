@@ -206,6 +206,7 @@ impl<'a> ParserEngine<'a> {
             // Resolve the choice's own `dfdl:initiator` (static fast path or runtime DFDL expression)
             // and enforce DFDL §14.3 initiatedContent constraints when nested in an initiated parent.
             let (eval_init, init_is_empty) = match self
+                .core
                 .schema
                 .delimiter_static(term.framing.initiator)
             {
@@ -292,7 +293,7 @@ impl<'a> ParserEngine<'a> {
             // Evaluate the choice's `dfdl:terminator` expression (if defined) before entering branches
             // so delimited inner content can treat it as an enclosing terminator. Passing `static_term`
             // lets `evaluate_delim_sir_cow` avoid expression evaluation for static literal delimiters.
-            let static_term = self.schema.static_delim_raw(term.framing.terminator);
+            let static_term = self.core.schema.static_delim_raw(term.framing.terminator);
             let eval_term = if !term.framing.terminator.is_none() {
                 let evaluated = self
                     .evaluate_delim_sir_cow(term, "terminator", static_term, builder)?
@@ -344,6 +345,7 @@ impl<'a> ParserEngine<'a> {
 
                 // Look up any precompiled `dfdl:choiceDispatchKey` AST before branching on dispatch mode.
                 let dispatch_ast = self
+                    .core
                     .schema
                     .term_expr_ast(term.id, dfdl_sir::semantic::ExprOrigin::ChoiceDispatchKey);
                 if matches!(
@@ -356,7 +358,9 @@ impl<'a> ParserEngine<'a> {
                     let mut direct_branch_id: Option<dfdl_sir::NodeId> = None;
                     // Skip specialized lookahead shortcut when diagnostic/parity flags force the general
                     // XPath expression evaluator.
-                    if !self.force_general_exec && !self.is_general_expr_eval_forced() {
+                    if !self.core.fused_telemetry.force_general_exec
+                        && !self.is_general_expr_eval_forced()
+                    {
                         if let dfdl_sir::semantic::ChoiceParseDispatch::Direct {
                             key_ranges,
                             lookahead: Some(la),
@@ -407,6 +411,7 @@ impl<'a> ParserEngine<'a> {
                         // Resolve precompiled AST or surface deferred lowering-time SDE (zero runtime
                         // `parse_expr` or `term_property_introspection` reads).
                         let Some(ast) = dispatch_ast.or(self
+                            .core
                             .schema
                             .resolve_term_expr(
                                 term.id,
@@ -434,16 +439,16 @@ impl<'a> ParserEngine<'a> {
                         } else {
                             // Resolve namespace bindings and active function registry (engine override or
                             // global) so UDF overrides on `string` are respected.
-                            let cdk_ns = self.schema.term_origin_namespaces(
+                            let cdk_ns = self.core.schema.term_origin_namespaces(
                                 term.id,
                                 dfdl_sir::semantic::ExprOrigin::ChoiceDispatchKey,
                             );
-                            let global_reg = if self.function_registry.is_none() {
+                            let global_reg = if self.core.function_registry.is_none() {
                                 dfdl_expression::get_global_function_registry()
                             } else {
                                 None
                             };
-                            let active_reg = self.function_registry.or(global_reg.as_deref());
+                            let active_reg = self.core.function_registry.or(global_reg.as_deref());
                             if let Some(path) = extract_simple_scalar_dispatch_path(
                                 ast,
                                 self.allow_expression_result_coercion,
@@ -456,13 +461,13 @@ impl<'a> ParserEngine<'a> {
                                     path,
                                     current_path: &current_path,
                                     namespaces: cdk_ns,
-                                    policy: self.schema.unqualified_path_step_policy(),
+                                    policy: self.core.schema.unqualified_path_step_policy(),
                                 }];
                                 let view =
                                     dfdl_core::kernel::state::InfosetBuilderView::with_bindings(
                                         builder,
                                         &binding,
-                                        self.current_occurs_index,
+                                        self.core.current_occurs_index,
                                         self.reader.position().0,
                                     );
                                 // Non-integer or unavailable slots return `None`, falling through to the
@@ -485,9 +490,9 @@ impl<'a> ParserEngine<'a> {
                             fast_key
                         } else {
                             // Combine engine-level and global flags before evaluating compiled/parsed AST.
-                            let force_general =
-                                self.force_general_exec || self.is_general_expr_eval_forced();
-                            let dispatch_entry = self.schema.term_expr_entry(
+                            let force_general = self.core.fused_telemetry.force_general_exec
+                                || self.is_general_expr_eval_forced();
+                            let dispatch_entry = self.core.schema.term_expr_entry(
                                 term.id,
                                 dfdl_sir::semantic::ExprOrigin::ChoiceDispatchKey,
                             );
@@ -543,7 +548,7 @@ impl<'a> ParserEngine<'a> {
                         // Resolve `key_str` against the choice's exact `choiceBranchKey` map and
                         // `choiceBranchKeyRanges` in schema declaration order.
                         let matched_branch_id =
-                            if let Some(choice_plan) = self.schema.choice_plan(term.id) {
+                            if let Some(choice_plan) = self.core.schema.choice_plan(term.id) {
                                 choice_plan.lookup_dispatch_key(&key_str)
                             } else {
                                 None
@@ -644,7 +649,7 @@ impl<'a> ParserEngine<'a> {
                         let cp = self.checkpoint_state(builder);
 
                         // Skip stale/unresolvable branch IDs defensively if absent from semantic table.
-                        let branch_term = match self.schema.semantic_term(branch_id) {
+                        let branch_term = match self.core.schema.semantic_term(branch_id) {
                             Some(t) => t,
                             None => continue,
                         };
@@ -853,7 +858,7 @@ impl<'a> ParserEngine<'a> {
         // Inspect the choice's compiled statement plan for `<dfdl:discriminator>` and `<dfdl:assert>`.
         // Statements are evaluated after the choice terminator and trailing skip so the stream cursor
         // and infoset reflect the complete choice term.
-        let stmt_plan = self.schema.statement_plan(term.id);
+        let stmt_plan = self.core.schema.statement_plan(term.id);
         let has_expr_disc = stmt_plan.is_some_and(|sp| sp.has_expr_discriminator);
         let has_asserts = stmt_plan.is_some_and(|sp| sp.has_pattern_asserts || sp.has_expr_asserts);
         if choice_res.is_ok() {

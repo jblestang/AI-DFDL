@@ -105,7 +105,7 @@ impl<'a> UnparserEngine<'a> {
     /// Serializes nil representation content according to `dfdl:nilKind` using
     /// lowered SIR `SemanticTerm` metadata and optional `PhysicalCodecPlan`.
     ///
-    /// Inspects `term.nil_plan(self.schema)` (defaulting to
+    /// Inspects `term.nil_plan(self.core.schema)` (defaulting to
     /// `NilKind::LiteralValue` when absent) and emits the physical content for
     /// `LiteralCharacter`, `LogicalValue`, or `LiteralValue` without writing
     /// surrounding delimiters or length prefixes.
@@ -229,7 +229,7 @@ impl<'a> UnparserEngine<'a> {
                                 } else {
                                     simple_type_opt.and_then(|st| {
                                         dfdl_kernel::shared::coercion::implicit_binary_nil_bytes_term(
-                                            st, term, self.schema,
+                                            st, term, self.core.schema,
                                         )
                                         .map(|b| b.saturating_mul(8))
                                     })
@@ -241,7 +241,7 @@ impl<'a> UnparserEngine<'a> {
                     explicit_len,
                     simple_type_opt,
                     term,
-                    self.schema,
+                    self.core.schema,
                     &eff_enc,
                     nil_val,
                     eff_len_kind,
@@ -297,7 +297,7 @@ impl<'a> UnparserEngine<'a> {
                     rep_simple_type,
                     wire_plan,
                     ..
-                }) = self.schema.codec_plan(term.id)
+                }) = self.core.schema.codec_plan(term.id)
                 {
                     let rep_st = rep_simple_type.unwrap_or(st);
                     let has_rep_values = term.facets().is_some_and(|f| !f.rep_values.is_empty());
@@ -319,7 +319,7 @@ impl<'a> UnparserEngine<'a> {
                         false,
                     );
                 }
-                let eff_plan = self.schema.codec_plan(term.id);
+                let eff_plan = self.core.schema.codec_plan(term.id);
                 self.unparse_simple_payload_with_plan(eff_plan, typed_val, term, Some(st), false)
             }
             CompiledNilSpec::LiteralValue(alts) => {
@@ -580,7 +580,7 @@ impl<'a> UnparserEngine<'a> {
                         dfdl_kernel::shared::coercion::implicit_binary_nil_bytes_term(
                             st,
                             term,
-                            self.schema,
+                            self.core.schema,
                         )
                     }),
                     0,
@@ -699,15 +699,15 @@ impl<'a> UnparserEngine<'a> {
                     // Simple text element with `padChar`: resolve type-appropriate pad char,
                     // encode it under `eff_enc` (respecting `encodingErrorPolicy`), and apply
                     // DFDL justification (`Left`/`Right`/`Center`) via `build_justified_bytes`.
-                    let pad_ch_str = element::pad_char_for_value(self.schema, term, dummy_val);
+                    let pad_ch_str = element::pad_char_for_value(self.core.schema, term, dummy_val);
                     let enc_err_policy = term.framing.encoding_error_policy_error;
                     let pad_bytes = element::encode_pad_bytes_for_unparse(
                         pad_ch_str,
                         &eff_enc,
                         enc_err_policy,
                     )?;
-                    let tf_opt = term.text_format(self.schema);
-                    let cal_opt = term.calendar_plan(self.schema);
+                    let tf_opt = term.text_format(self.core.schema);
+                    let cal_opt = term.calendar_plan(self.core.schema);
                     // Build justified byte slice honoring `textTrimKind="head"` vs trailing padding,
                     // then emit the combined padded payload in a single write.
                     let padded = self.build_justified_bytes(

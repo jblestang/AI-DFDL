@@ -326,20 +326,25 @@ impl<'a> ParserEngine<'a> {
         let hir = CompiledSchema::new_for_test(
             dfdl_sir::types::NodeId(0),
             alloc::vec![term_ir],
-            self.schema.instantiate_variable_map(),
+            self.core.schema.instantiate_variable_map(),
         );
         let mut compiled = dfdl_hir::SemanticLowerer::lower_for_test(&hir);
-        compiled.set_tunables_for_test(self.schema.tunables());
+        compiled.set_tunables_for_test(self.core.schema.tunables());
         let sch = alloc::boxed::Box::leak(alloc::boxed::Box::new(compiled));
         // Swap `self.schema` for the duration of the call and restore before returning.
-        let prev_schema = core::mem::replace(&mut self.schema, sch);
+        let prev_schema = core::mem::replace(&mut self.core.schema, sch);
         let sterm = self
+            .core
             .schema
             .semantic_term(dfdl_sir::types::NodeId(0))
             .unwrap();
-        let plan = self.schema.codec_plan(dfdl_sir::types::NodeId(0)).unwrap();
+        let plan = self
+            .core
+            .schema
+            .codec_plan(dfdl_sir::types::NodeId(0))
+            .unwrap();
         let res = self.parse_binary_value_with_plan(plan, simple_type, sterm, dynamic_len);
-        self.schema = prev_schema;
+        self.core.schema = prev_schema;
         res
     }
 
@@ -397,17 +402,22 @@ impl<'a> ParserEngine<'a> {
         let hir = CompiledSchema::new_for_test(
             dfdl_sir::types::NodeId(0),
             alloc::vec![term_ir],
-            self.schema.instantiate_variable_map(),
+            self.core.schema.instantiate_variable_map(),
         );
         let mut compiled = dfdl_hir::SemanticLowerer::lower_for_test(&hir);
-        compiled.set_tunables_for_test(self.schema.tunables());
+        compiled.set_tunables_for_test(self.core.schema.tunables());
         let sch = alloc::boxed::Box::leak(alloc::boxed::Box::new(compiled));
-        let prev_schema = core::mem::replace(&mut self.schema, sch);
+        let prev_schema = core::mem::replace(&mut self.core.schema, sch);
         let sterm = self
+            .core
             .schema
             .semantic_term(dfdl_sir::types::NodeId(0))
             .unwrap();
-        let plan = self.schema.codec_plan(dfdl_sir::types::NodeId(0)).unwrap();
+        let plan = self
+            .core
+            .schema
+            .codec_plan(dfdl_sir::types::NodeId(0))
+            .unwrap();
         let res = self.parse_text_value_with_plan(
             plan,
             simple_type,
@@ -417,7 +427,7 @@ impl<'a> ParserEngine<'a> {
             elem_name,
         );
         // Restore original schema unconditionally before propagating result.
-        self.schema = prev_schema;
+        self.core.schema = prev_schema;
         res
     }
 
@@ -547,13 +557,14 @@ impl<'a> ParserEngine<'a> {
         let hir = CompiledSchema::new_for_test(
             dfdl_sir::types::NodeId(0),
             alloc::vec![term_ir],
-            self.schema.instantiate_variable_map(),
+            self.core.schema.instantiate_variable_map(),
         );
         let mut compiled = dfdl_hir::SemanticLowerer::lower_for_test(&hir);
-        compiled.set_tunables_for_test(self.schema.tunables());
+        compiled.set_tunables_for_test(self.core.schema.tunables());
         let sch = alloc::boxed::Box::leak(alloc::boxed::Box::new(compiled));
-        let prev_schema = core::mem::replace(&mut self.schema, sch);
+        let prev_schema = core::mem::replace(&mut self.core.schema, sch);
         let sterm = self
+            .core
             .schema
             .semantic_term(dfdl_sir::types::NodeId(0))
             .unwrap();
@@ -564,7 +575,7 @@ impl<'a> ParserEngine<'a> {
             props.representation,
         );
         // Restore original schema before returning length result.
-        self.schema = prev_schema;
+        self.core.schema = prev_schema;
         res
     }
 
@@ -623,17 +634,22 @@ impl<'a> ParserEngine<'a> {
         let hir = CompiledSchema::new_for_test(
             dfdl_sir::types::NodeId(0),
             alloc::vec![term_ir],
-            self.schema.instantiate_variable_map(),
+            self.core.schema.instantiate_variable_map(),
         );
         let mut compiled = dfdl_hir::SemanticLowerer::lower_for_test(&hir);
-        compiled.set_tunables_for_test(self.schema.tunables());
+        compiled.set_tunables_for_test(self.core.schema.tunables());
         let sch = alloc::boxed::Box::leak(alloc::boxed::Box::new(compiled));
-        let prev_schema = core::mem::replace(&mut self.schema, sch);
+        let prev_schema = core::mem::replace(&mut self.core.schema, sch);
         let sterm = self
+            .core
             .schema
             .semantic_term(dfdl_sir::types::NodeId(0))
             .unwrap();
-        let plan = self.schema.codec_plan(dfdl_sir::types::NodeId(0)).unwrap();
+        let plan = self
+            .core
+            .schema
+            .codec_plan(dfdl_sir::types::NodeId(0))
+            .unwrap();
         let res = self.parse_simple_value_with_resolved_plan(
             plan,
             sterm,
@@ -642,7 +658,7 @@ impl<'a> ParserEngine<'a> {
             builder,
         );
         // Restore original schema unconditionally before returning `(value, content_start)`.
-        self.schema = prev_schema;
+        self.core.schema = prev_schema;
         res
     }
 }

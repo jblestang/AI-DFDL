@@ -1772,7 +1772,7 @@ fn test_wave_pu35_domain6_unparser() {
         );
         // Enable `ValidationMode::Limited` so minOccurs violations surface as `Validation`.
         let mut eng = UnparserEngine::new(&sch, &mut bw);
-        eng.validation_mode = ValidationMode::Limited;
+        eng.core.validation_mode = ValidationMode::Limited;
         // Act & Assert: `unparse_document` fails with `DFDLErrorKind::Validation`
         // and reports the exact `0 < minOccurs 1` diagnostic.
         let err = eng.unparse_document(&doc).unwrap_err();

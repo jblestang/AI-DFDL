@@ -2154,7 +2154,7 @@ impl<'a> ParserEngine<'a> {
     /// `delimiter` lead directly to EOF or a distinct non-empty/`%ES;` enclosing delimiter.
     ///
     /// Always restores `self.reader` to entry position before returning. Enforces
-    /// `self.limits.max_backtrack_bytes` as a fatal `ImplementationLimit` error (`AUD-H03`) and
+    /// `self.core.limits.max_backtrack_bytes` as a fatal `ImplementationLimit` error (`AUD-H03`) and
     /// propagates any fatal `DFDLError` from `match_literal_delimiter` rather than swallowing it
     /// as `false`.
     pub(crate) fn peek_separators_to_group_end(
@@ -2169,7 +2169,7 @@ impl<'a> ParserEngine<'a> {
         // Save entry position and enforce `max_backtrack_bytes` (`AUD-H03`).
         let cp = self.reader.checkpoint();
         let start_bit = self.reader.position().0;
-        let max_bits = self.limits.max_backtrack_bytes.saturating_mul(8);
+        let max_bits = self.core.limits.max_backtrack_bytes.saturating_mul(8);
         let mut count: usize = 0;
         while !self.reader.is_eof() {
             if self.reader.position().0.saturating_sub(start_bit) > max_bits {

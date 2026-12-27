@@ -108,11 +108,12 @@ impl<'a> ParserEngine<'a> {
         let origin = dfdl_sir::semantic::ExprOrigin::DynamicProperty(prop_name);
         // Resolve precompiled runtime expression AST or surface deferred lowering-time SDE (`SIR-01`).
         if let Some(ast) = self
+            .core
             .schema
             .resolve_term_expr(term.id, origin)?
             .and_then(|e| e.ast.as_ref())
         {
-            let ns = self.schema.term_origin_namespaces(term.id, origin);
+            let ns = self.core.schema.term_origin_namespaces(term.id, origin);
             let val = self.evaluate_ast_at(ast, builder, None, Some(ns))?;
             // Validate DFDL character entities and property-specific constraints at runtime
             // because dynamic expressions bypass static schema-compile literal validation.

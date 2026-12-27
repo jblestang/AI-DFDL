@@ -171,8 +171,8 @@ pub(super) struct OrderedMemberCtx<'m> {
 ///
 /// # Invariants
 ///
-/// - `prev_idx` and `prev_arr` must be restored into `self.current_occurs_index` and
-///   `self.in_array_context` immediately after each occurrence finishes, suspends, or fails.
+/// - `prev_idx` and `prev_arr` must be restored into `self.core.current_occurs_index` and
+///   `self.core.in_array_context` immediately after each occurrence finishes, suspends, or fails.
 /// - `occurs_idx` is `Some(idx + 1)` whenever `slice_info.is_array` is `true`, and `None` for
 ///   scalar elements so `dfdl:occursIndex()` falls back to the enclosing array if any.
 pub(super) struct ChildOccCtx<'c> {
@@ -195,10 +195,10 @@ pub(super) struct ChildOccCtx<'c> {
     /// `true` when static analysis indicates this member (or a descendant) can suspend on an OVC
     /// forward reference.
     pub(super) can_suspend: bool,
-    /// Saved `self.current_occurs_index` from before entering this occurrence's scope, restored on
+    /// Saved `self.core.current_occurs_index` from before entering this occurrence's scope, restored on
     /// completion or error.
     pub(super) prev_idx: usize,
-    /// Saved `self.in_array_context` from before entering this occurrence's scope, restored on
+    /// Saved `self.core.in_array_context` from before entering this occurrence's scope, restored on
     /// completion or error.
     pub(super) prev_arr: bool,
 }
@@ -299,7 +299,7 @@ impl<'a> UnparserEngine<'a> {
             let m_idx = start_m_idx.saturating_add(rel_idx);
             let member_id = member_plan.member_id;
             let member_plan = Some(member_plan);
-            let occ_plan = self.schema.occurrence_plan(member_id);
+            let occ_plan = self.core.schema.occurrence_plan(member_id);
             // When suppression is disabled (`Never`), treat every member as having subsequent
             // output so trailing suppression checks never fire.
             let has_subsequent_output = if needs_trailing_check {
@@ -463,7 +463,7 @@ impl<'a> UnparserEngine<'a> {
         let mut known_bit_order = self.writer.bit_order();
         for member in &seq.members {
             let mid = member.member_id;
-            let Some(mterm) = self.schema.semantic_term(mid) else {
+            let Some(mterm) = self.core.schema.semantic_term(mid) else {
                 break;
             };
             // Stop simulating once a complex element, group, or non-explicit length is encountered.
@@ -575,7 +575,7 @@ impl<'a> UnparserEngine<'a> {
         parent_elem: &InfosetElement,
     ) -> DFDLResult<()> {
         // Attempt the fused Phase B fixed-binary fast path before paying delimiter-scope setup.
-        if !self.fused_telemetry.force_general_exec && seq.fixed_binary.is_some() {
+        if !self.core.fused_telemetry.force_general_exec && seq.fixed_binary.is_some() {
             // Fixed-binary plans are always unseparated (`sep_opt: None`) and snapshot the enclosing
             // sequence's `occursIndex` state for API uniformity.
             let seq_args = SequenceUnparseArgs {
@@ -584,8 +584,8 @@ impl<'a> UnparserEngine<'a> {
                 parent_elem,
                 sep_opt: None,
                 sep_pos: seq.separator_position,
-                seq_occurs_index: self.current_occurs_index,
-                seq_in_array_context: self.in_array_context,
+                seq_occurs_index: self.core.current_occurs_index,
+                seq_in_array_context: self.core.in_array_context,
                 sep_is_evaluated: false,
             };
             let mut total_element_count: usize = 0;
@@ -612,6 +612,7 @@ impl<'a> UnparserEngine<'a> {
             let sep_opt = match term.framing.separator {
                 // Static separator: borrow directly from `StaticDelimiter` table if non-empty.
                 DelimiterKind::Static(sd_id) => self
+                    .core
                     .schema
                     .static_delim(sd_id)
                     .map(|sd| sd.raw.as_ref())
@@ -634,8 +635,8 @@ impl<'a> UnparserEngine<'a> {
                 parent_elem,
                 sep_opt,
                 sep_pos,
-                seq_occurs_index: self.current_occurs_index,
-                seq_in_array_context: self.in_array_context,
+                seq_occurs_index: self.core.current_occurs_index,
+                seq_in_array_context: self.core.in_array_context,
                 // Raw `sep_opt` has not been evaluated yet; `unparse_sequence_members` evaluates it.
                 sep_is_evaluated: false,
             };

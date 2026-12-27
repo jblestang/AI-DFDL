@@ -77,6 +77,7 @@ impl<'a> UnparserEngine<'a> {
             DelimiterKind::Static(sd_id) => {
                 // Static separator: borrow raw text from compiled schema table; empty means none.
                 let sep = self
+                    .core
                     .schema
                     .static_delim(sd_id)
                     .map(|sd| sd.raw.as_ref())
@@ -85,7 +86,7 @@ impl<'a> UnparserEngine<'a> {
             }
             DelimiterKind::Dynamic => {
                 // Resolve precompiled SIR AST or surface deferred lowering-time SDE (`SIR-01`).
-                match self.schema.resolve_term_expr(
+                match self.core.schema.resolve_term_expr(
                     ctx.term.id,
                     dfdl_sir::semantic::ExprOrigin::DynamicProperty("separator"),
                 )? {
@@ -110,7 +111,7 @@ impl<'a> UnparserEngine<'a> {
     ///
     /// # Scoping Invariant
     ///
-    /// `self.current_occurs_index` and `self.in_array_context` are switched to `ctx.seq_occurs_index`
+    /// `self.core.current_occurs_index` and `self.core.in_array_context` are switched to `ctx.seq_occurs_index`
     /// and `ctx.seq_in_array_context` before `try_make_expr_context_opt` so relative XPath context
     /// and `dfdl:occursIndex()` reflect the sequence itself rather than any inner member array, and
     /// are unconditionally restored before evaluating the `match eval_res` arms.
@@ -149,18 +150,18 @@ impl<'a> UnparserEngine<'a> {
         'a: 's,
     {
         // Switch temporarily into the enclosing sequence's own `dfdl:occursIndex()` scope.
-        let prev_idx = self.current_occurs_index;
-        let prev_arr = self.in_array_context;
-        self.current_occurs_index = ctx.seq_occurs_index;
-        self.in_array_context = ctx.seq_in_array_context;
+        let prev_idx = self.core.current_occurs_index;
+        let prev_arr = self.core.in_array_context;
+        self.core.current_occurs_index = ctx.seq_occurs_index;
+        self.core.in_array_context = ctx.seq_in_array_context;
         // Request full current infoset path only when the compiled AST accesses relative paths.
         let eval_res = {
             let mut expr_ctx = self.try_make_expr_context_opt(ast.needs_full_current_path())?;
             dfdl_expression::eval_expr(ast, &mut expr_ctx)
         };
         // Always restore the prior array context before inspecting or propagating `eval_res`.
-        self.current_occurs_index = prev_idx;
-        self.in_array_context = prev_arr;
+        self.core.current_occurs_index = prev_idx;
+        self.core.in_array_context = prev_arr;
         match eval_res {
             Ok(val) => {
                 // Coerce scalar result to string before validating entity escapes (e.g., `%NL;`).
@@ -264,14 +265,14 @@ impl<'a> UnparserEngine<'a> {
                     out_segments,
                 );
                 // Restore enclosing array context regardless of whether tail capture succeeded.
-                self.current_occurs_index = ctx.prev_idx;
-                self.in_array_context = ctx.prev_arr;
+                self.core.current_occurs_index = ctx.prev_idx;
+                self.core.in_array_context = ctx.prev_arr;
                 susp_res?;
                 return Ok(true);
             }
             // Restore enclosing array context before propagating non-suspendable separator errors.
-            self.current_occurs_index = ctx.prev_idx;
-            self.in_array_context = ctx.prev_arr;
+            self.core.current_occurs_index = ctx.prev_idx;
+            self.core.in_array_context = ctx.prev_arr;
             return Err(err);
         }
         // Leading separator succeeded synchronously (or was skipped cleanly).
@@ -441,11 +442,11 @@ impl<'a> UnparserEngine<'a> {
             return Ok(false);
         }
         // Only represented elements with `occursCountKind="implicit"` and finite `maxOccurs` qualify.
-        let Some(m_term) = self.schema.semantic_term(member_id) else {
+        let Some(m_term) = self.core.schema.semantic_term(member_id) else {
             return Ok(false);
         };
         // Non-element groups and non-represented (`inputValueCalc`) elements never pad omitted slots.
-        if !m_term.is_element() || !self.schema.term_has_representation(member_id) {
+        if !m_term.is_element() || !self.core.schema.term_has_representation(member_id) {
             return Ok(false);
         }
         let Some(occ) = m_term.occurrence() else {
@@ -580,13 +581,13 @@ impl<'a> UnparserEngine<'a> {
 
     /// Writes a sequence separator inside the sequence's own `dfdl:occursIndex()` context (`P1-43`).
     ///
-    /// Temporarily switches `self.current_occurs_index` and `self.in_array_context` to
+    /// Temporarily switches `self.core.current_occurs_index` and `self.core.in_array_context` to
     /// `seq_args.seq_occurs_index` / `seq_args.seq_in_array_context` before calling
     /// `write_delimiter_with_mta`, then restores the caller's values.
     ///
     /// # Scoping (`P1-43`)
     ///
-    /// Preserves and restores `self.current_occurs_index` and `self.in_array_context` around
+    /// Preserves and restores `self.core.current_occurs_index` and `self.core.in_array_context` around
     /// `write_delimiter_with_mta` so dynamic delimiter expressions inside an array sequence see
     /// the sequence's own occurrence context rather than the current child element's index.
     ///
@@ -614,10 +615,10 @@ impl<'a> UnparserEngine<'a> {
         sep: &str,
     ) -> DFDLResult<()> {
         // Temporarily switch into the sequence's own `occursIndex` scope (`P1-43`).
-        let prev_idx = self.current_occurs_index;
-        let prev_arr = self.in_array_context;
-        self.current_occurs_index = seq_args.seq_occurs_index;
-        self.in_array_context = seq_args.seq_in_array_context;
+        let prev_idx = self.core.current_occurs_index;
+        let prev_arr = self.core.in_array_context;
+        self.core.current_occurs_index = seq_args.seq_occurs_index;
+        self.core.in_array_context = seq_args.seq_in_array_context;
         let res = if !seq_args.sep_is_evaluated
             && seq_args.term.framing.separator == DelimiterKind::Dynamic
         {
@@ -627,8 +628,8 @@ impl<'a> UnparserEngine<'a> {
             self.write_delimiter_with_mta(sep, seq_args.term, seq_args.sep_is_evaluated)
         };
         // Always restore the member's `occursIndex` scope before returning.
-        self.current_occurs_index = prev_idx;
-        self.in_array_context = prev_arr;
+        self.core.current_occurs_index = prev_idx;
+        self.core.in_array_context = prev_arr;
         res
     }
 }

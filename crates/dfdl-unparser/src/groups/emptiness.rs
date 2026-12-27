@@ -154,7 +154,7 @@ impl<'a> UnparserEngine<'a> {
     ///
     /// # Edge Cases
     ///
-    /// - If `term_id` is unknown in `self.schema`, returns `cursor` unchanged.
+    /// - If `term_id` is unknown in `self.core.schema`, returns `cursor` unchanged.
     /// - If `term_id` is hidden (`is_hidden == true`), returns `cursor` unchanged because hidden
     ///   terms are omitted from the infoset.
     /// - Cyclic group references terminate immediately via an internal `visited` stack.
@@ -212,7 +212,7 @@ impl<'a> UnparserEngine<'a> {
             return cursor;
         }
         // Unknown term IDs consume zero children.
-        let Some(term) = self.schema.semantic_term(term_id) else {
+        let Some(term) = self.core.schema.semantic_term(term_id) else {
             return cursor;
         };
         // Hidden elements, sequences, choices, and group refs never appear in the infoset (`AUD-16`).
@@ -262,7 +262,8 @@ impl<'a> UnparserEngine<'a> {
                     // Greedily consume any contiguous child whose QName matches any visible element member.
                     while let Some(InfosetNode::Element(ref elem)) = parent.children.get(c) {
                         let matched_any = seq.members.iter().any(|m| {
-                            self.schema
+                            self.core
+                                .schema
                                 .semantic_term(m.member_id)
                                 .is_some_and(|m_term| {
                                     // Only non-hidden element declarations can exist in the infoset.
@@ -287,6 +288,7 @@ impl<'a> UnparserEngine<'a> {
                     // Ordered sequences advance the cursor sequentially through each member,
                     // passing `sibling_name_cap` from the compiled `SequenceMemberPlan` (`AUD-16`).
                     let member_plans = self
+                        .core
                         .schema
                         .sequence_plan(term_id)
                         .map(|sp| sp.members.as_slice())
@@ -308,6 +310,7 @@ impl<'a> UnparserEngine<'a> {
                 // Select the unparse branch matching the next child element QName, if present.
                 if let Some(InfosetNode::Element(ref elem)) = parent.children.get(cursor) {
                     if let Some(m) = self
+                        .core
                         .schema
                         .choice_plan(term_id)
                         .and_then(|cp| cp.select_unparse_branch(&elem.name))
@@ -386,19 +389,19 @@ impl<'a> UnparserEngine<'a> {
         elem: &InfosetElement,
         occurs_index: Option<usize>,
     ) -> DFDLResult<()> {
-        let Some(term) = self.schema.semantic_term(member_id) else {
+        let Some(term) = self.core.schema.semantic_term(member_id) else {
             // Unknown term IDs have no statements or facets to execute.
             return Ok(());
         };
         // Save enclosing namespace and term context so early errors or normal return restore them.
         let prev_ns = self.current_namespaces;
-        let prev_term_id = self.current_term_id;
+        let prev_term_id = self.core.current_term_id;
         // Override active namespace bindings only when the term defines its own non-empty scope.
-        let term_ns = self.schema.term_namespaces(member_id);
+        let term_ns = self.core.schema.term_namespaces(member_id);
         if !term_ns.is_empty() {
             self.current_namespaces = term_ns;
         }
-        self.current_term_id = Some(member_id);
+        self.core.current_term_id = Some(member_id);
         // Activate `dfdl:newVariableInstance` scope unless suppressed during stop-value probing.
         let has_nvi =
             !self.suppress_stop_value_side_effects && term.stmt_flags.has_new_variable_instances();
@@ -406,7 +409,7 @@ impl<'a> UnparserEngine<'a> {
             if let Err(e) = self.execute_new_variable_instances(term) {
                 // Restore enclosing namespace and term ID before propagating NVI failure.
                 self.current_namespaces = prev_ns;
-                self.current_term_id = prev_term_id;
+                self.core.current_term_id = prev_term_id;
                 return Err(e);
             }
         }
@@ -444,9 +447,9 @@ impl<'a> UnparserEngine<'a> {
                         crate::element::validate_unparse_value_sir(
                             val_ref.as_ref(),
                             st,
-                            self.schema,
+                            self.core.schema,
                             term,
-                            self.schema.max_hex_binary_length_in_bytes(),
+                            self.core.schema.max_hex_binary_length_in_bytes(),
                         )?;
                     }
                     // Validate XSD facets and `fixed` value constraints, honoring `xsi:nil`.
@@ -476,7 +479,7 @@ impl<'a> UnparserEngine<'a> {
             self.pop_new_variable_instances(term);
         }
         self.current_namespaces = prev_ns;
-        self.current_term_id = prev_term_id;
+        self.core.current_term_id = prev_term_id;
         res
     }
 
@@ -519,7 +522,7 @@ impl<'a> UnparserEngine<'a> {
         term_id: NodeId,
         max_count: Option<usize>,
     ) -> (usize, usize) {
-        let term = match self.schema.semantic_term(term_id) {
+        let term = match self.core.schema.semantic_term(term_id) {
             Some(t) => t,
             // Unknown schema term consumes zero children.
             None => return (self.child_cursor, self.child_cursor),
@@ -604,7 +607,7 @@ impl<'a> UnparserEngine<'a> {
             return false;
         }
         visited.push(term_id);
-        let Some(term) = self.schema.semantic_term(term_id) else {
+        let Some(term) = self.core.schema.semantic_term(term_id) else {
             // Conservatively treat unknown terms as non-empty so required separators are not dropped.
             return false;
         };
@@ -683,7 +686,7 @@ impl<'a> UnparserEngine<'a> {
         term_id: NodeId,
         start_cursor: usize,
     ) -> bool {
-        let term = match self.schema.semantic_term(term_id) {
+        let term = match self.core.schema.semantic_term(term_id) {
             Some(t) => t,
             None => return false,
         };
@@ -692,7 +695,7 @@ impl<'a> UnparserEngine<'a> {
             .analysis
             .local_effects
             .contains(EffectFlags::HAS_INPUT_VALUE_CALC)
-            || !self.schema.term_has_representation(term_id)
+            || !self.core.schema.term_has_representation(term_id)
         {
             return false;
         }
@@ -830,7 +833,7 @@ impl<'a> UnparserEngine<'a> {
             return false;
         }
         // Look up the term descriptor; unknown IDs conservatively produce no output and advance nothing.
-        let Some(m_term) = self.schema.semantic_term(member_id) else {
+        let Some(m_term) = self.core.schema.semantic_term(member_id) else {
             return false;
         };
         // Only `Never` preserves separators for optional empty elements; all other policies suppress them.
@@ -884,7 +887,7 @@ impl<'a> UnparserEngine<'a> {
                     .analysis
                     .local_effects
                     .contains(EffectFlags::HAS_INPUT_VALUE_CALC)
-                    || !self.schema.term_has_representation(member_id)
+                    || !self.core.schema.term_has_representation(member_id)
                 {
                     // Parse-only or zero-representation elements still consumed their infoset nodes
                     // above, but emit no wire output.
@@ -954,7 +957,7 @@ impl<'a> UnparserEngine<'a> {
                     .analysis
                     .local_effects
                     .contains(EffectFlags::HAS_INPUT_VALUE_CALC)
-                    || !self.schema.term_has_representation(member_id)
+                    || !self.core.schema.term_has_representation(member_id)
                 {
                     // Parse-only or zero-representation hidden terms emit no physical bits.
                     false
@@ -1000,6 +1003,7 @@ impl<'a> UnparserEngine<'a> {
                 // default-empty branch when no infoset child is available.
                 if let Some(InfosetNode::Element(ref elem)) = parent.children.get(*sim_cursor) {
                     if let Some(b_id) = self
+                        .core
                         .schema
                         .choice_plan(member_id)
                         .and_then(|cp| cp.select_unparse_branch(&elem.name))
@@ -1019,6 +1023,7 @@ impl<'a> UnparserEngine<'a> {
                         false
                     }
                 } else if let Some(b_id) = self
+                    .core
                     .schema
                     .choice_plan(member_id)
                     .and_then(|cp| cp.default_empty_branch)
@@ -1361,7 +1366,7 @@ impl<'a> UnparserEngine<'a> {
         if visited.contains(&group_id) {
             return false;
         }
-        let Some(term) = self.schema.semantic_term(group_id) else {
+        let Some(term) = self.core.schema.semantic_term(group_id) else {
             // Unknown terms cannot be proven empty.
             return false;
         };
@@ -1382,7 +1387,7 @@ impl<'a> UnparserEngine<'a> {
                         .analysis
                         .local_effects
                         .contains(EffectFlags::HAS_INPUT_VALUE_CALC)
-                    || !self.schema.term_has_representation(group_id);
+                    || !self.core.schema.term_has_representation(group_id);
                 if !term.framing.is_hidden {
                     let start = *cursor;
                     // Consume contiguous matching children up to `max_occurs`.
@@ -1442,16 +1447,19 @@ impl<'a> UnparserEngine<'a> {
                     let mut ok_u = true;
                     while let Some(InfosetNode::Element(ref c)) = parent.children.get(*cursor) {
                         let matched = seq.members.iter().enumerate().find(|&(_, m)| {
-                            self.schema.semantic_term(m.member_id).is_some_and(|mt| {
-                                !mt.framing.is_hidden
-                                    && mt.is_element()
-                                    && mt.name.local_name == c.name.local_name
-                                    && match (&mt.name.namespace, &c.name.namespace) {
-                                        (Some(m_ns), Some(c_ns)) => m_ns == c_ns,
-                                        (None, None) => true,
-                                        _ => false,
-                                    }
-                            })
+                            self.core
+                                .schema
+                                .semantic_term(m.member_id)
+                                .is_some_and(|mt| {
+                                    !mt.framing.is_hidden
+                                        && mt.is_element()
+                                        && mt.name.local_name == c.name.local_name
+                                        && match (&mt.name.namespace, &c.name.namespace) {
+                                            (Some(m_ns), Some(c_ns)) => m_ns == c_ns,
+                                            (None, None) => true,
+                                            _ => false,
+                                        }
+                                })
                         });
                         // Stop at the first child element not owned by this unordered sequence.
                         let Some((idx, matched_member)) = matched else {
@@ -1473,14 +1481,14 @@ impl<'a> UnparserEngine<'a> {
                     ok_u && seq.members.iter().enumerate().all(|(idx, m)| {
                         let mid = m.member_id;
                         let cnt = counts.get(idx).copied().unwrap_or(0);
-                        self.schema.semantic_term(mid).is_some_and(|mt| {
+                        self.core.schema.semantic_term(mid).is_some_and(|mt| {
                             if mt.is_element() {
                                 cnt >= mt.min_occurs()
                                     || mt
                                         .analysis
                                         .local_effects
                                         .contains(EffectFlags::HAS_INPUT_VALUE_CALC)
-                                    || !self.schema.term_has_representation(mid)
+                                    || !self.core.schema.term_has_representation(mid)
                             } else {
                                 // Non-element members inside unordered sequences impose no element count floor.
                                 true
@@ -1498,6 +1506,7 @@ impl<'a> UnparserEngine<'a> {
                 // Check the branch matching the next child, or whether a default-empty branch exists.
                 if let Some(InfosetNode::Element(ref c)) = parent.children.get(*cursor) {
                     if let Some(b_id) = self
+                        .core
                         .schema
                         .choice_plan(group_id)
                         .and_then(|cp| cp.select_unparse_branch(&c.name))
@@ -1511,7 +1520,8 @@ impl<'a> UnparserEngine<'a> {
                     }
                 } else {
                     // Empty choice with no child is empty only when `default_empty_branch` exists.
-                    self.schema
+                    self.core
+                        .schema
                         .choice_plan(group_id)
                         .is_some_and(|cp| cp.default_empty_branch.is_some())
                 }
@@ -1565,7 +1575,7 @@ impl<'a> UnparserEngine<'a> {
     /// - [DFDL 1.0 §13.15](https://daffodil.apache.org/docs/dfdl/#_Toc62570179) (Nil Representation)
     /// - [DFDL 1.0 §14.2.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570186) (Separator Suppression Policy)
     pub(crate) fn is_empty_infoset_element(&self, elem: &InfosetElement, term_id: NodeId) -> bool {
-        let Some(term) = self.schema.semantic_term(term_id) else {
+        let Some(term) = self.core.schema.semantic_term(term_id) else {
             // Conservatively treat unknown terms as non-empty so required separators are not dropped.
             return false;
         };
@@ -1589,7 +1599,7 @@ impl<'a> UnparserEngine<'a> {
         // Handle nil elements first: nil representation is empty only when delimiters, padding,
         // non-zero fixed/implicit nil lengths, and the nil value token itself are all empty.
         if elem.nil_attribute == Some(true) || elem.state.is_nil() {
-            let nil_plan = self.schema.term_nil_plan(term_id);
+            let nil_plan = self.core.schema.term_nil_plan(term_id);
             let nil_delim_policy = nil_plan.map_or(NilValueDelimiterPolicy::None, |np| {
                 np.nil_value_delimiter_policy
             });
@@ -1649,16 +1659,20 @@ impl<'a> UnparserEngine<'a> {
         // block, so they are excluded from this check.
         if !matches!(elem.state, ElementState::Absent)
             && term.simple_type() == Some(dfdl_core::infoset::DfdlSimpleType::String)
-            && self.schema.term_escape_scheme(term_id).is_some_and(|s| {
-                s.escape_kind == EscapeKind::EscapeBlock
-                    && s.generate_escape_block == GenerateEscapeBlock::Always
-                    && s.escape_block_start
-                        .as_deref()
-                        .is_some_and(|st| !st.is_empty())
-                    && s.escape_block_end
-                        .as_deref()
-                        .is_some_and(|en| !en.is_empty())
-            })
+            && self
+                .core
+                .schema
+                .term_escape_scheme(term_id)
+                .is_some_and(|s| {
+                    s.escape_kind == EscapeKind::EscapeBlock
+                        && s.generate_escape_block == GenerateEscapeBlock::Always
+                        && s.escape_block_start
+                            .as_deref()
+                            .is_some_and(|st| !st.is_empty())
+                        && s.escape_block_end
+                            .as_deref()
+                            .is_some_and(|en| !en.is_empty())
+                })
         {
             return false;
         }

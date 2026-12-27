@@ -174,7 +174,7 @@ impl<'a> ParserEngine<'a> {
             rep_simple_type,
             wire_plan,
             ..
-        }) = self.schema.codec_plan(term.id)
+        }) = self.core.schema.codec_plan(term.id)
         {
             self.parse_rep_type_logical_value(
                 term,
@@ -223,7 +223,7 @@ impl<'a> ParserEngine<'a> {
         // rather than a default/nil/absent trigger, so keep the raw empty value for stop matching.
         let stop_allows_es = state.check_stop_value
             && crate::element::stop_value_allows_es(
-                term.extended_framing(self.schema)
+                term.extended_framing(self.core.schema)
                     .and_then(|fe| fe.occurs_stop_value_plan.as_deref()),
             );
         // DFDL §13.15: `useNilForDefault="true"` turns empty representations of nillable elements
@@ -356,7 +356,8 @@ impl<'a> ParserEngine<'a> {
                     {
                         // Resolve static or SIR-evaluated terminator expression before probing
                         // the current cursor for an enclosing delimiter.
-                        let static_term = self.schema.static_delim_raw(term.framing.terminator);
+                        let static_term =
+                            self.core.schema.static_delim_raw(term.framing.terminator);
                         if let Ok(Some(term_str)) = self.eval_sir_string_prop_opt(
                             term,
                             "terminator",
@@ -385,7 +386,7 @@ impl<'a> ParserEngine<'a> {
                     }
                     // Attach schema QName context once to parse errors that lack it; fatal or
                     // already-annotated errors pass through unchanged.
-                    let qname = self.schema.format_element_qname(term, &term.name);
+                    let qname = self.core.schema.format_element_qname(term, &term.name);
                     let err = if e.kind == DFDLErrorKind::Parse && !e.has_schema_context() {
                         let msg =
                             alloc::format!("{} (Schema context: {})", e.message.as_str(), qname);
@@ -403,7 +404,7 @@ impl<'a> ParserEngine<'a> {
                 // DFDL §17: Run facet, `stringAsXml`, and `fixed` value checks without failing the
                 // parse itself; bounded error buffers record overflow via `validation_errors_dropped`.
                 // Note: `SimpleParsed::Nil` bypasses this block because nilled elements carry no value.
-                if self.validation_mode != ValidationMode::Off {
+                if self.core.validation_mode != ValidationMode::Off {
                     // Fetch precompiled validation flags for this element term.
                     let vplan = self.require_validation_plan(term.id)?;
                     let check_facets = vplan.has_facet_constraints || vplan.string_as_xml;
@@ -413,32 +414,32 @@ impl<'a> ParserEngine<'a> {
                         let byte_pos = self.reader.position().0 / 8;
                         if check_facets {
                             // Check XSD facets (pattern, min/max, length, enumeration) and `stringAsXml`.
-                            let dropped = self.schema.push_facet_validation_errors(
+                            let dropped = self.core.schema.push_facet_validation_errors(
                                 term,
                                 &value,
                                 &term.name,
                                 Some(byte_pos),
-                                &mut self.diagnostics.errors,
+                                &mut self.core.diagnostics.errors,
                             )?;
-                            self.diagnostics.errors_dropped =
-                                self.diagnostics.errors_dropped.saturating_add(dropped);
+                            self.core.diagnostics.errors_dropped =
+                                self.core.diagnostics.errors_dropped.saturating_add(dropped);
                         }
                         // Validate against `xs:fixed` using the logical `DfdlSimpleType` (`st`) so typed
                         // equality rules match DFDL schema semantics rather than raw string equality.
                         if check_fixed
-                            && !self.schema.push_fixed_value_validation_error(
+                            && !self.core.schema.push_fixed_value_validation_error(
                                 term,
                                 &value,
                                 st,
                                 &term.name,
                                 Some(byte_pos),
-                                &mut self.diagnostics.errors,
+                                &mut self.core.diagnostics.errors,
                             )
                         {
                             // Increment overflow counter when `validation_errors` could not accept
                             // the `fixed`-value mismatch error.
-                            self.diagnostics.errors_dropped =
-                                self.diagnostics.errors_dropped.saturating_add(1);
+                            self.core.diagnostics.errors_dropped =
+                                self.core.diagnostics.errors_dropped.saturating_add(1);
                         }
                     }
                 }

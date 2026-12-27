@@ -33,7 +33,7 @@
 //! - `counts.len() == eval_ctx.seq.members.len()`, indexed by schema member order.
 //! - Non-represented members (`HAS_INPUT_VALUE_CALC` or `!term_has_representation`) never emit
 //!   physical separators and never increment `total_element_count`.
-//! - `self.current_occurs_index` and `self.in_array_context` are always saved and restored around
+//! - `self.core.current_occurs_index` and `self.core.in_array_context` are always saved and restored around
 //!   every member unparse or suppressed side-effect call, including across suspension paths.
 //! - In an unordered sequence, `is_trailing` cannot be inferred from schema member position alone
 //!   because infoset elements arrive in arbitrary order and additional occurrences may still be
@@ -295,7 +295,7 @@ impl<'a> UnparserEngine<'a> {
             // of `unparse_unordered_sequence_members_with_counts` so lookahead stops at the exact
             // same outer-group boundary.
             let matched = seq.members.iter().enumerate().find(|&(_, m)| {
-                let Some(m_term) = self.schema.semantic_term(m.member_id) else {
+                let Some(m_term) = self.core.schema.semantic_term(m.member_id) else {
                     return false;
                 };
                 // Hidden groups/elements and non-element terms cannot match infoset children.
@@ -316,7 +316,7 @@ impl<'a> UnparserEngine<'a> {
                 break;
             };
             let m_id = matched_member.member_id;
-            let Some(m_term) = self.schema.semantic_term(m_id) else {
+            let Some(m_term) = self.core.schema.semantic_term(m_id) else {
                 continue;
             };
             // Record the simulated occurrence so Phase 2 knows whether minOccurs is already met.
@@ -336,7 +336,7 @@ impl<'a> UnparserEngine<'a> {
                 .analysis
                 .local_effects
                 .contains(EffectFlags::HAS_INPUT_VALUE_CALC)
-                || !self.schema.term_has_representation(m_id)
+                || !self.core.schema.term_has_representation(m_id)
             {
                 continue;
             }
@@ -371,7 +371,7 @@ impl<'a> UnparserEngine<'a> {
         // Phase 2: Check whether any member still has missing required occurrences that can be synthesized.
         for (m_idx, member) in seq.members.iter().enumerate() {
             let m_id = member.member_id;
-            let Some(m_term) = self.schema.semantic_term(m_id) else {
+            let Some(m_term) = self.core.schema.semantic_term(m_id) else {
                 continue;
             };
             // Skip non-elements, `inputValueCalc` elements, and non-represented members because
@@ -381,7 +381,7 @@ impl<'a> UnparserEngine<'a> {
                     .analysis
                     .local_effects
                     .contains(EffectFlags::HAS_INPUT_VALUE_CALC)
-                || !self.schema.term_has_representation(m_id)
+                || !self.core.schema.term_has_representation(m_id)
             {
                 continue;
             }
@@ -468,7 +468,7 @@ impl<'a> UnparserEngine<'a> {
     /// non-suspendable element/separator failures, missing required non-synthesizable occurrences,
     /// or `maxOccurs` violations on non-`Expression`/`Parsed`/`StopValue` members. Validation
     /// failures under `Expression`, `Parsed`, or `StopValue` are recorded in
-    /// `self.validation_errors` instead when `self.validation_mode != ValidationMode::Off`.
+    /// `self.validation_errors` instead when `self.core.validation_mode != ValidationMode::Off`.
     ///
     /// # Normative References
     ///
@@ -543,7 +543,7 @@ impl<'a> UnparserEngine<'a> {
             {
                 // Match the next infoset element by QName against visible element members.
                 let matched = seq.members.iter().enumerate().find(|&(_, m)| {
-                    let Some(m_term) = self.schema.semantic_term(m.member_id) else {
+                    let Some(m_term) = self.core.schema.semantic_term(m.member_id) else {
                         return false;
                     };
                     // Hidden members are never populated from infoset children; non-elements are
@@ -566,7 +566,7 @@ impl<'a> UnparserEngine<'a> {
                     break;
                 };
                 let member_id = matched_member.member_id;
-                let member_term = self.schema.semantic_term(member_id);
+                let member_term = self.core.schema.semantic_term(member_id);
                 // Determine array cardinality and `minOccurs` to drive `dfdl:occursIndex()` and
                 // required-vs-optional separator suppression checks. Optional scalars (`maxOccurs=1`)
                 // are not considered arrays for `occursIndex()`.
@@ -590,11 +590,11 @@ impl<'a> UnparserEngine<'a> {
 
                 // Preserve enclosing `occursIndex()` / array-context state and bind the member's
                 // 1-based index when unparsing an array element; scalars preserve enclosing context.
-                let prev_idx = self.current_occurs_index;
-                let prev_arr = self.in_array_context;
+                let prev_idx = self.core.current_occurs_index;
+                let prev_arr = self.core.in_array_context;
                 let occ_idx = if is_array {
-                    self.current_occurs_index = new_count;
-                    self.in_array_context = true;
+                    self.core.current_occurs_index = new_count;
+                    self.core.in_array_context = true;
                     Some(new_count)
                 } else {
                     None
@@ -605,18 +605,18 @@ impl<'a> UnparserEngine<'a> {
                     m.analysis
                         .local_effects
                         .contains(EffectFlags::HAS_INPUT_VALUE_CALC)
-                        || !self.schema.term_has_representation(member_id)
+                        || !self.core.schema.term_has_representation(member_id)
                 });
                 if is_non_repr {
                     // Snapshot engine and writer state in case a nested expression suspends on OVC.
                     // `term_can_suspend_refined` gates whether an OVC error captures a tail vs fails.
-                    let can_susp_nr = self.schema.term_can_suspend_refined(member_id);
+                    let can_susp_nr = self.core.schema.term_can_suspend_refined(member_id);
                     let cp = self.checkpoint_for_suspension();
                     let r = self.unparse_element_with_index(member_id, child_elem, occ_idx);
                     // Always restore enclosing array context immediately after the unparse call,
                     // before inspecting `r` so neither error propagation nor suspension leaks state.
-                    self.current_occurs_index = prev_idx;
-                    self.in_array_context = prev_arr;
+                    self.core.current_occurs_index = prev_idx;
+                    self.core.in_array_context = prev_arr;
                     if let Err(err) = r {
                         if can_susp_nr && is_suspendable_ovc_error(&err) {
                             // Roll back writer/variable side effects (`sep_failed = false`) and capture
@@ -704,7 +704,7 @@ impl<'a> UnparserEngine<'a> {
                     .is_suppress();
                 // Capture pre-separator checkpoint before running side effects or writing separators.
                 // `pre_sep_cp` marks the exact bitstream position prior to any leading separator.
-                let can_suspend = self.schema.term_can_suspend_refined(member_id);
+                let can_suspend = self.core.schema.term_can_suspend_refined(member_id);
                 let cp = self.checkpoint_for_suspension();
                 let pre_sep_cp = cp.writer_cp;
                 if suppress_empty {
@@ -712,8 +712,8 @@ impl<'a> UnparserEngine<'a> {
                     let side_res =
                         self.run_suppressed_element_side_effects(member_id, child_elem, occ_idx);
                     // Restore enclosing array context regardless of outcome.
-                    self.current_occurs_index = prev_idx;
-                    self.in_array_context = prev_arr;
+                    self.core.current_occurs_index = prev_idx;
+                    self.core.in_array_context = prev_arr;
                     if let Err(err) = side_res {
                         if can_suspend && is_suspendable_ovc_error(&err) {
                             // Roll back side effects and suspend so replay re-evaluates the element's
@@ -779,8 +779,8 @@ impl<'a> UnparserEngine<'a> {
                                 // occurrence count so replay re-enters cleanly at this child's separator.
                                 // Failing to rewind `child_cursor` and `counts[idx]` would skip or double-count
                                 // this child when `run_child_loop` resumes from `parent_child_cursor`.
-                                self.current_occurs_index = prev_idx;
-                                self.in_array_context = prev_arr;
+                                self.core.current_occurs_index = prev_idx;
+                                self.core.in_array_context = prev_arr;
                                 self.child_cursor = self.child_cursor.saturating_sub(1);
                                 if let Some(c) = counts.get_mut(idx) {
                                     *c = new_count.saturating_sub(1);
@@ -823,8 +823,8 @@ impl<'a> UnparserEngine<'a> {
                                     .map(|()| true);
                             }
                             // Non-suspendable separator failure: restore array context and propagate error.
-                            self.current_occurs_index = prev_idx;
-                            self.in_array_context = prev_arr;
+                            self.core.current_occurs_index = prev_idx;
+                            self.core.in_array_context = prev_arr;
                             return Err(err);
                         }
                     }
@@ -836,8 +836,8 @@ impl<'a> UnparserEngine<'a> {
                 // Unparse the matched element occurrence with its 1-based array index (if array).
                 let elem_res = self.unparse_element_with_index(member_id, child_elem, occ_idx);
                 // Restore enclosing array context immediately after unparsing the child element.
-                self.current_occurs_index = prev_idx;
-                self.in_array_context = prev_arr;
+                self.core.current_occurs_index = prev_idx;
+                self.core.in_array_context = prev_arr;
                 if let Err(err) = elem_res {
                     if can_suspend && is_suspendable_ovc_error(&err) {
                         // Element suspended on an OVC forward reference: roll back to `cp` (preserving
@@ -1015,7 +1015,7 @@ impl<'a> UnparserEngine<'a> {
         let sep_is_dyn = state.sep_is_dyn;
         for (idx, member) in seq.members.iter().enumerate().skip(start_missing_m_idx) {
             let member_id = member.member_id;
-            let Some(m_term) = self.schema.semantic_term(member_id) else {
+            let Some(m_term) = self.core.schema.semantic_term(member_id) else {
                 continue;
             };
             // Skip non-element members and `inputValueCalc` elements (not unparsed via missing-occurrence synthesis).
@@ -1107,7 +1107,7 @@ impl<'a> UnparserEngine<'a> {
                     if let Some(state_opt) = synth_opt {
                         // Match Phase 1 array definition (`maxOccurs` unbounded or > 1).
                         let is_arr = max_occ.is_none() || max_occ.is_some_and(|m| m > 1);
-                        let can_suspend = self.schema.term_can_suspend_refined(member_id);
+                        let can_suspend = self.core.schema.term_can_suspend_refined(member_id);
                         // Emit each missing occurrence in 0-based slot `occ` (`[cnt..target_min)`).
                         for occ in cnt..target_min {
                             // Snapshot writer/variable state before optional leading separator and synthesis.
@@ -1149,8 +1149,8 @@ impl<'a> UnparserEngine<'a> {
                                 }
                             };
                             // Save enclosing `occursIndex()` state and compute 1-based array index if array.
-                            let prev_idx = self.current_occurs_index;
-                            let prev_arr = self.in_array_context;
+                            let prev_idx = self.core.current_occurs_index;
+                            let prev_arr = self.core.in_array_context;
                             let occ_idx = if is_arr {
                                 Some(occ.saturating_add(1))
                             } else {
@@ -1166,7 +1166,7 @@ impl<'a> UnparserEngine<'a> {
                                     .skip(idx.saturating_add(1))
                                     .any(|(j, next_member)| {
                                         let Some(nt) =
-                                            self.schema.semantic_term(next_member.member_id)
+                                            self.core.schema.semantic_term(next_member.member_id)
                                         else {
                                             return false;
                                         };
@@ -1291,13 +1291,13 @@ impl<'a> UnparserEngine<'a> {
                             // (leading static/dynamic separators in Phase 2 run under enclosing array context).
                             let writer_cp = self.writer.checkpoint();
                             if let Some(oi) = occ_idx {
-                                self.current_occurs_index = oi;
-                                self.in_array_context = true;
+                                self.core.current_occurs_index = oi;
+                                self.core.in_array_context = true;
                             }
                             let m_res = self.unparse_element_with_index(member_id, &dummy, occ_idx);
                             // Restore enclosing array context immediately after unparse completes or fails.
-                            self.current_occurs_index = prev_idx;
-                            self.in_array_context = prev_arr;
+                            self.core.current_occurs_index = prev_idx;
+                            self.core.in_array_context = prev_arr;
                             if let Err(err) = m_res {
                                 if can_suspend && is_suspendable_ovc_error(&err) {
                                     // Synthesized element suspended on OVC: roll back to `cp` and schedule
@@ -1435,14 +1435,14 @@ impl<'a> UnparserEngine<'a> {
                 // Note: `cnt` reflects observed infoset occurrences before synthesis; missing
                 // occurrences for `Implicit`/`Fixed` were already synthesized up to `target_min`.
                 if is_expr_ock {
-                    if self.validation_mode != dfdl_core::kernel::ValidationMode::Off {
+                    if self.core.validation_mode != dfdl_core::kernel::ValidationMode::Off {
                         // Record non-fatal validation error if fewer occurrences than `minOccurs` exist.
                         if cnt < m_term.min_occurs() {
                             let msg = alloc::format!(
                                 "Validation Error: element '{}' occurs {} times, less than minOccurs {}",
                                 m_term.name.local_name, cnt, m_term.min_occurs()
                             );
-                            self.diagnostics.push_error(DFDLError::validation(
+                            self.core.diagnostics.push_error(DFDLError::validation(
                                 dfdl_core::ValidationKind::MinOccurs,
                                 &msg,
                             ));
@@ -1454,7 +1454,7 @@ impl<'a> UnparserEngine<'a> {
                                     "Validation Error: element '{}' occurs {} times, exceeding maxOccurs {}",
                                     m_term.name.local_name, cnt, max
                                 );
-                                self.diagnostics.push_error(DFDLError::validation(
+                                self.core.diagnostics.push_error(DFDLError::validation(
                                     dfdl_core::ValidationKind::MinOccurs,
                                     &msg,
                                 ));
@@ -1476,7 +1476,7 @@ impl<'a> UnparserEngine<'a> {
                         ));
                     }
                 }
-            } else if self.validation_mode != dfdl_core::kernel::ValidationMode::Off {
+            } else if self.core.validation_mode != dfdl_core::kernel::ValidationMode::Off {
                 // For `OccursCountKind::Parsed` / `StopValue`, `minOccurs`/`maxOccurs` mismatches
                 // are non-fatal validation errors when validation is enabled (§16).
                 if cnt < m_term.min_occurs() {
@@ -1486,7 +1486,7 @@ impl<'a> UnparserEngine<'a> {
                         "Validation Error: element '{}' occurs {} times, less than minOccurs {}",
                         m_term.name.local_name, cnt, m_term.min_occurs()
                     );
-                    self.diagnostics.push_error(DFDLError::validation(
+                    self.core.diagnostics.push_error(DFDLError::validation(
                         dfdl_core::ValidationKind::MinOccurs,
                         &msg,
                     ));
@@ -1498,7 +1498,7 @@ impl<'a> UnparserEngine<'a> {
                             "Validation Error: element '{}' occurs {} times, exceeding maxOccurs {}",
                             m_term.name.local_name, cnt, max
                         );
-                        self.diagnostics.push_error(DFDLError::validation(
+                        self.core.diagnostics.push_error(DFDLError::validation(
                             dfdl_core::ValidationKind::MinOccurs,
                             &msg,
                         ));

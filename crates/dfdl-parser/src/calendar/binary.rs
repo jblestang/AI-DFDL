@@ -65,11 +65,324 @@ use dfdl_core::infoset::DfdlSimpleType;
 use dfdl_core::io::traits::ByteOrder;
 use dfdl_sir::semantic::{CalendarPlan, CompiledCalendarPattern, SemanticTerm};
 
+/// Immutable runtime options needed to decode a BCD binary calendar field without borrowing
+/// the full `ParserEngine` (used by both the general parser and fused fixed-binary sequence sink).
+#[derive(Clone, Copy)]
+pub(crate) struct BcdCalendarDecodeOpts<'a> {
+    pub(crate) cal: Option<&'a CalendarPlan>,
+    pub(crate) simple_type: DfdlSimpleType,
+    pub(crate) dynamic_overrides: &'a crate::DynamicPropOverrides,
+    pub(crate) reference_year: Option<i32>,
+    pub(crate) truncate_datetime_to_millis: bool,
+}
+
+/// Decodes a byte-aligned packed-BCD calendar slice into a typed [`DfdlValue`] using the same
+/// strict/lax policy, dynamic overrides, and millisecond-truncation rules as `parse_binary_calendar`.
+pub(crate) fn decode_bcd_calendar_bytes_with_opts(
+    bytes: &[u8],
+    opts: BcdCalendarDecodeOpts<'_>,
+) -> DFDLResult<dfdl_core::infoset::DfdlValue> {
+    use dfdl_core::infoset::{CalendarDate, CalendarDateTime, CalendarTime, DfdlValue};
+
+    let mut stack_digits = [0u8; 64];
+    let s = if bytes.len() <= 32 {
+        let digit_len = crate::ParserEngine::<'_>::decode_bcd_calendar_digits_stack(
+            bytes,
+            false,
+            opts.simple_type,
+            &mut stack_digits,
+        )?;
+        let digit_slice = core::str::from_utf8(stack_digits.get(..digit_len).unwrap_or(&[]))
+            .map_err(|_| {
+                DFDLError::parse_static(
+                    dfdl_core::ParseKind::InvalidPackedNibble,
+                    "Parse Error: Invalid ASCII BCD digit byte",
+                )
+            })?;
+        parse_calendar_from_digits_plan_with_opts(digit_slice, opts)?
+    } else {
+        let digits =
+            crate::ParserEngine::<'_>::decode_bcd_calendar_digits(bytes, false, opts.simple_type)?;
+        parse_calendar_from_digits_plan_with_opts(&digits, opts)?
+    };
+
+    match opts.simple_type {
+        DfdlSimpleType::DateTime => {
+            let dt_str = if opts.truncate_datetime_to_millis {
+                dfdl_core::infoset::iso_calendar::try_truncate_iso_datetime_to_millis(&s)?
+            } else {
+                s
+            };
+            Ok(DfdlValue::DateTime(CalendarDateTime::from(dt_str)))
+        }
+        DfdlSimpleType::Date => Ok(DfdlValue::Date(CalendarDate::from(s))),
+        _ => Ok(DfdlValue::Time(CalendarTime::from(s))),
+    }
+}
+
+/// Static core behind [`ParserEngine::parse_calendar_from_digits_plan`], shared with the fused
+/// fixed-binary sequence parser so `calendarCheckPolicy="lax"` and dynamic overrides match exactly.
+pub(crate) fn parse_calendar_from_digits_plan_with_opts(
+    digits: &str,
+    decode_opts: BcdCalendarDecodeOpts<'_>,
+) -> DFDLResult<String> {
+    let cal = decode_opts.cal;
+    let simple_type = decode_opts.simple_type;
+    // Extract pattern mode/string and determine the human-readable type label for error messages.
+    // When `cal` is `None`, the parser assumes `calendarPatternKind="implicit"` and no explicit pattern.
+    let pat_explicit = cal.is_some_and(|c| c.pattern_kind_explicit);
+    let pat_raw = cal.and_then(|c| c.pattern_raw.as_deref());
+    let type_name = match simple_type {
+        // Map each calendar simple type to its XSD QName string for diagnostics.
+        DfdlSimpleType::DateTime => "xs:dateTime",
+        DfdlSimpleType::Date => "xs:date",
+        DfdlSimpleType::Time => "xs:time",
+        // Defensive fallback should a non-calendar simple type ever reach this helper.
+        _ => "calendar",
+    };
+    // DFDL §13.11 requires `dfdl:calendarPattern` to be non-empty whenever `calendarPatternKind="explicit"`.
+    // Reject missing or empty patterns immediately before examining `digits` or fast paths.
+    if pat_explicit && pat_raw.is_none_or(str::is_empty) {
+        return Err(DFDLError::sde_static(
+            dfdl_core::SdeKind::InvalidCalendarConfig,
+            "Schema Definition Error: dfdl:calendarPattern must be specified when calendarPatternKind is 'explicit'",
+        ));
+    }
+    // Resolve binary representation, runtime-overridable timezone, and runtime-overridable locale.
+    let cal_rep = cal.map_or_else(Default::default, |c| c.binary_rep);
+    // Runtime `{ expr }` evaluations populate `dynamic_overrides`; fall back to static `CalendarPlan` values.
+    let eff_tz = decode_opts
+        .dynamic_overrides
+        .calendar_time_zone
+        .as_deref()
+        .or_else(|| cal.and_then(|c| c.time_zone.as_deref()));
+    // Only `packed` binary calendars inherit `dfdl:calendarTimeZone` as a default output zone.
+    let default_tz = if cal_rep == dfdl_sir::types::BinaryCalendarRep::Packed {
+        eff_tz
+    } else {
+        None
+    };
+    // Apply the same dynamic-override-first precedence to `dfdl:calendarLanguage`.
+    let calendar_language = decode_opts
+        .dynamic_overrides
+        .calendar_language
+        .as_deref()
+        .or_else(|| cal.and_then(|c| c.language.as_deref()));
+    // Validate non-English locale tags before entering any fast path so invalid schemas fail consistently.
+    // `"en"` is the built-in default locale and skips BCP-47 / POSIX syntax checking.
+    if let Some(lang) = calendar_language {
+        if lang != "en" {
+            super::validate_calendar_language_syntax(lang)?;
+        }
+    }
+
+    // Fast path for standard 6-digit UTC/unzoned `xs:time` (`HHmmss` or `hhmmss`) without pattern compilation.
+    // Requires: `Time` simple type, no default/non-UTC timezone to emit or convert, exact 6-digit input,
+    // and an implicit or standard 6-digit hour-minute-second pattern (repeating empty-explicit guard defensively).
+    if simple_type == DfdlSimpleType::Time
+        && default_tz.is_none()
+        && eff_tz.is_none_or(|tz| tz.is_empty() || tz == "UTC")
+        && digits.len() == 6
+        && matches!(pat_raw, None | Some("") | Some("HHmmss") | Some("hhmmss"))
+        && !(pat_explicit && pat_raw.is_none_or(str::is_empty))
+    {
+        // Verify every byte is an ASCII decimal digit and decode two-digit hour, minute, and second fields.
+        if let [h1, h2, m1, m2, s1, s2] = *digits.as_bytes() {
+            if h1.is_ascii_digit()
+                && h2.is_ascii_digit()
+                && m1.is_ascii_digit()
+                && m2.is_ascii_digit()
+                && s1.is_ascii_digit()
+                && s2.is_ascii_digit()
+            {
+                // Convert each ASCII digit pair to numeric `0..=99` without overflow.
+                // `hh` uses two-digit hour (`00..=23` or `01..=12`); `mm` and `ss` accept `00..=59`.
+                let hh = h1
+                    .saturating_sub(b'0')
+                    .saturating_mul(10)
+                    .saturating_add(h2.saturating_sub(b'0'));
+                let mm = m1
+                    .saturating_sub(b'0')
+                    .saturating_mul(10)
+                    .saturating_add(m2.saturating_sub(b'0'));
+                let ss = s1
+                    .saturating_sub(b'0')
+                    .saturating_mul(10)
+                    .saturating_add(s2.saturating_sub(b'0'));
+                // Enforce 1..=12 for 12-hour `hhmmss` vs. 0..=23 for 24-hour `HHmmss`; invalid values fall through.
+                let is_12h = pat_raw == Some("hhmmss");
+                let valid_hms = mm <= 59
+                    && ss <= 59
+                    && if is_12h {
+                        (1..=12).contains(&hh)
+                    } else {
+                        hh <= 23
+                    };
+                // Emit the formatted string immediately when valid; invalid fields fall through to general parsing.
+                if valid_hms {
+                    // In ISO/XSD 24-hour time without AM/PM marker, 12-hour `12` maps to `00` (midnight).
+                    let (out_h1, out_h2) = if is_12h && hh == 12 {
+                        (b'0', b'0')
+                    } else {
+                        (h1, h2)
+                    };
+                    // Emit canonical `HH:MM:SS` directly into an exact 8-byte buffer.
+                    let mut out = String::with_capacity(8);
+                    for &b in &[out_h1, out_h2, b':', m1, m2, b':', s1, s2] {
+                        out.push(b as char);
+                    }
+                    return Ok(out);
+                }
+            }
+        }
+    }
+
+    // Resolve the precompiled ICU calendar pattern from `CalendarPlan` (explicit or implicit).
+    // Zero runtime pattern recompilation occurs here (`SIR-06`); any lowering-time syntax,
+    // binary-token, or simple-type error is surfaced directly from `CalendarPlan::pattern_error`.
+    let (pattern, compiled_pat): (&str, &CompiledCalendarPattern) = if let Some(explicit_pat) =
+        pat_raw.filter(|p| !p.is_empty())
+    {
+        // Surface any deferred lowering-time validation error first (exact SdeKind/message).
+        if let Some(err) = cal.and_then(|c| c.pattern_error.as_deref()) {
+            return Err(err.to_dfdl_error());
+        }
+        let Some(c) = cal
+            .and_then(|c| c.compiled_pattern.as_ref())
+            .filter(|c| c.raw == explicit_pat)
+        else {
+            return Err(DFDLError::internal_invariant_static(
+                "Internal SIR invariant error: missing precompiled explicit CalendarPlan pattern",
+            ));
+        };
+        // Validate binary-token and simple-type rules if this plan was lowered without a
+        // concrete simple type (e.g., untyped synthetic test fixtures).
+        if !cal.is_some_and(|plan| plan.pattern_validated_for_type) {
+            if matches!(
+                cal_rep,
+                dfdl_sir::types::BinaryCalendarRep::Packed
+                    | dfdl_sir::types::BinaryCalendarRep::Bcd
+                    | dfdl_sir::types::BinaryCalendarRep::Ibm4690Packed
+            ) {
+                let rep_name = match cal_rep {
+                    dfdl_sir::types::BinaryCalendarRep::Packed => "packed",
+                    dfdl_sir::types::BinaryCalendarRep::Ibm4690Packed => "ibm4690Packed",
+                    _ => "bcd",
+                };
+                c.validate_binary_tokens(simple_type, rep_name)?;
+            }
+            c.validate_for_type(simple_type)?;
+        }
+        (explicit_pat, c)
+    } else {
+        // Implicit binary patterns per DFDL §13.13: precompiled on `CalendarPlan`.
+        let Some(c) = cal.and_then(|c| c.implicit_binary_pattern.as_ref()) else {
+            return Err(DFDLError::internal_invariant_static(
+                "Internal SIR invariant error: missing precompiled implicit binary CalendarPlan pattern",
+            ));
+        };
+        (c.raw.as_str(), c)
+    };
+    // Normalize decoded digit count against the pattern's expected decimal digit width (`0` disables normalization).
+    // Wide byte-aligned BCD/packed fields can contain extra leading zeroes, whereas compact integers may omit them.
+    let expected_digits = compiled_pat.binary_digit_count;
+    let mut padded;
+    let normalized: &str = if expected_digits > 0 && digits.len() < expected_digits {
+        // Left-pad short digit sequences (e.g., stripped leading zeroes) with ASCII `'0'`.
+        padded = String::with_capacity(expected_digits);
+        for _ in 0..expected_digits.saturating_sub(digits.len()) {
+            padded.push('0');
+        }
+        // Append the decoded digits after the zero prefix and borrow the stack-owned `String`.
+        padded.push_str(digits);
+        &padded
+    } else if expected_digits > 0 && digits.len() > expected_digits {
+        // Strip excess leading `'0'` padding from wider byte-aligned fields; keep non-zero excess to fail parsing.
+        let excess = digits.len().saturating_sub(expected_digits);
+        if digits
+            .get(..excess)
+            .is_some_and(|prefix| prefix.bytes().all(|b| b == b'0'))
+        {
+            // Slice past verified zero prefix; `unwrap_or(digits)` keeps indexing panic-free.
+            digits.get(excess..).unwrap_or(digits)
+        } else {
+            // Non-zero leading digits mean the wire value genuinely overflows the pattern width.
+            digits
+        }
+    } else {
+        // Exact match (or pattern has no fixed digit count): pass slice through unchanged.
+        digits
+    };
+    // Apache Daffodil TDML ground truth (SimpleTypes.tdml / TestFakeTDL.tdml):
+    // default calendarTimeZone is applied only for packed binary calendars, not bcd/ibm4690Packed.
+    let check_policy = cal.map_or_else(Default::default, |c| c.check_policy);
+    // Assemble parser options; binary digit representations never carry text padding (`TextTrimKind::None`).
+    // Fallback defaults match DFDL §13.11 (`days_in_first_week = 1`, `century_start = 53`, `observe_dst = true`).
+    let opts = CalendarParseOpts {
+        default_tz,
+        days_in_first_week: cal.map_or(1, |c| c.days_in_first_week),
+        century_start: cal.map_or(53, |c| c.century_start),
+        reference_year: decode_opts.reference_year,
+        calendar_language,
+        calendar_observe_dst: cal.is_none_or(|c| c.observe_dst),
+        trim_kind: dfdl_sir::types::TextTrimKind::None,
+        truncate_to_millis: decode_opts.truncate_datetime_to_millis,
+    };
+    // Validate `eff_tz` syntax and ensure non-empty zones resolve cleanly on a reference date (`2000-01-01`).
+    // Eager validation ensures bad `calendarTimeZone` properties fail even when the input/pattern carries no zone token.
+    if let Some(tz) = eff_tz {
+        super::validate_calendar_time_zone(tz)?;
+        // Skip zone-table lookup for empty/whitespace strings; otherwise verify Olson ID or offset resolves.
+        if !tz.trim().is_empty()
+            && super::parse::normalize_calendar_tz_for_date(
+                tz,
+                2000,
+                1,
+                1,
+                opts.calendar_observe_dst,
+                check_policy,
+            )
+            .is_none()
+        {
+            // Report unknown Olson IDs or out-of-range offsets as Schema Definition Errors.
+            return Err(DFDLError::sde(
+                dfdl_core::SdeKind::InvalidCalendarConfig,
+                &alloc::format!("Schema Definition Error: Invalid calendarTimeZone '{}'", tz),
+            ));
+        }
+    }
+    // Delegate to the compiled ICU calendar parser and surface a DFDL parse error on mismatch.
+    // `first_day_of_week` defaults to `Sunday` (per `CalendarFirstDayOfWeek::default`) when `cal` is `None`.
+    if let Some(parsed) = parse_calendar_with_compiled_opts(
+        normalized,
+        compiled_pat,
+        simple_type,
+        check_policy,
+        cal.map_or_else(Default::default, |c| c.first_day_of_week),
+        opts,
+    ) {
+        // Return the canonical XSD calendar value produced by the ICU pattern parser.
+        Ok(parsed)
+    } else {
+        // Quote original `digits` (not `normalized`) so diagnostics reflect the raw decoded input.
+        let msg = alloc::format!(
+            "Parse Error: Unable to parse {} from digits '{}' with pattern '{}'",
+            type_name,
+            digits,
+            pattern
+        );
+        Err(DFDLError::parse(
+            dfdl_core::ParseKind::PatternMismatch,
+            &msg,
+        ))
+    }
+}
+
 /// Binary calendar parsing entry points on `ParserEngine`.
 impl<'a> ParserEngine<'a> {
     /// Parses a binary digit-encoded calendar field (`packed`, `bcd`, or `ibm4690Packed`) using a SIR `SemanticTerm`.
     ///
-    /// Resolves the element's lowered `CalendarPlan` from `self.schema` and delegates to
+    /// Resolves the element's lowered `CalendarPlan` from `self.core.schema` and delegates to
     /// `Self::parse_calendar_from_digits_plan`. Separating schema lookup here allows unit tests
     /// and internal callers to supply synthetic `CalendarPlan` values directly without building a
     /// full SIR `SemanticTerm`.
@@ -100,310 +413,34 @@ impl<'a> ParserEngine<'a> {
         term: &SemanticTerm,
         simple_type: DfdlSimpleType,
     ) -> DFDLResult<String> {
-        // Look up the pre-lowered `CalendarPlan` on `self.schema`; `None` triggers implicit DFDL defaults.
-        self.parse_calendar_from_digits_plan(digits, term.calendar_plan(self.schema), simple_type)
+        // Look up the pre-lowered `CalendarPlan` on `self.core.schema`; `None` triggers implicit DFDL defaults.
+        self.parse_calendar_from_digits_plan(
+            digits,
+            term.calendar_plan(self.core.schema),
+            simple_type,
+        )
     }
 
     /// Parses an unpacked ASCII decimal digit string into a canonical XSD calendar value using a `CalendarPlan`.
     ///
-    /// Handles explicit vs. implicit `dfdl:calendarPattern` selection, `calendarLanguage` and
-    /// `calendarTimeZone` dynamic runtime overrides, a zero-allocation 6-digit `xs:time` fast path,
-    /// binary pattern token validation, digit-count zero-padding/trimming against
-    /// `CompiledCalendarPattern::binary_digit_count`, and general ICU calendar parsing.
-    ///
-    /// # Behavior & Edge Cases
-    ///
-    /// - **6-digit time fast path**: When `simple_type == Time`, no timezone offset applies, `digits`
-    ///   is 6 ASCII digits, and the pattern is empty, `"HHmmss"`, or `"hhmmss"`, hours/minutes/seconds
-    ///   are validated inline (`hhmmss` hour `12` maps to `00`). Out-of-range fields fall through to
-    ///   the general parser so `calendarCheckPolicy` and error formatting stay uniform.
-    /// - **Digit-width normalization**: If `compiled_pat.binary_digit_count` is non-zero and `digits`
-    ///   is shorter, leading `'0'`s are prepended. If `digits` is longer, excess leading `'0'` bytes
-    ///   are stripped (for example, byte-aligned BCD with a leading zero nibble), while non-zero excess
-    ///   digits are preserved so parsing fails rather than silently truncating data.
-    /// - **Timezone propagation vs. validation**: `eff_tz` is always syntax- and date-validated, but
-    ///   only `BinaryCalendarRep::Packed` passes it as `default_tz` to the formatter.
-    ///
-    /// # Arguments
-    ///
-    /// - `digits`: Unpacked ASCII decimal digit slice extracted from `packed`, `bcd`, or `ibm4690Packed` bytes.
-    /// - `cal`: Optional lowered `CalendarPlan` from the schema; `None` applies DFDL defaults (`implicit` pattern,
-    ///   century start `53`, `days_in_first_week = 1`, `observe_dst = true`).
-    /// - `simple_type`: Target XSD simple type (`DfdlSimpleType::Date`, `DfdlSimpleType::Time`, or
-    ///   `DfdlSimpleType::DateTime`).
-    ///
-    /// # Returns
-    ///
-    /// Canonical XML Schema lexical representation (`YYYY-MM-DD`, `HH:MM:SS`, or `YYYY-MM-DDTHH:MM:SS`,
-    /// with optional fractional seconds and timezone suffix when present).
-    ///
-    /// # Errors
-    ///
-    /// - `DFDLErrorKind::SchemaDefinition` when `calendarPatternKind="explicit"` lacks a non-empty pattern,
-    ///   when binary pattern tokens violate `packed`/`bcd`/`ibm4690Packed` rules, or when `calendarLanguage`
-    ///   or `calendarTimeZone` fails validation.
-    /// - `DFDLErrorKind::Parse` when `digits` fails to match the effective pattern or produces an invalid calendar date/time.
-    ///
-    /// # Normative References
-    ///
-    /// - [DFDL 1.0 §13.11](https://daffodil.apache.org/docs/dfdl/#_Toc62570173) (Calendar Properties)
-    /// - [DFDL 1.0 §13.11.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570174) (Calendar Pattern Syntax)
-    /// - [DFDL 1.0 §13.11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570175) (Calendar Pattern Characters)
-    /// - [DFDL 1.0 §13.13](https://daffodil.apache.org/docs/dfdl/#_Toc62570177) (Binary Calendar Representation)
-    /// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/) (Date and Time Datatypes)
+    /// Delegates to [`parse_calendar_from_digits_plan_with_opts`] with this engine's runtime
+    /// calendar overrides, reference year, and millisecond-truncation setting.
     pub(crate) fn parse_calendar_from_digits_plan(
         &self,
         digits: &str,
         cal: Option<&CalendarPlan>,
         simple_type: DfdlSimpleType,
     ) -> DFDLResult<String> {
-        // Extract pattern mode/string and determine the human-readable type label for error messages.
-        // When `cal` is `None`, the parser assumes `calendarPatternKind="implicit"` and no explicit pattern.
-        let pat_explicit = cal.is_some_and(|c| c.pattern_kind_explicit);
-        let pat_raw = cal.and_then(|c| c.pattern_raw.as_deref());
-        let type_name = match simple_type {
-            // Map each calendar simple type to its XSD QName string for diagnostics.
-            DfdlSimpleType::DateTime => "xs:dateTime",
-            DfdlSimpleType::Date => "xs:date",
-            DfdlSimpleType::Time => "xs:time",
-            // Defensive fallback should a non-calendar simple type ever reach this helper.
-            _ => "calendar",
-        };
-        // DFDL §13.11 requires `dfdl:calendarPattern` to be non-empty whenever `calendarPatternKind="explicit"`.
-        // Reject missing or empty patterns immediately before examining `digits` or fast paths.
-        if pat_explicit && pat_raw.is_none_or(str::is_empty) {
-            return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidCalendarConfig,
-                "Schema Definition Error: dfdl:calendarPattern must be specified when calendarPatternKind is 'explicit'",
-            ));
-        }
-        // Resolve binary representation, runtime-overridable timezone, and runtime-overridable locale.
-        let cal_rep = cal.map_or_else(Default::default, |c| c.binary_rep);
-        // Runtime `{ expr }` evaluations populate `dynamic_overrides`; fall back to static `CalendarPlan` values.
-        let eff_tz = self
-            .dynamic_overrides
-            .calendar_time_zone
-            .as_deref()
-            .or_else(|| cal.and_then(|c| c.time_zone.as_deref()));
-        // Only `packed` binary calendars inherit `dfdl:calendarTimeZone` as a default output zone.
-        let default_tz = if cal_rep == dfdl_sir::types::BinaryCalendarRep::Packed {
-            eff_tz
-        } else {
-            None
-        };
-        // Apply the same dynamic-override-first precedence to `dfdl:calendarLanguage`.
-        let calendar_language = self
-            .dynamic_overrides
-            .calendar_language
-            .as_deref()
-            .or_else(|| cal.and_then(|c| c.language.as_deref()));
-        // Validate non-English locale tags before entering any fast path so invalid schemas fail consistently.
-        // `"en"` is the built-in default locale and skips BCP-47 / POSIX syntax checking.
-        if let Some(lang) = calendar_language {
-            if lang != "en" {
-                super::validate_calendar_language_syntax(lang)?;
-            }
-        }
-
-        // Fast path for standard 6-digit UTC/unzoned `xs:time` (`HHmmss` or `hhmmss`) without pattern compilation.
-        // Requires: `Time` simple type, no default/non-UTC timezone to emit or convert, exact 6-digit input,
-        // and an implicit or standard 6-digit hour-minute-second pattern (repeating empty-explicit guard defensively).
-        if simple_type == DfdlSimpleType::Time
-            && default_tz.is_none()
-            && eff_tz.is_none_or(|tz| tz.is_empty() || tz == "UTC")
-            && digits.len() == 6
-            && matches!(pat_raw, None | Some("") | Some("HHmmss") | Some("hhmmss"))
-            && !(pat_explicit && pat_raw.is_none_or(str::is_empty))
-        {
-            // Verify every byte is an ASCII decimal digit and decode two-digit hour, minute, and second fields.
-            if let [h1, h2, m1, m2, s1, s2] = *digits.as_bytes() {
-                if h1.is_ascii_digit()
-                    && h2.is_ascii_digit()
-                    && m1.is_ascii_digit()
-                    && m2.is_ascii_digit()
-                    && s1.is_ascii_digit()
-                    && s2.is_ascii_digit()
-                {
-                    // Convert each ASCII digit pair to numeric `0..=99` without overflow.
-                    // `hh` uses two-digit hour (`00..=23` or `01..=12`); `mm` and `ss` accept `00..=59`.
-                    let hh = h1
-                        .saturating_sub(b'0')
-                        .saturating_mul(10)
-                        .saturating_add(h2.saturating_sub(b'0'));
-                    let mm = m1
-                        .saturating_sub(b'0')
-                        .saturating_mul(10)
-                        .saturating_add(m2.saturating_sub(b'0'));
-                    let ss = s1
-                        .saturating_sub(b'0')
-                        .saturating_mul(10)
-                        .saturating_add(s2.saturating_sub(b'0'));
-                    // Enforce 1..=12 for 12-hour `hhmmss` vs. 0..=23 for 24-hour `HHmmss`; invalid values fall through.
-                    let is_12h = pat_raw == Some("hhmmss");
-                    let valid_hms = mm <= 59
-                        && ss <= 59
-                        && if is_12h {
-                            (1..=12).contains(&hh)
-                        } else {
-                            hh <= 23
-                        };
-                    // Emit the formatted string immediately when valid; invalid fields fall through to general parsing.
-                    if valid_hms {
-                        // In ISO/XSD 24-hour time without AM/PM marker, 12-hour `12` maps to `00` (midnight).
-                        let (out_h1, out_h2) = if is_12h && hh == 12 {
-                            (b'0', b'0')
-                        } else {
-                            (h1, h2)
-                        };
-                        // Emit canonical `HH:MM:SS` directly into an exact 8-byte buffer.
-                        let mut out = String::with_capacity(8);
-                        for &b in &[out_h1, out_h2, b':', m1, m2, b':', s1, s2] {
-                            out.push(b as char);
-                        }
-                        return Ok(out);
-                    }
-                }
-            }
-        }
-
-        // Resolve the precompiled ICU calendar pattern from `CalendarPlan` (explicit or implicit).
-        // Zero runtime pattern recompilation occurs here (`SIR-06`); any lowering-time syntax,
-        // binary-token, or simple-type error is surfaced directly from `CalendarPlan::pattern_error`.
-        let (pattern, compiled_pat): (&str, &CompiledCalendarPattern) = if let Some(explicit_pat) =
-            pat_raw.filter(|p| !p.is_empty())
-        {
-            // Surface any deferred lowering-time validation error first (exact SdeKind/message).
-            if let Some(err) = cal.and_then(|c| c.pattern_error.as_deref()) {
-                return Err(err.to_dfdl_error());
-            }
-            let Some(c) = cal
-                .and_then(|c| c.compiled_pattern.as_ref())
-                .filter(|c| c.raw == explicit_pat)
-            else {
-                return Err(DFDLError::internal_invariant_static(
-                        "Internal SIR invariant error: missing precompiled explicit CalendarPlan pattern",
-                    ));
-            };
-            // Validate binary-token and simple-type rules if this plan was lowered without a
-            // concrete simple type (e.g., untyped synthetic test fixtures).
-            if !cal.is_some_and(|plan| plan.pattern_validated_for_type) {
-                if matches!(
-                    cal_rep,
-                    dfdl_sir::types::BinaryCalendarRep::Packed
-                        | dfdl_sir::types::BinaryCalendarRep::Bcd
-                        | dfdl_sir::types::BinaryCalendarRep::Ibm4690Packed
-                ) {
-                    let rep_name = match cal_rep {
-                        dfdl_sir::types::BinaryCalendarRep::Packed => "packed",
-                        dfdl_sir::types::BinaryCalendarRep::Ibm4690Packed => "ibm4690Packed",
-                        _ => "bcd",
-                    };
-                    c.validate_binary_tokens(simple_type, rep_name)?;
-                }
-                c.validate_for_type(simple_type)?;
-            }
-            (explicit_pat, c)
-        } else {
-            // Implicit binary patterns per DFDL §13.13: precompiled on `CalendarPlan`.
-            let Some(c) = cal.and_then(|c| c.implicit_binary_pattern.as_ref()) else {
-                return Err(DFDLError::internal_invariant_static(
-                        "Internal SIR invariant error: missing precompiled implicit binary CalendarPlan pattern",
-                    ));
-            };
-            (c.raw.as_str(), c)
-        };
-        // Normalize decoded digit count against the pattern's expected decimal digit width (`0` disables normalization).
-        // Wide byte-aligned BCD/packed fields can contain extra leading zeroes, whereas compact integers may omit them.
-        let expected_digits = compiled_pat.binary_digit_count;
-        let mut padded;
-        let normalized: &str = if expected_digits > 0 && digits.len() < expected_digits {
-            // Left-pad short digit sequences (e.g., stripped leading zeroes) with ASCII `'0'`.
-            padded = String::with_capacity(expected_digits);
-            for _ in 0..expected_digits.saturating_sub(digits.len()) {
-                padded.push('0');
-            }
-            // Append the decoded digits after the zero prefix and borrow the stack-owned `String`.
-            padded.push_str(digits);
-            &padded
-        } else if expected_digits > 0 && digits.len() > expected_digits {
-            // Strip excess leading `'0'` padding from wider byte-aligned fields; keep non-zero excess to fail parsing.
-            let excess = digits.len().saturating_sub(expected_digits);
-            if digits
-                .get(..excess)
-                .is_some_and(|prefix| prefix.bytes().all(|b| b == b'0'))
-            {
-                // Slice past verified zero prefix; `unwrap_or(digits)` keeps indexing panic-free.
-                digits.get(excess..).unwrap_or(digits)
-            } else {
-                // Non-zero leading digits mean the wire value genuinely overflows the pattern width.
-                digits
-            }
-        } else {
-            // Exact match (or pattern has no fixed digit count): pass slice through unchanged.
-            digits
-        };
-        // Apache Daffodil TDML ground truth (SimpleTypes.tdml / TestFakeTDL.tdml):
-        // default calendarTimeZone is applied only for packed binary calendars, not bcd/ibm4690Packed.
-        let check_policy = cal.map_or_else(Default::default, |c| c.check_policy);
-        // Assemble parser options; binary digit representations never carry text padding (`TextTrimKind::None`).
-        // Fallback defaults match DFDL §13.11 (`days_in_first_week = 1`, `century_start = 53`, `observe_dst = true`).
-        let opts = CalendarParseOpts {
-            default_tz,
-            days_in_first_week: cal.map_or(1, |c| c.days_in_first_week),
-            century_start: cal.map_or(53, |c| c.century_start),
-            reference_year: self.reference_year,
-            calendar_language,
-            calendar_observe_dst: cal.is_none_or(|c| c.observe_dst),
-            trim_kind: dfdl_sir::types::TextTrimKind::None,
-            truncate_to_millis: self.truncate_datetime_to_millis,
-        };
-        // Validate `eff_tz` syntax and ensure non-empty zones resolve cleanly on a reference date (`2000-01-01`).
-        // Eager validation ensures bad `calendarTimeZone` properties fail even when the input/pattern carries no zone token.
-        if let Some(tz) = eff_tz {
-            super::validate_calendar_time_zone(tz)?;
-            // Skip zone-table lookup for empty/whitespace strings; otherwise verify Olson ID or offset resolves.
-            if !tz.trim().is_empty()
-                && super::parse::normalize_calendar_tz_for_date(
-                    tz,
-                    2000,
-                    1,
-                    1,
-                    opts.calendar_observe_dst,
-                    check_policy,
-                )
-                .is_none()
-            {
-                // Report unknown Olson IDs or out-of-range offsets as Schema Definition Errors.
-                return Err(DFDLError::sde(
-                    dfdl_core::SdeKind::InvalidCalendarConfig,
-                    &alloc::format!("Schema Definition Error: Invalid calendarTimeZone '{}'", tz),
-                ));
-            }
-        }
-        // Delegate to the compiled ICU calendar parser and surface a DFDL parse error on mismatch.
-        // `first_day_of_week` defaults to `Sunday` (per `CalendarFirstDayOfWeek::default`) when `cal` is `None`.
-        if let Some(parsed) = parse_calendar_with_compiled_opts(
-            normalized,
-            compiled_pat,
-            simple_type,
-            check_policy,
-            cal.map_or_else(Default::default, |c| c.first_day_of_week),
-            opts,
-        ) {
-            // Return the canonical XSD calendar value produced by the ICU pattern parser.
-            Ok(parsed)
-        } else {
-            // Quote original `digits` (not `normalized`) so diagnostics reflect the raw decoded input.
-            let msg = alloc::format!(
-                "Parse Error: Unable to parse {} from digits '{}' with pattern '{}'",
-                type_name,
-                digits,
-                pattern
-            );
-            Err(DFDLError::parse(
-                dfdl_core::ParseKind::PatternMismatch,
-                &msg,
-            ))
-        }
+        parse_calendar_from_digits_plan_with_opts(
+            digits,
+            BcdCalendarDecodeOpts {
+                cal,
+                simple_type,
+                dynamic_overrides: &self.dynamic_overrides,
+                reference_year: self.reference_year,
+                truncate_datetime_to_millis: self.truncate_datetime_to_millis,
+            },
+        )
     }
 
     /// Parses a `binarySeconds` or `binaryMilliseconds` wire byte slice into a canonical XSD calendar string.

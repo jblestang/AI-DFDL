@@ -110,6 +110,7 @@ impl<'a> ParserEngine<'a> {
             // Phase 1: Resolve `dfdl:initiator` into `(Option<Cow<str>>, init_is_empty)`.
             // `init_is_empty` is `true` when the delimiter can only match empty (`%ES;` / whitespace).
             let (eval_init, init_is_empty) = match self
+                .core
                 .schema
                 .delimiter_static(term.framing.initiator)
             {
@@ -182,7 +183,7 @@ impl<'a> ParserEngine<'a> {
             }
 
             // Phase 2: Evaluate `dfdl:terminator` (if configured) and push onto enclosing scopes.
-            let static_term = self.schema.static_delim_raw(term.framing.terminator);
+            let static_term = self.core.schema.static_delim_raw(term.framing.terminator);
             let eval_term = if !term.framing.terminator.is_none() {
                 let evaluated = self
                     .evaluate_delim_sir_cow(term, "terminator", static_term, builder)?
@@ -230,7 +231,7 @@ impl<'a> ParserEngine<'a> {
             self.apply_term_trailing_skip(term)
         })();
         // Phase 5: Evaluate DFDL statements attached to the GroupRef term.
-        let stmt_plan = self.schema.statement_plan(term.id);
+        let stmt_plan = self.core.schema.statement_plan(term.id);
         let has_expr_disc = stmt_plan.is_some_and(|sp| sp.has_expr_discriminator);
         let has_asserts = stmt_plan.is_some_and(|sp| sp.has_pattern_asserts || sp.has_expr_asserts);
         if g_res.is_ok() {

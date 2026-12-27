@@ -160,43 +160,21 @@ impl<'a> ParserEngine<'a> {
         min_bits: usize,
         odd_nibble_pad: u8,
     ) -> DFDLResult<Vec<u8>> {
-        // Packed/BCD/IBM4690 formats encode digits/signs in 4-bit nibbles and require a minimum width
-        // (8 bits for packed decimal so at least one digit + sign nibble fits; 4 bits for BCD/IBM4690).
-        if bits < min_bits || !bits.is_multiple_of(4) {
-            return Err(DFDLError::parse(dfdl_core::ParseKind::InvalidPackedNibble,
-                &alloc::format!(
-                    "Parse Error: Prefix length ({} bits) must be at least {} bits and a multiple of 4 for packed binary formats",
-                    bits, min_bits
-                ),
-            ));
-        }
-        // Fail fast with standard insufficient-bits diagnostics before mutating the reader cursor.
-        if self.reader.available_bits() < bits {
-            return Err(self.reader.insufficient_bits_err(bits));
-        }
-        // Extract the high-nibble remainder (`0` or `4` bits) and the count of trailing whole bytes.
-        let rem8 = bits % 8;
-        let full_bytes = bits / 8;
-        // Allocate with fallible `try_push` so OOM never panics on adversarial prefix widths.
-        let mut bytes = Vec::new();
-        // If total width has an odd nibble (`bits % 8 == 4`), place `odd_nibble_pad` in the
-        // high nibble (bits 7..4) and the first stream nibble in the low nibble (bits 3..0).
-        if rem8 == 4 {
-            // Read the leading 4-bit nibble in the active reader bit order and mask both nibbles
-            // to `0x0F` so upper bits cannot bleed across nibbles.
-            let first_nibble = self.read_binary_bits(4)? as u8;
-            try_push(
-                &mut bytes,
-                ((odd_nibble_pad & 0x0F) << 4) | (first_nibble & 0x0F),
-            )?;
-        }
-        // Read the remaining whole bytes in big-endian stream order.
-        for _ in 0..full_bytes {
-            // Consume one octet at a time; `available_bits() >= bits` was already verified above.
-            let b = self.read_binary_bits(8)? as u8;
-            try_push(&mut bytes, b)?;
-        }
-        Ok(bytes)
+        let rep = if min_bits >= 8 {
+            dfdl_kernel::shared::nibble::NibbleRep::Packed
+        } else if odd_nibble_pad == 0x0F {
+            dfdl_kernel::shared::nibble::NibbleRep::Ibm4690Packed
+        } else {
+            dfdl_kernel::shared::nibble::NibbleRep::Bcd
+        };
+        rep.validate_nibble_bits(bits, dfdl_core::error::DFDLErrorKind::Parse)?;
+        rep.read_exact_nibble_bytes(
+            self.reader,
+            bits,
+            LengthUnits::Bits,
+            dfdl_core::error::DFDLErrorKind::Parse,
+            |rd, n| rd.read_bits(n),
+        )
     }
 
     /// Recursively parses a `dfdl:prefixLengthType` descriptor and returns its effective length.
@@ -661,7 +639,7 @@ impl<'a> ParserEngine<'a> {
         // Resolve `textNumberCheckPolicy`, decimal/grouping separators, and trim kind from `desc`
         // (falling back to enclosing term defaults / standard `"."` & `","` when unspecified).
         let check_policy = desc.effective_check_policy(
-            term.text_format(self.schema)
+            term.text_format(self.core.schema)
                 .map_or_else(Default::default, |tf| tf.text_number_check_policy),
         );
         let dec_sep = desc.effective_decimal_separator();
@@ -804,7 +782,7 @@ impl<'a> ParserEngine<'a> {
                 let v = dfdl_core::util::decode_packed_decimal_with_signs(
                     &bytes,
                     desc.binary_packed_sign_codes.as_deref().or_else(|| {
-                        term.binary_format(self.schema)
+                        term.binary_format(self.core.schema)
                             .and_then(|b| b.binary_packed_sign_codes.as_deref())
                     }),
                 )?;

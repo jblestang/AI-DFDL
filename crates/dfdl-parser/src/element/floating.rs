@@ -25,6 +25,25 @@ use dfdl_sir::types::{OccursCountKind, SeparatorPosition, SeparatorSuppressionPo
 use super::unordered::{collect_member_elem_names, UnorderedElemCtx, UnorderedSeqSepOpts};
 use super::SeparatorParseContext;
 
+/// Immutable sequence and separator context shared across [`ParserEngine::drain_floating_members`] calls.
+#[derive(Clone, Copy)]
+struct FloatingDrainCtx<'a> {
+    /// Enclosing ordered sequence term containing the floating members.
+    seq_term: &'a SemanticTerm,
+    /// Lowered sequence plan describing member flags and ordering.
+    seq: &'a SequencePlan,
+    /// Indices of represented floating element members in schema order.
+    floating_indices: &'a [usize],
+    /// Optional sequence separator literal/entity string.
+    sep_opt: Option<&'a str>,
+    /// Sequence `dfdl:separatorPosition`.
+    sep_pos: SeparatorPosition,
+    /// Sequence `dfdl:separatorSuppressionPolicy`.
+    sep_policy: SeparatorSuppressionPolicy,
+    /// Whether the enclosing sequence sets `dfdl:initiatedContent="yes"`.
+    initiated_content: bool,
+}
+
 impl<'a> ParserEngine<'a> {
     /// Parses an ordered `<xs:sequence>` containing at least one `dfdl:floating="yes"` element.
     ///
@@ -55,7 +74,7 @@ impl<'a> ParserEngine<'a> {
         let all_represented_floating = seq
             .members
             .iter()
-            .all(|m| !self.schema.term_has_representation(m.member_id) || m.is_floating);
+            .all(|m| !self.core.schema.term_has_representation(m.member_id) || m.is_floating);
         if all_represented_floating {
             return self.parse_unordered_sequence(seq_term, seq, builder, sep_opts);
         }
@@ -76,7 +95,7 @@ impl<'a> ParserEngine<'a> {
         let mut visited_names = Vec::new();
         for member in &seq.members {
             collect_member_elem_names(
-                self.schema,
+                self.core.schema,
                 member.member_id,
                 &mut visited_names,
                 &mut schema_names,
@@ -89,9 +108,21 @@ impl<'a> ParserEngine<'a> {
             .iter()
             .enumerate()
             .filter_map(|(idx, m)| {
-                (m.is_floating && self.schema.term_has_representation(m.member_id)).then_some(idx)
+                (m.is_floating && self.core.schema.term_has_representation(m.member_id))
+                    .then_some(idx)
             })
             .collect();
+
+        // Shared immutable context passed to each floating-member drain pass.
+        let drain_ctx = FloatingDrainCtx {
+            seq_term,
+            seq,
+            floating_indices: &floating_indices,
+            sep_opt,
+            sep_pos,
+            sep_policy,
+            initiated_content,
+        };
 
         // Save caller's sibling context so nested fixed members receive accurate delimiter cues.
         let prev_following_sibling = self.has_following_enclosing_sibling;
@@ -99,22 +130,11 @@ impl<'a> ParserEngine<'a> {
         // Parse each represented non-floating member strictly in schema order, draining any
         // intervening floating occurrences before it.
         for (idx, member) in seq.members.iter().enumerate() {
-            if member.is_floating || !self.schema.term_has_representation(member.member_id) {
+            if member.is_floating || !self.core.schema.term_has_representation(member.member_id) {
                 continue;
             }
-            self.drain_floating_members(
-                seq_term,
-                seq,
-                &floating_indices,
-                &mut counts,
-                &mut total_element_count,
-                builder,
-                sep_opt,
-                sep_pos,
-                sep_policy,
-                initiated_content,
-            )?;
-            let Some(member_term) = self.schema.semantic_term(member.member_id) else {
+            self.drain_floating_members(drain_ctx, &mut counts, &mut total_element_count, builder)?;
+            let Some(member_term) = self.core.schema.semantic_term(member.member_id) else {
                 return Err(DFDLError::sde_static(
                     dfdl_core::SdeKind::InvalidPropertyValue,
                     "Sequence member NodeId missing from compiled schema graph",
@@ -151,18 +171,7 @@ impl<'a> ParserEngine<'a> {
         self.has_following_enclosing_sibling = prev_following_sibling;
 
         // Drain any floating occurrences trailing after the last fixed member.
-        self.drain_floating_members(
-            seq_term,
-            seq,
-            &floating_indices,
-            &mut counts,
-            &mut total_element_count,
-            builder,
-            sep_opt,
-            sep_pos,
-            sep_policy,
-            initiated_content,
-        )?;
+        self.drain_floating_members(drain_ctx, &mut counts, &mut total_element_count, builder)?;
 
         // Under `trailingEmptyStrict`, reject unconsumed trailing separators before group end.
         if sep_policy == SeparatorSuppressionPolicy::TrailingEmptyStrict {
@@ -189,10 +198,10 @@ impl<'a> ParserEngine<'a> {
         // expressions see all parsed siblings (both fixed and floating).
         for (idx, member) in seq.members.iter().enumerate() {
             let member_id = member.member_id;
-            let Some(member_term) = self.schema.semantic_term(member_id) else {
+            let Some(member_term) = self.core.schema.semantic_term(member_id) else {
                 continue;
             };
-            if member_term.is_element() && !self.schema.term_has_representation(member_id) {
+            if member_term.is_element() && !self.core.schema.term_has_representation(member_id) {
                 let (occurrences_parsed, _) = self.parse_element_with_separators(
                     member_term,
                     builder,
@@ -220,7 +229,8 @@ impl<'a> ParserEngine<'a> {
             let Some(member) = seq.members.get(idx) else {
                 return true;
             };
-            self.schema
+            self.core
+                .schema
                 .semantic_term(member.member_id)
                 .is_none_or(|m_term| counts.get(idx).copied().unwrap_or(0) >= m_term.min_occurs())
         });
@@ -232,7 +242,7 @@ impl<'a> ParserEngine<'a> {
                 let Some(member) = seq.members.get(idx) else {
                     continue;
                 };
-                let Some(member_term) = self.schema.semantic_term(member.member_id) else {
+                let Some(member_term) = self.core.schema.semantic_term(member.member_id) else {
                     continue;
                 };
                 let cur_count = counts.get(idx).copied().unwrap_or(0);
@@ -263,7 +273,7 @@ impl<'a> ParserEngine<'a> {
             let Some(member) = seq.members.get(idx) else {
                 continue;
             };
-            let Some(member_term) = self.schema.semantic_term(member.member_id) else {
+            let Some(member_term) = self.core.schema.semantic_term(member.member_id) else {
                 continue;
             };
             let (SemanticTermKind::SimpleElement { occurrence, .. }
@@ -277,7 +287,7 @@ impl<'a> ParserEngine<'a> {
             if parsed_cnt < min_occurs {
                 let is_required_scalar = min_occurs == 1 && max_occurs == Some(1);
                 if !is_required_scalar && occurrence.occurs_count_kind == OccursCountKind::Parsed {
-                    if self.validation_mode != ValidationMode::Off {
+                    if self.core.validation_mode != ValidationMode::Off {
                         let display_name = if let Some(ref pfx) = member_term.name.prefix {
                             alloc::format!("{}:{}", pfx, member_term.name.local_name)
                         } else {
@@ -303,7 +313,7 @@ impl<'a> ParserEngine<'a> {
                     ));
                 }
             }
-            if self.validation_mode != ValidationMode::Off {
+            if self.core.validation_mode != ValidationMode::Off {
                 if let Some(max_occ) = max_occurs {
                     if parsed_cnt > max_occ {
                         let display_name = if let Some(ref pfx) = member_term.name.prefix {
@@ -335,20 +345,22 @@ impl<'a> ParserEngine<'a> {
 
     /// Greedily consumes zero or more floating element occurrences at the current bitstream
     /// position, restarting from the first floating member in schema order after each match.
-    #[allow(clippy::too_many_arguments)]
     fn drain_floating_members(
         &mut self,
-        seq_term: &SemanticTerm,
-        seq: &SequencePlan,
-        floating_indices: &[usize],
+        ctx: FloatingDrainCtx<'_>,
         counts: &mut [usize],
         total_element_count: &mut usize,
         builder: &mut InfosetBuilder,
-        sep_opt: Option<&str>,
-        sep_pos: SeparatorPosition,
-        sep_policy: SeparatorSuppressionPolicy,
-        initiated_content: bool,
     ) -> DFDLResult<()> {
+        let FloatingDrainCtx {
+            seq_term,
+            seq,
+            floating_indices,
+            sep_opt,
+            sep_pos,
+            sep_policy,
+            initiated_content,
+        } = ctx;
         loop {
             let at_eof = self.reader.is_eof();
             let mut matched_any = false;
@@ -356,7 +368,7 @@ impl<'a> ParserEngine<'a> {
                 let Some(member) = seq.members.get(idx) else {
                     continue;
                 };
-                let Some(member_term) = self.schema.semantic_term(member.member_id) else {
+                let Some(member_term) = self.core.schema.semantic_term(member.member_id) else {
                     continue;
                 };
                 let (SemanticTermKind::SimpleElement { occurrence, .. }
@@ -403,18 +415,20 @@ impl<'a> ParserEngine<'a> {
                         if self.should_suppress_zero_bit_occurrence(
                             member_term,
                             builder,
-                            &cp,
-                            treat_as_absent,
-                            discriminated,
-                            cur_count,
-                            min_occurs,
-                            sep_opt,
-                            sep_policy,
+                            super::unordered::ZeroBitSuppressionCtx {
+                                cp: &cp,
+                                treat_as_absent,
+                                discriminated,
+                                cur_count,
+                                min_occurs,
+                                sep_opt,
+                                sep_policy,
+                            },
                         ) {
                             self.rollback_state(builder, &cp)?;
                             continue;
                         }
-                        if let Some(bound) = self.schema.max_occurs_bounds() {
+                        if let Some(bound) = self.core.schema.max_occurs_bounds() {
                             if cur_count >= bound {
                                 let msg = alloc::format!(
                                     "Tunable Limit Exceeded Error: maxOccursBounds limit of {} exceeded for element '{}'",
@@ -427,12 +441,13 @@ impl<'a> ParserEngine<'a> {
                             }
                         }
                         if !self
+                            .core
                             .limits
                             .check_array_occurrences(cur_count.saturating_add(1))
                         {
                             let msg = alloc::format!(
                                 "Implementation Limit: max_array_occurrences limit of {} exceeded for element '{}'",
-                                self.limits.max_array_occurrences,
+                                self.core.limits.max_array_occurrences,
                                 member_term.name.local_name
                             );
                             return Err(DFDLError::limit(

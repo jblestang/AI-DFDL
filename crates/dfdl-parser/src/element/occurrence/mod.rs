@@ -155,7 +155,7 @@ impl<'a> ParserEngine<'a> {
     /// Evaluates a DFDL delimiter property (`initiator`, `terminator`, or `separator`) from Schema IR
     /// and validates runtime character-entity syntax when computed by an expression.
     ///
-    /// Checks `self.schema.term_expr_ast` for `ExprOrigin::DynamicProperty(prop_name)` first; when
+    /// Checks `self.core.schema.term_expr_ast` for `ExprOrigin::DynamicProperty(prop_name)` first; when
     /// present, evaluates the compiled AST in the term's XML namespace scope and validates the
     /// resulting string with `validate_dfdl_property_entities_evaluated`. Otherwise falls back to
     /// `static_raw`. Empty strings (whether static or dynamically evaluated) are normalized to `None`.
@@ -195,12 +195,13 @@ impl<'a> ParserEngine<'a> {
         // Dynamic delimiter expressions are keyed by `ExprOrigin::DynamicProperty(prop_name)` in SIR.
         let origin = dfdl_sir::semantic::ExprOrigin::DynamicProperty(prop_name);
         if let Some(ast) = self
+            .core
             .schema
             .resolve_term_expr(term.id, origin)?
             .and_then(|e| e.ast.as_ref())
         {
             // Bind the exact XML namespace prefix table captured at schema compile time for this origin.
-            let ns = self.schema.term_origin_namespaces(term.id, origin);
+            let ns = self.core.schema.term_origin_namespaces(term.id, origin);
             let evaluated = self.evaluate_ast_at(ast, builder, elem_name, Some(ns))?;
             // Validate DFDL entity escapes (e.g., `%NL;`, `%WSP*;`, `%%`) on runtime-evaluated values.
             dfdl_core::properties::entities::validate_dfdl_property_entities_evaluated(
@@ -313,8 +314,8 @@ impl<'a> ParserEngine<'a> {
     ) -> DFDLResult<()> {
         let OccurrenceFlags { apply_framing, .. } = flags;
         // Track the active term ID for `dfdl:property()` and error diagnostics; restored on exit.
-        let prev_term_id = self.current_term_id;
-        self.current_term_id = Some(term.id);
+        let prev_term_id = self.core.current_term_id;
+        self.core.current_term_id = Some(term.id);
         // Reset out-flag defensively so callers never observe a stale `true` on early failure.
         *treat_as_absent_out = false;
         // Skip delimiter encoding/case snapshot overhead for purely binary unframed elements unless
@@ -331,7 +332,7 @@ impl<'a> ParserEngine<'a> {
         // Isolate dynamic `byteOrder`/`encoding` overrides to this occurrence frame.
         let prev_overrides = core::mem::take(&mut self.dynamic_overrides);
         let (saved_delim_enc, saved_delim_case) = if needs_delim_setup {
-            let term_enc = self.schema.encoding(term.framing.encoding_id);
+            let term_enc = self.core.schema.encoding(term.framing.encoding_id);
             // Update `delim_encoding` whenever the term's static encoding differs or dynamic
             // encoding resolution may mutate it later in the inner phase.
             let enc = if self.delim_scope.encoding != *term_enc || term.framing.has_dynamic_encoding
@@ -421,7 +422,7 @@ impl<'a> ParserEngine<'a> {
             self.delim_scope.ignore_case = case;
         }
         self.dynamic_overrides = prev_overrides;
-        self.current_term_id = prev_term_id;
+        self.core.current_term_id = prev_term_id;
         res
     }
 
@@ -494,7 +495,7 @@ impl<'a> ParserEngine<'a> {
         // Pre-evaluate a simple element's terminator before checking the initiator so EVDP='terminator'
         // can look ahead for the element's own terminator when the initiator is omitted.
         let simple_term = if state.is_simple_elem && !term.framing.terminator.is_none() {
-            let static_term = self.schema.static_delim_raw(term.framing.terminator);
+            let static_term = self.core.schema.static_delim_raw(term.framing.terminator);
             if let Some(evaluated) = self.evaluate_delim_sir_at(
                 term,
                 "terminator",
@@ -514,7 +515,7 @@ impl<'a> ParserEngine<'a> {
             // Use precomputed static delimiter flags when available; otherwise evaluate dynamically
             // and classify `%ES;` / empty-matching tokens at runtime.
             let (init, init_is_empty, init_can_match_empty) =
-                if let Some(sd) = self.schema.delimiter_static(term.framing.initiator) {
+                if let Some(sd) = self.core.schema.delimiter_static(term.framing.initiator) {
                     (
                         alloc::borrow::Cow::Borrowed(sd.raw.as_ref()),
                         sd.is_empty,
@@ -738,7 +739,7 @@ impl<'a> ParserEngine<'a> {
                                     EmptyValueDelimiterPolicy::None
                                         | EmptyValueDelimiterPolicy::Initiator
                                 ))));
-                let static_term = self.schema.static_delim_raw(term.framing.terminator);
+                let static_term = self.core.schema.static_delim_raw(term.framing.terminator);
                 if !skip_term {
                     if let Some(term_str) = self.evaluate_delim_sir_at(
                         term,
@@ -924,6 +925,7 @@ impl<'a> ParserEngine<'a> {
                 }
                 DelimiterKind::Static(sd_id)
                     if self
+                        .core
                         .schema
                         .static_delim(sd_id)
                         .is_some_and(|sd| sd.is_whitespace_only) =>
@@ -942,7 +944,7 @@ impl<'a> ParserEngine<'a> {
             // Nillable elements in initiated content must require the initiator on nil occurrences too.
             if term.is_nillable()
                 && matches!(
-                    term.nil_plan(self.schema)
+                    term.nil_plan(self.core.schema)
                         .map(|n| n.nil_value_delimiter_policy),
                     Some(NilValueDelimiterPolicy::None | NilValueDelimiterPolicy::Terminator)
                 )

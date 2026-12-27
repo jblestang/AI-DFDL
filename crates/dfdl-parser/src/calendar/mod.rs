@@ -27,7 +27,7 @@
 extern crate alloc;
 
 /// Binary calendar decoding (`packed`, `bcd`, `binarySeconds`, `binaryMilliseconds`).
-mod binary;
+pub(crate) mod binary;
 // Test-only calendar formatter module re-exported for round-trip unit tests.
 #[cfg(test)]
 pub(crate) use dfdl_kernel::shared::calendar::format;

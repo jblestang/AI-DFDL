@@ -109,8 +109,8 @@ use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::infoset::InfosetBuilder;
 use dfdl_sir::semantic::{DelimiterKind, SemanticTerm, SemanticTermKind, SequencePlan};
 use dfdl_sir::types::{
-    AlignmentKind, LengthUnits, NodeId, OccursCountKind, SeparatorPosition,
-    SeparatorSuppressionPolicy, SequenceKind,
+    AlignmentKind, NodeId, OccursCountKind, SeparatorPosition, SeparatorSuppressionPolicy,
+    SequenceKind,
 };
 
 /// Read-only separator state passed when parsing a non-element sequence member
@@ -210,7 +210,7 @@ impl<'a> ParserEngine<'a> {
         // Group-level discriminators and asserts observe the infoset built by the sequence body.
         let seq_res = self.parse_sequence_body(term, seq, builder, parent_initiated_content);
         // Fetch compiled statement flags (`dfdl:discriminator` / `dfdl:assert`) attached to this sequence.
-        let stmt_plan = self.schema.statement_plan(term.id);
+        let stmt_plan = self.core.schema.statement_plan(term.id);
         let has_expr_disc = stmt_plan.is_some_and(|sp| sp.has_expr_discriminator);
         let has_asserts = stmt_plan.is_some_and(|sp| sp.has_pattern_asserts || sp.has_expr_asserts);
         if seq_res.is_ok() {
@@ -306,7 +306,7 @@ impl<'a> ParserEngine<'a> {
         // Dispatch either to the Daffodil layer transform pipeline or direct bitstream member parsing.
         // Layers wrap/transform the underlying bitstream while keeping outer framing intact.
         let layer_opt = term
-            .extended_framing(self.schema)
+            .extended_framing(self.core.schema)
             .and_then(|fe| fe.layer.as_deref());
         let mut inner_seq_res = if let Some(layer_name) = layer_opt {
             self.parse_layered_sequence_body(term, seq, builder, layer_name, sep_opt)
@@ -389,7 +389,10 @@ impl<'a> ParserEngine<'a> {
         parent_initiated_content: bool,
     ) -> DFDLResult<()> {
         // Resolve static delimiter metadata first; fall back to runtime XPath evaluation if dynamic.
-        let (eval_init, init_is_empty) = match self.schema.delimiter_static(term.framing.initiator)
+        let (eval_init, init_is_empty) = match self
+            .core
+            .schema
+            .delimiter_static(term.framing.initiator)
         {
             Some(sd) => {
                 // Initiated content cannot discriminate branches with an empty-matching initiator.
@@ -510,7 +513,7 @@ impl<'a> ParserEngine<'a> {
     ) -> DFDLResult<SequenceDelimiterPair<'a>> {
         // Evaluate dfdl:separator; per DFDL §14.2.2 a defined separator must not be empty/whitespace-only
         // (literal space separators must be written using DFDL character entities such as `%SP;` or `%WSP;`).
-        let eval_sep = match self.schema.delimiter_static(term.framing.separator) {
+        let eval_sep = match self.core.schema.delimiter_static(term.framing.separator) {
             Some(sd) => {
                 // Static separator composed solely of DFDL whitespace list separators is illegal.
                 if sd.is_whitespace_only {
@@ -534,7 +537,7 @@ impl<'a> ParserEngine<'a> {
             }
         };
         // Evaluate dfdl:terminator; an empty terminator string means no terminating delimiter is active.
-        let eval_term = match self.schema.delimiter_static(term.framing.terminator) {
+        let eval_term = match self.core.schema.delimiter_static(term.framing.terminator) {
             Some(sd) => {
                 (!sd.raw.is_empty()).then_some(alloc::borrow::Cow::Borrowed(sd.raw.as_ref()))
             }
@@ -856,7 +859,7 @@ impl<'a> ParserEngine<'a> {
         for mp in &seq.members {
             let member_id = mp.member_id;
             // Resolve the child `SemanticTerm`; missing IDs indicate a compiler/SIR lowering bug.
-            let member_term = self.schema.semantic_term(member_id).ok_or_else(|| {
+            let member_term = self.core.schema.semantic_term(member_id).ok_or_else(|| {
                 DFDLError::sde_static(
                     dfdl_core::SdeKind::InvalidPropertyValue,
                     "Sequence member NodeId missing from compiled schema graph",
@@ -1388,7 +1391,7 @@ impl<'a> ParserEngine<'a> {
     /// # Eligibility Preconditions
     ///
     /// All of the following must hold before any bitstream or infoset mutation occurs:
-    /// - `self.force_general_exec` is `false`.
+    /// - `self.core.fused_telemetry.force_general_exec` is `false`.
     /// - The sequence's `SequencePlan` carries a compiled `FixedBinaryPlan` (`fb`).
     /// - The reader's active bit order equals `fb.bit_order`.
     /// - `self.alignment_bit_position()` is an exact multiple of `fb.required_alignment_bits`.
@@ -1437,501 +1440,214 @@ impl<'a> ParserEngine<'a> {
         term: &SemanticTerm,
         builder: &mut InfosetBuilder,
     ) -> DFDLResult<bool> {
-        // Shared low-level binary scalar decoders used by both aligned-slice and bit-level paths.
         use dfdl_core::infoset::DfdlValue;
         use dfdl_kernel::shared::binary_scalar::{
-            decode_aligned_int_slice, decode_aligned_raw_u64,
-            decode_bcd_layout_strict_with_reference_year, decode_binary_boolean_bits,
+            decode_aligned_int_slice, decode_bcd_layout_strict_with_reference_year,
             decode_binary_standard_int_bits, decode_fixed_ascii_bytes_trimmed,
-            effective_int_byte_order_parse, reorder_float32_bits_parse, reorder_float64_bits_parse,
         };
-        use dfdl_sir::semantic::FixedBinaryScalarCodec;
+        use dfdl_kernel::shared::fixed_binary::{
+            exec_fixed_binary_parse, FixedBinaryParseEmitter, FixedBinaryParseOptions,
+            FixedBinaryParseSink, FixedWireValue, ParseStepCtx, StepEmitError,
+        };
 
-        // Respect diagnostic/testing override forcing the general SIR execution path.
-        if self.force_general_exec {
-            self.fused_sequence_fallbacks = self.fused_sequence_fallbacks.saturating_add(1);
+        struct BuilderParseSink<'b, 'd> {
+            builder: &'b mut InfosetBuilder,
+            diag: &'d mut dfdl_kernel::shared::runtime::RuntimeDiagnostics,
+            is_hidden: bool,
+            dynamic_overrides: &'b crate::DynamicPropOverrides,
+            ref_year: Option<i32>,
+            truncate_datetime_to_millis: bool,
+        }
+
+        impl FixedBinaryParseEmitter for BuilderParseSink<'_, '_> {
+            fn emit(
+                &mut self,
+                ctx: ParseStepCtx<'_>,
+                val: FixedWireValue<'_>,
+            ) -> Result<(), StepEmitError> {
+                let value = match val {
+                    FixedWireValue::IntSlice {
+                        simple_type,
+                        byte_order,
+                        bytes,
+                    } => decode_aligned_int_slice(bytes, simple_type, byte_order).ok_or_else(
+                        || {
+                            StepEmitError::fatal(DFDLError::internal_invariant_static(
+                                "Fixed-binary aligned integer slice width mismatch",
+                            ))
+                        },
+                    )?,
+                    FixedWireValue::IntBits {
+                        simple_type,
+                        raw,
+                        bits,
+                        byte_order,
+                    } => decode_binary_standard_int_bits(raw, simple_type, bits, byte_order),
+                    FixedWireValue::Float(f) => DfdlValue::Float(f),
+                    FixedWireValue::Double(d) => DfdlValue::Double(d),
+                    FixedWireValue::Bool(b) => DfdlValue::Boolean(b),
+                    FixedWireValue::AsciiTrimmed {
+                        bytes,
+                        replace_invalid,
+                    } => decode_fixed_ascii_bytes_trimmed(
+                        bytes,
+                        replace_invalid,
+                        None,
+                        dfdl_sir::types::TextJustification::None,
+                    )
+                    .map(DfdlValue::String)
+                    .map_err(StepEmitError::decode)?,
+                    FixedWireValue::BcdCalendar {
+                        simple_type,
+                        calendar_id,
+                        bytes,
+                        strict_aligned,
+                    } => {
+                        if strict_aligned {
+                            let layout = ctx
+                                .schema
+                                .calendar(calendar_id)
+                                .and_then(|c| c.bcd_layout.as_ref())
+                                .ok_or_else(|| {
+                                    StepEmitError::fatal(DFDLError::internal_invariant_static(
+                                        "Fixed-binary BCD layout missing after precheck",
+                                    ))
+                                })?;
+                            decode_bcd_layout_strict_with_reference_year(
+                                layout,
+                                bytes,
+                                self.ref_year,
+                            )
+                            .map_err(StepEmitError::decode)?
+                        } else {
+                            // Full decoder preserves `calendarCheckPolicy="lax"` and dynamic overrides.
+                            crate::calendar::binary::decode_bcd_calendar_bytes_with_opts(
+                                bytes,
+                                crate::calendar::binary::BcdCalendarDecodeOpts {
+                                    cal: ctx.schema.calendar(calendar_id),
+                                    simple_type,
+                                    dynamic_overrides: self.dynamic_overrides,
+                                    reference_year: self.ref_year,
+                                    truncate_datetime_to_millis: self.truncate_datetime_to_millis,
+                                },
+                            )
+                            .map_err(StepEmitError::decode)?
+                        }
+                    }
+                };
+                if let Some(sterm) = ctx.step_term {
+                    let end_bit = ctx.start_bit.saturating_add(ctx.step.bits_per_occ);
+                    let dropped = ctx
+                        .schema
+                        .push_facet_validation_errors(
+                            sterm,
+                            &value,
+                            &ctx.step.name,
+                            Some(end_bit / 8),
+                            &mut self.diag.errors,
+                        )
+                        .map_err(StepEmitError::fatal)?;
+                    self.diag.errors_dropped = self.diag.errors_dropped.saturating_add(dropped);
+                    // Enforce `xs:element/@fixed` identically to general parsing (`AUD-02`).
+                    if let SemanticTermKind::SimpleElement { simple_type, .. } = sterm.kind {
+                        if !ctx.schema.push_fixed_value_validation_error(
+                            sterm,
+                            &value,
+                            simple_type,
+                            &ctx.step.name,
+                            Some(end_bit / 8),
+                            &mut self.diag.errors,
+                        ) {
+                            self.diag.errors_dropped = self.diag.errors_dropped.saturating_add(1);
+                        }
+                    }
+                }
+                self.builder
+                    .push_simple_value_with_location(
+                        ctx.step.name.clone(),
+                        value,
+                        self.is_hidden,
+                        Some((ctx.start_bit, ctx.step.bits_per_occ)),
+                    )
+                    .map_err(StepEmitError::fatal)
+            }
+        }
+
+        impl FixedBinaryParseEmitter for &mut BuilderParseSink<'_, '_> {
+            #[inline]
+            fn emit(
+                &mut self,
+                ctx: ParseStepCtx<'_>,
+                val: FixedWireValue<'_>,
+            ) -> Result<(), StepEmitError> {
+                (**self).emit(ctx, val)
+            }
+        }
+
+        impl FixedBinaryParseSink for BuilderParseSink<'_, '_> {
+            type Batch<'b>
+                = &'b mut Self
+            where
+                Self: 'b;
+
+            #[inline]
+            fn reserve_occurrences(&mut self, total_occurrences: usize) {
+                self.builder.reserve_current_children(total_occurrences);
+            }
+
+            #[inline]
+            fn try_begin_aligned_batch(
+                &mut self,
+                _total_occurrences: usize,
+            ) -> Option<Self::Batch<'_>> {
+                Some(self)
+            }
+        }
+
+        if self.core.fused_telemetry.force_general_exec {
+            self.core.fused_telemetry.record_fallback();
             return Ok(false);
         }
-        // Look up the precompiled Phase B fixed-binary plan on this sequence term.
-        // Sequences with separators, variable lengths, expressions, or nested groups have `None`.
         let Some(fb) = self
+            .core
             .schema
             .sequence_plan(term.id)
             .and_then(|sp| sp.fixed_binary.as_ref())
         else {
-            self.fused_sequence_fallbacks = self.fused_sequence_fallbacks.saturating_add(1);
+            self.core.fused_telemetry.record_fallback();
             return Ok(false);
         };
-        // Verify bit order, alignment modulus, and total remaining bits before mutating any state.
-        // If fewer than `fb.total_bits` remain, hand off so general parsing produces contextual EOF diagnostics.
-        if self.reader.bit_order() != fb.bit_order
-            || !self
-                .alignment_bit_position()
-                .is_multiple_of(fb.required_alignment_bits)
-            || self.reader.available_bits() < fb.total_bits
-        {
-            self.fused_sequence_fallbacks = self.fused_sequence_fallbacks.saturating_add(1);
-            return Ok(false);
-        }
-
-        // Only evaluate XSD facet checks when validation is enabled (`ValidationMode != Off`).
-        let validate = self.validation_mode != crate::ValidationMode::Off;
-        // Check eligibility for the zero-vtable contiguous byte-slice decoder:
-        // 1. Every step in the plan must start and end on a byte boundary (`all_byte_aligned`).
-        // 2. The reader cursor must currently be byte-aligned.
-        // 3. No runtime calendar overrides (language/timezone) can alter calendar parsing.
-        // 4. Any BCD calendar step must have a compiled `bcd_layout` and `Strict` check policy.
-        let can_use_aligned_slice = fb.all_byte_aligned
-            && self.reader.is_byte_aligned()
-            && self.dynamic_overrides.calendar_language.is_none()
-            && self.dynamic_overrides.calendar_time_zone.is_none()
-            && fb.steps.iter().all(|s| match s.codec {
-                FixedBinaryScalarCodec::BinaryBcdCalendar { calendar_id, .. } => {
-                    self.schema.calendar(calendar_id).is_some_and(|c| {
-                        // Non-strict or layout-less BCD calendars fall back to `parse_binary_calendar`.
-                        c.bcd_layout.is_some()
-                            && c.check_policy == dfdl_sir::types::CalendarCheckPolicy::Strict
-                    })
-                }
-                // Integers, IEEE floats, booleans, and fixed ASCII strings all support slice decoding.
-                _ => true,
-            });
-
-        // Fall back to the general path if any fixed-array step exceeds configured occurrence limits
-        // so identical `ImplementationLimit` diagnostics are raised on both paths.
-        let max_occ_bound = self.schema.max_occurs_bounds();
+        let has_calendar_overrides = self.dynamic_overrides.calendar_language.is_some()
+            || self.dynamic_overrides.calendar_time_zone.is_some();
+        // Preserve identical `ImplementationLimit` diagnostics on oversized fixed arrays.
+        let max_occ_bound = self.core.schema.max_occurs_bounds();
         if fb.steps.iter().any(|s| {
             let count = s.repeat_count as usize;
-            max_occ_bound.is_some_and(|b| count > b) || !self.limits.check_array_occurrences(count)
+            max_occ_bound.is_some_and(|b| count > b)
+                || !self.core.limits.check_array_occurrences(count)
         }) {
-            self.fused_sequence_fallbacks = self.fused_sequence_fallbacks.saturating_add(1);
+            self.core.fused_telemetry.record_fallback();
             return Ok(false);
         }
-
-        // Count successful entry into the fused fixed-binary path for telemetry/diagnostics.
-        self.fused_sequence_hits = self.fused_sequence_hits.saturating_add(1);
-        // Pre-reserve child vector capacity across all expanded step repeat counts (bounded at 256).
-        // `repeat_count` is 1 for scalars and `occursCount` for fixed arrays.
-        let total_occs = fb
-            .steps
-            .iter()
-            .map(|s| s.repeat_count as usize)
-            .fold(0usize, usize::saturating_add);
-        builder.reserve_current_children(total_occs.min(256));
-        // Propagate hidden-group visibility to every simple element pushed by the fused path.
-        let is_hidden = self.in_hidden_group;
-
-        // Zero-vtable slice fast path when byte-aligned and total wire bytes are contiguous in the reader buffer.
-        if can_use_aligned_slice {
-            // Safe integer division: `fb.all_byte_aligned` guarantees `fb.total_bits` is a multiple of 8.
-            let total_bytes = fb.total_bits / 8;
-            // Only enter the slice loop if `peek_bytes` yields the entire contiguous sequence payload;
-            // chunked/streaming readers returning fewer bytes fall through to the bit-level loop below.
-            if let Some(wire) = self
-                .reader
-                .peek_bytes(total_bytes)
-                .filter(|w| w.len() == total_bytes)
-            {
-                // Capture the starting bit offset before advancing through `wire`.
-                let base_bit = self.reader.position().0;
-                // Byte offset consumed within `wire`; advanced even on partial decode failure for accurate cursor sync.
-                let mut off: usize = 0;
-                // Deferred error captured inside `'aligned_steps` so `skip_bits(off * 8)` still commits
-                // consumed bytes before returning `Err`.
-                let mut slice_err: Option<DFDLError> = None;
-
-                'aligned_steps: for step in &fb.steps {
-                    // Byte width per occurrence; guaranteed exact by `fb.all_byte_aligned`.
-                    let occ_bytes = step.bits_per_occ / 8;
-                    // Resolve the `SemanticTerm` once per step when validation is enabled and facets exist.
-                    let step_term = if validate && step.has_facets {
-                        match self.schema.semantic_term(step.term_id) {
-                            Some(t) => Some(t),
-                            None => {
-                                // Missing compiled term violates SIR construction invariants.
-                                slice_err = Some(DFDLError::internal_invariant_static("Internal Semantic IR invariant violation: missing SemanticTerm for validation step",
-                                ));
-                                break 'aligned_steps;
-                            }
-                        }
-                    } else {
-                        // Validation disabled or no facets attached to this step.
-                        None
-                    };
-                    // Decode each repeated occurrence (`repeat_count == 1` for scalars, `N` for fixed arrays).
-                    for _occ_idx in 0..step.repeat_count {
-                        // Record absolute bit start offset for infoset location metadata.
-                        let start_bit = base_bit.saturating_add(off.saturating_mul(8));
-                        // Extract the exact `occ_bytes` window for this scalar or array element.
-                        let Some(occ_slice) = wire.get(off..off.saturating_add(occ_bytes)) else {
-                            // Unreachable when `total_bytes` matches the sum of `step.repeat_count * occ_bytes`.
-                            slice_err = Some(DFDLError::internal_invariant_static(
-                                "Fixed-binary aligned wire slice out of bounds",
-                            ));
-                            break 'aligned_steps;
-                        };
-                        let value = match step.codec {
-                            FixedBinaryScalarCodec::Int {
-                                simple_type,
-                                byte_order,
-                                ..
-                            } => {
-                                // Decode signed/unsigned fixed-width integer directly from the aligned slice.
-                                // A `None` return indicates compiler/plan width inconsistency (`InternalInvariant`).
-                                let Some(v) =
-                                    decode_aligned_int_slice(occ_slice, simple_type, byte_order)
-                                else {
-                                    slice_err = Some(DFDLError::internal_invariant_static(
-                                        "Fixed-binary aligned integer slice width mismatch",
-                                    ));
-                                    break 'aligned_steps;
-                                };
-                                v
-                            }
-                            FixedBinaryScalarCodec::Float32 { byte_order } => {
-                                // Decode IEEE 754 single-precision binary float (4 bytes) in configured byte order.
-                                let Ok(arr): Result<[u8; 4], _> = occ_slice.try_into() else {
-                                    // Compiled `Float32` step must have `bits_per_occ == 32` (4 bytes).
-                                    slice_err = Some(DFDLError::internal_invariant_static(
-                                        "Fixed-binary aligned Float32 slice width mismatch",
-                                    ));
-                                    break 'aligned_steps;
-                                };
-                                // Convert wire bytes into IEEE 754 `f32` according to DFDL byte order.
-                                let f = match byte_order {
-                                    dfdl_core::io::ByteOrder::BigEndian => f32::from_be_bytes(arr),
-                                    dfdl_core::io::ByteOrder::LittleEndian => {
-                                        f32::from_le_bytes(arr)
-                                    }
-                                };
-                                DfdlValue::Float(f)
-                            }
-                            FixedBinaryScalarCodec::Float64 { byte_order } => {
-                                // Decode IEEE 754 double-precision binary float (8 bytes) in configured byte order.
-                                let Ok(arr): Result<[u8; 8], _> = occ_slice.try_into() else {
-                                    // Compiled `Float64` step must have `bits_per_occ == 64` (8 bytes).
-                                    slice_err = Some(DFDLError::internal_invariant_static(
-                                        "Fixed-binary aligned Float64 slice width mismatch",
-                                    ));
-                                    break 'aligned_steps;
-                                };
-                                // Convert wire bytes into IEEE 754 `f64` according to DFDL byte order.
-                                let d = match byte_order {
-                                    dfdl_core::io::ByteOrder::BigEndian => f64::from_be_bytes(arr),
-                                    dfdl_core::io::ByteOrder::LittleEndian => {
-                                        f64::from_le_bytes(arr)
-                                    }
-                                };
-                                DfdlValue::Double(d)
-                            }
-                            FixedBinaryScalarCodec::Bool {
-                                byte_order,
-                                true_rep,
-                                false_rep,
-                                ..
-                            } => {
-                                // Normalize aligned boolean bytes into a big-endian `u64` before rep matching
-                                // (`decode_aligned_raw_u64` already handled `byte_order` swapping).
-                                let Some(raw_u64) = decode_aligned_raw_u64(occ_slice, byte_order)
-                                else {
-                                    // Width > 8 bytes violates the precompiled binary boolean representation invariant.
-                                    slice_err = Some(DFDLError::internal_invariant_static(
-                                        "Fixed-binary aligned boolean slice width mismatch",
-                                    ));
-                                    break 'aligned_steps;
-                                };
-                                // Match normalized value against `dfdl:binaryBooleanTrueRep`/`FalseRep`.
-                                match decode_binary_boolean_bits(
-                                    raw_u64,
-                                    step.bits_per_occ,
-                                    dfdl_core::io::ByteOrder::BigEndian,
-                                    true_rep,
-                                    false_rep,
-                                ) {
-                                    Ok(b) => DfdlValue::Boolean(b),
-                                    Err(e) => {
-                                        // Advance `off` past the invalid boolean field before aborting the loop.
-                                        off = off.saturating_add(occ_bytes);
-                                        slice_err = Some(e);
-                                        break 'aligned_steps;
-                                    }
-                                }
-                            }
-                            FixedBinaryScalarCodec::FixedAsciiString {
-                                replace_invalid,
-                                trim_pad_byte,
-                                justification,
-                                ..
-                            } => {
-                                // Decode fixed-length ASCII field with optional pad trimming and replacement char.
-                                match decode_fixed_ascii_bytes_trimmed(
-                                    occ_slice,
-                                    replace_invalid,
-                                    trim_pad_byte,
-                                    justification,
-                                ) {
-                                    Ok(s) => DfdlValue::String(s),
-                                    Err(e) => {
-                                        // Advance `off` past the failing ASCII field for consistent error offset reporting.
-                                        off = off.saturating_add(occ_bytes);
-                                        slice_err = Some(e);
-                                        break 'aligned_steps;
-                                    }
-                                }
-                            }
-                            FixedBinaryScalarCodec::BinaryBcdCalendar { calendar_id, .. } => {
-                                // Decode strict BCD calendar fields directly from the compiled BCD layout.
-                                let Some(layout) = self
-                                    .schema
-                                    .calendar(calendar_id)
-                                    .and_then(|cal| cal.bcd_layout.as_ref())
-                                else {
-                                    // `can_use_aligned_slice` already verified `bcd_layout.is_some()`.
-                                    slice_err = Some(DFDLError::internal_invariant_static(
-                                        "Fixed-binary BCD layout missing after precheck",
-                                    ));
-                                    break 'aligned_steps;
-                                };
-                                // Strict BCD validation rejects invalid nibbles or out-of-range calendar components.
-                                match decode_bcd_layout_strict_with_reference_year(
-                                    layout,
-                                    occ_slice,
-                                    self.reference_year,
-                                ) {
-                                    Ok(val) => val,
-                                    Err(e) => {
-                                        // Advance `off` past the invalid BCD field before propagating the error.
-                                        off = off.saturating_add(occ_bytes);
-                                        slice_err = Some(e);
-                                        break 'aligned_steps;
-                                    }
-                                }
-                            }
-                        };
-                        // Commit byte offset for this successfully decoded occurrence.
-                        off = off.saturating_add(occ_bytes);
-                        // Record non-fatal XSD facet and `@fixed` validation errors when validation mode is active;
-                        // `end_bit / 8` supplies the byte offset used in validation diagnostic positions.
-                        if let Some(sterm) = step_term {
-                            let end_bit = start_bit.saturating_add(step.bits_per_occ);
-                            let dropped = self.schema.push_facet_validation_errors(
-                                sterm,
-                                &value,
-                                &step.name,
-                                Some(end_bit / 8),
-                                &mut self.diagnostics.errors,
-                            )?;
-                            // Track how many validation diagnostics were dropped if the error cap was hit.
-                            self.diagnostics.errors_dropped =
-                                self.diagnostics.errors_dropped.saturating_add(dropped);
-                            // Enforce `xs:element/@fixed` on the fused aligned path identically to general parsing (`AUD-02`).
-                            if let SemanticTermKind::SimpleElement { simple_type, .. } = sterm.kind
-                            {
-                                if !self.schema.push_fixed_value_validation_error(
-                                    sterm,
-                                    &value,
-                                    simple_type,
-                                    &step.name,
-                                    Some(end_bit / 8),
-                                    &mut self.diagnostics.errors,
-                                ) {
-                                    self.diagnostics.errors_dropped =
-                                        self.diagnostics.errors_dropped.saturating_add(1);
-                                }
-                            }
-                        }
-                        // Emit decoded scalar and its `(start_bit, bit_length)` span into the infoset.
-                        // Note: unlike the bitstream cursor `off`, pushed infoset nodes remain in `builder`
-                        // unless an enclosing PoU rolls back to its builder checkpoint.
-                        if let Err(e) = builder.push_simple_value_with_location(
-                            step.name.clone(),
-                            value,
-                            is_hidden,
-                            Some((start_bit, step.bits_per_occ)),
-                        ) {
-                            slice_err = Some(e);
-                            break 'aligned_steps;
-                        }
-                    }
-                }
-                // Advance the bitstream reader by all bytes consumed (including the failing occurrence if any).
-                // This runs before returning `slice_err` so diagnostics observe the true failure bit offset.
-                if off > 0 {
-                    self.reader.skip_bits(off.saturating_mul(8))?;
-                }
-                if let Some(err) = slice_err {
-                    return Err(err);
-                }
-                // All steps decoded cleanly via the contiguous byte-slice path.
-                return Ok(true);
-            }
+        let opts = FixedBinaryParseOptions {
+            align_bit_pos: self.alignment_bit_position(),
+            validate: self.core.validation_mode != crate::ValidationMode::Off,
+            has_calendar_overrides,
+        };
+        let mut sink = BuilderParseSink {
+            builder,
+            diag: &mut self.core.diagnostics,
+            is_hidden: self.in_hidden_group,
+            dynamic_overrides: &self.dynamic_overrides,
+            ref_year: self.reference_year,
+            truncate_datetime_to_millis: self.truncate_datetime_to_millis,
+        };
+        let executed = exec_fixed_binary_parse(self.core.schema, self.reader, fb, opts, &mut sink)?;
+        if executed {
+            self.core.fused_telemetry.record_hit();
+        } else {
+            self.core.fused_telemetry.record_fallback();
         }
-
-        // General bit-level step decoder for unaligned inputs, fragmented buffers, or complex calendars.
-        for step in &fb.steps {
-            // Resolve validation term once per step rather than per array occurrence.
-            let step_term_for_facets = if validate && step.has_facets {
-                Some(self.schema.semantic_term(step.term_id).ok_or_else(|| {
-                    DFDLError::internal_invariant_static("Internal Semantic IR invariant violation: missing SemanticTerm for validation step",
-                    )
-                })?)
-            } else {
-                None
-            };
-            // Decode each occurrence directly from `self.reader` (no deferred `skip_bits` needed).
-            for _occ in 0..step.repeat_count {
-                // Capture absolute bit start position before consuming bits for this occurrence.
-                let start_bit = self.reader.position().0;
-                let value = match step.codec {
-                    FixedBinaryScalarCodec::Int {
-                        simple_type,
-                        bits,
-                        byte_order,
-                        ..
-                    } => {
-                        // Read raw bits and resolve effective byte order against the sequence bit order.
-                        // `effective_int_byte_order_parse` handles LSBF/MSBF bit-order interaction.
-                        let bits_usize = usize::from(bits);
-                        let raw_u64 = self.reader.read_bits(bits_usize)?;
-                        let int_bo = effective_int_byte_order_parse(byte_order, fb.bit_order);
-                        decode_binary_standard_int_bits(raw_u64, simple_type, bits_usize, int_bo)
-                    }
-                    FixedBinaryScalarCodec::Float32 { byte_order } => {
-                        // Read 32 bits and reorder bytes according to effective float endianness.
-                        let raw_u32 = self.reader.read_bits(32)? as u32;
-                        let int_bo = effective_int_byte_order_parse(byte_order, fb.bit_order);
-                        DfdlValue::Float(f32::from_bits(reorder_float32_bits_parse(
-                            raw_u32, int_bo,
-                        )))
-                    }
-                    FixedBinaryScalarCodec::Float64 { byte_order } => {
-                        // Read 64 bits and reorder bytes according to effective double endianness.
-                        let raw_u64 = self.reader.read_bits(64)?;
-                        let int_bo = effective_int_byte_order_parse(byte_order, fb.bit_order);
-                        DfdlValue::Double(f64::from_bits(reorder_float64_bits_parse(
-                            raw_u64, int_bo,
-                        )))
-                    }
-                    FixedBinaryScalarCodec::Bool {
-                        bits,
-                        byte_order,
-                        true_rep,
-                        false_rep,
-                    } => {
-                        // Read arbitrary-width boolean bit pattern and match against `true_rep`/`false_rep`.
-                        // Unrecognized values outside both configured representations yield a `Parse` error.
-                        let bits_usize = usize::from(bits);
-                        let raw_u64 = self.reader.read_bits(bits_usize)?;
-                        let int_bo = effective_int_byte_order_parse(byte_order, fb.bit_order);
-                        let is_true = decode_binary_boolean_bits(
-                            raw_u64, bits_usize, int_bo, true_rep, false_rep,
-                        )?;
-                        DfdlValue::Boolean(is_true)
-                    }
-                    FixedBinaryScalarCodec::FixedAsciiString {
-                        byte_len,
-                        replace_invalid,
-                        trim_pad_byte,
-                        justification,
-                        ..
-                    } => {
-                        // Guard against 32-bit platforms where `u64` byte length may exceed `usize::MAX`.
-                        let Ok(len_usize) = usize::try_from(byte_len) else {
-                            return Err(DFDLError::limit_static(
-                                dfdl_core::LimitKind::TunableLimit,
-                                "Fixed ASCII field length exceeds addressable usize",
-                            ));
-                        };
-                        // Avoid heap allocation for common <=64-byte ASCII fields via a stack buffer.
-                        let mut stack_buf = [0u8; 64];
-                        let mut heap_buf = alloc::vec::Vec::new();
-                        let slice: &mut [u8] = if let Some(sub) = stack_buf.get_mut(..len_usize) {
-                            sub
-                        } else {
-                            // Larger fixed-length ASCII fields reserve fallibly before zero-initializing (`AUD-H14`).
-                            heap_buf.try_reserve_exact(len_usize).map_err(|_| {
-                                DFDLError::limit_static(
-                                    dfdl_core::LimitKind::OutOfMemory,
-                                    "Implementation Limit: Fixed ASCII field allocation failed",
-                                )
-                            })?;
-                            heap_buf.resize(len_usize, 0);
-                            heap_buf.as_mut_slice()
-                        };
-                        // Read exact fixed byte count and decode/trim according to DFDL text padding rules.
-                        self.reader.read_bytes(slice)?;
-                        DfdlValue::String(decode_fixed_ascii_bytes_trimmed(
-                            slice,
-                            replace_invalid,
-                            trim_pad_byte,
-                            justification,
-                        )?)
-                    }
-                    FixedBinaryScalarCodec::BinaryBcdCalendar {
-                        simple_type,
-                        byte_len,
-                        ..
-                    } => {
-                        // Guard against 32-bit platforms where `u64` byte length may exceed `usize::MAX`.
-                        let Ok(len_usize) = usize::try_from(byte_len) else {
-                            return Err(DFDLError::limit_static(
-                                dfdl_core::LimitKind::TunableLimit,
-                                "Fixed BCD calendar field length exceeds addressable usize",
-                            ));
-                        };
-                        // Resolve the calendar element's `SemanticTerm` to access calendar properties/overrides.
-                        let step_term = self.schema.semantic_term(step.term_id).ok_or_else(|| {
-                            DFDLError::internal_invariant_static("Internal Semantic IR invariant violation: missing SemanticTerm for BCD step",
-                            )
-                        })?;
-                        // Fall back to full binary calendar parser to support lenient policies and overrides.
-                        self.parse_binary_calendar(
-                            simple_type,
-                            step_term,
-                            Some(len_usize),
-                            LengthUnits::Bytes,
-                            false,
-                        )?
-                    }
-                };
-                // Record non-fatal facet and `@fixed` validation diagnostics if validation is enabled.
-                if let Some(sterm) = step_term_for_facets {
-                    let end_bit = start_bit.saturating_add(step.bits_per_occ);
-                    let dropped = self.schema.push_facet_validation_errors(
-                        sterm,
-                        &value,
-                        &step.name,
-                        Some(end_bit / 8),
-                        &mut self.diagnostics.errors,
-                    )?;
-                    // Accumulate dropped validation count when diagnostics exceed capacity.
-                    self.diagnostics.errors_dropped =
-                        self.diagnostics.errors_dropped.saturating_add(dropped);
-                    // Enforce `xs:element/@fixed` on the fused bit-level path identically to general parsing (`AUD-02`).
-                    if let SemanticTermKind::SimpleElement { simple_type, .. } = sterm.kind {
-                        if !self.schema.push_fixed_value_validation_error(
-                            sterm,
-                            &value,
-                            simple_type,
-                            &step.name,
-                            Some(end_bit / 8),
-                            &mut self.diagnostics.errors,
-                        ) {
-                            self.diagnostics.errors_dropped =
-                                self.diagnostics.errors_dropped.saturating_add(1);
-                        }
-                    }
-                }
-                // Emit decoded scalar with its exact bit span into `InfosetBuilder`.
-                builder.push_simple_value_with_location(
-                    step.name.clone(),
-                    value,
-                    is_hidden,
-                    Some((start_bit, step.bits_per_occ)),
-                )?;
-            }
-        }
-        // All steps decoded cleanly via the bit-level fallback path.
-        Ok(true)
+        Ok(executed)
     }
 }

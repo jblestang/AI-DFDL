@@ -231,8 +231,8 @@ impl<'a> UnparserEngine<'a> {
         allow_truncate: bool,
     ) -> DFDLResult<()> {
         // Resolve static schema plans and effective length kind up front to guide formatting.
-        let tf_opt = term.text_format(self.schema);
-        let cal_opt = term.calendar_plan(self.schema);
+        let tf_opt = term.text_format(self.core.schema);
+        let cal_opt = term.calendar_plan(self.core.schema);
         // Default base is 10 and default representation is Standard when no `TextFormatPlan` exists.
         let text_standard_base = tf_opt.map_or(10, |t| t.text_standard_base);
         let text_number_rep = tf_opt.map_or(TextNumberRep::Standard, |t| t.text_number_rep);
@@ -572,15 +572,15 @@ impl<'a> UnparserEngine<'a> {
                     // properties are driven by runtime DFDL expressions in the SIR so static terms
                     // avoid expression-lookup overhead.
                     let dec_is_dyn = self
-                        .schema
+                        .core.schema
                         .term_expr_ast(term.id, ExprOrigin::DynamicProperty("textStandardDecimalSeparator"))
                         .is_some();
                     let grp_is_dyn = self
-                        .schema
+                        .core.schema
                         .term_expr_ast(term.id, ExprOrigin::DynamicProperty("textStandardGroupingSeparator"))
                         .is_some();
                     let exp_is_dyn = self
-                        .schema
+                        .core.schema
                         .term_expr_ast(term.id, ExprOrigin::DynamicProperty("textStandardExponentRep"))
                         .is_some();
 
@@ -649,7 +649,7 @@ impl<'a> UnparserEngine<'a> {
                     // grouping, and exponent separators. The `*_explicit` flags ensure inherited
                     // defaults do not spuriously conflict unless explicitly set on the term.
                     dfdl_sir::semantic::validate_runtime_text_standard_distinctness_for_term(
-                        self.schema,
+                        self.core.schema,
                         term,
                         (!dec.is_empty()).then_some((
                             dec.as_str(),
@@ -749,7 +749,7 @@ impl<'a> UnparserEngine<'a> {
         let eff_encoding = self.eff_encoding(term);
         // Enforce `textNumberRoundingMode="roundUnnecessary"` after lexical formatting and before
         // length/truncation checks so inexact numeric values fail regardless of target width.
-        validate_text_number_rounding_sir(self.schema, term, val)?;
+        validate_text_number_rounding_sir(self.core.schema, term, val)?;
 
         // Phase 2: Apply pre-encode truncation (when permitted) and DFDL escape-scheme expansion.
         // `sub_byte_cb` is `Some(cb)` when the encoding uses `< 8` bits per character.
@@ -768,7 +768,7 @@ impl<'a> UnparserEngine<'a> {
                 s = alloc::borrow::Cow::Owned(pre_trunc);
             } else if matches!(val, DfdlValue::String(_)) {
                 // Only `xs:string` elements participate in `dfdl:escapeScheme` escaping.
-                if let Some(scheme) = term.escape_scheme(self.schema) {
+                if let Some(scheme) = term.escape_scheme(self.core.schema) {
                     // Active surrounding delimiters only trigger `WhenNeeded` escaping for `Delimited` elements.
                     let use_active_delims = eff_len_kind == LengthKind::Delimited;
                     s = alloc::borrow::Cow::Owned(self.apply_escape_scheme_with_delims(
@@ -781,7 +781,7 @@ impl<'a> UnparserEngine<'a> {
             }
         } else if matches!(val, DfdlValue::String(_)) {
             // Nil values (`allow_truncate = false`) bypass truncation but still apply escape schemes.
-            if let Some(scheme) = term.escape_scheme(self.schema) {
+            if let Some(scheme) = term.escape_scheme(self.core.schema) {
                 // Preserve active-delimiter escaping for delimited nil representations as well.
                 let use_active_delims = eff_len_kind == LengthKind::Delimited;
                 s = alloc::borrow::Cow::Owned(self.apply_escape_scheme_with_delims(

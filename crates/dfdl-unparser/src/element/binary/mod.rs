@@ -127,7 +127,7 @@ pub(super) struct BinaryDecimalSpec {
     pub(super) needs_byte_swap: bool,
 }
 
-pub(crate) use crate::framing::NibblePackedSpec;
+pub(crate) use crate::framing::NibbleRep;
 
 impl<'a> UnparserEngine<'a> {
     /// Classifies binary length failures as runtime `Unparse` errors for prefixed or
@@ -140,6 +140,7 @@ impl<'a> UnparserEngine<'a> {
     ) -> (DFDLErrorKind, &'static str) {
         let runtime_or_prefixed_len = eff_len_kind == LengthKind::Prefixed
             || self
+                .core
                 .schema
                 .term_expr_ast(term.id, ExprOrigin::Length)
                 .is_some();
@@ -183,8 +184,8 @@ impl<'a> UnparserEngine<'a> {
     ) -> DFDLResult<BinaryFloatRep> {
         let origin = ExprOrigin::DynamicProperty("binaryFloatRep");
         // Evaluate compiled XPath/DFDL expression if `binaryFloatRep` is dynamic.
-        if let Some(ast) = self.schema.term_expr_ast(term.id, origin) {
-            let schema = self.schema;
+        if let Some(ast) = self.core.schema.term_expr_ast(term.id, origin) {
+            let schema = self.core.schema;
             let mut ctx = self.try_make_expr_context_opt(ast.needs_full_current_path())?;
             ctx.in_scope_namespaces = schema.term_origin_namespaces(term.id, origin);
             let val = dfdl_expression::eval_expr(ast, &mut ctx)?;
@@ -193,7 +194,7 @@ impl<'a> UnparserEngine<'a> {
         } else {
             // Otherwise read the static property (defaults to IEEE-754 if omitted).
             Ok(term
-                .binary_format(self.schema)
+                .binary_format(self.core.schema)
                 .map(|b| b.binary_float_rep)
                 .unwrap_or_default())
         }
@@ -279,7 +280,7 @@ impl<'a> UnparserEngine<'a> {
         use dfdl_sir::semantic::PhysicalCodecPlan;
 
         // Extract schema binary format defaults: decimalSigned defaults to true, virtual point to 0.
-        let bf_opt = term.binary_format(self.schema);
+        let bf_opt = term.binary_format(self.core.schema);
         let decimal_signed = bf_opt.is_none_or(|b| b.decimal_signed);
         let virtual_point = bf_opt.map_or(0, |b| b.binary_decimal_virtual_point);
         let eff_len_kind = self.eff_length_kind(term);
@@ -482,7 +483,8 @@ impl<'a> UnparserEngine<'a> {
                             // Tighten the read cap to the strictest active schema/explicit bound.
                             let mut cap = DEFAULT_MAX_BLOB_READ_BYTES;
                             let mut cap_is_schema_limit = false;
-                            if let Some(max_len) = self.schema.max_hex_binary_length_in_bytes() {
+                            if let Some(max_len) = self.core.schema.max_hex_binary_length_in_bytes()
+                            {
                                 if max_len < cap {
                                     cap = max_len;
                                     cap_is_schema_limit = true;
@@ -638,151 +640,64 @@ impl<'a> UnparserEngine<'a> {
         } = *spec;
         let eff_len_kind = self.eff_length_kind(term);
         let bin_num_rep = term
-            .binary_format(self.schema)
+            .binary_format(self.core.schema)
             .map_or(BinaryNumberRep::Binary, |b| b.binary_number_rep);
-        // DFDL §12.3.5: lengthUnits="characters" applies only to text or string representations.
-        if !is_string_type
-            && term.framing.length_units == LengthUnits::Characters
-            && matches!(eff_len_kind, LengthKind::Explicit | LengthKind::Prefixed)
-        {
-            return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidPropertyValue,
-                "Schema Definition Error: dfdl:lengthUnits=\"characters\" is not allowed with non-string binary representation",
-            ));
-        }
-        // DFDL §12.3.1: Binary numbers (`binary`), floats, and booleans cannot be delimited or endOfParent.
-        if matches!(
-            eff_len_kind,
-            LengthKind::Delimited | LengthKind::EndOfParent
-        ) {
-            // Identify numeric elements via either resolved XSD type or runtime `DfdlValue` variant.
-            let is_bin_num = simple_type.is_some_and(dfdl_core::util::is_binary_number_type)
-                || matches!(
-                    val,
-                    DfdlValue::Byte(_)
-                        | DfdlValue::Short(_)
-                        | DfdlValue::Int(_)
-                        | DfdlValue::Long(_)
-                        | DfdlValue::UnsignedByte(_)
-                        | DfdlValue::UnsignedShort(_)
-                        | DfdlValue::UnsignedInt(_)
-                        | DfdlValue::UnsignedLong(_)
-                        | DfdlValue::Decimal(_)
-                );
-            // Packed/BCD numbers CAN be delimited or endOfParent; only `BinaryNumberRep::Binary` is banned.
-            let disallow = matches!(
+        let is_bin_num = simple_type.is_some_and(dfdl_core::util::is_binary_number_type)
+            || matches!(
                 val,
-                DfdlValue::Float(_) | DfdlValue::Double(_) | DfdlValue::Boolean(_)
-            ) || (is_bin_num && bin_num_rep == BinaryNumberRep::Binary);
-            if disallow {
-                // Format human-readable `lengthKind` name for the schema diagnostic.
-                let lk_name = match eff_len_kind {
-                    LengthKind::Delimited => "delimited",
-                    _ => "endOfParent",
-                };
-                return Err(DFDLError::sde(dfdl_core::SdeKind::IncompatiblePropertyForType,
-                    &alloc::format!(
-                        "Schema Definition Error: lengthKind=\"{}\" is not allowed for binary number/float/boolean",
-                        lk_name
-                    ),
-                ));
-            }
-        }
-        // DFDL §12.3.1: lengthKind="pattern" in binary representation is restricted to string/hexBinary.
-        if eff_len_kind == LengthKind::Pattern
-            && !is_string_type
-            && !matches!(val, DfdlValue::HexBinary(_))
-            && simple_type != Some(dfdl_core::infoset::DfdlSimpleType::HexBinary)
-        {
-            return Err(DFDLError::sde_static(dfdl_core::SdeKind::IncompatiblePropertyForType,
-                "Schema Definition Error: lengthKind=\"pattern\" is not allowed for non-string/hexBinary binary representation",
-            ));
-        }
-        // Classify `val` against `eff_signed` so 0-bit and 1-bit minimum checks target the right sign mode.
+                DfdlValue::Byte(_)
+                    | DfdlValue::Short(_)
+                    | DfdlValue::Int(_)
+                    | DfdlValue::Long(_)
+                    | DfdlValue::UnsignedByte(_)
+                    | DfdlValue::UnsignedShort(_)
+                    | DfdlValue::UnsignedInt(_)
+                    | DfdlValue::UnsignedLong(_)
+                    | DfdlValue::Decimal(_)
+            );
+        let is_float_or_bool = matches!(
+            val,
+            DfdlValue::Float(_) | DfdlValue::Double(_) | DfdlValue::Boolean(_)
+        );
+        let is_hex_binary = matches!(val, DfdlValue::HexBinary(_))
+            || simple_type == Some(dfdl_core::infoset::DfdlSimpleType::HexBinary);
+        // Infer effective simple type from runtime value variant when schema type is absent.
+        let eff_simple_type = simple_type.or(match val {
+            DfdlValue::Byte(_) => Some(dfdl_core::infoset::DfdlSimpleType::Byte),
+            DfdlValue::Short(_) => Some(dfdl_core::infoset::DfdlSimpleType::Short),
+            DfdlValue::Int(_) => Some(dfdl_core::infoset::DfdlSimpleType::Int),
+            DfdlValue::Long(_) => Some(dfdl_core::infoset::DfdlSimpleType::Long),
+            DfdlValue::UnsignedByte(_) => Some(dfdl_core::infoset::DfdlSimpleType::UnsignedByte),
+            DfdlValue::UnsignedShort(_) => Some(dfdl_core::infoset::DfdlSimpleType::UnsignedShort),
+            DfdlValue::UnsignedInt(_) => Some(dfdl_core::infoset::DfdlSimpleType::UnsignedInt),
+            DfdlValue::UnsignedLong(_) => Some(dfdl_core::infoset::DfdlSimpleType::UnsignedLong),
+            _ => None,
+        });
+        dfdl_kernel::shared::binary_scalar::validate_binary_length_constraints_core(
+            &dfdl_kernel::shared::binary_scalar::BinaryLengthConstraintInput {
+                simple_type: eff_simple_type,
+                is_string_type,
+                is_hex_binary,
+                is_binary_num: is_bin_num,
+                is_float_or_bool,
+                eff_len_kind,
+                length_units: term.framing.length_units,
+                binary_number_rep: bin_num_rep,
+                requested_bits_opt,
+                eff_signed,
+                disallow_signed_1bit: self.core.schema.disallow_signed_integer_length_1bit(),
+                rt_len_err_kind,
+                rt_len_prefix,
+            },
+        )?;
+        // Unparse-only value-fit check for explicit binary integers.
         if bin_num_rep == BinaryNumberRep::Binary {
             if let Some(bits) = requested_bits_opt {
-                // Unsigned binary integers/decimals require at least 1 bit.
-                let is_unsigned_int = !eff_signed
-                    && matches!(
-                        val,
-                        DfdlValue::UnsignedByte(_)
-                            | DfdlValue::UnsignedShort(_)
-                            | DfdlValue::UnsignedInt(_)
-                            | DfdlValue::UnsignedLong(_)
-                            | DfdlValue::Decimal(_)
-                    );
-                // Signed binary integers/decimals require at least 2 bits (unless 1-bit signed is enabled).
-                let is_signed_int = eff_signed
-                    && matches!(
-                        val,
-                        DfdlValue::Byte(_)
-                            | DfdlValue::Short(_)
-                            | DfdlValue::Int(_)
-                            | DfdlValue::Long(_)
-                            | DfdlValue::Decimal(_)
-                    );
-
-                // Unsigned binary numbers require at least 1 bit.
-                if is_unsigned_int && bits == 0 {
-                    let msg = alloc::format!(
-                        "{}: unsigned binary number: minimum length is 1 bit(s), but {} out of range",
-                        rt_len_prefix, bits
-                    );
-                    return Err(DFDLError::from_class(
-                        dfdl_core::ErrorClass::Parse(dfdl_core::ParseKind::ValueOutOfRange)
-                            .project_to_kind(rt_len_err_kind),
-                        &msg,
-                    ));
-                }
-
-                // Signed binary numbers require >= 2 bits (sign + magnitude) unless 1-bit signed is allowed.
-                if is_signed_int
-                    && bits < 2
-                    && (bits == 0 || self.schema.disallow_signed_integer_length_1bit())
-                {
-                    let msg = alloc::format!(
-                        "{}: signed binary number: minimum length is 2 bit(s), but {} out of range",
-                        rt_len_prefix,
-                        bits
-                    );
-                    return Err(DFDLError::from_class(
-                        dfdl_core::ErrorClass::Parse(dfdl_core::ParseKind::ValueOutOfRange)
-                            .project_to_kind(rt_len_err_kind),
-                        &msg,
-                    ));
-                }
-
-                // Fixed-width integer types cannot have an explicit bit length wider than their XSD type.
-                // Arbitrary-precision `Decimal` uses `(0, 0, "")` to bypass primitive width limits.
-                let (min_bits, max_bits, type_name) = match val {
-                    DfdlValue::Byte(_) | DfdlValue::UnsignedByte(_) => (1, 8, "Byte"),
-                    DfdlValue::Short(_) | DfdlValue::UnsignedShort(_) => (1, 16, "Short"),
-                    DfdlValue::Int(_) | DfdlValue::UnsignedInt(_) => (1, 32, "Int"),
-                    DfdlValue::Long(_) | DfdlValue::UnsignedLong(_) => (1, 64, "Long"),
-                    _ => (0, 0, ""),
-                };
-                // Report bit-width violations using runtime or schema error kind depending on length source.
-                if max_bits > 0 && (bits < min_bits || bits > max_bits) {
-                    let msg = alloc::format!(
-                        "{}: Length in bits {} out of range. Expected between {} and {} for {}",
-                        rt_len_prefix,
-                        bits,
-                        min_bits,
-                        max_bits,
-                        type_name
-                    );
-                    return Err(DFDLError::from_class(
-                        dfdl_core::ErrorClass::default_for(rt_len_err_kind),
-                        &msg,
-                    ));
-                }
-
-                // TDML parity (P0-13 preserved): outputValueCalc2.tdml::ovcIgnoreOVCElem and
-                // ovcAllowMissingOVCElem require signed OVC bit-fields to accept unsigned fit range.
                 let has_ovc = self.has_ovc(term);
                 check_binary_int_fits_bits(
                     val,
                     bits,
-                    !self.schema.disallow_signed_integer_length_1bit(),
+                    !self.core.schema.disallow_signed_integer_length_1bit(),
                     has_ovc,
                 )?;
             }

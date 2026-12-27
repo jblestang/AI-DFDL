@@ -98,6 +98,7 @@ impl<'a> ParserEngine<'a> {
     ) -> DFDLResult<bool> {
         // Resolve precompiled SIR AST or surface deferred lowering-time SDE (`SIR-01`).
         let ivc_ast_opt = self
+            .core
             .schema
             .resolve_term_expr(term.id, ExprOrigin::InputValueCalc)?
             .and_then(|e| e.ast.as_ref());
@@ -120,6 +121,7 @@ impl<'a> ParserEngine<'a> {
                     // Evaluate the IVC expression with `term.id` active and its origin-specific
                     // lexical namespace bindings (`AUD-L03`).
                     let ns = self
+                        .core
                         .schema
                         .term_origin_namespaces(term.id, ExprOrigin::InputValueCalc);
                     self.with_expr_context(builder, &current_path, Some(term.id), Some(ns), |ctx| {
@@ -144,7 +146,7 @@ impl<'a> ParserEngine<'a> {
                     // errors promote to RSDE only when `compat_ivc_infoset_rsde` is enabled
                     // (`Compat` / Apache Daffodil TDML); under `StrictDfdl10` they remain
                     // backtrackable `Parse` Processing Errors per GFD.240 §9.3.1 and §23.5.3.
-                    let compat_rsde = self.schema.compat_ivc_infoset_rsde();
+                    let compat_rsde = self.core.schema.compat_ivc_infoset_rsde();
                     let is_always_sde = matches!(
                         e.class(),
                         dfdl_core::ErrorClass::Expression(
@@ -208,37 +210,37 @@ impl<'a> ParserEngine<'a> {
                 };
                 // Run XSD facet and `fixed` value checks when validation is enabled (`Limited` or `Full`).
                 // Validation errors are recorded non-fatally in `self.validation_errors`.
-                if self.validation_mode != ValidationMode::Off {
+                if self.core.validation_mode != ValidationMode::Off {
                     let vplan = self.require_validation_plan(term.id)?;
                     let check_facets = vplan.has_facet_constraints || vplan.string_as_xml;
                     let check_fixed = vplan.has_fixed_constraint;
                     if check_facets {
                         // Pass `None` as byte position because IVC elements consume no wire bytes.
-                        let dropped = self.schema.push_facet_validation_errors(
+                        let dropped = self.core.schema.push_facet_validation_errors(
                             term,
                             &value,
                             &term.name,
                             None,
-                            &mut self.diagnostics.errors,
+                            &mut self.core.diagnostics.errors,
                         )?;
                         // Track any diagnostics dropped if the validation vector hit capacity.
-                        self.diagnostics.errors_dropped =
-                            self.diagnostics.errors_dropped.saturating_add(dropped);
+                        self.core.diagnostics.errors_dropped =
+                            self.core.diagnostics.errors_dropped.saturating_add(dropped);
                     }
                     if check_fixed {
                         if let Some(st) = term.simple_type() {
                             // `push_fixed_value_validation_error` returns `false` if the bounded
                             // validation error list could not accept the diagnostic.
-                            if !self.schema.push_fixed_value_validation_error(
+                            if !self.core.schema.push_fixed_value_validation_error(
                                 term,
                                 &value,
                                 st,
                                 &term.name,
                                 None,
-                                &mut self.diagnostics.errors,
+                                &mut self.core.diagnostics.errors,
                             ) {
-                                self.diagnostics.errors_dropped =
-                                    self.diagnostics.errors_dropped.saturating_add(1);
+                                self.core.diagnostics.errors_dropped =
+                                    self.core.diagnostics.errors_dropped.saturating_add(1);
                             }
                         }
                     }

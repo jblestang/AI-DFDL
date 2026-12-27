@@ -4,7 +4,7 @@ extern crate alloc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::super::{write_fill_padding, NibblePackedSpec};
+use super::super::{write_fill_padding, NibbleRep};
 use crate::UnparserEngine;
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::io::traits::ByteOrder;
@@ -50,7 +50,7 @@ impl<'a> UnparserEngine<'a> {
         eff_enc: &dfdl_core::encoding::EncodingKind,
         prefix_bits: usize,
     ) -> DFDLResult<()> {
-        let s = Self::format_prefix_text(raw_val, desc, self.schema, term);
+        let s = Self::format_prefix_text(raw_val, desc, self.core.schema, term);
         // Resolve padding policy, default space pad char, and right-aligned text-number justification.
         let is_pad_none = desc.text_pad_kind == Some(dfdl_sir::types::TextPadKind::None);
         let pad_c = desc.pad_char.unwrap_or(' ');
@@ -290,7 +290,8 @@ impl<'a> UnparserEngine<'a> {
                     &digits,
                     false,
                     desc.binary_packed_sign_codes.as_deref().or_else(|| {
-                        self.schema
+                        self.core
+                            .schema
                             .term_binary_format(term.id)
                             .and_then(|b| b.binary_packed_sign_codes.as_deref())
                     }),
@@ -298,14 +299,9 @@ impl<'a> UnparserEngine<'a> {
                 )?;
                 self.write_nibble_packed_bytes(
                     &bytes,
-                    &NibblePackedSpec {
-                        requested_bits_opt: Some(prefix_bits),
-                        min_bits: 8,
-                        pad_byte: 0x00,
-                        high_pad_nibble: 0x00,
-                        rep_label: "packed decimal",
-                        len_err_kind: DFDLErrorKind::SchemaDefinition,
-                    },
+                    NibbleRep::Packed,
+                    Some(prefix_bits),
+                    DFDLErrorKind::SchemaDefinition,
                 )
             }
             dfdl_sir::types::BinaryNumberRep::Bcd => {
@@ -313,14 +309,9 @@ impl<'a> UnparserEngine<'a> {
                 let bytes = dfdl_core::util::encode_bcd(raw_val, None)?;
                 self.write_nibble_packed_bytes(
                     &bytes,
-                    &NibblePackedSpec {
-                        requested_bits_opt: Some(prefix_bits),
-                        min_bits: 4,
-                        pad_byte: 0x00,
-                        high_pad_nibble: 0x00,
-                        rep_label: "BCD",
-                        len_err_kind: DFDLErrorKind::SchemaDefinition,
-                    },
+                    NibbleRep::Bcd,
+                    Some(prefix_bits),
+                    DFDLErrorKind::SchemaDefinition,
                 )
             }
             dfdl_sir::types::BinaryNumberRep::Ibm4690Packed => {
@@ -329,14 +320,9 @@ impl<'a> UnparserEngine<'a> {
                 let bytes = dfdl_core::util::encode_ibm4690_packed_digits(&digits, false);
                 self.write_nibble_packed_bytes(
                     &bytes,
-                    &NibblePackedSpec {
-                        requested_bits_opt: Some(prefix_bits),
-                        min_bits: 4,
-                        pad_byte: 0xFF,
-                        high_pad_nibble: 0x0F,
-                        rep_label: "IBM 4690 packed decimal",
-                        len_err_kind: DFDLErrorKind::SchemaDefinition,
-                    },
+                    NibbleRep::Ibm4690Packed,
+                    Some(prefix_bits),
+                    DFDLErrorKind::SchemaDefinition,
                 )
             }
             dfdl_sir::types::BinaryNumberRep::Binary => {

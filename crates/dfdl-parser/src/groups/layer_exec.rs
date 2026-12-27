@@ -230,7 +230,7 @@ impl<'a> ParserEngine<'a> {
             rem_bytes = rem_bytes.min(max_b);
         }
         // Enforce caller-configured schema/layer buffer limit to prevent unbounded allocations (`AUD-F09`).
-        let max_layer_bytes = self.limits.max_schema_bytes;
+        let max_layer_bytes = self.core.limits.max_schema_bytes;
         if rem_bytes > max_layer_bytes {
             return Err(DFDLError::limit(
                 dfdl_core::LimitKind::OutOfMemory,
@@ -248,7 +248,8 @@ impl<'a> ParserEngine<'a> {
         // Enrich `TwoByteSwapOddLength` errors with the first required leaf element's name.
         let wrap_layer_err = |err: DFDLError| -> DFDLError {
             if err.code == Some(dfdl_core::error::DFDLErrorCode::TwoByteSwapOddLength) {
-                if let Some(elem_name) = first_required_leaf_name(self.schema, &seq.members, 0) {
+                if let Some(elem_name) = first_required_leaf_name(self.core.schema, &seq.members, 0)
+                {
                     let msg = alloc::format!(
                         "Parse Error: Failed to populate {}: {}",
                         elem_name,
@@ -262,8 +263,8 @@ impl<'a> ParserEngine<'a> {
         // Invoke `Layer::parse_wrap` without advancing the parent `BitReader` position yet.
         let (layer_input, raw_len) = {
             let (vmap_opt, schema, reader) = (
-                &mut self.active_variable_map,
-                self.schema,
+                &mut self.core.active_variable_map,
+                self.core.schema,
                 &mut *self.reader,
             );
             // Lazily materialize a mutable copy of the schema's variable map so the layer hook

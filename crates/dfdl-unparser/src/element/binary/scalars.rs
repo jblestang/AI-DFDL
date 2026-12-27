@@ -5,7 +5,7 @@ extern crate alloc;
 use crate::UnparserEngine;
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::infoset::value::DfdlValue;
-use dfdl_core::io::traits::{BitOrder, ByteOrder};
+use dfdl_core::io::traits::BitOrder;
 use dfdl_sir::semantic::SemanticTerm;
 use dfdl_sir::types::{BinaryFloatRep, BinaryNumberRep, LengthKind, LengthUnits};
 
@@ -294,19 +294,19 @@ impl<'a> UnparserEngine<'a> {
     ///
     /// - [DFDL 1.0 §11.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570139) (`dfdl:byteOrder`)
     /// - [DFDL 1.0 §11.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570140) (`dfdl:bitOrder`)
+    #[inline]
     pub(crate) fn write_ordered_binary_int(
         &mut self,
         raw_u64: u64,
         bits: usize,
         needs_byte_swap: bool,
     ) -> DFDLResult<()> {
-        // Reorder multi-byte little-endian fields before writing MSBF bits; otherwise emit as-is.
-        let val_u64 = if needs_byte_swap {
-            dfdl_core::util::order_integer_bytes_unparse(raw_u64, bits, ByteOrder::LittleEndian)
-        } else {
-            raw_u64
-        };
-        self.writer.write_bits(val_u64, bits)
+        dfdl_kernel::shared::binary_scalar::write_ordered_binary_int(
+            self.writer,
+            raw_u64,
+            bits,
+            needs_byte_swap,
+        )
     }
 
     /// Attempts to unparse a numeric `val` using a nibble-packed representation (`packed`,
@@ -365,7 +365,7 @@ impl<'a> UnparserEngine<'a> {
         eff_signed: bool,
         rt_len_err_kind: DFDLErrorKind,
     ) -> DFDLResult<bool> {
-        let bf_opt = term.binary_format(self.schema);
+        let bf_opt = term.binary_format(self.core.schema);
         let rep = bf_opt.map_or(BinaryNumberRep::Binary, |b| b.binary_number_rep);
         // Bail out early if `binaryNumberRep` is standard two's-complement `binary`.
         let rep_name = match rep {
@@ -402,14 +402,9 @@ impl<'a> UnparserEngine<'a> {
                 )?;
                 self.write_nibble_packed_bytes(
                     &bytes,
-                    &NibblePackedSpec {
-                        requested_bits_opt,
-                        min_bits: 8,
-                        pad_byte: 0x00,
-                        high_pad_nibble: 0x00,
-                        rep_label: "packed decimal",
-                        len_err_kind: rt_len_err_kind,
-                    },
+                    NibbleRep::Packed,
+                    requested_bits_opt,
+                    rt_len_err_kind,
                 )?;
             }
             BinaryNumberRep::Ibm4690Packed => {
@@ -423,14 +418,9 @@ impl<'a> UnparserEngine<'a> {
                 let bytes = dfdl_core::util::encode_ibm4690_packed_digits(&digits, is_neg);
                 self.write_nibble_packed_bytes(
                     &bytes,
-                    &NibblePackedSpec {
-                        requested_bits_opt,
-                        min_bits: 4,
-                        pad_byte: 0xFF,
-                        high_pad_nibble: 0x0F,
-                        rep_label: "IBM 4690 packed decimal",
-                        len_err_kind: rt_len_err_kind,
-                    },
+                    NibbleRep::Ibm4690Packed,
+                    requested_bits_opt,
+                    rt_len_err_kind,
                 )?;
             }
             BinaryNumberRep::Bcd => {
@@ -449,14 +439,9 @@ impl<'a> UnparserEngine<'a> {
                 let bytes = dfdl_core::util::encode_bcd_digits(&digits, None)?;
                 self.write_nibble_packed_bytes(
                     &bytes,
-                    &NibblePackedSpec {
-                        requested_bits_opt,
-                        min_bits: 4,
-                        pad_byte: 0x00,
-                        high_pad_nibble: 0x00,
-                        rep_label: "BCD",
-                        len_err_kind: rt_len_err_kind,
-                    },
+                    NibbleRep::Bcd,
+                    requested_bits_opt,
+                    rt_len_err_kind,
                 )?;
             }
             // Exhaustive fallback for `BinaryNumberRep::Binary` (already filtered above).
@@ -510,7 +495,7 @@ impl<'a> UnparserEngine<'a> {
                 ),
             ));
         }
-        let bf_opt = term.binary_format(self.schema);
+        let bf_opt = term.binary_format(self.core.schema);
         // Validate that true/false representation integers fit within `bits` (`NotSpecified` falls back to 1/0).
         let true_rep = dfdl_kernel::shared::binary_scalar::validate_binary_boolean_rep(
             bf_opt

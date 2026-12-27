@@ -28,6 +28,7 @@
 //! - [Unicode LDML Dates](https://unicode.org/reports/tr35/tr35-dates.html)
 
 /// LDML pattern compilation and calendar text formatting for unparsing.
+pub mod binary;
 pub mod format;
 /// ISO-8601, XSD lexical calendar, timezone syntax, and BCP-47 language validation.
 pub mod iso;

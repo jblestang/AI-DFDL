@@ -42,4 +42,4 @@ pub use bitstream::{BitReader, BitWriter};
 pub use byte_order::{order_integer_bytes, order_integer_bytes_unparse};
 pub use sink::{FixedSliceByteSink, VecByteSink};
 pub use source::{BoundedSource, SliceByteSource};
-pub use traits::{BitOrder, ByteOrder, ByteSink, ByteSource, Checkpoint};
+pub use traits::{BitCursor, BitOrder, ByteOrder, ByteSink, ByteSource, Checkpoint};

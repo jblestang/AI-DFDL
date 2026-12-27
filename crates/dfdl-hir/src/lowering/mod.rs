@@ -438,14 +438,17 @@ pub fn try_lower_with_context(
             // Sequence terms lower member ordering and attempt fixed-binary fusion within budget.
             TermKind::Sequence(seq) => {
                 if let Some(seq_slot) = sequences.get_mut(slot) {
-                    *seq_slot = Some(sequence::sequence_plan_try_lower_with_budget(
+                    let seq_lower_ctx = sequence::SequenceLowerContext {
                         terms,
-                        &analyses,
-                        &suspensions,
+                        analyses: &analyses,
+                        suspensions: &suspensions,
+                        term_calendars: &term_calendars,
+                        calendars: &calendars,
+                    };
+                    *seq_slot = Some(sequence::sequence_plan_try_lower_with_budget(
+                        seq_lower_ctx,
                         term,
                         seq,
-                        &term_calendars,
-                        &calendars,
                         &mut fixed_binary_budget,
                     )?);
                 }

@@ -1682,7 +1682,7 @@ impl<'a> ParserEngine<'a> {
         let val_str = trim_scalar_text(
             raw_val_str,
             simple_type,
-            self.schema,
+            self.core.schema,
             term,
             payload.already_trimmed,
             trim_kind,
@@ -1722,7 +1722,7 @@ impl<'a> ParserEngine<'a> {
                 // Resolve encoding and optional `textNumberPattern` directly from the term/schema.
                 if *rep == TextNumberRep::Zoned {
                     let eff_enc = self.eff_encoding_sir(term);
-                    let tf = term.text_format(self.schema);
+                    let tf = term.text_format(self.core.schema);
                     let pattern_opt = tf.and_then(|t| t.text_number_pattern.as_deref());
                     return parse_zoned_text_scalar(*num_st, val_str, pattern_opt, tf, &eff_enc);
                 }
@@ -1852,7 +1852,7 @@ impl<'a> ParserEngine<'a> {
         elem_name: Option<&str>,
     ) -> DFDLResult<DfdlValue> {
         // Read static `textBooleanTrueRep` / `textBooleanFalseRep` from the term's text format plan.
-        let tf = term.text_format(self.schema);
+        let tf = term.text_format(self.core.schema);
         let static_true = tf.and_then(|t| t.text_boolean_true_rep.as_deref());
         let static_false = tf.and_then(|t| t.text_boolean_false_rep.as_deref());
         // Evaluate dynamic true/false rep expressions unless overridden by a parent runtime scope
@@ -1972,7 +1972,7 @@ impl<'a> ParserEngine<'a> {
         elem_name: Option<&str>,
     ) -> DFDLResult<DfdlValue> {
         // Look up optional `CalendarPlan` compiled onto `term`.
-        let cal = term.calendar_plan(self.schema);
+        let cal = term.calendar_plan(self.core.schema);
         // Evaluate and syntax-check `dfdl:calendarLanguage` (supports runtime DFDL expressions).
         // Invalid BCP-47/DFDL language tags fail early with `SchemaDefinition` or `Parse`.
         let eval_lang = self.eval_sir_string_prop_opt(
@@ -1989,7 +1989,7 @@ impl<'a> ParserEngine<'a> {
         let cal_pad_str = cal
             .and_then(|c| c.text_calendar_pad_character.as_deref())
             .or_else(|| {
-                term.text_format(self.schema)
+                term.text_format(self.core.schema)
                     .map(|tf| tf.text_pad_char.as_str())
             })
             .unwrap_or(" ");
@@ -2119,7 +2119,7 @@ impl<'a> ParserEngine<'a> {
         elem_name: Option<&str>,
     ) -> DFDLResult<DfdlValue> {
         let (val_str, raw_val_str) = raw_pair;
-        let tf = term.text_format(self.schema);
+        let tf = term.text_format(self.core.schema);
         // Default numeric radix is base 10 when no `TextFormatPlan` is attached.
         let base = tf.map_or(10, |t| t.text_standard_base);
         // DFDL restricts non-base-10 (`textStandardBase` != 10) to integer types only;
@@ -2159,9 +2159,12 @@ impl<'a> ParserEngine<'a> {
         let dec_sep_origin =
             dfdl_sir::semantic::ExprOrigin::DynamicProperty("textStandardDecimalSeparator");
         let dec_sep: Cow<'_, str> = if uses_standard_base10_number {
-            if let Some(ast) = self.schema.term_expr_ast(term.id, dec_sep_origin) {
+            if let Some(ast) = self.core.schema.term_expr_ast(term.id, dec_sep_origin) {
                 // Dynamic expression overrides static `textStandardDecimalSeparator`.
-                let ns = self.schema.term_origin_namespaces(term.id, dec_sep_origin);
+                let ns = self
+                    .core
+                    .schema
+                    .term_origin_namespaces(term.id, dec_sep_origin);
                 let s = self.evaluate_ast_at(ast, builder, elem_name, Some(ns))?;
                 Cow::Owned(
                     dfdl_core::properties::entities::decode_and_validate_runtime_number_prop(
@@ -2186,10 +2189,13 @@ impl<'a> ParserEngine<'a> {
         let grp_sep_origin =
             dfdl_sir::semantic::ExprOrigin::DynamicProperty("textStandardGroupingSeparator");
         let grp_sep: Cow<'_, str> = if uses_standard_base10_number {
-            if let Some(ast) = self.schema.term_expr_ast(term.id, grp_sep_origin) {
+            if let Some(ast) = self.core.schema.term_expr_ast(term.id, grp_sep_origin) {
                 // Dynamic expression overrides static `textStandardGroupingSeparator`.
                 eval_grp_sep_used = true;
-                let ns = self.schema.term_origin_namespaces(term.id, grp_sep_origin);
+                let ns = self
+                    .core
+                    .schema
+                    .term_origin_namespaces(term.id, grp_sep_origin);
                 let s = self.evaluate_ast_at(ast, builder, elem_name, Some(ns))?;
                 Cow::Owned(
                     dfdl_core::properties::entities::decode_and_validate_runtime_number_prop(
@@ -2219,9 +2225,12 @@ impl<'a> ParserEngine<'a> {
         let eval_exp_rep = if uses_standard_base10_number
             && self.dynamic_overrides.text_standard_exponent_rep.is_none()
         {
-            if let Some(ast) = self.schema.term_expr_ast(term.id, exp_rep_origin) {
+            if let Some(ast) = self.core.schema.term_expr_ast(term.id, exp_rep_origin) {
                 // Evaluate runtime exponent representation expression in the term's namespace scope.
-                let ns = self.schema.term_origin_namespaces(term.id, exp_rep_origin);
+                let ns = self
+                    .core
+                    .schema
+                    .term_origin_namespaces(term.id, exp_rep_origin);
                 let s = self.evaluate_ast_at(ast, builder, elem_name, Some(ns))?;
                 Some(
                     dfdl_core::properties::entities::decode_and_validate_runtime_number_prop(
@@ -2250,7 +2259,7 @@ impl<'a> ParserEngine<'a> {
             let dec_sep_explicit = tf.is_some_and(|t| t.text_standard_decimal_separator_explicit);
             let grp_sep_explicit = tf.is_some_and(|t| t.text_standard_grouping_separator_explicit);
             dfdl_sir::semantic::validate_runtime_text_standard_distinctness_for_term(
-                self.schema,
+                self.core.schema,
                 term,
                 (!dec_sep.is_empty()).then_some((&dec_sep, dec_sep_explicit)),
                 (!grp_sep_static.is_empty() || eval_grp_sep_used)
@@ -2389,7 +2398,7 @@ impl<'a> ParserEngine<'a> {
         //   pattern-derived negative signs in error diagnostics.
         // - `raw_val_str`: pre-trim text preserved for `textStandardZeroRep` matching.
         let ctx = TextNumberEvalCtx {
-            schema: self.schema,
+            schema: self.core.schema,
             term,
             text_fmt: tf,
             check_policy,

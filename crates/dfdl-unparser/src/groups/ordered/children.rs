@@ -99,8 +99,8 @@ impl<'a> UnparserEngine<'a> {
         // Dynamic separators require suspension checkpoints around every separator write site.
         let sep_is_dyn = matches!(eval_ctx.seq.separator, DelimiterKind::Dynamic);
         // Query refined suspension analysis to skip checkpoint overhead on non-suspending terms.
-        let can_suspend = self.schema.term_can_suspend_refined(member_id);
-        let occ_plan = self.schema.occurrence_plan(member_id);
+        let can_suspend = self.core.schema.term_can_suspend_refined(member_id);
+        let occ_plan = self.core.schema.occurrence_plan(member_id);
         // Default `occursCountKind` to `Implicit` if no compiled `OccurrencePlan` is present.
         let ock = occ_plan.map_or(OccursCountKind::Implicit, |occ| occ.occurs_count_kind);
         let is_stop_value = ock == OccursCountKind::StopValue;
@@ -112,11 +112,11 @@ impl<'a> UnparserEngine<'a> {
             matches!(ock, OccursCountKind::Expression | OccursCountKind::Fixed);
         // Identify elements without physical representation (`inputValueCalc` or zero-repr) so the
         // loop delegates directly to `unparse_member_child_non_repr`.
-        let is_non_repr_ivc = self.schema.semantic_term(member_id).is_some_and(|m| {
+        let is_non_repr_ivc = self.core.schema.semantic_term(member_id).is_some_and(|m| {
             m.analysis
                 .local_effects
                 .contains(EffectFlags::HAS_INPUT_VALUE_CALC)
-                || (m.is_element() && !self.schema.term_has_representation(member_id))
+                || (m.is_element() && !self.core.schema.term_has_representation(member_id))
         });
 
         // Borrow the contiguous element range `[c_start..c_end)` from `parent_elem.children`.
@@ -128,14 +128,14 @@ impl<'a> UnparserEngine<'a> {
                 .skip(slice_info.next_child_idx)
             {
                 let InfosetNode::Element(ref child_elem) = child_node;
-                let prev_idx = self.current_occurs_index;
-                let prev_arr = self.in_array_context;
+                let prev_idx = self.core.current_occurs_index;
+                let prev_arr = self.core.in_array_context;
                 // Establish 1-based `dfdl:occursIndex()` for array occurrences; scalars inherit
                 // their enclosing sequence context untouched.
                 let occurs_idx = if is_array {
                     let oi = idx.saturating_add(1);
-                    self.current_occurs_index = oi;
-                    self.in_array_context = true;
+                    self.core.current_occurs_index = oi;
+                    self.core.in_array_context = true;
                     Some(oi)
                 } else {
                     None
@@ -255,8 +255,8 @@ impl<'a> UnparserEngine<'a> {
                 let start_pos = writer_cp.bit_position.0;
                 let elem_res = self.unparse_element_with_index(member_id, child_elem, occurs_idx);
                 // Always restore parent occursIndex immediately after element unparsing.
-                self.current_occurs_index = prev_idx;
-                self.in_array_context = prev_arr;
+                self.core.current_occurs_index = prev_idx;
+                self.core.in_array_context = prev_arr;
                 if let Err(err) = elem_res {
                     if can_suspend && is_suspendable_ovc_error(&err) {
                         // Roll back writer/variable mutations while keeping `pre_sep_cp` for replay.
@@ -378,7 +378,7 @@ impl<'a> UnparserEngine<'a> {
     /// Unparses one non-represented element occurrence (`inputValueCalc` or zero representation)
     /// inside `unparse_sequence_member_children`, capturing a tail suspension on OVC dependency.
     ///
-    /// Restores `self.current_occurs_index` and `self.in_array_context` from `ctx` regardless of
+    /// Restores `self.core.current_occurs_index` and `self.core.in_array_context` from `ctx` regardless of
     /// whether the element succeeds, suspends, or errors.
     ///
     /// # Invariants
@@ -413,8 +413,8 @@ impl<'a> UnparserEngine<'a> {
         let elem_res =
             self.unparse_element_with_index(ctx.slice_info.member_id, child_elem, ctx.occurs_idx);
         // Restore enclosing sequence/array `occursIndex` state before checking errors.
-        self.current_occurs_index = ctx.prev_idx;
-        self.in_array_context = ctx.prev_arr;
+        self.core.current_occurs_index = ctx.prev_idx;
+        self.core.in_array_context = ctx.prev_arr;
         if let Err(err) = elem_res {
             if ctx.can_suspend && is_suspendable_ovc_error(&err) {
                 // Roll back partial variable/writer state; no separator was written (`pre_sep_cp: None`).
@@ -461,7 +461,7 @@ impl<'a> UnparserEngine<'a> {
     /// Executes DFDL statements and side effects for an optional empty element occurrence whose
     /// representation and separator were suppressed by `separatorSuppressionPolicy`.
     ///
-    /// Restores `self.current_occurs_index` and `self.in_array_context` immediately after
+    /// Restores `self.core.current_occurs_index` and `self.core.in_array_context` immediately after
     /// `run_suppressed_element_side_effects`, and suspends cleanly into `out_segments` if a
     /// suppressed statement (e.g., `setVariable`) depends on an unresolved forward OVC value.
     ///
@@ -469,7 +469,7 @@ impl<'a> UnparserEngine<'a> {
     ///
     /// - Runs `run_suppressed_element_side_effects` inside a suspension checkpoint so variable
     ///   assignments and assertions still execute for optional empty items.
-    /// - Restores `self.current_occurs_index` and `self.in_array_context` immediately afterward.
+    /// - Restores `self.core.current_occurs_index` and `self.core.in_array_context` immediately afterward.
     /// - If a suppressed statement suspends on an OVC forward reference, rolls back to `susp_cp`
     ///   and captures a tail with `pre_sep_cp: Some(susp_cp.writer_cp)` and `child_elem: Some(...)`.
     ///
@@ -507,8 +507,8 @@ impl<'a> UnparserEngine<'a> {
             child_elem,
             ctx.occurs_idx,
         );
-        self.current_occurs_index = ctx.prev_idx;
-        self.in_array_context = ctx.prev_arr;
+        self.core.current_occurs_index = ctx.prev_idx;
+        self.core.in_array_context = ctx.prev_arr;
         if let Err(err) = side_res {
             if ctx.can_suspend && is_suspendable_ovc_error(&err) {
                 self.rollback_for_suspension(&susp_cp, false)?;
@@ -601,7 +601,7 @@ impl<'a> UnparserEngine<'a> {
     ) -> DFDLResult<()> {
         // Synthesize `[children_count..min_occurs)` when `occursCountKind` supports defaults/OVC.
         let effective_present = if children_count < min_occurs {
-            if let Some(m_term) = self.schema.semantic_term(member.member_id) {
+            if let Some(m_term) = self.core.schema.semantic_term(member.member_id) {
                 if let Some(occ) = member.occ_plan.or_else(|| m_term.occurrence()) {
                     let ock = occ.occurs_count_kind;
                     // Only `Implicit` and `Fixed` synthesize trailing missing `minOccurs` slots.

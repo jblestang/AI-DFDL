@@ -45,7 +45,7 @@ impl<'a> UnparserEngine<'a> {
         term: &SemanticTerm,
     ) -> DFDLResult<()> {
         // Fetch `ExtendedFramingProps` carrying `prefixLengthType` and `prefixIncludesPrefixLength`.
-        let ext_framing = self.schema.term_extended_framing(term.id);
+        let ext_framing = self.core.schema.term_extended_framing(term.id);
         let desc = ext_framing
             .and_then(|e| e.prefix_length_type.as_deref())
             .ok_or_else(|| {
@@ -726,7 +726,7 @@ impl<'a> UnparserEngine<'a> {
                         let (own_bits, own_chars) = Self::measure_nested_own_wire_len(
                             total_val as u64,
                             desc,
-                            self.schema,
+                            self.core.schema,
                             term,
                             eff_enc,
                             prefix_bits,
@@ -765,7 +765,7 @@ impl<'a> UnparserEngine<'a> {
                 let (own_bits, own_chars) = Self::measure_nested_own_wire_len(
                     raw,
                     desc,
-                    self.schema,
+                    self.core.schema,
                     term,
                     eff_enc,
                     prefix_bits,
@@ -790,7 +790,7 @@ impl<'a> UnparserEngine<'a> {
                     let (actual_bits, actual_chars) = Self::measure_prefix_text_wire_len(
                         total_val as u64,
                         desc,
-                        self.schema,
+                        self.core.schema,
                         term,
                         eff_enc,
                         prefix_bits,
@@ -830,7 +830,7 @@ impl<'a> UnparserEngine<'a> {
                 let (actual_bits, actual_chars) = Self::measure_prefix_text_wire_len(
                     raw,
                     desc,
-                    self.schema,
+                    self.core.schema,
                     term,
                     eff_enc,
                     prefix_bits,
@@ -912,7 +912,7 @@ impl<'a> UnparserEngine<'a> {
         let mut nested_text: Option<String> = None;
         if let Some(ref nested_desc) = desc.nested {
             if is_text {
-                let prefix_text = Self::format_prefix_text(raw_val, desc, self.schema, term);
+                let prefix_text = Self::format_prefix_text(raw_val, desc, self.core.schema, term);
                 // Check representability of the formatted outer prefix text before emitting the nested header.
                 if term.framing.encoding_error_policy_error {
                     if eff_enc.char_bits().is_some() {

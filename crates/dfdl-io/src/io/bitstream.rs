@@ -1750,6 +1750,111 @@ impl<W: ByteSink + ?Sized> BitWriter<W> {
         self.bits_in_buf = usize::from(cp.writer_bits_in_buf);
         Ok(())
     }
+
+    /// Writes `pad_bits` bits of `fill_byte` padding, aligning to byte boundaries first.
+    ///
+    /// Splits emission into three phases (head sub-byte bits, 64-byte stack chunks, and tail
+    /// sub-byte bits) using `fill_low_bits` for sub-byte spans so both MSBF and LSBF match
+    /// Apache Daffodil `DataOutputStreamImplMixin::skip`.
+    ///
+    /// # Arguments
+    /// - `fill_byte`: 8-bit `dfdl:fillByte` octet.
+    /// - `pad_bits`: Number of padding bits to emit (`0` is a no-op).
+    ///
+    /// # Errors
+    /// Propagates any `ByteSink` I/O or bitstream write error.
+    pub fn write_fill_padding(&mut self, fill_byte: u8, pad_bits: usize) -> DFDLResult<()> {
+        if pad_bits == 0 {
+            return Ok(());
+        }
+        let mut remaining = pad_bits;
+
+        // Phase 1: If currently mid-byte, emit just enough bits to reach the next byte boundary.
+        let byte_bit_off = self.position().0 % 8;
+        if byte_bit_off != 0 {
+            let head = remaining.min(8usize.saturating_sub(byte_bit_off));
+            let val = fill_low_bits(fill_byte, head);
+            self.write_bits(u64::from(val), head)?;
+            remaining = remaining.saturating_sub(head);
+        }
+
+        // Phase 2: Stream whole bytes in 64-byte stack-allocated chunks to avoid heap allocation.
+        let mut full_bytes = remaining / 8;
+        if full_bytes > 0 {
+            let buf = [fill_byte; 64];
+            while full_bytes > 0 {
+                let chunk = full_bytes.min(buf.len());
+                if let Some(slice) = buf.get(..chunk) {
+                    self.write_bytes(slice)?;
+                }
+                full_bytes = full_bytes.saturating_sub(chunk);
+            }
+        }
+
+        // Phase 3: Emit any leftover sub-byte tail bits (`0..8`) at the end of the padding span.
+        let rem_bits = remaining % 8;
+        if rem_bits > 0 {
+            let val = fill_low_bits(fill_byte, rem_bits);
+            self.write_bits(u64::from(val), rem_bits)?;
+        }
+        Ok(())
+    }
+}
+
+/// Extracts the low `count` bits of `fill_byte` for sub-byte alignment and unused fill regions.
+#[inline]
+fn fill_low_bits(fill_byte: u8, count: usize) -> u8 {
+    // Compute `(1 << count) - 1` safely in `u16` so `count == 8` never overflows `u8`.
+    let mask = ((1u16 << count).saturating_sub(1)) as u8;
+    fill_byte & mask
+}
+
+impl<S: ByteSource + ?Sized> crate::io::traits::BitCursor for BitReader<S> {
+    #[inline]
+    fn cursor_bit_position(&self) -> usize {
+        self.position().0
+    }
+
+    #[inline]
+    fn cursor_bit_order(&self) -> BitOrder {
+        self.bit_order()
+    }
+
+    #[inline]
+    fn set_cursor_bit_order(&mut self, order: BitOrder) {
+        self.set_bit_order(order);
+    }
+
+    #[inline]
+    fn advance_framing_bits(&mut self, bits: usize, _fill_byte: u8) -> DFDLResult<()> {
+        if bits == 0 {
+            Ok(())
+        } else {
+            self.skip_bits(bits)
+        }
+    }
+}
+
+impl<W: ByteSink + ?Sized> crate::io::traits::BitCursor for BitWriter<W> {
+    #[inline]
+    fn cursor_bit_position(&self) -> usize {
+        self.position().0
+    }
+
+    #[inline]
+    fn cursor_bit_order(&self) -> BitOrder {
+        self.bit_order()
+    }
+
+    #[inline]
+    fn set_cursor_bit_order(&mut self, order: BitOrder) {
+        self.set_bit_order(order);
+    }
+
+    #[inline]
+    fn advance_framing_bits(&mut self, bits: usize, fill_byte: u8) -> DFDLResult<()> {
+        self.write_fill_padding(fill_byte, bits)
+    }
 }
 
 /// Unit tests for `BitReader`, `BitWriter`, bit-order semantics, alignment, limits, and rollback.
@@ -2338,5 +2443,38 @@ mod tests {
         w_lsb.write_bits(0b110, 3).unwrap();
         w_lsb.flush_align_fill_byte(0xAB).unwrap();
         assert_eq!(w_lsb.into_sink().into_vec(), alloc::vec![0b1010_1110]);
+    }
+
+    #[test]
+    fn test_bit_cursor_and_write_fill_padding() {
+        use crate::io::traits::BitCursor;
+
+        let data = [0xAAu8, 0xBB, 0xCC, 0xDD];
+        let mut r = BitReader::new(
+            SliceByteSource::new(&data),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        assert_eq!(r.cursor_bit_position(), 0);
+        assert_eq!(r.cursor_bit_order(), BitOrder::MostSignificantBitFirst);
+        r.advance_framing_bits(12, 0xFF).unwrap();
+        assert_eq!(r.cursor_bit_position(), 12);
+        r.advance_framing_bits(0, 0xFF).unwrap();
+        assert_eq!(r.cursor_bit_position(), 12);
+
+        let mut w = BitWriter::new(
+            VecByteSink::new(),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        w.write_bits(0b101, 3).unwrap();
+        // Pad 5 head bits (0xFF -> 0b11111) + 1 full byte (0xFF) + 3 tail bits (0xFF -> 0b111).
+        w.advance_framing_bits(16, 0xFF).unwrap();
+        assert_eq!(w.cursor_bit_position(), 19);
+        w.flush_align(0).unwrap();
+        assert_eq!(
+            w.into_sink().into_vec(),
+            alloc::vec![0b1011_1111, 0xFF, 0b1110_0000]
+        );
     }
 }

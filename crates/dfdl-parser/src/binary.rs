@@ -506,7 +506,6 @@ impl<'a> ParserEngine<'a> {
             term.framing.length_units
         };
         if let Some(l) = dynamic_len {
-            // Runtime-resolved lengths produce Parse errors; static schema lengths produce SDEs.
             let runtime_or_prefixed_len = term.framing.length_kind == LengthKind::Prefixed
                 || term.framing.length_kind == LengthKind::EndOfParent
                 || term.framing.has_dynamic_length;
@@ -515,66 +514,22 @@ impl<'a> ParserEngine<'a> {
             } else {
                 DFDLErrorKind::SchemaDefinition
             };
-            let nibble_err_prefix = if runtime_or_prefixed_len {
-                "Parse Error"
+            let rep = if odd_nibble_pad == 0x0F {
+                dfdl_kernel::shared::nibble::NibbleRep::Ibm4690Packed
             } else {
-                "Schema Definition Error"
+                dfdl_kernel::shared::nibble::NibbleRep::Bcd
             };
-            if eff_units == dfdl_sir::types::LengthUnits::Bits {
-                // Packed and BCD formats require a positive multiple of 4 bits (one nibble minimum).
-                if l == 0 {
-                    return Err(DFDLError::from_class(dfdl_core::ErrorClass::Parse(dfdl_core::ParseKind::ValueOutOfRange).project_to_kind(nibble_err_kind),
-                        &alloc::format!(
-                            "{}: The given length in bits 0 out of range (must be greater than 0) when using packed binary formats",
-                            nibble_err_prefix
-                        ),
-                    ));
-                }
-                if !l.is_multiple_of(4) {
-                    return Err(DFDLError::from_class(dfdl_core::ErrorClass::Parse(dfdl_core::ParseKind::ValueOutOfRange).project_to_kind(nibble_err_kind),
-                        &alloc::format!(
-                            "{}: The given length ({} bits) must be a multiple of 4 when using packed binary formats",
-                            nibble_err_prefix, l
-                        ),
-                    ));
-                }
-                // Verify bit availability upfront before mutating stream state.
-                if self.reader.available_bits() < l {
-                    return Err(self.reader.insufficient_bits_err(l));
-                }
-                // Split bit count into optional odd leading nibble (`4` bits) + `full_bytes` octets.
-                let rem8 = l.checked_rem(8).unwrap_or(0);
-                let full_bytes = l.checked_div(8).unwrap_or(0);
-                // When length is `8k + 4`, align by consuming the leading 4-bit nibble first.
-                if rem8 == 4 {
-                    let first_nibble = self.read_binary_bits(4)? as u8;
-                    // Pack synthetic high pad nibble with the first real nibble into byte 0.
-                    try_push(
-                        &mut bytes,
-                        ((odd_nibble_pad & 0x0F) << 4) | (first_nibble & 0x0F),
-                    )?;
-                }
-                // Consume the remaining whole octets.
-                for _ in 0..full_bytes {
-                    let b = self.read_binary_bits(8)? as u8;
-                    try_push(&mut bytes, b)?;
-                }
-            } else {
-                // Byte-addressed packed/BCD payload: verify `l * 8` bits are available.
-                let needed_bits = l.saturating_mul(8);
-                if self.reader.available_bits() < needed_bits {
-                    return Err(self.reader.insufficient_bits_err(needed_bits));
-                }
-                // Read `l` whole octets sequentially into the output buffer.
-                for _ in 0..l {
-                    let b = self.read_binary_bits(8)? as u8;
-                    try_push(&mut bytes, b)?;
-                }
-            }
+            return rep.read_exact_nibble_bytes(
+                self.reader,
+                l,
+                eff_units,
+                nibble_err_kind,
+                |rd, n| rd.read_bits(n),
+            );
         } else {
             // Unbounded (delimited / endOfParent): scan byte-by-byte until delimiter or EOF.
             let scan_delimiters = term.framing.length_kind != LengthKind::EndOfParent;
-            let static_term_lit = self.schema.static_delim_raw(term.framing.terminator);
+            let static_term_lit = self.core.schema.static_delim_raw(term.framing.terminator);
             loop {
                 if scan_delimiters {
                     let mut matched_in_scope = false;
@@ -1089,200 +1044,45 @@ impl<'a> ParserEngine<'a> {
         requested_bits_opt: Option<usize>,
         rt_len_err_kind: DFDLErrorKind,
     ) -> DFDLResult<()> {
-        let bin_fmt = term.binary_format(self.schema);
+        let bin_fmt = term.binary_format(self.core.schema);
         let bin_num_rep = bin_fmt.map_or_else(Default::default, |b| b.binary_number_rep);
         let decimal_signed = bin_fmt.is_none_or(|b| b.decimal_signed);
-        // Rule 1: `lengthUnits="characters"` is forbidden for non-string binary types under explicit/prefixed length.
-        if simple_type != DfdlSimpleType::String
-            && term.framing.length_units == LengthUnits::Characters
-            && matches!(
-                term.framing.length_kind,
-                LengthKind::Explicit | LengthKind::Prefixed
-            )
-        {
-            return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidPropertyValue,
-                &alloc::format!(
-                    "Schema Definition Error: dfdl:lengthUnits=\"characters\" is not allowed with representation=\"binary\" for {}",
-                    simple_type.xsd_name()
-                ),
-            ));
-        }
-        // Rule 2: `lengthKind="pattern"` only applies to `xs:string` or `xs:hexBinary`.
-        if term.framing.length_kind == LengthKind::Pattern
-            && !matches!(
-                simple_type,
-                DfdlSimpleType::String | DfdlSimpleType::HexBinary
-            )
-        {
-            return Err(DFDLError::sde(
-                dfdl_core::SdeKind::IncompatiblePropertyForType,
-                &alloc::format!(
-                    "Schema Definition Error: lengthKind=\"pattern\" is not allowed for binary {}",
-                    simple_type.xsd_name()
-                ),
-            ));
-        }
-        // Rule 3: `delimited` and `endOfParent` are disallowed for binary floats, booleans, and standard binary numbers.
-        if matches!(
-            term.framing.length_kind,
-            LengthKind::Delimited | LengthKind::EndOfParent
-        ) && (matches!(
+        let is_runtime_len =
+            term.framing.length_kind == LengthKind::Prefixed || term.framing.has_dynamic_length;
+        let is_bin_num = dfdl_core::util::is_binary_number_type(simple_type);
+        let is_float_or_bool = matches!(
             simple_type,
             DfdlSimpleType::Float | DfdlSimpleType::Double | DfdlSimpleType::Boolean
-        ) || (dfdl_core::util::is_binary_number_type(simple_type)
-            && bin_num_rep == BinaryNumberRep::Binary))
-        {
-            // Format the human-readable `lengthKind` name for the schema diagnostic.
-            let lk_name = match term.framing.length_kind {
-                LengthKind::Delimited => "delimited",
-                _ => "endOfParent",
-            };
-            return Err(DFDLError::sde(
-                dfdl_core::SdeKind::IncompatiblePropertyForType,
-                &alloc::format!(
-                    "Schema Definition Error: lengthKind=\"{}\" is not allowed for binary {}",
-                    lk_name,
-                    simple_type.xsd_name()
-                ),
-            ));
-        }
-        // Rule 4a: Bit-width bounds for two's-complement / unsigned `binaryNumberRep="binary"` numbers.
-        if bin_num_rep == BinaryNumberRep::Binary {
-            if let Some(bits) = requested_bits_opt {
-                // Distinguish runtime lengths (`prefixed` / dynamic expression) from static schema lengths.
-                let is_runtime_len = term.framing.length_kind == LengthKind::Prefixed
-                    || term.framing.has_dynamic_length;
-                let int_len_err_kind = if is_runtime_len {
-                    DFDLErrorKind::Parse
-                } else {
-                    DFDLErrorKind::SchemaDefinition
-                };
-                let int_len_err_prefix = if is_runtime_len {
-                    "Parse Error"
-                } else {
-                    "Schema Definition Error"
-                };
-                // Classify fixed-width unsigned vs signed XSD integer families.
-                let is_unsigned_int = matches!(
-                    simple_type,
-                    DfdlSimpleType::UnsignedByte
-                        | DfdlSimpleType::UnsignedShort
-                        | DfdlSimpleType::UnsignedInt
-                        | DfdlSimpleType::UnsignedLong
-                );
-                let is_signed_int = matches!(
-                    simple_type,
-                    DfdlSimpleType::Byte
-                        | DfdlSimpleType::Short
-                        | DfdlSimpleType::Int
-                        | DfdlSimpleType::Long
-                );
-
-                // Unsigned integers require at least 1 bit.
-                if is_unsigned_int && bits == 0 {
-                    let msg = alloc::format!(
-                        "{}: unsigned binary integer: minimum length is 1 bit(s), but {} out of range",
-                        int_len_err_prefix, bits
-                    );
-                    return Err(DFDLError::from_class(
-                        dfdl_core::ErrorClass::Parse(dfdl_core::ParseKind::ValueOutOfRange)
-                            .project_to_kind(int_len_err_kind),
-                        &msg,
-                    ));
-                }
-                // Signed integers require 2+ bits when 1-bit signed integers are disallowed by tunable.
-                if is_signed_int
-                    && bits < 2
-                    && (bits == 0 || self.schema.disallow_signed_integer_length_1bit())
-                {
-                    let msg = alloc::format!(
-                        "{}: signed binary integer: minimum length is 2 bit(s), but {} out of range",
-                        int_len_err_prefix, bits
-                    );
-                    return Err(DFDLError::from_class(
-                        dfdl_core::ErrorClass::Parse(dfdl_core::ParseKind::ValueOutOfRange)
-                            .project_to_kind(int_len_err_kind),
-                        &msg,
-                    ));
-                }
-
-                // Maximum bit width per fixed-size XSD integer type (`0` max_bits skips check for unbounded types).
-                let (min_bits, max_bits) = match simple_type {
-                    DfdlSimpleType::Byte | DfdlSimpleType::UnsignedByte => (1, 8),
-                    DfdlSimpleType::Short | DfdlSimpleType::UnsignedShort => (1, 16),
-                    DfdlSimpleType::Int | DfdlSimpleType::UnsignedInt => (1, 32),
-                    DfdlSimpleType::Long | DfdlSimpleType::UnsignedLong => (1, 64),
-                    _ => (0, 0),
-                };
-                // Enforce minimum bit width (1 unsigned / 2 signed) for arbitrary-width `xs:decimal`/`xs:integer`.
-                if matches!(
-                    simple_type,
-                    DfdlSimpleType::Decimal
-                        | DfdlSimpleType::Integer
-                        | DfdlSimpleType::NonNegativeInteger
-                ) {
-                    let eff_signed =
-                        dfdl_core::util::effective_binary_signed(simple_type, decimal_signed);
-                    // Unsigned arbitrary-width numbers require at least 1 bit.
-                    if !eff_signed && bits == 0 {
-                        let msg = alloc::format!(
-                            "{}: unsigned binary number: minimum length is 1 bit(s), but {} out of range",
-                            int_len_err_prefix, bits
-                        );
-                        return Err(DFDLError::from_class(
-                            dfdl_core::ErrorClass::Parse(dfdl_core::ParseKind::ValueOutOfRange)
-                                .project_to_kind(int_len_err_kind),
-                            &msg,
-                        ));
-                    }
-                    // Signed arbitrary-width numbers require 2+ bits unless 1-bit signed is explicitly allowed.
-                    if eff_signed
-                        && bits < 2
-                        && (bits == 0 || self.schema.disallow_signed_integer_length_1bit())
-                    {
-                        let msg = alloc::format!(
-                            "{}: signed binary number: minimum length is 2 bit(s), but {} out of range",
-                            int_len_err_prefix, bits
-                        );
-                        return Err(DFDLError::from_class(
-                            dfdl_core::ErrorClass::Parse(dfdl_core::ParseKind::ValueOutOfRange)
-                                .project_to_kind(int_len_err_kind),
-                            &msg,
-                        ));
-                    }
-                }
-                // Reject fixed-width integer requests exceeding the target XSD type's bit capacity.
-                if max_bits > 0 && (bits < min_bits || bits > max_bits) {
-                    let msg =
-                        alloc::format!(
-                        "{}: Length in bits {} out of range. Expected between {} and {} for {:?}",
-                        int_len_err_prefix, bits, min_bits, max_bits, simple_type
-                    );
-                    return Err(DFDLError::from_class(
-                        dfdl_core::ErrorClass::Parse(dfdl_core::ParseKind::ValueOutOfRange)
-                            .project_to_kind(int_len_err_kind),
-                        &msg,
-                    ));
-                }
+        );
+        let eff_signed = dfdl_core::util::effective_binary_signed(simple_type, decimal_signed);
+        let (eff_err_kind, eff_prefix) = if is_bin_num && bin_num_rep == BinaryNumberRep::Binary {
+            if is_runtime_len {
+                (DFDLErrorKind::Parse, "Parse Error")
+            } else {
+                (DFDLErrorKind::SchemaDefinition, "Schema Definition Error")
             }
-        }
-        // Rule 4b: Binary `xs:boolean` must have bit length in `1..=32`.
-        if simple_type == DfdlSimpleType::Boolean {
-            if let Some(bits) = requested_bits_opt {
-                // Reject 0-bit or >32-bit binary booleans per DFDL 1.0 §13.10.
-                if bits == 0 || bits > 32 {
-                    return Err(DFDLError::from_class(
-                        dfdl_core::ErrorClass::Parse(dfdl_core::ParseKind::ValueOutOfRange)
-                            .project_to_kind(rt_len_err_kind),
-                        &alloc::format!(
-                            "Parse Error: binary xs:boolean length in bits must be 1..=32, got {}",
-                            bits
-                        ),
-                    ));
-                }
-            }
-        }
-        Ok(())
+        } else if rt_len_err_kind == DFDLErrorKind::Parse {
+            (DFDLErrorKind::Parse, "Parse Error")
+        } else {
+            (DFDLErrorKind::SchemaDefinition, "Schema Definition Error")
+        };
+        dfdl_kernel::shared::binary_scalar::validate_binary_length_constraints_core(
+            &dfdl_kernel::shared::binary_scalar::BinaryLengthConstraintInput {
+                simple_type: Some(simple_type),
+                is_string_type: simple_type == DfdlSimpleType::String,
+                is_hex_binary: simple_type == DfdlSimpleType::HexBinary,
+                is_binary_num: is_bin_num,
+                is_float_or_bool,
+                eff_len_kind: term.framing.length_kind,
+                length_units: term.framing.length_units,
+                binary_number_rep: bin_num_rep,
+                requested_bits_opt,
+                eff_signed,
+                disallow_signed_1bit: self.core.schema.disallow_signed_integer_length_1bit(),
+                rt_len_err_kind: eff_err_kind,
+                rt_len_prefix: eff_prefix,
+            },
+        )
     }
 
     /// Parses a binary number with `binaryNumberRep="packed"` or `"ibm4690Packed"`.
@@ -1335,7 +1135,7 @@ impl<'a> ParserEngine<'a> {
         rt_len_err_kind: DFDLErrorKind,
     ) -> DFDLResult<DfdlValue> {
         // Extract packed decimal properties from `BinaryFormatPlan` (falling back to DFDL defaults).
-        let bin_fmt = term.binary_format(self.schema);
+        let bin_fmt = term.binary_format(self.core.schema);
         let bin_num_rep = bin_fmt.map_or_else(Default::default, |b| b.binary_number_rep);
         let decimal_signed = bin_fmt.is_none_or(|b| b.decimal_signed);
         let sign_codes = bin_fmt.and_then(|b| b.binary_packed_sign_codes.as_deref());
@@ -1497,7 +1297,7 @@ impl<'a> ParserEngine<'a> {
         }
         // Extract virtual decimal point scale (`0` if no binary format plan).
         let virtual_point = term
-            .binary_format(self.schema)
+            .binary_format(self.core.schema)
             .map_or(0, |b| b.binary_decimal_virtual_point);
         // Read BCD payload bytes (odd leading nibble zero-padded with 0x00).
         let bytes = self.read_nibble_bytes(dynamic_len, term, 0x00)?;
@@ -1656,7 +1456,7 @@ impl<'a> ParserEngine<'a> {
             ));
         }
         // Validate optional `binaryBooleanTrueRep` and `binaryBooleanFalseRep` against `bits`.
-        let bin_fmt = term.binary_format(self.schema);
+        let bin_fmt = term.binary_format(self.core.schema);
         // Fall back to `BinaryFormatPlan::default()` when no binary format plan is attached.
         let default_true = BinaryFormatPlan::default().binary_boolean_true_rep;
         let default_false = BinaryFormatPlan::default().binary_boolean_false_rep;
@@ -1865,7 +1665,7 @@ impl<'a> ParserEngine<'a> {
             None
         };
         // Pre-check against `maxHexBinaryLengthInBytes` tunable when length is known upfront.
-        if let Some(max_len) = self.schema.max_hex_binary_length_in_bytes() {
+        if let Some(max_len) = self.core.schema.max_hex_binary_length_in_bytes() {
             // Round bit-measured lengths up to whole octets via `div_ceil(8)`.
             let expected_bytes = if let Some(l) = imp_byte_len {
                 Some(l)
@@ -1981,7 +1781,7 @@ impl<'a> ParserEngine<'a> {
             }
         }
         // Post-check against `maxHexBinaryLengthInBytes` for delimited/`endOfParent` lengths.
-        if let Some(max_len) = self.schema.max_hex_binary_length_in_bytes() {
+        if let Some(max_len) = self.core.schema.max_hex_binary_length_in_bytes() {
             // Guard against unbounded memory growth on delimited/endOfParent payloads.
             if bytes.len() > max_len {
                 return Err(DFDLError::parse(dfdl_core::ParseKind::ValueOutOfRange,
@@ -2277,7 +2077,7 @@ impl<'a> ParserEngine<'a> {
             ));
         }
         // Resolve signedness and virtual decimal point from `BinaryFormatPlan`.
-        let bin_fmt = term.binary_format(self.schema);
+        let bin_fmt = term.binary_format(self.core.schema);
         let decimal_signed = bin_fmt.is_none_or(|b| b.decimal_signed);
         let virtual_point = bin_fmt.map_or(0, |b| b.binary_decimal_virtual_point);
         // Only `xs:decimal` honors `dfdl:decimalSigned` and `dfdl:binaryDecimalVirtualPoint`.
@@ -2492,108 +2292,32 @@ impl<'a> ParserEngine<'a> {
         eff_units: LengthUnits,
         runtime_or_prefixed_len: bool,
     ) -> DFDLResult<DfdlValue> {
-        // Select Parse vs SchemaDefinition error kind for runtime vs static calendar lengths.
         let rt_len_err_kind = if runtime_or_prefixed_len {
             DFDLErrorKind::Parse
         } else {
             DFDLErrorKind::SchemaDefinition
         };
-        let cal = term.calendar_plan(self.schema);
+        let rt_prefix = if runtime_or_prefixed_len {
+            "Parse Error"
+        } else {
+            "Schema Definition Error"
+        };
+        let cal = term.calendar_plan(self.core.schema);
         // Default `binaryCalendarRep` per DFDL 1.0 §13.11.2 is `packed` (via `Default`).
         let cal_rep = cal.map_or_else(Default::default, |c| c.binary_rep);
-        // Validate epoch-based binary calendar constraints (`binarySeconds` / `binaryMilliseconds`).
-        if matches!(
-            cal_rep,
-            BinaryCalendarRep::BinarySeconds | BinaryCalendarRep::BinaryMilliseconds
-        ) {
-            // Epoch second/millisecond calendars are defined solely for `xs:dateTime`.
-            if simple_type != DfdlSimpleType::DateTime {
-                return Err(DFDLError::sde(
-                    dfdl_core::SdeKind::InvalidCalendarConfig,
-                    &alloc::format!(
-                        "Schema Definition Error: {:?} is only allowed for xs:dateTime, not {}",
-                        cal_rep,
-                        simple_type.xsd_name()
-                    ),
-                ));
-            }
-            // Fixed-width epoch timestamps cannot use delimited, endOfParent, or pattern framing.
-            if matches!(
-                term.framing.length_kind,
-                LengthKind::Delimited | LengthKind::EndOfParent | LengthKind::Pattern
-            ) {
-                let lk_name = match term.framing.length_kind {
-                    LengthKind::Delimited => "delimited",
-                    LengthKind::EndOfParent => "endOfParent",
-                    _ => "pattern",
-                };
-                return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidCalendarConfig,
-                    &alloc::format!(
-                        "Schema Definition Error: lengthKind=\"{}\" is not allowed with binaryCalendarRep=\"{}\"",
-                        lk_name,
-                        if cal_rep == BinaryCalendarRep::BinarySeconds {
-                            "binarySeconds"
-                        } else {
-                            "binaryMilliseconds"
-                        }
-                    ),
-                ));
-            }
-            // When explicit/prefixed length is supplied, enforce exact 32-bit or 64-bit width.
-            if let Some(l) = dynamic_len {
-                // Convert `dynamic_len` to bits using the declared `length_units`.
-                let bits = match term.framing.length_units {
-                    LengthUnits::Bits => l,
-                    _ => l.saturating_mul(8),
-                };
-                // `binarySeconds` is strictly 32 bits; `binaryMilliseconds` is strictly 64 bits.
-                let expected_bits = if cal_rep == BinaryCalendarRep::BinarySeconds {
-                    32
-                } else {
-                    64
-                };
-                // Reject any length mismatch using runtime or schema error kind.
-                if bits != expected_bits {
-                    return Err(DFDLError::from_class(
-                        dfdl_core::ErrorClass::Parse(dfdl_core::ParseKind::ValueOutOfRange)
-                            .project_to_kind(rt_len_err_kind),
-                        &alloc::format!(
-                            "{}: {:?} requires exact length of {} bits, got {} bits",
-                            if runtime_or_prefixed_len {
-                                "Parse Error"
-                            } else {
-                                "Schema Definition Error"
-                            },
-                            cal_rep,
-                            expected_bits,
-                            bits
-                        ),
-                    ));
-                }
-            }
-        } else if matches!(
-            cal_rep,
-            BinaryCalendarRep::Packed | BinaryCalendarRep::Bcd | BinaryCalendarRep::Ibm4690Packed
-        ) {
-            // Packed/BCD calendars require an explicit `dfdl:calendarPattern` and non-implicit length.
-            if !cal.is_some_and(|c| c.pattern_kind_explicit) {
-                return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidCalendarConfig,
-                    &alloc::format!(
-                        "Schema Definition Error: calendarPatternKind=\"implicit\" is not supported for binaryCalendarRep=\"{:?}\"",
-                        cal_rep
-                    ),
-                ));
-            }
-            // Nibble-encoded calendars have no fixed intrinsic length for `lengthKind="implicit"`.
-            if term.framing.length_kind == LengthKind::Implicit && dynamic_len.is_none() {
-                return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidCalendarConfig,
-                    &alloc::format!(
-                        "Schema Definition Error: lengthKind=\"implicit\" is not supported for binaryCalendarRep=\"{:?}\"",
-                        cal_rep
-                    ),
-                ));
-            }
-        }
+        dfdl_kernel::shared::calendar::binary::validate_binary_calendar_framing(
+            &dfdl_kernel::shared::calendar::binary::BinaryCalendarFramingInput {
+                cal_opt: cal,
+                cal_rep,
+                simple_type: Some(simple_type),
+                eff_len_kind: term.framing.length_kind,
+                length_units: term.framing.length_units,
+                eff_units,
+                explicit_len_opt: dynamic_len,
+                rt_len_err_kind,
+                rt_len_prefix: rt_prefix,
+            },
+        )?;
 
         // Small-buffer optimization: avoid heap allocation for calendar payloads <= 64 bytes.
         let mut small_bytes = [0u8; 64];
@@ -2626,52 +2350,7 @@ impl<'a> ParserEngine<'a> {
         // Tracks whether bit-length was `8k + 4` so decoders skip the synthetic high nibble of byte 0.
         let mut odd_nibbles = false;
         if let Some(l) = dynamic_len {
-            // Validate packed/BCD nibble-aligned length rules before consuming bits.
-            if matches!(
-                cal_rep,
-                BinaryCalendarRep::Packed
-                    | BinaryCalendarRep::Bcd
-                    | BinaryCalendarRep::Ibm4690Packed
-            ) {
-                // Choose diagnostic prefix matching `rt_len_err_kind`.
-                let rt_prefix = if runtime_or_prefixed_len {
-                    "Parse Error"
-                } else {
-                    "Schema Definition Error"
-                };
-                // Zero-length packed/BCD calendar fields cannot hold digits.
-                if l == 0 {
-                    return Err(DFDLError::from_class(
-                        dfdl_core::ErrorClass::Parse(dfdl_core::ParseKind::InvalidCalendarValue)
-                            .project_to_kind(rt_len_err_kind),
-                        &alloc::format!(
-                            "{}: Length in bits 0 out of range for packed/BCD calendar",
-                            rt_prefix
-                        ),
-                    ));
-                }
-                // Bit-unit packed/BCD payloads must be nibble-aligned (multiples of 4 bits).
-                if eff_units == LengthUnits::Bits && !l.is_multiple_of(4) {
-                    return Err(DFDLError::from_class(dfdl_core::ErrorClass::Parse(dfdl_core::ParseKind::ValueOutOfRange).project_to_kind(rt_len_err_kind),
-                        &alloc::format!(
-                            "{}: The given length ({} bits) must be a multiple of 4 when using packed binary formats",
-                            rt_prefix, l
-                        ),
-                    ));
-                }
-                // Comp-3 packed calendars require at least 1 digit nibble + 1 sign nibble (8 bits).
-                if eff_units == LengthUnits::Bits && cal_rep == BinaryCalendarRep::Packed && l < 8 {
-                    return Err(DFDLError::from_class(
-                        dfdl_core::ErrorClass::Parse(dfdl_core::ParseKind::InvalidCalendarValue)
-                            .project_to_kind(rt_len_err_kind),
-                        &alloc::format!(
-                            "{}: Packed binary calendar length ({} bits) must be at least 8 bits",
-                            rt_prefix,
-                            l
-                        ),
-                    ));
-                }
-            }
+            // Packed/BCD length rules already validated by `validate_binary_calendar_framing`.
             // Convert `dynamic_len` into total bit count and check stream availability upfront.
             let needed_bits = match eff_units {
                 LengthUnits::Bits => l,
@@ -2742,7 +2421,7 @@ impl<'a> ParserEngine<'a> {
             let static_term_lit = if is_end_of_parent {
                 None
             } else {
-                self.schema.static_delim_raw(term.framing.terminator)
+                self.core.schema.static_delim_raw(term.framing.terminator)
             };
             loop {
                 let mut matched_in_scope = false;
@@ -2786,7 +2465,7 @@ impl<'a> ParserEngine<'a> {
         let s = match cal_rep {
             BinaryCalendarRep::Packed => {
                 // Decode Comp-3 packed nibbles (rejecting negative signs) and match calendar pattern.
-                let bin_fmt = term.binary_format(self.schema);
+                let bin_fmt = term.binary_format(self.core.schema);
                 let digits =
                     Self::decode_packed_calendar_digits(bytes, odd_nibbles, bin_fmt, simple_type)?;
                 self.parse_calendar_from_digits_sir(&digits, term, simple_type)?
@@ -3093,7 +2772,7 @@ impl<'a> ParserEngine<'a> {
     /// # Normative References
     ///
     /// * [DFDL 1.0 §13.11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570175)
-    fn decode_bcd_calendar_digits_stack(
+    pub(crate) fn decode_bcd_calendar_digits_stack(
         bytes: &[u8],
         odd_nibbles: bool,
         simple_type: DfdlSimpleType,
@@ -3172,7 +2851,7 @@ impl<'a> ParserEngine<'a> {
     /// # Normative References
     ///
     /// * [DFDL 1.0 §13.11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570175)
-    fn decode_bcd_calendar_digits(
+    pub(crate) fn decode_bcd_calendar_digits(
         bytes: &[u8],
         odd_nibbles: bool,
         simple_type: DfdlSimpleType,

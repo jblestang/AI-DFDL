@@ -485,7 +485,7 @@ impl<'a> UnparserEngine<'a> {
             is_hidden,
             synth_state_opt,
         } = req;
-        let can_suspend = self.schema.term_can_suspend_refined(member_id);
+        let can_suspend = self.core.schema.term_can_suspend_refined(member_id);
         let sep_is_dyn = matches!(seq_term.framing.separator, DelimiterKind::Dynamic);
         for occ in start_occ..end_occ {
             // Snapshot writer, variable, OVC, and diagnostic state before this occurrence.
@@ -516,8 +516,8 @@ impl<'a> UnparserEngine<'a> {
                 }
             };
             // Save ambient `occursIndex` state and compute 1-based predicate for array items.
-            let prev_idx = self.current_occurs_index;
-            let prev_arr = self.in_array_context;
+            let prev_idx = self.core.current_occurs_index;
+            let prev_arr = self.core.in_array_context;
             let occurs_idx = if is_array {
                 Some(occ.saturating_add(1))
             } else {
@@ -643,13 +643,13 @@ impl<'a> UnparserEngine<'a> {
             let writer_cp = self.writer.checkpoint();
             // Temporarily bind 1-based `dfdl:occursIndex()` if this synthesized node belongs to an array.
             if let Some(oi) = occurs_idx {
-                self.current_occurs_index = oi;
-                self.in_array_context = true;
+                self.core.current_occurs_index = oi;
+                self.core.in_array_context = true;
             }
             let res = self.unparse_element_with_index(member_id, &dummy, occurs_idx);
             // Always restore the enclosing `occursIndex` context regardless of element outcome.
-            self.current_occurs_index = prev_idx;
-            self.in_array_context = prev_arr;
+            self.core.current_occurs_index = prev_idx;
+            self.core.in_array_context = prev_arr;
             if let Err(err) = res {
                 // Element body suspended: keep `dummy` on the DeferredSegment and slice `[occ + 1..end_occ)`.
                 if can_suspend && is_suspendable_ovc_error(&err) {
@@ -945,12 +945,12 @@ impl<'a> UnparserEngine<'a> {
     /// - [DFDL 1.0 §6.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570071) (DFDL String Literals and Entities)
     /// - [DFDL 1.0 §16.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570199) (`occursCountKind="stopValue"` and `occursStopValue`)
     pub(crate) fn emit_direct_stop_value(&mut self, member_id: NodeId) -> DFDLResult<()> {
-        let Some(m_term) = self.schema.semantic_term(member_id) else {
+        let Some(m_term) = self.core.schema.semantic_term(member_id) else {
             return Ok(());
         };
         // Require a configured precompiled `StopValuePlan` on stopValue-counted elements (`SIR-02`).
         let Some(stop_plan) = m_term
-            .extended_framing(self.schema)
+            .extended_framing(self.core.schema)
             .and_then(|fe| fe.occurs_stop_value_plan.as_deref())
         else {
             return Err(DFDLError::unparse_static(
@@ -1166,7 +1166,7 @@ impl<'a> UnparserEngine<'a> {
         out_segments: Option<&mut Vec<suspensions::DeferredSegment>>,
     ) -> DFDLResult<bool> {
         // Only members configured with `occursCountKind="stopValue"` require a trailing sentinel.
-        let Some(m_term) = self.schema.semantic_term(member_id) else {
+        let Some(m_term) = self.core.schema.semantic_term(member_id) else {
             return Ok(false);
         };
         if m_term.occurrence().map(|o| o.occurs_count_kind) != Some(OccursCountKind::StopValue) {
@@ -1257,6 +1257,7 @@ impl<'a> UnparserEngine<'a> {
         !child_elem.state.is_nil()
             && child_elem.nil_attribute != Some(true)
             && self
+                .core
                 .schema
                 .semantic_term(member_id)
                 .is_some_and(|mt| mt.complex_child_id().is_some())

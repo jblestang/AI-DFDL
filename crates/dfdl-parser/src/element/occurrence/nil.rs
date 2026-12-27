@@ -327,7 +327,7 @@ impl<'a> ParserEngine<'a> {
         }
         // Evaluate and validate the element's terminator if `nilValueDelimiterPolicy` expects it.
         let nil_term = if expect_terminator && !term.framing.terminator.is_none() {
-            let static_term = self.schema.static_delim_raw(term.framing.terminator);
+            let static_term = self.core.schema.static_delim_raw(term.framing.terminator);
             if let Some(t) = self.evaluate_delim_sir_at(
                 term,
                 "terminator",
@@ -369,7 +369,7 @@ impl<'a> ParserEngine<'a> {
             rep_simple_type,
             wire_plan,
             ..
-        }) = self.schema.codec_plan(term.id)
+        }) = self.core.schema.codec_plan(term.id)
         {
             self.parse_rep_type_logical_value(
                 term,
@@ -610,7 +610,7 @@ impl<'a> ParserEngine<'a> {
             return Ok(None);
         }
         // Fetch optional static raw delimiter string for diagnostic / evaluation reuse.
-        let static_term = self.schema.static_delim_raw(term.framing.terminator);
+        let static_term = self.core.schema.static_delim_raw(term.framing.terminator);
         // Evaluate static or XPath-dynamic terminator expression; `None` means no terminator.
         let Some(t) = self.evaluate_delim_sir_at(
             term,
@@ -1086,8 +1086,8 @@ impl<'a> ParserEngine<'a> {
     /// - [DFDL 1.0 §13.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570160) (Text Trimming and Pad Characters)
     /// - [DFDL 1.0 §13.15](https://daffodil.apache.org/docs/dfdl/#_Toc62570179) (Nil Value Matching with Text Trimming)
     fn nil_pad_char_and_trim<'p>(&'p self, term: &SemanticTerm) -> (&'p str, TextTrimKind) {
-        let tf = term.text_format(self.schema);
-        let cal = term.calendar_plan(self.schema);
+        let tf = term.text_format(self.core.schema);
+        let cal = term.calendar_plan(self.core.schema);
         let default_pad = tf.map_or(" ", |t| t.text_pad_char.as_str());
         // Select the category-specific pad character property matching `term`'s simple type.
         let pad_char_str = if let Some(st) = term.simple_type() {
@@ -1629,7 +1629,7 @@ impl<'a> ParserEngine<'a> {
                             crate::element::coercion::implicit_binary_nil_bytes_term(
                                 st,
                                 term,
-                                self.schema,
+                                self.core.schema,
                             )
                             .map(|b| b.saturating_mul(8))
                         })
@@ -1648,7 +1648,7 @@ impl<'a> ParserEngine<'a> {
             && expect_terminator
             && !term.framing.terminator.is_none()
         {
-            let static_term = self.schema.static_delim_raw(term.framing.terminator);
+            let static_term = self.core.schema.static_delim_raw(term.framing.terminator);
             if let Some(t) = self.evaluate_delim_sir_at(
                 term,
                 "terminator",
@@ -1678,7 +1678,7 @@ impl<'a> ParserEngine<'a> {
                                 non_text_explicit_len,
                                 term.simple_type(),
                                 term,
-                                self.schema,
+                                self.core.schema,
                                 &eff_enc_for_nil,
                                 nil_str,
                                 term.framing.length_kind,
@@ -1910,7 +1910,7 @@ impl<'a> ParserEngine<'a> {
             return Ok(false);
         }
         // Without a compiled `NilPlan`, no nil representation exists for this term.
-        let Some(nil_plan) = term.nil_plan(self.schema) else {
+        let Some(nil_plan) = term.nil_plan(self.core.schema) else {
             return Ok(false);
         };
         // Validate static/runtime schema constraints (`complex` restrictions, `literalCharacter`).
@@ -1935,7 +1935,7 @@ impl<'a> ParserEngine<'a> {
         let mut try_nil = || -> DFDLResult<bool> {
             // Phase 1: Match element initiator when `nilValueDelimiterPolicy` expects it.
             if expect_initiator && !term.framing.initiator.is_none() {
-                let static_init = self.schema.static_delim_raw(term.framing.initiator);
+                let static_init = self.core.schema.static_delim_raw(term.framing.initiator);
                 if let Some(init) = self.evaluate_delim_sir_at(
                     term,
                     "initiator",
@@ -2069,7 +2069,7 @@ impl<'a> ParserEngine<'a> {
                 && !skip_nil_term
                 && !term.framing.terminator.is_none()
             {
-                let static_term = self.schema.static_delim_raw(term.framing.terminator);
+                let static_term = self.core.schema.static_delim_raw(term.framing.terminator);
                 if let Some(term_str) = self.evaluate_delim_sir_at(
                     term,
                     "terminator",

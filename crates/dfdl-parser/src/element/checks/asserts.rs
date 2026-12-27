@@ -296,7 +296,7 @@ impl<'a> ParserEngine<'a> {
                 .try_match_prefix_len_with_scratch_steps_and_eof_probe(
                     &sub_byte_text,
                     &mut self.regex_scratch,
-                    self.limits.max_regex_steps,
+                    self.core.limits.max_regex_steps,
                 )
                 .map_err(|err| {
                     DFDLError::limit(
@@ -361,7 +361,7 @@ impl<'a> ParserEngine<'a> {
                     is_utf16_variable_width,
                 )?;
             // Match anchored at byte offset 0 of `text` with runtime `max_regex_steps` budget (`AUD-F09`).
-            let max_steps = self.limits.max_regex_steps;
+            let max_steps = self.core.limits.max_regex_steps;
             let (match_opt, touched_end) = re
                 .try_match_prefix_len_with_scratch_steps_and_eof_probe(
                     &text,
@@ -740,6 +740,7 @@ impl<'a> ParserEngine<'a> {
         }
         // Fetch lowered statement plan; missing plan or empty list means nothing to evaluate.
         let asserts = self
+            .core
             .schema
             .statement_plan(term.id)
             .and_then(|sp| sp.asserts.as_deref())
@@ -761,7 +762,7 @@ impl<'a> ParserEngine<'a> {
             let err_policy = term.framing.encoding_error_policy_error;
             let utf16_var = term.framing.utf16_width == dfdl_sir::common::Utf16Width::Variable;
             // Fetch optional precompiled entry (AST + deferred error + namespace env) for `message`.
-            let msg_entry = self.schema.term_expr_entry(
+            let msg_entry = self.core.schema.term_expr_entry(
                 term.id,
                 dfdl_sir::semantic::ExprOrigin::AssertMessage(assert_idx),
             );
@@ -818,7 +819,7 @@ impl<'a> ParserEngine<'a> {
                 let re = dfdl_core::pattern::DfdlRegex::with_options(
                     pat,
                     dfdl_core::pattern::CompileOptions::for_work_budget(
-                        self.limits.max_expression_work,
+                        self.core.limits.max_expression_work,
                     ),
                 )
                 .map_err(|err| {
@@ -904,6 +905,7 @@ impl<'a> ParserEngine<'a> {
         builder: &InfosetBuilder,
     ) -> DFDLResult<()> {
         if let Some(disc) = self
+            .core
             .schema
             .statement_plan(term.id)
             .and_then(|sp| sp.discriminator.as_deref())
@@ -915,7 +917,8 @@ impl<'a> ParserEngine<'a> {
             // `true`, whereas empty patterns (`TestKind::Pattern`) fail the non-empty match rule.
             // Resolve precompiled discriminator AST or surface deferred lowering-time SDE (`SIR-01`).
             let ast_opt = if disc.test_kind == TestKind::Expression {
-                self.schema
+                self.core
+                    .schema
                     .resolve_term_expr(term.id, dfdl_sir::semantic::ExprOrigin::Discriminator)?
                     .and_then(|e| e.ast.as_ref())
             } else {
@@ -943,10 +946,10 @@ impl<'a> ParserEngine<'a> {
                         // there is no active PoU (so failure is user-visible rather than backtracked).
                         let collect_diag_on_fail = disc.message.is_some() || self.pou.is_empty();
                         // Respect general-interpreter override flags (e.g. for extensions/debugging).
-                        let force_general =
-                            self.force_general_exec || self.is_general_expr_eval_forced();
+                        let force_general = self.core.fused_telemetry.force_general_exec
+                            || self.is_general_expr_eval_forced();
                         // Look up compiled expression entry (including namespace bindings `ns_env`).
-                        let disc_entry = self.schema.term_expr_entry(
+                        let disc_entry = self.core.schema.term_expr_entry(
                             term.id,
                             dfdl_sir::semantic::ExprOrigin::Discriminator,
                         );
@@ -1131,7 +1134,7 @@ impl<'a> ParserEngine<'a> {
                             let re = dfdl_core::pattern::DfdlRegex::with_options(
                                 disc_pat,
                                 dfdl_core::pattern::CompileOptions::for_work_budget(
-                                    self.limits.max_expression_work,
+                                    self.core.limits.max_expression_work,
                                 ),
                             )
                             .map_err(|err| {
@@ -1177,7 +1180,7 @@ impl<'a> ParserEngine<'a> {
                 let raw_msg = if let Some(ref m_str) = disc.message {
                     // Evaluate custom `message` property against the failing term's full infoset path,
                     // passing the message expression's lexical XML namespace environment (`ns_env`).
-                    let msg_entry = self.schema.term_expr_entry(
+                    let msg_entry = self.core.schema.term_expr_entry(
                         term.id,
                         dfdl_sir::semantic::ExprOrigin::DiscriminatorMessage,
                     );
@@ -1260,6 +1263,7 @@ impl<'a> ParserEngine<'a> {
         }
         // Retrieve lowered statements for `term`; exit early if absent or empty.
         let asserts = self
+            .core
             .schema
             .statement_plan(term.id)
             .and_then(|sp| sp.asserts.as_deref())
@@ -1277,13 +1281,14 @@ impl<'a> ParserEngine<'a> {
 
             // Resolve compiled assertion entry or surface deferred lowering-time SDE (`SIR-01`).
             let assert_entry = self
+                .core
                 .schema
                 .resolve_term_expr(term.id, dfdl_sir::semantic::ExprOrigin::Assert(assert_idx))?;
             let Some(ast) = assert_entry.and_then(|e| e.ast.as_ref()) else {
                 continue;
             };
             // Precompiled message entry (and its independent lexical `ns_env`), if any.
-            let msg_entry = self.schema.term_expr_entry(
+            let msg_entry = self.core.schema.term_expr_entry(
                 term.id,
                 dfdl_sir::semantic::ExprOrigin::AssertMessage(assert_idx),
             );
@@ -1291,7 +1296,8 @@ impl<'a> ParserEngine<'a> {
             let msg_ns_env = msg_entry.and_then(|e| e.ns_env.as_deref());
             // Reuse the assert's `ExprContext` for its failure message only when namespaces match.
             let can_precompute_msg = msg_ns_env.is_none() || msg_ns_env == assert_ns_env;
-            let force_general = self.force_general_exec || self.is_general_expr_eval_forced();
+            let force_general =
+                self.core.fused_telemetry.force_general_exec || self.is_general_expr_eval_forced();
 
             // Materialize the full element path only if the assertion AST navigates paths;
             // path-independent expressions evaluate cleanly against `InfosetPath::root()`.
@@ -1350,7 +1356,7 @@ impl<'a> ParserEngine<'a> {
                                 && e.kind == DFDLErrorKind::ExpressionError
                                 && e.code == Some(dfdl_core::error::DFDLErrorCode::MissingNode)
                             {
-                                if self.schema.compat_ivc_infoset_rsde() {
+                                if self.core.schema.compat_ivc_infoset_rsde() {
                                     return Err(DFDLError::sde(
                                         dfdl_core::SdeKind::ExpressionSyntax,
                                         &alloc::format!(

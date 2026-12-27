@@ -35,7 +35,7 @@ impl<'a> UnparserEngine<'a> {
         elem: &InfosetElement,
     ) -> DFDLResult<()> {
         let next_depth = self.current_nesting_depth.saturating_add(1);
-        if !self.limits.check_nesting(next_depth) {
+        if !self.core.limits.check_nesting(next_depth) {
             return Err(DFDLError::limit_static(
                 dfdl_core::LimitKind::NestingDepth,
                 "Unparser nesting depth limit exceeded",
@@ -65,7 +65,8 @@ impl<'a> UnparserEngine<'a> {
             let exact_bits = if is_var_width_chars {
                 None
             } else {
-                self.schema
+                self.core
+                    .schema
                     .term_analysis(term.id)
                     .and_then(dfdl_sir::semantic::TermAnalysis::constant_content_and_value_bits)
             };
@@ -162,6 +163,7 @@ impl<'a> UnparserEngine<'a> {
         let init_bo = self.writer.bit_order();
         let eff_bo = self.eff_byte_order(term);
         let vmap_cp = self
+            .core
             .active_variable_map
             .as_ref()
             .map(dfdl_core::expr::variables::VariableMap::checkpoint);
@@ -177,7 +179,7 @@ impl<'a> UnparserEngine<'a> {
         sub.child_cursor = 0;
         sub.active_delimiters.clear();
         // Transfer variable map ownership so children see prior/external bindings (`AUD-F01`).
-        sub.active_variable_map = self.active_variable_map.take();
+        sub.core.active_variable_map = self.core.active_variable_map.take();
         let term_res = sub.unparse_term(child_id, elem);
         let inner_cursor = sub.child_cursor;
         let outcome = Self::harvest_scratch(sub);
@@ -188,7 +190,7 @@ impl<'a> UnparserEngine<'a> {
                 if let (Some(ref mut vm), Some(cp)) = (&mut vmap, vmap_cp) {
                     vm.rollback(cp);
                 }
-                this.active_variable_map = vmap;
+                this.core.active_variable_map = vmap;
             };
 
         if let Err(err) = term_res {

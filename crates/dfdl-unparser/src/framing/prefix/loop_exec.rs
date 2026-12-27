@@ -185,6 +185,7 @@ impl<'a> UnparserEngine<'a> {
         // Start from the current 0-based bit position in the active output writer.
         let mut pos = self.writer.position().0;
         let desc_opt = self
+            .core
             .schema
             .term_extended_framing(term.id)
             .and_then(|e| e.prefix_length_type.as_deref());
@@ -256,7 +257,7 @@ impl<'a> UnparserEngine<'a> {
     /// without allocating a fresh `VariableMap`.
     ///
     /// Callers that execute speculative or multi-pass unparsing (such as prefix-length probing or
-    /// `dfdl:contentLength` measurement) temporarily move `self.active_variable_map` into the
+    /// `dfdl:contentLength` measurement) temporarily move `self.core.active_variable_map` into the
     /// returned scratch engine if needed and collect/commit `ovc_values`, `unparsed_start_bits`,
     /// `validation_errors`, `warnings`, and `content_length_cache` only once the pass succeeds.
     ///
@@ -283,18 +284,14 @@ impl<'a> UnparserEngine<'a> {
         'a: 'b,
     {
         UnparserEngine {
-            // Read-only schema, document, and registry context shared by reference.
-            schema: self.schema,
+            // Shared runtime core cloned/isolated with detached variable map and empty diagnostics.
+            core: self.core.fork_for_subengine(false, false),
             writer: sub_writer,
-            // Detached variable map: caller transfers ownership if variable mutation is required.
-            active_variable_map: None,
             doc: self.doc,
             // Path and occurrence context cloned so relative XPath expressions resolve identically.
             base_path: self.base_path.clone(),
             current_path: self.current_path.clone(),
             path_stack: self.path_stack.clone(),
-            current_occurs_index: self.current_occurs_index,
-            in_array_context: self.in_array_context,
             suppress_stop_value_side_effects: self.suppress_stop_value_side_effects,
             child_cursor: 0,
             // Fresh delimiter/namespace/override state for the isolated scratch writer.
@@ -307,29 +304,17 @@ impl<'a> UnparserEngine<'a> {
             content_length_cache: core::cell::RefCell::new(
                 self.content_length_cache.borrow().clone(),
             ),
-            current_term_id: self.current_term_id,
             // Propagate engine-global suspension replay ceiling into scratch sub-unparser (`AUD-16`).
             suspension_replay_budget: self.suspension_replay_budget,
-            // Preserve validation/trace configuration while isolating per-pass diagnostics.
-            validation_mode: self.validation_mode,
-            diagnostics: crate::UnparseDiagnostics::default(),
             // Carry dynamic runtime overrides and measurement flags into the scratch pass.
             dynamic_overrides: self.dynamic_overrides.clone(),
             measure_strip: self.measure_strip,
             measuring_length: self.measuring_length,
             sequence_depth: self.sequence_depth,
             debug_trace: self.debug_trace,
-            // Isolate warnings, separator suppression, and fused-sequence counters from parent state.
+            // Isolate separator suppression from parent state.
             skip_next_leading_sep: false,
-            function_registry: self.function_registry,
-            layer_registry: self.layer_registry,
-            fused_telemetry: crate::FusedExecTelemetry {
-                force_general_exec: self.fused_telemetry.force_general_exec,
-                hits: 0,
-                fallbacks: 0,
-            },
-            // Propagate resource limits, nesting depth, cycle frame, and layer base bit offset into scratch pass.
-            limits: self.limits,
+            // Propagate nesting depth, cycle frame, and layer base bit offset into scratch pass.
             current_nesting_depth: self.current_nesting_depth,
             active_measure: self.active_measure,
             start_bit_base_offset: self.start_bit_base_offset,
@@ -365,12 +350,12 @@ pub(crate) struct ScratchOutcome {
 impl<'a> UnparserEngine<'a> {
     /// Drains mutable state and diagnostics from a finished scratch `UnparserEngine`.
     pub(crate) fn harvest_scratch(mut sub: UnparserEngine<'_>) -> ScratchOutcome {
-        let vmap = sub.active_variable_map.take();
+        let vmap = sub.core.active_variable_map.take();
         let ovc = core::mem::take(&mut sub.ovc_values).into_map();
         let start_bits = core::mem::take(&mut sub.unparsed_start_bits);
-        let val_errors = core::mem::take(&mut sub.diagnostics.errors);
-        let val_dropped = sub.diagnostics.errors_dropped;
-        let warnings = core::mem::take(&mut sub.diagnostics.warnings);
+        let val_errors = core::mem::take(&mut sub.core.diagnostics.errors);
+        let val_dropped = sub.core.diagnostics.errors_dropped;
+        let warnings = core::mem::take(&mut sub.core.diagnostics.warnings);
         let content_length_cache = core::mem::take(&mut *sub.content_length_cache.borrow_mut());
         let suspension_replay_budget = sub.suspension_replay_budget;
         drop(sub);
@@ -388,23 +373,24 @@ impl<'a> UnparserEngine<'a> {
 
     /// Commits a converged [`ScratchOutcome`] back into `self`, including `suspension_replay_budget`.
     pub(crate) fn commit_scratch(&mut self, mut outcome: ScratchOutcome) {
-        self.active_variable_map = outcome.vmap;
+        self.core.active_variable_map = outcome.vmap;
         for (k, v) in outcome.ovc {
             if self.ovc_values.get(&k) != Some(&v) {
                 self.ovc_values.insert(k, v);
             }
         }
-        if self.schema.needs_unparsed_start_bits() {
+        if self.core.schema.needs_unparsed_start_bits() {
             for (k, v) in outcome.start_bits {
                 self.unparsed_start_bits.insert(k, v);
             }
         }
-        self.diagnostics.errors.append(&mut outcome.val_errors);
-        self.diagnostics.errors_dropped = self
+        self.core.diagnostics.errors.append(&mut outcome.val_errors);
+        self.core.diagnostics.errors_dropped = self
+            .core
             .diagnostics
             .errors_dropped
             .saturating_add(outcome.val_dropped);
-        self.diagnostics.warnings.append(&mut outcome.warnings);
+        self.core.diagnostics.warnings.append(&mut outcome.warnings);
         *self.content_length_cache.borrow_mut() = outcome.content_length_cache;
         self.suspension_replay_budget = outcome.suspension_replay_budget;
     }
@@ -521,6 +507,7 @@ impl<'a> UnparserEngine<'a> {
     {
         // Detect whether the prefix simpleType itself carries a nested prefix length descriptor.
         let has_nested_prefix = self
+            .core
             .schema
             .term_extended_framing(term.id)
             .and_then(|e| e.prefix_length_type.as_deref())
@@ -547,7 +534,7 @@ impl<'a> UnparserEngine<'a> {
                 // Emit the prefix header directly before streaming the body into `self.writer`.
                 self.write_prefix_length(val_len, term)?;
                 // Record payload start bit for downstream `dfdl:contentLength`/`dfdl:valueLength` lookups.
-                if self.schema.needs_unparsed_start_bits() {
+                if self.core.schema.needs_unparsed_start_bits() {
                     let pfx_key = self.try_current_infoset_path_key()?;
                     // Skip synthetic root/empty keys that do not identify a named element instance.
                     if !pfx_key.is_empty() && pfx_key != "/" {
@@ -583,6 +570,7 @@ impl<'a> UnparserEngine<'a> {
         let eff_bo = self.eff_byte_order(term);
         // Checkpoint variable state and take `raw_stop_bytes_override` so passes can retry cleanly.
         let vmap_cp = self
+            .core
             .active_variable_map
             .as_ref()
             .map(dfdl_core::expr::variables::VariableMap::checkpoint);
@@ -595,7 +583,7 @@ impl<'a> UnparserEngine<'a> {
             if let (Some(ref mut vm), Some(cp)) = (&mut vmap, vmap_cp) {
                 vm.rollback(cp);
             }
-            this.active_variable_map = vmap;
+            this.core.active_variable_map = vmap;
             if restore_stop {
                 this.raw_stop_bytes_override = raw_stop_snap.clone();
             }
@@ -613,12 +601,12 @@ impl<'a> UnparserEngine<'a> {
             );
             // Fork scratch engine and transfer variable map + raw stop-byte override for this pass.
             let mut sub_unparser = self.fork_scratch(&mut sub_writer);
-            sub_unparser.active_variable_map = self.active_variable_map.take();
+            sub_unparser.core.active_variable_map = self.core.active_variable_map.take();
             sub_unparser.raw_stop_bytes_override = raw_stop_snap.clone();
 
             if let Err(err) = unparse_body(&mut sub_unparser) {
                 // Roll back variable mutations and restore ownership before inspecting the error.
-                let restored_vm = sub_unparser.active_variable_map.take();
+                let restored_vm = sub_unparser.core.active_variable_map.take();
                 drop(sub_unparser);
                 let retry_align = pass == 0
                     && has_nested_prefix
@@ -674,7 +662,7 @@ impl<'a> UnparserEngine<'a> {
                 prefix_start_bit,
             );
             let mut pfx_unparser = self.fork_scratch(&mut pfx_writer);
-            pfx_unparser.active_variable_map = outcome.vmap.take();
+            pfx_unparser.core.active_variable_map = outcome.vmap.take();
             let pfx_res = pfx_unparser
                 .write_prefix_length(val_len, term)
                 .and_then(|()| {
@@ -685,7 +673,7 @@ impl<'a> UnparserEngine<'a> {
                         Ok(())
                     }
                 });
-            outcome.vmap = pfx_unparser.active_variable_map.take();
+            outcome.vmap = pfx_unparser.core.active_variable_map.take();
             outcome.suspension_replay_budget = pfx_unparser.suspension_replay_budget;
             drop(pfx_unparser);
             if let Err(e) = pfx_res {
@@ -706,7 +694,7 @@ impl<'a> UnparserEngine<'a> {
                     self.align_for_delimiter(term)?;
                 }
                 // Record the true payload start bit for `dfdl:contentLength`/`dfdl:valueLength`.
-                if self.schema.needs_unparsed_start_bits() {
+                if self.core.schema.needs_unparsed_start_bits() {
                     let pfx_key = self.try_current_infoset_path_key()?;
                     // Ignore empty or root `/` keys; only element paths participate in start-bit tracking.
                     if !pfx_key.is_empty() && pfx_key != "/" {

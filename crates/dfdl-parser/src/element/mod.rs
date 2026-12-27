@@ -332,10 +332,11 @@ impl<'a> ParserEngine<'a> {
                 // to the element context QName or generic `"sequence"` if path lookup returns None.
                 let curr_path = builder.try_current_path()?;
                 let enc_qname = self
+                    .core
                     .schema
                     .find_term_by_path(&curr_path)
-                    .and_then(|pt| self.schema.format_term_qname(pt.id))
-                    .or_else(|| elem_ctx.and_then(|t| self.schema.format_term_qname(t.id)))
+                    .and_then(|pt| self.core.schema.format_term_qname(pt.id))
+                    .or_else(|| elem_ctx.and_then(|t| self.core.schema.format_term_qname(t.id)))
                     .unwrap_or_else(|| alloc::string::String::from("sequence"));
                 let msg = alloc::format!(
                     "Parse Error: {} separator: Found enclosing delimiter: '{}' during scan for local delimiter(s): '{}' (Separator '{}' from {}; Delimiter mismatch: in-scope terminator matches longer than separator)",
@@ -480,15 +481,15 @@ impl<'a> ParserEngine<'a> {
         sep_ctx: SeparatorParseContext<'_>,
     ) -> DFDLResult<(usize, usize)> {
         // Save caller's occurrence-index, array-context, and term-ID state for nested restoration.
-        let prev_occurs_index = self.current_occurs_index;
-        let prev_in_array = self.in_array_context;
-        let prev_term_id = self.current_term_id;
-        self.current_term_id = Some(term.id);
+        let prev_occurs_index = self.core.current_occurs_index;
+        let prev_in_array = self.core.in_array_context;
+        let prev_term_id = self.core.current_term_id;
+        self.core.current_term_id = Some(term.id);
         let res = self.parse_element_with_separators_inner(term, builder, sep_ctx);
         // Always restore saved cursor metadata regardless of parse success or failure.
-        self.current_term_id = prev_term_id;
-        self.current_occurs_index = prev_occurs_index;
-        self.in_array_context = prev_in_array;
+        self.core.current_term_id = prev_term_id;
+        self.core.current_occurs_index = prev_occurs_index;
+        self.core.in_array_context = prev_in_array;
         res
     }
 
@@ -546,7 +547,7 @@ impl<'a> ParserEngine<'a> {
         if occ.is_scalar
             && sep_ctx.sep_opt.is_none()
             && !has_ivc
-            && self.schema.term_has_representation(term.id)
+            && self.core.schema.term_has_representation(term.id)
         {
             return self.parse_mandatory_scalar_fast_path(
                 term,
@@ -561,7 +562,7 @@ impl<'a> ParserEngine<'a> {
 
         // Elements computed via `dfdl:inputValueCalc` or lacking physical representation do not
         // consume sequence separators and follow `parse_separators_none_element`.
-        if has_ivc || !self.schema.term_has_representation(term.id) {
+        if has_ivc || !self.core.schema.term_has_representation(term.id) {
             return self.parse_separators_none_element(
                 term,
                 occ.occurs_count_kind,
@@ -641,7 +642,7 @@ impl<'a> ParserEngine<'a> {
                     OccursCountKind::Fixed | OccursCountKind::Expression
                 )
             {
-                if let Some(bound) = self.schema.max_occurs_bounds() {
+                if let Some(bound) = self.core.schema.max_occurs_bounds() {
                     if state.count >= bound {
                         let msg = alloc::format!(
                             "Tunable Limit Exceeded Error: maxOccursBounds limit of {} exceeded for element '{}'",
@@ -655,12 +656,13 @@ impl<'a> ParserEngine<'a> {
                     }
                 }
                 if !self
+                    .core
                     .limits
                     .check_array_occurrences(state.count.saturating_add(1))
                 {
                     let msg = alloc::format!(
                         "Implementation Limit: max_array_occurrences limit of {} exceeded for element '{}'",
-                        self.limits.max_array_occurrences,
+                        self.core.limits.max_array_occurrences,
                         term.name.local_name
                     );
                     return Err(DFDLError::limit(
@@ -760,7 +762,7 @@ impl<'a> ParserEngine<'a> {
                                 .iter()
                                 .all(|s| s.predicate_expr.is_none() && s.index_predicate.is_none())
                             {
-                                let oc_ns = this.schema.term_origin_namespaces(
+                                let oc_ns = this.core.schema.term_origin_namespaces(
                                     term.id,
                                     dfdl_sir::semantic::ExprOrigin::OccursCount,
                                 );
@@ -770,7 +772,7 @@ impl<'a> ParserEngine<'a> {
                                     path,
                                     current_path: &current_path,
                                     namespaces: oc_ns,
-                                    policy: this.schema.unqualified_path_step_policy(),
+                                    policy: this.core.schema.unqualified_path_step_policy(),
                                 }];
                                 // Construct a lightweight read-only view carrying current array index
                                 // and bit position in case the path uses `fn:occursIndex()` or position.
@@ -778,7 +780,7 @@ impl<'a> ParserEngine<'a> {
                                     dfdl_core::kernel::state::InfosetBuilderView::with_bindings(
                                         builder,
                                         &binding,
-                                        this.current_occurs_index,
+                                        this.core.current_occurs_index,
                                         this.reader.position().0,
                                     );
                                 // Fall through to general eval if slot lookup returns `None` or fails.
@@ -795,7 +797,7 @@ impl<'a> ParserEngine<'a> {
                     }
                     // General path: evaluate the full XPath/DFDL expression in element context
                     // using the namespace bindings in scope at `ExprOrigin::OccursCount`.
-                    let oc_ns = this.schema.term_origin_namespaces(
+                    let oc_ns = this.core.schema.term_origin_namespaces(
                         term.id,
                         dfdl_sir::semantic::ExprOrigin::OccursCount,
                     );
@@ -859,6 +861,7 @@ impl<'a> ParserEngine<'a> {
                     }
                 };
                 if let Some(ast) = self
+                    .core
                     .schema
                     .term_expr_ast(term.id, dfdl_sir::semantic::ExprOrigin::OccursCount)
                 {
@@ -967,7 +970,7 @@ impl<'a> ParserEngine<'a> {
         // Enforce tunable `maxOccursBounds` and runtime `max_array_occurrences` ceilings
         // before running the IVC / non-represented occurrence loop (`AUD-F04`).
         if is_array || target_occurs > 1 {
-            if let Some(bound) = self.schema.max_occurs_bounds() {
+            if let Some(bound) = self.core.schema.max_occurs_bounds() {
                 if target_occurs > bound {
                     let msg = alloc::format!(
                         "Tunable Limit Exceeded Error: maxOccursBounds limit of {} exceeded for element '{}'",
@@ -980,10 +983,10 @@ impl<'a> ParserEngine<'a> {
                     ));
                 }
             }
-            if !self.limits.check_array_occurrences(target_occurs) {
+            if !self.core.limits.check_array_occurrences(target_occurs) {
                 let msg = alloc::format!(
                     "Implementation Limit: max_array_occurrences limit of {} exceeded for element '{}'",
-                    self.limits.max_array_occurrences,
+                    self.core.limits.max_array_occurrences,
                     term.name.local_name
                 );
                 return Err(DFDLError::limit(
@@ -1004,9 +1007,9 @@ impl<'a> ParserEngine<'a> {
         for _ in 0..target_occurs {
             // Publish 1-based array occurrence index for expressions evaluated inside this iteration.
             if is_array {
-                self.current_occurs_index =
+                self.core.current_occurs_index =
                     initial_occurrences.saturating_add(count).saturating_add(1);
-                self.in_array_context = true;
+                self.core.in_array_context = true;
             }
             // Speculative occurrences past `min_occurs` (except `Expression`/`Fixed`) open an Occurrence PoU
             // so failed assertions or absent optional complex bodies can roll back without aborting.
@@ -1083,7 +1086,7 @@ impl<'a> ParserEngine<'a> {
         }
         // Record validation diagnostics (non-fatal) when validation is enabled and the total
         // sibling occurrence count violates XSD `minOccurs` or `maxOccurs`.
-        if self.validation_mode != crate::ValidationMode::Off {
+        if self.core.validation_mode != crate::ValidationMode::Off {
             let total_occ = initial_occurrences.saturating_add(count);
             // Check lower bound across all cumulative occurrences with this QName.
             if total_occ < min_occurs {
@@ -1207,7 +1210,7 @@ impl<'a> ParserEngine<'a> {
         // Under `occursCountKind="parsed"`, `state.min_occurs` is 0 even when XSD `minOccurs > 0`,
         // so emit a validation error when validation is enabled.
         let elem_min_occurs = state.term.min_occurs();
-        if self.validation_mode != crate::ValidationMode::Off && elem_min_occurs > 0 {
+        if self.core.validation_mode != crate::ValidationMode::Off && elem_min_occurs > 0 {
             let msg = alloc::format!(
                 "Validation Error: element '{}' occurs 0 times, less than minOccurs {}",
                 state.term.name.local_name,
@@ -1310,6 +1313,7 @@ impl<'a> ParserEngine<'a> {
         // fail at EOF; empty or expression-based initiators still require an actual parse attempt.
         let ic_has_non_empty_const_init = !state.sep_ctx.parent_initiated_content
             || self
+                .core
                 .schema
                 .delimiter_static(state.term.framing.initiator)
                 .is_some_and(|sd| !sd.is_whitespace_only);
@@ -1327,12 +1331,15 @@ impl<'a> ParserEngine<'a> {
         {
             false
         } else if state.occ.is_simple_repr
-            || self.schema.term_requires_representation(state.term.id)
+            || self.core.schema.term_requires_representation(state.term.id)
         {
             true
         } else {
-            self.schema.term_has_representation(state.term.id)
-                && !self.schema.term_has_required_zero_repr_work(state.term.id)
+            self.core.schema.term_has_representation(state.term.id)
+                && !self
+                    .core
+                    .schema
+                    .term_has_required_zero_repr_work(state.term.id)
         };
         // Stop-value elements whose `occursStopValue` includes `%ES;` must attempt one match at EOF
         // rather than skipping straight to the missing-stop-value error.
@@ -1342,7 +1349,7 @@ impl<'a> ParserEngine<'a> {
             && stop_value_allows_es(
                 state
                     .term
-                    .extended_framing(self.schema)
+                    .extended_framing(self.core.schema)
                     .and_then(|fe| fe.occurs_stop_value_plan.as_deref()),
             );
         // Do not skip at EOF if `separatorSuppressionPolicy="never"` expects a separator here.
@@ -1411,8 +1418,8 @@ impl<'a> ParserEngine<'a> {
         // Update 1-based `fn:occursIndex()` for array occurrences prior to separator/element eval.
         let occurrences = state.initial_occurrences.saturating_add(state.count);
         if state.occ.is_array {
-            self.current_occurs_index = occurrences.saturating_add(1);
-            self.in_array_context = true;
+            self.core.current_occurs_index = occurrences.saturating_add(1);
+            self.core.in_array_context = true;
         }
 
         let mut elem_consumed_zero = false;
@@ -1448,10 +1455,8 @@ impl<'a> ParserEngine<'a> {
                         && state.sep_ctx.sep_policy == SeparatorSuppressionPolicy::AnyEmpty
                         && !state.occ.is_stop_value
                         && !(state.term.is_nillable()
-                            && state
-                                .term
-                                .nil_plan(self.schema)
-                                .is_some_and(|np| match &np.spec {
+                            && state.term.nil_plan(self.core.schema).is_some_and(|np| {
+                                match &np.spec {
                                     dfdl_sir::semantic::CompiledNilSpec::LiteralValue(alts) => {
                                         alts.iter().any(|a| a.is_es)
                                     }
@@ -1459,7 +1464,8 @@ impl<'a> ParserEngine<'a> {
                                         alts.iter().any(|a| a.token.as_ref() == "%ES;")
                                     }
                                     _ => false,
-                                }))
+                                }
+                            }))
                         && state.occ.occurs_count_kind != OccursCountKind::Expression
                         && state.occ.occurs_count_kind != OccursCountKind::Fixed
                         && state.count == 0
@@ -1741,7 +1747,7 @@ impl<'a> ParserEngine<'a> {
         // the new parsed occurrence. Checked here (rather than pre-attempt) for `Parsed`/`Implicit`
         // so empty suppressed slots do not count against the materialized-occurrence ceiling.
         // Both emit fatal `ImplementationLimit` so enclosing PoUs never backtrack silently.
-        if let Some(bound) = self.schema.max_occurs_bounds() {
+        if let Some(bound) = self.core.schema.max_occurs_bounds() {
             if state.count >= bound {
                 let msg = alloc::format!(
                     "Tunable Limit Exceeded Error: maxOccursBounds limit of {} exceeded for element '{}'",
@@ -1755,12 +1761,13 @@ impl<'a> ParserEngine<'a> {
             }
         }
         if !self
+            .core
             .limits
             .check_array_occurrences(state.count.saturating_add(1))
         {
             let msg = alloc::format!(
                 "Implementation Limit: max_array_occurrences limit of {} exceeded for element '{}'",
-                self.limits.max_array_occurrences,
+                self.core.limits.max_array_occurrences,
                 state.term.name.local_name
             );
             return Err(DFDLError::limit(
@@ -1830,6 +1837,7 @@ impl<'a> ParserEngine<'a> {
         if is_discriminated {
             let _ = self.rollback_checkpoint(builder, cp, RollbackMode::FatalPreserveDiagnostics);
             let qname = self
+                .core
                 .schema
                 .format_element_qname(state.term, &state.term.name);
             let msg = alloc::format!("Parse Error: Failed to populate {}: {}", qname, e);
@@ -2191,6 +2199,7 @@ impl<'a> ParserEngine<'a> {
                 if !at_slot_end {
                     self.rollback_checkpoint(builder, cp, RollbackMode::FatalPreserveDiagnostics)?;
                     let qname = self
+                        .core
                         .schema
                         .format_element_qname(state.term, &state.term.name);
                     let msg = alloc::format!(
@@ -2291,6 +2300,7 @@ impl<'a> ParserEngine<'a> {
             if state.count == 0 && state.term.min_occurs() == 0 && !state.occ.is_array {
                 if self.slot_requires_sep(state) && !attempt.sep_consumed {
                     let qname = self
+                        .core
                         .schema
                         .format_element_qname(state.term, &state.term.name);
                     let msg = alloc::format!(
@@ -2312,6 +2322,7 @@ impl<'a> ParserEngine<'a> {
                         && !self.peek_literal_delimiter(sep)
                     {
                         let qname = self
+                            .core
                             .schema
                             .format_element_qname(state.term, &state.term.name);
                         let msg = alloc::format!(
@@ -2334,6 +2345,7 @@ impl<'a> ParserEngine<'a> {
             // (1-based index) and `.with_populate_context()`, or propagate scalar errors directly.
             if state.occ.is_array {
                 let qname = self
+                    .core
                     .schema
                     .format_element_qname(state.term, &state.term.name);
                 let occ = state.count.saturating_add(1);
@@ -2418,7 +2430,7 @@ impl<'a> ParserEngine<'a> {
         if matches!(
             state.occ.occurs_count_kind,
             OccursCountKind::Parsed | OccursCountKind::Expression | OccursCountKind::StopValue
-        ) && self.validation_mode != ValidationMode::Off
+        ) && self.core.validation_mode != ValidationMode::Off
         {
             // Emit validation error if parsed count is below XSD `minOccurs`.
             if state.count < elem_min_occurs {
@@ -2446,7 +2458,7 @@ impl<'a> ParserEngine<'a> {
                     // alternatives to include helpful `expected:` hints in the validation message.
                     let expected_list = if max == 0 {
                         collect_enclosing_choice_expected_elements(
-                            self.schema,
+                            self.core.schema,
                             state.term.id,
                             &state.term.name.local_name,
                         )

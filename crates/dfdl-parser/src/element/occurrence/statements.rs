@@ -89,7 +89,7 @@ impl<'a> ParserEngine<'a> {
         // Save the caller's dynamic overrides and delimiter settings so pre-framing pattern
         // evaluation never leaks term-specific encoding or case sensitivity outward.
         let prev_overrides = core::mem::take(&mut self.dynamic_overrides);
-        let term_enc = self.schema.encoding(term.framing.encoding_id);
+        let term_enc = self.core.schema.encoding(term.framing.encoding_id);
         let saved_delim_enc =
             if self.delim_scope.encoding != *term_enc || term.framing.has_dynamic_encoding {
                 Some(core::mem::replace(
@@ -240,7 +240,7 @@ impl<'a> ParserEngine<'a> {
         // occurrence terminates an unbounded array without firing `setVariable`/discriminators/asserts.
         if check_stop_value {
             if let Some(stop_plan) = term
-                .extended_framing(self.schema)
+                .extended_framing(self.core.schema)
                 .and_then(|fe| fe.occurs_stop_value_plan.as_deref())
             {
                 if builder.last_child_element().is_some_and(|last| {

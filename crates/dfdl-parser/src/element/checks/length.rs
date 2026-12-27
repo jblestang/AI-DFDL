@@ -211,7 +211,7 @@ impl<'a> ParserEngine<'a> {
     ) -> DFDLResult<Option<usize>> {
         // Extended framing holds cold-path fields (`prefixLengthType`, `lengthPattern`, regex cache)
         // omitted from the hot `FramingPlan` struct.
-        let ext_framing = term.extended_framing(self.schema);
+        let ext_framing = term.extended_framing(self.core.schema);
         if term.framing.length_kind == LengthKind::Prefixed {
             // Require a compiled `prefixLengthType` descriptor instead of guessing `xs:unsignedShort` (`SF-06`).
             let desc = ext_framing
@@ -267,7 +267,7 @@ impl<'a> ParserEngine<'a> {
         if term.framing.has_dynamic_length {
             let len_origin = ExprOrigin::Length;
             // If no AST was lowered for `dfdl:length`, fall back to any precomputed static length.
-            let Some(ast) = self.schema.term_expr_ast(term.id, len_origin) else {
+            let Some(ast) = self.core.schema.term_expr_ast(term.id, len_origin) else {
                 return Ok(term.framing.explicit_length);
             };
             // Fast path for direct variable references (e.g. {$word-padding-bits})
@@ -282,10 +282,11 @@ impl<'a> ParserEngine<'a> {
                 }
                 // Prefer the pre-resolved variable slot from `expr_plan` to bypass QName lookup.
                 let direct_slot = self
+                    .core
                     .schema
                     .expr_plan(term.id)
                     .and_then(|p| p.direct_length_var);
-                let schema = self.schema;
+                let schema = self.core.schema;
                 let len_ns = schema.term_origin_namespaces(term.id, len_origin);
                 let variable_map = self.variable_map_mut();
                 let val = if let Some(slot) = direct_slot {
@@ -333,9 +334,10 @@ impl<'a> ParserEngine<'a> {
             } else {
                 dfdl_core::types::InfosetPath::root()
             };
-            let len_ns = self.schema.term_origin_namespaces(term.id, len_origin);
-            let force_general = self.force_general_exec || self.is_general_expr_eval_forced();
-            let len_entry = self.schema.term_expr_entry(term.id, len_origin);
+            let len_ns = self.core.schema.term_origin_namespaces(term.id, len_origin);
+            let force_general =
+                self.core.fused_telemetry.force_general_exec || self.is_general_expr_eval_forced();
+            let len_entry = self.core.schema.term_expr_entry(term.id, len_origin);
             // Evaluate within an `ExprContext` anchored at `current_path`; `evaluating_length_expr`
             // prevents recursive `dfdl:contentLength` / `dfdl:valueLength` self-queries.
             let val = self.with_expr_context(
@@ -428,7 +430,7 @@ impl<'a> ParserEngine<'a> {
         // Resolve the compiled regex up front so progressive lookahead windows reuse it cleanly.
         let fallback_re;
         let compiled_re = if let Some(cached) = term
-            .extended_framing(self.schema)
+            .extended_framing(self.core.schema)
             .and_then(|e| e.length_pattern_regex.as_ref())
         {
             Some(cached.as_ref())
@@ -437,7 +439,7 @@ impl<'a> ParserEngine<'a> {
             let re = dfdl_core::pattern::DfdlRegex::with_options(
                 lp_str,
                 dfdl_core::pattern::CompileOptions::for_work_budget(
-                    self.limits.max_expression_work,
+                    self.core.limits.max_expression_work,
                 ),
             )
             .map_err(|err| {
@@ -532,7 +534,7 @@ impl<'a> ParserEngine<'a> {
                     .try_match_prefix_len_with_scratch_steps_and_eof_probe(
                         &sub_byte_text,
                         &mut self.regex_scratch,
-                        self.limits.max_regex_steps,
+                        self.core.limits.max_regex_steps,
                     )
                     .map_err(|err| {
                         DFDLError::limit(
@@ -618,7 +620,7 @@ impl<'a> ParserEngine<'a> {
                         .try_match_prefix_len_with_scratch_steps_and_eof_probe(
                             &dec_text,
                             &mut self.regex_scratch,
-                            self.limits.max_regex_steps,
+                            self.core.limits.max_regex_steps,
                         )
                         .map_err(|err| {
                             let _ = self.reader.rollback(reader_cp);

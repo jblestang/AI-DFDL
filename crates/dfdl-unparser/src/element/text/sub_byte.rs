@@ -89,8 +89,8 @@ impl<'a> UnparserEngine<'a> {
         let eff_encoding = self.eff_encoding(term);
         let eff_len_kind = self.eff_length_kind(term);
         let eff_pad_kind = self.eff_text_pad_kind(term);
-        let tf_opt = term.text_format(self.schema);
-        let cal_opt = term.calendar_plan(self.schema);
+        let tf_opt = term.text_format(self.core.schema);
+        let cal_opt = term.calendar_plan(self.core.schema);
         let enc_err_policy = term.framing.encoding_error_policy_error;
         // Transcode every character in `s` to its `cb`-bit code word, enforcing `encodingErrorPolicy`.
         let mut codes: Vec<u64> = Vec::new();
@@ -202,7 +202,7 @@ impl<'a> UnparserEngine<'a> {
                         }
                     } else {
                         // Pad with `pad_code` according to `justification` and `textTrimKind`.
-                        let pad_str = pad_char_for_value(self.schema, term, val);
+                        let pad_str = pad_char_for_value(self.core.schema, term, val);
                         let pad_code =
                             sub_byte_pad_code(pad_str, &eff_encoding, cb, enc_err_policy)?;
                         match justification {
@@ -271,7 +271,7 @@ impl<'a> UnparserEngine<'a> {
                 if codes.len() < target {
                     // Pad short variable-length sub-byte output up to `target` `cb`-bit slots.
                     let pad_count = target.saturating_sub(codes.len());
-                    let pad_str = pad_char_for_value(self.schema, term, val);
+                    let pad_str = pad_char_for_value(self.core.schema, term, val);
                     let pad_code = sub_byte_pad_code(pad_str, &eff_encoding, cb, enc_err_policy)?;
                     let justification =
                         TextFormatPlan::text_justification_for_value(tf_opt, cal_opt, val);
@@ -427,8 +427,8 @@ impl<'a> UnparserEngine<'a> {
             })?
         };
         let justification = TextFormatPlan::text_justification_for_value(
-            term.text_format(self.schema),
-            term.calendar_plan(self.schema),
+            term.text_format(self.core.schema),
+            term.calendar_plan(self.core.schema),
             val,
         );
         let is_center = justification == TextJustification::Center;
@@ -472,7 +472,7 @@ impl<'a> UnparserEngine<'a> {
 
         // Escape-scheme truncation branch: search raw character boundaries while measuring
         // the escaped byte/character width so escape sequences are never split.
-        if let Some(scheme) = term.escape_scheme(self.schema) {
+        if let Some(scheme) = term.escape_scheme(self.core.schema) {
             // Escape the full string first; if it fits, return it directly to avoid re-escaping.
             // Pass `use_active_delims = false` because specified-length elements have no active delimiters.
             let escaped_full =

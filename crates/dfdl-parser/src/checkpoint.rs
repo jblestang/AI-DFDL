@@ -176,9 +176,9 @@ impl<'a> ParserEngine<'a> {
             // Snapshot variable-map stack depth and mutation log cursor.
             vmap_cp: self.checkpoint_variable_map(),
             // Snapshot diagnostic and warning log lengths plus dropped-error counter.
-            val_err_cp: self.diagnostics.errors.len(),
-            val_err_dropped_cp: self.diagnostics.errors_dropped,
-            warn_cp: self.diagnostics.warnings.len(),
+            val_err_cp: self.core.diagnostics.errors.len(),
+            val_err_dropped_cp: self.core.diagnostics.errors_dropped,
+            warn_cp: self.core.diagnostics.warnings.len(),
             // Snapshot enclosing delimiter, terminator, complex-element, and PoU stack depths.
             delims_cp: self.delim_scope.in_scope_delimiters.len(),
             terms_cp: self.delim_scope.in_scope_terminators.len(),
@@ -343,7 +343,7 @@ impl<'a> ParserEngine<'a> {
         let backtrack_overflow = target_bit_pos.and_then(|target| {
             if cur_bit_pos > target {
                 let rewind_bytes = cur_bit_pos.saturating_sub(target).div_ceil(8);
-                if rewind_bytes > self.limits.max_backtrack_bytes {
+                if rewind_bytes > self.core.limits.max_backtrack_bytes {
                     return Some(rewind_bytes);
                 }
             }
@@ -401,14 +401,14 @@ impl<'a> ParserEngine<'a> {
             let msg = alloc::format!(
                 "Implementation Limit: backtracking window of {} bytes exceeds max_backtrack_bytes ({})",
                 rewind_bytes,
-                self.limits.max_backtrack_bytes
+                self.core.limits.max_backtrack_bytes
             );
             return Err(DFDLError::limit(dfdl_core::LimitKind::BacktrackBytes, &msg));
         }
         Ok(())
     }
 
-    /// Rewinds `self.reader` to `cp` while enforcing `self.limits.max_backtrack_bytes` (`AUD-M05`).
+    /// Rewinds `self.reader` to `cp` while enforcing `self.core.limits.max_backtrack_bytes` (`AUD-M05`).
     ///
     /// Always restores `self.reader` to `cp` before surfacing `ImplementationLimit` so parser
     /// cursor state remains consistent on limit exhaustion.
@@ -425,11 +425,11 @@ impl<'a> ParserEngine<'a> {
             0
         };
         let _ = self.reader.rollback(cp);
-        if rewind_bytes > self.limits.max_backtrack_bytes {
+        if rewind_bytes > self.core.limits.max_backtrack_bytes {
             let msg = alloc::format!(
                 "Implementation Limit: speculative lookahead rollback of {} bytes exceeds max_backtrack_bytes ({})",
                 rewind_bytes,
-                self.limits.max_backtrack_bytes
+                self.core.limits.max_backtrack_bytes
             );
             return Err(DFDLError::limit(dfdl_core::LimitKind::BacktrackBytes, &msg));
         }
@@ -446,9 +446,9 @@ impl<'a> ParserEngine<'a> {
     /// - `cp`: Checkpoint whose `val_err_cp`, `val_err_dropped_cp`, and `warn_cp` are applied.
     #[inline]
     pub(crate) fn rollback_diagnostics(&mut self, cp: &ParseCheckpoint) {
-        self.diagnostics.errors.truncate(cp.val_err_cp);
-        self.diagnostics.errors_dropped = cp.val_err_dropped_cp;
-        self.diagnostics.warnings.truncate(cp.warn_cp);
+        self.core.diagnostics.errors.truncate(cp.val_err_cp);
+        self.core.diagnostics.errors_dropped = cp.val_err_dropped_cp;
+        self.core.diagnostics.warnings.truncate(cp.warn_cp);
     }
 
     /// Truncates delimiter, terminator, enclosing-complex-element, and PoU scope stacks back to
@@ -539,11 +539,13 @@ mod tests {
             .unwrap();
         // Record a validation error, dropped-error count, and runtime warning.
         parser
+            .core
             .diagnostics
             .errors
             .push(DFDLError::new_static(DFDLErrorKind::Validation, "val"));
-        parser.diagnostics.errors_dropped = parser.diagnostics.errors_dropped.saturating_add(3);
-        parser.diagnostics.warnings.push("warn".into());
+        parser.core.diagnostics.errors_dropped =
+            parser.core.diagnostics.errors_dropped.saturating_add(3);
+        parser.core.diagnostics.warnings.push("warn".into());
         // Push entries onto all scope stacks (delimiters, terminators, enclosing complex elements).
         parser
             .delim_scope
@@ -693,18 +695,19 @@ mod tests {
             assert!(builder.document().root.is_none());
             assert_eq!(
                 parser
+                    .core
                     .active_variable_map
                     .as_ref()
                     .unwrap()
                     .get_variable_qname(&var_qn),
                 Some(&DfdlValue::Int(exp_var))
             );
-            assert_eq!(parser.diagnostics.errors.len(), exp_val_errs);
+            assert_eq!(parser.core.diagnostics.errors.len(), exp_val_errs);
             assert_eq!(
-                parser.diagnostics.errors_dropped,
+                parser.core.diagnostics.errors_dropped,
                 if exp_val_errs == 0 { 0 } else { 3 }
             );
-            assert_eq!(parser.diagnostics.warnings.len(), exp_warns);
+            assert_eq!(parser.core.diagnostics.warnings.len(), exp_warns);
             assert!(parser.delim_scope.in_scope_delimiters.is_empty());
             assert!(parser.delim_scope.in_scope_terminators.is_empty());
             assert!(parser.enclosing_complex_elements.is_empty());

@@ -169,7 +169,7 @@ impl<'a> ParserEngine<'a> {
             // Only record enclosing complex bounds when the compiled schema actually uses
             // `dfdl:contentLength` / `dfdl:valueLength`, avoiding path allocation on hot paths.
             if let Some(l) = complex_len {
-                if self.schema.capabilities().has_length_fn_exprs() {
+                if self.core.schema.capabilities().has_length_fn_exprs() {
                     // Build the namespace-stripped infoset path for this complex element so
                     // descendant XPath expressions can match it by path.
                     let mut enc_path = builder.try_current_path()?;
@@ -431,7 +431,7 @@ impl<'a> ParserEngine<'a> {
                 // nested delimited children recognize the parent element's terminator as a stop.
                 // Bounded complex elements skip pushing here because `with_bounded_scope` isolates
                 // outer delimiters and enforces `limit_bit` directly.
-                let static_term_raw = self.schema.static_delim_raw(term.framing.terminator);
+                let static_term_raw = self.core.schema.static_delim_raw(term.framing.terminator);
                 let eval_term = if expected_bits.is_none() && !term.framing.terminator.is_none() {
                     if let Some(evaluated) = self.evaluate_delim_sir_at(
                         term,
@@ -503,8 +503,8 @@ impl<'a> ParserEngine<'a> {
                         // `{ $var }` references in `escapeCharacter` / `escapeEscapeCharacter` as
                         // read-default so DFDL variable state transitions (`Defined -> ReadDefault`)
                         // catch subsequent illegal `dfdl:setVariable` mutations inside children.
-                        if let Some(esc) = term.escape_scheme(this.schema) {
-                            let ns_slice = this.schema.namespaces(term.ns_env_id);
+                        if let Some(esc) = term.escape_scheme(this.core.schema) {
+                            let ns_slice = this.core.schema.namespaces(term.ns_env_id);
                             for raw in [&esc.escape_character, &esc.escape_escape_character]
                                 .into_iter()
                                 .flatten()
@@ -539,7 +539,7 @@ impl<'a> ParserEngine<'a> {
                                                 &raw_qn, ns_slice,
                                             )
                                         {
-                                            let schema_ref = this.schema;
+                                            let schema_ref = this.core.schema;
                                             let found = this
                                                 .variable_map_mut()
                                                 .mark_default_read_if_defined_qname(&resolved_qn);
@@ -664,7 +664,7 @@ impl<'a> ParserEngine<'a> {
                     // Innermost failing complex element: prepend `Failed to populate <qname>`
                     // (adding `"Parse Error: "` only when `e.kind == Parse` so fatal errors are not
                     // misleadingly prefixed, `AUD-19`) and mark `with_populate_context()`.
-                    let qname = self.schema.format_element_qname(term, &term.name);
+                    let qname = self.core.schema.format_element_qname(term, &term.name);
                     let wrapped_msg = if e.kind == DFDLErrorKind::Parse {
                         alloc::format!(
                             "Parse Error: Failed to populate {}: {}{}",

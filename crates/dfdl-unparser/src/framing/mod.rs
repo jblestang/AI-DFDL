@@ -74,7 +74,7 @@ mod escapes;
 mod nibble_packed;
 mod prefix;
 
-pub(crate) use nibble_packed::NibblePackedSpec;
+pub(crate) use dfdl_kernel::shared::nibble::NibbleRep;
 
 extern crate alloc;
 use alloc::borrow::Cow;
@@ -223,98 +223,15 @@ pub(crate) fn fill_byte_value(props: &dfdl_hir::ir::ResolvedProperties) -> DFDLR
     )
 }
 
-/// Extracts the low `count` bits of `fill_byte` for sub-byte alignment and unused fill regions.
-///
-/// Matches Apache Daffodil `DataOutputStreamImplMixin::skip` across both MSBF and LSBF bit orders:
-/// for `count` in `0..8`, masks out bits above `count` without shifting.
-///
-/// # Arguments
-/// - `fill_byte`: 8-bit `dfdl:fillByte` value.
-/// - `count`: Number of fill bits to extract (caller supplies `1..8`).
-///
-/// # Returns
-/// An 8-bit integer whose low `count` bits match `fill_byte` and upper bits are zeroed.
-///
-/// # Normative References
-/// - [DFDL 1.0 §12.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570144) — Alignment and fill bits
+/// Writes `pad_bits` bits of `fillByte` padding to `writer` by delegating to
+/// [`BitWriter::write_fill_padding`].
 #[inline]
-fn fill_low_bits(fill_byte: u8, count: usize) -> u8 {
-    // Compute `(1 << count) - 1` safely in `u16` so `count == 8` never overflows `u8`.
-    let mask = ((1u16 << count).saturating_sub(1)) as u8;
-    fill_byte & mask
-}
-
-/// Writes `pad_bits` bits of `fillByte` padding to `writer`, aligning to byte boundaries first.
-///
-/// Splits the emission into three phases:
-/// 1. Leading sub-byte head bits (if `writer.position().0 % 8 != 0`) to reach a byte boundary.
-/// 2. Full bytes streamed in 64-byte stack chunks via `BitWriter::write_bytes`.
-/// 3. Trailing sub-byte tail bits (`remaining % 8`) when `pad_bits` ends off a byte boundary.
-///
-/// ```text
-/// |<-- head (0..7 bits) -->|<--- full_bytes (64B chunks) --->|<-- rem_bits (0..7 bits) -->|
-///   fill_low_bits(fill)      [fill_byte; 64]                    fill_low_bits(fill)
-/// ```
-///
-/// # Arguments
-/// - `writer`: Target bitstream writer positioned at the start of the padding/alignment region.
-/// - `fill`: `dfdl:fillByte` value (only the low 8 bits `fill & 0xFF` are used).
-/// - `pad_bits`: Number of padding bits to emit (`0` is a no-op).
-///
-/// # Returns
-/// `Ok(())` once all `pad_bits` bits are written.
-///
-/// # Errors
-/// Propagates any `ByteSink` I/O or bitstream write error from `writer`.
-///
-/// # Normative References
-/// - [DFDL 1.0 §12.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570144) — Alignment fill
-/// - [DFDL 1.0 §12.1.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570147) — `dfdl:fillByte`
 pub(crate) fn write_fill_padding<BS: ByteSink + ?Sized>(
     writer: &mut BitWriter<BS>,
     fill: u64,
     pad_bits: usize,
 ) -> DFDLResult<()> {
-    // Fast return when no padding bits are needed.
-    if pad_bits == 0 {
-        return Ok(());
-    }
-    let fill_byte = (fill & 0xFF) as u8;
-    let mut remaining = pad_bits;
-
-    // Phase 1: If currently mid-byte, emit just enough bits to reach the next byte boundary
-    // (or satisfy `pad_bits` if fewer bits remain).
-    let byte_bit_off = writer.position().0 % 8;
-    if byte_bit_off != 0 {
-        let head = remaining.min(8usize.saturating_sub(byte_bit_off));
-        // Mask the low `head` bits of `fill_byte` to match Daffodil's sub-byte skip semantics.
-        let val = fill_low_bits(fill_byte, head);
-        writer.write_bits(u64::from(val), head)?;
-        remaining = remaining.saturating_sub(head);
-    }
-
-    // Phase 2: Stream whole bytes in 64-byte stack-allocated chunks to avoid heap allocation.
-    let mut full_bytes = remaining / 8;
-    if full_bytes > 0 {
-        let buf = [fill_byte; 64];
-        while full_bytes > 0 {
-            let chunk = full_bytes.min(buf.len());
-            // Use `.get(..chunk)` for panic-free slicing before writing whole octets.
-            if let Some(slice) = buf.get(..chunk) {
-                writer.write_bytes(slice)?;
-            }
-            full_bytes = full_bytes.saturating_sub(chunk);
-        }
-    }
-
-    // Phase 3: Emit any leftover sub-byte tail bits (`0..8`) at the end of the padding span.
-    let rem_bits = remaining % 8;
-    if rem_bits > 0 {
-        // Mask the low `rem_bits` bits of `fill_byte` for the trailing partial byte.
-        let val = fill_low_bits(fill_byte, rem_bits);
-        writer.write_bits(u64::from(val), rem_bits)?;
-    }
-    Ok(())
+    writer.write_fill_padding((fill & 0xFF) as u8, pad_bits)
 }
 
 /// Decoded segment of an unparsed DFDL string literal (encoded text or raw byte).

@@ -191,6 +191,25 @@ pub(super) fn collect_member_elem_names(
     }
 }
 
+/// Checkpoint and separator state passed to [`ParserEngine::should_suppress_zero_bit_occurrence`].
+#[derive(Clone, Copy)]
+pub(super) struct ZeroBitSuppressionCtx<'a> {
+    /// Snapshot captured immediately before attempting the speculative occurrence.
+    pub(super) cp: &'a crate::checkpoint::ParseCheckpoint,
+    /// `true` when the element signaled `treatAsAbsent`.
+    pub(super) treat_as_absent: bool,
+    /// `true` when a discriminator or `initiatedContent` resolved the enclosing PoU.
+    pub(super) discriminated: bool,
+    /// Committed occurrence count for this member prior to the attempt.
+    pub(super) cur_count: usize,
+    /// Declared `minOccurs` bound for this member.
+    pub(super) min_occurs: usize,
+    /// Optional sequence separator literal/entity string.
+    pub(super) sep_opt: Option<&'a str>,
+    /// Sequence `dfdl:separatorSuppressionPolicy`.
+    pub(super) sep_policy: SeparatorSuppressionPolicy,
+}
+
 impl<'a> ParserEngine<'a> {
     /// Determines whether an accepted zero-bit speculative occurrence in an unordered or floating
     /// sequence should be rolled back and suppressed (GFD.240 §14.3 / §14.4).
@@ -200,19 +219,21 @@ impl<'a> ParserEngine<'a> {
     /// zero-length empty `String`/`HexBinary`. Otherwise suppresses an undiscriminated 0-bit match
     /// only once `cur_count >= min_occurs` and either separators are suppressible (non-nilled) or
     /// `cur_count > 0` with no non-empty separator immediately ahead.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn should_suppress_zero_bit_occurrence(
         &mut self,
         member_term: &SemanticTerm,
         builder: &InfosetBuilder,
-        cp: &crate::checkpoint::ParseCheckpoint,
-        treat_as_absent: bool,
-        discriminated: bool,
-        cur_count: usize,
-        min_occurs: usize,
-        sep_opt: Option<&str>,
-        sep_policy: SeparatorSuppressionPolicy,
+        ctx: ZeroBitSuppressionCtx<'_>,
     ) -> bool {
+        let ZeroBitSuppressionCtx {
+            cp,
+            treat_as_absent,
+            discriminated,
+            cur_count,
+            min_occurs,
+            sep_opt,
+            sep_policy,
+        } = ctx;
         let new_bit_pos = self.reader.position();
         let pushed_elem = builder.checkpoint() != cp.builder_cp;
         let last_is_nilled = pushed_elem
@@ -362,11 +383,11 @@ impl<'a> ParserEngine<'a> {
         } = ctx;
         // Scope `current_term_id` to this candidate element so diagnostics and `dfdl:property()`
         // reflect `term` for both separator matching and element decoding, then restore on exit.
-        let prev_term_id = self.current_term_id;
-        self.current_term_id = Some(term.id);
+        let prev_term_id = self.core.current_term_id;
+        self.core.current_term_id = Some(term.id);
         // Defensively clear the out-flag so early separator errors never leave a stale `true`.
         *treat_as_absent_out = false;
-        // Wrap the body in an IIFE so `self.current_term_id` is always restored regardless of `?`.
+        // Wrap the body in an IIFE so `self.core.current_term_id` is always restored regardless of `?`.
         let res = (|| -> DFDLResult<()> {
             // Match leading separator before the element when `Prefix`, or when `Infix` after at least
             // one prior committed member (`total_element_count > 0`). Empty-only `%ES;` matches 0 bits.
@@ -395,12 +416,12 @@ impl<'a> ParserEngine<'a> {
 
             // Save array-indexing context and switch to 1-based `fn:occursIndex()` for array/optional
             // members (`maxOccurs != 1`); scalar members (`maxOccurs == 1`) inherit outer context.
-            let prev_occurs_index = self.current_occurs_index;
-            let prev_in_array = self.in_array_context;
+            let prev_occurs_index = self.core.current_occurs_index;
+            let prev_in_array = self.core.in_array_context;
             if term.max_occurs() != Some(1) {
                 // `cur_count` is 0-based committed occurrences, so the next candidate is `cur_count + 1`.
-                self.current_occurs_index = cur_count.saturating_add(1);
-                self.in_array_context = true;
+                self.core.current_occurs_index = cur_count.saturating_add(1);
+                self.core.in_array_context = true;
             }
             // Run pre-framing pattern statements (`assert`/`discriminator`) first, then parse a single
             // occurrence with framing applied (`apply_framing=true`) inside an occurrence PoU.
@@ -431,8 +452,8 @@ impl<'a> ParserEngine<'a> {
                     )
                 });
             // Always restore array index state before checking `occ_res?` so errors do not leak index.
-            self.current_occurs_index = prev_occurs_index;
-            self.in_array_context = prev_in_array;
+            self.core.current_occurs_index = prev_occurs_index;
+            self.core.in_array_context = prev_in_array;
             occ_res?;
 
             // Match trailing separator after the element when `Postfix` and non-empty-only.
@@ -459,7 +480,7 @@ impl<'a> ParserEngine<'a> {
             Ok(())
         })();
         // Restore caller's `current_term_id` on all exit paths (success or error).
-        self.current_term_id = prev_term_id;
+        self.core.current_term_id = prev_term_id;
         res
     }
 
@@ -548,7 +569,7 @@ impl<'a> ParserEngine<'a> {
         let mut visited_names = alloc::vec::Vec::new();
         for member in &seq.members {
             collect_member_elem_names(
-                self.schema,
+                self.core.schema,
                 member.member_id,
                 &mut visited_names,
                 &mut schema_names,
@@ -564,7 +585,7 @@ impl<'a> ParserEngine<'a> {
             for (idx, member) in seq.members.iter().enumerate() {
                 let member_id = member.member_id;
                 // Skip unresolved NodeIds defensively (schema compiler validates references ahead of time).
-                let member_term = match self.schema.semantic_term(member_id) {
+                let member_term = match self.core.schema.semantic_term(member_id) {
                     Some(t) => t,
                     None => continue,
                 };
@@ -574,7 +595,7 @@ impl<'a> ParserEngine<'a> {
                     | SemanticTermKind::ComplexElement { occurrence, .. } => {
                         // Skip non-represented elements (e.g. `dfdl:inputValueCalc`); they have no
                         // wire representation and are evaluated after all physical members parse.
-                        if !self.schema.term_has_representation(member_id) {
+                        if !self.core.schema.term_has_representation(member_id) {
                             continue;
                         }
                         let min_occurs = occurrence.min_occurs;
@@ -632,13 +653,15 @@ impl<'a> ParserEngine<'a> {
                                 if self.should_suppress_zero_bit_occurrence(
                                     member_term,
                                     builder,
-                                    &cp,
-                                    treat_as_absent,
-                                    discriminated,
-                                    cur_count,
-                                    min_occurs,
-                                    sep_opt,
-                                    sep_policy,
+                                    ZeroBitSuppressionCtx {
+                                        cp: &cp,
+                                        treat_as_absent,
+                                        discriminated,
+                                        cur_count,
+                                        min_occurs,
+                                        sep_opt,
+                                        sep_policy,
+                                    },
                                 ) {
                                     self.rollback_state(builder, &cp)?;
                                     continue;
@@ -646,7 +669,7 @@ impl<'a> ParserEngine<'a> {
                                 // Enforce tunable `dfdl:maxOccursBounds` and runtime
                                 // `max_array_occurrences` limits before committing an occurrence.
                                 // Both emit fatal `ImplementationLimit` so PoUs cannot backtrack.
-                                if let Some(bound) = self.schema.max_occurs_bounds() {
+                                if let Some(bound) = self.core.schema.max_occurs_bounds() {
                                     if cur_count >= bound {
                                         let msg = alloc::format!(
                                             "Tunable Limit Exceeded Error: maxOccursBounds limit of {} exceeded for element '{}'",
@@ -659,12 +682,13 @@ impl<'a> ParserEngine<'a> {
                                     }
                                 }
                                 if !self
+                                    .core
                                     .limits
                                     .check_array_occurrences(cur_count.saturating_add(1))
                                 {
                                     let msg = alloc::format!(
                                         "Implementation Limit: max_array_occurrences limit of {} exceeded for element '{}'",
-                                        self.limits.max_array_occurrences,
+                                        self.core.limits.max_array_occurrences,
                                         member_term.name.local_name
                                     );
                                     return Err(DFDLError::limit(
@@ -708,7 +732,7 @@ impl<'a> ParserEngine<'a> {
                         // Skip if already matched once or if at EOF when representation is required
                         // (empty/unrepresented groups may still evaluate at EOF).
                         if cur_count >= 1
-                            || (at_eof && self.schema.term_requires_representation(member_id))
+                            || (at_eof && self.core.schema.term_requires_representation(member_id))
                         {
                             continue;
                         }
@@ -746,7 +770,8 @@ impl<'a> ParserEngine<'a> {
                             self.parse_term_with_initiated_parent(
                                 member_id,
                                 builder,
-                                initiated_content && self.schema.term_has_representation(member_id),
+                                initiated_content
+                                    && self.core.schema.term_has_representation(member_id),
                             )?;
                             // Match Postfix separator after the model group if present; re-evaluate
                             // `eff_encoding_sir(seq_term)` in case the child group altered state.
@@ -844,11 +869,11 @@ impl<'a> ParserEngine<'a> {
         // `parent_initiated_content: false` since no wire bytes are read).
         for (idx, member) in seq.members.iter().enumerate() {
             let member_id = member.member_id;
-            let member_term = match self.schema.semantic_term(member_id) {
+            let member_term = match self.core.schema.semantic_term(member_id) {
                 Some(t) => t,
                 None => continue,
             };
-            if member_term.is_element() && !self.schema.term_has_representation(member_id) {
+            if member_term.is_element() && !self.core.schema.term_has_representation(member_id) {
                 // `SeparatorParseContext` suppresses separator consumption (`sep_opt: None`) and
                 // `initiatedContent` while forwarding `member_idx` and `is_last_member` metadata
                 // alongside `seq_term` framing for consistent diagnostics and occurrence bounds.
@@ -879,14 +904,17 @@ impl<'a> ParserEngine<'a> {
         // required representation are satisfied even at count 0.
         let all_min_satisfied = seq.members.iter().enumerate().all(|(idx, member)| {
             let member_id = member.member_id;
-            self.schema.semantic_term(member_id).is_none_or(|m_term| {
-                if m_term.is_element() {
-                    counts.get(idx).copied().unwrap_or(0) >= m_term.min_occurs()
-                } else {
-                    counts.get(idx).copied().unwrap_or(0) >= 1
-                        || !self.schema.term_requires_representation(member_id)
-                }
-            })
+            self.core
+                .schema
+                .semantic_term(member_id)
+                .is_none_or(|m_term| {
+                    if m_term.is_element() {
+                        counts.get(idx).copied().unwrap_or(0) >= m_term.min_occurs()
+                    } else {
+                        counts.get(idx).copied().unwrap_or(0) >= 1
+                            || !self.core.schema.term_requires_representation(member_id)
+                    }
+                })
         });
         // If an enclosing container's terminator sits immediately at the cursor, the unordered
         // sequence has cleanly reached its boundary and must not probe for duplicate scalars.
@@ -902,7 +930,7 @@ impl<'a> ParserEngine<'a> {
             // occurrences report a clear Scalar Element Error instead of Left Over Data (§14.3).
             for (idx, member) in seq.members.iter().enumerate() {
                 let member_id = member.member_id;
-                let Some(member_term) = self.schema.semantic_term(member_id) else {
+                let Some(member_term) = self.core.schema.semantic_term(member_id) else {
                     continue;
                 };
                 if member_term.is_element() {
@@ -910,7 +938,7 @@ impl<'a> ParserEngine<'a> {
                     if member_term.min_occurs() == 1
                         && member_term.max_occurs() == Some(1)
                         && cur_count >= 1
-                        && self.schema.term_has_representation(member_id)
+                        && self.core.schema.term_has_representation(member_id)
                     {
                         self.probe_duplicate_scalar_member(
                             member_term,
@@ -934,7 +962,7 @@ impl<'a> ParserEngine<'a> {
         // Validate `minOccurs` and `maxOccurs` constraints (§14.3 & §16.1).
         for (idx, member) in seq.members.iter().enumerate() {
             let member_id = member.member_id;
-            let member_term = match self.schema.semantic_term(member_id) {
+            let member_term = match self.core.schema.semantic_term(member_id) {
                 Some(t) => t,
                 None => continue,
             };
@@ -953,7 +981,7 @@ impl<'a> ParserEngine<'a> {
                             && occurrence.occurs_count_kind == OccursCountKind::Parsed
                         {
                             // Format `prefix:local` when a namespace prefix exists; otherwise bare local name.
-                            if self.validation_mode != ValidationMode::Off {
+                            if self.core.validation_mode != ValidationMode::Off {
                                 let display_name = if let Some(ref pfx) = member_term.name.prefix {
                                     alloc::format!("{}:{}", pfx, member_term.name.local_name)
                                 } else {
@@ -988,7 +1016,7 @@ impl<'a> ParserEngine<'a> {
                     // When validation is active, also check whether `OccursCountKind::Parsed`
                     // occurrences exceeded the declared `maxOccurs` bound (non-`Parsed` members
                     // were already capped at `max_occurs` in the parse loop above).
-                    if self.validation_mode != ValidationMode::Off {
+                    if self.core.validation_mode != ValidationMode::Off {
                         if let Some(max_occ) = max_occurs {
                             if parsed_cnt > max_occ {
                                 // Qualify element name with namespace prefix if present for parity
@@ -1018,7 +1046,7 @@ impl<'a> ParserEngine<'a> {
                     let parsed_cnt = counts.get(idx).copied().unwrap_or(0);
                     // Optional or non-represented model groups (`!term_requires_representation`)
                     // are valid even when `parsed_cnt == 0`.
-                    if parsed_cnt == 0 && self.schema.term_requires_representation(member_id) {
+                    if parsed_cnt == 0 && self.core.schema.term_requires_representation(member_id) {
                         let msg = alloc::format!(
                             "Parse Error: Required unordered sequence group member '{}' did not occur",
                             member_term.name.local_name

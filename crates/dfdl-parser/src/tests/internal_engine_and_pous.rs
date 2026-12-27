@@ -3671,7 +3671,7 @@ fn test_parser_checkpoint_state_preserves_dynamic_overrides() {
     // Simulate a parent complex element setting `dfdl:encoding="UTF-8"` dynamically.
     parser.dynamic_overrides.encoding = Some(dfdl_core::encoding::EncodingKind::Utf8);
     // Seed a pre-checkpoint warning that must survive child rollback.
-    parser.diagnostics.warnings.push("pre-warn".into());
+    parser.core.diagnostics.warnings.push("pre-warn".into());
 
     // Act (1): snapshot checkpoint state before entering speculative mutations.
     let cp = parser.checkpoint_state(&builder);
@@ -3689,9 +3689,10 @@ fn test_parser_checkpoint_state_preserves_dynamic_overrides() {
         .set_variable(&var_qn, DfdlValue::Int(99))
         .unwrap();
     // Append speculative warning, validation error, and set nilled-terminator suppression.
-    parser.diagnostics.warnings.push("spec-warn".into());
+    parser.core.diagnostics.warnings.push("spec-warn".into());
     // Push a speculative `Validation` error that must be truncated on rollback.
     parser
+        .core
         .diagnostics
         .errors
         .push(DFDLError::new_static(DFDLErrorKind::Validation, "spec-err"));
@@ -3737,9 +3738,12 @@ fn test_parser_checkpoint_state_preserves_dynamic_overrides() {
     // Speculative `<tmp>` element pushed during branch execution was discarded.
     assert!(builder.document().root.is_none());
     // Baseline `"pre-warn"` remains while `"spec-warn"` is truncated.
-    assert_eq!(parser.diagnostics.warnings, vec!["pre-warn".to_string()]);
+    assert_eq!(
+        parser.core.diagnostics.warnings,
+        vec!["pre-warn".to_string()]
+    );
     // Speculative validation diagnostic `"spec-err"` is removed.
-    assert!(parser.diagnostics.errors.is_empty());
+    assert!(parser.core.diagnostics.errors.is_empty());
     // Nilled-element terminator suppression flag reverts to `false`.
     assert!(!parser.suppress_own_terminator);
     // In-scope delimiter, terminator, and enclosing complex element stacks revert to empty.
@@ -3749,6 +3753,7 @@ fn test_parser_checkpoint_state_preserves_dynamic_overrides() {
     // `$pvar` value reverts from speculative `99` back to pre-checkpoint `5`.
     assert_eq!(
         parser
+            .core
             .active_variable_map
             .as_ref()
             .and_then(|vm| vm.get_variable_qname(&var_qn)),
@@ -3951,13 +3956,13 @@ fn test_lazy_variable_map_zero_alloc_on_var_free_and_isolated_across_runs() {
     // Instantiate `ParserEngine` for the variable-free schema.
     let mut parser = ParserEngine::new(&sch_plain, &mut reader);
     // Pre-parse invariant: variable map is lazily omitted (`None`).
-    assert!(parser.active_variable_map.is_none());
+    assert!(parser.core.active_variable_map.is_none());
     // Run full document parse + diagnostics collection.
     let (_doc, diags) = parser.parse_document_with_diagnostics().unwrap();
     // Post-parse invariants: zero diagnostics and `active_variable_map` was never allocated.
     assert!(diags.is_empty());
     // Confirm zero heap allocations for `VariableMap` occurred during variable-free parse.
-    assert!(parser.active_variable_map.is_none());
+    assert!(parser.core.active_variable_map.is_none());
 
     // 2. Schema referencing/mutating variables isolates VariableState::Read & PoU rollbacks per run.
     // Arrange (2): define `$v = 10`; `lenFromVar` reads `$v` (`{ $v div 10 }` = 1 byte); `afterRead` calls `setVariable($v, 20)`.
@@ -4100,7 +4105,7 @@ fn test_lazy_variable_map_zero_alloc_on_var_free_and_isolated_across_runs() {
         // Each new `ParserEngine` starts with `active_variable_map == None` and clones from `sch_var`.
         let mut p = ParserEngine::new(&sch_var, &mut r);
         // Lazy variable map starts `None` even when `has_runtime_variables()` is true.
-        assert!(p.active_variable_map.is_none());
+        assert!(p.core.active_variable_map.is_none());
         // Both runs fail with `SchemaDefinition` (setting `$v` after reading `$v`).
         let err = p.parse_document().unwrap_err();
         // Assert error kind is `SchemaDefinition` on every independent parse run.
@@ -4124,7 +4129,7 @@ fn test_lazy_variable_map_zero_alloc_on_var_free_and_isolated_across_runs() {
     // Capture `Checkpoint` with `active_variable_map == None`.
     let cp = p_pou.checkpoint_state(&bldr);
     // Confirm `active_variable_map` is still `None` at checkpoint time.
-    assert!(p_pou.active_variable_map.is_none());
+    assert!(p_pou.core.active_variable_map.is_none());
     // Act (3): lazily materialize `active_variable_map`, mutate `$v` to 77, then roll back to `cp`.
     p_pou
         // First mutable access lazily clones `schema.variable_map()` into `active_variable_map`.

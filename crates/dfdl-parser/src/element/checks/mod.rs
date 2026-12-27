@@ -140,9 +140,9 @@ use dfdl_sir::types::{BinaryCalendarRep, LengthKind, LengthUnits, Representation
 
 impl<'a> ParserEngine<'a> {
     /// Parses a simple scalar value using the authoritative precomputed
-    /// `PhysicalCodecPlan` registered for `term.id` in `self.schema`.
+    /// `PhysicalCodecPlan` registered for `term.id` in `self.core.schema`.
     ///
-    /// Looks up `self.schema.codec_plan(term.id)`, unwraps any `PhysicalCodecPlan::RepType`
+    /// Looks up `self.core.schema.codec_plan(term.id)`, unwraps any `PhysicalCodecPlan::RepType`
     /// wrapper to obtain the underlying physical `wire_plan`, and delegates to
     /// `parse_simple_value_with_resolved_plan`. Callers handling `dfdlx:repType` enumerations
     /// (such as `simple.rs` and `nil.rs`) rely on this lookup when parsing the wire value before
@@ -167,7 +167,7 @@ impl<'a> ParserEngine<'a> {
     ///
     /// # Errors
     ///
-    /// - `DFDLErrorKind::InternalInvariant`: If `self.schema.codec_plan(term.id)` is `None`,
+    /// - `DFDLErrorKind::InternalInvariant`: If `self.core.schema.codec_plan(term.id)` is `None`,
     ///   indicating a Semantic IR lowering bug for a simple element.
     /// - Propagates any `SchemaDefinition`, `Parse`, `ImplementationLimit`, or expression errors
     ///   from `parse_simple_value_with_resolved_plan`.
@@ -184,7 +184,7 @@ impl<'a> ParserEngine<'a> {
         builder: &InfosetBuilder,
     ) -> DFDLResult<(DfdlValue, usize)> {
         // Every lowered simple element must carry a compiled `PhysicalCodecPlan` in the schema.
-        let Some(codec) = self.schema.codec_plan(term.id) else {
+        let Some(codec) = self.core.schema.codec_plan(term.id) else {
             return Err(DFDLError::internal_invariant_static("Internal Semantic IR invariant violation: missing PhysicalCodecPlan for simple element",
             ));
         };
@@ -264,7 +264,7 @@ impl<'a> ParserEngine<'a> {
         let needs_dynamic_overrides = !self.dynamic_overrides.is_empty()
             || (simple_type == DfdlSimpleType::Boolean
                 && term.framing.representation == Representation::Text)
-            || self.schema.term_analysis(term.id).is_some_and(|a| {
+            || self.core.schema.term_analysis(term.id).is_some_and(|a| {
                 a.local_effects
                     .contains(dfdl_sir::semantic::EffectFlags::HAS_SIMPLE_DYNAMIC_OVERRIDES)
             });
@@ -363,7 +363,7 @@ impl<'a> ParserEngine<'a> {
         // Validate decoded string values for XML well-formedness when `stringAsXml` is enabled.
         if check_xml {
             if let DfdlValue::String(ref s) = val {
-                validate_string_as_xml(s, self.limits.max_nesting_depth)?;
+                validate_string_as_xml(s, self.core.limits.max_nesting_depth)?;
             }
         }
         Ok((val, content_start_bit))
@@ -434,11 +434,11 @@ impl<'a> ParserEngine<'a> {
         };
         // Step 1: Probe dynamic `encoding` expression.
         let enc_origin = ExprOrigin::DynamicProperty("encoding");
-        let enc_ast = self.schema.term_expr_ast(term.id, enc_origin);
+        let enc_ast = self.core.schema.term_expr_ast(term.id, enc_origin);
         let needs_encoding = enc_ast.is_some();
         let dyn_encoding_opt = if needs_encoding && overrides.encoding.is_none() {
             if let Some(ast) = enc_ast {
-                let ns = self.schema.term_origin_namespaces(term.id, enc_origin);
+                let ns = self.core.schema.term_origin_namespaces(term.id, enc_origin);
                 Some(self.evaluate_ast_at(ast, builder, elem_name, Some(ns))?)
             } else {
                 None
@@ -449,24 +449,24 @@ impl<'a> ParserEngine<'a> {
         // Step 2: Determine whether `dfdl:byteOrder` must be evaluated (binary non-hex/string types
         // or prefixed-length elements inheriting binary byte order).
         let bo_origin = ExprOrigin::DynamicProperty("byteOrder");
-        let bo_ast = self.schema.term_expr_ast(term.id, bo_origin);
+        let bo_ast = self.core.schema.term_expr_ast(term.id, bo_origin);
         let needs_byte_order = (term.framing.representation == Representation::Binary
             && !matches!(
                 simple_type,
                 DfdlSimpleType::HexBinary | DfdlSimpleType::String
             )
-            || term.prefixed_inherits_byte_order(self.schema))
+            || term.prefixed_inherits_byte_order(self.core.schema))
             && bo_ast.is_some();
         // Step 3: Gate text-boolean and text-number dynamic properties by simple type and format plan.
-        let tf = term.text_format(self.schema);
+        let tf = term.text_format(self.core.schema);
         let bt_origin = ExprOrigin::DynamicProperty("textBooleanTrueRep");
-        let bt_ast = self.schema.term_expr_ast(term.id, bt_origin);
+        let bt_ast = self.core.schema.term_expr_ast(term.id, bt_origin);
         let needs_bool_true = simple_type == DfdlSimpleType::Boolean && bt_ast.is_some();
         let bf_origin = ExprOrigin::DynamicProperty("textBooleanFalseRep");
-        let bf_ast = self.schema.term_expr_ast(term.id, bf_origin);
+        let bf_ast = self.core.schema.term_expr_ast(term.id, bf_origin);
         let needs_bool_false = simple_type == DfdlSimpleType::Boolean && bf_ast.is_some();
         let exp_origin = ExprOrigin::DynamicProperty("textStandardExponentRep");
-        let exp_ast = self.schema.term_expr_ast(term.id, exp_origin);
+        let exp_ast = self.core.schema.term_expr_ast(term.id, exp_origin);
         let needs_exp_rep = term.framing.representation == Representation::Text
             && tf.is_some_and(|t| {
                 t.text_number_rep == TextNumberRep::Standard && t.text_standard_base == 10
@@ -474,7 +474,7 @@ impl<'a> ParserEngine<'a> {
             && matches!(simple_type, DfdlSimpleType::Float | DfdlSimpleType::Double)
             && exp_ast.is_some();
         // Step 4: Gate `calendarLanguage` and `calendarTimeZone` for packed/BCD binary calendar types.
-        let cal = term.calendar_plan(self.schema);
+        let cal = term.calendar_plan(self.core.schema);
         let is_packed_cal = term.framing.representation == Representation::Binary
             && matches!(
                 simple_type,
@@ -489,14 +489,14 @@ impl<'a> ParserEngine<'a> {
                 )
             );
         let cal_lang_origin = ExprOrigin::DynamicProperty("calendarLanguage");
-        let cal_lang_ast = self.schema.term_expr_ast(term.id, cal_lang_origin);
+        let cal_lang_ast = self.core.schema.term_expr_ast(term.id, cal_lang_origin);
         let needs_bin_cal_lang = is_packed_cal && cal_lang_ast.is_some();
         let cal_tz_origin = ExprOrigin::DynamicProperty("calendarTimeZone");
-        let cal_tz_ast = self.schema.term_expr_ast(term.id, cal_tz_origin);
+        let cal_tz_ast = self.core.schema.term_expr_ast(term.id, cal_tz_origin);
         let needs_bin_cal_tz = is_packed_cal && cal_tz_ast.is_some();
         // Step 5: Gate `binaryFloatRep` for binary floating-point elements.
         let bfr_origin = ExprOrigin::DynamicProperty("binaryFloatRep");
-        let bfr_ast = self.schema.term_expr_ast(term.id, bfr_origin);
+        let bfr_ast = self.core.schema.term_expr_ast(term.id, bfr_origin);
         let needs_binary_float_rep = term.framing.representation == Representation::Binary
             && matches!(simple_type, DfdlSimpleType::Float | DfdlSimpleType::Double)
             && bfr_ast.is_some();
@@ -505,7 +505,7 @@ impl<'a> ParserEngine<'a> {
         // the right endianness variant; reject `bigEndian` when `bitOrder` is LSB-first.
         if needs_byte_order && overrides.byte_order.is_none() {
             if let Some(ast) = bo_ast {
-                let ns = self.schema.term_origin_namespaces(term.id, bo_origin);
+                let ns = self.core.schema.term_origin_namespaces(term.id, bo_origin);
                 let bo = self.evaluate_ast_at(ast, builder, elem_name, Some(ns))?;
                 let parsed_bo = dfdl_core::properties::parse_byte_order(&bo)?;
                 if term.framing.bit_order
@@ -545,7 +545,7 @@ impl<'a> ParserEngine<'a> {
         // Evaluate dynamic `textBooleanTrueRep` expression when present on a boolean element.
         if needs_bool_true {
             if let Some(ast) = bt_ast {
-                let ns = self.schema.term_origin_namespaces(term.id, bt_origin);
+                let ns = self.core.schema.term_origin_namespaces(term.id, bt_origin);
                 let s = self.evaluate_ast_at(ast, builder, elem_name, Some(ns))?;
                 overrides.text_boolean_true_rep = Some(s);
             }
@@ -553,7 +553,7 @@ impl<'a> ParserEngine<'a> {
         // Evaluate dynamic `textBooleanFalseRep` expression when present on a boolean element.
         if needs_bool_false {
             if let Some(ast) = bf_ast {
-                let ns = self.schema.term_origin_namespaces(term.id, bf_origin);
+                let ns = self.core.schema.term_origin_namespaces(term.id, bf_origin);
                 let s = self.evaluate_ast_at(ast, builder, elem_name, Some(ns))?;
                 overrides.text_boolean_false_rep = Some(s);
             }
@@ -574,7 +574,7 @@ impl<'a> ParserEngine<'a> {
             let enc = overrides
                 .encoding
                 .as_ref()
-                .unwrap_or_else(|| self.schema.encoding(term.framing.encoding_id));
+                .unwrap_or_else(|| self.core.schema.encoding(term.framing.encoding_id));
             let _ = dfdl_core::properties::entities::validate_and_decode_text_boolean_reps(
                 tr,
                 fr,
@@ -587,7 +587,7 @@ impl<'a> ParserEngine<'a> {
         // Evaluate and DFDL-entity-decode dynamic `textStandardExponentRep`.
         if needs_exp_rep {
             if let Some(ast) = exp_ast {
-                let ns = self.schema.term_origin_namespaces(term.id, exp_origin);
+                let ns = self.core.schema.term_origin_namespaces(term.id, exp_origin);
                 let s = self.evaluate_ast_at(ast, builder, elem_name, Some(ns))?;
                 let decoded =
                     dfdl_core::properties::entities::decode_and_validate_runtime_number_prop(
@@ -601,7 +601,10 @@ impl<'a> ParserEngine<'a> {
         // Evaluate and syntax-validate dynamic `calendarLanguage` for packed/BCD binary calendars.
         if needs_bin_cal_lang {
             if let Some(ast) = cal_lang_ast {
-                let ns = self.schema.term_origin_namespaces(term.id, cal_lang_origin);
+                let ns = self
+                    .core
+                    .schema
+                    .term_origin_namespaces(term.id, cal_lang_origin);
                 let s = self.evaluate_ast_at(ast, builder, elem_name, Some(ns))?;
                 crate::calendar::validate_calendar_language_syntax(&s)?;
                 overrides.calendar_language = Some(s);
@@ -610,7 +613,10 @@ impl<'a> ParserEngine<'a> {
         // Evaluate and validate dynamic `calendarTimeZone` for packed/BCD binary calendars.
         if needs_bin_cal_tz {
             if let Some(ast) = cal_tz_ast {
-                let ns = self.schema.term_origin_namespaces(term.id, cal_tz_origin);
+                let ns = self
+                    .core
+                    .schema
+                    .term_origin_namespaces(term.id, cal_tz_origin);
                 let s = self.evaluate_ast_at(ast, builder, elem_name, Some(ns))?;
                 crate::calendar::validate_calendar_time_zone(&s)?;
                 overrides.calendar_time_zone = Some(s);
@@ -619,7 +625,7 @@ impl<'a> ParserEngine<'a> {
         // Evaluate and parse dynamic `binaryFloatRep` (`ieee` or `ibm390Hex`) for binary floats.
         if needs_binary_float_rep {
             if let Some(ast) = bfr_ast {
-                let ns = self.schema.term_origin_namespaces(term.id, bfr_origin);
+                let ns = self.core.schema.term_origin_namespaces(term.id, bfr_origin);
                 let s = self.evaluate_ast_at(ast, builder, elem_name, Some(ns))?;
                 overrides.binary_float_rep = Some(dfdl_sir::common::parse_binary_float_rep(&s)?);
             }

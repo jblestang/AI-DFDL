@@ -69,13 +69,13 @@ impl<'a> UnparserEngine<'a> {
                 term.framing.terminator == DelimiterKind::Dynamic,
                 Some(ExprOrigin::DynamicProperty("terminator")),
             ),
-            _ if self.schema.static_delim_raw(term.framing.separator) == Some(raw_delim) => {
+            _ if self.core.schema.static_delim_raw(term.framing.separator) == Some(raw_delim) => {
                 (true, "separator", false, None)
             }
-            _ if self.schema.static_delim_raw(term.framing.initiator) == Some(raw_delim) => {
+            _ if self.core.schema.static_delim_raw(term.framing.initiator) == Some(raw_delim) => {
                 (true, "initiator", false, None)
             }
-            _ if self.schema.static_delim_raw(term.framing.terminator) == Some(raw_delim) => {
+            _ if self.core.schema.static_delim_raw(term.framing.terminator) == Some(raw_delim) => {
                 (true, "terminator", false, None)
             }
             _ => (false, "delimiter", false, None),
@@ -86,6 +86,7 @@ impl<'a> UnparserEngine<'a> {
                 return Ok((Cow::Borrowed(raw_delim), prop_name));
             };
             let Some(ast) = self
+                .core
                 .schema
                 .resolve_term_expr(term.id, orig)?
                 .and_then(|e| e.ast.as_ref())
@@ -154,6 +155,7 @@ impl<'a> UnparserEngine<'a> {
         }
         // `dfdl:nilValue` is literal-only (not a DFDL expression) — skip expression parsing if matched.
         if self
+            .core
             .schema
             .term_nil_plan(term.id)
             .is_some_and(|n| match &n.spec {
@@ -198,25 +200,10 @@ impl<'a> UnparserEngine<'a> {
     ///
     /// # Returns
     /// `true` when an unescaped `%NL;` sequence is found anywhere in `s`.
+    /// Delegates to [`dfdl_sir::common::contains_unescaped_nl_entity`].
+    #[inline]
     fn contains_unescaped_nl_entity(s: &str) -> bool {
-        // Scan raw UTF-8 bytes; `%` (0x25) cannot appear as a continuation byte in multi-byte UTF-8.
-        let bytes = s.as_bytes();
-        let mut i = 0;
-        while i < bytes.len() {
-            if bytes.get(i) == Some(&b'%') {
-                // Skip `%%` so `%%NL;` is recognized as literal `%NL;` text rather than a newline entity.
-                if bytes.get(i.saturating_add(1)) == Some(&b'%') {
-                    i = i.saturating_add(2);
-                    continue;
-                }
-                // Match exact `%NL;` token starting at byte offset `i`.
-                if s.get(i..).is_some_and(|rest| rest.starts_with("%NL;")) {
-                    return true;
-                }
-            }
-            i = i.saturating_add(1);
-        }
-        false
+        dfdl_sir::common::contains_unescaped_nl_entity(s)
     }
 
     /// Resolves a delimiter property to its decoded first alternative string for unparsing.
@@ -302,6 +289,7 @@ impl<'a> UnparserEngine<'a> {
     ) -> DFDLResult<Cow<'static, str>> {
         // Dynamic `outputNewLine` expressions must be evaluated per-term at runtime.
         if self
+            .core
             .schema
             .term_expr_ast(term.id, ExprOrigin::DynamicProperty("outputNewLine"))
             .is_some()
@@ -310,6 +298,7 @@ impl<'a> UnparserEngine<'a> {
         }
         // Fast path for the five DFDL-permitted static `outputNewLine` values (and default `%LF;`).
         match self
+            .core
             .schema
             .term_extended_framing(term.id)
             .and_then(|e| e.output_new_line.as_deref())
@@ -349,6 +338,7 @@ impl<'a> UnparserEngine<'a> {
     /// - [DFDL 1.0 §12.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570149) — `dfdl:outputNewLine`
     pub(crate) fn resolve_output_new_line(&mut self, term: &SemanticTerm) -> DFDLResult<String> {
         let eval_str: Cow<'_, str> = if let Some(ast) = self
+            .core
             .schema
             .term_expr_ast(term.id, ExprOrigin::DynamicProperty("outputNewLine"))
         {
@@ -357,6 +347,7 @@ impl<'a> UnparserEngine<'a> {
             let val = dfdl_expression::eval_expr(ast, &mut ctx)?;
             Cow::Owned(value_into_string(val))
         } else if let Some(raw) = self
+            .core
             .schema
             .term_extended_framing(term.id)
             .and_then(|e| e.output_new_line.as_deref())
@@ -674,7 +665,7 @@ impl<'a> UnparserEngine<'a> {
             DelimiterKind::None => Ok(()),
             DelimiterKind::Static(sd_id) => {
                 // Look up the precompiled static delimiter entry; absent IDs are treated as empty.
-                let Some(sd) = self.schema.static_delim(sd_id) else {
+                let Some(sd) = self.core.schema.static_delim(sd_id) else {
                     return Ok(());
                 };
                 // Fast path: static delimiter without `%NL;` or `%#rXX;` was pre-decoded at compile time.
@@ -695,6 +686,7 @@ impl<'a> UnparserEngine<'a> {
                 let origin = ExprOrigin::DynamicProperty(prop_name);
                 // Resolve precompiled dynamic AST or surface deferred lowering-time SDE (`SIR-01`/`SIR-04`).
                 let Some(ast) = self
+                    .core
                     .schema
                     .resolve_term_expr(term.id, origin)?
                     .and_then(|e| e.ast.as_ref())
@@ -756,7 +748,7 @@ impl<'a> UnparserEngine<'a> {
         match kind {
             DelimiterKind::None => Ok(()),
             DelimiterKind::Static(sd_id) => {
-                let Some(sd) = self.schema.static_delim(sd_id) else {
+                let Some(sd) = self.core.schema.static_delim(sd_id) else {
                     return Ok(());
                 };
                 let ic = term.framing.ignore_case;
@@ -776,6 +768,7 @@ impl<'a> UnparserEngine<'a> {
                 let origin = ExprOrigin::DynamicProperty(prop_name);
                 let eval_res = (|| -> DFDLResult<Vec<(String, bool)>> {
                     let Some(ast) = self
+                        .core
                         .schema
                         .resolve_term_expr(term.id, origin)?
                         .and_then(|e| e.ast.as_ref())

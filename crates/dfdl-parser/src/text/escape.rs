@@ -569,8 +569,8 @@ impl<'a> ParserEngine<'a> {
         }
         // Resolve term-scoped namespaces and precompiled expression entry (or deferred SDE, `SIR-01`).
         let origin = dfdl_sir::semantic::ExprOrigin::EscapeScheme(key);
-        let ns = self.schema.term_origin_namespaces(term.id, origin);
-        let entry_opt = self.schema.resolve_term_expr(term.id, origin)?;
+        let ns = self.core.schema.term_origin_namespaces(term.id, origin);
+        let entry_opt = self.core.schema.resolve_term_expr(term.id, origin)?;
         let Some(ast) = entry_opt.and_then(|e| e.ast.as_ref()).or(match key {
             "escapeCharacter" => scheme.escape_character_ast.as_deref(),
             "escapeEscapeCharacter" => scheme.escape_escape_character_ast.as_deref(),

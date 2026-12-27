@@ -68,13 +68,14 @@ impl<'a> UnparserEngine<'a> {
     ) -> DFDLResult<bool> {
         // Resolve suspension eligibility from precomputed member plan, falling back to schema query.
         let can_suspend = member.member_plan.map_or_else(
-            || self.schema.term_can_suspend_refined(member.member_id),
+            || self.core.schema.term_can_suspend_refined(member.member_id),
             |mp| mp.can_suspend,
         );
         let children_count = c_end.saturating_sub(c_start);
         // Non-element members (nested model groups or group refs without representation) run
         // via `unparse_term` and advance `child_cursor` across their subtree on suspension.
         if self
+            .core
             .schema
             .semantic_term(member.member_id)
             .is_some_and(|m| !m.is_element())
@@ -131,13 +132,13 @@ impl<'a> UnparserEngine<'a> {
             for (idx, child_node) in children_slice.iter().enumerate() {
                 let InfosetNode::Element(ref child_elem) = child_node;
                 // Save enclosing sequence/array `occursIndex` before binding this occurrence.
-                let prev_idx = self.current_occurs_index;
-                let prev_arr = self.in_array_context;
+                let prev_idx = self.core.current_occurs_index;
+                let prev_arr = self.core.in_array_context;
                 // Bind 1-based `occursIndex` for array IVC items so expressions resolve predicates.
                 let occurs_idx = if is_arr_ivc {
                     let oi = idx.saturating_add(1);
-                    self.current_occurs_index = oi;
-                    self.in_array_context = true;
+                    self.core.current_occurs_index = oi;
+                    self.core.in_array_context = true;
                     Some(oi)
                 } else {
                     None
@@ -147,8 +148,8 @@ impl<'a> UnparserEngine<'a> {
                 let elem_res =
                     self.unparse_element_with_index(member.member_id, child_elem, occurs_idx);
                 // Restore enclosing occursIndex before inspecting errors or moving to next item.
-                self.current_occurs_index = prev_idx;
-                self.in_array_context = prev_arr;
+                self.core.current_occurs_index = prev_idx;
+                self.core.in_array_context = prev_arr;
                 if let Err(err) = elem_res {
                     if can_suspend && is_suspendable_ovc_error(&err) {
                         self.rollback_for_suspension(&cp, false)?;
@@ -270,7 +271,7 @@ impl<'a> UnparserEngine<'a> {
         let sep_pos = eval_ctx.sep_pos;
         let sep_policy = eval_ctx.seq.separator_policy;
 
-        if let Some(m_term) = self.schema.semantic_term(member.member_id) {
+        if let Some(m_term) = self.core.schema.semantic_term(member.member_id) {
             // Element members apply `occursCountKind` and optional-suppression rules before group fallback.
             if m_term.is_element() {
                 let min_occurs = m_term.min_occurs();
@@ -373,7 +374,7 @@ impl<'a> UnparserEngine<'a> {
         // model groups: emit leading Prefix/Infix separator, run `unparse_term`, and decide
         // whether to suppress or finalize Postfix.
         let can_suspend = member.member_plan.map_or_else(
-            || self.schema.term_can_suspend_refined(member.member_id),
+            || self.core.schema.term_can_suspend_refined(member.member_id),
             |mp| mp.can_suspend,
         );
         // Save pre-separator cursor and writer checkpoint for rollback or suspension capture.
@@ -439,6 +440,7 @@ impl<'a> UnparserEngine<'a> {
                 // Roll back tentative leading separator and partial term side effects (`is_sep = false`).
                 self.rollback_for_suspension(&cp, false)?;
                 let is_non_elem = self
+                    .core
                     .schema
                     .semantic_term(member.member_id)
                     .is_some_and(|t| !t.is_element());
@@ -484,7 +486,7 @@ impl<'a> UnparserEngine<'a> {
         // Check whether zero bits were emitted and the absent member is eligible for separator
         // suppression; bare statement-only sequences keep their slot unless otherwise suppressed.
         let bits_written = self.writer.position().0.saturating_sub(start_pos);
-        let can_suppress_empty_member = match self.schema.semantic_term(member.member_id) {
+        let can_suppress_empty_member = match self.core.schema.semantic_term(member.member_id) {
             Some(m_term) if m_term.is_element() => {
                 // `Expression` and `Fixed` occurrences are required counts and never suppress.
                 member.occ_plan.or_else(|| m_term.occurrence()).map_or(
@@ -632,7 +634,7 @@ impl<'a> UnparserEngine<'a> {
         let eval_ctx = member.eval_ctx;
         let sep_opt = eval_ctx.sep_opt;
         // Only element terms with an occurrence plan participate in multi-occurrence synthesis.
-        let Some(m_term) = self.schema.semantic_term(member.member_id) else {
+        let Some(m_term) = self.core.schema.semantic_term(member.member_id) else {
             return Ok(None);
         };
         // Prefer the precomputed `OccurrencePlan` from `OrderedMemberCtx`, falling back to `m_term`.
@@ -825,7 +827,7 @@ impl<'a> UnparserEngine<'a> {
         children_count: usize,
     ) -> DFDLResult<()> {
         // Non-element or missing semantic terms have no XSD `minOccurs`/`maxOccurs` facets.
-        let Some(member_term) = self.schema.semantic_term(member_id) else {
+        let Some(member_term) = self.core.schema.semantic_term(member_id) else {
             return Ok(());
         };
         let Some(occ) = member_term.occurrence() else {
@@ -924,14 +926,15 @@ impl<'a> UnparserEngine<'a> {
     pub(super) fn record_min_occurs_validation(&mut self, term: &SemanticTerm, count: usize) {
         let min_occurs = term.min_occurs();
         // Only emit diagnostics when validation is active (`Limited` or `Full`).
-        if self.validation_mode != dfdl_core::kernel::ValidationMode::Off && count < min_occurs {
+        if self.core.validation_mode != dfdl_core::kernel::ValidationMode::Off && count < min_occurs
+        {
             let msg = alloc::format!(
                 "Validation Error: element '{}' occurs {} times, less than minOccurs {}",
                 term.name.local_name,
                 count,
                 min_occurs
             );
-            self.diagnostics.push_error(DFDLError::validation(
+            self.core.diagnostics.push_error(DFDLError::validation(
                 dfdl_core::ValidationKind::MinOccurs,
                 &msg,
             ));
@@ -955,7 +958,7 @@ impl<'a> UnparserEngine<'a> {
     #[inline]
     pub(super) fn record_bounds_validation(&mut self, term: &SemanticTerm, count: usize) {
         // Skip both lower- and upper-bound checks immediately when validation is turned off.
-        if self.validation_mode == dfdl_core::kernel::ValidationMode::Off {
+        if self.core.validation_mode == dfdl_core::kernel::ValidationMode::Off {
             return;
         }
         self.record_min_occurs_validation(term, count);
@@ -968,7 +971,7 @@ impl<'a> UnparserEngine<'a> {
                     count,
                     max
                 );
-                self.diagnostics.push_error(DFDLError::validation(
+                self.core.diagnostics.push_error(DFDLError::validation(
                     dfdl_core::ValidationKind::MinOccurs,
                     &msg,
                 ));

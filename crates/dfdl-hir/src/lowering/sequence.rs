@@ -107,6 +107,21 @@ pub fn lower_occurrence_plan(
     }
 }
 
+/// Shared immutable schema context passed to [`sequence_plan_try_lower_with_budget`].
+#[derive(Debug, Clone, Copy)]
+pub struct SequenceLowerContext<'a> {
+    /// Full compiled term arena for the schema.
+    pub terms: &'a [CompiledTerm],
+    /// Per-node `TermAnalysis` entries indexed by `NodeId`.
+    pub analyses: &'a [TermAnalysis],
+    /// Per-node `SuspensionPlan` entries indexed by `NodeId`.
+    pub suspensions: &'a [SuspensionPlan],
+    /// Per-node optional `CalendarPlanId` table indexed by `NodeId`.
+    pub term_calendars: &'a [Option<CalendarPlanId>],
+    /// Deduplicated `CalendarPlan` pool used to precompute `all_bcd_strict_compiled`.
+    pub calendars: &'a [CalendarPlan],
+}
+
 /// Lowers a `SequencePlan` from `seq_term` and its `CompiledSequence` using precomputed
 /// per-node `TermAnalysis` and refined `SuspensionPlan` metadata with the default
 /// `MAX_FIXED_BINARY_TOTAL_STEPS` schema budget and no calendar table.
@@ -141,13 +156,15 @@ pub fn sequence_plan_try_lower(
 ) -> DFDLResult<SequencePlan> {
     let mut budget = MAX_FIXED_BINARY_TOTAL_STEPS;
     sequence_plan_try_lower_with_budget(
-        terms,
-        analyses,
-        suspensions,
+        SequenceLowerContext {
+            terms,
+            analyses,
+            suspensions,
+            term_calendars: &[],
+            calendars: &[],
+        },
         seq_term,
         seq,
-        &[],
-        &[],
         &mut budget,
     )
 }
@@ -157,13 +174,9 @@ pub fn sequence_plan_try_lower(
 ///
 /// # Arguments
 ///
-/// * `terms` - Full compiled term arena for the schema.
-/// * `analyses` - Per-node `TermAnalysis` entries indexed by `NodeId`.
-/// * `suspensions` - Per-node `SuspensionPlan` entries indexed by `NodeId`.
+/// * `ctx` - Immutable schema context (terms, analyses, suspensions, calendar tables).
 /// * `seq_term` - Compiled term wrapping `seq`.
 /// * `seq` - Compiled sequence member list to lower.
-/// * `term_calendars` - Per-node optional `CalendarPlanId` table indexed by `NodeId`.
-/// * `calendars` - Deduplicated `CalendarPlan` pool used to precompute `all_bcd_strict_compiled`.
 /// * `remaining_total_budget` - Mutable schema-wide step counter decremented when a
 ///   `FixedBinarySequencePlan` succeeds.
 ///
@@ -180,17 +193,19 @@ pub fn sequence_plan_try_lower(
 ///
 /// - [DFDL 1.0 §14.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570185) (Sequence separators and infix scoping)
 /// - [DFDL 1.0 §14.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570187) (Unordered sequences)
-#[allow(clippy::too_many_arguments)]
 pub fn sequence_plan_try_lower_with_budget(
-    terms: &[CompiledTerm],
-    analyses: &[TermAnalysis],
-    suspensions: &[SuspensionPlan],
+    ctx: SequenceLowerContext<'_>,
     seq_term: &CompiledTerm,
     seq: &CompiledSequence,
-    term_calendars: &[Option<CalendarPlanId>],
-    calendars: &[CalendarPlan],
     remaining_total_budget: &mut usize,
 ) -> DFDLResult<SequencePlan> {
+    let SequenceLowerContext {
+        terms,
+        analyses,
+        suspensions,
+        term_calendars,
+        calendars,
+    } = ctx;
     let props = &seq_term.properties;
     // Classify sequence separator as absent, static literal, or runtime expression.
     let separator =

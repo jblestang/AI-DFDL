@@ -63,15 +63,16 @@ impl<'a> UnparserEngine<'a> {
         let eff_bo = self.eff_byte_order(term);
         let start_cursor = self.child_cursor;
         let start_delims_len = self.active_delimiters.len();
-        let start_diag_errs = self.diagnostics.errors.len();
-        let start_diag_warns = self.diagnostics.warnings.len();
-        let start_diag_dropped = self.diagnostics.errors_dropped;
+        let start_diag_errs = self.core.diagnostics.errors.len();
+        let start_diag_warns = self.core.diagnostics.warnings.len();
+        let start_diag_dropped = self.core.diagnostics.errors_dropped;
         let start_vmap = self
+            .core
             .active_variable_map
             .as_ref()
             .map(dfdl_core::expr::variables::VariableMap::clone_without_undo_log);
         let start_ovc = self.ovc_values.clone_map();
-        let start_bits = if self.schema.needs_unparsed_start_bits() {
+        let start_bits = if self.core.schema.needs_unparsed_start_bits() {
             self.unparsed_start_bits.clone()
         } else {
             BTreeMap::new()
@@ -97,12 +98,12 @@ impl<'a> UnparserEngine<'a> {
         self.writer.rollback(choice_start_cp)?;
         self.child_cursor = start_cursor;
         self.active_delimiters.truncate(start_delims_len);
-        self.diagnostics.errors.truncate(start_diag_errs);
-        self.diagnostics.warnings.truncate(start_diag_warns);
-        self.diagnostics.errors_dropped = start_diag_dropped;
-        self.active_variable_map = start_vmap.clone();
+        self.core.diagnostics.errors.truncate(start_diag_errs);
+        self.core.diagnostics.warnings.truncate(start_diag_warns);
+        self.core.diagnostics.errors_dropped = start_diag_dropped;
+        self.core.active_variable_map = start_vmap.clone();
         self.ovc_values.replace_map(start_ovc.clone());
-        if self.schema.needs_unparsed_start_bits() {
+        if self.core.schema.needs_unparsed_start_bits() {
             self.unparsed_start_bits = start_bits.clone();
         }
         self.content_length_cache.borrow_mut().clear();
@@ -118,7 +119,7 @@ impl<'a> UnparserEngine<'a> {
         let mut carry_ovc = start_ovc;
         let mut carry_bits = start_bits;
         let max_passes =
-            MAX_CHOICE_SUSPENSION_PASSES.min(self.limits.max_suspension_replays.max(1));
+            MAX_CHOICE_SUSPENSION_PASSES.min(self.core.limits.max_suspension_replays.max(1));
 
         // If the dynamic initiator suspended, probe the branch once to seed forward state
         // (`ovc_values` and `unparsed_start_bits`) before running full fixed-point passes.
@@ -135,9 +136,9 @@ impl<'a> UnparserEngine<'a> {
             let mut probe = self.fork_scratch(&mut probe_writer);
             probe.child_cursor = start_cursor;
             probe.active_delimiters = self.active_delimiters.clone();
-            probe.active_variable_map = start_vmap.clone();
+            probe.core.active_variable_map = start_vmap.clone();
             probe.ovc_values.replace_map(carry_ovc.clone());
-            if self.schema.needs_unparsed_start_bits() {
+            if self.core.schema.needs_unparsed_start_bits() {
                 probe.unparsed_start_bits = carry_bits.clone();
             }
             probe.content_length_cache.borrow_mut().clear();
@@ -146,11 +147,11 @@ impl<'a> UnparserEngine<'a> {
                 probe.apply_right_framing(framing, term, true, outer_saved_bit_order)
             })();
             // Never carry probe `active_variable_map` into full replay passes (`AUD2-F02`).
-            let _ = probe.active_variable_map.take();
+            let _ = probe.core.active_variable_map.take();
             for (k, v) in probe.ovc_values.into_map() {
                 carry_ovc.insert(k, v);
             }
-            if self.schema.needs_unparsed_start_bits() {
+            if self.core.schema.needs_unparsed_start_bits() {
                 for (k, v) in probe.unparsed_start_bits {
                     carry_bits.insert(k, v);
                 }
@@ -176,9 +177,9 @@ impl<'a> UnparserEngine<'a> {
             let mut sub = self.fork_scratch(&mut sub_writer);
             sub.child_cursor = start_cursor;
             sub.active_delimiters = self.active_delimiters.clone();
-            sub.active_variable_map = start_vmap.clone();
+            sub.core.active_variable_map = start_vmap.clone();
             sub.ovc_values.replace_map(carry_ovc.clone());
-            if self.schema.needs_unparsed_start_bits() {
+            if self.core.schema.needs_unparsed_start_bits() {
                 sub.unparsed_start_bits = carry_bits.clone();
             }
             sub.content_length_cache.borrow_mut().clear();
@@ -200,7 +201,7 @@ impl<'a> UnparserEngine<'a> {
                             progressed = true;
                         }
                     }
-                    if self.schema.needs_unparsed_start_bits() {
+                    if self.core.schema.needs_unparsed_start_bits() {
                         for (k, v) in sub.unparsed_start_bits {
                             if carry_bits.get(&k) != Some(&v) {
                                 carry_bits.insert(k, v);
@@ -225,7 +226,7 @@ impl<'a> UnparserEngine<'a> {
                     }
                     let emitted_bytes = sub_writer.into_sink().into_vec();
                     let state_changed = outcome.ovc != carry_ovc
-                        || (self.schema.needs_unparsed_start_bits()
+                        || (self.core.schema.needs_unparsed_start_bits()
                             && outcome.start_bits != carry_bits);
                     // Strip `undo_log` before comparing `VariableMap` snapshots because
                     // `VariableMap`'s derived `PartialEq` includes `undo_log`.
@@ -243,7 +244,7 @@ impl<'a> UnparserEngine<'a> {
                         && !state_changed;
 
                     carry_ovc = outcome.ovc.clone();
-                    if self.schema.needs_unparsed_start_bits() {
+                    if self.core.schema.needs_unparsed_start_bits() {
                         carry_bits = outcome.start_bits.clone();
                     }
 
@@ -286,7 +287,7 @@ impl<'a> UnparserEngine<'a> {
     ///
     /// # Arguments
     ///
-    /// * `branch_term_id` - `NodeId` of the candidate choice branch in `self.schema`.
+    /// * `branch_term_id` - `NodeId` of the candidate choice branch in `self.core.schema`.
     /// * `target_name` - Infoset element `QName` being matched against leading visible elements.
     ///
     /// # Returns
@@ -305,15 +306,16 @@ impl<'a> UnparserEngine<'a> {
         branch_term_id: NodeId,
         target_name: &dfdl_core::types::QName,
     ) -> bool {
-        // Delegate directly to the Semantic IR test helper using `self.schema`'s lowered terms.
-        self.schema
+        // Delegate directly to the Semantic IR test helper using `self.core.schema`'s lowered terms.
+        self.core
+            .schema
             .branch_matches_qname_for_test(branch_term_id, target_name)
     }
 
     /// Returns in O(1) whether `branch_term_id` can legally produce zero unparsed infoset events.
     ///
     /// Queries the precomputed `TermAnalysis::can_be_empty_on_unparse` flag on `branch_term_id`
-    /// in `self.schema`. This is used both when selecting an empty/defaultable choice branch and
+    /// in `self.core.schema`. This is used both when selecting an empty/defaultable choice branch and
     /// when checking whether a complex element's child model group can be defaulted on unparse.
     ///
     /// # Arguments
@@ -332,7 +334,8 @@ impl<'a> UnparserEngine<'a> {
     /// - [DFDL 1.0 §15.1.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570197)
     pub(crate) fn branch_can_be_empty(&self, branch_term_id: NodeId) -> bool {
         // Look up precomputed Gate 2 SIR analysis; missing terms conservatively return `false`.
-        self.schema
+        self.core
+            .schema
             .term_analysis(branch_term_id)
             .is_some_and(|a| a.can_be_empty_on_unparse)
     }
@@ -347,7 +350,7 @@ impl<'a> UnparserEngine<'a> {
     ///
     /// # Arguments
     ///
-    /// * `term` - Lowered `SemanticTerm` representing the candidate element in `self.schema`.
+    /// * `term` - Lowered `SemanticTerm` representing the candidate element in `self.core.schema`.
     ///
     /// # Returns
     ///

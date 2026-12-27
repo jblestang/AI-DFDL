@@ -270,7 +270,7 @@ impl<'a> UnparserEngine<'a> {
         s_val: &str,
         term: &SemanticTerm,
     ) -> DFDLResult<CalendarDigits> {
-        let cal_opt = term.calendar_plan(self.schema);
+        let cal_opt = term.calendar_plan(self.core.schema);
         let pat_raw = cal_opt.and_then(|c| c.pattern_raw.as_deref());
         // Require a non-empty `calendarPattern` when `calendarPatternKind="explicit"`.
         if cal_opt.is_some_and(|c| c.pattern_kind_explicit) && pat_raw.is_none_or(str::is_empty) {
@@ -494,100 +494,25 @@ impl<'a> UnparserEngine<'a> {
         term: &SemanticTerm,
     ) -> DFDLResult<()> {
         let eff_len_kind = self.eff_length_kind(term);
-        // Binary calendar fields cannot use character length units.
-        if term.framing.length_units == LengthUnits::Characters
-            && matches!(eff_len_kind, LengthKind::Explicit | LengthKind::Prefixed)
-        {
-            return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidCalendarConfig,
-                "Schema Definition Error: dfdl:lengthUnits=\"characters\" is not allowed for binary calendar",
-            ));
-        }
-        let cal_opt = term.calendar_plan(self.schema);
+        let cal_opt = term.calendar_plan(self.core.schema);
         let cal_rep = cal_opt.map(|c| c.binary_rep).unwrap_or_default();
         let explicit_len_opt = self.resolve_explicit_length(term)?;
         // Classify length-expression or prefixed errors as runtime Unparse Errors.
         let (rt_len_err_kind, rt_len_prefix) = self.binary_length_error_context(term, eff_len_kind);
-        // lengthKind="pattern" is disallowed for binary calendar representations.
-        if eff_len_kind == LengthKind::Pattern {
-            return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidCalendarConfig,
-                "Schema Definition Error: lengthKind=\"pattern\" is not allowed for binary calendar",
-            ));
-        }
-        // Packed/BCD calendars require explicit calendarPatternKind and non-implicit length.
-        if matches!(
-            cal_rep,
-            BinaryCalendarRep::Packed | BinaryCalendarRep::Bcd | BinaryCalendarRep::Ibm4690Packed
-        ) {
-            // Implicit calendar patterns are only allowed for text/binarySeconds/binaryMilliseconds.
-            if !cal_opt.is_some_and(|c| c.pattern_kind_explicit) {
-                return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidCalendarConfig,
-                    &alloc::format!(
-                        "Schema Definition Error: calendarPatternKind=\"implicit\" is not supported for binaryCalendarRep=\"{:?}\"",
-                        cal_rep
-                    ),
-                ));
-            }
-            // Reject lengthKind="implicit" when no explicit length could be resolved.
-            if eff_len_kind == LengthKind::Implicit && explicit_len_opt.is_none() {
-                return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidCalendarConfig,
-                    &alloc::format!(
-                        "Schema Definition Error: lengthKind=\"implicit\" is not supported for binaryCalendarRep=\"{:?}\"",
-                        cal_rep
-                    ),
-                ));
-            }
-        }
-        // Convert explicit length (bits or bytes) into an exact nibble count for packed/BCD calendars.
-        let requested_nibbles = if let Some(len) = explicit_len_opt {
-            if matches!(
-                cal_rep,
-                BinaryCalendarRep::Packed
-                    | BinaryCalendarRep::Bcd
-                    | BinaryCalendarRep::Ibm4690Packed
-            ) {
-                // Zero-length packed/BCD calendar fields cannot hold even a single digit or sign nibble.
-                if len == 0 {
-                    return Err(DFDLError::from_class(
-                        dfdl_core::ErrorClass::Parse(dfdl_core::ParseKind::InvalidCalendarValue)
-                            .project_to_kind(rt_len_err_kind),
-                        &alloc::format!(
-                            "{}: packed/BCD calendar explicit length must be non-zero",
-                            rt_len_prefix
-                        ),
-                    ));
-                }
-                // Convert explicit length in bytes to 2 nibbles per byte.
-                match term.framing.length_units {
-                    LengthUnits::Bits => {
-                        // Packed binary calendar requires at least one digit nibble + one sign nibble (8 bits).
-                        if cal_rep == BinaryCalendarRep::Packed && len < 8 {
-                            return Err(DFDLError::from_class(dfdl_core::ErrorClass::Parse(dfdl_core::ParseKind::InvalidCalendarValue).project_to_kind(rt_len_err_kind),
-                                &alloc::format!(
-                                    "{}: Packed binary calendar length ({} bits) must be at least 8 bits",
-                                    rt_len_prefix, len
-                                ),
-                            ));
-                        }
-                        // All nibble-packed representations require bit lengths divisible by 4.
-                        if !len.is_multiple_of(4) {
-                            return Err(DFDLError::from_class(dfdl_core::ErrorClass::Expression(dfdl_core::ExprKind::ValueOutOfRange).project_to_kind(rt_len_err_kind),
-                                &alloc::format!(
-                                    "{}: The given length ({} bits) must be a multiple of 4 when using packed binary formats",
-                                    rt_len_prefix, len
-                                ),
-                            ));
-                        }
-                        Some(len / 4)
-                    }
-                    // Byte length units (characters already rejected above) yield `len * 2` nibbles.
-                    _ => Some(len.saturating_mul(2)),
-                }
-            } else {
-                None
-            }
-        } else {
-            None
-        };
+        let requested_nibbles =
+            dfdl_kernel::shared::calendar::binary::validate_binary_calendar_framing(
+                &dfdl_kernel::shared::calendar::binary::BinaryCalendarFramingInput {
+                    cal_opt,
+                    cal_rep,
+                    simple_type: None,
+                    eff_len_kind,
+                    length_units: term.framing.length_units,
+                    eff_units: term.framing.length_units,
+                    explicit_len_opt,
+                    rt_len_err_kind,
+                    rt_len_prefix,
+                },
+            )?;
 
         match cal_rep {
             BinaryCalendarRep::Bcd | BinaryCalendarRep::Ibm4690Packed => {
@@ -619,7 +544,7 @@ impl<'a> UnparserEngine<'a> {
             BinaryCalendarRep::Packed => {
                 // Resolve packed sign nibbles; calendar dates/times are non-negative (positive or zero).
                 let sign_codes = term
-                    .binary_format(self.schema)
+                    .binary_format(self.core.schema)
                     .and_then(|b| b.binary_packed_sign_codes.as_deref());
                 // Extract (positive, negative, unsigned, zero) sign nibbles; default to IBM C/D/F/C.
                 let (p_nib, _n_nib, _u_nib, z_nib) =

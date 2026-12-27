@@ -20,8 +20,9 @@ impl<'a> UnparserEngine<'a> {
     ) -> DFDLResult<String> {
         let needs_full_path = precompiled_ast
             .or_else(|| {
-                self.current_term_id.and_then(|tid| {
-                    self.schema
+                self.core.current_term_id.and_then(|tid| {
+                    self.core
+                        .schema
                         .term_expr_ast(tid, dfdl_sir::semantic::ExprOrigin::EscapeScheme(key))
                 })
             })
@@ -33,8 +34,8 @@ impl<'a> UnparserEngine<'a> {
             };
             return Ok(String::from(lit));
         }
-        let schema = self.schema;
-        let term_id = self.current_term_id;
+        let schema = self.core.schema;
+        let term_id = self.core.current_term_id;
         let mut ctx = self.try_make_expr_context_opt(needs_full_path)?;
         dfdl_expression::navigation::eval_escape_char_property(
             raw,

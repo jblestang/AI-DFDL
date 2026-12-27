@@ -76,7 +76,7 @@ impl<'a> UnparserEngine<'a> {
     /// Serializes a simple scalar element using its authoritative precomputed SIR
     /// `PhysicalCodecPlan` and constant bit-width metadata.
     ///
-    /// Looks up `term.id` in `self.schema.codec_plan`, unwraps any `RepType` wrapper to its
+    /// Looks up `term.id` in `self.core.schema.codec_plan`, unwraps any `RepType` wrapper to its
     /// underlying wire plan, extracts `constant_content_and_value_bits` from `TermAnalysis` for
     /// fast prefixed-length emission, and forwards to `unparse_simple_value_with_resolved_plan_and_exact`.
     ///
@@ -104,7 +104,7 @@ impl<'a> UnparserEngine<'a> {
         simple_type: Option<dfdl_core::infoset::DfdlSimpleType>,
     ) -> DFDLResult<()> {
         // Resolve the precomputed codec plan; unwrap `RepType` to its wire-level representation plan.
-        let plan_opt = match self.schema.codec_plan(term.id) {
+        let plan_opt = match self.core.schema.codec_plan(term.id) {
             Some(p) => Some(match p {
                 PhysicalCodecPlan::RepType { wire_plan, .. } => wire_plan.as_ref(),
                 other => other,
@@ -120,6 +120,7 @@ impl<'a> UnparserEngine<'a> {
         };
         // Query static constant bit-width analysis so prefixed binary elements can skip scratch buffering.
         let exact_bits = self
+            .core
             .schema
             .term_analysis(term.id)
             .and_then(dfdl_sir::semantic::TermAnalysis::constant_content_and_value_bits);
@@ -317,8 +318,8 @@ impl<'a> UnparserEngine<'a> {
             return Ok(None);
         }
         // Prefer a compiled runtime `dfdl:length` expression AST when present on this term.
-        if let Some(ast) = self.schema.term_expr_ast(term.id, ExprOrigin::Length) {
-            let schema = self.schema;
+        if let Some(ast) = self.core.schema.term_expr_ast(term.id, ExprOrigin::Length) {
+            let schema = self.core.schema;
             // Build expression context with full infoset path only if the AST requires ancestor/sibling lookup.
             let mut ctx = self.try_make_expr_context_opt(ast.needs_full_current_path())?;
             ctx.in_scope_namespaces = schema.term_origin_namespaces(term.id, ExprOrigin::Length);

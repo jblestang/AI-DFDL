@@ -569,7 +569,7 @@ fn seed_measurement_active_delimiters<'a>(
     }
 
     // Save the target term and namespace scope before walking ancestors.
-    let orig_term_id = unparser.current_term_id;
+    let orig_term_id = unparser.core.current_term_id;
     let orig_namespaces = unparser.current_namespaces;
     let mut ancestors: alloc::vec::Vec<(dfdl_core::types::InfosetPath, &SemanticTerm)> =
         alloc::vec::Vec::new();
@@ -601,7 +601,7 @@ fn seed_measurement_active_delimiters<'a>(
         // expressions on this ancestor evaluate relative to the ancestor's infoset node.
         unparser.base_path = anc_path.clone();
         unparser.current_path = anc_path.clone();
-        unparser.current_term_id = Some(anc_term.id);
+        unparser.core.current_term_id = Some(anc_term.id);
         // Only override namespaces when the ancestor declares non-empty scope bindings.
         let anc_ns = schema.term_namespaces(anc_term.id);
         if !anc_ns.is_empty() {
@@ -647,7 +647,7 @@ fn seed_measurement_active_delimiters<'a>(
                                 continue;
                             }
                             // Update term and namespace context for group-level delimiter expressions.
-                            unparser.current_term_id = Some(g_id);
+                            unparser.core.current_term_id = Some(g_id);
                             let g_ns = schema.term_namespaces(g_id);
                             if !g_ns.is_empty() {
                                 unparser.current_namespaces = g_ns;
@@ -682,7 +682,7 @@ fn seed_measurement_active_delimiters<'a>(
     // Allow deferral only for complex elements (`allow_defer = is_complex`).
     unparser.base_path = path.clone();
     unparser.current_path = path.clone();
-    unparser.current_term_id = orig_term_id;
+    unparser.core.current_term_id = orig_term_id;
     unparser.current_namespaces = orig_namespaces;
     unparser.push_term_active_delimiters(
         "terminator",
@@ -809,11 +809,11 @@ fn measure_element_content_core(
     let mut unparser = alloc::boxed::Box::new(UnparserEngine::new(schema, &mut writer));
     // Propagate caller `ResourceLimits` and nesting depth into measurement sub-engine (`AUD-H08`, `AUD2-F03`).
     if let Some(lim) = limits {
-        unparser.limits = lim;
+        unparser.core.limits = lim;
         unparser.suspension_replay_budget = lim.max_suspension_replays;
     }
     let next_depth = nesting_depth.saturating_add(1);
-    if !unparser.limits.check_nesting(next_depth) {
+    if !unparser.core.limits.check_nesting(next_depth) {
         return Err(DFDLError::limit_static(
             dfdl_core::LimitKind::NestingDepth,
             "Implementation Limit: nesting depth exceeded during content length measurement",
@@ -824,12 +824,12 @@ fn measure_element_content_core(
     // Mark engine as speculative measurement so side effects (e.g., variable set) stay isolated.
     unparser.measuring_length = true;
     // Wire custom extension function and layer transform registries into the engine.
-    unparser.function_registry = function_registry;
-    unparser.layer_registry = layer_registry;
+    unparser.core.function_registry = function_registry;
+    unparser.core.layer_registry = layer_registry;
     // Seed 1-based array occurrence index and array-context flag for `dfdl:occursIndex()`.
-    unparser.current_occurs_index = occurs_index;
-    unparser.in_array_context = in_array_context;
-    unparser.current_term_id = Some(term.id);
+    unparser.core.current_occurs_index = occurs_index;
+    unparser.core.in_array_context = in_array_context;
+    unparser.core.current_term_id = Some(term.id);
     // Prefer term-specific namespace bindings when non-empty; otherwise inherit caller scope.
     let term_ns = schema.term_namespaces(term.id);
     unparser.current_namespaces = if !term_ns.is_empty() {
@@ -839,7 +839,7 @@ fn measure_element_content_core(
     };
     // Clone variable map without undo log since the speculative engine is discarded after measurement.
     if let Some(vm) = vmap {
-        unparser.active_variable_map = Some(vm.clone_without_undo_log());
+        unparser.core.active_variable_map = Some(vm.clone_without_undo_log());
     }
     // Seed any already-resolved `outputValueCalc` values from the caller's unparse pass.
     if let Some(ovc) = ovc_values {
@@ -899,7 +899,7 @@ fn measure_element_content_core(
                     let mut meas_ctx = dfdl_expression::context::ExprContext::new(doc, path, &[])
                         .with_content_length_measurer(&UNPARSER_CONTENT_MEASURER)
                         .with_active_measure(Some(&measure_frame))
-                        .with_limits_and_depth(unparser.limits, unparser.current_nesting_depth)
+                        .with_limits_and_depth(unparser.core.limits, unparser.current_nesting_depth)
                         .with_disallow_extensions(schema.disallow_extensions())
                         .with_truncate_datetime_to_millis(schema.truncate_datetime_to_millis());
                     // Provide compiled schema metadata for path resolution and type coercion.
@@ -914,7 +914,7 @@ fn measure_element_content_core(
                     meas_ctx.unqualified_path_step_policy = schema.unqualified_path_step_policy();
                     meas_ctx.ovc_values = ovc_values;
                     // Prefer the engine's NVI-updated variable map when present, falling back to `vmap`.
-                    meas_ctx.variable_map = unparser.active_variable_map.as_ref().or(vmap);
+                    meas_ctx.variable_map = unparser.core.active_variable_map.as_ref().or(vmap);
                     // Propagate custom function and layer registries into OVC expression evaluation.
                     meas_ctx.function_registry = function_registry;
                     meas_ctx.layer_registry = layer_registry;

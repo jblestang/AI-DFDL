@@ -336,6 +336,35 @@ impl<T: ByteSink + ?Sized> ByteSink for &mut T {
     }
 }
 
+/// Direction-agnostic bit-level cursor abstraction implemented by [`BitReader`] and [`BitWriter`].
+///
+/// Allows shared framing helpers in `dfdl-kernel` (`ensure_bit_order_at`, `align_cursor_to`,
+/// `apply_left_framing_at`, `apply_trailing_skip_at`) to execute identically on parse and unparse
+/// streams via zero-cost static monomorphization.
+///
+/// [`BitReader`]: crate::io::BitReader
+/// [`BitWriter`]: crate::io::BitWriter
+pub trait BitCursor {
+    /// Returns the current 0-based absolute bit position in the stream.
+    fn cursor_bit_position(&self) -> usize;
+
+    /// Returns the active [`BitOrder`] governing intra-byte bit significance.
+    fn cursor_bit_order(&self) -> BitOrder;
+
+    /// Updates the active [`BitOrder`] without checking byte alignment (callers check first).
+    fn set_cursor_bit_order(&mut self, order: BitOrder);
+
+    /// Advances the stream by `bits` framing bits: skips input bits on [`BitReader`] or emits
+    /// `fill_byte` padding bits on [`BitWriter`].
+    ///
+    /// [`BitReader`]: crate::io::BitReader
+    /// [`BitWriter`]: crate::io::BitWriter
+    ///
+    /// # Errors
+    /// Propagates EOF/limit errors on reads or sink I/O errors on writes.
+    fn advance_framing_bits(&mut self, bits: usize, fill_byte: u8) -> DFDLResult<()>;
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 /// Unit tests for I/O ordering defaults.

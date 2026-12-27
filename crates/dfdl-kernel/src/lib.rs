@@ -26,5 +26,6 @@ extern crate alloc;
 pub mod shared;
 
 pub use shared::{
-    binary_scalar, calendar, coercion, delimiters, framing, iso_calendar, numbers, rounding,
+    binary_scalar, calendar, coercion, delimiters, escape, fixed_binary, framing, iso_calendar,
+    nibble, numbers, rounding, runtime,
 };
