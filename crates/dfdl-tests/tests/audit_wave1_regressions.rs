@@ -471,6 +471,7 @@ fn test_aud_h08_measure_respects_nesting_depth_limit() {
             ..ResourceLimits::default()
         }),
         nesting_depth: 2,
+        active_measure: None,
     };
     let err = dfdl_expression::context::ContentLengthMeasurer::measure_element_content_bits(
         &dfdl_unparser::UNPARSER_CONTENT_MEASURER,

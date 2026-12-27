@@ -1125,6 +1125,7 @@ fn measure_dynamic_element_length(
                 layer_registry: ctx.layer_registry,
                 limits: ctx.limits,
                 nesting_depth: ctx.nesting_depth,
+                active_measure: ctx.active_measure,
             }) {
                 Ok(bits) => {
                     let round_up = should_round_up_bytes(target, elem);
@@ -1217,6 +1218,7 @@ fn measure_dynamic_element_length(
                     layer_registry: ctx.layer_registry,
                     limits: ctx.limits,
                     nesting_depth: ctx.nesting_depth,
+                    active_measure: ctx.active_measure,
                 };
                 // Decode rendered bytes for variable-width character counts; otherwise convert bit lengths.
                 let meas_res = if use_char_measure {

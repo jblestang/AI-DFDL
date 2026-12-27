@@ -5,6 +5,8 @@ on:
     branches: [ "**" ]
   pull_request:
     branches: [ "main" ]
+  schedule:
+    - cron: "0 4 * * *"
   workflow_dispatch:
 
 env:
@@ -105,11 +107,11 @@ jobs:
       - name: Run DFDLSchemas JPEG test in release mode
         run: cargo test --locked --release -p dfdl-tests --lib tests::dfdl_schemas::test_dfdlschema_jpeg -- --exact --nocapture
 
-  # Opt-in via workflow_dispatch: GitHub-hosted macOS arm64 runners timed out on queue
-  # acquisition with 0 steps executed across runs #41-#43 due to capacity constraints.
+  # Runs nightly on schedule and on workflow_dispatch: push/PR macOS runners timed out
+  # on queue acquisition across runs #41-#43 due to GitHub-hosted arm64 capacity constraints.
   test-macos:
     name: Test & Conformance (macos-latest)
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
     runs-on: macos-latest
     steps:
       - name: Checkout repository

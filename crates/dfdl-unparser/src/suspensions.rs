@@ -633,6 +633,7 @@ impl<'a> UnparserEngine<'a> {
         .with_unparsed_start_bits(Some(&self.unparsed_start_bits))
         .with_content_length_cache(Some(&self.content_length_cache))
         .with_content_length_measurer(&super::UNPARSER_CONTENT_MEASURER)
+        .with_active_measure(self.active_measure)
         .with_function_registry_opt(self.function_registry)
         .with_layer_registry_opt(self.layer_registry)
         .with_limits_and_depth(self.limits, self.current_nesting_depth)

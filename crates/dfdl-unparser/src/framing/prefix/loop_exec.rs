@@ -26,7 +26,7 @@
 //!   |
 //!   +--[general / text / variable-width / nested prefix]
 //!         -> seed (est_start_bit, est_init_bo) via prefixed_content_start_bit()
-//!         -> loop pass in 0..4:
+//!         -> loop pass in 0..MAX_PREFIX_CONVERGENCE_PASSES (10):
 //!              1. unparse_body into scratch BitWriter at (est_start_bit, est_init_bo)
 //!              2. count_payload_length_units() -> val_len
 //!              3. probe write_prefix_length(val_len) + optional align_for_delimiter()
@@ -72,6 +72,11 @@ use crate::{
 use dfdl_sir::semantic::SemanticTerm;
 
 /// Prefix-length estimation, scratch-engine forking, and convergence unparsing helpers.
+/// Maximum fixed-point convergence passes for nested/variable-width `lengthKind="prefixed"` unparsing.
+///
+/// Accommodates up to depth-8 nested prefix chains plus initial byte-alignment probing.
+const MAX_PREFIX_CONVERGENCE_PASSES: usize = 10;
+
 impl<'a> UnparserEngine<'a> {
     /// Estimates the 0-based bit position immediately after writing `desc`, recursively accounting
     /// for any nested prefix descriptors and Mandatory Text Alignment (MTA).
@@ -323,9 +328,10 @@ impl<'a> UnparserEngine<'a> {
                 hits: 0,
                 fallbacks: 0,
             },
-            // Propagate resource limits, nesting depth, and layer base bit offset into scratch pass.
+            // Propagate resource limits, nesting depth, cycle frame, and layer base bit offset into scratch pass.
             limits: self.limits,
             current_nesting_depth: self.current_nesting_depth,
+            active_measure: self.active_measure,
             start_bit_base_offset: self.start_bit_base_offset,
         }
     }
@@ -403,9 +409,10 @@ impl<'a> UnparserEngine<'a> {
         self.suspension_replay_budget = outcome.suspension_replay_budget;
     }
 
-    /// Executes `unparse_body` inside a fixed-point scratch loop (up to `MAX_PASSES = 10`) so
-    /// variable-width or nested prefixes and sub-byte post-prefix `bitOrder` shifts converge
-    /// cleanly before emitting the prefix length header and replaying the payload bits.
+    /// Executes `unparse_body` inside a fixed-point scratch loop (up to
+    /// [`MAX_PREFIX_CONVERGENCE_PASSES`] = 10) so variable-width or nested prefixes and sub-byte
+    /// post-prefix `bitOrder` shifts converge cleanly before emitting the prefix length header and
+    /// replaying the payload bits.
     ///
     /// Thin convenience wrapper around `unparse_with_prefix_length_exact` with
     /// `exact_payload_bits = None`, forcing scratch-buffer measurement and convergence.
@@ -451,7 +458,7 @@ impl<'a> UnparserEngine<'a> {
     ///    either `Bits` or `Bytes` with a byte-multiple bit width. Writes the prefix directly via
     ///    `write_prefix_length`, records `unparsed_start_bits` if required, and invokes
     ///    `unparse_body(self)` in place.
-    /// 2. **Scratch convergence loop (`MAX_PASSES = 4`)**:
+    /// 2. **Scratch convergence loop ([`MAX_PREFIX_CONVERGENCE_PASSES`] = 10)**:
     ///    - Snapshots `VariableMap` (`checkpoint`) and `raw_stop_bytes_override`.
     ///    - Unparses `unparse_body` into a fresh `BitWriter<VecByteSink>` initialized at
     ///      `(est_init_bo, eff_bo, est_start_bit)`.
@@ -481,15 +488,15 @@ impl<'a> UnparserEngine<'a> {
     ///
     /// # Errors
     ///
-    /// Returns `DFDLErrorKind::Unparse` if convergence does not stabilize within `MAX_PASSES` (4)
-    /// iterations, or propagates body, prefix-encoding, alignment, or bitstream errors.
+    /// Returns `DFDLErrorKind::Unparse` if convergence does not stabilize within
+    /// [`MAX_PREFIX_CONVERGENCE_PASSES`] (10) iterations, or propagates body, prefix-encoding,
+    /// alignment, or bitstream errors.
     ///
     /// # Edge Cases & Convergence Termination
     ///
-    /// - `MAX_PASSES = 4` accommodates: (pass 0) nested-prefix byte-alignment probe recovery;
-    ///   (pass 1) variable-digit text prefix width or MTA shift discovery; (pass 2) stabilization
-    ///   if the prefix's own digit count or `bitOrder` transition shifts alignment; and (pass 3)
-    ///   final fixed-point confirmation.
+    /// - [`MAX_PREFIX_CONVERGENCE_PASSES`] = 10 accommodates up to depth-8 nested prefix chains,
+    ///   initial nested-prefix byte-alignment probe recovery, variable-digit text prefix width
+    ///   shifts, and final fixed-point confirmation.
     /// - Text elements (`is_eff_text == true`), `LengthUnits::Characters`, nested prefixes, and
     ///   active `raw_stop_bytes_override` always take the scratch path so character counting,
     ///   delimiter alignment, and stop-value overrides are evaluated against the serialized bytes.
@@ -581,9 +588,21 @@ impl<'a> UnparserEngine<'a> {
             .map(dfdl_core::expr::variables::VariableMap::checkpoint);
         let raw_stop_snap = self.raw_stop_bytes_override.take();
 
+        // Roll back scratch variable mutations and optionally restore `raw_stop_bytes_override` (`AUD2-F09`).
+        let rollback_pass = |this: &mut Self,
+                             mut vmap: Option<dfdl_core::expr::variables::VariableMap>,
+                             restore_stop: bool| {
+            if let (Some(ref mut vm), Some(cp)) = (&mut vmap, vmap_cp) {
+                vm.rollback(cp);
+            }
+            this.active_variable_map = vmap;
+            if restore_stop {
+                this.raw_stop_bytes_override = raw_stop_snap.clone();
+            }
+        };
+
         // Bound convergence iterations to accommodate up to depth-8 nested prefix chains.
-        const MAX_PASSES: usize = 10;
-        for pass in 0..MAX_PASSES {
+        for pass in 0..MAX_PREFIX_CONVERGENCE_PASSES {
             // Initialize a scratch `BitWriter` at the current estimated payload bit offset and bitOrder.
             let sink = VecByteSink::new();
             let mut sub_writer = dfdl_core::io::bitstream::BitWriter::with_bit_offset(
@@ -599,24 +618,19 @@ impl<'a> UnparserEngine<'a> {
 
             if let Err(err) = unparse_body(&mut sub_unparser) {
                 // Roll back variable mutations and restore ownership before inspecting the error.
-                let mut restored_vm = sub_unparser.active_variable_map.take();
-                if let (Some(ref mut vm), Some(cp)) = (&mut restored_vm, vmap_cp) {
-                    vm.rollback(cp);
-                }
-                self.active_variable_map = restored_vm;
+                let restored_vm = sub_unparser.active_variable_map.take();
                 drop(sub_unparser);
-                // On pass 0, an unaligned nested-prefix estimate can trigger `NotByteAligned`;
-                // round `est_start_bit` up to the next byte boundary and retry.
-                if pass == 0
+                let retry_align = pass == 0
                     && has_nested_prefix
                     && !est_start_bit.is_multiple_of(8)
-                    && is_nested_prefix_alignment_probe_err(&err)
-                {
+                    && is_nested_prefix_alignment_probe_err(&err);
+                rollback_pass(self, restored_vm, !retry_align);
+                // On pass 0, an unaligned nested-prefix estimate can trigger `NotByteAligned`;
+                // round `est_start_bit` up to the next byte boundary and retry.
+                if retry_align {
                     est_start_bit = est_start_bit.div_ceil(8).saturating_mul(8);
                     continue;
                 }
-                // Non-recoverable body error: restore override state and propagate.
-                self.raw_stop_bytes_override = raw_stop_snap;
                 return Err(err);
             }
 
@@ -629,11 +643,7 @@ impl<'a> UnparserEngine<'a> {
             if payload_bits > 0 {
                 // Flush the scratch writer so any sub-byte tail is materialized in `payload_bytes`.
                 if let Err(e) = sub_writer.flush() {
-                    if let (Some(ref mut vm), Some(cp)) = (&mut outcome.vmap, vmap_cp) {
-                        vm.rollback(cp);
-                    }
-                    self.active_variable_map = outcome.vmap;
-                    self.raw_stop_bytes_override = raw_stop_snap;
+                    rollback_pass(self, outcome.vmap, true);
                     return Err(e);
                 }
             }
@@ -650,11 +660,7 @@ impl<'a> UnparserEngine<'a> {
             ) {
                 Ok(n) => n,
                 Err(e) => {
-                    if let (Some(ref mut vm), Some(cp)) = (&mut outcome.vmap, vmap_cp) {
-                        vm.rollback(cp);
-                    }
-                    self.active_variable_map = outcome.vmap;
-                    self.raw_stop_bytes_override = raw_stop_snap;
+                    rollback_pass(self, outcome.vmap, true);
                     return Err(e);
                 }
             };
@@ -683,12 +689,7 @@ impl<'a> UnparserEngine<'a> {
             outcome.suspension_replay_budget = pfx_unparser.suspension_replay_budget;
             drop(pfx_unparser);
             if let Err(e) = pfx_res {
-                // Roll back variable mutations if prefix encoding or bounds validation failed.
-                if let (Some(ref mut vm), Some(cp)) = (&mut outcome.vmap, vmap_cp) {
-                    vm.rollback(cp);
-                }
-                self.active_variable_map = outcome.vmap;
-                self.raw_stop_bytes_override = raw_stop_snap;
+                rollback_pass(self, outcome.vmap, true);
                 return Err(e);
             }
             let actual_start_bit = pfx_writer.position().0;
@@ -732,15 +733,12 @@ impl<'a> UnparserEngine<'a> {
             }
 
             // Did not converge yet: roll back variable mutations and retry using measured values.
-            if let (Some(ref mut vm), Some(cp)) = (&mut outcome.vmap, vmap_cp) {
-                vm.rollback(cp);
-            }
-            self.active_variable_map = outcome.vmap;
+            rollback_pass(self, outcome.vmap, false);
             est_start_bit = actual_start_bit;
             est_init_bo = actual_post_pfx_bo;
         }
 
-        // Exhausted `MAX_PASSES` without stabilizing prefix width/alignment; abort unparse.
+        // Exhausted `MAX_PREFIX_CONVERGENCE_PASSES` without stabilizing prefix width/alignment; abort unparse.
         self.raw_stop_bytes_override = raw_stop_snap;
         Err(DFDLError::unparse_static(
             dfdl_core::UnparseKind::General,

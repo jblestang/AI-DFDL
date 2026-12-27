@@ -2050,7 +2050,7 @@ impl<'a> UnparserEngine<'a> {
         if any_width_mismatch {
             // Guard against unbounded recursive replay across nested dynamic-length chains.
             if replay_depth >= max_replays {
-                return Err(DFDLError::unparse_static(dfdl_core::UnparseKind::ValueOutOfRange,
+                return Err(DFDLError::unparse_static(dfdl_core::UnparseKind::DeadlockedSuspension,
                     match mode {
                         ReplayMode::Unordered => {
                             "Unparse Error: Exceeded maximum suspension replay passes in unordered sequence"
@@ -2312,7 +2312,7 @@ impl<'a> UnparserEngine<'a> {
                     last_seg0_var_snapshot = snapshot_var_values(post_vmap.as_ref());
                 }
                 // Exhausted `max_replays` iterations without reaching a fixed point.
-                return Err(DFDLError::unparse_static(dfdl_core::UnparseKind::General,
+                return Err(DFDLError::unparse_static(dfdl_core::UnparseKind::DeadlockedSuspension,
                     match mode {
                         ReplayMode::Unordered => {
                             "Unparse Error: Variable-width suspended unordered outputValueCalc did not converge to a fixed point"

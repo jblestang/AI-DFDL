@@ -32,6 +32,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Cached `is_floating` in `FramingPlan` for `O(1)` `dfdl:property('floating')` lookup and documented `FeatureProfile` as a compile-time capability descriptor (`AUD-F07`).
   - Added strict-mode 199-failure cluster breakdown to `CONFORMANCE.md` (`AUD-F08`) and annotated bare `#[ignore]` benchmarks in `crates/dfdl-dump/src/tests.rs` (`AUD-F09`).
   - Fixed recursive `measure_element_content_bits` nesting-depth propagation (`unparser.current_nesting_depth = next_depth`) and added `MAX_MEASURE_RECURSION_DEPTH = 16` in `crates/dfdl-unparser/src/measure.rs` so self-referential `dfdl:contentLength` / `outputValueCalc` cycles fail closed with `ImplementationLimit(NestingDepth)` instead of overflowing the stack.
+- **Second Independent Audit Remediation (`AUD2-F01`–`AUD2-F05`, `AUD2-F08` CI, `AUD2-F09`, `AUD2-F10`)**:
+  - Replaced the mutually-recursive $O(9^{d-1})$ nested-prefix length calculation in `dfdl-unparser/src/framing/prefix/mod.rs` with a single-pass memoized `resolve_prefix_raw_value_and_wire_len` solver (`AUD2-F01`).
+  - Gated root-choice suspension probe `active_variable_map` harvesting on `probe_res.is_ok()` and added `outcome.vmap != carry_vmap` to the convergence check in `dfdl-unparser/src/groups/choice.rs` (`AUD2-F02`).
+  - Replaced the hardcoded `MAX_MEASURE_RECURSION_DEPTH = 16` cap in `measure.rs` with zero-allocation stack-linked `MeasureEvalFrame` cycle detection (`Unparse(DeadlockedSuspension)`) and a heap-boxed `UnparserEngine` honoring `ResourceLimits::max_nesting_depth` (`AUD2-F03`).
+  - Tightened `test_aud_f02` to assert exact `ErrorClass::Unparse(DeadlockedSuspension)` and `ErrorClass::ImplementationLimit(SuspensionReplays)` (`AUD2-F04`).
+  - Completed verified triage of all 199 strict-mode TDML failures in `CONFORMANCE.md` (`AUD2-F05`), scheduled nightly `test-macos` runs in `.github/workflows/ci.yml` (`AUD2-F08`).
+  - Centralized `MAX_PREFIX_CONVERGENCE_PASSES = 10` doc references and unified rollback via `rollback_pass` in `loop_exec.rs` (`AUD2-F09`).
+  - Standardized suspension error subkinds to `LimitKind::SuspensionReplays` (`choice.rs`) and `UnparseKind::DeadlockedSuspension` (`suspension_replay.rs`) (`AUD2-F10`).
 
 ### Level 3 DFDL 1.0 Conformance (Combined Parser + Unparser)
 - **Workstream 1 (`dfdl:floating="yes"`, GFD.240 §14.4)**: Stored `is_floating: bool` in boxed `ColdExtProperties` (zero inline size growth on `ResolvedProperties`), enforced all 4 GFD.240 §14.4 SDE rules (no model-group siblings, optional/array must use `occursCountKind="parsed"`, unique floating/sibling QNames, rejected in unordered sequences and choices), implemented `crates/dfdl-parser/src/element/floating.rs` reusing `unordered.rs` helpers with schema-order infoset canonicalization, and disqualified floating sequences from fixed-binary/arena fast paths so unparsing emits in schema declaration order.

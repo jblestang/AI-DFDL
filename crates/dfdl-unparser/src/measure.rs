@@ -203,6 +203,7 @@ pub fn measure_element_content_bits_with_cache<S: AsRef<SemanticSchema> + ?Sized
         layer_registry: None,
         limits: None,
         nesting_depth: 0,
+        active_measure: None,
     })
 }
 
@@ -756,6 +757,7 @@ fn measure_element_content_core(
         layer_registry,
         limits,
         nesting_depth,
+        active_measure,
     } = *req;
     // Resolve semantic term by canonical path first, falling back to element local name.
     let term = schema
@@ -771,6 +773,29 @@ fn measure_element_content_core(
                 "Term not found for measurement",
             )
         })?;
+    // Detect true self-referential `dfdl:contentLength` / `dfdl:valueLength` cycles immediately
+    // via stack-linked frame traversal so deep valid schemas still reach `max_nesting_depth` (`AUD2-F03`).
+    let elem_ptr = elem as *const InfosetElement as usize;
+    let term_id_raw = term.id.0;
+    let mut cur_frame = active_measure;
+    while let Some(frame) = cur_frame {
+        if frame.elem_ptr == elem_ptr
+            && frame.term_id == term_id_raw
+            && frame.include_element_unused == include_element_unused
+        {
+            return Err(DFDLError::unparse_static(
+                dfdl_core::UnparseKind::DeadlockedSuspension,
+                "Unparse Error: Circular contentLength/valueLength measurement dependency",
+            ));
+        }
+        cur_frame = frame.prev;
+    }
+    let measure_frame = dfdl_expression::context::MeasureEvalFrame {
+        elem_ptr,
+        term_id: term_id_raw,
+        include_element_unused,
+        prev: active_measure,
+    };
     // Seed BitWriter at `start_bit_offset` so sub-byte alignments match live unparsing.
     // The sink starts empty; `BitWriter` pads only `start_bit_offset % 8` initial bits.
     let sink = VecByteSink::new();
@@ -780,23 +805,22 @@ fn measure_element_content_core(
         term.framing.byte_order,
         start_bit_offset,
     );
-    let mut unparser = UnparserEngine::new(schema, &mut writer);
-    // Propagate caller `ResourceLimits` and nesting depth into measurement sub-engine (`AUD-H08`).
+    // Heap-box the recursive measurement engine so deep valid schemas stay compact on 2 MiB debug stacks.
+    let mut unparser = alloc::boxed::Box::new(UnparserEngine::new(schema, &mut writer));
+    // Propagate caller `ResourceLimits` and nesting depth into measurement sub-engine (`AUD-H08`, `AUD2-F03`).
     if let Some(lim) = limits {
         unparser.limits = lim;
         unparser.suspension_replay_budget = lim.max_suspension_replays;
     }
-    // Cap recursive measurement depth to avoid overflowing default 2 MiB thread stacks on
-    // self-referential `dfdl:contentLength` / `outputValueCalc` cycles (debug frames are ~64 KiB).
-    const MAX_MEASURE_RECURSION_DEPTH: usize = 16;
     let next_depth = nesting_depth.saturating_add(1);
-    if !unparser.limits.check_nesting(next_depth) || next_depth > MAX_MEASURE_RECURSION_DEPTH {
+    if !unparser.limits.check_nesting(next_depth) {
         return Err(DFDLError::limit_static(
             dfdl_core::LimitKind::NestingDepth,
             "Implementation Limit: nesting depth exceeded during content length measurement",
         ));
     }
     unparser.current_nesting_depth = next_depth;
+    unparser.active_measure = Some(&measure_frame);
     // Mark engine as speculative measurement so side effects (e.g., variable set) stay isolated.
     unparser.measuring_length = true;
     // Wire custom extension function and layer transform registries into the engine.
@@ -874,6 +898,7 @@ fn measure_element_content_core(
                     // array occurrence index, and recorded start-bit positions.
                     let mut meas_ctx = dfdl_expression::context::ExprContext::new(doc, path, &[])
                         .with_content_length_measurer(&UNPARSER_CONTENT_MEASURER)
+                        .with_active_measure(Some(&measure_frame))
                         .with_limits_and_depth(unparser.limits, unparser.current_nesting_depth)
                         .with_disallow_extensions(schema.disallow_extensions())
                         .with_truncate_datetime_to_millis(schema.truncate_datetime_to_millis());
@@ -1593,6 +1618,7 @@ mod tests {
             layer_registry: None,
             limits: None,
             nesting_depth: 0,
+            active_measure: None,
         };
         // Fast path and full speculative unparse must both yield exactly 4 bits.
         assert_eq!(measure_element_content_bits_ex(&req_ok).unwrap(), 4);

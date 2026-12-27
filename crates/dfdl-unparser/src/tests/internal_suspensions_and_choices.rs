@@ -1947,6 +1947,7 @@ fn test_wave_pu35_domain6_unparser() {
                 layer_registry: None,
                 limits: None,
                 nesting_depth: 0,
+                active_measure: None,
             },)
             .unwrap(),
             8
@@ -1978,6 +1979,7 @@ fn test_wave_pu35_domain6_unparser() {
                 layer_registry: None,
                 limits: None,
                 nesting_depth: 0,
+                active_measure: None,
             },)
             .unwrap(),
             24

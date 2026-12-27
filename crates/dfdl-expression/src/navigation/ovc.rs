@@ -372,6 +372,17 @@ pub fn eval_ovc_for_path(ctx: &ExprContext, norm: &InfosetPath) -> DFDLResult<Op
     }) else {
         return Ok(None);
     };
+    // Detect circular `dfdl:outputValueCalc` dependencies via stack-linked frame traversal (`AUD2-F04`).
+    let mut cur_ovc = ctx.active_ovc;
+    while let Some(frame) = cur_ovc {
+        if frame.term_id == term.id.0 && paths_refer_to_same_node(frame.path, norm, ctx) {
+            return Err(DFDLError::unparse_static(
+                dfdl_types::UnparseKind::DeadlockedSuspension,
+                "Unparse Error: Circular dfdl:outputValueCalc dependency detected",
+            ));
+        }
+        cur_ovc = frame.prev;
+    }
     // Fetch precompiled SIR OVC AST, falling back to parsing `ovc_fallback_raw` when needed.
     let ast_cow = if let Some(sir_ast) =
         schema.term_expr_ast(term.id, dfdl_sir::semantic::ExprOrigin::OutputValueCalc)
@@ -488,12 +499,18 @@ pub fn eval_ovc_for_path(ctx: &ExprContext, norm: &InfosetPath) -> DFDLResult<Op
     } else {
         ctx.in_scope_namespaces
     };
+    let ovc_frame = crate::context::OvcEvalFrame {
+        term_id: term.id.0,
+        path: norm,
+        prev: ctx.active_ovc,
+    };
     let mut sub_ctx = ctx
         .derive_for_path(norm)
         .with_occurs_index(sub_occurs_index)
         .with_in_array(sub_in_array)
         .with_namespaces(namespaces)
         .with_current_term(term.id);
+    sub_ctx.active_ovc = Some(&ovc_frame);
     // Propagate OVC expression evaluation errors, SDEs, and suspensions directly.
     let raw_val = eval_expr(&ast, &mut sub_ctx)?;
     // Coerce OVC result to the element's simple type strictly; never return uncoerced values on failure.

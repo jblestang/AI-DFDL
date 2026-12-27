@@ -130,6 +130,8 @@ pub struct MeasurementRequest<'a> {
     pub limits: Option<dfdl_types::limits::ResourceLimits>,
     /// Current unparser recursion nesting depth when invoking measurement (`AUD-H08`).
     pub nesting_depth: usize,
+    /// Head of the stack-linked `MeasureEvalFrame` chain for cycle detection (`AUD2-F03`).
+    pub active_measure: Option<&'a MeasureEvalFrame<'a>>,
 }
 
 /// Dependency-inversion hook allowing `dfdl-unparser` (or another length engine) to supply
@@ -148,6 +150,30 @@ pub trait ContentLengthMeasurer {
 /// Uses `BTreeMap` rather than `HashMap` to remain `alloc`-only (`no_std` compatible) and
 /// avoid extra hashing of an already pre-hashed composite key.
 pub type ContentLengthCache = alloc::collections::BTreeMap<ContentLengthCacheKey, usize>;
+
+/// Intrusive stack-linked frame tracking active `dfdl:outputValueCalc` evaluations
+/// for zero-allocation circular dependency detection (`AUD2-F04`).
+pub(crate) struct OvcEvalFrame<'a> {
+    /// Raw `NodeId` of the term whose `dfdl:outputValueCalc` expression is active.
+    pub term_id: u32,
+    /// Canonical infoset path of the active `dfdl:outputValueCalc` element.
+    pub path: &'a InfosetPath,
+    /// Link to the enclosing `OvcEvalFrame` on the call stack, or `None` at the root.
+    pub prev: Option<&'a OvcEvalFrame<'a>>,
+}
+
+/// Intrusive stack-linked frame tracking active `dfdl:contentLength` / `dfdl:valueLength`
+/// measurements to detect true self-referential cycles immediately without heap allocation (`AUD2-F03`).
+pub struct MeasureEvalFrame<'a> {
+    /// Address of the `InfosetElement` currently being measured.
+    pub elem_ptr: usize,
+    /// Raw `NodeId` of the semantic term being measured.
+    pub term_id: u32,
+    /// `true` for `dfdl:contentLength`, `false` for `dfdl:valueLength`.
+    pub include_element_unused: bool,
+    /// Link to the enclosing `MeasureEvalFrame` on the call stack, or `None` at the root.
+    pub prev: Option<&'a MeasureEvalFrame<'a>>,
+}
 
 /// Intrusive stack-linked frame tracking active `dfdl:property(...)` lookups.
 ///
@@ -250,6 +276,10 @@ pub struct ExprContext<'a> {
     pub current_term_id: Option<dfdl_sir::types::NodeId>,
     /// Head of the stack-linked `PropertyEvalFrame` chain for `dfdl:property(...)` cycle detection.
     pub(crate) active_property: Option<&'a PropertyEvalFrame<'a>>,
+    /// Head of the stack-linked `MeasureEvalFrame` chain for `dfdl:contentLength`/`dfdl:valueLength` cycle detection (`AUD2-F03`).
+    pub active_measure: Option<&'a MeasureEvalFrame<'a>>,
+    /// Head of the stack-linked `OvcEvalFrame` chain for `dfdl:outputValueCalc` cycle detection (`AUD2-F04`).
+    pub(crate) active_ovc: Option<&'a OvcEvalFrame<'a>>,
     /// `true` while evaluating an element's own `dfdl:length` expression.
     ///
     /// Triggers a retryable Schema Definition Error if the expression queries its own
@@ -322,6 +352,8 @@ impl<'a> ExprContext<'a> {
             unparsed_start_bits: None,
             current_term_id: None,
             active_property: None,
+            active_measure: None,
+            active_ovc: None,
             evaluating_length_expr: false,
             function_registry: None,
             layer_registry: None,
@@ -379,6 +411,8 @@ impl<'a> ExprContext<'a> {
             unparsed_start_bits: None,
             current_term_id: None,
             active_property: None,
+            active_measure: None,
+            active_ovc: None,
             evaluating_length_expr: false,
             function_registry: None,
             layer_registry: None,
@@ -586,6 +620,8 @@ impl<'a> ExprContext<'a> {
             unparsed_start_bits: self.unparsed_start_bits,
             current_term_id: self.current_term_id,
             active_property: self.active_property,
+            active_measure: self.active_measure,
+            active_ovc: self.active_ovc,
             evaluating_length_expr: false,
             function_registry: self.function_registry,
             layer_registry: self.layer_registry,
@@ -665,6 +701,14 @@ impl<'a> ExprContext<'a> {
     #[must_use]
     pub fn with_content_length_measurer(mut self, measurer: &'a dyn ContentLengthMeasurer) -> Self {
         self.content_length_measurer = Some(measurer);
+        self
+    }
+
+    /// Attaches the active stack-linked [`MeasureEvalFrame`] chain for cycle detection (`AUD2-F03`).
+    #[inline]
+    #[must_use]
+    pub fn with_active_measure(mut self, frame: Option<&'a MeasureEvalFrame<'a>>) -> Self {
+        self.active_measure = frame;
         self
     }
 

@@ -109,20 +109,21 @@ impl<'a> UnparserEngine<'a> {
 
         if self.suspension_replay_budget == 0 {
             return Err(DFDLError::limit_static(
-                dfdl_core::LimitKind::NestingDepth,
+                dfdl_core::LimitKind::SuspensionReplays,
                 "Implementation Limit: unparser suspension replay budget exceeded",
             ));
         }
         self.suspension_replay_budget = self.suspension_replay_budget.saturating_sub(1);
 
-        let mut carry_vmap = start_vmap;
         let mut carry_ovc = start_ovc;
         let mut carry_bits = start_bits;
         let max_passes =
             MAX_CHOICE_SUSPENSION_PASSES.min(self.limits.max_suspension_replays.max(1));
 
         // If the dynamic initiator suspended, probe the branch once to seed forward state
-        // (OVC values, start-bit anchors, and variables) before running full fixed-point passes.
+        // (`ovc_values` and `unparsed_start_bits`) before running full fixed-point passes.
+        // Variable state always starts from `start_vmap` on each full replay so branch-local
+        // `dfdl:setVariable` statements do not collide with prior replay passes (`AUD2-F02`).
         if initiator_failed {
             let probe_sink = VecByteSink::new();
             let mut probe_writer = dfdl_core::io::bitstream::BitWriter::with_bit_offset(
@@ -134,7 +135,7 @@ impl<'a> UnparserEngine<'a> {
             let mut probe = self.fork_scratch(&mut probe_writer);
             probe.child_cursor = start_cursor;
             probe.active_delimiters = self.active_delimiters.clone();
-            probe.active_variable_map = carry_vmap.clone();
+            probe.active_variable_map = start_vmap.clone();
             probe.ovc_values.replace_map(carry_ovc.clone());
             if self.schema.needs_unparsed_start_bits() {
                 probe.unparsed_start_bits = carry_bits.clone();
@@ -144,13 +145,8 @@ impl<'a> UnparserEngine<'a> {
                 probe.unparse_choice_term(term, choice, parent_elem)?;
                 probe.apply_right_framing(framing, term, true, outer_saved_bit_order)
             })();
-            // Harvest any state populated before or during probe completion.
-            if probe.active_variable_map.is_some() {
-                carry_vmap = probe
-                    .active_variable_map
-                    .as_ref()
-                    .map(dfdl_core::expr::variables::VariableMap::clone_without_undo_log);
-            }
+            // Never carry probe `active_variable_map` into full replay passes (`AUD2-F02`).
+            let _ = probe.active_variable_map.take();
             for (k, v) in probe.ovc_values.into_map() {
                 carry_ovc.insert(k, v);
             }
@@ -167,6 +163,7 @@ impl<'a> UnparserEngine<'a> {
         }
 
         let mut prev_pass_sig: Option<(usize, Vec<u8>)> = None;
+        let mut prev_pass_vmap: Option<Option<dfdl_core::expr::variables::VariableMap>> = None;
         let mut last_err: Option<DFDLError> = Some(first_err);
         for pass in 0..max_passes {
             let sink = VecByteSink::new();
@@ -179,7 +176,7 @@ impl<'a> UnparserEngine<'a> {
             let mut sub = self.fork_scratch(&mut sub_writer);
             sub.child_cursor = start_cursor;
             sub.active_delimiters = self.active_delimiters.clone();
-            sub.active_variable_map = carry_vmap.clone();
+            sub.active_variable_map = start_vmap.clone();
             sub.ovc_values.replace_map(carry_ovc.clone());
             if self.schema.needs_unparsed_start_bits() {
                 sub.unparsed_start_bits = carry_bits.clone();
@@ -197,16 +194,6 @@ impl<'a> UnparserEngine<'a> {
                         return Err(e);
                     }
                     let mut progressed = false;
-                    if sub.active_variable_map.is_some() {
-                        let next_vm = sub
-                            .active_variable_map
-                            .as_ref()
-                            .map(dfdl_core::expr::variables::VariableMap::clone_without_undo_log);
-                        if next_vm != carry_vmap {
-                            carry_vmap = next_vm;
-                            progressed = true;
-                        }
-                    }
                     for (k, v) in sub.ovc_values.into_map() {
                         if carry_ovc.get(&k) != Some(&v) {
                             carry_ovc.insert(k, v);
@@ -227,6 +214,7 @@ impl<'a> UnparserEngine<'a> {
                     }
                 }
                 Ok(()) => {
+                    last_err = None;
                     let sub_cursor = sub.child_cursor;
                     let outcome = Self::harvest_scratch(sub);
 
@@ -239,22 +227,28 @@ impl<'a> UnparserEngine<'a> {
                     let state_changed = outcome.ovc != carry_ovc
                         || (self.schema.needs_unparsed_start_bits()
                             && outcome.start_bits != carry_bits);
-                    let converged = prev_pass_sig
-                        .as_ref()
-                        .is_some_and(|(pb, bytes)| *pb == emitted_bits && *bytes == emitted_bytes)
-                        && !state_changed;
-
-                    carry_vmap = outcome
+                    // Strip `undo_log` before comparing `VariableMap` snapshots because
+                    // `VariableMap`'s derived `PartialEq` includes `undo_log`.
+                    let normalized_vmap = outcome
                         .vmap
                         .as_ref()
                         .map(dfdl_core::expr::variables::VariableMap::clone_without_undo_log);
+                    let vmap_stable = prev_pass_vmap
+                        .as_ref()
+                        .is_some_and(|pv| *pv == normalized_vmap);
+                    let converged = prev_pass_sig
+                        .as_ref()
+                        .is_some_and(|(pb, bytes)| *pb == emitted_bits && *bytes == emitted_bytes)
+                        && vmap_stable
+                        && !state_changed;
+
                     carry_ovc = outcome.ovc.clone();
                     if self.schema.needs_unparsed_start_bits() {
                         carry_bits = outcome.start_bits.clone();
                     }
 
                     // Commit strictly upon convergence or clean single-pass resolution; never commit
-                    // unconverged output on the final iteration (`AUD-F02`).
+                    // unconverged output on the final iteration (`AUD-F02`, `AUD2-F02`).
                     if converged || (!initiator_failed && !state_changed) {
                         if emitted_bits > 0 {
                             suspensions::write_bit_chunk(
@@ -270,6 +264,7 @@ impl<'a> UnparserEngine<'a> {
                         self.commit_scratch(outcome);
                         return Ok(());
                     }
+                    prev_pass_vmap = Some(normalized_vmap);
                     prev_pass_sig = Some((emitted_bits, emitted_bytes));
                 }
             }

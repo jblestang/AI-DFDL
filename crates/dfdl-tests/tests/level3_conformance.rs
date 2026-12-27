@@ -795,16 +795,57 @@ fn test_aud_f02_root_choice_non_convergent_suspension_fails_closed() {
     let err = UnparserEngine::new(&schema, &mut writer)
         .unparse_document(&InfosetDocument::with_root(root.clone()))
         .unwrap_err();
-    assert!(
-        matches!(
-            err.kind,
-            DFDLErrorKind::Unparse | DFDLErrorKind::ImplementationLimit
-        ),
-        "expected Unparse or ImplementationLimit, got: {err:?}"
+    assert_eq!(
+        err.class(),
+        dfdl_core::ErrorClass::Unparse(dfdl_core::UnparseKind::DeadlockedSuspension),
+        "expected DeadlockedSuspension on cyclic contentLength, got: {err:?}"
     );
     assert!(sink.into_vec().is_empty());
 
-    // Exhausted replay budget must return ImplementationLimit before replaying.
+    // Mutual non-contentLength OVC cycle inside a root choice must also fail with
+    // `DeadlockedSuspension` directly from `unparse_choice_with_suspensions` (`AUD2-F04`).
+    let mutual_xsd = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+  <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+    <dfdl:format {TEXT_BASE}/>
+  </xs:appinfo></xs:annotation>
+  <xs:element name="root">
+    <xs:complexType>
+      <xs:choice>
+        <xs:sequence>
+          <xs:element name="a" type="xs:string" dfdl:lengthKind="explicit" dfdl:length="1"
+                      dfdl:outputValueCalc="{{ ../b }}"/>
+          <xs:element name="b" type="xs:string" dfdl:lengthKind="explicit" dfdl:length="1"
+                      dfdl:outputValueCalc="{{ ../a }}"/>
+        </xs:sequence>
+      </xs:choice>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>"#
+    );
+    let mutual_schema = compile_schema(&mutual_xsd).unwrap();
+    // OVC elements are computed during unparsing; leave `m_root` empty so neither value
+    // is pre-seeded from the infoset.
+    let m_root = InfosetElement::complex(QName::local("root"));
+    let mut m_sink = VecByteSink::new();
+    let mut m_writer = BitWriter::new(
+        &mut m_sink,
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    let m_err = UnparserEngine::new(&mutual_schema, &mut m_writer)
+        .unparse_document(&InfosetDocument::with_root(m_root))
+        .unwrap_err();
+    assert_eq!(
+        m_err.class(),
+        dfdl_core::ErrorClass::Unparse(dfdl_core::UnparseKind::DeadlockedSuspension),
+        "expected DeadlockedSuspension on mutual OVC cycle, got: {m_err:?}"
+    );
+    assert!(m_sink.into_vec().is_empty());
+
+    // Exhausted replay budget must return ImplementationLimit(SuspensionReplays) before replaying (`AUD2-F10`).
     let budget_xsd = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
@@ -845,7 +886,10 @@ fn test_aud_f02_root_choice_non_convergent_suspension_fails_closed() {
     let err2 = engine
         .unparse_document(&InfosetDocument::with_root(b_root))
         .unwrap_err();
-    assert_eq!(err2.kind, DFDLErrorKind::ImplementationLimit);
+    assert_eq!(
+        err2.class(),
+        dfdl_core::ErrorClass::ImplementationLimit(dfdl_core::LimitKind::SuspensionReplays)
+    );
     assert!(sink2.into_vec().is_empty());
 }
 
@@ -1016,4 +1060,188 @@ fn test_aud_f07_dfdl_property_floating_o1_root_and_member() {
     assert!(root_term.framing.is_floating);
     let prop_val = schema.lookup_dfdl_property(root_id, "floating").unwrap();
     assert_eq!(prop_val.as_ref(), "yes");
+}
+
+// ============================================================================
+// Second Independent Audit Regressions (AUD2-F01..AUD2-F03)
+// ============================================================================
+
+/// AUD2-F01: Depth-8 nested `lengthKind="prefixed"` with `prefixIncludesPrefixLength="yes"`
+/// at every level completes in linear time (no exponential recursion blowup) and round-trips.
+#[test]
+fn test_aud2_f01_nested_prefixed_depth8_includes_prefix_linear_time() {
+    let xsd = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+  <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+    <dfdl:format {BIN_BASE}/>
+  </xs:appinfo></xs:annotation>
+  <xs:simpleType name="p0" dfdl:lengthKind="implicit">
+    <xs:restriction base="xs:unsignedByte"/>
+  </xs:simpleType>
+  <xs:simpleType name="p1" dfdl:lengthKind="prefixed" dfdl:prefixLengthType="p0"
+                 dfdl:lengthUnits="bytes" dfdl:prefixIncludesPrefixLength="yes">
+    <xs:restriction base="xs:unsignedByte"/>
+  </xs:simpleType>
+  <xs:simpleType name="p2" dfdl:lengthKind="prefixed" dfdl:prefixLengthType="p1"
+                 dfdl:lengthUnits="bytes" dfdl:prefixIncludesPrefixLength="yes">
+    <xs:restriction base="xs:unsignedByte"/>
+  </xs:simpleType>
+  <xs:simpleType name="p3" dfdl:lengthKind="prefixed" dfdl:prefixLengthType="p2"
+                 dfdl:lengthUnits="bytes" dfdl:prefixIncludesPrefixLength="yes">
+    <xs:restriction base="xs:unsignedByte"/>
+  </xs:simpleType>
+  <xs:simpleType name="p4" dfdl:lengthKind="prefixed" dfdl:prefixLengthType="p3"
+                 dfdl:lengthUnits="bytes" dfdl:prefixIncludesPrefixLength="yes">
+    <xs:restriction base="xs:unsignedByte"/>
+  </xs:simpleType>
+  <xs:simpleType name="p5" dfdl:lengthKind="prefixed" dfdl:prefixLengthType="p4"
+                 dfdl:lengthUnits="bytes" dfdl:prefixIncludesPrefixLength="yes">
+    <xs:restriction base="xs:unsignedByte"/>
+  </xs:simpleType>
+  <xs:simpleType name="p6" dfdl:lengthKind="prefixed" dfdl:prefixLengthType="p5"
+                 dfdl:lengthUnits="bytes" dfdl:prefixIncludesPrefixLength="yes">
+    <xs:restriction base="xs:unsignedByte"/>
+  </xs:simpleType>
+  <xs:simpleType name="p7" dfdl:lengthKind="prefixed" dfdl:prefixLengthType="p6"
+                 dfdl:lengthUnits="bytes" dfdl:prefixIncludesPrefixLength="yes">
+    <xs:restriction base="xs:unsignedByte"/>
+  </xs:simpleType>
+  <xs:element name="root" type="xs:string" dfdl:representation="text" dfdl:encoding="UTF-8"
+              dfdl:lengthKind="prefixed" dfdl:lengthUnits="bytes" dfdl:prefixLengthType="p7"
+              dfdl:prefixIncludesPrefixLength="yes"/>
+</xs:schema>"#
+    );
+    let schema = compile_schema(&xsd).unwrap();
+    // Each 1-byte header includes all inner headers plus its own byte: 2, 3, 4, 5, 6, 7, 8, 10.
+    let expected = [2u8, 3, 4, 5, 6, 7, 8, 10, b'H', b'I'];
+    let doc = parse_bytes(&schema, &expected).unwrap();
+    assert_eq!(
+        doc.root.as_ref().unwrap().state,
+        ElementState::Value(DfdlValue::String("HI".to_string()))
+    );
+    let start = std::time::Instant::now();
+    let unparsed = unparse_doc(&schema, &doc).unwrap();
+    let elapsed = start.elapsed();
+    assert_eq!(unparsed, expected);
+    assert!(
+        elapsed < std::time::Duration::from_millis(500),
+        "depth-8 nested prefixIncludesPrefixLength='yes' took too long: {elapsed:?}"
+    );
+}
+
+/// AUD2-F02: Root `<xs:choice>` with a dynamic initiator reading a forward OVC element computed
+/// from a variable set on a preceding branch element converges cleanly without probe `VariableSet` leakage.
+#[test]
+fn test_aud2_f02_root_choice_set_variable_convergence() {
+    let xsd = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+  <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+    <dfdl:format {TEXT_BASE}/>
+    <dfdl:defineVariable name="x" type="xs:string"/>
+  </xs:appinfo></xs:annotation>
+  <xs:element name="root">
+    <xs:complexType>
+      <xs:choice dfdl:initiator="{{ ./tag }}">
+        <xs:sequence>
+          <xs:element name="hdr" type="xs:string" dfdl:lengthKind="explicit" dfdl:length="1">
+            <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:setVariable ref="x" value="T:"/>
+            </xs:appinfo></xs:annotation>
+          </xs:element>
+          <xs:element name="tag" type="xs:string" dfdl:lengthKind="explicit" dfdl:length="2"
+                      dfdl:outputValueCalc="{{ $x }}"/>
+          <xs:element name="body" type="xs:string" dfdl:lengthKind="explicit" dfdl:length="2"/>
+        </xs:sequence>
+      </xs:choice>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>"#
+    );
+    let schema = compile_schema(&xsd).unwrap();
+    let mut root = InfosetElement::complex(QName::local("root"));
+    root.children
+        .push(InfosetNode::Element(InfosetElement::simple(
+            QName::local("hdr"),
+            ElementState::Value(DfdlValue::String("H".to_string())),
+        )));
+    root.children
+        .push(InfosetNode::Element(InfosetElement::simple(
+            QName::local("body"),
+            ElementState::Value(DfdlValue::String("OK".to_string())),
+        )));
+    let bytes = unparse_doc(&schema, &InfosetDocument::with_root(root)).unwrap();
+    assert_eq!(bytes, b"T:HT:OK");
+}
+
+/// AUD2-F03: Valid 20-level nested complex schema calling `dfdl:contentLength` succeeds
+/// under default `ResourceLimits` (`max_nesting_depth = 256`) and fails cleanly when
+/// `max_nesting_depth` is lowered below the actual nesting depth.
+#[test]
+fn test_aud2_f03_deep_complex_content_length_honors_resource_limits() {
+    let mut inner = String::from(
+        r#"<xs:sequence><xs:element name="leaf" type="xs:unsignedByte"/></xs:sequence>"#,
+    );
+    for i in (0..20).rev() {
+        let len_elem = if i % 5 == 0 {
+            format!(
+                r#"<xs:element name="len{i}" type="xs:unsignedByte" dfdl:outputValueCalc="{{ dfdl:contentLength(../n{i}, 'bytes') }}"/>"#
+            )
+        } else {
+            String::new()
+        };
+        inner = format!(
+            r#"<xs:sequence>{len_elem}<xs:element name="n{i}"><xs:complexType>{inner}</xs:complexType></xs:element></xs:sequence>"#
+        );
+    }
+    let xsd = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+  <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+    <dfdl:format {BIN_BASE}/>
+  </xs:appinfo></xs:annotation>
+  <xs:element name="root"><xs:complexType>{inner}</xs:complexType></xs:element>
+</xs:schema>"#
+    );
+    let schema = compile_schema(&xsd).unwrap();
+    // Build matching 20-level infoset with leaf value 0x2A.
+    let mut node = InfosetElement::simple(
+        QName::local("leaf"),
+        ElementState::Value(DfdlValue::UnsignedByte(0x2A)),
+    );
+    for i in (0..20).rev() {
+        let mut parent = InfosetElement::complex(QName::local(&format!("n{i}")));
+        parent.children.push(InfosetNode::Element(node));
+        node = parent;
+    }
+    let mut root = InfosetElement::complex(QName::local("root"));
+    root.children.push(InfosetNode::Element(node));
+    // Default ResourceLimits (max_nesting_depth = 256) succeeds past old hardcoded 16 cap.
+    let bytes = unparse_doc(&schema, &InfosetDocument::with_root(root.clone())).unwrap();
+    // Expected: 4 length bytes (len0=4, len5=3, len10=2, len15=1) + leaf 0x2A.
+    assert_eq!(bytes, vec![4, 3, 2, 1, 0x2A]);
+
+    // Lowering max_nesting_depth below 20 returns ImplementationLimit(NestingDepth).
+    let mut sink = VecByteSink::new();
+    let mut writer = BitWriter::new(
+        &mut sink,
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    let mut engine = UnparserEngine::new(&schema, &mut writer);
+    engine.set_limits(dfdl_core::ResourceLimits {
+        max_nesting_depth: 5,
+        ..dfdl_core::ResourceLimits::default()
+    });
+    let err = engine
+        .unparse_document(&InfosetDocument::with_root(root))
+        .unwrap_err();
+    assert_eq!(
+        err.class(),
+        dfdl_core::ErrorClass::ImplementationLimit(dfdl_core::LimitKind::NestingDepth)
+    );
 }

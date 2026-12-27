@@ -446,6 +446,8 @@ pub struct UnparserEngine<'a> {
     pub(crate) limits: dfdl_core::limits::ResourceLimits,
     /// Current complex-element nesting depth tracked for `limits.max_nesting_depth`.
     pub(crate) current_nesting_depth: usize,
+    /// Active stack-linked `dfdl:contentLength` / `dfdl:valueLength` frame chain (`AUD2-F03`).
+    pub(crate) active_measure: Option<&'a dfdl_expression::context::MeasureEvalFrame<'a>>,
     /// Document-relative base bit offset added when recording `unparsed_start_bits` inside
     /// isolated sub-unparsers (such as `dfdlx:layer` scratch writers) (`AUD-013`).
     pub(crate) start_bit_base_offset: usize,
@@ -591,6 +593,7 @@ impl<'a> UnparserEngine<'a> {
             measure_strip: MeasureStrip::None,
             limits: dfdl_core::limits::ResourceLimits::default(),
             current_nesting_depth: 0,
+            active_measure: None,
             start_bit_base_offset: 0,
         }
     }
@@ -2522,6 +2525,7 @@ impl<'a> UnparserEngine<'a> {
         sub_unparser.limits = self.limits;
         sub_unparser.suspension_replay_budget = self.suspension_replay_budget;
         sub_unparser.current_nesting_depth = self.current_nesting_depth;
+        sub_unparser.active_measure = self.active_measure;
         // Translate child start-bit anchors into document-relative coordinates (`AUD-013`).
         sub_unparser.start_bit_base_offset = self
             .start_bit_base_offset
@@ -3685,8 +3689,14 @@ impl<'a> UnparserEngine<'a> {
                         SemanticTermKind::ComplexElement { .. } => DfdlValue::String(String::new()),
                         _ => DfdlValue::Int(0),
                     }
-                } else if err.kind == DFDLErrorKind::SchemaDefinition {
-                    // Preserve SchemaDefinition errors verbatim without wrapping as Unparse.
+                } else if err.is_fatal()
+                    || err.class()
+                        == dfdl_core::ErrorClass::Unparse(
+                            dfdl_core::UnparseKind::DeadlockedSuspension,
+                        )
+                {
+                    // Preserve fatal errors (`SchemaDefinition`, `ImplementationLimit`, `InternalInvariant`)
+                    // and `DeadlockedSuspension` verbatim without downgrading to `Unparse(General)`.
                     return Err(err);
                 } else {
                     // Wrap runtime/suspension errors as `DFDLErrorKind::Unparse` while preserving error code.
