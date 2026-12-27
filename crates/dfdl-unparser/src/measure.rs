@@ -786,16 +786,17 @@ fn measure_element_content_core(
         unparser.limits = lim;
         unparser.suspension_replay_budget = lim.max_suspension_replays;
     }
-    unparser.current_nesting_depth = nesting_depth;
-    if !unparser
-        .limits
-        .check_nesting(unparser.current_nesting_depth.saturating_add(1))
-    {
+    // Cap recursive measurement depth to avoid overflowing default 2 MiB thread stacks on
+    // self-referential `dfdl:contentLength` / `outputValueCalc` cycles (debug frames are ~64 KiB).
+    const MAX_MEASURE_RECURSION_DEPTH: usize = 16;
+    let next_depth = nesting_depth.saturating_add(1);
+    if !unparser.limits.check_nesting(next_depth) || next_depth > MAX_MEASURE_RECURSION_DEPTH {
         return Err(DFDLError::limit_static(
             dfdl_core::LimitKind::NestingDepth,
             "Implementation Limit: nesting depth exceeded during content length measurement",
         ));
     }
+    unparser.current_nesting_depth = next_depth;
     // Mark engine as speculative measurement so side effects (e.g., variable set) stay isolated.
     unparser.measuring_length = true;
     // Wire custom extension function and layer transform registries into the engine.

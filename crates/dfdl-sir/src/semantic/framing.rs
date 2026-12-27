@@ -537,6 +537,8 @@ pub struct FramingPlan {
     pub truncate_specified_length_string: bool,
     /// Whether this term originates from a hidden group reference (`dfdl:hiddenGroupRef`).
     pub is_hidden: bool,
+    /// Whether `dfdl:floating="yes"` applies to this term (GFD.240 §14.4).
+    pub is_floating: bool,
     /// Declared `dfdlx:parseUnparsePolicy` on this term.
     pub parse_unparse_policy: ParseUnparsePolicy,
     /// `true` when `dfdl:length` is a dynamic `{ expr }` expression.

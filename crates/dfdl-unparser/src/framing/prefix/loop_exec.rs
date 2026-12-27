@@ -58,6 +58,7 @@
 //! - [DFDL 1.0 §18.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570228) — `dfdl:contentLength` and `dfdl:valueLength` functions
 
 extern crate alloc;
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use dfdl_core::error::{DFDLError, DFDLResult};
@@ -328,8 +329,81 @@ impl<'a> UnparserEngine<'a> {
             start_bit_base_offset: self.start_bit_base_offset,
         }
     }
+}
 
-    /// Executes `unparse_body` inside a fixed-point scratch loop (up to `MAX_PASSES = 4`) so
+/// Harvested side effects from a speculative scratch `UnparserEngine` run (`AUD-F01`, `AUD-F02`).
+///
+/// Centralizing scratch-engine extraction and commit in [`UnparserEngine::harvest_scratch`]
+/// and [`UnparserEngine::commit_scratch`] guarantees `active_variable_map`, `ovc_values`,
+/// `unparsed_start_bits`, diagnostics, `content_length_cache`, and `suspension_replay_budget`
+/// are never silently dropped across call sites.
+pub(crate) struct ScratchOutcome {
+    /// Updated variable map ownership transferred back from the scratch engine.
+    pub(crate) vmap: Option<dfdl_core::expr::variables::VariableMap>,
+    /// Resolved `outputValueCalc` entries accumulated during the scratch run.
+    pub(crate) ovc: alloc::collections::BTreeMap<String, dfdl_core::infoset::value::DfdlValue>,
+    /// Start-bit anchors recorded for `dfdl:contentLength` / `dfdl:valueLength`.
+    pub(crate) start_bits: alloc::collections::BTreeMap<String, usize>,
+    /// Validation diagnostics emitted during the scratch run.
+    pub(crate) val_errors: Vec<DFDLError>,
+    /// Count of validation errors dropped due to diagnostic buffer limits.
+    pub(crate) val_dropped: usize,
+    /// Runtime warnings emitted during the scratch run.
+    pub(crate) warnings: Vec<String>,
+    /// Updated content-length memoization cache.
+    pub(crate) content_length_cache: dfdl_expression::context::ContentLengthCache,
+    /// Remaining global suspension replay budget after nested scratch execution.
+    pub(crate) suspension_replay_budget: usize,
+}
+
+impl<'a> UnparserEngine<'a> {
+    /// Drains mutable state and diagnostics from a finished scratch `UnparserEngine`.
+    pub(crate) fn harvest_scratch(mut sub: UnparserEngine<'_>) -> ScratchOutcome {
+        let vmap = sub.active_variable_map.take();
+        let ovc = core::mem::take(&mut sub.ovc_values).into_map();
+        let start_bits = core::mem::take(&mut sub.unparsed_start_bits);
+        let val_errors = core::mem::take(&mut sub.diagnostics.errors);
+        let val_dropped = sub.diagnostics.errors_dropped;
+        let warnings = core::mem::take(&mut sub.diagnostics.warnings);
+        let content_length_cache = core::mem::take(&mut *sub.content_length_cache.borrow_mut());
+        let suspension_replay_budget = sub.suspension_replay_budget;
+        drop(sub);
+        ScratchOutcome {
+            vmap,
+            ovc,
+            start_bits,
+            val_errors,
+            val_dropped,
+            warnings,
+            content_length_cache,
+            suspension_replay_budget,
+        }
+    }
+
+    /// Commits a converged [`ScratchOutcome`] back into `self`, including `suspension_replay_budget`.
+    pub(crate) fn commit_scratch(&mut self, mut outcome: ScratchOutcome) {
+        self.active_variable_map = outcome.vmap;
+        for (k, v) in outcome.ovc {
+            if self.ovc_values.get(&k) != Some(&v) {
+                self.ovc_values.insert(k, v);
+            }
+        }
+        if self.schema.needs_unparsed_start_bits() {
+            for (k, v) in outcome.start_bits {
+                self.unparsed_start_bits.insert(k, v);
+            }
+        }
+        self.diagnostics.errors.append(&mut outcome.val_errors);
+        self.diagnostics.errors_dropped = self
+            .diagnostics
+            .errors_dropped
+            .saturating_add(outcome.val_dropped);
+        self.diagnostics.warnings.append(&mut outcome.warnings);
+        *self.content_length_cache.borrow_mut() = outcome.content_length_cache;
+        self.suspension_replay_budget = outcome.suspension_replay_budget;
+    }
+
+    /// Executes `unparse_body` inside a fixed-point scratch loop (up to `MAX_PASSES = 10`) so
     /// variable-width or nested prefixes and sub-byte post-prefix `bitOrder` shifts converge
     /// cleanly before emitting the prefix length header and replaying the payload bits.
     ///
@@ -547,14 +621,7 @@ impl<'a> UnparserEngine<'a> {
             }
 
             // Harvest scratch side effects without committing them to `self` until convergence.
-            let mut sub_vmap = sub_unparser.active_variable_map.take();
-            let sub_ovc = core::mem::take(&mut sub_unparser.ovc_values).into_map();
-            let sub_start_bits = core::mem::take(&mut sub_unparser.unparsed_start_bits);
-            let mut sub_val_errors = core::mem::take(&mut sub_unparser.diagnostics.errors);
-            let sub_val_dropped = sub_unparser.diagnostics.errors_dropped;
-            let mut sub_warnings = core::mem::take(&mut sub_unparser.diagnostics.warnings);
-            let sub_cache = core::mem::take(&mut *sub_unparser.content_length_cache.borrow_mut());
-            drop(sub_unparser);
+            let mut outcome = Self::harvest_scratch(sub_unparser);
 
             // Compute exact serialized payload bit count and flush any partial trailing byte.
             let payload_bits = sub_writer.position().0.saturating_sub(est_start_bit);
@@ -562,10 +629,10 @@ impl<'a> UnparserEngine<'a> {
             if payload_bits > 0 {
                 // Flush the scratch writer so any sub-byte tail is materialized in `payload_bytes`.
                 if let Err(e) = sub_writer.flush() {
-                    if let (Some(ref mut vm), Some(cp)) = (&mut sub_vmap, vmap_cp) {
+                    if let (Some(ref mut vm), Some(cp)) = (&mut outcome.vmap, vmap_cp) {
                         vm.rollback(cp);
                     }
-                    self.active_variable_map = sub_vmap;
+                    self.active_variable_map = outcome.vmap;
                     self.raw_stop_bytes_override = raw_stop_snap;
                     return Err(e);
                 }
@@ -573,14 +640,24 @@ impl<'a> UnparserEngine<'a> {
             let payload_bytes = sub_writer.into_sink().into_vec();
 
             // Translate raw payload bits/bytes into `term`'s `lengthUnits` (bits, bytes, or chars).
-            let val_len = self.count_payload_length_units(
+            let val_len = match self.count_payload_length_units(
                 &payload_bytes,
                 payload_bits,
                 est_start_bit % 8,
                 est_init_bo,
                 src_bit_order,
                 term,
-            );
+            ) {
+                Ok(n) => n,
+                Err(e) => {
+                    if let (Some(ref mut vm), Some(cp)) = (&mut outcome.vmap, vmap_cp) {
+                        vm.rollback(cp);
+                    }
+                    self.active_variable_map = outcome.vmap;
+                    self.raw_stop_bytes_override = raw_stop_snap;
+                    return Err(e);
+                }
+            };
 
             // Measure the actual prefix end bit and post-prefix bitOrder on a scratch BitWriter
             // so nested/variable-width prefixes and sub-byte prefix bitOrder shifts converge.
@@ -591,7 +668,7 @@ impl<'a> UnparserEngine<'a> {
                 prefix_start_bit,
             );
             let mut pfx_unparser = self.fork_scratch(&mut pfx_writer);
-            pfx_unparser.active_variable_map = sub_vmap.take();
+            pfx_unparser.active_variable_map = outcome.vmap.take();
             let pfx_res = pfx_unparser
                 .write_prefix_length(val_len, term)
                 .and_then(|()| {
@@ -602,14 +679,15 @@ impl<'a> UnparserEngine<'a> {
                         Ok(())
                     }
                 });
-            sub_vmap = pfx_unparser.active_variable_map.take();
+            outcome.vmap = pfx_unparser.active_variable_map.take();
+            outcome.suspension_replay_budget = pfx_unparser.suspension_replay_budget;
             drop(pfx_unparser);
             if let Err(e) = pfx_res {
                 // Roll back variable mutations if prefix encoding or bounds validation failed.
-                if let (Some(ref mut vm), Some(cp)) = (&mut sub_vmap, vmap_cp) {
+                if let (Some(ref mut vm), Some(cp)) = (&mut outcome.vmap, vmap_cp) {
                     vm.rollback(cp);
                 }
-                self.active_variable_map = sub_vmap;
+                self.active_variable_map = outcome.vmap;
                 self.raw_stop_bytes_override = raw_stop_snap;
                 return Err(e);
             }
@@ -618,24 +696,8 @@ impl<'a> UnparserEngine<'a> {
 
             // Convergence check: both the payload start bit and initial bitOrder match our estimate.
             if actual_start_bit == est_start_bit && actual_post_pfx_bo == est_init_bo {
-                // Commit variable map, OVC cache, start-bit table, diagnostics, and length cache.
-                self.active_variable_map = sub_vmap;
-                for (k, v) in sub_ovc {
-                    // Only push into UndoMap when the value differs to avoid redundant undo entries.
-                    if self.ovc_values.get(&k) != Some(&v) {
-                        self.ovc_values.insert(k, v);
-                    }
-                }
-                for (k, v) in sub_start_bits {
-                    self.unparsed_start_bits.insert(k, v);
-                }
-                self.diagnostics.errors.append(&mut sub_val_errors);
-                self.diagnostics.errors_dropped = self
-                    .diagnostics
-                    .errors_dropped
-                    .saturating_add(sub_val_dropped);
-                self.diagnostics.warnings.append(&mut sub_warnings);
-                *self.content_length_cache.borrow_mut() = sub_cache;
+                // Commit variable map, OVC cache, start-bit table, diagnostics, cache, and replay budget.
+                self.commit_scratch(outcome);
 
                 // Emit the converged prefix length and optional post-prefix MTA to the real writer.
                 self.write_prefix_length(val_len, term)?;
@@ -670,10 +732,10 @@ impl<'a> UnparserEngine<'a> {
             }
 
             // Did not converge yet: roll back variable mutations and retry using measured values.
-            if let (Some(ref mut vm), Some(cp)) = (&mut sub_vmap, vmap_cp) {
+            if let (Some(ref mut vm), Some(cp)) = (&mut outcome.vmap, vmap_cp) {
                 vm.rollback(cp);
             }
-            self.active_variable_map = sub_vmap;
+            self.active_variable_map = outcome.vmap;
             est_start_bit = actual_start_bit;
             est_init_bo = actual_post_pfx_bo;
         }

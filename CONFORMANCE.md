@@ -65,7 +65,11 @@ Test Execution Benchmark across discovered official Apache Daffodil TDML test ca
 - **Failing**: 0 (0.0%)
 - **Schema Compilation Rejections**: 0
 - **Parse / Unparse / Infoset Verification Failures**: 0
-- **Strict-Property CI Regression Gate (`TDML_STRICT_PROPS=1`, `TDML_STRICT_MAX_FAILURES=199`)**: 4,404 passed (93.9%), 86 xfailed (1.8%), 199 failed (4.2%) — 149 schema compilation rejections (incl. `tunables.tdml::floatingYes` failing on missing `bitOrder` prior to `floating` validation), 2 expected errors not raised, 13 error-message diffs (incl. `AUD-B05` strict `MissingNode` backtracking), 35 uncategorized. Enforced without `continue-on-error` in `.github/workflows/ci.yml`.
+- **Strict-Property CI Regression Gate (`TDML_STRICT_PROPS=1`, `TDML_STRICT_MAX_FAILURES=199`)**: 4,404 passed (93.9%), 86 xfailed (1.8%), 199 failed (4.2%). Enforced without `continue-on-error` in `.github/workflows/ci.yml`.
+  - **149 Schema Compilation Rejections** (74.9%): Legacy upstream TDML schemas omitting mandatory GFD.240 §10 properties (`bitOrder`, `escapeCharacterPolicy`, `textNumberRounding`, or placing non-scoping `length` in `<dfdl:format>`).
+  - **2 Expected Errors Not Raised** (1.0%): `ockImplicit24`, `hasFlag1` (strict mode rejects earlier or diverges from upstream Compat expectation).
+  - **13 Error-Message Diffs** (6.5%): Strict-mode diagnostic precedence diffs, including `AUD-B05` strict `MissingNode` backtracking on `dfdl:assert`.
+  - **35 Uncategorized** (17.6%): Upstream negative tests (incl. `tunables.tdml::floatingYes` and `escapeScenarios.tdml` cases) where missing mandatory §10 properties (`bitOrder`, `escapeCharacterPolicy`) trigger `MissingRequiredProperty` SDE before reaching the test's secondary target error.
 - **`stringAsXml` Hardening (`AUD-B03`)**: Unified on Layer-0 `dfdl_xml::validate_well_formed_xml_document` (`xmlparser` removed from `dfdl-parser`), enforcing anti-XXE `<!DOCTYPE` rejection, single root, duplicate-attribute checks, prefix matching, and `max_nesting_depth`.
 
 **Fresh `cargo-llvm-cov` Coverage Baseline (2026-12-22, `scripts/coverage.sh`):**

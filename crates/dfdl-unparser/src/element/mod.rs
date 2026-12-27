@@ -35,6 +35,8 @@ extern crate alloc;
 
 // Binary simple-type unparsers (integers, floats, packed/BCD, calendars, hexBinary, strings).
 mod binary;
+// Complex element content unparsing (extracted from `lib.rs`, `AUD-F05`).
+mod complex;
 // Nilled-element unparsers and bounded raw-byte emission helpers.
 mod nil;
 // Text simple-type unparsers, padding, radix conversion, and encoding checks.

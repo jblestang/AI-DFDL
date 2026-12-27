@@ -192,6 +192,117 @@ pub(super) fn collect_member_elem_names(
 }
 
 impl<'a> ParserEngine<'a> {
+    /// Determines whether an accepted zero-bit speculative occurrence in an unordered or floating
+    /// sequence should be rolled back and suppressed (GFD.240 §14.3 / §14.4).
+    ///
+    /// Always suppresses when `treat_as_absent` is signaled or a non-nilled simple represented
+    /// element with `emptyElementParsePolicy="treatAsAbsent"` consumed 0 bits or produced a
+    /// zero-length empty `String`/`HexBinary`. Otherwise suppresses an undiscriminated 0-bit match
+    /// only once `cur_count >= min_occurs` and either separators are suppressible (non-nilled) or
+    /// `cur_count > 0` with no non-empty separator immediately ahead.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn should_suppress_zero_bit_occurrence(
+        &mut self,
+        member_term: &SemanticTerm,
+        builder: &InfosetBuilder,
+        cp: &crate::checkpoint::ParseCheckpoint,
+        treat_as_absent: bool,
+        discriminated: bool,
+        cur_count: usize,
+        min_occurs: usize,
+        sep_opt: Option<&str>,
+        sep_policy: SeparatorSuppressionPolicy,
+    ) -> bool {
+        let new_bit_pos = self.reader.position();
+        let pushed_elem = builder.checkpoint() != cp.builder_cp;
+        let last_is_nilled = pushed_elem
+            && builder
+                .last_child_element()
+                .is_some_and(|e| e.state.is_nil() || e.nil_attribute.is_some());
+        let is_simple_repr = member_term.simple_type().is_some()
+            && !member_term
+                .analysis
+                .local_effects
+                .contains(EffectFlags::HAS_INPUT_VALUE_CALC);
+        let empty_treat_as_absent = treat_as_absent
+            || (is_simple_repr
+                && !last_is_nilled
+                && member_term.framing.empty_element_parse_policy
+                    == EmptyElementParsePolicy::TreatAsAbsent
+                && (new_bit_pos == cp.reader_cp.bit_position
+                    || (pushed_elem
+                        && builder.last_child_element().is_some_and(|e| {
+                            e.location.is_none_or(|(_, len)| len == 0)
+                                && (matches!(
+                                    e.state,
+                                    dfdl_core::infoset::state::ElementState::Value(dfdl_core::infoset::DfdlValue::String(ref s)) if s.is_empty()
+                                ) || matches!(
+                                    e.state,
+                                    dfdl_core::infoset::state::ElementState::Value(dfdl_core::infoset::DfdlValue::HexBinary(ref b)) if b.is_empty()
+                                ))
+                        }))));
+        let has_next_sep = sep_opt.is_some_and(|sep| {
+            !Self::is_empty_only_delimiter(sep)
+                && self
+                    .peek_delimiter_match_length(sep)
+                    .is_some_and(|len| len > 0)
+        });
+        empty_treat_as_absent
+            || (!discriminated
+                && new_bit_pos == cp.reader_cp.bit_position
+                && cur_count >= min_occurs
+                && ((!last_is_nilled && sep_policy != SeparatorSuppressionPolicy::Never)
+                    || (cur_count > 0 && !has_next_sep)))
+    }
+
+    /// Speculatively probes an already-satisfied required scalar (`1..=1`) member inside an
+    /// isolated singleton PoU stack so a duplicate occurrence emits `UnorderedScalarMultiplicity`
+    /// instead of falling through to `Left Over Data` (GFD.240 §14.3 / §14.4).
+    pub(super) fn probe_duplicate_scalar_member(
+        &mut self,
+        member_term: &'a SemanticTerm,
+        builder: &mut InfosetBuilder,
+        ctx: UnorderedElemCtx<'_>,
+        initiated_content: bool,
+    ) -> DFDLResult<()> {
+        let cp = self.checkpoint_state(builder);
+        let saved_pou_stack = core::mem::replace(
+            &mut self.pou.stack,
+            alloc::vec![crate::PointOfUncertainty {
+                kind: crate::PouKind::Occurrence { initiated_content },
+                is_discriminated: false,
+            }],
+        );
+        let mut unused_taa = false;
+        let probe_res = self.parse_single_unordered_element_occurrence(
+            member_term,
+            builder,
+            ctx,
+            &mut unused_taa,
+        );
+        self.pou.stack = saved_pou_stack;
+        let consumed_bits = self
+            .reader
+            .position()
+            .0
+            .saturating_sub(cp.reader_cp.bit_position.0);
+        self.rollback_state(builder, &cp)?;
+        match probe_res {
+            Err(e) if e.is_fatal() => return Err(e),
+            Ok(_) if consumed_bits > 0 => {
+                return Err(DFDLError::parse(
+                    dfdl_core::ParseKind::UnorderedScalarMultiplicity,
+                    &alloc::format!(
+                        "Parse Error: Scalar Element Error: Multiple instances detected for scalar element '{}'",
+                        member_term.name.local_name
+                    ),
+                ));
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     /// Parses a single candidate element occurrence inside an unordered sequence, including any
     /// enclosing prefix, infix, or postfix sequence separator.
     ///
@@ -516,71 +627,19 @@ impl<'a> ParserEngine<'a> {
                         let discriminated = self.end_pou(pou);
                         match parse_res {
                             Ok(()) => {
-                                // Capture post-parse reader bit cursor (`BitPos`) to detect 0-bit
-                                // consumption relative to `cp.reader_cp.bit_position`.
-                                let new_reader_cp = self.reader.checkpoint();
-                                // Detect whether any infoset child was materialized in this attempt.
-                                let pushed_elem = builder.checkpoint() != cp.builder_cp;
-                                // Explicitly nilled elements (`is_nil()` or `nil_attribute`) are
-                                // never suppressed as absent empty strings.
-                                let last_is_nilled = pushed_elem
-                                    && builder.last_child_element().is_some_and(|e| {
-                                        e.state.is_nil() || e.nil_attribute.is_some()
-                                    });
-                                // Simple elements without `inputValueCalc` are subject to
-                                // `dfdl:emptyElementParsePolicy="treatAsAbsent"` when empty.
-                                let is_simple_repr = member_term.simple_type().is_some()
-                                    && !member_term
-                                        .analysis
-                                        .local_effects
-                                        .contains(EffectFlags::HAS_INPUT_VALUE_CALC);
-                                // Treat occurrence as absent if explicitly signaled or if a
-                                // non-nilled simple represented element with `TreatAsAbsent`
-                                // consumed 0 bits or produced a 0-length empty `String`/`HexBinary`.
-                                // Checking `location.len == 0` catches zero-length delimited/empty
-                                // representations even when framing alignment/cursor checks align.
-                                let empty_treat_as_absent = treat_as_absent
-                                    || (is_simple_repr
-                                        && !last_is_nilled
-                                        && member_term.framing.empty_element_parse_policy
-                                            == EmptyElementParsePolicy::TreatAsAbsent
-                                        && (new_reader_cp.bit_position == cp.reader_cp.bit_position
-                                            || (pushed_elem
-                                                && builder.last_child_element().is_some_and(|e| {
-                                                    e.location.is_none_or(|(_, len)| len == 0)
-                                                        && (matches!(
-                                                            e.state,
-                                                            dfdl_core::infoset::state::ElementState::Value(dfdl_core::infoset::DfdlValue::String(ref s)) if s.is_empty()
-                                                        ) || matches!(
-                                                            e.state,
-                                                            dfdl_core::infoset::state::ElementState::Value(dfdl_core::infoset::DfdlValue::HexBinary(ref b)) if b.is_empty()
-                                                        ))
-                                                }))));
-                                // Check whether a non-empty sequence separator lies immediately ahead;
-                                // used to avoid spinning infinitely on empty optional elements when
-                                // `sep_policy == Never` after at least one occurrence (`len > 0`
-                                // ensures `%ES;` does not count as a physical separator ahead).
-                                let has_next_sep = sep_opt.is_some_and(|sep| {
-                                    !Self::is_empty_only_delimiter(sep)
-                                        && self
-                                            .peek_delimiter_match_length(sep)
-                                            .is_some_and(|len| len > 0)
-                                });
-                                // Suppress and roll back empty/absent matches so the unordered loop
-                                // cannot spin forever on zero-width optional elements:
-                                // - Always roll back when `empty_treat_as_absent` holds.
-                                // - Otherwise, if undiscriminated, 0 bits were consumed, and
-                                //   `cur_count >= min_occurs`, suppress when either non-nilled with
-                                //   suppressible separators (`sep_policy != Never`) or when already
-                                //   past the first occurrence (`cur_count > 0`) with no separator ahead.
-                                if empty_treat_as_absent
-                                    || (!discriminated
-                                        && new_reader_cp.bit_position == cp.reader_cp.bit_position
-                                        && cur_count >= min_occurs
-                                        && ((!last_is_nilled
-                                            && sep_policy != SeparatorSuppressionPolicy::Never)
-                                            || (cur_count > 0 && !has_next_sep)))
-                                {
+                                // Suppress and roll back empty/absent matches using the shared
+                                // unordered/floating zero-bit suppression predicate (§14.3/§14.4).
+                                if self.should_suppress_zero_bit_occurrence(
+                                    member_term,
+                                    builder,
+                                    &cp,
+                                    treat_as_absent,
+                                    discriminated,
+                                    cur_count,
+                                    min_occurs,
+                                    sep_opt,
+                                    sep_policy,
+                                ) {
                                     self.rollback_state(builder, &cp)?;
                                     continue;
                                 }
@@ -853,21 +912,7 @@ impl<'a> ParserEngine<'a> {
                         && cur_count >= 1
                         && self.schema.term_has_representation(member_id)
                     {
-                        // Isolate the speculative probe with a fresh checkpoint and singleton PoU
-                        // stack so discriminators inside the probe cannot affect outer PoUs, then
-                        // always roll back regardless of whether the probe matched.
-                        let cp = self.checkpoint_state(builder);
-                        let saved_pou_stack = core::mem::replace(
-                            &mut self.pou.stack,
-                            alloc::vec![crate::PointOfUncertainty {
-                                kind: crate::PouKind::Occurrence { initiated_content },
-                                is_discriminated: false,
-                            }],
-                        );
-                        // Skip `unused_taa` because duplicate scalar probing only checks whether a
-                        // second physical occurrence (`consumed_bits > 0`) exists at the cursor.
-                        let mut unused_taa = false;
-                        let probe_res = self.parse_single_unordered_element_occurrence(
+                        self.probe_duplicate_scalar_member(
                             member_term,
                             builder,
                             UnorderedElemCtx {
@@ -879,33 +924,8 @@ impl<'a> ParserEngine<'a> {
                                 cur_count,
                                 parent_initiated_content: initiated_content,
                             },
-                            &mut unused_taa,
-                        );
-                        // Restore outer `pou_stack` before measuring bit consumption and rolling back.
-                        self.pou.stack = saved_pou_stack;
-                        // Compute exact bit delta from `cp` before `rollback_state` rewinds the cursor.
-                        let consumed_bits = self
-                            .reader
-                            .position()
-                            .0
-                            .saturating_sub(cp.reader_cp.bit_position.0);
-                        self.rollback_state(builder, &cp)?;
-                        // Propagate fatal errors (e.g., `ImplementationLimit` or runtime SDE)
-                        // rather than discarding them during speculative duplicate probing (`AUD-F08`).
-                        match probe_res {
-                            Err(e) if e.is_fatal() => return Err(e),
-                            // Require `consumed_bits > 0` so a zero-width match does not falsely trigger
-                            // a duplicate scalar error.
-                            Ok(_) if consumed_bits > 0 => {
-                                return Err(DFDLError::parse(dfdl_core::ParseKind::UnorderedScalarMultiplicity,
-                                    &alloc::format!(
-                                        "Parse Error: Scalar Element Error: Multiple instances detected for scalar element '{}'",
-                                        member_term.name.local_name
-                                    ),
-                                ));
-                            }
-                            _ => {}
-                        }
+                            initiated_content,
+                        )?;
                     }
                 }
             }

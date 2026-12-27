@@ -230,6 +230,7 @@ pub fn framing_plan_from_properties(props: &ResolvedProperties, is_choice: bool)
         document_final_terminator_can_be_missing: props.document_final_terminator_can_be_missing,
         truncate_specified_length_string: props.truncate_specified_length_string,
         is_hidden: props.is_hidden,
+        is_floating: props.is_floating(),
         parse_unparse_policy: props.parse_unparse_policy,
         has_dynamic_length: props.length_expr_str().is_some(),
         has_dynamic_byte_order: !props.byte_order_prop.is_constant(),

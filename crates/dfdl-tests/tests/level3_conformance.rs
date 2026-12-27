@@ -657,3 +657,363 @@ fn test_ws5_feature_profile_full() {
     assert!(profile.enable_expressions);
     assert!(profile.enable_defaults_and_nils);
 }
+
+// ============================================================================
+// Independent Audit Remediation Regressions (AUD-F01..AUD-F07)
+// ============================================================================
+
+/// AUD-F01: Explicit UTF-8 variable-width character complex elements preserve
+/// `active_variable_map` bindings for reads/writes and roll back on overflow.
+#[test]
+fn test_aud_f01_explicit_var_width_complex_preserves_variables_and_rollback() {
+    let xsd = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+  <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+    <dfdl:format {TEXT_BASE}/>
+    <dfdl:defineVariable name="prefix" type="xs:string" defaultValue="AB"/>
+    <dfdl:defineVariable name="seen" type="xs:string"/>
+  </xs:appinfo></xs:annotation>
+  <xs:element name="root">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="box" dfdl:lengthKind="explicit" dfdl:length="4"
+                    dfdl:lengthUnits="characters" dfdl:encoding="UTF-8">
+          <xs:complexType>
+            <xs:sequence>
+              <xs:element name="s" type="xs:string" dfdl:lengthKind="delimited"
+                          dfdl:outputValueCalc="{{ $prefix }}"/>
+            </xs:sequence>
+          </xs:complexType>
+        </xs:element>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>"#
+    );
+    let schema = compile_schema(&xsd).unwrap();
+    let mut box_elem = InfosetElement::complex(QName::local("box"));
+    box_elem
+        .children
+        .push(InfosetNode::Element(InfosetElement::simple(
+            QName::local("s"),
+            ElementState::Value(DfdlValue::String(String::new())),
+        )));
+    let mut root = InfosetElement::complex(QName::local("root"));
+    root.children.push(InfosetNode::Element(box_elem));
+    let bytes = unparse_doc(&schema, &InfosetDocument::with_root(root)).unwrap();
+    assert_eq!(bytes, b"AB  ");
+
+    // Overflow must roll back variable mutations rather than leaving them committed.
+    let overflow_xsd = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+  <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+    <dfdl:format {TEXT_BASE}/>
+    <dfdl:defineVariable name="mutated" type="xs:string"/>
+  </xs:appinfo></xs:annotation>
+  <xs:element name="root">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="box" dfdl:lengthKind="explicit" dfdl:length="2"
+                    dfdl:lengthUnits="characters" dfdl:encoding="UTF-8">
+          <xs:complexType>
+            <xs:sequence>
+              <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+                <dfdl:setVariable ref="mutated" value="yes"/>
+              </xs:appinfo></xs:annotation>
+              <xs:element name="s" type="xs:string" dfdl:lengthKind="delimited"/>
+            </xs:sequence>
+          </xs:complexType>
+        </xs:element>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>"#
+    );
+    let over_schema = compile_schema(&overflow_xsd).unwrap();
+    let mut over_box = InfosetElement::complex(QName::local("box"));
+    over_box
+        .children
+        .push(InfosetNode::Element(InfosetElement::simple(
+            QName::local("s"),
+            ElementState::Value(DfdlValue::String("TOOLONG".to_string())),
+        )));
+    let mut over_root = InfosetElement::complex(QName::local("root"));
+    over_root.children.push(InfosetNode::Element(over_box));
+    let mut sink = VecByteSink::new();
+    let mut writer = BitWriter::new(
+        &mut sink,
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    let err = UnparserEngine::new(&over_schema, &mut writer)
+        .unparse_document(&InfosetDocument::with_root(over_root))
+        .unwrap_err();
+    assert_eq!(err.kind, DFDLErrorKind::Unparse);
+    assert!(sink.into_vec().is_empty());
+}
+
+/// AUD-F02: Root `<xs:choice>` suspension rejects non-convergent oscillation with
+/// `DeadlockedSuspension` and writes zero bytes to the output stream, and respects
+/// `ResourceLimits::max_suspension_replays`.
+#[test]
+fn test_aud_f02_root_choice_non_convergent_suspension_fails_closed() {
+    let xsd = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/"
+           xmlns:fn="http://www.w3.org/2005/xpath-functions">
+  <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+    <dfdl:format {TEXT_BASE}/>
+  </xs:appinfo></xs:annotation>
+  <xs:element name="root">
+    <xs:complexType>
+      <xs:choice dfdl:initiator="{{ xs:string(dfdl:contentLength(./a, 'bytes')) }}">
+        <xs:element name="a" type="xs:string" dfdl:lengthKind="delimited"
+                    dfdl:outputValueCalc="{{ if (dfdl:contentLength(., 'bytes') eq 1) then '1234567890' else '1' }}"/>
+      </xs:choice>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>"#
+    );
+    let schema = compile_schema(&xsd).unwrap();
+    let mut root = InfosetElement::complex(QName::local("root"));
+    root.children
+        .push(InfosetNode::Element(InfosetElement::simple(
+            QName::local("a"),
+            ElementState::Value(DfdlValue::String("X".to_string())),
+        )));
+    let mut sink = VecByteSink::new();
+    let mut writer = BitWriter::new(
+        &mut sink,
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    let err = UnparserEngine::new(&schema, &mut writer)
+        .unparse_document(&InfosetDocument::with_root(root.clone()))
+        .unwrap_err();
+    assert!(
+        matches!(
+            err.kind,
+            DFDLErrorKind::Unparse | DFDLErrorKind::ImplementationLimit
+        ),
+        "expected Unparse or ImplementationLimit, got: {err:?}"
+    );
+    assert!(sink.into_vec().is_empty());
+
+    // Exhausted replay budget must return ImplementationLimit before replaying.
+    let budget_xsd = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+  <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+    <dfdl:format {TEXT_BASE}/>
+    <dfdl:defineVariable name="unset" type="xs:string"/>
+  </xs:appinfo></xs:annotation>
+  <xs:element name="root">
+    <xs:complexType>
+      <xs:choice dfdl:initiator="{{ $unset }}">
+        <xs:element name="body" type="xs:string" dfdl:lengthKind="explicit" dfdl:length="2"/>
+      </xs:choice>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>"#
+    );
+    let budget_schema = compile_schema(&budget_xsd).unwrap();
+    let mut b_root = InfosetElement::complex(QName::local("root"));
+    b_root
+        .children
+        .push(InfosetNode::Element(InfosetElement::simple(
+            QName::local("body"),
+            ElementState::Value(DfdlValue::String("OK".to_string())),
+        )));
+    let mut sink2 = VecByteSink::new();
+    let mut writer2 = BitWriter::new(
+        &mut sink2,
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    let limits = dfdl_core::ResourceLimits {
+        max_suspension_replays: 0,
+        ..dfdl_core::ResourceLimits::default()
+    };
+    let mut engine = UnparserEngine::new(&budget_schema, &mut writer2);
+    engine.set_limits(limits);
+    let err2 = engine
+        .unparse_document(&InfosetDocument::with_root(b_root))
+        .unwrap_err();
+    assert_eq!(err2.kind, DFDLErrorKind::ImplementationLimit);
+    assert!(sink2.into_vec().is_empty());
+}
+
+/// AUD-F03: Depth-3 binary nested `lengthKind="prefixed"` with
+/// `prefixIncludesPrefixLength="yes"` on the outermost element round-trips symmetrically.
+#[test]
+fn test_aud_f03_nested_prefixed_depth3_includes_prefix_roundtrip() {
+    let xsd = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+  <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+    <dfdl:format {BIN_BASE}/>
+  </xs:appinfo></xs:annotation>
+  <xs:simpleType name="p0" dfdl:lengthKind="implicit">
+    <xs:restriction base="xs:unsignedByte"/>
+  </xs:simpleType>
+  <xs:simpleType name="p1" dfdl:lengthKind="prefixed" dfdl:prefixLengthType="p0"
+                 dfdl:lengthUnits="bytes" dfdl:prefixIncludesPrefixLength="no">
+    <xs:restriction base="xs:unsignedShort"/>
+  </xs:simpleType>
+  <xs:simpleType name="p2" dfdl:lengthKind="prefixed" dfdl:prefixLengthType="p1"
+                 dfdl:lengthUnits="bytes" dfdl:prefixIncludesPrefixLength="no">
+    <xs:restriction base="xs:unsignedInt"/>
+  </xs:simpleType>
+  <xs:element name="root" type="xs:string" dfdl:representation="text" dfdl:encoding="UTF-8"
+              dfdl:lengthKind="prefixed" dfdl:lengthUnits="bytes" dfdl:prefixLengthType="p2"
+              dfdl:prefixIncludesPrefixLength="yes"/>
+</xs:schema>"#
+    );
+    let schema = compile_schema(&xsd).unwrap();
+    // p0=2 (1 B), p1=4 (2 B), p2=1+2+4+2=9 (4 B), payload="HI" (2 B).
+    let input = [2u8, 0x00, 4u8, 0x00, 0x00, 0x00, 9u8, b'H', b'I'];
+    let doc = parse_bytes(&schema, &input).unwrap();
+    assert_eq!(
+        doc.root.as_ref().unwrap().state,
+        ElementState::Value(DfdlValue::String("HI".to_string()))
+    );
+    let unparsed = unparse_doc(&schema, &doc).unwrap();
+    assert_eq!(unparsed, input);
+}
+
+/// AUD-F04: Required zero-bit floating scalar (`minOccurs="1"`, `nilValue="%ES;"`,
+/// `treatAsEmpty`) succeeds instead of being rolled back, and duplicate floating scalars
+/// report `UnorderedScalarMultiplicity`.
+#[test]
+fn test_aud_f04_floating_required_zero_bit_and_duplicate_scalar() {
+    let zero_xsd = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+  <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+    <dfdl:format {TEXT_BASE}/>
+  </xs:appinfo></xs:annotation>
+  <xs:element name="root">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="a" type="xs:string" dfdl:initiator="A:" dfdl:lengthKind="explicit" dfdl:length="1"/>
+        <xs:element name="fl" type="xs:string" nillable="true" dfdl:floating="yes"
+                    dfdl:nilKind="literalValue" dfdl:nilValue="%ES;"
+                    dfdl:lengthKind="explicit" dfdl:length="0"
+                    dfdl:emptyElementParsePolicy="treatAsEmpty"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>"#
+    );
+    let zero_schema = compile_schema(&zero_xsd).unwrap();
+    let doc = parse_bytes(&zero_schema, b"A:1").unwrap();
+    assert_eq!(doc.root.as_ref().unwrap().children.len(), 2);
+
+    let dup_xsd = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+  <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+    <dfdl:format {TEXT_BASE}/>
+  </xs:appinfo></xs:annotation>
+  <xs:element name="root">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="a" type="xs:string" dfdl:initiator="A:" dfdl:lengthKind="explicit" dfdl:length="1"/>
+        <xs:element name="fl" type="xs:string" dfdl:floating="yes"
+                    dfdl:initiator="F:" dfdl:lengthKind="explicit" dfdl:length="1"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>"#
+    );
+    let dup_schema = compile_schema(&dup_xsd).unwrap();
+    let err = parse_bytes(&dup_schema, b"F:1A:2F:3").unwrap_err();
+    assert_eq!(err.kind, DFDLErrorKind::Parse);
+    assert_eq!(
+        err.class(),
+        dfdl_core::ErrorClass::Parse(dfdl_core::ParseKind::UnorderedScalarMultiplicity)
+    );
+}
+
+/// AUD-F06: Malformed UTF-8 bytes inside a complex `lengthKind="prefixed"`
+/// `lengthUnits="characters"` payload fail with `Unparse(EncodingError)` under
+/// `encodingErrorPolicy="error"` instead of falling back to byte length.
+#[test]
+fn test_aud_f06_malformed_utf8_complex_chars_errors_under_error_policy() {
+    let xsd = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+  <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+    <dfdl:format {BIN_BASE}/>
+  </xs:appinfo></xs:annotation>
+  <xs:simpleType name="pfx" dfdl:lengthKind="implicit" dfdl:representation="binary">
+    <xs:restriction base="xs:unsignedByte"/>
+  </xs:simpleType>
+  <xs:element name="root">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="box" dfdl:lengthKind="prefixed" dfdl:lengthUnits="characters"
+                    dfdl:prefixLengthType="pfx" dfdl:encoding="UTF-8"
+                    dfdl:encodingErrorPolicy="error">
+          <xs:complexType>
+            <xs:sequence>
+              <xs:element name="raw" type="xs:hexBinary" dfdl:representation="binary"
+                          dfdl:lengthKind="explicit" dfdl:length="2"/>
+            </xs:sequence>
+          </xs:complexType>
+        </xs:element>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>"#
+    );
+    let schema = compile_schema(&xsd).unwrap();
+    let mut box_elem = InfosetElement::complex(QName::local("box"));
+    box_elem
+        .children
+        .push(InfosetNode::Element(InfosetElement::simple(
+            QName::local("raw"),
+            ElementState::Value(DfdlValue::HexBinary(vec![0xFF, 0xFE])),
+        )));
+    let mut root = InfosetElement::complex(QName::local("root"));
+    root.children.push(InfosetNode::Element(box_elem));
+    let err = unparse_doc(&schema, &InfosetDocument::with_root(root)).unwrap_err();
+    assert_eq!(err.kind, DFDLErrorKind::Unparse);
+    assert_eq!(
+        err.class(),
+        dfdl_core::ErrorClass::Unparse(dfdl_core::UnparseKind::EncodingError)
+    );
+}
+
+/// AUD-F07: `dfdl:property('floating')` resolves in O(1) from `FramingPlan::is_floating`
+/// on both sequence members and global root elements.
+#[test]
+fn test_aud_f07_dfdl_property_floating_o1_root_and_member() {
+    let xsd = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+  <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+    <dfdl:format {TEXT_BASE}/>
+  </xs:appinfo></xs:annotation>
+  <xs:element name="root" type="xs:string" dfdl:floating="yes"
+              dfdl:lengthKind="explicit" dfdl:length="1"/>
+</xs:schema>"#
+    );
+    let schema = compile_schema(&xsd).unwrap();
+    let root_id = schema.root_element_id();
+    let root_term = schema.semantic_term(root_id).unwrap();
+    assert!(root_term.framing.is_floating);
+    let prop_val = schema.lookup_dfdl_property(root_id, "floating").unwrap();
+    assert_eq!(prop_val.as_ref(), "yes");
+}

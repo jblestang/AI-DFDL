@@ -60,6 +60,7 @@ All runtime limits are enforced inclusively (`value <= limit` allowed; `limit + 
 | `dfdl:lengthPattern` lookahead | `1 MiB` buffer window (`ImplementationLimit` raised on truncated full-buffer match) | `crates/dfdl-parser/src/element/checks/length.rs` |
 | `stringAsXml` embedded XML validation | `max_depth = limits.max_nesting_depth`, DTD/XXE prohibited, duplicate attrs & prefix matching via `dfdl-xml` (`ImplementationLimit(LimitKind::XmlLimit)` on depth/size caps, `AUD-B03`) | `crates/dfdl-xml/src/reader.rs`, `crates/dfdl-parser/src/element/checks/xml_validate.rs` |
 | Nested `dfdl:lengthKind="prefixed"` chains | `MAX_PREFIX_LENGTH_NESTING_DEPTH = 8` plus cycle detection (`CircularReference` SDE); `MAX_PASSES = 10` unparser convergence cap | `crates/dfdl-schema/src/compiler/lower/element/type_resolution.rs`, `crates/dfdl-unparser/src/framing/prefix/loop_exec.rs` |
+| Recursive content-length measurement | `MAX_MEASURE_RECURSION_DEPTH = 16` (`ImplementationLimit(LimitKind::NestingDepth)` on self-referential `dfdl:contentLength` / `outputValueCalc` cycles) | `crates/dfdl-unparser/src/measure.rs` |
 | `dfdl-schema` compile-time graph caps | `MAX_COMPILE_SCHEMA_TERMS = 100_000`, `MAX_COMPILE_GRAPH_DEPTH = 256`, `MAX_COMPILE_FIXED_POINT_ITERS = 1_024`, `MAX_COMPILE_PROPERTY_BINDINGS = 16_384` | `crates/dfdl-types/src/limits.rs` |
 | `dfdl-jit` host record buffer | `MAX_JIT_RECORD_BYTES = 16 MiB`, `JitRecordLayout::validate()` fail-closed gate | `crates/dfdl-jit/src/layout.rs` |
 

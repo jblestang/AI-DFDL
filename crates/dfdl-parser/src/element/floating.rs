@@ -19,10 +19,8 @@ use alloc::vec::Vec;
 use super::super::{ParserEngine, ValidationMode};
 use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::infoset::InfosetBuilder;
-use dfdl_sir::semantic::{EffectFlags, SemanticTerm, SemanticTermKind, SequencePlan};
-use dfdl_sir::types::{
-    EmptyElementParsePolicy, OccursCountKind, SeparatorPosition, SeparatorSuppressionPolicy,
-};
+use dfdl_sir::semantic::{SemanticTerm, SemanticTermKind, SequencePlan};
+use dfdl_sir::types::{OccursCountKind, SeparatorPosition, SeparatorSuppressionPolicy};
 
 use super::unordered::{collect_member_elem_names, UnorderedElemCtx, UnorderedSeqSepOpts};
 use super::SeparatorParseContext;
@@ -216,6 +214,50 @@ impl<'a> ParserEngine<'a> {
             }
         }
 
+        // Probe already-satisfied required floating scalars (`1..=1`) so duplicate instances
+        // emit `UnorderedScalarMultiplicity` instead of `Left Over Data` (GFD.240 §14.4).
+        let all_floating_min_satisfied = floating_indices.iter().all(|&idx| {
+            let Some(member) = seq.members.get(idx) else {
+                return true;
+            };
+            self.schema
+                .semantic_term(member.member_id)
+                .is_none_or(|m_term| counts.get(idx).copied().unwrap_or(0) >= m_term.min_occurs())
+        });
+        if !self.reader.is_eof()
+            && !self.peek_any_in_scope_terminator()
+            && (!self.has_following_enclosing_sibling || !all_floating_min_satisfied)
+        {
+            for &idx in &floating_indices {
+                let Some(member) = seq.members.get(idx) else {
+                    continue;
+                };
+                let Some(member_term) = self.schema.semantic_term(member.member_id) else {
+                    continue;
+                };
+                let cur_count = counts.get(idx).copied().unwrap_or(0);
+                if member_term.min_occurs() == 1
+                    && member_term.max_occurs() == Some(1)
+                    && cur_count >= 1
+                {
+                    self.probe_duplicate_scalar_member(
+                        member_term,
+                        builder,
+                        UnorderedElemCtx {
+                            sep_opt,
+                            sep_pos,
+                            seq_alignment_kind: seq_term.framing.alignment_kind,
+                            seq_bit_order: seq_term.framing.bit_order,
+                            total_element_count,
+                            cur_count,
+                            parent_initiated_content: initiated_content,
+                        },
+                        initiated_content,
+                    )?;
+                }
+            }
+        }
+
         // Enforce `minOccurs`/`maxOccurs` on floating members (mirrors `parse_unordered_sequence`).
         for &idx in &floating_indices {
             let Some(member) = seq.members.get(idx) else {
@@ -357,38 +399,18 @@ impl<'a> ParserEngine<'a> {
                 let discriminated = self.end_pou(pou);
                 match parse_res {
                     Ok(()) => {
-                        let new_reader_cp = self.reader.checkpoint();
-                        let pushed_elem = builder.checkpoint() != cp.builder_cp;
-                        let last_is_nilled = pushed_elem
-                            && builder
-                                .last_child_element()
-                                .is_some_and(|e| e.state.is_nil() || e.nil_attribute.is_some());
-                        let is_simple_repr = member_term.simple_type().is_some()
-                            && !member_term
-                                .analysis
-                                .local_effects
-                                .contains(EffectFlags::HAS_INPUT_VALUE_CALC);
-                        let empty_treat_as_absent = treat_as_absent
-                            || (is_simple_repr
-                                && !last_is_nilled
-                                && member_term.framing.empty_element_parse_policy
-                                    == EmptyElementParsePolicy::TreatAsAbsent
-                                && new_reader_cp.bit_position == cp.reader_cp.bit_position);
-                        let has_next_sep = sep_opt.is_some_and(|sep| {
-                            !Self::is_empty_only_delimiter(sep)
-                                && self
-                                    .peek_delimiter_match_length(sep)
-                                    .is_some_and(|len| len > 0)
-                        });
-                        // Prevent infinite loops on undiscriminated zero-bit matches.
-                        if empty_treat_as_absent
-                            || (!discriminated
-                                && new_reader_cp.bit_position == cp.reader_cp.bit_position
-                                && (cur_count >= min_occurs
-                                    || (!last_is_nilled
-                                        && sep_policy != SeparatorSuppressionPolicy::Never)
-                                    || !has_next_sep))
-                        {
+                        // Reuse shared unordered/floating zero-bit suppression predicate (§14.4).
+                        if self.should_suppress_zero_bit_occurrence(
+                            member_term,
+                            builder,
+                            &cp,
+                            treat_as_absent,
+                            discriminated,
+                            cur_count,
+                            min_occurs,
+                            sep_opt,
+                            sep_policy,
+                        ) {
                             self.rollback_state(builder, &cp)?;
                             continue;
                         }

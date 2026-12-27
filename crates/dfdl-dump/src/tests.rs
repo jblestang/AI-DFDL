@@ -816,7 +816,7 @@ fn summarize_latencies_us(latencies: &mut [f64]) -> (f64, f64, f64, f64, f64, f6
 /// - [DFDL 1.0 §9](https://daffodil.apache.org/docs/dfdl/#_Toc62570103) (Parse Pipeline)
 /// - [DFDL 1.0 §14.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570192) (Hidden Group Stripping)
 #[test]
-#[ignore]
+#[ignore = "microbenchmark requiring optional external Link 16 fixtures; run with --ignored --release"]
 fn test_benchmark_decode_speed() {
     use std::time::Instant;
 
@@ -1128,7 +1128,7 @@ fn test_benchmark_decode_speed() {
 /// - [DFDL 1.0 §9](https://daffodil.apache.org/docs/dfdl/#_Toc62570103) (Parsing & Unparsing Model)
 /// - [DFDL 1.0 §18](https://daffodil.apache.org/docs/dfdl/#_Toc62570215) (Expression Evaluation)
 #[test]
-#[ignore]
+#[ignore = "microbenchmark; run with --ignored --release"]
 fn test_benchmark_pure_parse_unparse() {
     use dfdl_core::io::bitstream::BitWriter;
     use dfdl_core::io::sink::VecByteSink;

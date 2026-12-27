@@ -645,70 +645,37 @@ impl<'a> UnparserEngine<'a> {
             units_from_bits(bits)
         };
         let raw_val = if include_prefix_len {
-            if let Some(ref nested_desc) = desc.nested {
-                // Nested prefix case: solve fixed-point across nested header + outer prefix width.
-                let nested_enc = nested_desc.encoding.as_ref().unwrap_or(eff_enc);
-                let nested_bits = nested_desc.prefix_bits_for_encoding(nested_enc);
-                // Minimum 1-bit guard avoids division-by-zero on synthetic encodings.
-                let cb = eff_enc
-                    .char_bits()
-                    .unwrap_or_else(|| dfdl_core::encoding::encoding_char_width_bits(eff_enc))
-                    .max(1);
+            if desc.nested.is_some() {
+                // Nested prefix case: recursively sum all inner header levels plus outer prefix
+                // width (GFD.240 §12.3.4, `AUD-F03`).
                 let mut total_val = val_len;
-                // Up to 4 iterations suffice for nested decimal prefix digit-count stabilization.
-                // Measure outer prefix length and iterate until `total_val == val_len + self_units`.
-                for _ in 0..4 {
-                    let (outer_bits, total_chars) = if is_text {
-                        // Measure outer text prefix width for the current candidate `total_val`.
-                        let outer_txt =
-                            Self::format_prefix_text(total_val as u64, desc, self.schema, term);
-                        let (ob, oc) = if eff_enc.char_bits().is_some() {
-                            let c = outer_txt.chars().count();
-                            let raw_bits = c.saturating_mul(cb);
-                            // Byte-length sub-byte outer prefixes pad to a full byte boundary.
-                            let ob = if desc.length_units == dfdl_sir::types::LengthUnits::Bytes {
-                                raw_bits.div_ceil(8).saturating_mul(8)
-                            } else {
-                                raw_bits
-                            };
-                            (ob, c)
-                        } else {
-                            // Byte-aligned charset: encode text to determine exact byte * 8 bit width.
-                            (
-                                dfdl_core::encoding::try_encode_text_string(&outer_txt, eff_enc)?
-                                    .len()
-                                    .saturating_mul(8),
-                                outer_txt.chars().count(),
-                            )
-                        };
-                        // When both nested and outer prefixes share `parent_enc`, sum exact char counts.
-                        let n_chars = if nested_desc.is_text()
-                            && *nested_enc == *parent_enc
-                            && *eff_enc == *parent_enc
-                        {
-                            Some(
-                                nested_bits
-                                    .checked_div(parent_cb.max(1))
-                                    .unwrap_or(0)
-                                    .saturating_add(oc),
-                            )
-                        } else {
-                            None
-                        };
-                        (ob, n_chars)
-                    } else {
-                        // Binary outer prefix has constant bit width `prefix_bits`.
-                        (prefix_bits, None)
-                    };
-                    // Sum nested inner header bits + outer prefix bits, then convert to `parent_units`.
-                    let total_outer_bits = nested_bits.saturating_add(outer_bits);
+                let mut converged = false;
+                for _ in 0..8 {
+                    let (total_outer_bits, total_chars) = self
+                        .measure_nested_prefix_total_wire_len(
+                            total_val as u64,
+                            desc,
+                            term,
+                            parent_enc,
+                            eff_enc,
+                            prefix_bits,
+                        )?;
                     let self_units = units_from_wire(total_outer_bits, total_chars)?;
                     let next_total = val_len.saturating_add(self_units);
-                    // Stop as soon as adding the computed prefix width yields the same total.
                     if next_total == total_val {
+                        converged = true;
                         break;
                     }
                     total_val = next_total;
+                }
+                if !converged {
+                    return Err(DFDLError::unparse(
+                        dfdl_core::UnparseKind::General,
+                        &alloc::format!(
+                            "Unparse Error: Non-convergent prefixIncludesPrefixLength='yes' length for prefixLengthType '{}'",
+                            desc.name
+                        ),
+                    ));
                 }
                 total_val as u64
             } else if is_text {
@@ -786,6 +753,92 @@ impl<'a> UnparserEngine<'a> {
         }
         // All bounds and self-inclusion fixed points satisfied.
         Ok(raw_val)
+    }
+
+    /// Recursively measures total wire bit width and (when encodings uniformly match `parent_enc`)
+    /// total character count across `desc` and all nested `desc.nested` levels (GFD.240 §12.3.4,
+    /// `AUD-F03`).
+    fn measure_nested_prefix_total_wire_len(
+        &self,
+        raw_val: u64,
+        desc: &dfdl_sir::semantic::PrefixLengthDescriptor,
+        term: &SemanticTerm,
+        parent_enc: &dfdl_core::encoding::EncodingKind,
+        eff_enc: &dfdl_core::encoding::EncodingKind,
+        prefix_bits: usize,
+    ) -> DFDLResult<(usize, Option<usize>)> {
+        let is_text = desc.is_text();
+        let cb = eff_enc
+            .char_bits()
+            .unwrap_or_else(|| dfdl_core::encoding::encoding_char_width_bits(eff_enc))
+            .max(1);
+        let (own_bits, own_chars) = if is_text {
+            let outer_txt = Self::format_prefix_text(raw_val, desc, self.schema, term);
+            if eff_enc.char_bits().is_some() {
+                let c = outer_txt.chars().count();
+                let raw_bits = c.saturating_mul(cb);
+                let ob = if desc.length_units == dfdl_sir::types::LengthUnits::Bytes {
+                    raw_bits.div_ceil(8).saturating_mul(8)
+                } else {
+                    raw_bits
+                };
+                (ob, Some(c))
+            } else {
+                let encoded = dfdl_core::encoding::try_encode_text_string(&outer_txt, eff_enc)?;
+                (
+                    encoded.len().saturating_mul(8),
+                    Some(outer_txt.chars().count()),
+                )
+            }
+        } else {
+            (prefix_bits, None)
+        };
+
+        let Some(ref inner_desc) = desc.nested else {
+            let matched_chars = if is_text && *eff_enc == *parent_enc {
+                own_chars
+            } else {
+                None
+            };
+            return Ok((own_bits, matched_chars));
+        };
+
+        let inner_val = match desc.length_units {
+            dfdl_sir::types::LengthUnits::Bits => own_bits,
+            dfdl_sir::types::LengthUnits::Bytes => own_bits.div_ceil(8),
+            dfdl_sir::types::LengthUnits::Characters => {
+                own_chars.unwrap_or_else(|| own_bits.checked_div(cb).unwrap_or(0))
+            }
+        };
+        let inner_enc = inner_desc.encoding.as_ref().unwrap_or(eff_enc);
+        let inner_prefix_bits = inner_desc.prefix_bits_for_encoding(inner_enc);
+        let inner_raw_val = self.resolve_prefix_raw_value_and_bounds(
+            inner_val,
+            inner_desc,
+            term,
+            &PrefixBoundsCtx {
+                include_prefix_len: desc.prefix_includes_prefix_length,
+                parent_units: desc.length_units,
+                parent_enc: eff_enc,
+                eff_enc: inner_enc,
+                prefix_bits: inner_prefix_bits,
+            },
+        )?;
+        let (inner_bits, inner_chars) = self.measure_nested_prefix_total_wire_len(
+            inner_raw_val,
+            inner_desc,
+            term,
+            parent_enc,
+            inner_enc,
+            inner_prefix_bits,
+        )?;
+        let total_bits = inner_bits.saturating_add(own_bits);
+        let total_chars = if is_text && *eff_enc == *parent_enc {
+            inner_chars.zip(own_chars).map(|(a, b)| a.saturating_add(b))
+        } else {
+            None
+        };
+        Ok((total_bits, total_chars))
     }
 
     /// Emits a nested `prefixLengthType` header when `desc.nested` is `Some`.

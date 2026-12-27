@@ -2925,11 +2925,11 @@ impl<'a> UnparserEngine<'a> {
         init_bo: dfdl_core::io::traits::BitOrder,
         src_bit_order: dfdl_core::io::traits::BitOrder,
         term: &SemanticTerm,
-    ) -> usize {
+    ) -> DFDLResult<usize> {
         if payload_bits == 0 {
-            return 0;
+            return Ok(0);
         }
-        match term.framing.length_units {
+        let count = match term.framing.length_units {
             LengthUnits::Bits => payload_bits,
             LengthUnits::Bytes => payload_bits.div_ceil(8),
             LengthUnits::Characters => {
@@ -2939,7 +2939,7 @@ impl<'a> UnparserEngine<'a> {
                 } else {
                     let whole_bytes = payload_bits / 8;
                     if whole_bytes == 0 {
-                        return 0;
+                        return Ok(0);
                     }
                     // Extract strictly the unpadded whole payload bytes so synthetic leading
                     // sub-writer offset bits or trailing flushed EOF bits are never decoded.
@@ -2973,15 +2973,35 @@ impl<'a> UnparserEngine<'a> {
                                 alloc::borrow::Cow::Borrowed(payload_bytes)
                             }
                         };
-                    // Count characters according to encoding width semantics.
+                    // Count characters according to encoding width semantics, rejecting malformed
+                    // sequences under `encodingErrorPolicy="error"` (`AUD-F06`).
                     let eff_enc = self.eff_encoding_ref(term);
                     if eff_enc.is_utf16() {
                         if term.framing.utf16_width == Utf16Width::Variable {
-                            // Variable UTF-16 counts Unicode scalar values (surrogate pairs = 1 char).
-                            dfdl_core::encoding::decode_text_bytes(&aligned, eff_enc).map_or_else(
-                                |_| aligned.len().checked_div(2).unwrap_or(0),
-                                |s| s.chars().count(),
-                            )
+                            if term.framing.encoding_error_policy_error
+                                && dfdl_core::encoding::has_malformed_input(&aligned, *eff_enc)
+                            {
+                                return Err(DFDLError::unparse(
+                                    dfdl_core::UnparseKind::EncodingError,
+                                    &alloc::format!(
+                                        "Unparse Error: Malformed character data under encodingErrorPolicy='error' for encoding {}",
+                                        eff_enc
+                                    ),
+                                ));
+                            }
+                            match dfdl_core::encoding::decode_text_bytes(&aligned, eff_enc) {
+                                Ok(s) => s.chars().count(),
+                                Err(_) if term.framing.encoding_error_policy_error => {
+                                    return Err(DFDLError::unparse(
+                                        dfdl_core::UnparseKind::EncodingError,
+                                        &alloc::format!(
+                                            "Unparse Error: Malformed character data under encodingErrorPolicy='error' for encoding {}",
+                                            eff_enc
+                                        ),
+                                    ));
+                                }
+                                Err(_) => aligned.len().checked_div(2).unwrap_or(0),
+                            }
                         } else {
                             // Fixed UTF-16 counts 16-bit code units.
                             aligned.len().checked_div(2).unwrap_or(0)
@@ -2990,18 +3010,36 @@ impl<'a> UnparserEngine<'a> {
                         // UTF-32 always uses 4 bytes per character.
                         aligned.len().checked_div(4).unwrap_or(0)
                     } else {
-                        dfdl_core::encoding::decode_text_bytes(&aligned, eff_enc).map_or_else(
-                            |_| {
-                                // Fallback to UTF-8 scalar count or byte length if decoding failed.
-                                core::str::from_utf8(&aligned)
-                                    .map_or(aligned.len(), |s| s.chars().count())
-                            },
-                            |s| s.chars().count(),
-                        )
+                        if term.framing.encoding_error_policy_error
+                            && dfdl_core::encoding::has_malformed_input(&aligned, *eff_enc)
+                        {
+                            return Err(DFDLError::unparse(
+                                dfdl_core::UnparseKind::EncodingError,
+                                &alloc::format!(
+                                    "Unparse Error: Malformed character data under encodingErrorPolicy='error' for encoding {}",
+                                    eff_enc
+                                ),
+                            ));
+                        }
+                        match dfdl_core::encoding::decode_text_bytes(&aligned, eff_enc) {
+                            Ok(s) => s.chars().count(),
+                            Err(_) if term.framing.encoding_error_policy_error => {
+                                return Err(DFDLError::unparse(
+                                    dfdl_core::UnparseKind::EncodingError,
+                                    &alloc::format!(
+                                        "Unparse Error: Malformed character data under encodingErrorPolicy='error' for encoding {}",
+                                        eff_enc
+                                    ),
+                                ));
+                            }
+                            Err(_) => core::str::from_utf8(&aligned)
+                                .map_or(aligned.len(), |s| s.chars().count()),
+                        }
                     }
                 }
             }
-        }
+        };
+        Ok(count)
     }
 
     /// Unparses a non-array element occurrence (or root element) with `occurs_index = None`.
@@ -4072,304 +4110,6 @@ impl<'a> UnparserEngine<'a> {
         // Record facet/`fixed` validation diagnostics (if active) and serialize the physical payload.
         self.validate_unparse_facets_and_fixed(term, val, &elem.name, false)?;
         self.unparse_simple_value_for_term(term, val, st_opt)
-    }
-
-    /// Serializes a complex element's model-group content, handling `lengthKind="prefixed"` and
-    /// explicit-length overflow/fillByte padding.
-    ///
-    /// - For `LengthKind::Prefixed`: uses `unparse_with_prefix_length_exact` (with static bit-width
-    ///   hint when available from `TermAnalysis`) and asserts all `elem.children` were consumed.
-    /// - For `LengthKind::Explicit` / `Pattern`: temporarily isolates `active_delimiters`,
-    ///   resets `child_cursor = 0` for `elem`'s children, verifies no trailing unconsumed
-    ///   children remain, and for `Explicit` checks `consumed_bits <= target_bits` while padding
-    ///   any deficit with `fillByte` before right framing.
-    ///
-    /// # Arguments
-    ///
-    /// * `term` - Complex element `SemanticTerm`.
-    /// * `child_id` - `NodeId` of the complex type's root model group (`Sequence` or `Choice`).
-    /// * `elem` - Complex `InfosetElement` owning the child elements to unparse.
-    ///
-    /// # Errors
-    ///
-    /// Returns `DFDLErrorKind::Unparse` if unexpected trailing child elements remain in `elem`
-    /// or if serialized content exceeds `dfdl:length` under `lengthKind="explicit"`.
-    ///
-    /// # Normative References
-    ///
-    /// - [DFDL 1.0 §12.3.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570154) (`dfdl:lengthKind="prefixed"`)
-    /// - [DFDL 1.0 §12.3.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570157) (`dfdl:lengthKind="explicit"` for complex elements)
-    fn unparse_complex_element_content(
-        &mut self,
-        term: &SemanticTerm,
-        child_id: NodeId,
-        elem: &InfosetElement,
-    ) -> DFDLResult<()> {
-        // Enforce symmetric complex-element nesting depth cap matching `ParserEngine`.
-        let next_depth = self.current_nesting_depth.saturating_add(1);
-        if !self.limits.check_nesting(next_depth) {
-            return Err(DFDLError::limit_static(
-                dfdl_core::LimitKind::NestingDepth,
-                "Unparser nesting depth limit exceeded",
-            ));
-        }
-        self.current_nesting_depth = next_depth;
-        // Run content unparsing in a closure so `current_nesting_depth` always unwinds.
-        let inner_res = self.unparse_complex_element_content_inner(term, child_id, elem);
-        self.current_nesting_depth = self.current_nesting_depth.saturating_sub(1);
-        inner_res
-    }
-
-    /// Inner body of `unparse_complex_element_content` run under the nesting-depth guard.
-    fn unparse_complex_element_content_inner(
-        &mut self,
-        term: &SemanticTerm,
-        child_id: NodeId,
-        elem: &InfosetElement,
-    ) -> DFDLResult<()> {
-        let eff_len_kind = self.eff_length_kind(term);
-        let eff_enc_for_len = *self.eff_encoding_ref(term);
-        let is_var_width_chars = term.framing.length_units == LengthUnits::Characters
-            && (eff_enc_for_len.is_variable_width()
-                || (eff_enc_for_len.is_utf16()
-                    && term.framing.utf16_width == Utf16Width::Variable));
-        if eff_len_kind == LengthKind::Prefixed {
-            // Use compile-time exact bit width only when constant and not variable-width chars.
-            let exact_bits = if is_var_width_chars {
-                None
-            } else {
-                self.schema
-                    .term_analysis(term.id)
-                    .and_then(dfdl_sir::semantic::TermAnalysis::constant_content_and_value_bits)
-            };
-            let is_eff_text = term.framing.length_units == LengthUnits::Characters;
-            return self.unparse_with_prefix_length_exact(term, is_eff_text, exact_bits, |sub| {
-                // Save and reset `child_cursor` and `active_delimiters` so direct-emit fast path
-                // behaves identically to `fork_scratch` and non-prefixed complex unparsing (`AUD-C03`).
-                let prev_cursor = sub.child_cursor;
-                let prev_delims = core::mem::take(&mut sub.active_delimiters);
-                sub.child_cursor = 0;
-                // Serialize the complex type's model group into the prefix-length sub-writer (or direct writer).
-                let body_res = (|| {
-                    sub.unparse_term(child_id, elem)?;
-                    // Verify the model group consumed every child present on `elem`.
-                    if let Some(unconsumed) = elem.children.get(sub.child_cursor) {
-                        let unconsumed_name = match unconsumed {
-                            InfosetNode::Element(e) => e.name.clark_notation(),
-                        };
-                        let elem_name = elem.name.clark_notation();
-                        let msg = alloc::format!(
-                            "Unparse Error: expected element end for '{}', but received element start '{}'",
-                            elem_name, unconsumed_name
-                        );
-                        return Err(DFDLError::unparse(dfdl_core::UnparseKind::MissingInfosetElement, &msg));
-                    }
-                    Ok(())
-                })();
-                sub.child_cursor = prev_cursor;
-                sub.active_delimiters = prev_delims;
-                body_res
-            });
-        } else if eff_len_kind == LengthKind::Explicit && is_var_width_chars {
-            // Per GFD.240 §12.3.3 / §12.3.7.3: unparse variable-width character-counted complex
-            // content into a scratch buffer to count Unicode scalar values before padding/splicing.
-            let target_chars_opt = self.resolve_explicit_length(term)?;
-            let content_start_bit = self.writer.position().0;
-            let init_bo = self.writer.bit_order();
-            let eff_bo = self.eff_byte_order(term);
-            let sink = VecByteSink::new();
-            let mut sub_writer = dfdl_core::io::bitstream::BitWriter::with_bit_offset(
-                sink,
-                init_bo,
-                eff_bo,
-                content_start_bit,
-            );
-            let mut sub = self.fork_scratch(&mut sub_writer);
-            sub.child_cursor = 0;
-            sub.active_delimiters.clear();
-            let term_res = sub.unparse_term(child_id, elem);
-            let inner_cursor = sub.child_cursor;
-            let sub_vmap = sub.active_variable_map.take();
-            let sub_ovc = core::mem::take(&mut sub.ovc_values).into_map();
-            let sub_bits = core::mem::take(&mut sub.unparsed_start_bits);
-            let sub_val_errs = core::mem::take(&mut sub.diagnostics.errors);
-            let sub_val_dropped = sub.diagnostics.errors_dropped;
-            let sub_warns = core::mem::take(&mut sub.diagnostics.warnings);
-            let sub_cache = core::mem::take(&mut *sub.content_length_cache.borrow_mut());
-            drop(sub);
-            term_res?;
-            if let Some(unconsumed) = elem.children.get(inner_cursor) {
-                let unconsumed_name = match unconsumed {
-                    InfosetNode::Element(e) => e.name.clark_notation(),
-                };
-                let elem_name = elem.name.clark_notation();
-                let msg = alloc::format!(
-                    "Unparse Error: expected element end for '{}', but received element start '{}'",
-                    elem_name,
-                    unconsumed_name
-                );
-                return Err(DFDLError::unparse(
-                    dfdl_core::UnparseKind::MissingInfosetElement,
-                    &msg,
-                ));
-            }
-            let payload_bits = sub_writer.position().0.saturating_sub(content_start_bit);
-            let end_bo = sub_writer.bit_order();
-            if payload_bits > 0 {
-                sub_writer.flush()?;
-            }
-            let payload_bytes = sub_writer.into_sink().into_vec();
-            let emitted_chars = self.count_payload_length_units(
-                &payload_bytes,
-                payload_bits,
-                content_start_bit % 8,
-                init_bo,
-                end_bo,
-                term,
-            );
-            if let Some(target_chars) = target_chars_opt {
-                if emitted_chars > target_chars {
-                    let msg = alloc::format!(
-                        "Unparse Error: Complex element '{}' content length ({} characters) exceeds explicit length ({} characters)",
-                        elem.name.local_name, emitted_chars, target_chars
-                    );
-                    return Err(DFDLError::unparse(
-                        dfdl_core::UnparseKind::ValueOutOfRange,
-                        &msg,
-                    ));
-                }
-            }
-            // Commit scratch side effects and splice emitted payload bits.
-            if sub_vmap.is_some() {
-                self.active_variable_map = sub_vmap;
-            }
-            for (k, v) in sub_ovc {
-                self.ovc_values.insert(k, v);
-            }
-            if self.schema.needs_unparsed_start_bits() {
-                for (k, v) in sub_bits {
-                    self.unparsed_start_bits.insert(k, v);
-                }
-            }
-            for err in sub_val_errs {
-                self.diagnostics.push_error(err);
-            }
-            self.diagnostics.errors_dropped = self
-                .diagnostics
-                .errors_dropped
-                .saturating_add(sub_val_dropped);
-            self.diagnostics.warnings.extend(sub_warns);
-            *self.content_length_cache.borrow_mut() = sub_cache;
-            if payload_bits > 0 {
-                suspensions::write_bit_chunk(
-                    self.writer,
-                    &payload_bytes,
-                    payload_bits,
-                    content_start_bit % 8,
-                    init_bo,
-                    end_bo,
-                )?;
-            }
-            if let Some(target_chars) = target_chars_opt {
-                if emitted_chars < target_chars {
-                    self.ensure_bit_order(term.framing.bit_order)?;
-                    let unit_bits = if eff_enc_for_len.is_utf16() { 16 } else { 8 };
-                    let pad_bits = target_chars
-                        .saturating_sub(emitted_chars)
-                        .saturating_mul(unit_bits);
-                    let fill = self.eff_fill_byte_value(term)?;
-                    write_fill_padding(self.writer, fill, pad_bits)?;
-                }
-            }
-        } else {
-            // Per GFD.240 §12.3.7.3:
-            // When unparsing a complex element with dfdl:lengthKind 'explicit':
-            // - The content of the complex element is unparsed.
-            // - If content length > explicit length, it is an Unparse Error.
-            // - If content length < explicit length, the remaining bits are
-            //   filled with fillByte before any right framing (terminator/trailingSkip).
-            let explicit_bits = if eff_len_kind == LengthKind::Explicit {
-                if let Some(l) = self.resolve_explicit_length(term)? {
-                    // Convert resolved `dfdl:length` into bits according to `dfdl:lengthUnits`.
-                    let bits = match term.framing.length_units {
-                        LengthUnits::Bits => l,
-                        LengthUnits::Bytes => l.saturating_mul(8),
-                        LengthUnits::Characters => {
-                            // Variable-width character encodings on explicit complex elements were rejected in `prepare_element_framing_and_delims`.
-                            let eff_enc = self.eff_encoding_ref(term);
-                            l.saturating_mul(dfdl_core::encoding::encoding_char_width_bits(eff_enc))
-                        }
-                    };
-                    Some(bits)
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
-
-            let content_start_bit = self.writer.position().0;
-            // Bounded complex lengths (`Explicit`, `Pattern`) hide enclosing delimiters from children.
-            let saved_bounded_delims =
-                if matches!(eff_len_kind, LengthKind::Explicit | LengthKind::Pattern) {
-                    Some(core::mem::take(&mut self.active_delimiters))
-                } else {
-                    None
-                };
-            // Save parent `child_cursor` and reset to 0 for traversing `elem.children`.
-            let prev_cursor = self.child_cursor;
-            self.child_cursor = 0;
-            let term_res = self.unparse_term(child_id, elem);
-            let inner_cursor = self.child_cursor;
-            // Restore parent cursor and outer delimiters before propagating any inner error.
-            self.child_cursor = prev_cursor;
-            if let Some(d) = saved_bounded_delims {
-                self.active_delimiters = d;
-            }
-            term_res?;
-            // Reject extra infoset children not matched by the complex type's model group.
-            if let Some(unconsumed) = elem.children.get(inner_cursor) {
-                let unconsumed_name = match unconsumed {
-                    InfosetNode::Element(e) => e.name.clark_notation(),
-                };
-                let elem_name = elem.name.clark_notation();
-                let msg = alloc::format!(
-                    "Unparse Error: expected element end for '{}', but received element start '{}'",
-                    elem_name,
-                    unconsumed_name
-                );
-                return Err(DFDLError::unparse(
-                    dfdl_core::UnparseKind::MissingInfosetElement,
-                    &msg,
-                ));
-            }
-
-            // Enforce explicit bit target: fail on overflow, pad deficit with `fillByte`.
-            if let Some(target_bits) = explicit_bits {
-                let current_bit = self.writer.position().0;
-                let consumed_bits = current_bit.saturating_sub(content_start_bit);
-                if consumed_bits > target_bits {
-                    let msg = alloc::format!(
-                        "Unparse Error: Complex element '{}' content length ({} bits) exceeds explicit length ({} bits)",
-                        elem.name.local_name,
-                        consumed_bits,
-                        target_bits
-                    );
-                    return Err(DFDLError::unparse(
-                        dfdl_core::UnparseKind::ValueOutOfRange,
-                        &msg,
-                    ));
-                }
-                if consumed_bits < target_bits {
-                    // Ensure writer bitOrder matches complex element before writing trailing `fillByte` bits.
-                    self.ensure_bit_order(term.framing.bit_order)?;
-                    let pad_bits = target_bits.saturating_sub(consumed_bits);
-                    let fill = self.eff_fill_byte_value(term)?;
-                    write_fill_padding(self.writer, fill, pad_bits)?;
-                }
-            }
-        }
-        Ok(())
     }
 
     /// Emits Mandatory Text Alignment (MTA) fill bits before a non-empty delimiter per DFDL §12.1.2.

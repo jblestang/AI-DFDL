@@ -100,12 +100,13 @@ pub enum ConformanceLevel {
     Full,
 }
 
-/// Feature profile configuration for the DFDL engine.
+/// Feature profile metadata describing a DFDL conformance tier.
 ///
-/// Expresses explicit feature flags and conformance tier enabled for schema
-/// compilation, validation, and runtime parsing/unparsing. Keeping individual
-/// boolean toggles alongside `level` allows fine-grained capability gating
-/// when optional DFDL 1.0 features are staged incrementally.
+/// This is an immutable, compile-time capability-descriptor struct (it is **not**
+/// consulted as an active runtime feature gate by `SchemaCompiler`, `ParserEngine`,
+/// or `UnparserEngine`; individual runtime policies are configured on those types).
+/// Keeping boolean capability fields alongside `level` lets downstream tooling and
+/// diagnostics inspect the targeted DFDL 1.0 profile without runtime allocation.
 ///
 /// # Normative References
 ///

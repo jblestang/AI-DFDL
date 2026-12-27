@@ -228,14 +228,7 @@ impl<'a> UnparserEngine<'a> {
                 }
                 Ok(()) => {
                     let sub_cursor = sub.child_cursor;
-                    let sub_vmap = sub.active_variable_map.take();
-                    let sub_ovc = core::mem::take(&mut sub.ovc_values).into_map();
-                    let sub_bits = core::mem::take(&mut sub.unparsed_start_bits);
-                    let sub_val_errs = core::mem::take(&mut sub.diagnostics.errors);
-                    let sub_val_dropped = sub.diagnostics.errors_dropped;
-                    let sub_warns = core::mem::take(&mut sub.diagnostics.warnings);
-                    let sub_cache = core::mem::take(&mut *sub.content_length_cache.borrow_mut());
-                    drop(sub);
+                    let outcome = Self::harvest_scratch(sub);
 
                     let emitted_bits = sub_writer.position().0.saturating_sub(choice_start_bit);
                     let end_bo = sub_writer.bit_order();
@@ -243,26 +236,26 @@ impl<'a> UnparserEngine<'a> {
                         sub_writer.flush()?;
                     }
                     let emitted_bytes = sub_writer.into_sink().into_vec();
-                    let state_changed = sub_ovc != carry_ovc
-                        || (self.schema.needs_unparsed_start_bits() && sub_bits != carry_bits);
+                    let state_changed = outcome.ovc != carry_ovc
+                        || (self.schema.needs_unparsed_start_bits()
+                            && outcome.start_bits != carry_bits);
                     let converged = prev_pass_sig
                         .as_ref()
                         .is_some_and(|(pb, bytes)| *pb == emitted_bits && *bytes == emitted_bytes)
                         && !state_changed;
 
-                    carry_vmap = sub_vmap
+                    carry_vmap = outcome
+                        .vmap
                         .as_ref()
                         .map(dfdl_core::expr::variables::VariableMap::clone_without_undo_log);
-                    carry_ovc = sub_ovc.clone();
+                    carry_ovc = outcome.ovc.clone();
                     if self.schema.needs_unparsed_start_bits() {
-                        carry_bits = sub_bits.clone();
+                        carry_bits = outcome.start_bits.clone();
                     }
 
-                    // Commit once converged, or on the final replay pass after a clean result.
-                    if converged
-                        || (!initiator_failed && !state_changed)
-                        || pass.saturating_add(1) == max_passes
-                    {
+                    // Commit strictly upon convergence or clean single-pass resolution; never commit
+                    // unconverged output on the final iteration (`AUD-F02`).
+                    if converged || (!initiator_failed && !state_changed) {
                         if emitted_bits > 0 {
                             suspensions::write_bit_chunk(
                                 self.writer,
@@ -274,22 +267,7 @@ impl<'a> UnparserEngine<'a> {
                             )?;
                         }
                         self.child_cursor = sub_cursor;
-                        if sub_vmap.is_some() {
-                            self.active_variable_map = sub_vmap;
-                        }
-                        self.ovc_values.replace_map(sub_ovc);
-                        if self.schema.needs_unparsed_start_bits() {
-                            self.unparsed_start_bits = sub_bits;
-                        }
-                        for err in sub_val_errs {
-                            self.diagnostics.push_error(err);
-                        }
-                        self.diagnostics.errors_dropped = self
-                            .diagnostics
-                            .errors_dropped
-                            .saturating_add(sub_val_dropped);
-                        self.diagnostics.warnings.extend(sub_warns);
-                        *self.content_length_cache.borrow_mut() = sub_cache;
+                        self.commit_scratch(outcome);
                         return Ok(());
                     }
                     prev_pass_sig = Some((emitted_bits, emitted_bytes));
@@ -299,7 +277,7 @@ impl<'a> UnparserEngine<'a> {
 
         Err(last_err.unwrap_or_else(|| {
             DFDLError::unparse_static(
-                dfdl_core::UnparseKind::General,
+                dfdl_core::UnparseKind::DeadlockedSuspension,
                 "Unparse Error: Root choice suspension failed to converge",
             )
         }))
