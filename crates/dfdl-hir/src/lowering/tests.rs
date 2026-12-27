@@ -6915,7 +6915,17 @@ fn test_sir_escape_scheme_nil_plan_pools_and_framing_padding() {
     assert_eq!(np.nil_value_delimiter_policy, NilValueDelimiterPolicy::Both);
     // `%ES;` leads `"%ES; NIL"`, setting `first_nil_alt_matches_empty` for empty-nil unparsing.
     assert!(np.first_nil_alt_matches_empty);
-    assert_eq!(np.nil_value.as_deref(), Some("%ES; NIL"));
+    assert!(np.expect_initiator && np.expect_terminator);
+    match &np.spec {
+        dfdl_sir::semantic::CompiledNilSpec::LiteralValue(alts) => {
+            assert_eq!(alts.len(), 2);
+            assert_eq!(alts[0].token.as_ref(), "%ES;");
+            assert!(alts[0].is_es);
+            assert_eq!(alts[1].token.as_ref(), "NIL");
+            assert_eq!(alts[1].decoded_text.as_deref(), Some("NIL"));
+        }
+        other => panic!("expected CompiledNilSpec::LiteralValue, got {:?}", other),
+    }
 
     // Verify interned sequence separator `","` matches raw static delimiter lookup.
     // Confirms separator string was interned into the static delimiter pool without retaining HIR props.

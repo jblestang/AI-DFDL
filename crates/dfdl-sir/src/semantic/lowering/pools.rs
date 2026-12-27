@@ -944,4 +944,54 @@ impl SemanticSchema {
         // Install synthetic capability flags cleanly.
         self.capabilities = caps;
     }
+
+    /// Test-only helper mutating `nil_plans` for negative invariant verification (`SIR-GATE-06`).
+    #[cfg(any(test, feature = "test-helpers"))]
+    #[doc(hidden)]
+    pub fn mutate_nil_plans_for_test<F: FnOnce(&mut Vec<NilPlan>)>(&mut self, f: F) {
+        f(&mut self.nil_plans);
+    }
+
+    /// Test-only helper mutating `calendars` for negative invariant verification (`SIR-GATE-06`).
+    #[cfg(any(test, feature = "test-helpers"))]
+    #[doc(hidden)]
+    pub fn mutate_calendars_for_test<
+        F: FnOnce(&mut Vec<crate::semantic::calendar::CalendarPlan>),
+    >(
+        &mut self,
+        f: F,
+    ) {
+        f(&mut self.calendars);
+    }
+
+    /// Test-only helper mutating `static_delims` for negative invariant verification (`SIR-GATE-06`).
+    #[cfg(any(test, feature = "test-helpers"))]
+    #[doc(hidden)]
+    pub fn mutate_static_delims_for_test<
+        F: FnOnce(&mut Vec<crate::semantic::framing::CompiledStaticDelimiter>),
+    >(
+        &mut self,
+        f: F,
+    ) {
+        f(&mut self.static_delims);
+    }
+
+    /// Test-only helper mutating `extended_framing` for negative invariant verification (`SIR-GATE-06`).
+    #[cfg(any(test, feature = "test-helpers"))]
+    #[doc(hidden)]
+    pub fn mutate_extended_framing_for_test<
+        F: FnOnce(&mut Vec<crate::semantic::format::ExtendedFramingPlan>),
+    >(
+        &mut self,
+        f: F,
+    ) {
+        f(&mut self.extended_framing);
+    }
+
+    /// Test-only helper mutating `terms` for negative invariant verification (`SIR-GATE-06`).
+    #[cfg(any(test, feature = "test-helpers"))]
+    #[doc(hidden)]
+    pub fn mutate_terms_for_test<F: FnOnce(&mut Vec<Option<SemanticTerm>>)>(&mut self, f: F) {
+        f(&mut self.terms);
+    }
 }

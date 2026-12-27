@@ -113,18 +113,20 @@ pub use choice::{
 };
 pub use codec::PhysicalCodecPlan;
 pub use expr_plan::{
-    BoundExprOp, CompiledExprEntry, DependencyDirection, ExprDependencies, ExprId, ExprOrigin,
-    PathDependencyKind, ResolvedPathRef, RuntimeValue, StaticExprType, SuspensionPlan,
-    SuspensionPlanId, TermExprPlan, TermExprPlanId, VarSlot,
+    BoundExprOp, CompiledExprEntry, DeferredExprError, DependencyDirection, ExprDependencies,
+    ExprId, ExprOrigin, PathDependencyKind, ResolvedPathRef, RuntimeValue, StaticExprType,
+    SuspensionPlan, SuspensionPlanId, TermExprPlan, TermExprPlanId, VarSlot,
 };
 pub use format::{
     BinaryFormatPlan, BinaryFormatPlanId, ExtendedFramingId, ExtendedFramingPlan,
-    PropertyIntrospectionId, PropertyIntrospectionPlan, TextFormatPlan, TextFormatPlanId,
+    PropertyIntrospectionId, PropertyIntrospectionPlan, StopValueAlt, StopValuePlan,
+    TextFormatPlan, TextFormatPlanId,
 };
 pub use framing::{
     collect_enclosing_group_chain, text_boolean_requires_equal_length_from_framing,
-    CompiledStaticDelimiter, ContentBoundary, DelimiterKind, EncodingId, EscapeSchemeId,
-    FramingPlan, NilPlan, NilPlanId, StaticDelimId,
+    CompiledNilSpec, CompiledStaticDelimiter, ContentBoundary, DelimiterKind, EncodingId,
+    EscapeSchemeId, FillByteSpec, FramingPlan, NilLiteralAlt, NilLiteralCharSpec, NilLogicalAlt,
+    NilPlan, NilPlanId, StaticDelimId,
 };
 pub use group_ref::ResolvedGroupRef;
 pub use lowering::{

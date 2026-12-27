@@ -1590,6 +1590,7 @@ fn eval_expr_fn_call<'a>(
 /// - [DFDL 1.0 §6.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570071) (Property Syntax)
 /// - [DFDL 1.0 §18.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570216) (Expression Delimiters)
 /// - [DFDL 1.0 §18.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570220) (DFDL Expressions in Properties)
+/// Note: Standalone utility API not invoked by compiled SIR runtime engines (`SIR-01`).
 #[doc(hidden)]
 pub fn try_eval_prop_str_with_ctx(
     raw: &str,
@@ -1695,6 +1696,8 @@ pub use dfdl_core::expr::fn_signatures::resolve_var_qname_in_scope;
 pub use dfdl_core::expr::{ast, parser, variables};
 
 /// Evaluates a DFDL property string or returns the unescaped literal verbatim.
+///
+/// Standalone utility API for callers outside compiled SIR runtime engines (`SIR-01`).
 pub fn eval_property_or_literal(text: &str, ctx: &mut ExprContext) -> alloc::string::String {
     use dfdl_core::expr::{parse_expr, PropertySyntax};
     match PropertySyntax::parse(text) {

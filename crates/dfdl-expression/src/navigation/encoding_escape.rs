@@ -229,47 +229,30 @@ pub fn eval_escape_char_property<'a>(
         };
         return Ok(String::from(lit));
     }
-    // Look up precompiled AST first on the scheme, then on the referencing term's `ExprPlan`.
+    // Look up precompiled AST first on the scheme, then on the referencing term's `ExprPlan`
+    // (propagating any deferred lowering-time SDE without calling `parse_expr()`, `SIR-01`).
     let esc_origin = dfdl_sir::semantic::ExprOrigin::EscapeScheme(key);
-    let ast_opt = precompiled_ast.or_else(|| {
-        sch.zip(term_id)
-            .and_then(|(s, t)| s.term_expr_ast(t, esc_origin))
-    });
-    let evaluated: String = if let Some(ast) = ast_opt {
-        let prev_ns = ctx.in_scope_namespaces;
-        if let Some((s, t)) = sch.zip(term_id) {
-            let ns = s.term_origin_namespaces(t, esc_origin);
-            if !ns.is_empty() {
-                ctx.in_scope_namespaces = ns;
-            }
-        }
-        let res = eval_expr(ast, ctx);
-        ctx.in_scope_namespaces = prev_ns;
-        let val = res?;
-        alloc::format!("{}", val)
-    } else {
-        let Some(inner) = dfdl_core::expr::PropertySyntax::parse_expression_body(raw)? else {
-            return Ok(String::from(raw));
-        };
-        let ast = dfdl_core::expr::parser::parse_expr(inner).map_err(|e| {
-            if e.kind == dfdl_types::error::DFDLErrorKind::SchemaDefinition
-                || e.is_suspension_retryable()
-            {
-                e
-            } else {
-                dfdl_types::error::DFDLError::sde(
-                    dfdl_types::SdeKind::ExpressionSyntax,
-                    &alloc::format!(
-                        "Schema Definition Error: Invalid expression in property '{}': {}",
-                        raw,
-                        e
-                    ),
-                )
-            }
-        })?;
-        let val = eval_expr(&ast, ctx)?;
-        alloc::format!("{}", val)
+    let term_entry = match sch.zip(term_id) {
+        Some((s, t)) => s.resolve_term_expr(t, esc_origin)?,
+        None => None,
     };
+    let ast_opt = precompiled_ast.or_else(|| term_entry.and_then(|e| e.ast.as_ref()));
+    let Some(ast) = ast_opt else {
+        return Err(dfdl_types::error::DFDLError::internal_invariant_static(
+            "Internal SIR invariant error: missing precompiled escape-scheme expression AST",
+        ));
+    };
+    let prev_ns = ctx.in_scope_namespaces;
+    if let Some((s, t)) = sch.zip(term_id) {
+        let ns = s.term_origin_namespaces(t, esc_origin);
+        if !ns.is_empty() {
+            ctx.in_scope_namespaces = ns;
+        }
+    }
+    let res = eval_expr(ast, ctx);
+    ctx.in_scope_namespaces = prev_ns;
+    let val = res?;
+    let evaluated: String = alloc::format!("{}", val);
     // Validate and decode any DFDL character entities produced by the evaluated expression.
     dfdl_core::properties::entities::validate_dfdl_property_entities_evaluated(key, &evaluated)?;
     let decoded = dfdl_core::properties::decode_dfdl_character_entities(&evaluated);
@@ -626,27 +609,4 @@ pub(super) fn eval_sir_dynamic_str(
     }
     // Fall back to the static property string only when no dynamic AST / ctx exists.
     Ok(fallback.map(String::from))
-}
-
-/// Returns `true` when `term` carries an `xs:positiveInteger` style `minExclusive="0"` facet.
-///
-/// Passed to `coerce_and_validate_ivc_value_with_positive` so zero is rejected when
-/// coercing nil logical values or element values constrained strictly above zero.
-///
-/// # Arguments
-///
-/// - `term`: Semantic term whose validation facets are inspected.
-///
-/// # Returns
-///
-/// `true` if `term` has validation constraints with `minExclusive == Some("0")`.
-///
-/// # Normative References
-///
-/// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/) (`xs:positiveInteger` / `minExclusive`)
-#[inline]
-pub(super) fn is_term_positive_int(term: &dfdl_sir::semantic::SemanticTerm) -> bool {
-    term.validation()
-        .and_then(|v| v.constraints.as_deref())
-        .is_some_and(|c| c.min_exclusive() == Some("0"))
 }

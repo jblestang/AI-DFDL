@@ -257,13 +257,11 @@ pub(crate) fn normalize_infoset_path(
                         "Implementation Limit: expression evaluation depth limit exceeded",
                     ));
                 }
-                // Use pre-parsed predicate AST when cached on the step; otherwise parse on demand.
-                let parsed_fallback;
-                let ast = if let Some(cached) = step.predicate_ast.as_deref() {
-                    cached
-                } else {
-                    parsed_fallback = dfdl_core::expr::parse_expr(pred_str)?;
-                    &parsed_fallback
+                // Dynamic path predicates must always carry a precompiled `predicate_ast` (`SIR-01`).
+                let Some(ast) = step.predicate_ast.as_deref() else {
+                    return Err(DFDLError::internal_invariant_static(
+                        "Internal SIR invariant error: uncompiled PathStep predicate_expr without predicate_ast",
+                    ));
                 };
                 // XPath predicate context stays anchored at `ctx.current_path`, not `norm`.
                 let mut sub_ctx = ctx.derive_for_path(ctx.current_path);

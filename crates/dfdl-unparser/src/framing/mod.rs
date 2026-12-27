@@ -322,27 +322,7 @@ pub(crate) fn write_fill_padding<BS: ByteSink + ?Sized>(
 /// Separates character data that must be encoded using the term's effective `dfdl:encoding`
 pub use dfdl_kernel::shared::delimiters::{decode_unparse_delimiter_pieces, UnparseDelimPiece};
 
-/// Returns `true` when delimiter alternative `alt` contains an unescaped `%#rXX;` raw-byte entity.
-///
-/// Performs a quick substring guard on `"%#r"` before invoking `decode_unparse_delimiter_pieces`,
-/// ensuring escaped sequences like `%%#r0A;` return `false`.
-///
-/// # Arguments
-/// - `alt`: Single delimiter alternative string.
-///
-/// # Returns
-/// `true` if at least one `UnparseDelimPiece::RawByte` token is present.
-#[inline]
-pub(super) fn delimiter_has_raw_byte_entity(alt: &str) -> bool {
-    // Fast rejection when the `%#r` prefix cannot appear anywhere in `alt`.
-    if !alt.contains("%#r") {
-        return false;
-    }
-    // Parse entities properly so escaped `%%#rXX;` does not falsely report a raw byte.
-    decode_unparse_delimiter_pieces(alt, "\n")
-        .into_iter()
-        .any(|p| matches!(p, UnparseDelimPiece::RawByte(_)))
-}
+pub(super) use dfdl_sir::common::delimiter_has_raw_byte_entity;
 
 /// Decodes DFDL character entities in a delimiter string into a flat `Cow<'a, str>` for unparsing.
 ///

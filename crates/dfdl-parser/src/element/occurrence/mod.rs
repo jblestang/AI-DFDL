@@ -194,7 +194,11 @@ impl<'a> ParserEngine<'a> {
     ) -> DFDLResult<Option<String>> {
         // Dynamic delimiter expressions are keyed by `ExprOrigin::DynamicProperty(prop_name)` in SIR.
         let origin = dfdl_sir::semantic::ExprOrigin::DynamicProperty(prop_name);
-        if let Some(ast) = self.schema.term_expr_ast(term.id, origin) {
+        if let Some(ast) = self
+            .schema
+            .resolve_term_expr(term.id, origin)?
+            .and_then(|e| e.ast.as_ref())
+        {
             // Bind the exact XML namespace prefix table captured at schema compile time for this origin.
             let ns = self.schema.term_origin_namespaces(term.id, origin);
             let evaluated = self.evaluate_ast_at(ast, builder, elem_name, Some(ns))?;

@@ -1361,7 +1361,7 @@ impl<'a> TextNumberEvalCtx<'a> {
             DfdlSimpleType::NonNegativeInteger => "xs:nonNegativeInteger",
             DfdlSimpleType::Integer => {
                 let facets = self.term.facets();
-                if facets.is_some_and(|f| f.min_exclusive.as_deref() == Some("0")) {
+                if self.term.is_positive_integer() {
                     "xs:positiveInteger"
                 } else if facets.is_some_and(|f| f.max_inclusive.as_deref() == Some("0")) {
                     "xs:nonPositiveInteger"
@@ -2036,6 +2036,7 @@ impl<'a> ParserEngine<'a> {
             CalendarPatternRef {
                 pattern_opt: eval_cal_pat.as_deref(),
                 compiled_pattern_opt: cal.and_then(|c| c.compiled_pattern.as_ref()),
+                pattern_error_opt: cal.and_then(|c| c.pattern_error.as_deref()),
             },
             Some(cal_pad_str),
             simple_type,

@@ -3,7 +3,7 @@
 use alloc::borrow::Cow;
 use alloc::vec::Vec;
 
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::DFDLResult;
 use dfdl_sir::semantic::{
     separator_obligation, DelimiterKind, OccurrenceReprState, SemanticTerm, SeparatorContext,
 };
@@ -84,99 +84,22 @@ impl<'a> UnparserEngine<'a> {
                 Ok((sep.map(Cow::Borrowed), true))
             }
             DelimiterKind::Dynamic => {
-                // Prefer precompiled SIR AST when available to avoid re-parsing expression text.
-                if let Some(sir_ast) = self.schema.term_expr_ast(
+                // Resolve precompiled SIR AST or surface deferred lowering-time SDE (`SIR-01`).
+                match self.schema.resolve_term_expr(
                     ctx.term.id,
                     dfdl_sir::semantic::ExprOrigin::DynamicProperty("separator"),
-                ) {
-                    return self.eval_dynamic_separator_ast(ctx, sir_ast, start_m_idx);
-                }
-                // Fallback when no SIR AST exists: inspect raw `sep_opt` as expression vs. literal.
-                match ctx.sep_opt {
-                    Some(raw_sep) => match dfdl_core::expr::PropertySyntax::parse(raw_sep) {
-                        dfdl_core::expr::PropertySyntax::Expression(inner) => {
-                            // Preserve existing SDEs and retryable suspension errors; wrap generic
-                            // parser errors as SchemaDefinition diagnostics with raw property text.
-                            let ast = dfdl_core::expr::parse_expr(inner).map_err(|e| {
-                                if e.kind == DFDLErrorKind::SchemaDefinition
-                                    || e.is_suspension_retryable()
-                                {
-                                    e
-                                } else {
-                                    DFDLError::sde(dfdl_core::SdeKind::ExpressionSyntax,
-                                        &alloc::format!(
-                                            "Schema Definition Error: Invalid separator expression '{}': {}",
-                                            raw_sep, e
-                                        ),
-                                    )
-                                }
-                            })?;
-                            self.eval_dynamic_separator_ast(ctx, &ast, start_m_idx)
-                        }
-                        dfdl_core::expr::PropertySyntax::Literal(lit) => {
-                            // Escaped literal `{{...}}` or plain text: treat empty string as None.
-                            Ok((Some(Cow::Borrowed(lit)).filter(|s| !s.is_empty()), true))
-                        }
-                        dfdl_core::expr::PropertySyntax::UnterminatedExpression(unterminated) => {
-                            // Unclosed `{` in `dfdl:separator` is always a Schema Definition Error.
-                            Err(dfdl_core::expr::PropertySyntax::unterminated_error(
-                                unterminated,
-                            ))
-                        }
-                    },
-                    // No raw separator text recorded despite Dynamic kind: treat as unseparated.
-                    None => Ok((None, false)),
-                }
-            }
-            DelimiterKind::None => match ctx.sep_opt {
-                // Even when `framing.separator` is `None`, callers may supply an override `sep_opt`
-                // (e.g., via test harnesses or synthetic sequence wrappers).
-                Some(raw_sep) => {
-                    // Check SIR AST first in case dynamic property metadata was attached separately.
-                    if let Some(sir_ast) = self.schema.term_expr_ast(
-                        ctx.term.id,
-                        dfdl_sir::semantic::ExprOrigin::DynamicProperty("separator"),
-                    ) {
-                        self.eval_dynamic_separator_ast(ctx, sir_ast, start_m_idx)
-                    } else {
-                        // Parse override separator string for `{ ... }` expression vs literal text.
-                        match dfdl_core::expr::PropertySyntax::parse(raw_sep) {
-                            dfdl_core::expr::PropertySyntax::Expression(inner) => {
-                                // Normalize expression parse failures into SchemaDefinition errors.
-                                let ast = dfdl_core::expr::parse_expr(inner).map_err(|e| {
-                                    if e.kind == DFDLErrorKind::SchemaDefinition
-                                        || e.is_suspension_retryable()
-                                    {
-                                        e
-                                    } else {
-                                        DFDLError::sde(dfdl_core::SdeKind::ExpressionSyntax,
-                                            &alloc::format!(
-                                                "Schema Definition Error: Invalid separator expression '{}': {}",
-                                                raw_sep, e
-                                            ),
-                                        )
-                                    }
-                                })?;
-                                self.eval_dynamic_separator_ast(ctx, &ast, start_m_idx)
-                            }
-                            dfdl_core::expr::PropertySyntax::Literal(lit) => {
-                                // Empty literal collapses to `None` so no separator overhead is paid.
-                                Ok((Some(Cow::Borrowed(lit)).filter(|s| !s.is_empty()), true))
-                            }
-                            dfdl_core::expr::PropertySyntax::UnterminatedExpression(
-                                unterminated,
-                            ) => {
-                                // Propagate unterminated-expression SDE diagnostics verbatim.
-                                Err(dfdl_core::expr::PropertySyntax::unterminated_error(
-                                    unterminated,
-                                ))
-                            }
+                )? {
+                    Some(entry) => {
+                        if let Some(ref sir_ast) = entry.ast {
+                            self.eval_dynamic_separator_ast(ctx, sir_ast, start_m_idx)
+                        } else {
+                            Ok((None, true))
                         }
                     }
+                    None => Ok((None, true)),
                 }
-                // Neither framing nor caller supplied a separator: remain unseparated.
-                None => Ok((None, false)),
-            },
+            }
+            DelimiterKind::None => Ok((None, false)),
         }
     }
 
@@ -256,11 +179,10 @@ impl<'a> UnparserEngine<'a> {
                 Ok((opt, true))
             }
             // If an OVC forward reference is not yet ready and at least one member remains, leave
-            // `sep_is_evaluated = false` so the separator write site captures the suspension.
-            Err(e) if is_suspendable_ovc_error(&e) && start_m_idx < ctx.seq.members.len() => Ok((
-                ctx.sep_opt.filter(|s| !s.is_empty()).map(Cow::Borrowed),
-                false,
-            )),
+            // `sep_is_evaluated = false` with `Some("")` so the separator write site captures the suspension.
+            Err(e) if is_suspendable_ovc_error(&e) && start_m_idx < ctx.seq.members.len() => {
+                Ok((Some(Cow::Borrowed("")), false))
+            }
             Err(e) => Err(e),
         }
     }
@@ -696,7 +618,14 @@ impl<'a> UnparserEngine<'a> {
         let prev_arr = self.in_array_context;
         self.current_occurs_index = seq_args.seq_occurs_index;
         self.in_array_context = seq_args.seq_in_array_context;
-        let res = self.write_delimiter_with_mta(sep, seq_args.term, seq_args.sep_is_evaluated);
+        let res = if !seq_args.sep_is_evaluated
+            && seq_args.term.framing.separator == DelimiterKind::Dynamic
+        {
+            // Deferred dynamic separator: emit directly from SIR without placeholder raw text (`SIR-04`).
+            self.emit_term_delimiter(seq_args.term, "separator", DelimiterKind::Dynamic)
+        } else {
+            self.write_delimiter_with_mta(sep, seq_args.term, seq_args.sep_is_evaluated)
+        };
         // Always restore the member's `occursIndex` scope before returning.
         self.current_occurs_index = prev_idx;
         self.in_array_context = prev_arr;

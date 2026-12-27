@@ -567,17 +567,6 @@ pub(crate) fn write_bit_chunk(
 impl<'a> UnparserEngine<'a> {
     /// Builds an unparser `ExprContext` with the full current infoset path materialized.
     ///
-    /// Convenience wrapper around `try_make_expr_context_opt(true)` for callers whose
-    /// expressions may reference `.` or relative axes.
-    ///
-    /// # Errors
-    ///
-    /// Propagates any error encountered while materializing `current_path`.
-    #[inline]
-    pub(crate) fn try_make_expr_context(&mut self) -> DFDLResult<dfdl_expression::ExprContext<'_>> {
-        self.try_make_expr_context_opt(true)
-    }
-
     /// Builds an unparser `ExprContext`, optionally materializing the full infoset path.
     ///
     /// Lazily clones `schema.variable_map()` into `active_variable_map` when runtime

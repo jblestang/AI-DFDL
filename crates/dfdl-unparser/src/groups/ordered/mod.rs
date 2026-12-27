@@ -605,7 +605,10 @@ impl<'a> UnparserEngine<'a> {
             // escape-scheme and delimiter-scanning awareness inside nested text elements.
             self.push_term_active_delimiters("separator", term.framing.separator, term, true)?;
             self.push_term_active_delimiters("terminator", term.framing.terminator, term, true)?;
-            // Extract raw static or dynamic separator text (empty strings collapse to `None`).
+            // Extract static separator text without consulting `term_property_introspection` (`SIR-04`).
+            // Dynamic separators use `Some("")` while `sep_is_evaluated` is `false`;
+            // `resolve_sequence_separator_for_unparse` and `write_sequence_separator` resolve
+            // `ExprOrigin::DynamicProperty("separator")` directly from SIR.
             let sep_opt = match term.framing.separator {
                 // Static separator: borrow directly from `StaticDelimiter` table if non-empty.
                 DelimiterKind::Static(sd_id) => self
@@ -613,12 +616,9 @@ impl<'a> UnparserEngine<'a> {
                     .static_delim(sd_id)
                     .map(|sd| sd.raw.as_ref())
                     .filter(|s| !s.is_empty()),
-                // Dynamic separator: pass raw expression text for deferred evaluation inside members.
-                DelimiterKind::Dynamic => self
-                    .schema
-                    .term_property_introspection(term.id)
-                    .and_then(|pi| pi.separator_dyn_raw.as_deref())
-                    .filter(|s| !s.is_empty()),
+                // Dynamic separator: non-`None` sentinel; `resolve_sequence_separator_for_unparse`
+                // evaluates `ExprOrigin::DynamicProperty("separator")` directly from SIR.
+                DelimiterKind::Dynamic => Some(""),
                 // Unseparated sequence.
                 DelimiterKind::None => None,
             };

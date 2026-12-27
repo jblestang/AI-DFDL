@@ -567,21 +567,20 @@ impl<'a> ParserEngine<'a> {
             };
             return Ok((!allow_empty || !lit.is_empty()).then(|| String::from(lit)));
         }
-        // Resolve term-scoped namespaces and look up any precompiled expression AST.
-        // Prefer term-level ASTs over scheme-level ASTs so element-specific prefix bindings win.
+        // Resolve term-scoped namespaces and precompiled expression entry (or deferred SDE, `SIR-01`).
         let origin = dfdl_sir::semantic::ExprOrigin::EscapeScheme(key);
         let ns = self.schema.term_origin_namespaces(term.id, origin);
-        let precompiled = self.schema.term_expr_ast(term.id, origin).or(match key {
+        let entry_opt = self.schema.resolve_term_expr(term.id, origin)?;
+        let Some(ast) = entry_opt.and_then(|e| e.ast.as_ref()).or(match key {
             "escapeCharacter" => scheme.escape_character_ast.as_deref(),
             "escapeEscapeCharacter" => scheme.escape_escape_character_ast.as_deref(),
             _ => None,
-        });
-        // Evaluate the expression using the precompiled AST when present, else parse/eval inline.
-        let evaluated = if let Some(ast) = precompiled {
-            self.evaluate_ast_at(ast, builder, elem_name, Some(ns))?
-        } else {
-            self.evaluate_property_str_at_with_namespaces(raw, builder, elem_name, Some(ns))?
+        }) else {
+            return Err(DFDLError::internal_invariant_static(
+                "Internal SIR invariant error: missing precompiled escape-scheme expression AST",
+            ));
         };
+        let evaluated = self.evaluate_ast_at(ast, builder, elem_name, Some(ns))?;
         // Validate DFDL entity syntax produced by the expression and decode character entities
         // (e.g., `%SP;`, `%NL;`, `%#x0A;`) before checking character count.
         dfdl_core::properties::entities::validate_dfdl_property_entities_evaluated(

@@ -484,7 +484,6 @@ pub fn try_lower_with_context(
     // Capability accumulators updated as each term's framing and overrides are finalized.
     let mut has_hidden_groups = false;
     let mut has_dynamic_bo_enc_or_unsignaled_utf = false;
-    let mut has_length_fn_fallback_raw = false;
     // Slot 0 of `namespace_envs` (`NamespaceEnvId::EMPTY`) is always the empty binding slice `&[]`.
     let mut namespace_envs: Vec<Vec<(alloc::string::String, alloc::string::String)>> =
         alloc::vec![Vec::new()];
@@ -619,23 +618,8 @@ pub fn try_lower_with_context(
             term.properties.separator_str(),
         )?;
 
-        // Intern cold extended framing and scan raw IVC/OVC fallbacks for length functions.
-        let ext_framing_plan = format::extended_framing_plan_from_props(&term.properties);
-        if let Some(ref ef) = ext_framing_plan {
-            // Unparsed IVC/OVC fallback strings must still trigger `HAS_LENGTH_FN_EXPRS`
-            // conservatively if they mention `valueLength` or `contentLength`.
-            if ef
-                .ivc_fallback_raw
-                .as_deref()
-                .is_some_and(|s| s.contains("valueLength") || s.contains("contentLength"))
-                || ef
-                    .ovc_fallback_raw
-                    .as_deref()
-                    .is_some_and(|s| s.contains("valueLength") || s.contains("contentLength"))
-            {
-                has_length_fn_fallback_raw = true;
-            }
-        }
+        // Intern cold extended framing (`lengthPattern`, `prefixLengthType`, `layer`, `StopValuePlan`).
+        let ext_framing_plan = format::extended_framing_plan_from_term(term);
         framing.extended_framing_id = match ext_framing_plan {
             Some(plan) => Some(intern_u16_pool(
                 &mut extended_framing,
@@ -876,13 +860,12 @@ pub fn try_lower_with_context(
     // Finalize conservative schema capabilities and runtime variable tracking requirements.
     // Any unparsed expression, `valueLength`/`contentLength` call, or `dfdl:property()` call
     // conservatively enables `HAS_LENGTH_FN_EXPRS`.
-    let has_length_fn_exprs = has_length_fn_fallback_raw
-        || expr_inventory.iter().any(|entry| {
-            !entry.parsed
-                || entry.deps.uses_length_fn
-                || entry.deps.uses_dynamic_property_fn
-                || entry.ast.as_ref().is_some_and(expr_ast_uses_length_fn)
-        });
+    let has_length_fn_exprs = expr_inventory.iter().any(|entry| {
+        !entry.parsed
+            || entry.deps.uses_length_fn
+            || entry.deps.uses_dynamic_property_fn
+            || entry.ast.as_ref().is_some_and(expr_ast_uses_length_fn)
+    });
     let capabilities = SchemaCapabilities::from_flags(
         has_hidden_groups,
         has_length_fn_exprs,
@@ -890,8 +873,8 @@ pub fn try_lower_with_context(
     );
 
     // Built-in `dfdl:*` predefined variables occupy the first 4 slots; user variables (`len > 4`),
-    // variable-mutating statements, layers, unparsed expressions, raw IVC/OVC fallbacks containing `$`,
-    // or `$var` references conservatively require mutable runtime variable maps (`AUD-H01`).
+    // variable-mutating statements, layers, unparsed expressions, or `$var` references
+    // conservatively require mutable runtime variable maps (`AUD-H01`).
     let has_runtime_variables = variable_map.variables.len() > 4
         || local_effects.iter().any(|eff| {
             eff.intersects(
@@ -902,15 +885,6 @@ pub fn try_lower_with_context(
         })
         || expr_inventory.iter().any(|entry| {
             !entry.parsed || entry.ast.as_ref().is_some_and(expr_ast_references_variable)
-        })
-        || extended_framing.iter().any(|ef| {
-            ef.ivc_fallback_raw
-                .as_deref()
-                .is_some_and(|s| s.contains('$'))
-                || ef
-                    .ovc_fallback_raw
-                    .as_deref()
-                    .is_some_and(|s| s.contains('$'))
         });
 
     // Assemble immutable `SemanticSchema` with default tunables/empty warnings (attached later

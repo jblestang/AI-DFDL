@@ -265,57 +265,52 @@ impl<'a> ParserEngine<'a> {
             }
         }
 
-        // Resolve and validate the compiled ICU calendar pattern (explicit or type-specific implicit default).
-        // `Cow` avoids allocating when `CalendarPlan::compiled_pattern` already matches the active pattern.
-        let compiled_owned: alloc::borrow::Cow<'_, CompiledCalendarPattern>;
-        let compiled_cal_pat = cal.and_then(|c| c.compiled_pattern.as_ref());
-        let (pattern, compiled_pat): (&str, &CompiledCalendarPattern) =
-            if let Some(explicit_pat) = pat_raw.filter(|p| !p.is_empty()) {
-                // Reuse the pre-compiled pattern on `CalendarPlan` when its raw text matches `explicit_pat`.
-                compiled_owned = match compiled_cal_pat {
-                    Some(c) if c.raw == explicit_pat => alloc::borrow::Cow::Borrowed(c),
-                    _ => alloc::borrow::Cow::Owned(CompiledCalendarPattern::parse_lenient(
-                        explicit_pat,
-                    )),
-                };
-                // Decimal-encoded binary representations only permit numeric/binary-compatible pattern tokens.
-                // Textual month/weekday names (`MMM`, `EEEE`) and literal separators are rejected here.
+        // Resolve the precompiled ICU calendar pattern from `CalendarPlan` (explicit or implicit).
+        // Zero runtime pattern recompilation occurs here (`SIR-06`); any lowering-time syntax,
+        // binary-token, or simple-type error is surfaced directly from `CalendarPlan::pattern_error`.
+        let (pattern, compiled_pat): (&str, &CompiledCalendarPattern) = if let Some(explicit_pat) =
+            pat_raw.filter(|p| !p.is_empty())
+        {
+            // Surface any deferred lowering-time validation error first (exact SdeKind/message).
+            if let Some(err) = cal.and_then(|c| c.pattern_error.as_deref()) {
+                return Err(err.to_dfdl_error());
+            }
+            let Some(c) = cal
+                .and_then(|c| c.compiled_pattern.as_ref())
+                .filter(|c| c.raw == explicit_pat)
+            else {
+                return Err(DFDLError::internal_invariant_static(
+                        "Internal SIR invariant error: missing precompiled explicit CalendarPlan pattern",
+                    ));
+            };
+            // Validate binary-token and simple-type rules if this plan was lowered without a
+            // concrete simple type (e.g., untyped synthetic test fixtures).
+            if !cal.is_some_and(|plan| plan.pattern_validated_for_type) {
                 if matches!(
                     cal_rep,
                     dfdl_sir::types::BinaryCalendarRep::Packed
                         | dfdl_sir::types::BinaryCalendarRep::Bcd
                         | dfdl_sir::types::BinaryCalendarRep::Ibm4690Packed
                 ) {
-                    // Map the enum variant to the schema error string name expected by `validate_binary_tokens`.
                     let rep_name = match cal_rep {
                         dfdl_sir::types::BinaryCalendarRep::Packed => "packed",
                         dfdl_sir::types::BinaryCalendarRep::Ibm4690Packed => "ibm4690Packed",
                         _ => "bcd",
                     };
-                    compiled_owned.validate_binary_tokens(simple_type, rep_name)?;
+                    c.validate_binary_tokens(simple_type, rep_name)?;
                 }
-                // Validate that the pattern tokens are legal for the target XSD simple type.
-                if let Some(c) = compiled_cal_pat.filter(|c| c.raw == explicit_pat) {
-                    // Pre-compiled pattern already exists; only validate compatibility with `simple_type`.
-                    c.validate_for_type(simple_type)?;
-                } else {
-                    // Compile on the fly to run full syntax and simple-type validation for uncached patterns.
-                    let _ = CompiledCalendarPattern::compile(explicit_pat, Some(simple_type))?;
-                }
-                (explicit_pat, compiled_owned.as_ref())
-            } else {
-                // Implicit binary patterns per DFDL §13.13: `yyyyMMdd`, `HHmmss`, or `yyyyMMddHHmmss`.
-                // `DateTime` (and any unexpected fallback type) uses the full 14-digit date+time layout.
-                let default_pat = match simple_type {
-                    DfdlSimpleType::Date => "yyyyMMdd",
-                    DfdlSimpleType::Time => "HHmmss",
-                    _ => "yyyyMMddHHmmss",
-                };
-                // Parse the static implicit default pattern without re-running user-pattern schema diagnostics.
-                compiled_owned =
-                    alloc::borrow::Cow::Owned(CompiledCalendarPattern::parse_lenient(default_pat));
-                (default_pat, compiled_owned.as_ref())
+                c.validate_for_type(simple_type)?;
+            }
+            (explicit_pat, c)
+        } else {
+            // Implicit binary patterns per DFDL §13.13: precompiled on `CalendarPlan`.
+            let Some(c) = cal.and_then(|c| c.implicit_binary_pattern.as_ref()) else {
+                return Err(DFDLError::internal_invariant_static(
+                        "Internal SIR invariant error: missing precompiled implicit binary CalendarPlan pattern",
+                    ));
             };
+            (c.raw.as_str(), c)
+        };
         // Normalize decoded digit count against the pattern's expected decimal digit width (`0` disables normalization).
         // Wide byte-aligned BCD/packed fields can contain extra leading zeroes, whereas compact integers may omit them.
         let expected_digits = compiled_pat.binary_digit_count;

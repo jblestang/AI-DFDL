@@ -400,45 +400,24 @@ impl<'a> ParserEngine<'a> {
                     }
 
                     // Use the lookahead branch ID if resolved; otherwise evaluate `choiceDispatchKey`
-                    // via the scalar-slot fast path or full XPath 2.0 interpreter.
+                    // via the scalar-slot fast path or full XPath 2.0 interpreter (`SIR-01`/`SIR-04`).
                     let branch_id = if let Some(id) = direct_branch_id {
                         id
                     } else {
-                        // Keep `dynamic_ast` alive in this scope so `ast: &ExprAst` borrows cleanly when
-                        // no precompiled `ExprOrigin::ChoiceDispatchKey` AST is present in the schema.
-                        let dynamic_ast;
-                        let ast = match dispatch_ast {
-                            Some(a) => a,
-                            None => {
-                                let raw_key = self
-                                    .schema
-                                    .term_property_introspection(term.id)
-                                    .and_then(|fe| fe.choice_dispatch_key.as_deref())
-                                    .unwrap_or("");
-                                // DFDL §15.1.2 requires `choiceDispatchKey` to be a `{ ... }` expression,
-                                // never a literal string; report unterminated braces or literals as SDE.
-                                let inner = match dfdl_core::expr::PropertySyntax::parse(
-                                    raw_key.trim(),
-                                ) {
-                                    dfdl_core::expr::PropertySyntax::Expression(body) => body,
-                                    dfdl_core::expr::PropertySyntax::UnterminatedExpression(u) => {
-                                        return Err(
-                                            dfdl_core::expr::PropertySyntax::unterminated_error(u),
-                                        );
-                                    }
-                                    dfdl_core::expr::PropertySyntax::Literal(_) => {
-                                        return Err(DFDLError::sde(dfdl_core::SdeKind::ExpressionSyntax,
-                                    &alloc::format!(
-                                        "Schema Definition Error: dfdl:choiceDispatchKey must be a DFDL expression '{{...}}', got '{}'",
-                                        raw_key
-                                    ),
-                                ));
-                                    }
-                                };
-                                // Parse the unwrapped XPath expression body on demand.
-                                dynamic_ast = dfdl_core::expr::parse_expr(inner)?;
-                                &dynamic_ast
-                            }
+                        // Resolve precompiled AST or surface deferred lowering-time SDE (zero runtime
+                        // `parse_expr` or `term_property_introspection` reads).
+                        let Some(ast) = dispatch_ast.or(self
+                            .schema
+                            .resolve_term_expr(
+                                term.id,
+                                dfdl_sir::semantic::ExprOrigin::ChoiceDispatchKey,
+                            )?
+                            .and_then(|e| e.ast.as_ref()))
+                        else {
+                            return Err(DFDLError::sde_static(
+                                dfdl_core::SdeKind::ExpressionSyntax,
+                                "Schema Definition Error: dfdl:choiceDispatchKey must be a DFDL expression '{...}'",
+                            ));
                         };
                         // Only construct the current infoset path when the AST actually navigates relative
                         // or root infoset nodes; pure constant/lookahead expressions use root cheaply.

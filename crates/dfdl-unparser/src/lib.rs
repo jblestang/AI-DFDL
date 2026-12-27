@@ -1449,45 +1449,32 @@ impl<'a> UnparserEngine<'a> {
                 );
                 return Err(DFDLError::sde(dfdl_core::SdeKind::ExpressionSyntax, &msg));
             }
-            // Re-encode non-raw character `fillByte` in the dynamically selected encoding
-            // and verify it maps to exactly one byte.
-            if let Some(fb) = self
-                .schema
-                .term_property_introspection(term.id)
-                .and_then(|pi| pi.fill_byte_raw.as_deref())
-            {
-                // Raw byte entities (`%#rXX;`) specify an exact octet independent of character encoding.
-                let is_raw =
-                    fb.starts_with("%#r") && fb.ends_with(';') && fb.matches(';').count() == 1;
-                if !is_raw {
-                    let decoded =
-                        dfdl_core::properties::entities::decode_dfdl_character_entities(fb);
-                    // Only single-character `fillByte` literals require encoding validation/re-encoding.
-                    if decoded.chars().count() == 1 {
-                        // Ensure the character exists in the target encoding's repertoire.
-                        if let Some(unmapped) =
-                            dfdl_core::encoding::find_unmappable_char(&decoded, parsed_kind)
-                        {
-                            let msg = alloc::format!(
-                                "Runtime Schema Definition Error: fillByte character '{}' is not representable in encoding '{}'",
-                                unmapped, parsed_kind
-                            );
-                            return Err(DFDLError::sde(dfdl_core::SdeKind::RuntimeSde, &msg));
-                        }
-                        let encoded =
-                            dfdl_core::encoding::try_encode_text_string(&decoded, parsed_kind)?;
-                        // DFDL §12.1: A character-based `fillByte` must encode to a single byte.
-                        if encoded.len() != 1 {
-                            let msg = alloc::format!(
-                                "Runtime Schema Definition Error: fillByte property must be a single-byte character for encoding '{}', but '{}' takes {} bytes",
-                                parsed_kind, decoded, encoded.len()
-                            );
-                            return Err(DFDLError::sde(dfdl_core::SdeKind::RuntimeSde, &msg));
-                        }
-                        if let Some(&b) = encoded.first() {
-                            self.dynamic_overrides.fill_byte = Some(b);
-                        }
-                    }
+            // Re-encode character-based `fillByte` in the dynamically selected encoding
+            // using the precomputed `FillByteSpec` on `FramingPlan` (`SIR-04`).
+            if let dfdl_sir::semantic::FillByteSpec::Char(ch) = term.framing.fill_byte_spec {
+                let mut char_buf = [0u8; 4];
+                let decoded = ch.encode_utf8(&mut char_buf);
+                // Ensure the character exists in the target encoding's repertoire.
+                if let Some(unmapped) =
+                    dfdl_core::encoding::find_unmappable_char(decoded, parsed_kind)
+                {
+                    let msg = alloc::format!(
+                        "Runtime Schema Definition Error: fillByte character '{}' is not representable in encoding '{}'",
+                        unmapped, parsed_kind
+                    );
+                    return Err(DFDLError::sde(dfdl_core::SdeKind::RuntimeSde, &msg));
+                }
+                let encoded = dfdl_core::encoding::try_encode_text_string(decoded, parsed_kind)?;
+                // DFDL §12.1: A character-based `fillByte` must encode to a single byte.
+                if encoded.len() != 1 {
+                    let msg = alloc::format!(
+                        "Runtime Schema Definition Error: fillByte property must be a single-byte character for encoding '{}', but '{}' takes {} bytes",
+                        parsed_kind, decoded, encoded.len()
+                    );
+                    return Err(DFDLError::sde(dfdl_core::SdeKind::RuntimeSde, &msg));
+                }
+                if let Some(&b) = encoded.first() {
+                    self.dynamic_overrides.fill_byte = Some(b);
                 }
             }
             self.dynamic_overrides.encoding = Some(parsed_kind);
@@ -3645,33 +3632,18 @@ impl<'a> UnparserEngine<'a> {
         }
         let mut is_measurement_placeholder = false;
         let schema = self.schema;
-        // Prefer precompiled SIR AST; fall back to parsing `ovc_fallback_raw` when present.
-        let sir_ast = schema.term_expr_ast(term.id, ExprOrigin::OutputValueCalc);
-        let eval_res = if let Some(sir_ast) = sir_ast {
+        // Resolve precompiled SIR OVC AST or surface deferred lowering-time SDE (`SIR-01`).
+        let Some(sir_ast) = schema
+            .resolve_term_expr(term.id, ExprOrigin::OutputValueCalc)?
+            .and_then(|e| e.ast.as_ref())
+        else {
+            return Ok(None);
+        };
+        let eval_res = {
             let mut ctx = self.try_make_expr_context_opt(sir_ast.needs_full_current_path())?;
             ctx.in_scope_namespaces =
                 schema.term_origin_namespaces(term.id, ExprOrigin::OutputValueCalc);
             dfdl_expression::eval_expr(sir_ast, &mut ctx)
-        } else if let Some(ovc_raw) = term
-            .extended_framing(schema)
-            .and_then(|fe| fe.ovc_fallback_raw.as_deref())
-        {
-            // Fallback path for uncompiled/raw OVC property syntax (`{ expr }` or literal).
-            let inner = match dfdl_core::expr::PropertySyntax::parse(ovc_raw) {
-                dfdl_core::expr::PropertySyntax::Expression(body) => body,
-                dfdl_core::expr::PropertySyntax::UnterminatedExpression(u) => {
-                    return Err(dfdl_core::expr::PropertySyntax::unterminated_error(u));
-                }
-                dfdl_core::expr::PropertySyntax::Literal(lit) => lit.trim(),
-            };
-            dfdl_core::expr::parse_expr(inner).and_then(|ast| {
-                let mut ctx = self.try_make_expr_context_opt(ast.needs_full_current_path())?;
-                ctx.in_scope_namespaces =
-                    schema.term_origin_namespaces(term.id, ExprOrigin::OutputValueCalc);
-                dfdl_expression::eval_expr(&ast, &mut ctx)
-            })
-        } else {
-            return Ok(None);
         };
         let raw_val = match eval_res {
             Ok(v) => v,
@@ -3840,9 +3812,9 @@ impl<'a> UnparserEngine<'a> {
                 &msg,
             ));
         }
-        if let Some(nil_val) = term
+        if let Some(nil_plan) = term
             .nil_plan(self.schema)
-            .and_then(|n| n.nil_value.as_deref())
+            .filter(|n| !matches!(n.spec, dfdl_sir::semantic::CompiledNilSpec::Absent))
         {
             // Prefixed elements measure and prepend the length of the nil payload itself.
             if self.eff_length_kind(term) == LengthKind::Prefixed {
@@ -3853,10 +3825,10 @@ impl<'a> UnparserEngine<'a> {
                 );
                 let is_eff_text = eff_rep == Representation::Text;
                 self.unparse_with_prefix_length(term, is_eff_text, |sub| {
-                    sub.unparse_nil_payload_for_term(term, nil_val)
+                    sub.unparse_nil_payload_for_term(term, nil_plan)
                 })
             } else {
-                self.unparse_nil_payload_for_term(term, nil_val)
+                self.unparse_nil_payload_for_term(term, nil_plan)
             }
         } else {
             Err(DFDLError::unparse_static(

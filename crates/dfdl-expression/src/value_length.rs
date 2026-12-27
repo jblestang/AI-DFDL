@@ -957,18 +957,29 @@ fn measure_var_width_scalar_chars(
     let val_chars = match &target.elem.state {
         ElementState::Value(DfdlValue::String(s)) => s.chars().count(),
         ElementState::Value(v) => alloc::format!("{}", v).chars().count(),
-        // For nilled scalar elements, take the first whitespace-delimited `dfdl:nilValue`
-        // token and expand DFDL character entities (e.g., `%SP;`, `%NL;`) before counting chars.
+        // For nilled scalar elements, read the first precompiled `NilPlan::spec` alternative (`SIR-03`).
         ElementState::Nil => ctx
             .schema
             .zip(target.term)
             .and_then(|(s, t)| s.term_nil_plan(t.id))
-            .and_then(|n| n.nil_value.as_deref())
-            .and_then(|raw| raw.split_whitespace().next())
-            .map(|tok| {
-                dfdl_core::properties::decode_dfdl_character_entities(tok)
-                    .chars()
-                    .count()
+            .map(|n| match &n.spec {
+                dfdl_sir::semantic::CompiledNilSpec::LiteralValue(alts) => alts
+                    .first()
+                    .map(|a| match a.decoded_text.as_deref() {
+                        Some(s) => s.chars().count(),
+                        None => dfdl_core::properties::decode_dfdl_character_entities(&a.token)
+                            .chars()
+                            .count(),
+                    })
+                    .unwrap_or(0),
+                dfdl_sir::semantic::CompiledNilSpec::LiteralCharacter(c) => {
+                    usize::from(c.ch.is_some() || c.raw_byte.is_some())
+                }
+                dfdl_sir::semantic::CompiledNilSpec::LogicalValue(alts) => {
+                    alts.first().map(|a| a.decoded.chars().count()).unwrap_or(0)
+                }
+                dfdl_sir::semantic::CompiledNilSpec::Absent
+                | dfdl_sir::semantic::CompiledNilSpec::DeferredError(_) => 0,
             })
             .unwrap_or(0),
         _ => 0,

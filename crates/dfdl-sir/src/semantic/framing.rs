@@ -83,6 +83,79 @@ pub struct EscapeSchemeId(pub u16);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct NilPlanId(pub u16);
 
+/// Precompiled whitespace-separated alternative for `dfdl:nilKind="literalValue"` (`SIR-03`).
+///
+/// Captures entity classification and decoded text once during HIR-to-SIR lowering so parser
+/// and unparser never re-split `dfdl:nilValue` strings at runtime.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NilLiteralAlt {
+    /// Original raw token from `dfdl:nilValue`, retained for raw-byte/WSP/NL matching and diagnostics.
+    pub token: alloc::boxed::Box<str>,
+    /// `true` when the token is empty or `"%ES;"`.
+    pub is_es: bool,
+    /// `true` when the token contains any unescaped `%#rXX;` raw-byte entity.
+    pub has_raw_byte: bool,
+    /// `true` when the token contains an unescaped `%NL;` entity.
+    pub has_nl: bool,
+    /// `true` when the token contains `%WSP;`, `%WSP+;`, or `%WSP*;`.
+    pub has_wsp_class: bool,
+    /// Pre-decoded literal text when `!has_raw_byte && !has_nl && !has_wsp_class` (`""` for `%ES;`).
+    pub decoded_text: Option<alloc::boxed::Box<str>>,
+}
+
+/// Precompiled single-character or raw-byte spec for `dfdl:nilKind="literalCharacter"` (`SIR-03`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NilLiteralCharSpec {
+    /// Original raw token from `dfdl:nilValue`.
+    pub token: alloc::boxed::Box<str>,
+    /// `true` when the token is a `%#rXX;` raw-byte entity.
+    pub has_raw_byte: bool,
+    /// Pre-parsed raw byte value when the token is a single `%#rXX;` entity.
+    pub raw_byte: Option<u8>,
+    /// Pre-decoded single Unicode character when not a raw-byte entity.
+    pub ch: Option<char>,
+}
+
+/// Precompiled whitespace-separated alternative for `dfdl:nilKind="logicalValue"` (`SIR-03`).
+#[derive(Debug, Clone)]
+pub struct NilLogicalAlt {
+    /// Original raw token from `dfdl:nilValue`.
+    pub token: alloc::boxed::Box<str>,
+    /// Pre-decoded character entity string (`""` for `%ES;`).
+    pub decoded: alloc::boxed::Box<str>,
+    /// Pre-coerced logical value for the owning element's `DfdlSimpleType`
+    /// (honoring `xs:positiveInteger` `minExclusive="0"`).
+    pub typed_value: Option<dfdl_infoset::DfdlValue>,
+}
+
+impl PartialEq for NilLogicalAlt {
+    fn eq(&self, other: &Self) -> bool {
+        let typed_eq = match (&self.typed_value, &other.typed_value) {
+            (Some(a), Some(b)) => a.bitwise_eq(b),
+            (None, None) => true,
+            _ => false,
+        };
+        self.token == other.token && self.decoded == other.decoded && typed_eq
+    }
+}
+
+impl Eq for NilLogicalAlt {}
+
+/// Typed executable specification for `dfdl:nilValue` (`SIR-03`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CompiledNilSpec {
+    /// `dfdl:nilValue` was omitted on this term.
+    Absent,
+    /// Pre-split, pre-classified alternatives for `nilKind="literalValue"`.
+    LiteralValue(alloc::boxed::Box<[NilLiteralAlt]>),
+    /// Pre-validated single character or raw-byte entity for `nilKind="literalCharacter"`.
+    LiteralCharacter(NilLiteralCharSpec),
+    /// Pre-split, pre-coerced logical values for `nilKind="logicalValue"`.
+    LogicalValue(alloc::boxed::Box<[NilLogicalAlt]>),
+    /// Deferred schema error recorded during lowering for invalid nillable configurations.
+    DeferredError(alloc::boxed::Box<super::DeferredExprError>),
+}
+
 /// Lowered DFDL §13.15–§13.16 nil representation plan, pooled on [`SemanticSchema`](super::lowering::SemanticSchema).
 ///
 /// Captures all precomputed metadata needed by both parser and unparser to recognize or emit nil
@@ -97,18 +170,19 @@ pub struct NilPlanId(pub u16);
 pub struct NilPlan {
     /// Nil representation strategy (`literalValue`, `literalCharacter`, `logicalValue`).
     ///
-    /// Determines how `nil_value` is interpreted when parsing or unparsing a nilled element.
+    /// Determines how [`Self::spec`] is interpreted when parsing or unparsing a nilled element.
     pub nil_kind: NilKind,
     /// Delimiter emission policy for nil representation (`dfdl:nilValueDelimiterPolicy`).
     ///
     /// Controls whether `initiator` and/or `terminator` delimiters must be present/emitted around
     /// a nil value (`none`, `initiator`, `terminator`, or `both`).
     pub nil_value_delimiter_policy: NilValueDelimiterPolicy,
-    /// Constant or raw `dfdl:nilValue` specification string when defined.
-    ///
-    /// May contain whitespace-separated alternatives and DFDL character entities (such as `%ES;` or
-    /// `%#r00;`). `None` when `dfdl:nilValue` was omitted on the term.
-    pub nil_value: Option<alloc::string::String>,
+    /// Precomputed flag: `true` when `nil_value_delimiter_policy` is `Initiator` or `Both`.
+    pub expect_initiator: bool,
+    /// Precomputed flag: `true` when `nil_value_delimiter_policy` is `Terminator` or `Both`.
+    pub expect_terminator: bool,
+    /// Typed executable representation of `dfdl:nilValue` (`SIR-03`).
+    pub spec: CompiledNilSpec,
     /// `true` when the first `nilValue` alternative matches empty (`%ES;`) or `nilValue` is absent.
     ///
     /// Used as a fast predicate during empty-content and nil-unparsing checks to avoid re-splitting
@@ -181,6 +255,11 @@ pub struct CompiledStaticDelimiter {
     pub unparse_has_raw_byte: bool,
     /// Pre-decoded unparse string when neither `%NL;` nor `%#rXX;` is present (`None` otherwise).
     pub unparse_decoded_text: Option<alloc::boxed::Box<str>>,
+    /// Pre-split non-empty, non-`%ES;` alternatives for escape-scheme delimiter tracking (§13.2.1).
+    ///
+    /// Populated once during compilation so `dfdl-unparser` pushes active delimiters directly
+    /// without re-splitting [`Self::raw`] on every element or group instance.
+    pub active_escape_alts: alloc::boxed::Box<[alloc::boxed::Box<str>]>,
 }
 
 impl CompiledStaticDelimiter {
@@ -219,14 +298,8 @@ impl CompiledStaticDelimiter {
             first_delimiter_alternative(raw)
         };
         // Detect unescaped `%NL;` (depends on runtime `outputNewLine`) and `%#rXX;` raw bytes.
-        let unparse_has_nl = contains_unescaped_nl_entity(first_alt);
-        let unparse_has_raw_byte = if !first_alt.contains("%#r") {
-            false
-        } else {
-            decode_unparse_delimiter_pieces(first_alt, "\n")
-                .into_iter()
-                .any(|p| matches!(p, UnparseDelimPiece::RawByte(_)))
-        };
+        let unparse_has_nl = crate::common::contains_unescaped_nl_entity(first_alt);
+        let unparse_has_raw_byte = crate::common::delimiter_has_raw_byte_entity(first_alt);
         // Pre-decode static unparse text only when neither `%NL;` nor raw-byte pieces are present.
         let unparse_decoded_text = if unparse_has_nl || unparse_has_raw_byte {
             None
@@ -255,6 +328,18 @@ impl CompiledStaticDelimiter {
                 .as_deref()
                 .is_some_and(|lit| !lit.is_empty() && lit.is_ascii());
 
+        // Pre-split non-empty, non-`%ES;` alternatives once for unparser escape-scheme tracking.
+        let active_escape_alts: alloc::boxed::Box<[alloc::boxed::Box<str>]> = if raw.is_empty() {
+            alloc::boxed::Box::new([])
+        } else {
+            crate::common::split_delimiter_alternatives(raw)
+                .into_iter()
+                .filter(|alt| !alt.is_empty() && alt != "%ES;")
+                .map(|alt| alt.into_boxed_str())
+                .collect::<alloc::vec::Vec<_>>()
+                .into_boxed_slice()
+        };
+
         Self {
             raw: alloc::boxed::Box::from(raw),
             is_empty,
@@ -265,45 +350,9 @@ impl CompiledStaticDelimiter {
             unparse_has_nl,
             unparse_has_raw_byte,
             unparse_decoded_text,
+            active_escape_alts,
         }
     }
-}
-
-/// Returns `true` when `s` contains an unescaped `%NL;` entity (`%%` escapes literal `%`).
-///
-/// Used during `CompiledStaticDelimiter::compile` to avoid pre-decoding delimiters whose
-/// unparsed byte sequence depends on the runtime `dfdl:outputNewLine` property, while ignoring
-/// escaped sequences such as `%%NL;`.
-///
-/// # Arguments
-///
-/// - `s`: Single delimiter alternative string (typically `first_alt`).
-///
-/// # Returns
-///
-/// `true` if an unescaped `%NL;` entity sequence is present anywhere in `s`, `false` otherwise.
-///
-/// # Normative References
-///
-/// - [DFDL 1.0 §6.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570071) — `%%` escape and `%NL;` entity syntax
-fn contains_unescaped_nl_entity(s: &str) -> bool {
-    let bytes = s.as_bytes();
-    let mut i = 0;
-    // Scan UTF-8 bytes left-to-right because `%` (`0x25`) cannot appear inside multi-byte sequences.
-    while i < bytes.len() {
-        if bytes.get(i) == Some(&b'%') {
-            // Skip escaped literal `%%` pairs so `%%NL;` is not treated as an `%NL;` entity.
-            if bytes.get(i.saturating_add(1)) == Some(&b'%') {
-                i = i.saturating_add(2);
-                continue;
-            }
-            if s.get(i..).is_some_and(|rest| rest.starts_with("%NL;")) {
-                return true;
-            }
-        }
-        i = i.saturating_add(1);
-    }
-    false
 }
 
 /// Pre-classified delimiter presence for initiator, terminator, or separator.
@@ -436,6 +485,25 @@ pub enum ContentBoundary {
     EndOfParent,
 }
 
+/// Executable `dfdl:fillByte` specification for static and dynamic encodings (`SIR-04`).
+///
+/// Replaces runtime `PropertyIntrospectionPlan::fill_byte_raw` reads under dynamic `dfdl:encoding`
+/// with a compact `Copy` tag stored directly on [`FramingPlan`].
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §12.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570144) (`dfdl:fillByte`)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FillByteSpec {
+    /// Exact wire byte (`%#rXX;` raw byte entity or default/multi-char fallback), invariant across encodings.
+    ///
+    /// The byte value itself is stored in [`FramingPlan::fill_byte`], keeping this enum 4 bytes
+    /// via `char`'s invalid-surrogate niche (`FramingPlan <= 144 B`).
+    RawByte,
+    /// Single Unicode character that must be re-encoded and validated under dynamic `dfdl:encoding`.
+    Char(char),
+}
+
 /// Precomputed DFDL §12 framing metadata for a single schema term.
 ///
 /// Lowered once from `ResolvedProperties` into a compact `Copy` structure indexed by `TermId`
@@ -465,6 +533,8 @@ pub struct FramingPlan {
     pub bit_order: BitOrder,
     /// Effective fill byte used for skip regions and alignment fill (`dfdl:fillByte`).
     pub fill_byte: u8,
+    /// Executable `dfdl:fillByte` form for dynamic-encoding re-encoding (`SIR-04`).
+    pub fill_byte_spec: FillByteSpec,
     /// Whether `dfdl:fillByte` was explicitly specified on this term.
     pub fill_byte_defined: bool,
     /// Initiator delimiter classification (`dfdl:initiator`).

@@ -1343,7 +1343,7 @@ impl<'a> ParserEngine<'a> {
                 state
                     .term
                     .extended_framing(self.schema)
-                    .and_then(|fe| fe.occurs_stop_value.as_deref()),
+                    .and_then(|fe| fe.occurs_stop_value_plan.as_deref()),
             );
         // Do not skip at EOF if `separatorSuppressionPolicy="never"` expects a separator here.
         let slot_requires_sep = self.slot_requires_sep(state);
@@ -1451,8 +1451,15 @@ impl<'a> ParserEngine<'a> {
                             && state
                                 .term
                                 .nil_plan(self.schema)
-                                .and_then(|np| np.nil_value.as_deref())
-                                .is_some_and(|raw| raw.split_whitespace().any(|tok| tok == "%ES;")))
+                                .is_some_and(|np| match &np.spec {
+                                    dfdl_sir::semantic::CompiledNilSpec::LiteralValue(alts) => {
+                                        alts.iter().any(|a| a.is_es)
+                                    }
+                                    dfdl_sir::semantic::CompiledNilSpec::LogicalValue(alts) => {
+                                        alts.iter().any(|a| a.token.as_ref() == "%ES;")
+                                    }
+                                    _ => false,
+                                }))
                         && state.occ.occurs_count_kind != OccursCountKind::Expression
                         && state.occ.occurs_count_kind != OccursCountKind::Fixed
                         && state.count == 0
@@ -2623,14 +2630,17 @@ fn collect_enclosing_choice_expected_elements(
 ///
 /// - [DFDL 1.0 §6.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570071) — DFDL string literals and `%ES;`
 /// - [DFDL 1.0 §16.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570199) — `dfdl:occursStopValue`
-pub(crate) fn stop_value_allows_es(raw_stop_opt: Option<&str>) -> bool {
-    let Some(raw_stop) = raw_stop_opt else {
+pub(crate) fn stop_value_allows_es(
+    stop_plan_opt: Option<&dfdl_sir::semantic::StopValuePlan>,
+) -> bool {
+    let Some(stop_plan) = stop_plan_opt else {
         return false;
     };
-    // Any token decoding to "" (including explicit `%ES;` or e.g. `%WSP*;`) allows EOF empty stop.
-    raw_stop.split_whitespace().any(|tok| {
-        tok == "%ES;" || dfdl_core::properties::decode_dfdl_character_entities(tok).is_empty()
-    })
+    // Any precompiled alternative matching `%ES;` or decoding to "" allows EOF empty stop (`SIR-02`).
+    stop_plan
+        .alternatives
+        .iter()
+        .any(|alt| alt.is_es || alt.decoded_text.is_empty())
 }
 
 /// Checks whether a parsed infoset element matches any whitespace-separated token in
@@ -2659,42 +2669,26 @@ pub(crate) fn stop_value_allows_es(raw_stop_opt: Option<&str>) -> bool {
 /// - [DFDL 1.0 §6.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570071) — DFDL string literals and character entities
 /// - [DFDL 1.0 §16.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570199) — `dfdl:occursStopValue` logical comparison
 pub(crate) fn stop_value_matches(
-    raw_stop: &str,
+    stop_plan: &dfdl_sir::semantic::StopValuePlan,
     elem: &dfdl_core::infoset::tree::InfosetElement,
     simple_ty: Option<dfdl_core::infoset::DfdlSimpleType>,
     term: &SemanticTerm,
 ) -> bool {
-    // Preserve `xs:positiveInteger` lower-bound semantics when parsing literal stop tokens.
-    let positive_int = term
-        .facets()
-        .is_some_and(|f| f.min_exclusive.as_deref() == Some("0"));
-    // Evaluate each whitespace-separated stop-value alternative in order.
-    for tok in raw_stop.split_whitespace() {
-        // `%ES;` matches empty string / empty element representation directly.
-        let is_es = tok == "%ES;";
-        let decoded = if is_es {
-            alloc::string::String::new()
-        } else {
-            dfdl_core::properties::decode_dfdl_character_entities(tok)
-        };
+    // Evaluate each precompiled stop-value alternative in schema declaration order (`SIR-02`).
+    for alt in &stop_plan.alternatives {
         match &elem.state {
             dfdl_core::infoset::state::ElementState::Empty => {
                 // Empty infoset elements can only match `%ES;` or empty-decoding tokens.
-                if is_es || decoded.is_empty() {
+                if alt.is_es || alt.decoded_text.is_empty() {
                     return true;
                 }
             }
             dfdl_core::infoset::state::ElementState::Value(val) => {
-                // Prefer typed literal parsing + logical equality when the element's simple type is known.
+                // Prefer pre-coerced logical value comparison when available for this simple type.
                 if let Some(st) = simple_ty {
-                    if let Some(tok_val) = coercion::parse_typed_literal_token_with_positive(
-                        &decoded,
-                        st,
-                        positive_int,
-                    ) {
+                    if let Some(ref tok_val) = alt.typed_value {
                         // Compare logically using element's `dfdl:ignoreCase` setting.
-                        if dfdl_values_logically_equal(val, &tok_val, st, term.framing.ignore_case)
-                        {
+                        if dfdl_values_logically_equal(val, tok_val, st, term.framing.ignore_case) {
                             return true;
                         }
                         continue;
@@ -2704,14 +2698,14 @@ pub(crate) fn stop_value_matches(
                         continue;
                     }
                 }
-                // String or untyped fallback comparison against decoded token text, honoring `ignoreCase`.
+                // String or untyped fallback comparison against pre-decoded token text.
                 let formatted = alloc::format!("{}", val);
                 if term.framing.ignore_case {
                     // Case-insensitive ASCII comparison per DFDL `ignoreCase="yes"`.
-                    if formatted.eq_ignore_ascii_case(&decoded) {
+                    if formatted.eq_ignore_ascii_case(&alt.decoded_text) {
                         return true;
                     }
-                } else if formatted == decoded {
+                } else if formatted == alt.decoded_text.as_ref() {
                     return true;
                 }
             }

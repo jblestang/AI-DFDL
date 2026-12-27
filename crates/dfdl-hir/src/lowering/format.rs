@@ -4,7 +4,8 @@ use crate::ir::ResolvedProperties;
 use alloc::boxed::Box;
 use alloc::string::String;
 use dfdl_sir::semantic::{
-    BinaryFormatPlan, ExtendedFramingPlan, PropertyIntrospectionPlan, TextFormatPlan,
+    BinaryFormatPlan, ExtendedFramingPlan, PropertyIntrospectionPlan, StopValueAlt, StopValuePlan,
+    TextFormatPlan,
 };
 use dfdl_sir::types::{
     LengthKind, OccursCountKind, SeparatorPosition, SeparatorSuppressionPolicy, SequenceKind,
@@ -133,11 +134,101 @@ pub fn binary_format_plan_from_props(props: &ResolvedProperties) -> Option<Binar
     }
 }
 
-/// Lowers rare runtime framing properties from `props`, returning `None` when every field is default.
+/// Compiles a raw `dfdl:occursStopValue` attribute string into an executable [`StopValuePlan`]
+/// shared by both parser matching and unparser sentinel emission (`SIR-02`).
+///
+/// # Arguments
+///
+/// - `raw_stop`: Whitespace-separated `dfdl:occursStopValue` literal string.
+/// - `simple_type`: Owning element's `DfdlSimpleType`, if simple and typed.
+/// - `is_positive_integer`: `true` when the element carries `minExclusive="0"` (`xs:positiveInteger`).
+///
+/// # Returns
+///
+/// A [`StopValuePlan`] with pre-split, pre-decoded, and pre-coerced alternatives in order.
+#[must_use]
+pub fn compile_stop_value_plan(
+    raw_stop: &str,
+    simple_type: Option<dfdl_infoset::DfdlSimpleType>,
+    is_positive_integer: bool,
+) -> StopValuePlan {
+    use dfdl_infoset::DfdlSimpleType;
+    let alternatives = raw_stop
+        .split_whitespace()
+        .map(|tok| {
+            let is_es = tok == "%ES;";
+            let has_nl = !is_es && dfdl_sir::common::contains_unescaped_nl_entity(tok);
+            let has_raw_byte = !is_es && dfdl_sir::common::delimiter_has_raw_byte_entity(tok);
+            let decoded_text = if is_es {
+                alloc::string::String::new()
+            } else {
+                dfdl_core::properties::decode_dfdl_character_entities(tok)
+            };
+            // Pre-parse typed values when no runtime `%NL;` expansion applies (`SIR-02`).
+            // Keep `typed_value` populated even for `has_raw_byte` tokens so the parser can
+            // compare decoded literals while the unparser checks `has_raw_byte` first.
+            // Calendar `%ES;` stays `None` so parser matches `ElementState::Empty` directly
+            // while unparser synthesizes an empty calendar placeholder.
+            let typed_value = if has_nl {
+                None
+            } else {
+                simple_type.and_then(|st| {
+                    if is_es
+                        && matches!(
+                            st,
+                            DfdlSimpleType::Date | DfdlSimpleType::Time | DfdlSimpleType::DateTime
+                        )
+                    {
+                        None
+                    } else {
+                        dfdl_sir::common::coercion::parse_typed_literal_token_with_positive(
+                            &decoded_text,
+                            st,
+                            is_positive_integer,
+                        )
+                    }
+                })
+            };
+            StopValueAlt {
+                token: Box::from(tok),
+                is_es,
+                has_nl,
+                has_raw_byte,
+                decoded_text: decoded_text.into_boxed_str(),
+                typed_value,
+            }
+        })
+        .collect::<alloc::vec::Vec<_>>()
+        .into_boxed_slice();
+    StopValuePlan { alternatives }
+}
+
+/// Lowers rare runtime framing properties from a [`crate::ir::CompiledTerm`], compiling
+/// `dfdl:occursStopValue` into a typed [`StopValuePlan`] using the element's simple type
+/// and `xs:positiveInteger` constraint (`SIR-02`).
+#[must_use]
+pub fn extended_framing_plan_from_term(
+    term: &crate::ir::CompiledTerm,
+) -> Option<ExtendedFramingPlan> {
+    let simple_type = match &term.kind {
+        crate::ir::TermKind::Element(el) => match el.type_ir {
+            crate::ir::CompiledType::Simple(st) => Some(st),
+            crate::ir::CompiledType::Complex(_) => None,
+        },
+        _ => None,
+    };
+    let is_positive_integer = term.properties.facets.min_exclusive.as_deref() == Some("0");
+    extended_framing_plan_from_props_typed(&term.properties, simple_type, is_positive_integer)
+}
+
+/// Lowers rare runtime framing properties from `props` with optional element typing for
+/// `dfdl:occursStopValue` compilation, returning `None` when every field is default.
 ///
 /// # Arguments
 ///
 /// - `props`: Resolved HIR properties for a term.
+/// - `simple_type`: Optional simple type for pre-coercing `occursStopValue` tokens.
+/// - `is_positive_integer`: Whether `minExclusive="0"` applies to `occursStopValue` coercion.
 ///
 /// # Returns
 ///
@@ -151,21 +242,18 @@ pub fn binary_format_plan_from_props(props: &ResolvedProperties) -> Option<Binar
 /// - [DFDL 1.0 §16.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570199) (`dfdl:occursStopValue`)
 /// - [DFDL 1.0 §17](https://daffodil.apache.org/docs/dfdl/#_Toc62570212) (`dfdl:inputValueCalc` / `dfdl:outputValueCalc`)
 #[must_use]
-pub fn extended_framing_plan_from_props(props: &ResolvedProperties) -> Option<ExtendedFramingPlan> {
-    // Capture raw `inputValueCalc` only when no lowered `ExprAst` was produced (e.g. literal or malformed expr).
-    let ivc_fallback_raw = props
-        .input_value_calc_prop
-        .as_ref()
-        .filter(|p| p.expr_ast().is_none())
-        .and_then(|_| props.input_value_calc_str())
-        .map(Box::from);
-    // Capture raw `outputValueCalc` only when no lowered `ExprAst` was produced.
-    let ovc_fallback_raw = props
-        .output_value_calc_prop
-        .as_ref()
-        .filter(|p| p.expr_ast().is_none())
-        .and_then(|_| props.output_value_calc_str())
-        .map(Box::from);
+pub fn extended_framing_plan_from_props_typed(
+    props: &ResolvedProperties,
+    simple_type: Option<dfdl_infoset::DfdlSimpleType>,
+    is_positive_integer: bool,
+) -> Option<ExtendedFramingPlan> {
+    let occurs_stop_value_plan = props.occurs_stop_value().map(|raw| {
+        Box::new(compile_stop_value_plan(
+            raw,
+            simple_type,
+            is_positive_integer,
+        ))
+    });
 
     let plan = ExtendedFramingPlan {
         length_pattern: props.length_pattern().map(Box::from),
@@ -174,9 +262,7 @@ pub fn extended_framing_plan_from_props(props: &ResolvedProperties) -> Option<Ex
         prefix_includes_prefix_length: props.prefix_includes_prefix_length,
         layer: props.layer().map(Box::from),
         output_new_line: props.output_new_line_str().map(Box::from),
-        occurs_stop_value: props.occurs_stop_value().map(Box::from),
-        ivc_fallback_raw,
-        ovc_fallback_raw,
+        occurs_stop_value_plan,
     };
     // Elide all-default plans to keep the extended framing pool sparse.
     if plan == ExtendedFramingPlan::default() {
@@ -184,6 +270,12 @@ pub fn extended_framing_plan_from_props(props: &ResolvedProperties) -> Option<Ex
     } else {
         Some(plan)
     }
+}
+
+/// Lowers rare runtime framing properties from `props` without element type context.
+#[must_use]
+pub fn extended_framing_plan_from_props(props: &ResolvedProperties) -> Option<ExtendedFramingPlan> {
+    extended_framing_plan_from_props_typed(props, None, false)
 }
 
 /// Lowers cold `dfdl:property()` introspection fields from `term`, omitting fields already
@@ -298,6 +390,8 @@ pub fn property_introspection_plan_from_term(
             props.choice_length_kind
         },
         choice_length: if is_choice { None } else { props.choice_length },
+        nil_value_raw: props.nil_value_str().map(Box::from),
+        occurs_stop_value_raw: props.occurs_stop_value().map(Box::from),
         occurs_count_kind: if is_elem {
             OccursCountKind::default()
         } else {

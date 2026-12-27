@@ -96,34 +96,11 @@ impl<'a> ParserEngine<'a> {
         builder: &mut InfosetBuilder,
         is_hidden: bool,
     ) -> DFDLResult<bool> {
-        // Prefer the precompiled SIR AST; fall back to parsing raw framing text when lowering deferred it.
-        let ivc_ast_opt = if let Some(sir_ast) = self
+        // Resolve precompiled SIR AST or surface deferred lowering-time SDE (`SIR-01`).
+        let ivc_ast_opt = self
             .schema
-            .term_expr_ast(term.id, ExprOrigin::InputValueCalc)
-        {
-            // Borrow the compiled AST directly from Schema IR without cloning.
-            Some(alloc::borrow::Cow::Borrowed(sir_ast))
-        } else if let Some(raw_ivc) = term
-            .extended_framing(self.schema)
-            .and_then(|e| e.ivc_fallback_raw.as_deref())
-        {
-            // Trim surrounding XML attribute whitespace before parsing and normalize non-SDE
-            // parse errors into `SchemaDefinition` so malformed IVC expressions fail statically.
-            let trimmed = raw_ivc.trim();
-            let ast = dfdl_core::expr::parse_expr(trimmed).map_err(|e| {
-                if e.kind == DFDLErrorKind::SchemaDefinition {
-                    e
-                } else {
-                    DFDLError::sde(dfdl_core::SdeKind::ExpressionSyntax,
-                        &alloc::format!("Schema Definition Error: Invalid expression '{}': Unable to parse expression: {}", trimmed, e),
-                    )
-                }
-            })?;
-            // Own the lazily parsed fallback AST for the duration of this call.
-            Some(alloc::borrow::Cow::Owned(ast))
-        } else {
-            None
-        };
+            .resolve_term_expr(term.id, ExprOrigin::InputValueCalc)?
+            .and_then(|e| e.ast.as_ref());
 
         if let Some(ast) = ivc_ast_opt {
             // Wrap value evaluation, coercion, validation, infoset push, and `setVariable` in a
@@ -146,7 +123,7 @@ impl<'a> ParserEngine<'a> {
                         .schema
                         .term_origin_namespaces(term.id, ExprOrigin::InputValueCalc);
                     self.with_expr_context(builder, &current_path, Some(term.id), Some(ns), |ctx| {
-                        dfdl_expression::eval_expr(&ast, ctx)
+                        dfdl_expression::eval_expr(ast, ctx)
                     })
                 }
                 .map_err(|e| {
@@ -213,9 +190,7 @@ impl<'a> ParserEngine<'a> {
                         }
                         // `xs:positiveInteger` is lowered as `Integer`/`NonNegativeInteger` plus a
                         // `minExclusive="0"` facet, so pass that flag to enforce `> 0` bounds.
-                        let is_pos_int = term
-                            .facets()
-                            .is_some_and(|f| f.min_exclusive.as_deref() == Some("0"));
+                        let is_pos_int = term.is_positive_integer();
                         coerce_and_validate_ivc_value_with_positive(
                             &raw_val,
                             simple_type,

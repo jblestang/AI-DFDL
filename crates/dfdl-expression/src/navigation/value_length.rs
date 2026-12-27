@@ -8,7 +8,6 @@ use dfdl_infoset::DfdlValue;
 
 use super::encoding_escape::*;
 use crate::context::ExprContext;
-use crate::try_eval_prop_str_with_ctx;
 use dfdl_types::error::DFDLResult;
 
 /// Estimates the encoded value length in **bits** for `elem` under optional `schema`.
@@ -129,100 +128,70 @@ pub fn calc_elem_value_length_bits(
             if let Some(sch) = schema {
                 if let Some(term) = find_elem_term(sch, elem, current_path) {
                     let eff_enc = resolve_semantic_term_encoding(sch, term, ctx, current_path)?;
-                    // `nil_kind` defaults to `LiteralValue` when `term_nil_plan` is absent;
-                    // unparsing always emits the first whitespace-separated token of `nilValue`.
-                    let nil_kind = sch
-                        .term_nil_plan(term.id)
-                        .map_or_else(dfdl_sir::types::NilKind::default, |n| n.nil_kind);
-                    let nil_value_raw = sch
-                        .term_nil_plan(term.id)
-                        .and_then(|n| n.nil_value.as_deref());
-                    if nil_kind == dfdl_sir::types::NilKind::LiteralValue {
-                        // LiteralValue measures the first whitespace-delimited nilValue token
-                        // (the canonical unparsing choice in DFDL §13.15).
-                        if let Some(nil_raw) = nil_value_raw {
-                            // Evaluate dynamic `nilValue` via SIR or fallback property parser.
-                            let eval_raw = match eval_sir_dynamic_str(
-                                sch,
-                                term.id,
-                                dfdl_sir::semantic::ExprOrigin::DynamicProperty("nilValue"),
-                                None,
-                                ctx,
-                                current_path,
-                            )? {
-                                Some(s) => Some(s),
-                                None if dfdl_core::expr::is_expression(nil_raw) => {
-                                    try_eval_prop_str_with_ctx(nil_raw, ctx, current_path)?
-                                }
-                                None => None,
-                            };
-                            let src = eval_raw.as_deref().unwrap_or(nil_raw);
-                            // Decode DFDL character entities (e.g. `%NUL;`) before measuring bits.
-                            if let Some(first_nil) = src.split_whitespace().next() {
-                                let decoded = dfdl_core::properties::decode_dfdl_character_entities(
-                                    first_nil,
-                                );
-                                return encoded_text_bit_len(&decoded, &eff_enc);
+                    // Read typed `NilPlan::spec` directly without re-splitting or re-parsing `nilValue` (`SIR-03`).
+                    if let Some(nil_plan) = sch.term_nil_plan(term.id) {
+                        match &nil_plan.spec {
+                            dfdl_sir::semantic::CompiledNilSpec::Absent => {}
+                            dfdl_sir::semantic::CompiledNilSpec::DeferredError(err) => {
+                                return Err(err.to_dfdl_error());
                             }
-                        }
-                    } else if nil_kind == dfdl_sir::types::NilKind::LiteralCharacter {
-                        // LiteralCharacter fills the element's entire explicit length in `lengthUnits`;
-                        // the actual padding character does not change the occupied bit span.
-                        if let Some(len) = resolve_term_length_usize(sch, term, ctx, current_path)?
-                        {
-                            // Convert explicit length from schema `lengthUnits` into bits.
-                            return Ok(match term.framing.length_units {
-                                dfdl_sir::types::LengthUnits::Bits => len,
-                                dfdl_sir::types::LengthUnits::Bytes => len.saturating_mul(8),
-                                dfdl_sir::types::LengthUnits::Characters => len.saturating_mul(
-                                    dfdl_core::encoding::encoding_char_width_bits(eff_enc),
-                                ),
-                            });
-                        }
-                    } else if nil_kind == dfdl_sir::types::NilKind::LogicalValue {
-                        // LogicalValue formats the coerced `nilValue` according to the element's
-                        // type representation (e.g. binary int or formatted text number).
-                        if let (Some(st), Some(nil_raw)) = (term.simple_type(), nil_value_raw) {
-                            // Resolve dynamic `nilValue` expression if present before tokenizing.
-                            let eval_raw = match eval_sir_dynamic_str(
-                                sch,
-                                term.id,
-                                dfdl_sir::semantic::ExprOrigin::DynamicProperty("nilValue"),
-                                None,
-                                ctx,
-                                current_path,
-                            )? {
-                                Some(s) => Some(s),
-                                None if dfdl_core::expr::is_expression(nil_raw) => {
-                                    try_eval_prop_str_with_ctx(nil_raw, ctx, current_path)?
+                            dfdl_sir::semantic::CompiledNilSpec::LiteralValue(alts) => {
+                                if let Some(first_alt) = alts.first() {
+                                    let decoded = match first_alt.decoded_text.as_deref() {
+                                        Some(s) => alloc::borrow::Cow::Borrowed(s),
+                                        None => alloc::borrow::Cow::Owned(
+                                            dfdl_core::properties::decode_dfdl_character_entities(
+                                                first_alt.token.as_ref(),
+                                            ),
+                                        ),
+                                    };
+                                    return encoded_text_bit_len(&decoded, &eff_enc);
                                 }
-                                None => None,
-                            };
-                            let src = eval_raw.as_deref().unwrap_or(nil_raw);
-                            if let Some(first_nil) = src.split_whitespace().next() {
-                                let decoded = dfdl_core::properties::decode_dfdl_character_entities(
-                                    first_nil,
-                                );
-                                // Coerce the decoded nil token into the element's logical simple type,
-                                // propagating coercion errors instead of substituting empty string.
-                                let coerced =
-                                    dfdl_kernel::shared::coercion::coerce_and_validate_ivc_value_with_positive(
-                                        &DfdlValue::String(decoded),
-                                        &st,
-                                        is_term_positive_int(term),
-                                    )?;
-                                // Synthesize a simple `ElementState::Value` node and recurse once
-                                // so representation-specific formatting/width logic runs uniformly.
-                                let synth = InfosetElement::simple(
-                                    elem.name.clone(),
-                                    ElementState::Value(coerced),
-                                );
-                                return calc_elem_value_length_bits(
-                                    &synth,
-                                    schema,
-                                    current_path,
-                                    ctx,
-                                );
+                            }
+                            dfdl_sir::semantic::CompiledNilSpec::LiteralCharacter(_) => {
+                                // LiteralCharacter fills the element's entire explicit length in `lengthUnits`.
+                                if let Some(len) =
+                                    resolve_term_length_usize(sch, term, ctx, current_path)?
+                                {
+                                    return Ok(match term.framing.length_units {
+                                        dfdl_sir::types::LengthUnits::Bits => len,
+                                        dfdl_sir::types::LengthUnits::Bytes => {
+                                            len.saturating_mul(8)
+                                        }
+                                        dfdl_sir::types::LengthUnits::Characters => len
+                                            .saturating_mul(
+                                                dfdl_core::encoding::encoding_char_width_bits(
+                                                    eff_enc,
+                                                ),
+                                            ),
+                                    });
+                                }
+                            }
+                            dfdl_sir::semantic::CompiledNilSpec::LogicalValue(alts) => {
+                                if let Some(first_alt) = alts.first() {
+                                    let coerced = match first_alt.typed_value.as_ref() {
+                                        Some(v) => v.clone(),
+                                        None => {
+                                            return Err(dfdl_types::error::DFDLError::sde(
+                                                dfdl_types::SdeKind::InvalidPropertyValue,
+                                                &alloc::format!(
+                                                    "Schema Definition Error: nilValue '{}' cannot be converted to element type for nilKind='logicalValue'",
+                                                    first_alt.token
+                                                ),
+                                            ));
+                                        }
+                                    };
+                                    let synth = InfosetElement::simple(
+                                        elem.name.clone(),
+                                        ElementState::Value(coerced),
+                                    );
+                                    return calc_elem_value_length_bits(
+                                        &synth,
+                                        schema,
+                                        current_path,
+                                        ctx,
+                                    );
+                                }
                             }
                         }
                     }
@@ -245,7 +214,7 @@ pub fn calc_elem_value_length_bits(
                             dfdl_kernel::shared::coercion::coerce_and_validate_ivc_value_with_positive(
                                 v,
                                 st,
-                                is_term_positive_int(term),
+                                term.is_positive_integer(),
                             )
                             .unwrap_or_else(|_| v.clone());
                         &coerced_val

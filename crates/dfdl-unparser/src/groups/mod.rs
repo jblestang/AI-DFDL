@@ -948,10 +948,10 @@ impl<'a> UnparserEngine<'a> {
         let Some(m_term) = self.schema.semantic_term(member_id) else {
             return Ok(());
         };
-        // Require a configured `dfdl:occursStopValue` list on stopValue-counted elements.
-        let Some(raw_stop) = m_term
+        // Require a configured precompiled `StopValuePlan` on stopValue-counted elements (`SIR-02`).
+        let Some(stop_plan) = m_term
             .extended_framing(self.schema)
-            .and_then(|fe| fe.occurs_stop_value.as_deref())
+            .and_then(|fe| fe.occurs_stop_value_plan.as_deref())
         else {
             return Err(DFDLError::unparse_static(
                 dfdl_core::UnparseKind::General,
@@ -959,119 +959,159 @@ impl<'a> UnparserEngine<'a> {
             ));
         };
         // DFDL §16.1: unparsing writes the first whitespace-separated token in `occursStopValue`.
-        let first_tok = raw_stop.split_whitespace().next().unwrap_or("");
+        let first_alt_opt = stop_plan.alternatives.first();
         let prev_raw_stop = self.raw_stop_bytes_override.take();
         let m_simple_type = m_term.simple_type();
         let positive_int = m_term.is_positive_integer();
-        let stop_val = if first_tok == "%ES;" {
-            // Empty-string entity `%ES;` maps directly to empty string/calendar or typed zero-length parse.
-            let empty = alloc::string::String::new();
-            match m_simple_type {
-                Some(st) => match st {
-                    // Calendar types accept empty strings directly as stop-value placeholders.
-                    dfdl_core::infoset::DfdlSimpleType::Date => {
-                        DfdlValue::Date(dfdl_core::infoset::CalendarDate::from(empty))
+        let stop_val = if let Some(alt) = first_alt_opt {
+            if alt.is_es {
+                // Empty-string entity `%ES;` maps directly to empty calendar placeholder or pre-coerced value.
+                match m_simple_type {
+                    Some(dfdl_core::infoset::DfdlSimpleType::Date) => {
+                        DfdlValue::Date(dfdl_core::infoset::CalendarDate::from(""))
                     }
-                    dfdl_core::infoset::DfdlSimpleType::Time => {
-                        DfdlValue::Time(dfdl_core::infoset::CalendarTime::from(empty))
+                    Some(dfdl_core::infoset::DfdlSimpleType::Time) => {
+                        DfdlValue::Time(dfdl_core::infoset::CalendarTime::from(""))
                     }
-                    dfdl_core::infoset::DfdlSimpleType::DateTime => {
-                        DfdlValue::DateTime(dfdl_core::infoset::CalendarDateTime::from(empty))
+                    Some(dfdl_core::infoset::DfdlSimpleType::DateTime) => {
+                        DfdlValue::DateTime(dfdl_core::infoset::CalendarDateTime::from(""))
                     }
-                    // Numeric/boolean/string simple types validate via the shared literal coercion helper.
-                    _ => dfdl_kernel::shared::coercion::parse_typed_literal_token_with_positive(
-                        &empty,
-                        st,
-                        positive_int,
-                    )
-                    .ok_or_else(|| {
+                    Some(st) => alt.typed_value.clone().ok_or_else(|| {
                         DFDLError::unparse(
                             dfdl_core::UnparseKind::InvalidBooleanLexical,
                             &alloc::format!(
                                 "Unparse Error: Invalid dfdl:occursStopValue '{}' for {:?}",
-                                first_tok,
+                                alt.token,
                                 st
                             ),
                         )
                     })?,
-                },
-                None => DfdlValue::String(empty),
-            }
-        } else if super::framing::delimiter_has_raw_byte_entity(first_tok) {
-            // Raw byte entities (`%#rXX;`) bypass charset decoding via `raw_stop_bytes_override` for non-hexBinary types.
-            let raw_bytes = self.encode_unparse_delimiter_bytes(first_tok, m_term)?;
-            let is_hex_binary =
-                m_simple_type == Some(dfdl_core::infoset::DfdlSimpleType::HexBinary);
-            if is_hex_binary {
-                DfdlValue::HexBinary(raw_bytes)
-            } else {
-                // Non-hexBinary types cannot carry arbitrary raw bytes as a typed `DfdlValue`; stash the
-                // encoded bytes in `raw_stop_bytes_override` and pass a type-compatible dummy value.
-                self.raw_stop_bytes_override = Some(raw_bytes);
+                    None => DfdlValue::String(alloc::string::String::new()),
+                }
+            } else if alt.has_raw_byte {
+                // Raw byte entities (`%#rXX;`) bypass charset decoding via `raw_stop_bytes_override` for non-hexBinary types.
+                let raw_bytes = self.encode_unparse_delimiter_bytes(&alt.token, m_term)?;
+                let is_hex_binary =
+                    m_simple_type == Some(dfdl_core::infoset::DfdlSimpleType::HexBinary);
+                if is_hex_binary {
+                    DfdlValue::HexBinary(raw_bytes)
+                } else {
+                    // Non-hexBinary types cannot carry arbitrary raw bytes as a typed `DfdlValue`; stash the
+                    // encoded bytes in `raw_stop_bytes_override` and pass a type-compatible dummy value.
+                    self.raw_stop_bytes_override = Some(raw_bytes);
+                    match m_simple_type {
+                        Some(
+                            dfdl_core::infoset::DfdlSimpleType::Int
+                            | dfdl_core::infoset::DfdlSimpleType::Long
+                            | dfdl_core::infoset::DfdlSimpleType::Short
+                            | dfdl_core::infoset::DfdlSimpleType::Byte
+                            | dfdl_core::infoset::DfdlSimpleType::Integer,
+                        ) => DfdlValue::Int(0),
+                        Some(
+                            dfdl_core::infoset::DfdlSimpleType::UnsignedInt
+                            | dfdl_core::infoset::DfdlSimpleType::UnsignedLong
+                            | dfdl_core::infoset::DfdlSimpleType::UnsignedShort
+                            | dfdl_core::infoset::DfdlSimpleType::UnsignedByte
+                            | dfdl_core::infoset::DfdlSimpleType::NonNegativeInteger,
+                        ) => DfdlValue::UnsignedInt(0),
+                        Some(dfdl_core::infoset::DfdlSimpleType::Boolean) => {
+                            DfdlValue::Boolean(false)
+                        }
+                        _ => DfdlValue::String(alloc::string::String::new()),
+                    }
+                }
+            } else if alt.has_nl {
+                // Only unescaped `%NL;` requires runtime `outputNewLine` resolution before coercion.
+                let nl = self.resolve_output_new_line(m_term)?;
+                let mut stop_str = alloc::string::String::new();
+                for piece in super::framing::decode_unparse_delimiter_pieces(&alt.token, &nl) {
+                    if let super::framing::UnparseDelimPiece::Text(t) = piece {
+                        stop_str.push_str(&t);
+                    }
+                }
                 match m_simple_type {
-                    Some(
-                        dfdl_core::infoset::DfdlSimpleType::Int
-                        | dfdl_core::infoset::DfdlSimpleType::Long
-                        | dfdl_core::infoset::DfdlSimpleType::Short
-                        | dfdl_core::infoset::DfdlSimpleType::Byte
-                        | dfdl_core::infoset::DfdlSimpleType::Integer,
-                    ) => DfdlValue::Int(0),
-                    Some(
-                        dfdl_core::infoset::DfdlSimpleType::UnsignedInt
-                        | dfdl_core::infoset::DfdlSimpleType::UnsignedLong
-                        | dfdl_core::infoset::DfdlSimpleType::UnsignedShort
-                        | dfdl_core::infoset::DfdlSimpleType::UnsignedByte
-                        | dfdl_core::infoset::DfdlSimpleType::NonNegativeInteger,
-                    ) => DfdlValue::UnsignedInt(0),
-                    Some(dfdl_core::infoset::DfdlSimpleType::Boolean) => DfdlValue::Boolean(false),
-                    _ => DfdlValue::String(alloc::string::String::new()),
-                }
-            }
-        } else {
-            // Decode standard DFDL entities (including `%NL;` -> active `outputNewLine`) into stop text.
-            // Only query `resolve_output_new_line` when `%NL;` is actually present to avoid unnecessary lookup.
-            let nl = if first_tok.contains("%NL;") {
-                self.resolve_output_new_line(m_term)?
-            } else {
-                alloc::string::String::from("\n")
-            };
-            let mut stop_str = alloc::string::String::new();
-            for piece in super::framing::decode_unparse_delimiter_pieces(first_tok, &nl) {
-                if let super::framing::UnparseDelimPiece::Text(t) = piece {
-                    stop_str.push_str(&t);
-                }
-            }
-            // Coerce decoded stop text into the element's declared `DfdlSimpleType`.
-            match m_simple_type {
-                Some(st) => match st {
-                    // Calendar stop tokens are forwarded verbatim to calendar formatting.
-                    dfdl_core::infoset::DfdlSimpleType::Date => {
+                    Some(dfdl_core::infoset::DfdlSimpleType::Date) => {
                         DfdlValue::Date(dfdl_core::infoset::CalendarDate::from(stop_str))
                     }
-                    dfdl_core::infoset::DfdlSimpleType::Time => {
+                    Some(dfdl_core::infoset::DfdlSimpleType::Time) => {
                         DfdlValue::Time(dfdl_core::infoset::CalendarTime::from(stop_str))
                     }
-                    dfdl_core::infoset::DfdlSimpleType::DateTime => {
+                    Some(dfdl_core::infoset::DfdlSimpleType::DateTime) => {
                         DfdlValue::DateTime(dfdl_core::infoset::CalendarDateTime::from(stop_str))
                     }
-                    // All other simple types must parse cleanly into their target representation.
-                    _ => dfdl_kernel::shared::coercion::parse_typed_literal_token_with_positive(
-                        &stop_str,
-                        st,
-                        positive_int,
-                    )
-                    .ok_or_else(|| {
+                    Some(st) => {
+                        dfdl_kernel::shared::coercion::parse_typed_literal_token_with_positive(
+                            &stop_str,
+                            st,
+                            positive_int,
+                        )
+                        .ok_or_else(|| {
+                            DFDLError::unparse(
+                                dfdl_core::UnparseKind::ConversionFailed,
+                                &alloc::format!(
+                                    "Unparse Error: Invalid dfdl:occursStopValue '{}' for {:?}",
+                                    alt.token,
+                                    st
+                                ),
+                            )
+                        })?
+                    }
+                    None => DfdlValue::String(stop_str),
+                }
+            } else {
+                // Common fast path: reuse pre-decoded text and pre-coerced `typed_value` from SIR.
+                match m_simple_type {
+                    Some(dfdl_core::infoset::DfdlSimpleType::Date) => DfdlValue::Date(
+                        dfdl_core::infoset::CalendarDate::from(alt.decoded_text.as_ref()),
+                    ),
+                    Some(dfdl_core::infoset::DfdlSimpleType::Time) => DfdlValue::Time(
+                        dfdl_core::infoset::CalendarTime::from(alt.decoded_text.as_ref()),
+                    ),
+                    Some(dfdl_core::infoset::DfdlSimpleType::DateTime) => DfdlValue::DateTime(
+                        dfdl_core::infoset::CalendarDateTime::from(alt.decoded_text.as_ref()),
+                    ),
+                    Some(st) => alt.typed_value.clone().ok_or_else(|| {
                         DFDLError::unparse(
                             dfdl_core::UnparseKind::ConversionFailed,
                             &alloc::format!(
                                 "Unparse Error: Invalid dfdl:occursStopValue '{}' for {:?}",
-                                first_tok,
+                                alt.token,
                                 st
                             ),
                         )
                     })?,
-                },
-                None => DfdlValue::String(stop_str),
+                    None => {
+                        DfdlValue::String(alloc::string::String::from(alt.decoded_text.as_ref()))
+                    }
+                }
+            }
+        } else {
+            // Empty `occursStopValue=""` list behaves identically to an empty stop token.
+            match m_simple_type {
+                Some(dfdl_core::infoset::DfdlSimpleType::Date) => {
+                    DfdlValue::Date(dfdl_core::infoset::CalendarDate::from(""))
+                }
+                Some(dfdl_core::infoset::DfdlSimpleType::Time) => {
+                    DfdlValue::Time(dfdl_core::infoset::CalendarTime::from(""))
+                }
+                Some(dfdl_core::infoset::DfdlSimpleType::DateTime) => {
+                    DfdlValue::DateTime(dfdl_core::infoset::CalendarDateTime::from(""))
+                }
+                Some(st) => dfdl_kernel::shared::coercion::parse_typed_literal_token_with_positive(
+                    "",
+                    st,
+                    positive_int,
+                )
+                .ok_or_else(|| {
+                    DFDLError::unparse(
+                        dfdl_core::UnparseKind::ConversionFailed,
+                        &alloc::format!(
+                            "Unparse Error: Invalid dfdl:occursStopValue '' for {:?}",
+                            st
+                        ),
+                    )
+                })?,
+                None => DfdlValue::String(alloc::string::String::new()),
             }
         };
         let stop_elem = InfosetElement::simple(m_term.name.clone(), ElementState::Value(stop_val));

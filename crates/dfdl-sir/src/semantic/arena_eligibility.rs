@@ -286,13 +286,11 @@ pub(crate) fn extended_framing_ok(schema: &SemanticSchema, term: &SemanticTerm) 
     let Some(ext) = term.extended_framing(schema) else {
         return true;
     };
-    // Every advanced framing or uncompiled IVC/OVC fallback feature must be absent.
+    // Every advanced framing feature must be absent.
     ext.length_pattern.is_none()
         && ext.prefix_length_type.is_none()
         && ext.layer.is_none()
-        && ext.occurs_stop_value.is_none()
-        && ext.ivc_fallback_raw.is_none()
-        && ext.ovc_fallback_raw.is_none()
+        && ext.occurs_stop_value_plan.is_none()
 }
 
 /// Checks whether `ast` is a relative sibling path `../<local>` with no predicates or prefixes.

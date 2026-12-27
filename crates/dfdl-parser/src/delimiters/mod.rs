@@ -106,8 +106,12 @@ impl<'a> ParserEngine<'a> {
         builder: &InfosetBuilder,
     ) -> DFDLResult<alloc::borrow::Cow<'p, str>> {
         let origin = dfdl_sir::semantic::ExprOrigin::DynamicProperty(prop_name);
-        // Check whether the semantic IR compiled a runtime expression AST for this property.
-        if let Some(ast) = self.schema.term_expr_ast(term.id, origin) {
+        // Resolve precompiled runtime expression AST or surface deferred lowering-time SDE (`SIR-01`).
+        if let Some(ast) = self
+            .schema
+            .resolve_term_expr(term.id, origin)?
+            .and_then(|e| e.ast.as_ref())
+        {
             let ns = self.schema.term_origin_namespaces(term.id, origin);
             let val = self.evaluate_ast_at(ast, builder, None, Some(ns))?;
             // Validate DFDL character entities and property-specific constraints at runtime
@@ -200,6 +204,7 @@ impl<'a> ParserEngine<'a> {
     /// - [DFDL 1.0 §6.3.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570072)
     /// - [DFDL 1.0 §6.3.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570073)
     /// - [DFDL 1.0 §18](https://daffodil.apache.org/docs/dfdl/#_Toc62570215)
+    #[cfg(test)]
     pub(crate) fn evaluate_property_str_at_with_namespaces(
         &mut self,
         delim_str: &str,

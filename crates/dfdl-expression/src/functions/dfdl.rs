@@ -257,32 +257,10 @@ fn eval_dfdl_property(args: &[DfdlValue], ctx: &ExprContext) -> DFDLResult<DfdlV
             return eval_with_frame(ast);
         }
         let raw_val = raw_res?;
-        // `lookup_dfdl_property_ast` handles all 20 dynamic properties (including escape characters
-        // and choiceDispatchKey) for compiled schemas; this fallback only covers hand-built test
-        // fixtures whose `ResolvedProperties` omits pre-compiled ASTs.
-        if !matches!(
-            prop_name,
-            "escapeCharacter" | "escapeEscapeCharacter" | "choiceDispatchKey"
-        ) {
-            // Static string properties are returned verbatim without expression parsing.
-            return Ok(DfdlValue::String(raw_val.into_owned()));
-        }
-        // Parse raw `{ expr }` vs literal syntax for the fallback dynamic properties.
-        match dfdl_core::expr::PropertySyntax::parse(raw_val.as_ref()) {
-            dfdl_core::expr::PropertySyntax::Expression(inner) => {
-                // Standalone raw strings for escapeCharacter / escapeEscapeCharacter / choiceDispatchKey lack DfdlProp ASTs.
-                let ast = dfdl_core::expr::parse_expr(inner)?;
-                eval_with_frame(&ast)
-            }
-            // Non-expression string literal (with `{{` / `}}` already unescaped by `PropertySyntax::parse`).
-            dfdl_core::expr::PropertySyntax::Literal(lit) => {
-                Ok(DfdlValue::String(String::from(lit)))
-            }
-            // Unclosed `{` in property string is a schema definition syntax error.
-            dfdl_core::expr::PropertySyntax::UnterminatedExpression(raw) => {
-                Err(dfdl_core::expr::PropertySyntax::unterminated_error(raw))
-            }
-        }
+        // All dynamic properties (including escape characters and choiceDispatchKey) are
+        // precompiled into SIR (`SIR-01`); uncompiled expressions surface via
+        // `lookup_dfdl_property_expr` instead of re-parsing at runtime.
+        Ok(DfdlValue::String(raw_val.into_owned()))
     };
 
     // Primary path: resolve the current term in the compiled SemanticSchema.
@@ -293,9 +271,9 @@ fn eval_dfdl_property(args: &[DfdlValue], ctx: &ExprContext) -> DFDLResult<DfdlV
             .current_term_id
             .or_else(|| schema.find_term_by_path(ctx.current_path).map(|t| t.id))
         {
-            // Look up both the pre-compiled property AST, raw string fallback, and origin namespaces.
+            // Look up pre-compiled property AST (surfacing deferred SDEs), raw string, and namespaces.
             return finish_lookup(
-                schema.lookup_dfdl_property_ast(tid, prop_name),
+                schema.lookup_dfdl_property_expr(tid, prop_name)?,
                 schema.lookup_dfdl_property(tid, prop_name),
                 Some(schema.term_prop_namespaces(tid, prop_name)),
             );

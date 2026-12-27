@@ -293,6 +293,15 @@ pub struct CalendarPlan {
     pub pattern_raw: Option<String>,
     /// Pre-compiled `dfdl:calendarPattern` IR when present and statically compilable.
     pub compiled_pattern: Option<CompiledCalendarPattern>,
+    /// Pre-compiled default binary pattern for `dfdl:calendarPatternKind="implicit"`
+    /// (`yyyyMMdd`, `HHmmss`, or `yyyyMMddHHmmss`), eliminating runtime recompilation (`SIR-06`).
+    pub implicit_binary_pattern: Option<CompiledCalendarPattern>,
+    /// Deferred schema error recorded when a static `dfdl:calendarPattern` failed syntax,
+    /// simple-type, or binary-token validation during lowering (`SIR-06`).
+    pub pattern_error: Option<alloc::boxed::Box<super::DeferredExprError>>,
+    /// `true` when [`Self::compiled_pattern`] has already passed `validate_for_type` (and
+    /// binary-token validation when applicable) against the owning element's `DfdlSimpleType`.
+    pub pattern_validated_for_type: bool,
     /// DFDL `dfdl:calendarObserveDST` policy (`true` = `"yes"`).
     pub observe_dst: bool,
     /// DFDL `dfdl:textCalendarJustification` alignment for padded text calendars.

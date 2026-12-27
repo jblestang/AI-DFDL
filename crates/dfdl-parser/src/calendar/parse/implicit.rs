@@ -71,48 +71,23 @@ pub(crate) fn parse_calendar_from_text(
     )
 }
 
-/// Borrowed pattern text paired with an optional pre-compiled [`CompiledCalendarPattern`].
+/// Borrowed pattern text paired with an optional pre-compiled [`CompiledCalendarPattern`]
+/// and any deferred lowering-time validation error (`SIR-06`).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CalendarPatternRef<'a> {
     /// Optional raw `dfdl:calendarPattern` string (`None` or `Some("")` selects implicit ISO mode).
     pub(crate) pattern_opt: Option<&'a str>,
     /// Optional pre-compiled pattern reused when `compiled.raw == pattern_opt`.
     pub(crate) compiled_pattern_opt: Option<&'a CompiledCalendarPattern>,
+    /// Deferred schema error recorded during HIR-to-SIR lowering when a static pattern was invalid.
+    pub(crate) pattern_error_opt: Option<&'a dfdl_sir::semantic::DeferredExprError>,
 }
 
 /// Parses a DFDL text calendar string into a canonical XML Schema string with explicit options.
 ///
-/// Compiles `pattern_opt` on demand (when `Some` and non-empty) and delegates to
+/// Test-only helper that compiles `pattern_opt` before delegating to
 /// `parse_calendar_from_text_with_compiled_opts`.
-///
-/// # Arguments
-/// * `s` - Raw input text.
-/// * `pattern_opt` - Optional explicit calendar pattern; `None` or `Some("")` uses implicit ISO-8601 mode.
-/// * `pad_char` - Optional pad character(s) trimmed according to `trim_kind`.
-/// * `trim_kind` - DFDL text trimming mode.
-/// * `simple_type` - Target `DfdlSimpleType` (`Date`, `Time`, or `DateTime`).
-/// * `check_policy` - `Strict` vs `Lax` validation policy.
-/// * `first_day_of_week` - First day of week for ICU `w`/`W`/`e`/`c` fields.
-/// * `opts` - Calendar options (`default_tz`, `days_in_first_week`, `century_start`, language, DST).
-///
-/// # Examples
-/// ```text
-/// // Dynamic pattern compiled on demand when no cached `CompiledCalendarPattern` is available:
-/// parse_calendar_from_text_with_opts("03/15/2024", Some("MM/dd/yyyy"), ..., Date, Strict, Sunday, opts)
-/// // -> Ok("2024-03-15")
-/// ```
-///
-/// # Returns
-/// `Ok(canonical_iso)` on success, or `Err(DFDLError)` (`Parse` or `SchemaDefinition`) on error.
-///
-/// # Errors
-/// * `DFDLErrorKind::SchemaDefinition` - Invalid `pattern_opt` or invalid `opts.default_tz`.
-/// * `DFDLErrorKind::Parse` - Empty input, pattern mismatch, invalid civil date/time, DST gap
-///   under `Strict`, or `TunableLimitExceeded` for years `> 9999`.
-///
-/// # Normative References
-/// * [DFDL 1.0 §13.11](https://daffodil.apache.org/docs/dfdl/#_Toc62570173)
-/// * [DFDL 1.0 §13.12](https://daffodil.apache.org/docs/dfdl/#_Toc62570176)
+#[cfg(test)]
 pub(crate) fn parse_calendar_from_text_with_opts(
     s: &str,
     pattern_opt: Option<&str>,
@@ -122,11 +97,16 @@ pub(crate) fn parse_calendar_from_text_with_opts(
     first_day_of_week: dfdl_sir::types::CalendarFirstDayOfWeek,
     opts: CalendarParseOpts<'_>,
 ) -> DFDLResult<String> {
+    let compiled = match pattern_opt.filter(|p| !p.is_empty()) {
+        Some(pat) => Some(CompiledCalendarPattern::compile(pat, Some(simple_type))?),
+        None => None,
+    };
     parse_calendar_from_text_with_compiled_opts(
         s,
         CalendarPatternRef {
             pattern_opt,
-            compiled_pattern_opt: None,
+            compiled_pattern_opt: compiled.as_ref(),
+            pattern_error_opt: None,
         },
         pad_char,
         simple_type,
@@ -198,32 +178,39 @@ pub(crate) fn parse_calendar_from_text_with_compiled_opts(
     let CalendarPatternRef {
         pattern_opt,
         compiled_pattern_opt,
+        pattern_error_opt,
     } = pattern_ref;
     let trim_kind = opts.trim_kind;
     // Strict + `TextTrimKind::None` disables implicit whitespace stripping on pattern/implicit values.
     let strict_no_trim = trim_kind == dfdl_sir::types::TextTrimKind::None
         && check_policy == dfdl_sir::types::CalendarCheckPolicy::Strict;
-    // Reuse pre-compiled pattern when its raw text matches; otherwise compile and validate for `simple_type`.
-    // Matching `c.raw == pat` guards against dynamic DFDL pattern expressions returning a different format.
-    let compiled_cow = match (pattern_opt.filter(|p| !p.is_empty()), compiled_pattern_opt) {
-        (Some(pat), Some(c)) if c.raw == pat => {
-            // Re-validate cached pattern fields against the element's `DfdlSimpleType`
-            // (a shared pattern cache entry may be reused across Date, Time, or DateTime elements).
-            c.validate_for_type(simple_type)?;
-            Some(alloc::borrow::Cow::Borrowed(c))
+    // Reuse pre-compiled pattern from `CalendarPlan` or surface its deferred lowering SDE (`SIR-06`).
+    let compiled_opt: Option<&CompiledCalendarPattern> = match pattern_opt.filter(|p| !p.is_empty())
+    {
+        Some(pat) => {
+            if let Some(err) = pattern_error_opt {
+                return Err(err.to_dfdl_error());
+            }
+            match compiled_pattern_opt {
+                Some(c) if c.raw == pat => {
+                    // Re-validate cached pattern fields against the element's `DfdlSimpleType`
+                    // (a shared pattern cache entry may be reused across Date, Time, or DateTime elements).
+                    c.validate_for_type(simple_type)?;
+                    Some(c)
+                }
+                _ => {
+                    return Err(DFDLError::internal_invariant_static(
+                        "Internal SIR invariant error: missing precompiled CalendarPlan pattern for static text calendar",
+                    ));
+                }
+            }
         }
-        (Some(pat), _) => Some(alloc::borrow::Cow::Owned(CompiledCalendarPattern::compile(
-            pat,
-            Some(simple_type),
-        )?)),
         // Empty `""` or `None` pattern triggers implicit XML Schema / ISO-8601 parsing below.
-        (None, _) => None,
+        None => None,
     };
     // Preserve leading whitespace when `TextTrimKind::None` is combined with a pattern starting in whitespace,
     // ensuring leading literal spaces in the pattern (e.g. `" yyyy"`) remain available to match.
-    let starts_with_ws_lit = compiled_cow
-        .as_deref()
-        .is_some_and(|c| c.starts_with_literal_whitespace);
+    let starts_with_ws_lit = compiled_opt.is_some_and(|c| c.starts_with_literal_whitespace);
     // Strip pad characters according to `dfdl:textTrimKind`.
     let mut clean = s;
     if trim_kind != dfdl_sir::types::TextTrimKind::None {
@@ -284,7 +271,7 @@ pub(crate) fn parse_calendar_from_text_with_compiled_opts(
     }
 
     // Explicit pattern branch: delegate to compiled ICU/LDML token parser.
-    if let Some(compiled) = compiled_cow.as_deref() {
+    if let Some(compiled) = compiled_opt {
         if let Some(parsed) = parse_calendar_with_compiled_opts(
             clean,
             compiled,
@@ -612,9 +599,13 @@ pub(crate) fn parse_calendar_from_text_with_compiled_opts(
                 truncate_to_millis: opts.truncate_to_millis,
             };
             // Recursive implicit `Date` parse yields canonical zoneless `[-]YYYY-MM-DD` (including Lax date carry).
-            let date_parsed = parse_calendar_from_text_with_opts(
+            let date_parsed = parse_calendar_from_text_with_compiled_opts(
                 date_str,
-                None,
+                CalendarPatternRef {
+                    pattern_opt: None,
+                    compiled_pattern_opt: None,
+                    pattern_error_opt: None,
+                },
                 None,
                 DfdlSimpleType::Date,
                 check_policy,

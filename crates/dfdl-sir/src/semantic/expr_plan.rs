@@ -693,6 +693,71 @@ pub enum BoundExprOp {
     SelfEqLiteral(DfdlValue),
 }
 
+/// Compile-time expression, nil, or calendar error deferred to runtime evaluation.
+///
+/// Preserves DFDL lazy SDE semantics (untaken choice/optional branches must not fail eagerly
+/// during schema lowering) and exact [`dfdl_types::SdeKind`] error taxonomy without requiring
+/// runtime engines to re-parse raw schema strings.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §2.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570022) (Schema Definition Errors)
+/// - [DFDL 1.0 §18](https://daffodil.apache.org/docs/dfdl/#_Toc62570215) (Expression Language)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeferredExprError {
+    /// Structured Schema Definition Error subcategory.
+    pub kind: dfdl_types::SdeKind,
+    /// Exact diagnostic message recorded during HIR-to-SIR lowering.
+    pub message: alloc::boxed::Box<str>,
+}
+
+impl DeferredExprError {
+    /// Creates a new deferred SDE from a structured `SdeKind` and message string.
+    ///
+    /// # Arguments
+    ///
+    /// - `kind`: Structured SDE classification.
+    /// - `message`: Diagnostic message string.
+    #[inline]
+    #[must_use]
+    pub fn new(kind: dfdl_types::SdeKind, message: impl Into<alloc::boxed::Box<str>>) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+        }
+    }
+
+    /// Captures a `DFDLError` as a `DeferredExprError`, preserving its `SdeKind` when it is
+    /// already a `SchemaDefinition` error and otherwise using `default_kind`.
+    ///
+    /// # Arguments
+    ///
+    /// - `err`: Error returned during compile-time lowering or validation.
+    /// - `default_kind`: Fallback `SdeKind` if `err` did not carry a `SchemaDefinition` class.
+    #[inline]
+    #[must_use]
+    pub fn from_dfdl_error(
+        err: &dfdl_types::error::DFDLError,
+        default_kind: dfdl_types::SdeKind,
+    ) -> Self {
+        let kind = match err.class() {
+            dfdl_types::ErrorClass::SchemaDefinition(k) => k,
+            _ => default_kind,
+        };
+        Self {
+            kind,
+            message: alloc::boxed::Box::from(err.message.as_str()),
+        }
+    }
+
+    /// Materializes this deferred error back into a [`dfdl_types::error::DFDLError`].
+    #[inline]
+    #[must_use]
+    pub fn to_dfdl_error(&self) -> dfdl_types::error::DFDLError {
+        dfdl_types::error::DFDLError::sde(self.kind, &self.message)
+    }
+}
+
 /// One compiled expression entry recorded in the unified [`ExprId`] inventory.
 ///
 /// Centralizes the expression's parsed AST, optional `BoundExprOp` fast path, static dependency
@@ -732,6 +797,11 @@ pub struct CompiledExprEntry {
     pub deps: ExprDependencies,
     /// `false` if the raw `{ ... }` expression failed to parse into an AST (degrades analyses to `Unknown`).
     pub parsed: bool,
+    /// Deferred lowering-time SDE when compilation failed or property syntax was invalid (`SIR-01`).
+    ///
+    /// Preserves lazy SDE evaluation timing (untaken branches do not fail eagerly during lowering)
+    /// and exact [`dfdl_types::SdeKind`] taxonomy without runtime `parse_expr()` calls.
+    pub deferred_error: Option<alloc::boxed::Box<DeferredExprError>>,
     /// Optional lexical namespace override when the binding's scope differs from the owner term's
     /// `in_scope_namespaces` (e.g., an imported `dfdl:defineFormat` reference with prefix collisions).
     ///

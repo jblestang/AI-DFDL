@@ -1,11 +1,12 @@
 //! HIR-to-SIR lowering for `CalendarPlan`.
 
 use crate::ir::ResolvedProperties;
+use alloc::boxed::Box;
 use alloc::string::String;
 use dfdl_infoset::DfdlSimpleType;
 use dfdl_sir::common::CompiledCalendarPattern;
-use dfdl_sir::semantic::{BcdNumericLayout, CalendarPlan};
-use dfdl_sir::types::{BinaryCalendarRep, LengthKind, LengthUnits};
+use dfdl_sir::semantic::{BcdNumericLayout, CalendarPlan, DeferredExprError};
+use dfdl_sir::types::{BinaryCalendarRep, LengthKind, LengthUnits, Representation};
 
 /// Lowers a `CalendarPlan` for a calendar-typed element term from HIR properties.
 ///
@@ -103,6 +104,92 @@ pub fn calendar_plan_from_props_any(
             .calendar_language_prop()
             .is_some_and(|p| p.is_expression());
 
+    // Precompile static explicit patterns (validating binary-token and simple-type rules) and
+    // capture any SDE into `pattern_error` so untaken branches fail lazily without runtime
+    // recompilation (`SIR-06`).
+    let pat_is_expr = props
+        .calendar_pattern_prop()
+        .is_some_and(|p| p.is_expression());
+    let mut compiled_pattern: Option<CompiledCalendarPattern> = None;
+    let mut pattern_error: Option<Box<DeferredExprError>> = None;
+    let mut pattern_validated_for_type = false;
+
+    if let Some(pat) = pattern_raw.as_deref().filter(|p| !p.is_empty()) {
+        if !pat_is_expr {
+            // Validate decimal-packed binary token restrictions first to match runtime error order.
+            if let Some(st) = simple_type_opt {
+                if props.representation == Representation::Binary
+                    && matches!(
+                        binary_rep,
+                        BinaryCalendarRep::Packed
+                            | BinaryCalendarRep::Bcd
+                            | BinaryCalendarRep::Ibm4690Packed
+                    )
+                {
+                    let rep_name = match binary_rep {
+                        BinaryCalendarRep::Packed => "packed",
+                        BinaryCalendarRep::Ibm4690Packed => "ibm4690Packed",
+                        _ => "bcd",
+                    };
+                    if let Err(e) = CompiledCalendarPattern::parse_lenient(pat)
+                        .validate_binary_tokens(st, rep_name)
+                    {
+                        pattern_error = Some(Box::new(DeferredExprError::from_dfdl_error(
+                            &e,
+                            dfdl_types::SdeKind::InvalidCalendarConfig,
+                        )));
+                    }
+                }
+            }
+            if pattern_error.is_none() {
+                // Reuse HIR precompiled pattern when raw text matches; otherwise compile once.
+                match props.compiled_calendar_pattern().filter(|c| c.raw == pat) {
+                    Some(existing) => {
+                        if let Some(st) = simple_type_opt {
+                            if let Err(e) = existing.validate_for_type(st) {
+                                pattern_error = Some(Box::new(DeferredExprError::from_dfdl_error(
+                                    &e,
+                                    dfdl_types::SdeKind::InvalidCalendarConfig,
+                                )));
+                            } else {
+                                compiled_pattern = Some(existing.clone());
+                                pattern_validated_for_type = true;
+                            }
+                        } else {
+                            compiled_pattern = Some(existing.clone());
+                        }
+                    }
+                    None => match CompiledCalendarPattern::compile(pat, simple_type_opt) {
+                        Ok(c) => {
+                            compiled_pattern = Some(c);
+                            pattern_validated_for_type = simple_type_opt.is_some();
+                        }
+                        Err(e) => {
+                            pattern_error = Some(Box::new(DeferredExprError::from_dfdl_error(
+                                &e,
+                                dfdl_types::SdeKind::InvalidCalendarConfig,
+                            )));
+                        }
+                    },
+                }
+            }
+        }
+    }
+
+    // Precompile default implicit binary patterns (`yyyyMMdd`, `HHmmss`, `yyyyMMddHHmmss`) once
+    // during lowering so `dfdl-parser/src/calendar/binary.rs` never recompiles them (`SIR-06`).
+    let implicit_binary_pattern =
+        if is_cal_type && (!pattern_kind_explicit || pattern_raw.is_none()) {
+            let default_pat = match simple_type_opt {
+                Some(DfdlSimpleType::Date) => "yyyyMMdd",
+                Some(DfdlSimpleType::Time) => "HHmmss",
+                _ => "yyyyMMddHHmmss",
+            };
+            Some(CompiledCalendarPattern::parse_lenient(default_pat))
+        } else {
+            None
+        };
+
     // Attempt generic `BcdNumericLayout` compilation only for static explicit-pattern BCD elements.
     let bcd_layout = if is_cal_type
         && binary_rep == BinaryCalendarRep::Bcd
@@ -112,16 +199,7 @@ pub fn calendar_plan_from_props_any(
         simple_type_opt
             .zip(explicit_bcd_bytes)
             .and_then(|(st, byte_len)| {
-                let pat = props.calendar_pattern_str().filter(|p| !p.is_empty())?;
-                // Reuse the HIR precompiled pattern when its raw string matches; otherwise compile once here.
-                let compiled_owned;
-                let compiled = match props.compiled_calendar_pattern() {
-                    Some(c) if c.raw == pat => c,
-                    _ => {
-                        compiled_owned = CompiledCalendarPattern::compile(pat, Some(st)).ok()?;
-                        &compiled_owned
-                    }
-                };
+                let compiled = compiled_pattern.as_ref()?;
                 BcdNumericLayout::try_compile(
                     st,
                     byte_len,
@@ -147,7 +225,10 @@ pub fn calendar_plan_from_props_any(
         time_zone_raw,
         language,
         pattern_raw,
-        compiled_pattern: props.compiled_calendar_pattern().cloned(),
+        compiled_pattern,
+        implicit_binary_pattern,
+        pattern_error,
+        pattern_validated_for_type,
         observe_dst: props.calendar_observe_dst(),
         text_calendar_justification: props.text_calendar_justification(),
         text_calendar_pad_character: props.text_calendar_pad_character().map(String::from),

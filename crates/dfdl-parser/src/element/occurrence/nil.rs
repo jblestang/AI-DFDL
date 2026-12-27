@@ -138,30 +138,26 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::OccurrenceFrameState;
-use crate::delimiters::split_delimiter_alternatives;
 use crate::ParserEngine;
 use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::infoset::events::InfosetEvent;
 use dfdl_core::infoset::{DfdlSimpleType, DfdlValue, InfosetBuilder};
 use dfdl_core::util::try_push;
 use dfdl_sir::semantic::{
-    parse_single_delim_tokens, DelimToken, NilPlan, SemanticTerm, TextFormatPlan,
+    parse_single_delim_tokens, CompiledNilSpec, DelimToken, NilLiteralAlt, NilLogicalAlt, NilPlan,
+    SemanticTerm, TextFormatPlan,
 };
 use dfdl_sir::types::{
-    AlignmentKind, LengthKind, LengthUnits, NilKind, NilValueDelimiterPolicy, Representation,
-    TextTrimKind, Utf16Width,
+    AlignmentKind, LengthKind, LengthUnits, NilKind, Representation, TextTrimKind, Utf16Width,
 };
 
 /// Parameters passed to `ParserEngine::try_match_nil_logical_value` for logical nil matching.
 ///
-/// Bundles the raw `dfdl:nilValue` string, its pre-split alternatives, the resolved nil
-/// representation, and whether the active `dfdl:nilValueDelimiterPolicy` requires the
-/// element's own terminator to follow the nil value.
+/// Bundles the precompiled `NilLogicalAlt` slice, the resolved nil representation, and whether
+/// the active `dfdl:nilValueDelimiterPolicy` requires the element's own terminator to follow.
 struct LogicalNilSpec<'b> {
-    /// Raw, unsplit `dfdl:nilValue` property string validated for disallowed entities.
-    nil_raw: &'b str,
-    /// Whitespace-delimited candidate nil value alternatives extracted from `nil_raw`.
-    alternatives: &'b [String],
+    /// Pre-split, pre-coerced logical nil alternatives from `NilPlan::spec`.
+    alternatives: &'b [NilLogicalAlt],
     /// Effective physical representation (`Text` or `Binary`) used for alignment checks.
     eff_nil_rep: Representation,
     /// `true` when `nilValueDelimiterPolicy` is `Terminator` or `Both`, indicating that
@@ -222,37 +218,19 @@ impl<'a> ParserEngine<'a> {
     ///
     /// - [DFDL 1.0 §13.15](https://daffodil.apache.org/docs/dfdl/#_Toc62570179) (Nil Properties and Complex Element Restrictions)
     fn validate_nil_config(term: &SemanticTerm, nil_plan: &NilPlan) -> DFDLResult<()> {
-        // Complex nillable elements have no simple lexical representation; DFDL restricts them
-        // exclusively to `nilKind="literalValue"` and `nilValue="%ES;"`.
-        if term.complex_child_id().is_some() {
-            // Complex types cannot match typed logical values or repeated literal characters.
-            if nil_plan.nil_kind != NilKind::LiteralValue {
-                return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidPropertyValue,
-                    &alloc::format!(
-                        "Schema Definition Error: Complex nillable element '{}' only supports nilKind='literalValue'",
-                        term.name.local_name
-                    ),
-                ));
-            }
-            // Only `%ES;` (empty representation) is permitted as the nil value for complex elements.
-            if let Some(nv) = nil_plan.nil_value.as_deref() {
-                if nv.trim() != "%ES;" {
-                    return Err(DFDLError::sde(dfdl_core::SdeKind::General,
-                        &alloc::format!(
-                            "Schema Definition Error: Complex nillable element '{}' only supports nilValue='%ES;', found '{}'",
-                            term.name.local_name,
-                            nv
-                        ),
-                    ));
-                }
-            }
+        // Surface any deferred lowering-time nil validation error (`SIR-03`).
+        if let CompiledNilSpec::DeferredError(ref err) = nil_plan.spec {
+            return Err(err.to_dfdl_error());
         }
-        // `nilKind="literalCharacter"` requires each whitespace-separated alternative to
-        // represent a single character or raw-byte entity (no multi-char tokens or `%ES;`).
-        if nil_plan.nil_kind == NilKind::LiteralCharacter {
-            if let Some(nil_raw) = nil_plan.nil_value.as_deref() {
-                dfdl_core::properties::validate_literal_character_nil_value(nil_raw)?;
-            }
+        // Complex nillable elements with omitted `nilValue` still require `nilKind="literalValue"`.
+        if term.complex_child_id().is_some() && nil_plan.nil_kind != NilKind::LiteralValue {
+            return Err(DFDLError::sde(
+                dfdl_core::SdeKind::InvalidPropertyValue,
+                &alloc::format!(
+                    "Schema Definition Error: Complex nillable element '{}' only supports nilKind='literalValue'",
+                    term.name.local_name
+                ),
+            ));
         }
         Ok(())
     }
@@ -311,70 +289,31 @@ impl<'a> ParserEngine<'a> {
         nil_bit_span: &mut (usize, usize),
     ) -> DFDLResult<bool> {
         let LogicalNilSpec {
-            nil_raw,
             alternatives,
             eff_nil_rep,
             expect_terminator,
         } = spec;
         let mut nil_matched = false;
-        // Reject physical-only entities (`%WSP;`, `%NL;`, `%#rXX;`) disallowed in logicalValue.
-        dfdl_core::properties::validate_logical_value_nil_value(nil_raw)?;
         // Logical nil comparison requires an XSD simple type; complex types have no typed value.
         let Some(st) = term.simple_type() else {
-            return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidAnnotationPlacement,
+            return Err(DFDLError::sde_static(
+                dfdl_core::SdeKind::InvalidAnnotationPlacement,
                 "Schema Definition Error: nilKind='logicalValue' cannot be used on complex elements",
             ));
         };
-        // Pre-coerce every candidate `nilValue` alternative into `DfdlValue` before touching the stream.
+        // Collect pre-coerced `DfdlValue` targets from SIR, surfacing SDE if any alternative failed coercion.
         let mut logical_nil_targets: Vec<DfdlValue> = Vec::with_capacity(alternatives.len());
         for alt in alternatives {
-            let nil_str = alt.as_str();
-            if alt == "%ES;" || nil_str.is_empty() {
-                // Only `xs:string` and `xs:hexBinary` have valid empty logical representations.
-                // Numeric, boolean, and calendar types reject `%ES;` under `logicalValue`.
-                match st {
-                    // Empty string maps to `DfdlValue::String("")`.
-                    DfdlSimpleType::String => {
-                        logical_nil_targets.push(DfdlValue::String(String::new()));
-                    }
-                    // Empty hexBinary maps to an empty byte vector.
-                    DfdlSimpleType::HexBinary => {
-                        logical_nil_targets.push(DfdlValue::HexBinary(Vec::new()));
-                    }
-                    // Other XSD simple types have no valid empty logical value.
-                    _ => {
-                        return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidPropertyValue,
-                            &alloc::format!(
-                                "Schema Definition Error: nilValue '{}' cannot be converted to element type for nilKind='logicalValue'",
-                                alt
-                            ),
-                        ));
-                    }
-                }
-            } else {
-                // Decode DFDL character entities (e.g., `%SP;`, `%#x00;`) then coerce to `st`.
-                let decoded = dfdl_core::properties::decode_dfdl_character_entities(nil_str);
-                // Preserve `xs:positiveInteger` distinction (`minExclusive="0"`) during coercion
-                // so invalid `0` nil targets are rejected against `positiveInteger` bounds.
-                let positive_int = term
-                    .facets()
-                    .is_some_and(|f| f.min_exclusive.as_deref() == Some("0"));
-                let Some(nil_typed) =
-                    crate::element::coercion::parse_typed_literal_token_with_positive(
-                        &decoded,
-                        st,
-                        positive_int,
-                    )
-                else {
-                    return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidPropertyValue,
-                        &alloc::format!(
-                            "Schema Definition Error: nilValue '{}' cannot be converted to element type for nilKind='logicalValue'",
-                            alt
-                        ),
-                    ));
-                };
-                logical_nil_targets.push(nil_typed);
-            }
+            let Some(ref nil_typed) = alt.typed_value else {
+                return Err(DFDLError::sde(
+                    dfdl_core::SdeKind::InvalidPropertyValue,
+                    &alloc::format!(
+                        "Schema Definition Error: nilValue '{}' cannot be converted to element type for nilKind='logicalValue'",
+                        alt.token
+                    ),
+                ));
+            };
+            logical_nil_targets.push(nil_typed.clone());
         }
         // Enforce mandatory text alignment before parsing text unless length is prefixed or
         // backed by `dfdl:repType` (which delegates alignment/representation to the repType).
@@ -529,7 +468,7 @@ impl<'a> ParserEngine<'a> {
         term: &SemanticTerm,
         nil_kind: NilKind,
         builder: &mut InfosetBuilder,
-        alternatives: &[String],
+        alternatives: &[NilLiteralAlt],
         expect_terminator: bool,
         nil_content_start_bit: &mut usize,
     ) -> DFDLResult<bool> {
@@ -1225,7 +1164,7 @@ impl<'a> ParserEngine<'a> {
         &self,
         term: &SemanticTerm,
         nil_kind: NilKind,
-        alternatives: &[String],
+        alternatives: &[NilLiteralAlt],
         text_bytes: &[u8],
     ) -> DFDLResult<bool> {
         let raw_eff_enc = self.eff_encoding_sir(term);
@@ -1239,11 +1178,14 @@ impl<'a> ParserEngine<'a> {
                 dfdl_core::encoding::try_encode_text_string(raw_pad_str, raw_eff_enc)?
             };
         for alt in alternatives {
-            // Tokenize each nil alternative; skip unparseable delimiter tokens.
-            let Ok(tokens) = parse_single_delim_tokens(alt.as_str()) else {
+            // Alternatives without `%#rXX;` are handled by `match_nil_decoded_text_alternatives`.
+            if !alt.has_raw_byte {
+                continue;
+            }
+            // Tokenize each raw-byte nil alternative; skip unparseable delimiter tokens.
+            let Ok(tokens) = parse_single_delim_tokens(alt.token.as_ref()) else {
                 continue;
             };
-            // Alternatives without `%#rXX;` are handled by `match_nil_decoded_text_alternatives`.
             if !tokens.iter().any(|t| matches!(t, DelimToken::RawByte(_))) {
                 continue;
             }
@@ -1357,7 +1299,7 @@ impl<'a> ParserEngine<'a> {
         &mut self,
         term: &SemanticTerm,
         nil_kind: NilKind,
-        alternatives: &[String],
+        alternatives: &[NilLiteralAlt],
         opts: NilDecodedMatchOpts,
         text_bytes: &[u8],
     ) -> DFDLResult<bool> {
@@ -1505,7 +1447,7 @@ impl<'a> ParserEngine<'a> {
         };
 
         for alt in alternatives {
-            let nil_str = alt.as_str();
+            let nil_str = alt.token.as_ref();
             let is_matched = match nil_str {
                 // Single DFDL whitespace character (`%WSP;`).
                 "%WSP;" => {
@@ -1521,7 +1463,7 @@ impl<'a> ParserEngine<'a> {
                 "%WSP*;" => wsp_str.chars().all(crate::delimiters::is_dfdl_whitespace),
                 // Line break matching CRLF, LF, CR, NEL (`U+0085`), or LS (`U+2028`).
                 "%NL;" => matches!(trimmed_str, "\r\n" | "\n" | "\r" | "\u{0085}" | "\u{2028}"),
-                "%ES;" | "" => {
+                _ if alt.is_es => {
                     // On delimited complex elements, an empty nil `%ES;` must be backed by
                     // an expected terminator, EOF, or an enclosing delimiter to avoid matching
                     // arbitrary unframed input.
@@ -1537,16 +1479,15 @@ impl<'a> ParserEngine<'a> {
                     }
                 }
                 _ => {
-                    let unescaped = dfdl_core::properties::decode_dfdl_character_entities(nil_str);
                     if nil_kind == NilKind::LiteralCharacter {
                         // DFDL §13.15: literalCharacter applies before padding removal so
                         // space nil characters are not stripped by text pad trimming.
-                        // Fall back to `nil_str` if entity decoding produced an empty slice.
-                        let target = if !unescaped.is_empty() {
-                            &unescaped
-                        } else {
-                            nil_str
-                        };
+                        // Reuse pre-decoded text when available; fall back to `nil_str` if empty.
+                        let target = alt
+                            .decoded_text
+                            .as_deref()
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(nil_str);
                         // Under `LiteralCharacter`, every character in the untrimmed `raw_str` must
                         // match `target` (empty payload cannot satisfy `LiteralCharacter`).
                         !raw_str.is_empty()
@@ -1556,10 +1497,13 @@ impl<'a> ParserEngine<'a> {
                                 let c_str = c.encode_utf8(&mut buf);
                                 matches_target(c_str, target)
                             })
+                    } else if let Some(decoded) = alt.decoded_text.as_deref() {
+                        // Fast path: pure pre-decoded literal alternative without WSP/NL/raw-byte entities.
+                        matches_target(trimmed_str, decoded)
                     } else {
                         // Route composite `%WSP` literals against `wsp_str` and all other
                         // DFDL string literals against `trimmed_str`.
-                        let match_haystack = if nil_str.contains("%WSP") {
+                        let match_haystack = if alt.has_wsp_class {
                             wsp_str
                         } else {
                             trimmed_str
@@ -1634,7 +1578,7 @@ impl<'a> ParserEngine<'a> {
         term: &SemanticTerm,
         nil_kind: NilKind,
         builder: &mut InfosetBuilder,
-        alternatives: &[String],
+        alternatives: &[NilLiteralAlt],
         expect_terminator: bool,
         nil_content_start_bit: &mut usize,
     ) -> DFDLResult<bool> {
@@ -1723,7 +1667,7 @@ impl<'a> ParserEngine<'a> {
             None
         };
         for alt in alternatives {
-            let nil_str = alt.as_str();
+            let nil_str = alt.token.as_ref();
             match nil_kind {
                 NilKind::LiteralCharacter => {
                     if !nil_str.is_empty() {
@@ -1972,23 +1916,14 @@ impl<'a> ParserEngine<'a> {
         // Validate static/runtime schema constraints (`complex` restrictions, `literalCharacter`).
         Self::validate_nil_config(term, nil_plan)?;
         // A nillable element without `dfdl:nilValue` cannot match a nil representation.
-        let Some(nil_raw) = nil_plan.nil_value.as_deref() else {
+        if matches!(nil_plan.spec, CompiledNilSpec::Absent) {
             return Ok(false);
-        };
+        }
         let parent_initiated_content = state.parent_initiated_content;
-        // Split whitespace-separated candidate nil values while preserving DFDL entities.
-        let alternatives = split_delimiter_alternatives(nil_raw);
-        let nvdp = nil_plan.nil_value_delimiter_policy;
         let nil_kind = nil_plan.nil_kind;
-        // Determine whether element initiator/terminator participate under `nilValueDelimiterPolicy`.
-        let expect_initiator = matches!(
-            nvdp,
-            NilValueDelimiterPolicy::Both | NilValueDelimiterPolicy::Initiator
-        );
-        let expect_terminator = matches!(
-            nvdp,
-            NilValueDelimiterPolicy::Both | NilValueDelimiterPolicy::Terminator
-        );
+        // Reuse precomputed initiator/terminator expectations from `NilPlan` (`SIR-03`).
+        let expect_initiator = nil_plan.expect_initiator;
+        let expect_terminator = nil_plan.expect_terminator;
 
         // Save entry checkpoint so any non-fatal mismatch during initiator, content, or
         // terminator matching rolls back cleanly before normal element parsing.
@@ -2046,42 +1981,81 @@ impl<'a> ParserEngine<'a> {
                 term.framing.representation,
             );
             let mut nil_span = (nil_content_start_bit, nil_content_end_bit);
-            let nil_matched = if nil_kind == NilKind::LogicalValue {
-                // `LogicalValue` parses the typed simple value and updates `nil_span` directly.
-                let matched = self.try_match_nil_logical_value(
-                    term,
-                    builder,
-                    LogicalNilSpec {
-                        nil_raw,
-                        alternatives: &alternatives,
-                        eff_nil_rep,
-                        expect_terminator,
-                    },
-                    &mut nil_span,
-                )?;
-                nil_content_start_bit = nil_span.0;
-                nil_content_end_bit = nil_span.1;
-                matched
-            } else if eff_nil_rep == Representation::Text {
-                // Physical text nil matching (sub-byte, delimited, or bounded).
-                self.try_match_nil_text(
-                    term,
-                    nil_kind,
-                    builder,
-                    &alternatives,
-                    expect_terminator,
-                    &mut nil_content_start_bit,
-                )?
-            } else {
-                // Physical binary nil matching (bounded bit width or delimited boundary).
-                self.try_match_nil_binary(
-                    term,
-                    nil_kind,
-                    builder,
-                    &alternatives,
-                    expect_terminator,
-                    &mut nil_content_start_bit,
-                )?
+            let nil_matched = match &nil_plan.spec {
+                CompiledNilSpec::Absent => false,
+                CompiledNilSpec::DeferredError(err) => return Err(err.to_dfdl_error()),
+                CompiledNilSpec::LogicalValue(alts) => {
+                    // `LogicalValue` parses the typed simple value and updates `nil_span` directly.
+                    let matched = self.try_match_nil_logical_value(
+                        term,
+                        builder,
+                        LogicalNilSpec {
+                            alternatives: alts,
+                            eff_nil_rep,
+                            expect_terminator,
+                        },
+                        &mut nil_span,
+                    )?;
+                    nil_content_start_bit = nil_span.0;
+                    nil_content_end_bit = nil_span.1;
+                    matched
+                }
+                CompiledNilSpec::LiteralCharacter(char_spec) => {
+                    // Wrap the single pre-validated `LiteralCharacter` spec without heap allocation.
+                    let single_alt = [NilLiteralAlt {
+                        token: char_spec.token.clone(),
+                        is_es: false,
+                        has_raw_byte: char_spec.has_raw_byte,
+                        has_nl: false,
+                        has_wsp_class: false,
+                        decoded_text: char_spec.ch.map(|c| {
+                            let mut buf = [0u8; 4];
+                            alloc::boxed::Box::from(c.encode_utf8(&mut buf))
+                        }),
+                    }];
+                    if eff_nil_rep == Representation::Text {
+                        self.try_match_nil_text(
+                            term,
+                            nil_kind,
+                            builder,
+                            &single_alt,
+                            expect_terminator,
+                            &mut nil_content_start_bit,
+                        )?
+                    } else {
+                        self.try_match_nil_binary(
+                            term,
+                            nil_kind,
+                            builder,
+                            &single_alt,
+                            expect_terminator,
+                            &mut nil_content_start_bit,
+                        )?
+                    }
+                }
+                CompiledNilSpec::LiteralValue(alts) => {
+                    if eff_nil_rep == Representation::Text {
+                        // Physical text nil matching (sub-byte, delimited, or bounded).
+                        self.try_match_nil_text(
+                            term,
+                            nil_kind,
+                            builder,
+                            alts,
+                            expect_terminator,
+                            &mut nil_content_start_bit,
+                        )?
+                    } else {
+                        // Physical binary nil matching (bounded bit width or delimited boundary).
+                        self.try_match_nil_binary(
+                            term,
+                            nil_kind,
+                            builder,
+                            alts,
+                            expect_terminator,
+                            &mut nil_content_start_bit,
+                        )?
+                    }
+                }
             };
             // Physical nil modes leave the reader immediately after the nil content; capture
             // `nil_content_end_bit` before consuming any terminator.

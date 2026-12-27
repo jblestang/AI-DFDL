@@ -93,10 +93,10 @@ use alloc::vec::Vec;
 
 use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::infoset::value::DfdlValue;
-use dfdl_sir::semantic::{PhysicalCodecPlan, SemanticTerm, TextFormatPlan};
-use dfdl_sir::types::{
-    LengthKind, LengthUnits, NilKind, Representation, TextPadKind, TextTrimKind,
+use dfdl_sir::semantic::{
+    CompiledNilSpec, NilPlan, PhysicalCodecPlan, SemanticTerm, TextFormatPlan,
 };
+use dfdl_sir::types::{LengthKind, LengthUnits, Representation, TextPadKind, TextTrimKind};
 
 use super::UnparserEngine;
 use crate::{element, framing, write_fill_padding};
@@ -143,7 +143,7 @@ impl<'a> UnparserEngine<'a> {
     pub(crate) fn unparse_nil_payload_for_term(
         &mut self,
         term: &SemanticTerm,
-        nil_val: &str,
+        nil_plan: &NilPlan,
     ) -> DFDLResult<()> {
         // Classify simple vs. complex element so nil validation and padding rules dispatch accurately.
         let simple_type_opt = term.simple_type();
@@ -180,17 +180,17 @@ impl<'a> UnparserEngine<'a> {
             None => DfdlValue::String(String::new()),
         };
 
-        // Resolve `dfdl:nilKind` from the compiled NilPlan, defaulting to `LiteralValue`.
-        let nil_kind = term
-            .nil_plan(self.schema)
-            .map_or(NilKind::LiteralValue, |n| n.nil_kind);
         // Resolve effective `dfdl:lengthKind` once for all nilKind branches.
         let eff_len_kind = self.eff_length_kind(term);
 
-        match nil_kind {
-            NilKind::LiteralCharacter => {
-                // DFDL §13.15: `literalCharacter` requires single-character tokens and disallows `%ES;`.
-                dfdl_core::properties::validate_literal_character_nil_value(nil_val)?;
+        match &nil_plan.spec {
+            CompiledNilSpec::Absent => Err(DFDLError::unparse_static(
+                dfdl_core::UnparseKind::NilMismatch,
+                "Element in Nil state but nilValue property is not defined in schema",
+            )),
+            CompiledNilSpec::DeferredError(err) => Err(err.to_dfdl_error()),
+            CompiledNilSpec::LiteralCharacter(char_spec) => {
+                let nil_val = char_spec.token.as_ref();
                 // `xs:string` forces text nil representation and `xs:hexBinary` forces binary.
                 let eff_rep = dfdl_kernel::shared::coercion::effective_nil_representation_term(
                     simple_type_opt,
@@ -205,28 +205,20 @@ impl<'a> UnparserEngine<'a> {
                 let eff_enc = self.eff_encoding(term);
                 // Compute exact target bit width (if fixed/implicit) so sub-character remainder
                 // bits can be padded with `dfdl:fillByte` after writing whole nil characters.
-                // `literal_character_repeat_count_term` rounds down to whole characters, so
-                // any `expected_bits - written_bits` remainder must be filled explicitly.
                 let expected_bits = explicit_len
                     .map(|len| match term.framing.length_units {
-                        // Explicit bit length maps 1:1 without scaling.
                         LengthUnits::Bits => len,
-                        // Explicit byte length scales to 8 bits per octet.
                         LengthUnits::Bytes => len.saturating_mul(8),
-                        // Explicit character count scales by the encoding's fixed character bit width.
                         LengthUnits::Characters => {
                             len.saturating_mul(dfdl_core::encoding::encoding_char_width_bits(eff_enc))
                         }
                     })
                     .or_else(|| {
-                        // Fall back to implicit type/facet lengths only when `lengthKind="implicit"`.
                         (eff_len_kind == LengthKind::Implicit)
                             .then(|| {
                                 if eff_rep == Representation::Text {
-                                    // Implicit text length derives from XSD `maxLength` / `length` facets.
                                     term.implicit_string_length().map(|len| {
                                         match term.framing.length_units {
-                                            // Convert implicit facet length according to `dfdl:lengthUnits`.
                                             LengthUnits::Bits => len,
                                             LengthUnits::Bytes => len.saturating_mul(8),
                                             LengthUnits::Characters => len.saturating_mul(
@@ -235,7 +227,6 @@ impl<'a> UnparserEngine<'a> {
                                         }
                                     })
                                 } else {
-                                    // Implicit binary length derives from the simple type's byte width.
                                     simple_type_opt.and_then(|st| {
                                         dfdl_kernel::shared::coercion::implicit_binary_nil_bytes_term(
                                             st, term, self.schema,
@@ -246,9 +237,6 @@ impl<'a> UnparserEngine<'a> {
                             })
                             .flatten()
                     });
-                // Determine how many whole copies of the first `nilValue` character to emit.
-                // Evaluates to `0` when explicit length is `0`, `1` for unbounded text, or
-                // `floor(target_width / char_width)` for fixed/implicit text and binary elements.
                 let target_len = dfdl_kernel::shared::coercion::literal_character_repeat_count_term(
                     explicit_len,
                     simple_type_opt,
@@ -258,19 +246,14 @@ impl<'a> UnparserEngine<'a> {
                     nil_val,
                     eff_len_kind,
                 );
-                // Track 0-based bit offset before emitting repeated characters to measure bits written.
                 let start_bit = self.writer.position().0;
-                // Each iteration resolves and writes the first nil character in `eff_enc`
-                // (including sub-byte character widths when configured on the term).
+                // Emit the pre-validated single literal character/raw-byte without expression parsing (`SIR-03`).
                 for _ in 0..target_len {
-                    self.write_evaluated_delimiter(nil_val, term)?;
+                    self.write_delimiter_first_alt_with_mta(nil_val, term, true)?;
                 }
-                // Pad any leftover bits (e.g., when explicit `lengthUnits="bits"` is `10` for an
-                // 8-bit encoding: `target_len = 1` emits 8 bits and `2` trailing bits are filled).
                 if let Some(exp_bits) = expected_bits {
                     let written_bits = self.writer.position().0.saturating_sub(start_bit);
                     if exp_bits > written_bits {
-                        // Fetch the resolved `dfdl:fillByte` octet and emit the delta bit count.
                         let fill = self.eff_fill_byte_value(term)?;
                         framing::write_fill_padding(
                             self.writer,
@@ -281,51 +264,35 @@ impl<'a> UnparserEngine<'a> {
                 }
                 Ok(())
             }
-            NilKind::LogicalValue => {
-                // DFDL §13.15: `nilKind="logicalValue"` serializes the first `nilValue`
-                // alternative as a typed value using the element's normal physical
-                // representation (valid for simple elements only).
-                // Reject physical-only entities (`%WSP;`, `%NL;`, `%#rXX;`) and empty literals.
-                dfdl_core::properties::validate_logical_value_nil_value(nil_val)?;
-                // Split whitespace-delimited `nilValue` alternatives and select the first
-                // entry for unparsing, decoding any DFDL character entities (e.g. `%ES;`).
-                let alts = dfdl_kernel::shared::delimiters::split_delimiter_alternatives(nil_val);
-                let first_alt = alts.first().map(String::as_str).unwrap_or(nil_val);
-                // Decode character entities (`%ES;` -> `""`, `%SP;` -> `" "`, etc.) before
-                // lexical-to-typed coercion into `DfdlValue`.
-                let decoded = dfdl_core::properties::decode_dfdl_character_entities(first_alt);
+            CompiledNilSpec::LogicalValue(alts) => {
                 // Reject complex elements: `logicalValue` compares against a typed scalar.
                 if is_complex {
-                    return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidAnnotationPlacement,
+                    return Err(DFDLError::sde_static(
+                        dfdl_core::SdeKind::InvalidAnnotationPlacement,
                         "Schema Definition Error: nilKind='logicalValue' cannot be used on complex elements",
                     ));
                 }
-                // Guard against untyped elements lacking an XSD `DfdlSimpleType`.
                 let Some(st) = simple_type_opt else {
                     return Err(DFDLError::sde_static(
                         dfdl_core::SdeKind::InvalidAnnotationPlacement,
                         "Schema Definition Error: nilKind='logicalValue' requires a simple element",
                     ));
                 };
-                // Parse the decoded literal into a `DfdlValue` matching `st` (preserving
-                // `xs:positiveInteger` sign/range constraints when applicable).
-                // If parsing fails, the schema's `nilValue` is incompatible with the type.
-                let Some(typed_val) =
-                    dfdl_kernel::shared::coercion::parse_typed_literal_token_with_positive(
-                        &decoded,
-                        st,
-                        term.is_positive_integer(),
-                    )
-                else {
-                    return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidPropertyValue,
+                let Some(first_alt) = alts.first() else {
+                    return Err(DFDLError::sde_static(
+                        dfdl_core::SdeKind::InvalidPropertyValue,
+                        "Schema Definition Error: nilValue '' cannot be converted to element type for nilKind='logicalValue'",
+                    ));
+                };
+                let Some(typed_val) = first_alt.typed_value.as_ref() else {
+                    return Err(DFDLError::sde(
+                        dfdl_core::SdeKind::InvalidPropertyValue,
                         &alloc::format!(
                             "Schema Definition Error: nilValue '{}' cannot be converted to element type for nilKind='logicalValue'",
-                            first_alt
+                            first_alt.token
                         ),
                     ));
                 };
-                // For `dfdlx:repType` elements, map the logical nil value through `repValues`
-                // to its physical wire representation before unparsing via `wire_plan` (`AUD-13`).
                 if let Some(PhysicalCodecPlan::RepType {
                     rep_simple_type,
                     wire_plan,
@@ -337,12 +304,12 @@ impl<'a> UnparserEngine<'a> {
                     let wire_val = if has_rep_values {
                         Self::map_logical_to_rep_value(
                             term,
-                            &typed_val,
+                            typed_val,
                             rep_st,
                             term.is_positive_integer(),
                         )?
                     } else {
-                        typed_val
+                        typed_val.clone()
                     };
                     return self.unparse_simple_payload_with_plan(
                         Some(wire_plan.as_ref()),
@@ -352,43 +319,57 @@ impl<'a> UnparserEngine<'a> {
                         false,
                     );
                 }
-                // Direct physical codec plan: serialize the coerced logical nil value directly.
                 let eff_plan = self.schema.codec_plan(term.id);
-                self.unparse_simple_payload_with_plan(eff_plan, &typed_val, term, Some(st), false)
+                self.unparse_simple_payload_with_plan(eff_plan, typed_val, term, Some(st), false)
             }
-            NilKind::LiteralValue => {
-                // DFDL §13.15: `nilKind="literalValue"` emits only the first whitespace-separated
-                // `nilValue` alternative when unparsing (multiple alternatives apply to parsing).
-                let first_alt =
-                    dfdl_kernel::shared::delimiters::first_delimiter_alternative(nil_val);
-                // `xs:string` uses text representation and `xs:hexBinary` uses binary.
+            CompiledNilSpec::LiteralValue(alts) => {
+                // DFDL §13.15: `nilKind="literalValue"` emits only the first alternative on unparse.
+                let first_alt_opt = alts.first();
+                let first_tok = first_alt_opt.map_or("", |a| a.token.as_ref());
                 let eff_rep = dfdl_kernel::shared::coercion::effective_nil_representation_term(
                     simple_type_opt,
                     term.framing.representation,
                 );
-                // Fast path for raw-byte entities (`%#rXX;`): emit exact bytes via bounded
-                // byte writer, bypassing text encoding and unmappable-character validation
-                // because raw-byte entities represent literal wire octets rather than Unicode.
-                if framing::delimiter_has_raw_byte_entity(first_alt) {
-                    let raw_bytes = self.encode_unparse_delimiter_bytes(first_alt, term)?;
+                if first_alt_opt.is_some_and(|a| a.has_raw_byte) {
+                    let raw_bytes = self.encode_unparse_delimiter_bytes(first_tok, term)?;
                     return self
                         .unparse_bounded_nil_bytes(&raw_bytes, &dummy_val, eff_rep, term, None);
                 }
-                // Byte-aligned binary nil literals (no sub-byte character width): encode
-                // delimiter tokens directly to bytes and enforce binary length bounds.
-                // Sub-byte character encodings (e.g. packed 5/6/7-bit or BCD text) intentionally
-                // skip this branch and use the bit-level character encoder below.
                 if eff_rep == Representation::Binary && self.eff_encoding_char_bits(term).is_none()
                 {
-                    let bytes = self.encode_unparse_delimiter_bytes(first_alt, term)?;
+                    let bytes = self.encode_unparse_delimiter_bytes(first_tok, term)?;
                     return self.unparse_bounded_nil_bytes(&bytes, &dummy_val, eff_rep, term, None);
                 }
-                // Resolve DFDL entities and dynamic delimiter expressions to a Unicode string.
-                let decoded = self.resolve_delimiter_string(nil_val, term)?.into_owned();
+                // Reuse pre-decoded text directly; expand runtime `outputNewLine` only when `%NL;` is present (`SIR-03`).
+                let decoded_owned: String;
+                let decoded: &str = match first_alt_opt.and_then(|a| a.decoded_text.as_deref()) {
+                    Some(pre) => pre,
+                    None if first_alt_opt.is_some_and(|a| a.has_nl) => {
+                        let nl = self.resolve_output_new_line(term)?;
+                        let mut buf = String::new();
+                        for piece in framing::decode_unparse_delimiter_pieces(first_tok, &nl) {
+                            if let framing::UnparseDelimPiece::Text(t) = piece {
+                                buf.push_str(&t);
+                            }
+                        }
+                        decoded_owned = buf;
+                        &decoded_owned
+                    }
+                    None => {
+                        let mut buf = String::new();
+                        for piece in framing::decode_unparse_delimiter_pieces(first_tok, "\n") {
+                            if let framing::UnparseDelimPiece::Text(t) = piece {
+                                buf.push_str(&t);
+                            }
+                        }
+                        decoded_owned = buf;
+                        &decoded_owned
+                    }
+                };
                 let enc_err_policy = term.framing.encoding_error_policy_error;
                 // Enforce `dfdl:encodingErrorPolicy="error"` before emitting any bytes or bits.
                 element::check_unmappable_text(
-                    &decoded,
+                    decoded,
                     self.eff_encoding_ref(term),
                     enc_err_policy,
                 )?;
@@ -440,7 +421,7 @@ impl<'a> UnparserEngine<'a> {
                         // Write sub-byte characters and optional trailing fill bits inside a closure
                         // so bit-order restoration runs even if writing returns an error.
                         let write_res = (|| -> DFDLResult<()> {
-                            self.write_sub_byte_text(&decoded, &eff_enc, cb, enc_err_policy)?;
+                            self.write_sub_byte_text(decoded, &eff_enc, cb, enc_err_policy)?;
                             // Fill remaining bits up to `explicit_bits` with `dfdl:fillByte`.
                             if let Some(limit_bits) = explicit_bits {
                                 if limit_bits > nil_bits {
@@ -464,7 +445,7 @@ impl<'a> UnparserEngine<'a> {
                     // Byte-aligned complex nil literal: complex elements lack simple-type
                     // `textPadKind` / justification rules, so encode text bytes and pad with `fillByte`.
                     let encoded = dfdl_core::encoding::try_encode_text_string(
-                        &decoded,
+                        decoded,
                         self.eff_encoding_ref(term),
                     )?;
                     return self
@@ -474,7 +455,7 @@ impl<'a> UnparserEngine<'a> {
                 // truncation (`allow_truncate = false`) and escaping (`is_escaped = false`) disabled
                 // so oversized nil literals raise an unparse error rather than truncating.
                 self.write_padded_text_with_trunc(
-                    alloc::borrow::Cow::Owned(decoded),
+                    alloc::borrow::Cow::Borrowed(decoded),
                     &dummy_val,
                     term,
                     false,

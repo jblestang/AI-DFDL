@@ -461,6 +461,68 @@ pub enum UnparseDelimPiece {
     RawByte(u8),
 }
 
+/// Returns `true` when delimiter alternative `alt` contains an unescaped `%#rXX;` raw-byte entity.
+///
+/// Performs a quick substring guard on `"%#r"` before invoking [`decode_unparse_delimiter_pieces`],
+/// ensuring escaped sequences like `%%#r0A;` return `false`.
+///
+/// # Arguments
+///
+/// - `alt`: Single delimiter alternative string.
+///
+/// # Returns
+///
+/// `true` if at least one [`UnparseDelimPiece::RawByte`] token is present.
+#[inline]
+#[must_use]
+pub fn delimiter_has_raw_byte_entity(alt: &str) -> bool {
+    // Fast rejection when the `%#r` prefix cannot appear anywhere in `alt`.
+    if !alt.contains("%#r") {
+        return false;
+    }
+    // Parse entities properly so escaped `%%#rXX;` does not falsely report a raw byte.
+    decode_unparse_delimiter_pieces(alt, "\n")
+        .into_iter()
+        .any(|p| matches!(p, UnparseDelimPiece::RawByte(_)))
+}
+
+/// Returns `true` when `s` contains an unescaped `%NL;` entity (`%%` escapes literal `%`).
+///
+/// Used when compiling static delimiters, stop values, and nil values to decide whether
+/// `%NL;` expansion depends on runtime `dfdl:outputNewLine`.
+///
+/// # Arguments
+///
+/// - `s`: Single delimiter/literal alternative string.
+///
+/// # Returns
+///
+/// `true` if an unescaped `%NL;` entity sequence is present anywhere in `s`, `false` otherwise.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §6.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570071) — `%%` escape and `%NL;` entity syntax
+#[must_use]
+pub fn contains_unescaped_nl_entity(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    // Scan UTF-8 bytes left-to-right because `%` (`0x25`) cannot appear inside multi-byte sequences.
+    while i < bytes.len() {
+        if bytes.get(i) == Some(&b'%') {
+            // Skip escaped literal `%%` pairs so `%%NL;` is not treated as an `%NL;` entity.
+            if bytes.get(i.saturating_add(1)) == Some(&b'%') {
+                i = i.saturating_add(2);
+                continue;
+            }
+            if s.get(i..).is_some_and(|rest| rest.starts_with("%NL;")) {
+                return true;
+            }
+        }
+        i = i.saturating_add(1);
+    }
+    false
+}
+
 /// Decodes DFDL character and raw-byte (`%#rXX;`) entities in a delimiter string for unparsing.
 pub fn decode_unparse_delimiter_pieces(val: &str, output_new_line: &str) -> Vec<UnparseDelimPiece> {
     use dfdl_core::properties::entity_parser::{parse_delim_alt_tokens, RawEntityToken};

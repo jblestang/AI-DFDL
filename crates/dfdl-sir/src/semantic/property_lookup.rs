@@ -277,6 +277,54 @@ impl SemanticSchema {
         }
     }
 
+    /// Resolves a dynamic property AST for `dfdl:property()`, propagating any deferred
+    /// lowering-time [`DeferredExprError`](crate::semantic::DeferredExprError) (`SIR-01`).
+    pub fn lookup_dfdl_property_expr(
+        &self,
+        term_id: NodeId,
+        prop_name: &str,
+    ) -> DFDLResult<Option<&dfdl_core::expr::ast::ExprAst>> {
+        if let Some(ast) = self.lookup_dfdl_property_ast(term_id, prop_name) {
+            return Ok(Some(ast));
+        }
+        // Check whether lowering recorded a deferred syntax error for this property origin.
+        let origin = match prop_name {
+            "length" => Some(ExprOrigin::Length),
+            "occursCount" => Some(ExprOrigin::OccursCount),
+            "inputValueCalc" => Some(ExprOrigin::InputValueCalc),
+            "outputValueCalc" => Some(ExprOrigin::OutputValueCalc),
+            "choiceDispatchKey" => Some(ExprOrigin::ChoiceDispatchKey),
+            "escapeCharacter" => Some(ExprOrigin::EscapeScheme("escapeCharacter")),
+            "escapeEscapeCharacter" => Some(ExprOrigin::EscapeScheme("escapeEscapeCharacter")),
+            "byteOrder" => Some(ExprOrigin::DynamicProperty("byteOrder")),
+            "encoding" => Some(ExprOrigin::DynamicProperty("encoding")),
+            "outputNewLine" => Some(ExprOrigin::DynamicProperty("outputNewLine")),
+            "initiator" => Some(ExprOrigin::DynamicProperty("initiator")),
+            "terminator" => Some(ExprOrigin::DynamicProperty("terminator")),
+            "separator" => Some(ExprOrigin::DynamicProperty("separator")),
+            "textStandardDecimalSeparator" => {
+                Some(ExprOrigin::DynamicProperty("textStandardDecimalSeparator"))
+            }
+            "textStandardGroupingSeparator" => {
+                Some(ExprOrigin::DynamicProperty("textStandardGroupingSeparator"))
+            }
+            "textStandardExponentRep" => {
+                Some(ExprOrigin::DynamicProperty("textStandardExponentRep"))
+            }
+            "textBooleanTrueRep" => Some(ExprOrigin::DynamicProperty("textBooleanTrueRep")),
+            "textBooleanFalseRep" => Some(ExprOrigin::DynamicProperty("textBooleanFalseRep")),
+            "calendarLanguage" => Some(ExprOrigin::DynamicProperty("calendarLanguage")),
+            "binaryFloatRep" => Some(ExprOrigin::DynamicProperty("binaryFloatRep")),
+            _ => None,
+        };
+        if let Some(orig) = origin {
+            if let Some(err) = self.term_expr_deferred_error(term_id, orig) {
+                return Err(err.to_dfdl_error());
+            }
+        }
+        Ok(None)
+    }
+
     /// Resolves `dfdl:property($propertyName)` directly from lowered SIR metadata.
     ///
     /// Returns the static value, canonical DFDL default, or raw `{ expr }` /
@@ -977,9 +1025,9 @@ impl SemanticSchema {
                     .map_or_else(NilKind::default, |n| n.nil_kind)
                     .as_str(),
             )),
-            // Whitespace-separated nil tokens or `{ expr }` (DFDL §13.15); SDE when unset.
-            PropertyKey::NilValue => nil_plan
-                .and_then(|n| n.nil_value.as_deref())
+            // Whitespace-separated nil tokens (DFDL §13.15); retained on introspection pool (`SIR-03`).
+            PropertyKey::NilValue => pi
+                .and_then(|p| p.nil_value_raw.as_deref())
                 .map(Cow::Borrowed)
                 .ok_or_else(sde),
             // Nil delimiter policy (`initiator`, `terminator`, `both`, `none`, DFDL §13.15).
@@ -1117,8 +1165,8 @@ impl SemanticSchema {
                 }
             }
             // Whitespace-separated stop tokens for `occursCountKind="stopValue"` (DFDL §16.1); SDE if unset.
-            PropertyKey::OccursStopValue => ext
-                .and_then(|e| e.occurs_stop_value.as_deref())
+            PropertyKey::OccursStopValue => pi
+                .and_then(|p| p.occurs_stop_value_raw.as_deref())
                 .map(Cow::Borrowed)
                 .ok_or_else(sde),
             // Raw `dfdl:inputValueCalc` expression/value string (DFDL §17); SDE if unset.

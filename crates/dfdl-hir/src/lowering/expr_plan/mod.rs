@@ -403,7 +403,8 @@ pub fn lower_expr_and_suspension_plans(
             let ovc_ns = term
                 .properties
                 .binding_namespaces(dfdl_core::expr::PropertyKey::OutputValueCalc);
-            let ast_opt = parse_ovc_ast(ovc_prop);
+            let (ast_opt, ovc_deferred_err) =
+                parse_calc_expr_spec(ovc_prop, "Invalid dfdl:outputValueCalc expression");
             let (deps, parsed) = if let Some(ref ast) = ast_opt {
                 // Analyze OVC AST against `ovc_ns`, DFS order, and Pass-2 OVC subtree sets.
                 (
@@ -475,6 +476,7 @@ pub fn lower_expr_and_suspension_plans(
                 bound_op,
                 deps: deps.clone(),
                 parsed,
+                deferred_error: ovc_deferred_err.map(alloc::boxed::Box::new),
                 ns_env: ns_override,
                 source_line,
             });
@@ -492,7 +494,7 @@ pub fn lower_expr_and_suspension_plans(
         {
             let sv_origin = ExprOrigin::SetVariable(sv_idx);
             // Analyze pre-compiled AST first, then braced `{ expr }` fallback, else treat as static literal.
-            let (deps, parsed, entry_ast) = if let Some(ast) = ast_opt {
+            let (deps, parsed, entry_ast, sv_deferred_err) = if let Some(ast) = ast_opt {
                 // Pre-compiled `setVariable` expression AST.
                 (
                     analyze_expr_ast(
@@ -510,8 +512,10 @@ pub fn lower_expr_and_suspension_plans(
                     ),
                     true,
                     Some(ast.clone()),
+                    None,
                 )
-            } else if let Some((parsed_opt, ok)) = parse_optional_braced_expr(raw) {
+            } else if let Some((parsed_opt, ok, deferred_err)) = compile_braced_expr_spec(raw, None)
+            {
                 if let Some(ast) = parsed_opt {
                     // Raw `{ expr }` parsed cleanly during Semantic IR lowering.
                     (
@@ -530,6 +534,7 @@ pub fn lower_expr_and_suspension_plans(
                         ),
                         ok,
                         Some(ast),
+                        None,
                     )
                 } else {
                     // Unparseable `setVariable` expression marks this term for conservative `Unknown`.
@@ -537,11 +542,11 @@ pub fn lower_expr_and_suspension_plans(
                         *u = true;
                     }
                     sp.has_unknown_dep = true;
-                    (ExprDependencies::default(), false, None)
+                    (ExprDependencies::default(), false, None, deferred_err)
                 }
             } else {
                 // Static string/numeric literal requires no expression AST or dynamic dependencies.
-                (ExprDependencies::default(), true, None)
+                (ExprDependencies::default(), true, None, None)
             };
             // Merge `setVariable` expression dependencies into the term's `SuspensionPlan`.
             // Upgrade schema-wide start-bit requirement if `setVariable` uses length fns or fails parse.
@@ -588,6 +593,7 @@ pub fn lower_expr_and_suspension_plans(
                 bound_op,
                 deps: deps.clone(),
                 parsed,
+                deferred_error: sv_deferred_err.map(alloc::boxed::Box::new),
                 ns_env: None,
                 source_line,
             });
@@ -599,7 +605,13 @@ pub fn lower_expr_and_suspension_plans(
 
         // 3c. Lower all remaining dynamic properties, escape-scheme properties, and annotation statements.
         let collected = collect_term_dynamic_and_statement_exprs(term);
-        for (origin, ast_opt, parsed) in collected {
+        for spec in collected {
+            let LoweredExprSpec {
+                origin,
+                ast: ast_opt,
+                parsed,
+                deferred_error,
+            } = spec;
             // Determine whether this origin executes during unparsing and resolve its lexical scope.
             let affects_unparse = origin.affects_unparse_suspension();
             let prop_key = origin.property_key_name();
@@ -706,6 +718,7 @@ pub fn lower_expr_and_suspension_plans(
                 bound_op,
                 deps,
                 parsed,
+                deferred_error: deferred_error.map(alloc::boxed::Box::new),
                 ns_env: ns_override,
                 source_line,
             });

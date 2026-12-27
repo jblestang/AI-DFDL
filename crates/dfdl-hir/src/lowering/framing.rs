@@ -1,11 +1,196 @@
 //! HIR-to-SIR lowering for `NilPlan` and `FramingPlan`.
 
 use crate::ir::{CompiledTerm, CompiledType, ResolvedProperties, TermKind};
-use dfdl_sir::semantic::{ContentBoundary, DelimiterKind, EncodingId, FramingPlan, NilPlan};
+use alloc::boxed::Box;
+use alloc::vec::Vec;
+use dfdl_sir::semantic::{
+    CompiledNilSpec, ContentBoundary, DeferredExprError, DelimiterKind, EncodingId, FillByteSpec,
+    FramingPlan, NilLiteralAlt, NilLiteralCharSpec, NilLogicalAlt, NilPlan,
+};
 use dfdl_sir::types::{
     AlignmentKind, AlignmentUnits, DfdlProp, LengthKind, LengthUnits, NilKind,
     NilValueDelimiterPolicy, Representation,
 };
+
+/// Returns `true` when `token` contains a DFDL whitespace character-class entity
+/// (`%WSP;`, `%WSP+;`, or `%WSP*;`).
+#[inline]
+fn token_has_wsp_class(token: &str) -> bool {
+    token.contains("%WSP;") || token.contains("%WSP+;") || token.contains("%WSP*;")
+}
+
+/// Compiles `dfdl:nilValue` into a typed [`CompiledNilSpec`] once during HIR-to-SIR lowering (`SIR-03`).
+///
+/// Validates complex-element restrictions, `literalCharacter`, and `logicalValue` rules ONLY
+/// when `is_nillable` is `true` so non-nillable terms with inherited/ambient `nilValue` never
+/// carry spurious deferred SDEs.
+fn compile_nil_spec(
+    term: &CompiledTerm,
+    is_nillable: bool,
+    simple_type: Option<dfdl_infoset::DfdlSimpleType>,
+) -> CompiledNilSpec {
+    let props = &term.properties;
+    let is_complex = matches!(term.kind, TermKind::Element(ref el) if matches!(el.type_ir, CompiledType::Complex(_)));
+    let is_positive_integer = props.facets.min_exclusive.as_deref() == Some("0");
+    let nil_kind = props.nil_kind;
+
+    // Complex nillable elements only permit `nilKind="literalValue"` and `nilValue="%ES;"`.
+    if is_nillable && is_complex {
+        if nil_kind != NilKind::LiteralValue {
+            return CompiledNilSpec::DeferredError(Box::new(DeferredExprError::new(
+                dfdl_types::SdeKind::InvalidPropertyValue,
+                alloc::format!(
+                    "Schema Definition Error: Complex nillable element '{}' only supports nilKind='literalValue'",
+                    term.name.local_name
+                ),
+            )));
+        }
+        if let Some(nv) = props.nil_value_str() {
+            if nv.trim() != "%ES;" {
+                return CompiledNilSpec::DeferredError(Box::new(DeferredExprError::new(
+                    dfdl_types::SdeKind::General,
+                    alloc::format!(
+                        "Schema Definition Error: Complex nillable element '{}' only supports nilValue='%ES;', found '{}'",
+                        term.name.local_name, nv
+                    ),
+                )));
+            }
+        }
+    }
+
+    let Some(nil_raw) = props.nil_value_str() else {
+        return CompiledNilSpec::Absent;
+    };
+
+    match nil_kind {
+        NilKind::LiteralValue => {
+            let alts = dfdl_sir::common::split_delimiter_alternatives(nil_raw)
+                .into_iter()
+                .map(|tok| {
+                    let is_es = tok.is_empty() || tok == "%ES;";
+                    let has_raw_byte =
+                        !is_es && dfdl_sir::common::delimiter_has_raw_byte_entity(&tok);
+                    let has_nl = !is_es && dfdl_sir::common::contains_unescaped_nl_entity(&tok);
+                    let has_wsp_class = !is_es && token_has_wsp_class(&tok);
+                    let decoded_text = if is_es {
+                        Some(Box::from(""))
+                    } else if has_raw_byte || has_nl || has_wsp_class {
+                        None
+                    } else {
+                        Some(
+                            dfdl_core::properties::decode_dfdl_character_entities(&tok)
+                                .into_boxed_str(),
+                        )
+                    };
+                    NilLiteralAlt {
+                        token: tok.into_boxed_str(),
+                        is_es,
+                        has_raw_byte,
+                        has_nl,
+                        has_wsp_class,
+                        decoded_text,
+                    }
+                })
+                .collect::<Vec<_>>()
+                .into_boxed_slice();
+            CompiledNilSpec::LiteralValue(alts)
+        }
+        NilKind::LiteralCharacter => {
+            if is_nillable {
+                if let Err(e) = dfdl_core::properties::validate_literal_character_nil_value(nil_raw)
+                {
+                    return CompiledNilSpec::DeferredError(Box::new(
+                        DeferredExprError::from_dfdl_error(
+                            &e,
+                            dfdl_types::SdeKind::InvalidPropertyValue,
+                        ),
+                    ));
+                }
+            }
+            let first = dfdl_sir::common::first_delimiter_alternative(nil_raw);
+            let raw_byte = dfdl_core::properties::parse_raw_byte_entity(first);
+            let has_raw_byte =
+                raw_byte.is_some() || dfdl_sir::common::delimiter_has_raw_byte_entity(first);
+            let ch = if has_raw_byte {
+                None
+            } else {
+                let decoded = dfdl_core::properties::decode_dfdl_character_entities(first);
+                let mut chars = decoded.chars();
+                match (chars.next(), chars.next()) {
+                    (Some(c), None) => Some(c),
+                    _ => None,
+                }
+            };
+            CompiledNilSpec::LiteralCharacter(NilLiteralCharSpec {
+                token: Box::from(first),
+                has_raw_byte,
+                raw_byte,
+                ch,
+            })
+        }
+        NilKind::LogicalValue => {
+            if is_nillable {
+                if let Err(e) = dfdl_core::properties::validate_logical_value_nil_value(nil_raw) {
+                    return CompiledNilSpec::DeferredError(Box::new(
+                        DeferredExprError::from_dfdl_error(
+                            &e,
+                            dfdl_types::SdeKind::InvalidPropertyValue,
+                        ),
+                    ));
+                }
+                if is_complex {
+                    return CompiledNilSpec::DeferredError(Box::new(DeferredExprError::new(
+                        dfdl_types::SdeKind::InvalidAnnotationPlacement,
+                        "Schema Definition Error: nilKind='logicalValue' cannot be used on complex elements",
+                    )));
+                }
+                if simple_type.is_none() {
+                    return CompiledNilSpec::DeferredError(Box::new(DeferredExprError::new(
+                        dfdl_types::SdeKind::InvalidAnnotationPlacement,
+                        "Schema Definition Error: nilKind='logicalValue' requires a simple element",
+                    )));
+                }
+            }
+            let alts = dfdl_sir::common::split_delimiter_alternatives(nil_raw)
+                .into_iter()
+                .map(|tok| {
+                    let is_es = tok.is_empty() || tok == "%ES;";
+                    let decoded = if is_es {
+                        alloc::string::String::new()
+                    } else {
+                        dfdl_core::properties::decode_dfdl_character_entities(&tok)
+                    };
+                    let typed_value = simple_type.and_then(|st| {
+                        if is_es {
+                            match st {
+                                dfdl_infoset::DfdlSimpleType::String => Some(
+                                    dfdl_infoset::DfdlValue::String(alloc::string::String::new()),
+                                ),
+                                dfdl_infoset::DfdlSimpleType::HexBinary => {
+                                    Some(dfdl_infoset::DfdlValue::HexBinary(Vec::new()))
+                                }
+                                _ => None,
+                            }
+                        } else {
+                            dfdl_sir::common::coercion::parse_typed_literal_token_with_positive(
+                                &decoded,
+                                st,
+                                is_positive_integer,
+                            )
+                        }
+                    });
+                    NilLogicalAlt {
+                        token: tok.into_boxed_str(),
+                        decoded: decoded.into_boxed_str(),
+                        typed_value,
+                    }
+                })
+                .collect::<Vec<_>>()
+                .into_boxed_slice();
+            CompiledNilSpec::LogicalValue(alts)
+        }
+    }
+}
 
 /// Lowers a [`NilPlan`] when `term` is nillable or declares `dfdl:nilValue`.
 ///
@@ -72,10 +257,22 @@ pub fn nil_plan_from_term(term: &CompiledTerm) -> Option<NilPlan> {
     } else {
         None
     };
+    let nvdp = props.nil_value_delimiter_policy;
+    let expect_initiator = matches!(
+        nvdp,
+        NilValueDelimiterPolicy::Both | NilValueDelimiterPolicy::Initiator
+    );
+    let expect_terminator = matches!(
+        nvdp,
+        NilValueDelimiterPolicy::Both | NilValueDelimiterPolicy::Terminator
+    );
+    let spec = compile_nil_spec(term, is_nillable, simple_type);
     Some(NilPlan {
         nil_kind: props.nil_kind,
-        nil_value_delimiter_policy: props.nil_value_delimiter_policy,
-        nil_value: props.nil_value_str().map(alloc::string::String::from),
+        nil_value_delimiter_policy: nvdp,
+        expect_initiator,
+        expect_terminator,
+        spec,
         first_nil_alt_matches_empty,
         implicit_binary_nil_bytes,
     })
@@ -180,6 +377,25 @@ pub fn framing_plan_from_properties(props: &ResolvedProperties, is_choice: bool)
         None
     };
 
+    // Precompute executable `FillByteSpec` (4 bytes via `char` niche) for dynamic encoding (`SIR-04`).
+    let fill_byte_spec = props
+        .fill_byte_raw()
+        .and_then(|raw| {
+            let is_raw =
+                raw.starts_with("%#r") && raw.ends_with(';') && raw.matches(';').count() == 1;
+            if is_raw {
+                None
+            } else {
+                let decoded = dfdl_core::properties::entities::decode_dfdl_character_entities(raw);
+                let mut chars = decoded.chars();
+                match (chars.next(), chars.next()) {
+                    (Some(ch), None) => Some(FillByteSpec::Char(ch)),
+                    _ => None,
+                }
+            }
+        })
+        .unwrap_or(FillByteSpec::RawByte);
+
     // Assemble the Copy plan; pool handles remain placeholder values until `SemanticSchema` interns them.
     FramingPlan {
         leading_skip_bits,
@@ -189,6 +405,7 @@ pub fn framing_plan_from_properties(props: &ResolvedProperties, is_choice: bool)
         has_explicit_multi_unit_alignment,
         bit_order: props.bit_order,
         fill_byte: props.fill_byte,
+        fill_byte_spec,
         fill_byte_defined: props.fill_byte_defined,
         initiator,
         terminator,

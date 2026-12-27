@@ -239,12 +239,12 @@ impl<'a> ParserEngine<'a> {
         // Check `dfdl:occursStopValue` before running element statements: a matched stop-value
         // occurrence terminates an unbounded array without firing `setVariable`/discriminators/asserts.
         if check_stop_value {
-            if let Some(raw_stop) = term
+            if let Some(stop_plan) = term
                 .extended_framing(self.schema)
-                .and_then(|fe| fe.occurs_stop_value.as_deref())
+                .and_then(|fe| fe.occurs_stop_value_plan.as_deref())
             {
                 if builder.last_child_element().is_some_and(|last| {
-                    crate::element::stop_value_matches(raw_stop, last, term.simple_type(), term)
+                    crate::element::stop_value_matches(stop_plan, last, term.simple_type(), term)
                 }) {
                     *matched_stop_value = true;
                     return Ok(());

@@ -1067,19 +1067,18 @@ fn measure_element_content_core(
                         true,
                     )?;
                 } else if elem.is_nil() {
-                    // Serialize the configured `nilValue` indicator when the element is nilled.
-                    if let Some(nil_val) =
-                        term.nil_plan(schema).and_then(|n| n.nil_value.as_deref())
+                    // Serialize the configured `NilPlan` indicator when the element is nilled.
+                    if let Some(nil_plan) = term
+                        .nil_plan(schema)
+                        .filter(|n| !matches!(n.spec, dfdl_sir::semantic::CompiledNilSpec::Absent))
                     {
-                        let is_lit_char = term
-                            .nil_plan(schema)
-                            .is_some_and(|n| n.nil_kind == NilKind::LiteralCharacter);
+                        let is_lit_char = nil_plan.nil_kind == NilKind::LiteralCharacter;
                         // Preserve `LiteralCharacter` nil fill width even during `dfdl:valueLength`.
                         let prev_strip = unparser.measure_strip;
                         if is_lit_char {
                             unparser.measure_strip = super::MeasureStrip::None;
                         }
-                        let nil_res = unparser.unparse_nil_payload_for_term(term, nil_val);
+                        let nil_res = unparser.unparse_nil_payload_for_term(term, nil_plan);
                         unparser.measure_strip = prev_strip;
                         nil_res?;
                     } else {
@@ -1163,19 +1162,16 @@ fn measure_element_content_core(
                 let enc = unparser.eff_encoding(term);
                 if matches!(elem.state, ElementState::Nil) {
                     // Complex nilled element writes its nil indicator instead of descending into children.
-                    if let Some(nil_val) =
-                        term.nil_plan(schema).and_then(|n| n.nil_value.as_deref())
+                    if let Some(nil_plan) = term
+                        .nil_plan(schema)
+                        .filter(|n| !matches!(n.spec, dfdl_sir::semantic::CompiledNilSpec::Absent))
                     {
                         let prev_strip = unparser.measure_strip;
                         // Strip padding around `LiteralValue` nil indicators for `dfdl:valueLength`.
-                        if !include_element_unused
-                            && term
-                                .nil_plan(schema)
-                                .is_some_and(|n| n.nil_kind == NilKind::LiteralValue)
-                        {
+                        if !include_element_unused && nil_plan.nil_kind == NilKind::LiteralValue {
                             unparser.measure_strip = super::MeasureStrip::Text { keep_len: false };
                         }
-                        let nil_res = unparser.unparse_nil_payload_for_term(term, nil_val);
+                        let nil_res = unparser.unparse_nil_payload_for_term(term, nil_plan);
                         // Restore prior `measure_strip` regardless of nil serialization outcome.
                         unparser.measure_strip = prev_strip;
                         nil_res?;

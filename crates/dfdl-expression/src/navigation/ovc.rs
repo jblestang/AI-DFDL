@@ -1,13 +1,11 @@
 //! OutputValueCalc lookup, path normalization predicates, and AST reference checks.
 
-use alloc::string::String;
 use dfdl_core::expr::ast::ExprAst;
 use dfdl_core::expr::path::InfosetPath;
 use dfdl_core::expr::path::{paths_refer_to_same_node_with_ns, steps_match_node};
 use dfdl_infoset::DfdlValue;
 use dfdl_types::error::{DFDLError, DFDLResult};
 
-use super::encoding_escape::*;
 use crate::context::ExprContext;
 use crate::eval_expr;
 
@@ -383,52 +381,11 @@ pub fn eval_ovc_for_path(ctx: &ExprContext, norm: &InfosetPath) -> DFDLResult<Op
         }
         cur_ovc = frame.prev;
     }
-    // Fetch precompiled SIR OVC AST, falling back to parsing `ovc_fallback_raw` when needed.
-    let ast_cow = if let Some(sir_ast) =
-        schema.term_expr_ast(term.id, dfdl_sir::semantic::ExprOrigin::OutputValueCalc)
-    {
-        Some(alloc::borrow::Cow::Borrowed(sir_ast))
-    } else if let Some(raw_ovc) = schema
-        .term_extended_framing(term.id)
-        .and_then(|e| e.ovc_fallback_raw.as_deref())
-    {
-        match dfdl_core::expr::PropertySyntax::parse(raw_ovc) {
-            // `{ expr }`: parse dynamic DFDL expression body into an AST, propagating syntax SDEs.
-            dfdl_core::expr::PropertySyntax::Expression(body) => {
-                let parsed = dfdl_core::expr::parse_expr(body).map_err(|e| {
-                    if e.kind == dfdl_types::error::DFDLErrorKind::SchemaDefinition
-                        || e.is_suspension_retryable()
-                    {
-                        e
-                    } else {
-                        DFDLError::sde(
-                            dfdl_types::SdeKind::ExpressionSyntax,
-                            &alloc::format!(
-                                "Schema Definition Error: Invalid dfdl:outputValueCalc expression '{}': {}",
-                                raw_ovc, e
-                            ),
-                        )
-                    }
-                })?;
-                Some(alloc::borrow::Cow::Owned(parsed))
-            }
-            // Unclosed `{` is a static Schema Definition Error.
-            dfdl_core::expr::PropertySyntax::UnterminatedExpression(unterminated) => {
-                return Err(dfdl_core::expr::PropertySyntax::unterminated_error(
-                    unterminated,
-                ));
-            }
-            // Static string property: wrap as an `ExprAst::Literal` string value.
-            dfdl_core::expr::PropertySyntax::Literal(_) => Some(alloc::borrow::Cow::Owned(
-                dfdl_core::expr::ast::ExprAst::Literal(dfdl_infoset::value::DfdlValue::String(
-                    String::from(raw_ovc),
-                )),
-            )),
-        }
-    } else {
-        None
-    };
-    let Some(ast) = ast_cow else {
+    // Resolve precompiled SIR OVC AST or surface deferred lowering-time SDE (`SIR-01`).
+    let Some(ast) = schema
+        .resolve_term_expr(term.id, dfdl_sir::semantic::ExprOrigin::OutputValueCalc)?
+        .and_then(|e| e.ast.as_ref())
+    else {
         return Ok(None);
     };
     // When measuring with `unparsed_start_bits`, avoid speculative OVC evaluation if
@@ -512,13 +469,13 @@ pub fn eval_ovc_for_path(ctx: &ExprContext, norm: &InfosetPath) -> DFDLResult<Op
         .with_current_term(term.id);
     sub_ctx.active_ovc = Some(&ovc_frame);
     // Propagate OVC expression evaluation errors, SDEs, and suspensions directly.
-    let raw_val = eval_expr(&ast, &mut sub_ctx)?;
+    let raw_val = eval_expr(ast, &mut sub_ctx)?;
     // Coerce OVC result to the element's simple type strictly; never return uncoerced values on failure.
     if let Some(st) = term.simple_type() {
         let coerced = dfdl_kernel::shared::coercion::coerce_and_validate_ivc_value_with_positive(
             &raw_val,
             &st,
-            is_term_positive_int(term),
+            term.is_positive_integer(),
         )?;
         return Ok(Some(coerced));
     }
@@ -611,14 +568,9 @@ pub(super) fn ast_references_local_name(ast: &ExprAst, target_local: &str) -> bo
         // Match step local names and recurse into compiled or raw predicate expressions.
         ExprAst::Path(p) => p.steps().iter().any(|s| {
             s.local_name() == target_local
-                || if let Some(sub) = s.predicate_ast.as_deref() {
-                    ast_references_local_name(sub, target_local)
-                } else {
-                    s.predicate_expr.as_deref().is_some_and(|pe| {
-                        dfdl_core::expr::parse_expr(pe)
-                            .is_ok_and(|sub| ast_references_local_name(&sub, target_local))
-                    })
-                }
+                || s.predicate_ast
+                    .as_deref()
+                    .is_some_and(|sub| ast_references_local_name(sub, target_local))
         }),
         // Recurse across conditional, unary, binary, and function-argument subtrees.
         ExprAst::IfThenElse {

@@ -1560,8 +1560,9 @@ fn test_unparse_nil_payload_packed6bit_whitebox() {
     // Compile schema whose nil literal is 3-character `"NIL"` (18 bits in 6-bit packed encoding).
     let (sch_lit, rt_lit) = make_lit_sch("NIL");
     // Act: Unparse `"NIL"` nil payload directly via `unparse_nil_payload_for_term`.
+    let term_lit = sch_lit.semantic_term(rt_lit).unwrap();
     UnparserEngine::new(&sch_lit, &mut w_p11_lit)
-        .unparse_nil_payload_for_term(sch_lit.semantic_term(rt_lit).unwrap(), "NIL")
+        .unparse_nil_payload_for_term(term_lit, term_lit.nil_plan(&sch_lit).unwrap())
         .unwrap();
     // Assert: `"NIL"` is written in 6-bit packed encoding (not ASCII `b"NIL"`) and padded to 24 bits.
     assert_eq!(w_p11_lit.position().0, 24);
@@ -1581,8 +1582,9 @@ fn test_unparse_nil_payload_packed6bit_whitebox() {
     // Compile schema whose nil literal is `"%ES;"` (0 content bits + 24 fill bits).
     let (sch_es, rt_es) = make_lit_sch("%ES;");
     // Act: Unparse `"%ES;"` nil payload directly; must fill all 24 bits with `fill_byte`.
+    let term_es = sch_es.semantic_term(rt_es).unwrap();
     UnparserEngine::new(&sch_es, &mut w_p11_es)
-        .unparse_nil_payload_for_term(sch_es.semantic_term(rt_es).unwrap(), "%ES;")
+        .unparse_nil_payload_for_term(term_es, term_es.nil_plan(&sch_es).unwrap())
         .unwrap();
     // Assert: Empty nil literal still fills the entire 24-bit explicit container.
     assert_eq!(w_p11_es.position().0, 24);

@@ -103,14 +103,14 @@ use dfdl_sir::types::{FailureType, TestKind};
 /// - [DFDL 1.0 §18](https://daffodil.apache.org/docs/dfdl/#_Toc62570215) (DFDL Expression Syntax)
 fn eval_statement_message(
     m_str: &str,
-    precompiled_ast: Option<&dfdl_core::expr::ExprAst>,
+    msg_entry: Option<&dfdl_sir::semantic::CompiledExprEntry>,
     ctx: &mut dfdl_expression::ExprContext,
     label: &str,
 ) -> DFDLResult<String> {
     // Fast path: evaluate the schema-precompiled AST directly when semantic lowering cached one.
     // Fatal errors (`ImplementationLimit`, `SchemaDefinition`, `InternalInvariant`) propagate
     // instead of being swallowed into diagnostic text (`AUD-M05`).
-    if let Some(ast) = precompiled_ast {
+    if let Some(ast) = msg_entry.and_then(|e| e.ast.as_ref()) {
         return match dfdl_expression::eval_expr(ast, ctx) {
             // Format evaluated scalar via `DfdlValue`'s `Display` implementation.
             Ok(v) => Ok(alloc::format!("{}", v)),
@@ -123,30 +123,25 @@ fn eval_statement_message(
             )),
         };
     }
-    // Fallback path: distinguish `{ expr }`, plain literal, or unterminated `{` syntax at runtime
-    // when no precompiled AST was provided (e.g., dynamically constructed or unlowered schemas).
+    // Surface deferred lowering-time syntax errors inline matching previous behavior (`SIR-01`).
+    if let Some(err) = msg_entry.and_then(|e| e.deferred_error.as_deref()) {
+        return Ok(alloc::format!(
+            "{} message expression evaluation failed: {}",
+            label,
+            err.message
+        ));
+    }
+    // Static literal message (unescape `{{`/`}}` without calling `parse_expr()`).
     match dfdl_core::expr::PropertySyntax::parse(m_str) {
-        dfdl_core::expr::PropertySyntax::Expression(inner) => {
-            // Parse and evaluate the inner expression; propagate fatal errors (`AUD-M05`).
-            match dfdl_core::expr::parse_expr(inner)
-                .and_then(|a| dfdl_expression::eval_expr(&a, ctx))
-            {
-                Ok(v) => Ok(alloc::format!("{}", v)),
-                Err(e) if e.is_fatal() => Err(e),
-                Err(e) => Ok(alloc::format!(
-                    "{} message expression evaluation failed: {}",
-                    label,
-                    e
-                )),
-            }
-        }
-        // Static string message: return verbatim without expression evaluation.
         dfdl_core::expr::PropertySyntax::Literal(lit) => Ok(String::from(lit)),
-        // Malformed `{ ...` without closing brace: report syntax error details in the message.
         dfdl_core::expr::PropertySyntax::UnterminatedExpression(u) => Ok(alloc::format!(
             "{} message expression evaluation failed: {}",
             label,
             dfdl_core::expr::PropertySyntax::unterminated_error(u)
+        )),
+        dfdl_core::expr::PropertySyntax::Expression(_) => Ok(alloc::format!(
+            "{} message expression evaluation failed: missing compiled message AST",
+            label
         )),
     }
 }
@@ -765,19 +760,18 @@ impl<'a> ParserEngine<'a> {
             let enc_for_pattern = self.eff_encoding_sir(term);
             let err_policy = term.framing.encoding_error_policy_error;
             let utf16_var = term.framing.utf16_width == dfdl_sir::common::Utf16Width::Variable;
-            // Fetch optional precompiled entry (AST + namespace env) for the statement's `message`.
+            // Fetch optional precompiled entry (AST + deferred error + namespace env) for `message`.
             let msg_entry = self.schema.term_expr_entry(
                 term.id,
                 dfdl_sir::semantic::ExprOrigin::AssertMessage(assert_idx),
             );
-            let msg_ast = msg_entry.and_then(|e| e.ast.as_ref());
             let msg_ns_env = msg_entry.and_then(|e| e.ns_env.as_deref());
             // Lazy message evaluator closure invoked only when the assert fails and has a custom message.
             // Forwards `msg_ns_env` so prefixed QNames in pattern assert messages resolve (`AUD-F20`).
             let eval_pat_msg = |this: &mut Self, raw_m: &str| -> DFDLResult<String> {
                 let full_path = builder.try_current_path_for_element(elem_name)?;
                 this.with_expr_context(builder, &full_path, Some(term.id), msg_ns_env, |msg_ctx| {
-                    eval_statement_message(raw_m, msg_ast, msg_ctx, "Assertion")
+                    eval_statement_message(raw_m, msg_entry, msg_ctx, "Assertion")
                 })
             };
             // Single-char non-line-terminator optimization for `.` and `^.`:
@@ -919,23 +913,11 @@ impl<'a> ParserEngine<'a> {
             // Only expression discriminators with path navigation require building the active document.
             // Empty expression bodies (`ast_opt == None` for `TestKind::Expression`) evaluate to
             // `true`, whereas empty patterns (`TestKind::Pattern`) fail the non-empty match rule.
-            // Deferred `dynamic_ast` binding lets both the cached AST and runtime-parsed AST share
-            // the same `&ExprAst` lifetime for the rest of this block.
-            let dynamic_ast;
+            // Resolve precompiled discriminator AST or surface deferred lowering-time SDE (`SIR-01`).
             let ast_opt = if disc.test_kind == TestKind::Expression {
-                if let Some(a) = self
-                    .schema
-                    .term_expr_ast(term.id, dfdl_sir::semantic::ExprOrigin::Discriminator)
-                {
-                    Some(a)
-                } else if !disc_expr.trim().is_empty() {
-                    // Runtime parse fallback when the schema lowering did not cache an AST.
-                    dynamic_ast = dfdl_core::expr::parse_expr(disc_expr)?;
-                    Some(&dynamic_ast)
-                } else {
-                    // Blank expression text is treated as unconditionally true.
-                    None
-                }
+                self.schema
+                    .resolve_term_expr(term.id, dfdl_sir::semantic::ExprOrigin::Discriminator)?
+                    .and_then(|e| e.ast.as_ref())
             } else {
                 // Pattern discriminators do not use an expression AST.
                 None
@@ -1199,14 +1181,15 @@ impl<'a> ParserEngine<'a> {
                         term.id,
                         dfdl_sir::semantic::ExprOrigin::DiscriminatorMessage,
                     );
-                    let msg_ast = msg_entry.and_then(|e| e.ast.as_ref());
                     let full_path = builder.try_current_path_for_element(elem_name)?;
                     self.with_expr_context(
                         builder,
                         &full_path,
                         Some(term.id),
                         msg_entry.and_then(|e| e.ns_env.as_deref()),
-                        |msg_ctx| eval_statement_message(m_str, msg_ast, msg_ctx, "Discriminator"),
+                        |msg_ctx| {
+                            eval_statement_message(m_str, msg_entry, msg_ctx, "Discriminator")
+                        },
                     )?
                 } else if let Some(ref cause) = eval_cause {
                     // Include collected path-value or evaluation-error details for top-level diagnostics.
@@ -1292,25 +1275,18 @@ impl<'a> ParserEngine<'a> {
                 continue;
             }
 
-            // Look up compiled assertion expression entry (including lexical `ns_env`).
-            // `dynamic_ast` lives in loop scope so both arms share the same borrow lifetime.
+            // Resolve compiled assertion entry or surface deferred lowering-time SDE (`SIR-01`).
             let assert_entry = self
                 .schema
-                .term_expr_entry(term.id, dfdl_sir::semantic::ExprOrigin::Assert(assert_idx));
-            let dynamic_ast;
-            let ast = match assert_entry.and_then(|e| e.ast.as_ref()) {
-                Some(a) => a,
-                None => {
-                    dynamic_ast = dfdl_core::expr::parse_expr(&assert_item.test_expr)?;
-                    &dynamic_ast
-                }
+                .resolve_term_expr(term.id, dfdl_sir::semantic::ExprOrigin::Assert(assert_idx))?;
+            let Some(ast) = assert_entry.and_then(|e| e.ast.as_ref()) else {
+                continue;
             };
             // Precompiled message entry (and its independent lexical `ns_env`), if any.
             let msg_entry = self.schema.term_expr_entry(
                 term.id,
                 dfdl_sir::semantic::ExprOrigin::AssertMessage(assert_idx),
             );
-            let msg_ast = msg_entry.and_then(|e| e.ast.as_ref());
             let assert_ns_env = assert_entry.and_then(|e| e.ns_env.as_deref());
             let msg_ns_env = msg_entry.and_then(|e| e.ns_env.as_deref());
             // Reuse the assert's `ExprContext` for its failure message only when namespaces match.
@@ -1355,7 +1331,7 @@ impl<'a> ParserEngine<'a> {
                             // evaluate the custom message immediately to avoid rebuilding `InfosetPath`.
                             let msg = if !b && ast.needs_full_current_path() && can_precompute_msg {
                                 if let Some(m_str) = assert_item.message.as_deref() {
-                                    Some(eval_statement_message(m_str, msg_ast, ctx, "Assertion")?)
+                                    Some(eval_statement_message(m_str, msg_entry, ctx, "Assertion")?)
                                 } else {
                                     None
                                 }
@@ -1413,7 +1389,7 @@ impl<'a> ParserEngine<'a> {
                         &full_path,
                         Some(term.id),
                         msg_ns_env,
-                        |msg_ctx| eval_statement_message(m_str, msg_ast, msg_ctx, "Assertion"),
+                        |msg_ctx| eval_statement_message(m_str, msg_entry, msg_ctx, "Assertion"),
                     )?
                 } else {
                     // Surface the last parsed simple element value when available for clearer diagnostics;

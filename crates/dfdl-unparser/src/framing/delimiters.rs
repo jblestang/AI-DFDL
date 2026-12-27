@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 
 use super::{decode_unparse_delimiter, delimiter_has_raw_byte_entity};
 use crate::{value_into_string, UnparserEngine};
-use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_kernel::shared::delimiters::{decode_unparse_delimiter_pieces, UnparseDelimPiece};
 use dfdl_sir::semantic::{DelimiterKind, ExprOrigin, SemanticTerm};
 
@@ -48,118 +48,50 @@ impl<'a> UnparserEngine<'a> {
         raw_delim: &'d str,
         term: &'d SemanticTerm,
     ) -> DFDLResult<(Cow<'d, str>, &'d str)> {
-        // Helper matching `raw_delim` against a term's compiled static literal or dynamic expression string.
-        let match_raw_or_dyn = |kind: DelimiterKind, dyn_raw: Option<&str>| -> bool {
-            self.schema.static_delim_raw(kind) == Some(raw_delim) || dyn_raw == Some(raw_delim)
-        };
-        // Only query property introspection when the caller did not supply a property name hint.
-        let pi = if prop_hint.is_empty() {
-            self.schema.term_property_introspection(term.id)
-        } else {
-            None
-        };
-
-        let ep = self.schema.expr_plan(term.id);
-        // Determine property name, whether it is dynamic, and any precompiled AST.
-        // When `prop_hint` is empty, match `raw_delim` against separator, initiator, then terminator
-        // in priority order so dynamic AST lookup uses the corresponding `ExprPlan` slot.
-        let (matched_known, prop_name, is_dyn, ast_id) = match prop_hint {
-            // Fast path when caller knows the delimiter property is `separator`.
+        // Match `prop_hint` directly (or static delimiter pool raw text) with zero
+        // `term_property_introspection` reads or runtime `parse_expr()` calls (`SIR-01`/`SIR-04`).
+        let (matched_known, prop_name, is_dyn, origin) = match prop_hint {
             "separator" => (
                 true,
                 "separator",
                 term.framing.separator == DelimiterKind::Dynamic,
-                ep.and_then(|p| p.separator_expr),
+                Some(ExprOrigin::DynamicProperty("separator")),
             ),
-            // Fast path when caller knows the delimiter property is `initiator`.
             "initiator" => (
                 true,
                 "initiator",
                 term.framing.initiator == DelimiterKind::Dynamic,
-                ep.and_then(|p| p.initiator_expr),
+                Some(ExprOrigin::DynamicProperty("initiator")),
             ),
-            // Fast path when caller knows the delimiter property is `terminator`.
             "terminator" => (
                 true,
                 "terminator",
                 term.framing.terminator == DelimiterKind::Dynamic,
-                ep.and_then(|p| p.terminator_expr),
+                Some(ExprOrigin::DynamicProperty("terminator")),
             ),
-            // Auto-detect `separator` via static raw string or dynamic introspection raw text.
-            _ if match_raw_or_dyn(
-                term.framing.separator,
-                pi.and_then(|p| p.separator_dyn_raw.as_deref()),
-            ) =>
-            {
-                (
-                    true,
-                    "separator",
-                    term.framing.separator == DelimiterKind::Dynamic,
-                    ep.and_then(|p| p.separator_expr),
-                )
+            _ if self.schema.static_delim_raw(term.framing.separator) == Some(raw_delim) => {
+                (true, "separator", false, None)
             }
-            // Auto-detect `initiator` via static raw string or dynamic introspection raw text.
-            _ if match_raw_or_dyn(
-                term.framing.initiator,
-                pi.and_then(|p| p.initiator_dyn_raw.as_deref()),
-            ) =>
-            {
-                (
-                    true,
-                    "initiator",
-                    term.framing.initiator == DelimiterKind::Dynamic,
-                    ep.and_then(|p| p.initiator_expr),
-                )
+            _ if self.schema.static_delim_raw(term.framing.initiator) == Some(raw_delim) => {
+                (true, "initiator", false, None)
             }
-            // Auto-detect `terminator` via static raw string or dynamic introspection raw text.
-            _ if match_raw_or_dyn(
-                term.framing.terminator,
-                pi.and_then(|p| p.terminator_dyn_raw.as_deref()),
-            ) =>
-            {
-                (
-                    true,
-                    "terminator",
-                    term.framing.terminator == DelimiterKind::Dynamic,
-                    ep.and_then(|p| p.terminator_expr),
-                )
+            _ if self.schema.static_delim_raw(term.framing.terminator) == Some(raw_delim) => {
+                (true, "terminator", false, None)
             }
-            // Unknown/unmatched delimiter literal or ad-hoc expression (e.g., `nilValue` or custom test input).
             _ => (false, "delimiter", false, None),
         };
 
         let (eval_str, was_expr): (Cow<'d, str>, bool) = if is_dyn {
-            // Prefer precompiled AST from the schema expression plan; fall back to parsing `raw_delim`
-            // on demand when an ad-hoc or uncompiled dynamic expression string is supplied.
-            let ast = if let Some(a) = ast_id
-                .and_then(|eid| self.schema.expr_entry(eid))
-                .and_then(|e| e.ast.as_ref())
-            {
-                a
-            } else {
-                // Dynamic expression fallback when no compiled AST exists in `ExprPlan`.
-                let inner = match dfdl_core::expr::PropertySyntax::parse(raw_delim) {
-                    dfdl_core::expr::PropertySyntax::Expression(body) => body,
-                    dfdl_core::expr::PropertySyntax::UnterminatedExpression(u) => {
-                        return Err(dfdl_core::expr::PropertySyntax::unterminated_error(u));
-                    }
-                    // Guard against mismatched dynamic metadata when `raw_delim` is actually a literal.
-                    dfdl_core::expr::PropertySyntax::Literal(lit) => {
-                        return Ok((Cow::Borrowed(lit), prop_name));
-                    }
-                };
-                let parsed = dfdl_core::expr::parse_expr(inner)?;
-                // Only materialize full current infoset path when the expression references `.` / `..`.
-                let mut ctx = self.try_make_expr_context_opt(parsed.needs_full_current_path())?;
-                let val = dfdl_expression::eval_expr(&parsed, &mut ctx)?;
-                let s = value_into_string(val);
-                // Runtime-evaluated delimiter strings must still satisfy DFDL entity syntax rules.
-                dfdl_core::properties::entities::validate_dfdl_property_entities_evaluated(
-                    prop_name, &s,
-                )?;
-                return Ok((Cow::Owned(s), prop_name));
+            let Some(orig) = origin else {
+                return Ok((Cow::Borrowed(raw_delim), prop_name));
             };
-            // Only allocate full path segments if the precompiled AST requires them.
+            let Some(ast) = self
+                .schema
+                .resolve_term_expr(term.id, orig)?
+                .and_then(|e| e.ast.as_ref())
+            else {
+                return Ok((Cow::Borrowed(""), prop_name));
+            };
             let mut ctx = self.try_make_expr_context_opt(ast.needs_full_current_path())?;
             let val = dfdl_expression::eval_expr(ast, &mut ctx)?;
             (Cow::Owned(value_into_string(val)), true)
@@ -167,33 +99,17 @@ impl<'a> UnparserEngine<'a> {
             // Static delimiter property known to be literal: return without reparsing `{...}`.
             (Cow::Borrowed(raw_delim), false)
         } else {
-            // Unrecognized/ad-hoc raw delimiter string: inspect `PropertySyntax` in case it is an expression.
+            // Non-dynamic ad-hoc literal string (e.g., `nilValue`): unescape `{{`/`}}` without `parse_expr`.
             match dfdl_core::expr::PropertySyntax::parse(raw_delim) {
-                dfdl_core::expr::PropertySyntax::Expression(body) => {
-                    let ast = dfdl_core::expr::parse_expr(body).map_err(|e| {
-                        // Preserve explicit SDEs and retryable suspensions; wrap other parse errors as SDE.
-                        if e.kind == DFDLErrorKind::SchemaDefinition || e.is_suspension_retryable() {
-                            e
-                        } else {
-                            DFDLError::sde(dfdl_core::SdeKind::ExpressionSyntax,
-                                &alloc::format!(
-                                    "Schema Definition Error: Invalid delimiter expression '{}': {}",
-                                    raw_delim, e
-                                ),
-                            )
-                        }
-                    })?;
-                    // Ad-hoc delimiter expression: construct full expression context before evaluating.
-                    let mut ctx = self.try_make_expr_context()?;
-                    let val = dfdl_expression::eval_expr(&ast, &mut ctx)?;
-                    (Cow::Owned(value_into_string(val)), true)
-                }
-                // Non-expression literal: return the unescaped literal directly.
                 dfdl_core::expr::PropertySyntax::Literal(lit) => (Cow::Borrowed(lit), false),
-                // Missing closing `}` in `{...}` expression syntax is a Schema Definition Error.
                 dfdl_core::expr::PropertySyntax::UnterminatedExpression(unterminated) => {
                     return Err(dfdl_core::expr::PropertySyntax::unterminated_error(
                         unterminated,
+                    ));
+                }
+                dfdl_core::expr::PropertySyntax::Expression(_) => {
+                    return Err(DFDLError::internal_invariant_static(
+                        "Internal SIR invariant error: uncompiled dynamic delimiter expression reached eval_delimiter_spec",
                     ));
                 }
             }
@@ -240,8 +156,15 @@ impl<'a> UnparserEngine<'a> {
         if self
             .schema
             .term_nil_plan(term.id)
-            .and_then(|n| n.nil_value.as_deref())
-            == Some(raw_delim)
+            .is_some_and(|n| match &n.spec {
+                dfdl_sir::semantic::CompiledNilSpec::LiteralCharacter(c) => {
+                    c.token.as_ref() == raw_delim
+                }
+                dfdl_sir::semantic::CompiledNilSpec::LiteralValue(alts) => {
+                    alts.first().is_some_and(|a| a.token.as_ref() == raw_delim)
+                }
+                _ => false,
+            })
         {
             return Ok(Cow::Borrowed(
                 dfdl_kernel::shared::delimiters::first_delimiter_alternative(raw_delim),
@@ -315,6 +238,7 @@ impl<'a> UnparserEngine<'a> {
     /// # Normative References
     /// - [DFDL 1.0 §12.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570149) — Delimiters
     /// - [DFDL 1.0 §12.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570150) — Unparse first-alternative rule
+    #[cfg(test)]
     pub(crate) fn resolve_delimiter_string<'d>(
         &mut self,
         raw_delim: &'d str,
@@ -599,60 +523,6 @@ impl<'a> UnparserEngine<'a> {
         Ok(out)
     }
 
-    /// Evaluates a delimiter specification and emits its first alternative without Mandatory Text Alignment.
-    ///
-    /// Empty specifications and empty first alternatives (e.g., `%ES;`) are no-ops.
-    ///
-    /// # Arguments
-    /// - `raw_delim`: Raw DFDL delimiter specification or expression.
-    /// - `term`: `SemanticTerm` providing expression, encoding, and newline context.
-    ///
-    /// # Returns
-    /// `Ok(())` on success or when the delimiter resolves to empty.
-    ///
-    /// # Errors
-    /// Propagates expression evaluation, entity validation, and writer errors.
-    pub(crate) fn write_evaluated_delimiter(
-        &mut self,
-        raw_delim: &str,
-        term: &SemanticTerm,
-    ) -> DFDLResult<()> {
-        // Empty property string cannot produce any delimiter bytes.
-        if raw_delim.is_empty() {
-            return Ok(());
-        }
-        // Evaluate expression (if dynamic) and extract the first alternative per DFDL §12.3.
-        let first_alt = self.eval_first_delimiter_alt(raw_delim, term)?.into_owned();
-        // Skip emission if the first delimiter alternative is `%ES;` / empty.
-        if first_alt.is_empty() {
-            return Ok(());
-        }
-        self.write_delimiter_first_alt(&first_alt, term)
-    }
-
-    /// Encodes and writes a single already-resolved delimiter alternative without applying MTA.
-    ///
-    /// Used for delimiters/nil literals where Mandatory Text Alignment has already been applied by
-    /// the caller or is intentionally omitted.
-    ///
-    /// # Arguments
-    /// - `first_alt`: First whitespace-separated delimiter alternative (entity-encoded).
-    /// - `term`: `SemanticTerm` providing encoding and `outputNewLine` context.
-    ///
-    /// # Returns
-    /// `Ok(())` once written (or immediately if `first_alt` decodes to empty).
-    ///
-    /// # Errors
-    /// Propagates encoding, `outputNewLine`, and writer errors.
-    pub(super) fn write_delimiter_first_alt(
-        &mut self,
-        first_alt: &str,
-        term: &SemanticTerm,
-    ) -> DFDLResult<()> {
-        // Delegate with `apply_mta = false` so callers control alignment timing explicitly.
-        self.write_delimiter_first_alt_with_mta(first_alt, term, false)
-    }
-
     /// Single-pass delimiter encoder with optional Mandatory Text Alignment (`apply_mta`).
     ///
     /// Preserves DFDL `%ES;` and `%WSP*;` semantics: an empty decoded result emits zero bits and
@@ -823,31 +693,21 @@ impl<'a> UnparserEngine<'a> {
             }
             DelimiterKind::Dynamic => {
                 let origin = ExprOrigin::DynamicProperty(prop_name);
-                // Evaluate precompiled dynamic AST when available; otherwise fall back to `eval_delimiter_spec`.
-                let evaluated = if let Some(ast) = self.schema.term_expr_ast(term.id, origin) {
-                    let mut ctx = self.try_make_expr_context_opt(ast.needs_full_current_path())?;
-                    let val = dfdl_expression::eval_expr(ast, &mut ctx)?;
-                    let s = value_into_string(val);
-                    // Validate DFDL entity syntax on the dynamically evaluated delimiter string.
-                    dfdl_core::properties::entities::validate_dfdl_property_entities_evaluated(
-                        prop_name, &s,
-                    )?;
-                    s
-                } else {
-                    // Fall back to raw dynamic property string from introspection if AST was not cached.
-                    let pi = self.schema.term_property_introspection(term.id);
-                    let raw = match prop_name {
-                        "initiator" => pi.and_then(|p| p.initiator_dyn_raw.as_deref()),
-                        "terminator" => pi.and_then(|p| p.terminator_dyn_raw.as_deref()),
-                        "separator" => pi.and_then(|p| p.separator_dyn_raw.as_deref()),
-                        _ => None,
-                    };
-                    let Some(raw_str) = raw.filter(|s| !s.is_empty()) else {
-                        return Ok(());
-                    };
-                    let (s, _) = self.eval_delimiter_spec(prop_name, raw_str, term)?;
-                    s.into_owned()
+                // Resolve precompiled dynamic AST or surface deferred lowering-time SDE (`SIR-01`/`SIR-04`).
+                let Some(ast) = self
+                    .schema
+                    .resolve_term_expr(term.id, origin)?
+                    .and_then(|e| e.ast.as_ref())
+                else {
+                    return Ok(());
                 };
+                let mut ctx = self.try_make_expr_context_opt(ast.needs_full_current_path())?;
+                let val = dfdl_expression::eval_expr(ast, &mut ctx)?;
+                let evaluated = value_into_string(val);
+                // Validate DFDL entity syntax on the dynamically evaluated delimiter string.
+                dfdl_core::properties::entities::validate_dfdl_property_entities_evaluated(
+                    prop_name, &evaluated,
+                )?;
                 // Empty evaluated expression emits nothing and skips Mandatory Text Alignment.
                 if evaluated.is_empty() {
                     return Ok(());
@@ -899,38 +759,46 @@ impl<'a> UnparserEngine<'a> {
                 let Some(sd) = self.schema.static_delim(sd_id) else {
                     return Ok(());
                 };
-                if !sd.raw.is_empty() {
-                    // Split whitespace-separated alternatives so every alternative can trigger escaping.
-                    let alts =
-                        dfdl_kernel::shared::delimiters::split_delimiter_alternatives(&sd.raw);
-                    let ic = term.framing.ignore_case;
-                    for alt in alts {
-                        // `%ES;` matches empty string and never needs escaping in element text.
-                        if !alt.is_empty() && alt != "%ES;" {
-                            self.active_delimiters
-                                .push(crate::ActiveDelimiter::Resolved {
-                                    text: alt,
-                                    ignore_case: ic,
-                                    is_dynamic: false,
-                                });
-                        }
-                    }
+                let ic = term.framing.ignore_case;
+                // Reuse pre-split non-empty, non-`%ES;` alternatives compiled into SIR (`SIR-05`).
+                for alt in &sd.active_escape_alts {
+                    self.active_delimiters
+                        .push(crate::ActiveDelimiter::Resolved {
+                            text: String::from(alt.as_ref()),
+                            ignore_case: ic,
+                            is_dynamic: false,
+                        });
                 }
                 Ok(())
             }
             DelimiterKind::Dynamic => {
-                // Retrieve raw dynamic expression text from property introspection for fallback parsing.
-                let pi = self.schema.term_property_introspection(term.id);
-                let raw = match prop_name {
-                    "separator" => pi.and_then(|p| p.separator_dyn_raw.as_deref()),
-                    "terminator" => pi.and_then(|p| p.terminator_dyn_raw.as_deref()),
-                    "initiator" => pi.and_then(|p| p.initiator_dyn_raw.as_deref()),
-                    _ => None,
-                };
-                // Use `"{}"` placeholder when raw introspection is absent so `eval_delimiter_spec`
-                // still locates and evaluates the compiled `expr_plan` AST.
-                let raw_or_placeholder = raw.unwrap_or("{}");
-                match self.extract_delimiter_tokens(prop_name, raw_or_placeholder, term) {
+                // Resolve precompiled dynamic delimiter AST directly (`SIR-01`/`SIR-04`).
+                let origin = ExprOrigin::DynamicProperty(prop_name);
+                let eval_res = (|| -> DFDLResult<Vec<(String, bool)>> {
+                    let Some(ast) = self
+                        .schema
+                        .resolve_term_expr(term.id, origin)?
+                        .and_then(|e| e.ast.as_ref())
+                    else {
+                        return Ok(Vec::new());
+                    };
+                    let mut ctx = self.try_make_expr_context_opt(ast.needs_full_current_path())?;
+                    let val = dfdl_expression::eval_expr(ast, &mut ctx)?;
+                    let evaluated = value_into_string(val);
+                    dfdl_core::properties::entities::validate_dfdl_property_entities_evaluated(
+                        prop_name, &evaluated,
+                    )?;
+                    let alts =
+                        dfdl_kernel::shared::delimiters::split_delimiter_alternatives(&evaluated);
+                    let mut tokens = Vec::with_capacity(alts.len());
+                    for alt in alts {
+                        if !alt.is_empty() && alt != "%ES;" {
+                            tokens.push((alt, term.framing.ignore_case));
+                        }
+                    }
+                    Ok(tokens)
+                })();
+                match eval_res {
                     Ok(tokens) => {
                         self.active_delimiters.extend(tokens.into_iter().map(
                             |(text, ignore_case)| crate::ActiveDelimiter::Resolved {
@@ -952,43 +820,5 @@ impl<'a> UnparserEngine<'a> {
                 }
             }
         }
-    }
-
-    /// Evaluates a delimiter property and returns non-empty alternatives paired with `ignore_case`.
-    ///
-    /// Splits whitespace-separated alternatives after evaluating any dynamic expression and excludes
-    /// empty tokens and `%ES;`.
-    ///
-    /// # Arguments
-    /// - `prop_name`: Delimiter property name (`"separator"`, `"terminator"`, `"initiator"`, or `""`).
-    /// - `raw_delim`: Raw property string or expression.
-    /// - `term`: `SemanticTerm` owning the delimiter property.
-    ///
-    /// # Returns
-    /// `Vec<(String, bool)>` of `(delimiter_alternative, ignore_case)` pairs.
-    ///
-    /// # Errors
-    /// Propagates errors from `eval_delimiter_spec`.
-    pub(crate) fn extract_delimiter_tokens(
-        &mut self,
-        prop_name: &str,
-        raw_delim: &str,
-        term: &SemanticTerm,
-    ) -> DFDLResult<Vec<(String, bool)>> {
-        if raw_delim.is_empty() {
-            return Ok(Vec::new());
-        }
-        // Evaluate any dynamic delimiter expression before splitting alternatives.
-        let (eval_str, _) = self.eval_delimiter_spec(prop_name, raw_delim, term)?;
-
-        let alts = dfdl_kernel::shared::delimiters::split_delimiter_alternatives(eval_str.as_ref());
-        let mut tokens = Vec::with_capacity(alts.len());
-        // Retain every non-empty, non-`%ES;` alternative paired with the term's `ignoreCase` flag.
-        for alt in alts {
-            if !alt.is_empty() && alt != "%ES;" {
-                tokens.push((alt, term.framing.ignore_case));
-            }
-        }
-        Ok(tokens)
     }
 }

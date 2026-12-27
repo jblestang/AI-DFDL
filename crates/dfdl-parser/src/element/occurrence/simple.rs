@@ -224,7 +224,7 @@ impl<'a> ParserEngine<'a> {
         let stop_allows_es = state.check_stop_value
             && crate::element::stop_value_allows_es(
                 term.extended_framing(self.schema)
-                    .and_then(|fe| fe.occurs_stop_value.as_deref()),
+                    .and_then(|fe| fe.occurs_stop_value_plan.as_deref()),
             );
         // DFDL §13.15: `useNilForDefault="true"` turns empty representations of nillable elements
         // into nilled elements rather than substituting a schema `default` value.

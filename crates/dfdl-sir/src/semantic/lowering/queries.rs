@@ -719,6 +719,47 @@ impl SemanticSchema {
         self.term_expr_entry(term_id, origin)?.ast.as_ref()
     }
 
+    /// Resolves the lowered expression entry for `(term_id, origin)`, surfacing any deferred
+    /// lowering-time [`DeferredExprError`](crate::semantic::DeferredExprError) as a `DFDLError` (`SIR-01`).
+    ///
+    /// # Returns
+    ///
+    /// - `Ok(Some(entry))` when a compiled AST exists on the entry.
+    /// - `Ok(None)` when absent or when the entry represents a static literal (no AST, no error).
+    /// - `Err(err)` when lowering recorded a deferred SDE for this expression binding.
+    #[inline]
+    pub fn resolve_term_expr(
+        &self,
+        term_id: NodeId,
+        origin: crate::semantic::expr_plan::ExprOrigin,
+    ) -> dfdl_types::error::DFDLResult<Option<&CompiledExprEntry>> {
+        let Some(entry) = self.term_expr_entry(term_id, origin) else {
+            return Ok(None);
+        };
+        if let Some(ref err) = entry.deferred_error {
+            return Err(err.to_dfdl_error());
+        }
+        if entry.ast.is_some() {
+            Ok(Some(entry))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Returns any deferred lowering-time error attached to `(term_id, origin)` without
+    /// converting it into a `DFDLError` (used for statement `@message` formatting).
+    #[inline]
+    #[must_use]
+    pub fn term_expr_deferred_error(
+        &self,
+        term_id: NodeId,
+        origin: crate::semantic::expr_plan::ExprOrigin,
+    ) -> Option<&crate::semantic::DeferredExprError> {
+        self.term_expr_entry(term_id, origin)?
+            .deferred_error
+            .as_deref()
+    }
+
     /// Returns the conservative 3-state suspension [`Requirement`] for `id`.
     ///
     /// Defaults to `Requirement::Unknown` if `id` is missing so callers never skip suspension

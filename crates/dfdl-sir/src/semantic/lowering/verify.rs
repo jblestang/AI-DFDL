@@ -229,16 +229,7 @@ impl SemanticSchema {
             || self
                 .expr_plans
                 .iter()
-                .any(|ep| ep.dynamic_prop_has_length_fn)
-            || self.extended_framing.iter().any(|ef| {
-                ef.ivc_fallback_raw
-                    .as_deref()
-                    .is_some_and(|s| s.contains("valueLength") || s.contains("contentLength"))
-                    || ef
-                        .ovc_fallback_raw
-                        .as_deref()
-                        .is_some_and(|s| s.contains("valueLength") || s.contains("contentLength"))
-            });
+                .any(|ep| ep.dynamic_prop_has_length_fn);
         if needs_length_fn && !self.capabilities.has_length_fn_exprs() {
             return missing(
                 "Internal SIR invariant error: SchemaCapabilities missing HAS_LENGTH_FN_EXPRS",
@@ -677,10 +668,147 @@ impl SemanticSchema {
                     }
                 }
             }
+            // SIR-GATE-06: unparsed entries without an AST must carry an explicit `DeferredExprError`.
+            if !entry.parsed && entry.ast.is_none() && entry.deferred_error.is_none() {
+                return missing(
+                    "Internal SIR invariant error: unparsed CompiledExprEntry missing deferred_error",
+                );
+            }
+            // SIR-GATE-06: every `PathStep` carrying `predicate_expr` must carry a precompiled `predicate_ast`.
+            if let Some(ref ast) = entry.ast {
+                if ast_has_uncompiled_predicate(ast) {
+                    return missing(
+                        "Internal SIR invariant error: PathStep predicate_expr missing precompiled predicate_ast",
+                    );
+                }
+            }
+        }
+        // SIR-GATE-06: every `DelimiterKind::Dynamic` on framing or sequence separator must have
+        // a matching `CompiledExprEntry` (with either a compiled AST or a deferred error).
+        for sem in self.terms_iter() {
+            let checks = [
+                ("initiator", sem.framing.initiator),
+                ("terminator", sem.framing.terminator),
+                ("separator", sem.framing.separator),
+            ];
+            for (prop_name, kind) in checks {
+                if kind == DelimiterKind::Dynamic {
+                    let origin = crate::semantic::expr_plan::ExprOrigin::DynamicProperty(prop_name);
+                    let valid = self
+                        .term_expr_entry(sem.id, origin)
+                        .is_some_and(|e| e.ast.is_some() || e.deferred_error.is_some());
+                    if !valid {
+                        return missing(
+                            "Internal SIR invariant error: DelimiterKind::Dynamic missing CompiledExprEntry",
+                        );
+                    }
+                }
+            }
+            if let SemanticTermKind::Sequence(ref seq) = sem.kind {
+                if seq.separator == DelimiterKind::Dynamic {
+                    let origin =
+                        crate::semantic::expr_plan::ExprOrigin::DynamicProperty("separator");
+                    let valid = self
+                        .term_expr_entry(sem.id, origin)
+                        .is_some_and(|e| e.ast.is_some() || e.deferred_error.is_some());
+                    if !valid {
+                        return missing(
+                            "Internal SIR invariant error: SequencePlan dynamic separator missing CompiledExprEntry",
+                        );
+                    }
+                }
+            }
+        }
+        // SIR-GATE-06: `NilPlan` precomputed delimiter flags must match `nil_value_delimiter_policy`.
+        for np in &self.nil_plans {
+            use crate::types::NilValueDelimiterPolicy;
+            let want_init = matches!(
+                np.nil_value_delimiter_policy,
+                NilValueDelimiterPolicy::Both | NilValueDelimiterPolicy::Initiator
+            );
+            let want_term = matches!(
+                np.nil_value_delimiter_policy,
+                NilValueDelimiterPolicy::Both | NilValueDelimiterPolicy::Terminator
+            );
+            if np.expect_initiator != want_init || np.expect_terminator != want_term {
+                return missing(
+                    "Internal SIR invariant error: NilPlan expect_initiator/expect_terminator mismatch",
+                );
+            }
+        }
+        // SIR-GATE-06: static explicit `CalendarPlan` patterns must be precompiled or carry `pattern_error`.
+        for cal in &self.calendars {
+            if cal.pattern_kind_explicit
+                && cal
+                    .pattern_raw
+                    .as_deref()
+                    .is_some_and(|p| !p.is_empty() && !dfdl_core::expr::is_expression(p))
+                && cal.compiled_pattern.is_none()
+                && cal.pattern_error.is_none()
+            {
+                return missing(
+                    "Internal SIR invariant error: explicit static CalendarPlan missing compiled_pattern or pattern_error",
+                );
+            }
+        }
+        // SIR-GATE-06: pre-split `active_escape_alts` must contain neither empty nor `%ES;` tokens.
+        for sd in &self.static_delims {
+            if sd
+                .active_escape_alts
+                .iter()
+                .any(|alt| alt.is_empty() || alt.as_ref() == "%ES;")
+            {
+                return missing(
+                    "Internal SIR invariant error: CompiledStaticDelimiter active_escape_alts contains empty or %ES;",
+                );
+            }
+        }
+        // SIR-GATE-06: `%ES;` stop-value alternatives must always carry empty `decoded_text`.
+        for ef in &self.extended_framing {
+            if let Some(ref svp) = ef.occurs_stop_value_plan {
+                if svp
+                    .alternatives
+                    .iter()
+                    .any(|alt| alt.is_es && !alt.decoded_text.is_empty())
+                {
+                    return missing(
+                        "Internal SIR invariant error: StopValueAlt with is_es has non-empty decoded_text",
+                    );
+                }
+            }
         }
         // Verify global `SchemaCapabilities` conservatively covers all present features.
         self.verify_capabilities()?;
         Ok(())
+    }
+}
+
+/// Recursively checks whether any `PathStep` in `ast` carries a raw `predicate_expr` without
+/// its precompiled `predicate_ast` (`SIR-01` / `SIR-GATE-06`).
+fn ast_has_uncompiled_predicate(ast: &dfdl_core::expr::ExprAst) -> bool {
+    use dfdl_core::expr::ExprAst;
+    match ast {
+        ExprAst::Literal(_) | ExprAst::Variable(_) => false,
+        ExprAst::Path(p) => p.steps().iter().any(|s| {
+            (s.predicate_expr.is_some() && s.predicate_ast.is_none())
+                || s.predicate_ast
+                    .as_deref()
+                    .is_some_and(ast_has_uncompiled_predicate)
+        }),
+        ExprAst::IfThenElse {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            ast_has_uncompiled_predicate(cond)
+                || ast_has_uncompiled_predicate(then_expr)
+                || ast_has_uncompiled_predicate(else_expr)
+        }
+        ExprAst::Unary { expr, .. } => ast_has_uncompiled_predicate(expr),
+        ExprAst::Binary { left, right, .. } => {
+            ast_has_uncompiled_predicate(left) || ast_has_uncompiled_predicate(right)
+        }
+        ExprAst::FnCall { args, .. } => args.iter().any(ast_has_uncompiled_predicate),
     }
 }
 

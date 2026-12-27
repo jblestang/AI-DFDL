@@ -442,6 +442,61 @@ impl Default for BinaryFormatPlan {
     }
 }
 
+/// Single precompiled whitespace-separated alternative from `dfdl:occursStopValue` (§16.1).
+///
+/// Precomputes entity decoding, raw-byte/newline flags, and typed logical coercion once during
+/// HIR-to-SIR lowering so neither `dfdl-parser` nor `dfdl-unparser` re-splits or re-parses
+/// `occursStopValue` strings at runtime (`SIR-02`).
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §6.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570071) — DFDL string literals and character entities
+/// - [DFDL 1.0 §16.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570199) — `dfdl:occursStopValue`
+#[derive(Debug, Clone)]
+pub struct StopValueAlt {
+    /// Original raw token (e.g. `"%ES;"`, `"%#r00;"`, `"-1"`, `"END"`), retained for raw-byte
+    /// emission under dynamic encodings and diagnostics.
+    pub token: Box<str>,
+    /// `true` when the token is literally `"%ES;"`.
+    pub is_es: bool,
+    /// `true` when the token contains an unescaped `%NL;` entity (depends on runtime `outputNewLine`).
+    pub has_nl: bool,
+    /// `true` when the token contains any unescaped `%#rXX;` raw byte entity.
+    pub has_raw_byte: bool,
+    /// Pre-decoded character entity string (`""` for `%ES;`).
+    pub decoded_text: Box<str>,
+    /// Pre-parsed logical value for the element's `DfdlSimpleType` (honoring `is_positive_integer`),
+    /// `None` if untyped, raw-byte, `%NL;`-bearing, calendar `%ES;`, or unparseable for the type.
+    pub typed_value: Option<dfdl_infoset::DfdlValue>,
+}
+
+impl PartialEq for StopValueAlt {
+    fn eq(&self, other: &Self) -> bool {
+        let typed_eq = match (&self.typed_value, &other.typed_value) {
+            (Some(a), Some(b)) => a.bitwise_eq(b),
+            (None, None) => true,
+            _ => false,
+        };
+        self.token == other.token
+            && self.is_es == other.is_es
+            && self.has_nl == other.has_nl
+            && self.has_raw_byte == other.has_raw_byte
+            && self.decoded_text == other.decoded_text
+            && typed_eq
+    }
+}
+
+impl Eq for StopValueAlt {}
+
+/// Compiled executable plan for `dfdl:occursStopValue` (`DFDL 1.0 §16.1`).
+///
+/// Shared by both parser stop-value matching and unparser sentinel emission (`SIR-02`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StopValuePlan {
+    /// Pre-split, pre-decoded, pre-coerced stop-value alternatives in schema declaration order.
+    pub alternatives: Box<[StopValueAlt]>,
+}
+
 /// Compact operational framing metadata for rare runtime features (`lengthKind="pattern"`,
 /// `lengthKind="prefixed"`, `dfdlx:layer`, `dfdl:outputNewLine`, `dfdl:occursStopValue`,
 /// distinct constant `length_prop`, and non-AST literal/unterminated IVC/OVC fallbacks).
@@ -472,12 +527,8 @@ pub struct ExtendedFramingPlan {
     pub layer: Option<Box<str>>,
     /// Constant or raw `{ expr }` specification for `dfdl:outputNewLine`.
     pub output_new_line: Option<Box<str>>,
-    /// Whitespace-separated stop values for `dfdl:occursStopValue`.
-    pub occurs_stop_value: Option<Box<str>>,
-    /// Fallback raw `dfdl:inputValueCalc` when declared without a lowered `ExprOrigin::InputValueCalc` AST.
-    pub ivc_fallback_raw: Option<Box<str>>,
-    /// Fallback raw `dfdl:outputValueCalc` when declared without a lowered `ExprOrigin::OutputValueCalc` AST.
-    pub ovc_fallback_raw: Option<Box<str>>,
+    /// Precompiled executable stop-value plan for `dfdl:occursStopValue` (`SIR-02`).
+    pub occurs_stop_value_plan: Option<Box<StopValuePlan>>,
 }
 
 /// Cold, deduplicated declarative and inherited property metadata used by `dfdl:property()`
@@ -556,6 +607,10 @@ pub struct PropertyIntrospectionPlan {
     pub choice_length_kind: LengthKind,
     /// Declared/inherited constant `dfdl:choiceLength` in bytes (omitted on choices, where `ChoicePlan` owns it).
     pub choice_length: Option<usize>,
+    /// Raw `dfdl:nilValue` string retained strictly for `dfdl:property()` introspection (`SIR-03`).
+    pub nil_value_raw: Option<Box<str>>,
+    /// Raw `dfdl:occursStopValue` string retained strictly for `dfdl:property()` introspection (`SIR-02`).
+    pub occurs_stop_value_raw: Option<Box<str>>,
     /// Declared/inherited `dfdl:occursCountKind` (omitted on elements, where `OccurrencePlan` owns it).
     pub occurs_count_kind: OccursCountKind,
     /// Constant `dfdl:occursCount` when specified on non-element terms (elements store it on `OccurrencePlan`).
@@ -599,6 +654,8 @@ impl Default for PropertyIntrospectionPlan {
             initiated_content: false,
             choice_length_kind: LengthKind::Implicit,
             choice_length: None,
+            nil_value_raw: None,
+            occurs_stop_value_raw: None,
             occurs_count_kind: OccursCountKind::default(),
             occurs_count_constant: None,
         }
