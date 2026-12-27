@@ -167,6 +167,36 @@ impl PropertyIntrospectionId {
     }
 }
 
+/// Precomputed static text-format extras stored behind `Option<Box<...>>` on [`TextFormatPlan`] (`P4`).
+///
+/// Boxing keeps [`TextFormatPlan`] well under its `<= 320` byte footprint budget while eliminating
+/// repeated runtime entity decoding and delimiter-list parsing for static zero/boolean reps and pad chars.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct StaticTextFormatExtras {
+    /// Decoded `dfdl:textStringPadCharacter`, when static.
+    pub decoded_string_pad_char: Option<Box<str>>,
+    /// Decoded `dfdl:textNumberPadCharacter`, when static.
+    pub decoded_number_pad_char: Option<Box<str>>,
+    /// Decoded `dfdl:textBooleanPadCharacter`, when static.
+    pub decoded_boolean_pad_char: Option<Box<str>>,
+    /// Pre-parsed token sequences for static `dfdl:textStandardZeroRep` alternatives.
+    pub compiled_zero_reps: Option<Box<[Box<[crate::common::DelimToken]>]>>,
+    /// Pre-split, entity-decoded static `dfdl:textBooleanTrueRep` tokens (when valid and non-dynamic).
+    pub compiled_bool_true_tokens: Option<Box<[Box<str>]>>,
+    /// Pre-split, entity-decoded static `dfdl:textBooleanFalseRep` tokens (when valid and non-dynamic).
+    pub compiled_bool_false_tokens: Option<Box<[Box<str>]>>,
+}
+
+/// Precomputed extras for `dfdl:lengthKind="prefixed"` stored behind `Option<Box<...>>` on
+/// [`ExtendedFramingPlan`] (`P4`), preserving the `<= 160` byte footprint budget.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PrefixLengthExtras {
+    /// Pre-compiled `CompiledNumberPattern` for `PrefixLengthDescriptor::text_number_pattern`.
+    pub compiled_number_pattern: Option<CompiledNumberPattern>,
+    /// Local type name stripped of any XML namespace prefix (e.g. `"xs:unsignedShort"` -> `"unsignedShort"`).
+    pub local_type_name: Box<str>,
+}
+
 /// Lowered SIR text formatting plan for strings, text numbers, text booleans, and bidi (§13.2–§13.10).
 ///
 /// Deduplicated in `SemanticSchema` and accessed during text scalar parsing, unparsing, padding/trimming,
@@ -236,6 +266,8 @@ pub struct TextFormatPlan {
     pub text_boolean_pad_character: Option<Box<str>>,
     /// Optional DFDL §13.3 bidirectional text properties (`textBidi`, `textBidiTextOrdering`, etc.).
     pub text_bidi: Option<Box<TextBidiProperties>>,
+    /// Precomputed static pad-char / zero-rep / boolean-rep extras (`P4`).
+    pub static_extras: Option<Box<StaticTextFormatExtras>>,
 }
 
 impl Default for TextFormatPlan {
@@ -272,6 +304,7 @@ impl Default for TextFormatPlan {
             text_boolean_justification: TextJustification::Left,
             text_boolean_pad_character: None,
             text_bidi: None,
+            static_extras: None,
         }
     }
 }
@@ -416,6 +449,8 @@ pub struct BinaryFormatPlan {
     pub binary_number_check_policy: BinaryNumberCheckPolicy,
     /// Custom packed decimal sign nibbles (`dfdl:binaryPackedSignCodes`, 4-token positive/negative/unsigned/zero codes).
     pub binary_packed_sign_codes: Option<String>,
+    /// Pre-parsed `[positive, negative, unsigned, zero]` sign nibbles from `binary_packed_sign_codes` (`P4`).
+    pub packed_sign_nibbles: Option<[u8; 4]>,
     /// Binary integer representation for logical `true` (`dfdl:binaryBooleanTrueRep`, or `NotSpecified` for any non-false value).
     pub binary_boolean_true_rep: BinaryBooleanRep,
     /// Binary integer representation for logical `false` (`dfdl:binaryBooleanFalseRep`, default `0` at runtime if `NotSpecified`).
@@ -436,6 +471,7 @@ impl Default for BinaryFormatPlan {
             binary_float_rep_raw: None,
             binary_number_check_policy: BinaryNumberCheckPolicy::default(),
             binary_packed_sign_codes: None,
+            packed_sign_nibbles: None,
             binary_boolean_true_rep: BinaryBooleanRep::NotSpecified,
             binary_boolean_false_rep: BinaryBooleanRep::NotSpecified,
         }
@@ -529,6 +565,8 @@ pub struct ExtendedFramingPlan {
     pub output_new_line: Option<Box<str>>,
     /// Precompiled executable stop-value plan for `dfdl:occursStopValue` (`SIR-02`).
     pub occurs_stop_value_plan: Option<Box<StopValuePlan>>,
+    /// Precomputed prefix-length pattern and local type name (`P4`).
+    pub prefix_extras: Option<Box<PrefixLengthExtras>>,
 }
 
 /// Cold, deduplicated declarative and inherited property metadata used by `dfdl:property()`

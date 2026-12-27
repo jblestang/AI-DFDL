@@ -259,6 +259,15 @@ impl BcdNumericLayout {
     }
 }
 
+/// Pre-parsed `dfdl:binaryCalendarEpoch` wall-clock milliseconds and timezone suffix (`P4`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompiledBinaryEpoch {
+    /// Wall-clock milliseconds since `0001-01-01T00:00:00`.
+    pub wall_ms: i64,
+    /// Raw timezone suffix slice (e.g. `""`, `"Z"`, `"+00:00"`, `"-05:00"`).
+    pub tz_suffix: alloc::boxed::Box<str>,
+}
+
 /// Lowered SIR calendar formatting plan pooled on `SemanticSchema`.
 ///
 /// Captures all DFDL §13.11–§13.13 calendar representation, validation, timezone, locale,
@@ -310,6 +319,13 @@ pub struct CalendarPlan {
     pub text_calendar_pad_character: Option<String>,
     /// Reference epoch for binary seconds/milliseconds (`dfdl:binaryCalendarEpoch`).
     pub binary_epoch: Option<String>,
+    /// Pre-parsed `binary_epoch` (or default Unix epoch for `binarySeconds`/`binaryMilliseconds`) (`P4`).
+    pub compiled_binary_epoch:
+        Option<Result<CompiledBinaryEpoch, alloc::boxed::Box<super::DeferredExprError>>>,
+    /// Deferred syntax error from static `calendarLanguage` or `calendarTimeZone` validation (`P4`).
+    pub static_locale_tz_error: Option<alloc::boxed::Box<super::DeferredExprError>>,
+    /// `true` when static `calendarLanguage` and `calendarTimeZone` syntax passed lowering validation (`P4`).
+    pub static_locale_tz_validated: bool,
     /// Generic packed BCD numeric layout when statically valid for fast-path execution.
     pub bcd_layout: Option<BcdNumericLayout>,
 }

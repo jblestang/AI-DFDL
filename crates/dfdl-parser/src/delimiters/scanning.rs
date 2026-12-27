@@ -1390,6 +1390,80 @@ impl<'a> ParserEngine<'a> {
             ));
         }
 
+        // P1 fast path: reuse SIR-pretokenized alternatives without re-splitting or re-parsing.
+        if let Some((_, csd)) = self.core.schema.static_delim_by_raw(delimiter) {
+            if let Some(ref pre_alts) = csd.parsed_alts {
+                if pre_alts.is_empty() {
+                    return Ok(());
+                }
+                if let [only] = pre_alts.as_ref() {
+                    let cp = self.reader.checkpoint();
+                    match self
+                        .match_single_delim_tokens_with_case(only, self.delim_scope.ignore_case)
+                    {
+                        Ok(()) => return Ok(()),
+                        Err(e) if e.is_fatal() => {
+                            let _ = self.reader.rollback(cp);
+                            return Err(e);
+                        }
+                        Err(_) => {
+                            let _ = self.reader.rollback(cp);
+                            let found = self.peek_found_delim_preview();
+                            let err_msg = alloc::format!(
+                                "Delimiter not found! Was looking for ({}) but found \"{}\" instead (Delimiter mismatch in bitstream: delimiter='{}')",
+                                delimiter, found, delimiter
+                            );
+                            return Err(DFDLError::parse(
+                                dfdl_core::ParseKind::DelimiterMismatch,
+                                &err_msg,
+                            ));
+                        }
+                    }
+                }
+                let start = self.reader.checkpoint();
+                let mut best: Option<(usize, &[DelimToken])> = None;
+                for alt_tokens in pre_alts.iter() {
+                    let cp = self.reader.checkpoint();
+                    match self.match_single_delim_tokens_with_case(
+                        alt_tokens,
+                        self.delim_scope.ignore_case,
+                    ) {
+                        Ok(()) => {
+                            let consumed = self
+                                .reader
+                                .position()
+                                .0
+                                .saturating_sub(start.bit_position.0);
+                            if best.is_none_or(|(len, _)| consumed > len) {
+                                best = Some((consumed, alt_tokens.as_ref()));
+                            }
+                        }
+                        Err(e) if e.is_fatal() => {
+                            let _ = self.reader.rollback(cp);
+                            return Err(e);
+                        }
+                        Err(_) => {}
+                    }
+                    let _ = self.reader.rollback(cp);
+                }
+                if let Some((_, winning_tokens)) = best {
+                    return self.match_single_delim_tokens_with_case(
+                        winning_tokens,
+                        self.delim_scope.ignore_case,
+                    );
+                }
+                let found = self.peek_found_delim_preview();
+                let err_msg = alloc::format!(
+                    "Delimiter not found! Was looking for ({}) but found \"{}\" instead (Delimiter mismatch in bitstream: delimiter='{}')",
+                    delimiter, found, delimiter
+                );
+                return Err(DFDLError::parse(
+                    dfdl_core::ParseKind::DelimiterMismatch,
+                    &err_msg,
+                ));
+            }
+        }
+
         // Split whitespace-separated DFDL delimiter alternatives while honoring `%...;` entities.
         let alternatives = split_delimiter_alternatives(delimiter);
         // Whitespace-only delimiter strings yield zero alternatives and match trivially.

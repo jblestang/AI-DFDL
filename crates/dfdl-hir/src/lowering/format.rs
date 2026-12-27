@@ -4,8 +4,8 @@ use crate::ir::ResolvedProperties;
 use alloc::boxed::Box;
 use alloc::string::String;
 use dfdl_sir::semantic::{
-    BinaryFormatPlan, ExtendedFramingPlan, PropertyIntrospectionPlan, StopValueAlt, StopValuePlan,
-    TextFormatPlan,
+    BinaryFormatPlan, ExtendedFramingPlan, PrefixLengthExtras, PropertyIntrospectionPlan,
+    StaticTextFormatExtras, StopValueAlt, StopValuePlan, TextFormatPlan,
 };
 use dfdl_sir::types::{
     LengthKind, OccursCountKind, SeparatorPosition, SeparatorSuppressionPolicy, SequenceKind,
@@ -34,6 +34,22 @@ pub fn text_format_plan_from_props(props: &ResolvedProperties) -> Option<TextFor
     let extras = props.text_number_extras.as_deref();
     let boolean = props.boolean.as_deref();
     let text_bidi = props.ext.as_deref().and_then(|e| e.text_bidi.clone());
+    let text_boolean_pad_character = boolean
+        .and_then(|b| b.text_boolean_pad_character.as_deref())
+        .map(Box::from);
+    let text_standard_zero_rep = extras
+        .and_then(|e| e.text_standard_zero_rep.as_deref())
+        .map(Box::from);
+    let text_boolean_true_rep = props.text_boolean_true_rep_str().map(Box::from);
+    let text_boolean_false_rep = props.text_boolean_false_rep_str().map(Box::from);
+    let static_extras = build_static_text_format_extras(
+        &props.text_pad_char,
+        extras.and_then(|e| e.text_number_pad_character.as_deref()),
+        boolean.and_then(|b| b.text_boolean_pad_character.as_deref()),
+        text_standard_zero_rep.as_deref(),
+        text_boolean_true_rep.as_deref(),
+        text_boolean_false_rep.as_deref(),
+    );
     // Construct the candidate plan, boxing heap-allocated pattern and literal fields.
     let plan = TextFormatPlan {
         text_pad_char: props.text_pad_char.clone(),
@@ -67,22 +83,19 @@ pub fn text_format_plan_from_props(props: &ResolvedProperties) -> Option<TextFor
         text_standard_infinity_rep: extras
             .and_then(|e| e.text_standard_infinity_rep.as_deref())
             .map(Box::from),
-        text_standard_zero_rep: extras
-            .and_then(|e| e.text_standard_zero_rep.as_deref())
-            .map(Box::from),
+        text_standard_zero_rep,
         text_number_rounding_mode: props.text_number_rounding_mode(),
         text_number_rounding_explicit: props.text_number_rounding_explicit(),
         text_number_rounding_increment: extras
             .and_then(|e| e.text_number_rounding_increment.as_deref())
             .map(Box::from),
         text_zoned_sign_style: props.text_zoned_sign_style(),
-        text_boolean_true_rep: props.text_boolean_true_rep_str().map(Box::from),
-        text_boolean_false_rep: props.text_boolean_false_rep_str().map(Box::from),
+        text_boolean_true_rep,
+        text_boolean_false_rep,
         text_boolean_justification: props.text_boolean_justification(),
-        text_boolean_pad_character: boolean
-            .and_then(|b| b.text_boolean_pad_character.as_deref())
-            .map(Box::from),
+        text_boolean_pad_character,
         text_bidi,
+        static_extras,
     };
     // Elide all-default plans so common terms do not allocate a pool slot.
     if plan == TextFormatPlan::default() {
@@ -115,6 +128,15 @@ pub fn binary_format_plan_from_props(props: &ResolvedProperties) -> Option<Binar
         .binary_float_rep_prop()
         .and_then(|p| p.raw_expr())
         .map(String::from);
+    let binary_packed_sign_codes = props.binary_packed_sign_codes().map(String::from);
+    let packed_sign_nibbles = binary_packed_sign_codes
+        .as_deref()
+        .and_then(|s| {
+            dfdl_core::util::parse_packed_sign_codes(Some(s))
+                .ok()
+                .flatten()
+        })
+        .map(|(p, n, u, z)| [p, n, u, z]);
     let plan = BinaryFormatPlan {
         binary_number_rep: props.binary_number_rep,
         binary_decimal_virtual_point: props.binary_decimal_virtual_point,
@@ -122,7 +144,8 @@ pub fn binary_format_plan_from_props(props: &ResolvedProperties) -> Option<Binar
         binary_float_rep: props.binary_float_rep(),
         binary_float_rep_raw,
         binary_number_check_policy: props.binary_number_check_policy(),
-        binary_packed_sign_codes: props.binary_packed_sign_codes().map(String::from),
+        binary_packed_sign_codes,
+        packed_sign_nibbles,
         binary_boolean_true_rep: props.binary_boolean_true_rep(),
         binary_boolean_false_rep: props.binary_boolean_false_rep(),
     };
@@ -255,6 +278,21 @@ pub fn extended_framing_plan_from_props_typed(
         ))
     });
 
+    let prefix_extras = props.prefix_length_type.as_deref().map(|desc| {
+        let compiled_number_pattern = desc
+            .text_number_pattern
+            .as_deref()
+            .map(dfdl_sir::common::CompiledNumberPattern::parse_lenient);
+        let local_name = desc
+            .name
+            .rsplit_once(':')
+            .map_or(desc.name.as_str(), |(_, local)| local);
+        Box::new(PrefixLengthExtras {
+            compiled_number_pattern,
+            local_type_name: Box::from(local_name),
+        })
+    });
+
     let plan = ExtendedFramingPlan {
         length_pattern: props.length_pattern().map(Box::from),
         length_pattern_regex: props.length_pattern_regex().cloned(),
@@ -263,12 +301,80 @@ pub fn extended_framing_plan_from_props_typed(
         layer: props.layer().map(Box::from),
         output_new_line: props.output_new_line_str().map(Box::from),
         occurs_stop_value_plan,
+        prefix_extras,
     };
     // Elide all-default plans to keep the extended framing pool sparse.
     if plan == ExtendedFramingPlan::default() {
         None
     } else {
         Some(plan)
+    }
+}
+
+/// Precomputes static decoded pad chars, zero-rep token lists, and boolean-rep token lists (`P4`).
+fn build_static_text_format_extras(
+    string_pad_raw: &str,
+    number_pad_raw: Option<&str>,
+    boolean_pad_raw: Option<&str>,
+    zero_rep_raw: Option<&str>,
+    bool_true_raw: Option<&str>,
+    bool_false_raw: Option<&str>,
+) -> Option<Box<StaticTextFormatExtras>> {
+    let is_expr = |s: &str| {
+        let t = s.trim_start();
+        t.starts_with('{') && !t.starts_with("{{")
+    };
+    let decode_opt = |raw: &str| -> Option<Box<str>> {
+        if raw.is_empty() || is_expr(raw) {
+            None
+        } else {
+            Some(dfdl_core::properties::decode_dfdl_character_entities(raw).into_boxed_str())
+        }
+    };
+    let decoded_string_pad_char = if string_pad_raw == " " {
+        None
+    } else {
+        decode_opt(string_pad_raw)
+    };
+    let decoded_number_pad_char = number_pad_raw.and_then(decode_opt);
+    let decoded_boolean_pad_char = boolean_pad_raw.and_then(decode_opt);
+
+    let compiled_zero_reps = zero_rep_raw
+        .filter(|s| !s.trim().is_empty() && !is_expr(s))
+        .and_then(|raw| {
+            let alts = dfdl_sir::common::split_delimiter_alternatives(raw);
+            let mut out = alloc::vec::Vec::with_capacity(alts.len());
+            for alt in &alts {
+                let toks = dfdl_sir::common::parse_single_delim_tokens(alt).ok()?;
+                out.push(toks.into_boxed_slice());
+            }
+            Some(out.into_boxed_slice())
+        });
+
+    let decode_bool_tokens = |raw_opt: Option<&str>| -> Option<Box<[Box<str>]>> {
+        let raw = raw_opt.filter(|s| !s.is_empty() && !is_expr(s))?;
+        let toks: alloc::vec::Vec<Box<str>> = raw
+            .split_whitespace()
+            .map(|t| dfdl_core::properties::decode_dfdl_character_entities(t).into_boxed_str())
+            .filter(|s| !s.is_empty())
+            .collect();
+        (!toks.is_empty()).then(|| toks.into_boxed_slice())
+    };
+    let compiled_bool_true_tokens = decode_bool_tokens(bool_true_raw);
+    let compiled_bool_false_tokens = decode_bool_tokens(bool_false_raw);
+
+    let extras = StaticTextFormatExtras {
+        decoded_string_pad_char,
+        decoded_number_pad_char,
+        decoded_boolean_pad_char,
+        compiled_zero_reps,
+        compiled_bool_true_tokens,
+        compiled_bool_false_tokens,
+    };
+    if extras == StaticTextFormatExtras::default() {
+        None
+    } else {
+        Some(Box::new(extras))
     }
 }
 

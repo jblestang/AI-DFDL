@@ -42,7 +42,7 @@
 //!
 //! ```text
 //! parse_unordered_sequence
-//!   ├─ 1. collect_member_elem_names  -> flattened (ns, local_name) schema order
+//!   ├─ 1. seq.unordered_meta         -> precomputed canonical QName schema order (P2)
 //!   ├─ 2. greedy PoU loop            -> checkpoint + PouKind::Occurrence per member
 //!   │      ├─ Element                -> parse_single_unordered_element_occurrence
 //!   │      │    ├─ 0-bit / treatAsAbsent? -> rollback_state + continue
@@ -98,11 +98,9 @@ extern crate alloc;
 use super::super::{ParserEngine, ValidationMode};
 use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::infoset::InfosetBuilder;
-use dfdl_sir::semantic::{
-    EffectFlags, SemanticSchema, SemanticTerm, SemanticTermKind, SequencePlan,
-};
+use dfdl_sir::semantic::{EffectFlags, SemanticTerm, SemanticTermKind, SequencePlan};
 use dfdl_sir::types::{
-    AlignmentKind, EmptyElementParsePolicy, NodeId, OccursCountKind, SeparatorPosition,
+    AlignmentKind, EmptyElementParsePolicy, OccursCountKind, SeparatorPosition,
     SeparatorSuppressionPolicy,
 };
 
@@ -136,59 +134,6 @@ pub(crate) struct UnorderedSeqSepOpts<'a> {
     pub(crate) sep_policy: SeparatorSuppressionPolicy,
     /// Saved length of the outer delimiter stack.
     pub(crate) outer_delims_len: usize,
-}
-
-/// Recursively collects `(namespace, local_name)` pairs in schema declaration order from
-/// `node_id` into `out`, guarding against cyclic group graphs via `visited`.
-///
-/// Descends transparently through nested `Sequence`, `Choice`, and `GroupRef` terms so
-/// elements inside inline or referenced model groups are ordered at their schema position.
-/// Uses a small `Vec<NodeId>` for `visited` to stay `alloc`-light without hash/tree maps,
-/// since unordered/floating sequence member subgraphs are bounded and shallow.
-///
-/// # Arguments
-///
-/// * `schema` - Compiled `SemanticSchema` used to resolve `NodeId` terms.
-/// * `node_id` - Root `NodeId` of the member subtree to traverse.
-/// * `visited` - Cycle-guard set of already visited `NodeId`s for the traversal.
-/// * `out` - Output list receiving `(Option<Namespace>, local_name)` pairs in DFS order.
-pub(super) fn collect_member_elem_names(
-    schema: &SemanticSchema,
-    node_id: NodeId,
-    visited: &mut alloc::vec::Vec<NodeId>,
-    out: &mut alloc::vec::Vec<(Option<dfdl_core::types::Namespace>, alloc::string::String)>,
-) {
-    // Skip already-visited nodes to guarantee termination on recursive group references.
-    if visited.contains(&node_id) {
-        return;
-    }
-    visited.push(node_id);
-    // Silently ignore dangling NodeIds during name collection; parse loop checks them too.
-    let Some(t) = schema.semantic_term(node_id) else {
-        return;
-    };
-    match &t.kind {
-        // Leaf element: record its qualified name in canonical schema declaration order.
-        SemanticTermKind::SimpleElement { .. } | SemanticTermKind::ComplexElement { .. } => {
-            out.push((t.name.namespace.clone(), t.name.local_name.clone()));
-        }
-        // Nested sequence: traverse members left-to-right.
-        SemanticTermKind::Sequence(s) => {
-            for m in &s.members {
-                collect_member_elem_names(schema, m.member_id, visited, out);
-            }
-        }
-        // Nested choice: traverse branches in schema order.
-        SemanticTermKind::Choice(c) => {
-            for b in &c.branches {
-                collect_member_elem_names(schema, b.branch_id, visited, out);
-            }
-        }
-        // Group reference: follow `immediate_target` to the referenced model group.
-        SemanticTermKind::GroupRef(g) => {
-            collect_member_elem_names(schema, g.immediate_target, visited, out);
-        }
-    }
 }
 
 /// Checkpoint and separator state passed to [`ParserEngine::should_suppress_zero_bit_occurrence`].
@@ -563,18 +508,11 @@ impl<'a> ParserEngine<'a> {
         // Total committed represented occurrences across all members (drives Infix separator rule).
         let mut total_element_count: usize = 0;
 
-        // Build the canonical schema-order QName table once before parsing begins.
-        // Pre-size to `seq.members.len()` (exact when all direct members are elements).
-        let mut schema_names = alloc::vec::Vec::with_capacity(seq.members.len());
-        let mut visited_names = alloc::vec::Vec::new();
-        for member in &seq.members {
-            collect_member_elem_names(
-                self.core.schema,
-                member.member_id,
-                &mut visited_names,
-                &mut schema_names,
-            );
-        }
+        // Borrow precomputed canonical schema-order QName table (`P2`).
+        let schema_names: &[dfdl_core::types::QName] = match seq.unordered_meta.as_deref() {
+            Some(meta) => &meta.canonical_child_order,
+            None => &[],
+        };
 
         // Greedy unordered match loop: each iteration tries members in schema order and restarts
         // from member 0 on the first accepted match until an entire pass makes no progress.
@@ -1063,7 +1001,7 @@ impl<'a> ParserEngine<'a> {
         // preserving relative order among multiple occurrences of the same element.
         let schema_name_refs: alloc::vec::Vec<(Option<&str>, &str)> = schema_names
             .iter()
-            .map(|(ns, ln)| (ns.as_deref(), ln.as_str()))
+            .map(|qn| (qn.namespace.as_deref(), qn.local_name.as_str()))
             .collect();
         builder.reorder_children_qname_from(initial_child_count, &schema_name_refs);
 

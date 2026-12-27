@@ -517,6 +517,18 @@ pub struct FixedBinarySequencePlan {
     pub steps: Vec<FixedBinaryFieldStep>,
 }
 
+/// Precomputed metadata for unordered (`sequenceKind="unordered"`) or floating-member sequences (`P2`).
+///
+/// Stored behind `Option<Box<...>>` on [`SequencePlan`] so ordered sequences without floating
+/// members pay only a single null pointer check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnorderedSequenceMeta {
+    /// Canonical schema declaration order of descendant element `QName`s (DFS, cycle-guarded).
+    pub canonical_child_order: alloc::boxed::Box<[QName]>,
+    /// Indices into `SequencePlan::members` for represented `dfdl:floating="yes"` elements.
+    pub floating_member_indices: alloc::boxed::Box<[usize]>,
+}
+
 /// Precomputed group-level execution plan for an `xs:sequence` node.
 ///
 /// Summarizes separator configuration, member-level lookahead flags, and optional `Phase B`
@@ -549,6 +561,8 @@ pub struct SequencePlan {
     pub has_floating_members: bool,
     /// Precomputed plan entries aligned 1:1 with `CompiledSequence::members`.
     pub members: Vec<SequenceMemberPlan>,
+    /// Precomputed canonical element order and floating indices for unordered/floating sequences (`P2`).
+    pub unordered_meta: Option<alloc::boxed::Box<UnorderedSequenceMeta>>,
     /// Optional fused fixed-width binary sequence plan when all members qualify (`Phase B`).
     ///
     /// `Some` enables zero-overhead bit/byte-slice parsing and unparsing in runtime and JIT engines.

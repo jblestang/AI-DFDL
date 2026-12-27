@@ -7,7 +7,7 @@
 //! After parsing, all child infoset elements added by the sequence are stably reordered
 //! back into schema declaration order.
 //!
-//! Reuses `unordered::collect_member_elem_names` and
+//! Reuses `SequencePlan::unordered_meta` (`P2`) and
 //! `ParserEngine::parse_single_unordered_element_occurrence` so delimiter matching,
 //! MTA alignment, empty-element suppression, and PoU backtracking share a single path.
 
@@ -22,7 +22,7 @@ use dfdl_core::infoset::InfosetBuilder;
 use dfdl_sir::semantic::{SemanticTerm, SemanticTermKind, SequencePlan};
 use dfdl_sir::types::{OccursCountKind, SeparatorPosition, SeparatorSuppressionPolicy};
 
-use super::unordered::{collect_member_elem_names, UnorderedElemCtx, UnorderedSeqSepOpts};
+use super::unordered::{UnorderedElemCtx, UnorderedSeqSepOpts};
 use super::SeparatorParseContext;
 
 /// Immutable sequence and separator context shared across [`ParserEngine::drain_floating_members`] calls.
@@ -90,34 +90,18 @@ impl<'a> ParserEngine<'a> {
         let mut counts = vec![0usize; seq.members.len()];
         let mut total_element_count: usize = 0;
 
-        // Collect canonical schema declaration order once before parsing begins.
-        let mut schema_names = Vec::with_capacity(seq.members.len());
-        let mut visited_names = Vec::new();
-        for member in &seq.members {
-            collect_member_elem_names(
-                self.core.schema,
-                member.member_id,
-                &mut visited_names,
-                &mut schema_names,
-            );
-        }
-
-        // Indices of represented floating element members in schema declaration order.
-        let floating_indices: Vec<usize> = seq
-            .members
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, m)| {
-                (m.is_floating && self.core.schema.term_has_representation(m.member_id))
-                    .then_some(idx)
-            })
-            .collect();
+        // Borrow precomputed canonical schema order and floating member indices (`P2`).
+        let (schema_names, floating_indices): (&[dfdl_core::types::QName], &[usize]) =
+            match seq.unordered_meta.as_deref() {
+                Some(meta) => (&meta.canonical_child_order, &meta.floating_member_indices),
+                None => (&[], &[]),
+            };
 
         // Shared immutable context passed to each floating-member drain pass.
         let drain_ctx = FloatingDrainCtx {
             seq_term,
             seq,
-            floating_indices: &floating_indices,
+            floating_indices,
             sep_opt,
             sep_pos,
             sep_policy,
@@ -238,7 +222,7 @@ impl<'a> ParserEngine<'a> {
             && !self.peek_any_in_scope_terminator()
             && (!self.has_following_enclosing_sibling || !all_floating_min_satisfied)
         {
-            for &idx in &floating_indices {
+            for &idx in floating_indices {
                 let Some(member) = seq.members.get(idx) else {
                     continue;
                 };
@@ -269,7 +253,7 @@ impl<'a> ParserEngine<'a> {
         }
 
         // Enforce `minOccurs`/`maxOccurs` on floating members (mirrors `parse_unordered_sequence`).
-        for &idx in &floating_indices {
+        for &idx in floating_indices {
             let Some(member) = seq.members.get(idx) else {
                 continue;
             };
@@ -337,7 +321,7 @@ impl<'a> ParserEngine<'a> {
         // Stably reorder emitted children into schema declaration order (GFD.240 §14.4).
         let schema_name_refs: Vec<(Option<&str>, &str)> = schema_names
             .iter()
-            .map(|(ns, ln)| (ns.as_deref(), ln.as_str()))
+            .map(|qn| (qn.namespace.as_deref(), qn.local_name.as_str()))
             .collect();
         builder.reorder_children_qname_from(initial_child_count, &schema_name_refs);
         Ok(())

@@ -464,6 +464,9 @@ fn sir_gate_06_incomplete_sir_rejected_by_verify_self_invariants() {
             text_calendar_justification: TextJustification::Left,
             text_calendar_pad_character: None,
             binary_epoch: None,
+            compiled_binary_epoch: None,
+            static_locale_tz_error: None,
+            static_locale_tz_validated: false,
             bcd_layout: None,
         });
     });
@@ -486,6 +489,7 @@ fn sir_gate_06_incomplete_sir_rejected_by_verify_self_invariants() {
             unparse_has_raw_byte: false,
             unparse_decoded_text: Some(Box::from(",")),
             active_escape_alts: Box::from([Box::from(","), Box::from("%ES;")]),
+            parsed_alts: None,
         });
     });
     assert_eq!(
@@ -758,5 +762,26 @@ fn sir_01_to_07_behavioral_regressions() {
 
         // SIR-07: Canonical `is_positive_integer()` accessor matches facet.
         assert!(item_term.is_positive_integer());
+    }
+}
+
+/// Verifies P1–P5 architectural gates: `SemanticSchema` stays `<= 600` bytes via
+/// `SemanticColdTables`, and neither `dfdl-sir` nor `dfdl-hir` depends on `dfdl-kernel`,
+/// `icu_*`, or `jiff`.
+#[test]
+fn test_p1_p5_footprint_and_dependency_boundaries() {
+    assert!(
+        core::mem::size_of::<dfdl_sir::semantic::SemanticSchema>() <= 600,
+        "SemanticSchema grew to {} bytes",
+        core::mem::size_of::<dfdl_sir::semantic::SemanticSchema>()
+    );
+    for manifest_rel in ["../dfdl-sir/Cargo.toml", "../dfdl-hir/Cargo.toml"] {
+        let manifest = std::fs::read_to_string(manifest_rel).expect("read Cargo.toml");
+        for forbidden in ["dfdl-kernel", "icu_", "jiff"] {
+            assert!(
+                !manifest.contains(forbidden),
+                "{manifest_rel} must not depend on {forbidden}"
+            );
+        }
     }
 }

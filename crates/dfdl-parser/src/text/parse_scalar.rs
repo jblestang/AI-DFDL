@@ -1127,18 +1127,36 @@ impl<'a> TextNumberEvalCtx<'a> {
         };
 
         // An empty zero-rep list defines no zero representation (DFDL §13.6).
-        // Match against both the pad-trimmed candidate and the original `raw_val_str`
-        // (the latter handles zero reps that themselves consist of pad characters or spaces).
-        let is_zero = !zero_reps.trim().is_empty()
-            && (crate::delimiters::match_dfdl_string_literal_list(
-                zero_reps,
-                zero_candidate,
-                self.ignore_case,
-            ) || crate::delimiters::match_dfdl_string_literal_list(
-                zero_reps,
-                self.raw_val_str,
-                self.ignore_case,
-            ));
+        // Reuse pre-parsed token sequences from `StaticTextFormatExtras` when available (`P4`),
+        // falling back to runtime list splitting only for dynamic/uncompiled values.
+        let is_zero = if let Some(compiled) = tf
+            .static_extras
+            .as_deref()
+            .and_then(|e| e.compiled_zero_reps.as_deref())
+        {
+            compiled.iter().any(|toks| {
+                crate::delimiters::match_delim_tokens_against_str(
+                    toks,
+                    zero_candidate,
+                    self.ignore_case,
+                ) || crate::delimiters::match_delim_tokens_against_str(
+                    toks,
+                    self.raw_val_str,
+                    self.ignore_case,
+                )
+            })
+        } else {
+            !zero_reps.trim().is_empty()
+                && (crate::delimiters::match_dfdl_string_literal_list(
+                    zero_reps,
+                    zero_candidate,
+                    self.ignore_case,
+                ) || crate::delimiters::match_dfdl_string_literal_list(
+                    zero_reps,
+                    self.raw_val_str,
+                    self.ignore_case,
+                ))
+        };
         if !is_zero {
             return None;
         }
@@ -1721,6 +1739,8 @@ impl<'a> ParserEngine<'a> {
                 // Zoned numbers use dedicated overpunch/sign decoding rather than standard base-10/radix logic.
                 // Resolve encoding and optional `textNumberPattern` directly from the term/schema.
                 if *rep == TextNumberRep::Zoned {
+                    // P5: Surface any lazily deferred static zoned SDE in O(1)/O(log k).
+                    self.core.schema.check_deferred_sde(term.id, true)?;
                     let eff_enc = self.eff_encoding_sir(term);
                     let tf = term.text_format(self.core.schema);
                     let pattern_opt = tf.and_then(|t| t.text_number_pattern.as_deref());
@@ -1983,7 +2003,12 @@ impl<'a> ParserEngine<'a> {
             elem_name,
         )?;
         if let Some(ref lang) = eval_lang {
-            crate::calendar::validate_calendar_language_syntax(lang)?;
+            let prevalidated = cal.is_some_and(|c| {
+                c.static_locale_tz_validated && c.language.as_deref() == Some(lang)
+            });
+            if !prevalidated {
+                crate::calendar::validate_calendar_language_syntax(lang)?;
+            }
         }
         // Resolve calendar pad character, falling back to generic `textPadChar` or space (`" "`).
         let cal_pad_str = cal

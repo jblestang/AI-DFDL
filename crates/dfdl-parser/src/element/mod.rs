@@ -2554,51 +2554,6 @@ fn collect_enclosing_choice_expected_elements(
         })
     }
 
-    /// Recursively gathers valid element local names beneath `node_id`, tracking `visited`
-    /// `NodeId`s to prevent infinite recursion on cyclic group graphs.
-    fn collect_choice_elements(
-        schema: &SemanticSchema,
-        node_id: NodeId,
-        self_local: &str,
-        out: &mut alloc::vec::Vec<alloc::string::String>,
-        visited: &mut alloc::vec::Vec<NodeId>,
-    ) {
-        // Guard against shared or cyclic group references.
-        if visited.contains(&node_id) {
-            return;
-        }
-        visited.push(node_id);
-        let Some(term) = schema.semantic_term(node_id) else {
-            return;
-        };
-        match &term.kind {
-            SemanticTermKind::SimpleElement { .. } | SemanticTermKind::ComplexElement { .. } => {
-                // Include only instantiable elements (`maxOccurs != 0`) other than `self_local`,
-                // preserving first-seen schema order without duplicates.
-                if term.max_occurs() != Some(0)
-                    && term.name.local_name != self_local
-                    && !out.iter().any(|n| n == &term.name.local_name)
-                {
-                    out.push(term.name.local_name.clone());
-                }
-            }
-            // Descend recursively through nested model groups and group references.
-            SemanticTermKind::Sequence(seq) => {
-                for m in &seq.members {
-                    collect_choice_elements(schema, m.member_id, self_local, out, visited);
-                }
-            }
-            SemanticTermKind::Choice(ch) => {
-                for b in &ch.branches {
-                    collect_choice_elements(schema, b.branch_id, self_local, out, visited);
-                }
-            }
-            SemanticTermKind::GroupRef(gr) => {
-                collect_choice_elements(schema, gr.immediate_target, self_local, out, visited);
-            }
-        }
-    }
-
     // Walk up through enclosing groups to find the outermost `<xs:choice>` within this complex type.
     // Overwriting `top_choice` on each `Choice` ancestor yields the outermost choice in scope.
     let mut top_choice: Option<NodeId> = None;
@@ -2616,11 +2571,17 @@ fn collect_enclosing_choice_expected_elements(
         }
     }
 
-    // Traverse downward from `top_choice` (if any) to collect alternative branch element names.
+    // Reuse precomputed instantiable element local names on `ChoicePlan` (`P2`).
     let mut out = alloc::vec::Vec::new();
     if let Some(choice_id) = top_choice {
-        let mut visited = alloc::vec::Vec::new();
-        collect_choice_elements(schema, choice_id, self_local, &mut out, &mut visited);
+        if let Some(SemanticTermKind::Choice(ch)) = schema.semantic_term(choice_id).map(|t| &t.kind)
+        {
+            for name in &ch.branch_elem_local_names {
+                if name.as_ref() != self_local {
+                    out.push(alloc::string::String::from(name.as_ref()));
+                }
+            }
+        }
     }
     out
 }

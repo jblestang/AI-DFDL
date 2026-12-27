@@ -94,19 +94,15 @@ use dfdl_core::io::traits::ByteSink;
 use dfdl_core::io::BitOrder;
 use dfdl_core::kernel::ValidationMode;
 use dfdl_core::types::QName;
-use dfdl_kernel::shared::binary_scalar::extract_bool_reps;
 use dfdl_kernel::shared::binary_scalar::{
     encode_aligned_int_slice, encode_bcd_layout_arena, encode_binary_boolean_bits,
     encode_fixed_ascii_padded, encode_ieee_float32_bits, encode_ieee_float64_bits,
     needs_byte_swap_unparse,
 };
-use dfdl_sir::semantic::arena_eligibility::{
-    decode_single_ascii_pad_byte, extract_ovc_count_sibling_local, static_ascii_initiator,
-};
 use dfdl_sir::semantic::{
-    ChoiceUnparseMatch, ContentBoundary, ExprOrigin, FixedBinaryScalarCodec,
-    FixedBinarySequencePlan, OccurrencePlan, PhysicalCodecPlan, RuntimeValue, SemanticSchema,
-    SemanticTerm, SemanticTermKind,
+    ChoiceUnparseMatch, ContentBoundary, FixedBinaryScalarCodec, FixedBinarySequencePlan,
+    OccurrencePlan, PhysicalCodecPlan, RuntimeValue, SemanticSchema, SemanticTerm,
+    SemanticTermKind,
 };
 use dfdl_sir::types::{BinaryCalendarRep, NodeId, OccursCountKind, TextJustification, TextPadKind};
 
@@ -959,8 +955,12 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
     /// - [DFDL 1.0 §12.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570149) (Initiators)
     #[inline]
     fn arena_write_initiator(&mut self, term: &SemanticTerm) -> DFDLResult<()> {
-        // Resolve compiled static ASCII initiator bytes (`Some(&[])` when no initiator is set).
-        let Some(lit) = static_ascii_initiator(self.schema, term) else {
+        // Read pre-validated static ASCII initiator bytes from `DirectArenaTermPlan` (`P3`).
+        let Some(lit) = self
+            .schema
+            .direct_arena_plan(term.id)
+            .and_then(|p| p.ascii_initiator.as_deref())
+        else {
             return Err(DFDLError::internal_invariant_static(
                 "Non-static initiator encountered on direct arena unparse path",
             ));
@@ -1530,11 +1530,11 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
             codec,
             occ,
         } = member;
-        // Check for a supported `dfdl:outputValueCalc="{ fn:count(../<local>) }"` expression first.
+        // Read pre-extracted `fn:count(../<local>)` OVC target from `DirectArenaTermPlan` (`P3`).
         let ovc_local = self
             .schema
-            .term_expr_ast(term.id, ExprOrigin::OutputValueCalc)
-            .and_then(extract_ovc_count_sibling_local);
+            .direct_arena_plan(term.id)
+            .and_then(|p| p.ovc_count_sibling.as_deref());
         if let Some(local) = ovc_local {
             // Compute `fn:count(../<local>)` directly from `parent_id`'s children in `arena`.
             let counted = count_parent_siblings(arena, parent_id, local);
@@ -1751,7 +1751,9 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                         let tf = term.text_format(self.schema);
                         let (pad_byte, justification) = match (term.framing.text_pad_kind, tf) {
                             (TextPadKind::PadChar, Some(t)) => (
-                                decode_single_ascii_pad_byte(&t.text_pad_char),
+                                self.schema
+                                    .direct_arena_plan(term.id)
+                                    .and_then(|p| p.ascii_pad_byte),
                                 t.text_string_justification,
                             ),
                             (TextPadKind::PadChar, None) => (Some(b' '), TextJustification::Left),
@@ -1966,8 +1968,8 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                 }
             }
             PhysicalCodecPlan::BinaryBoolean {
-                true_rep,
-                false_rep,
+                true_rep: _,
+                false_rep: _,
                 explicit_bits,
                 byte_order: RuntimeValue::Static(byte_order),
                 bit_order,
@@ -1980,8 +1982,12 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                 // DFDL default binary boolean length when explicit length is omitted is 32 bits.
                 let bits = explicit_bits.unwrap_or(32);
                 self.ensure_bit_order(bit_order)?;
-                // Convert `BinaryBooleanRep` settings into raw wire bits and apply endian ordering.
-                let (t_rep, f_rep) = extract_bool_reps(true_rep, false_rep);
+                // Read pre-extracted integer representations from `DirectArenaTermPlan` (`P3`).
+                let (t_rep, f_rep) = self
+                    .schema
+                    .direct_arena_plan(term.id)
+                    .and_then(|p| p.bool_reps)
+                    .unwrap_or((None, None));
                 let raw_val = encode_binary_boolean_bits(b, bits, t_rep, f_rep);
                 let swap = needs_byte_swap_unparse(byte_order, bit_order);
                 self.write_ordered_binary_int(raw_val, bits, swap)
@@ -2041,9 +2047,11 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                 // Resolve DFDL text pad byte and justification when padding short strings.
                 let tf = term.text_format(self.schema);
                 let (pad_byte, justification) = match (term.framing.text_pad_kind, tf) {
-                    // Explicit `textPadKind="padChar"` uses compiled `textPadChar` and justification.
+                    // Explicit `textPadKind="padChar"` uses pre-decoded `ascii_pad_byte` (`P3`).
                     (TextPadKind::PadChar, Some(t)) => (
-                        decode_single_ascii_pad_byte(&t.text_pad_char),
+                        self.schema
+                            .direct_arena_plan(term.id)
+                            .and_then(|p| p.ascii_pad_byte),
                         t.text_string_justification,
                     ),
                     // Default to space left-justification if text format metadata is absent.

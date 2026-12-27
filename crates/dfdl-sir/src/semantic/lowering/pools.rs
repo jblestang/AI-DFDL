@@ -16,7 +16,8 @@ use crate::semantic::format::{
     PropertyIntrospectionId, PropertyIntrospectionPlan, TextFormatPlan, TextFormatPlanId,
 };
 use crate::semantic::framing::{
-    CompiledStaticDelimiter, DelimiterKind, EscapeSchemeId, NilPlan, NilPlanId, StaticDelimId,
+    CompiledStaticDelimiter, DelimiterKind, EncodingId, EscapeSchemeId, NilPlan, NilPlanId,
+    StaticDelimId,
 };
 use crate::types::NodeId;
 use dfdl_core::encoding::EncodingKind;
@@ -25,6 +26,84 @@ use dfdl_infoset::DfdlSimpleType;
 use dfdl_types::error::DFDLError;
 
 impl SemanticSchema {
+    /// Checks whether term `id` carries a lazily deferred static SDE for the active direction (`P5`).
+    ///
+    /// Runs in O(1) when `cold_tables` or `term_deferred_sdes` is empty, and binary-searches
+    /// the sorted `(NodeId, DeferredSdeScope, DeferredExprError)` table otherwise.
+    #[inline]
+    pub fn check_deferred_sde(
+        &self,
+        id: NodeId,
+        is_parsing: bool,
+    ) -> dfdl_types::error::DFDLResult<()> {
+        let Some(cold) = self.cold_tables.as_deref() else {
+            return Ok(());
+        };
+        if cold.term_deferred_sdes.is_empty() {
+            return Ok(());
+        }
+        let mut idx = cold
+            .term_deferred_sdes
+            .partition_point(|(nid, _, _)| nid.0 < id.0);
+        while let Some((nid, scope, err)) = cold.term_deferred_sdes.get(idx) {
+            if nid.0 != id.0 {
+                break;
+            }
+            if scope.matches(is_parsing) {
+                return Err(err.to_dfdl_error());
+            }
+            idx = idx.saturating_add(1);
+        }
+        Ok(())
+    }
+
+    /// Returns the pre-resolved [`DirectArenaTermPlan`](crate::semantic::arena_eligibility::DirectArenaTermPlan)
+    /// for `id` when the schema is direct-arena eligible (`P3`).
+    #[inline]
+    #[must_use]
+    pub fn direct_arena_plan(
+        &self,
+        id: NodeId,
+    ) -> Option<&crate::semantic::arena_eligibility::DirectArenaTermPlan> {
+        self.cold_tables
+            .as_deref()?
+            .direct_arena_plans
+            .get(id.0 as usize)
+            .and_then(|opt| opt.as_ref())
+    }
+
+    /// Returns `true` if any reachable non-hidden element under `term_id` matches `target` (`P2`).
+    ///
+    /// Checks `SimpleElement`/`ComplexElement` directly and uses the precomputed
+    /// `term_reachable_qnames` cold table for `Sequence`, `Choice`, and `GroupRef` containers.
+    #[inline]
+    #[must_use]
+    pub fn term_can_match_qname(&self, term_id: NodeId, target: &dfdl_types::types::QName) -> bool {
+        let Some(term) = self.semantic_term(term_id) else {
+            return false;
+        };
+        match &term.kind {
+            super::SemanticTermKind::SimpleElement { .. }
+            | super::SemanticTermKind::ComplexElement { .. } => {
+                !term.framing.is_hidden
+                    && term.name.local_name == target.local_name
+                    && term.name.namespace == target.namespace
+            }
+            super::SemanticTermKind::Sequence(_)
+            | super::SemanticTermKind::Choice(_)
+            | super::SemanticTermKind::GroupRef(_) => self
+                .cold_tables
+                .as_deref()
+                .and_then(|c| c.term_reachable_qnames.get(term_id.0 as usize))
+                .and_then(|opt| opt.as_deref())
+                .is_some_and(|list| {
+                    list.iter().any(|qn| {
+                        qn.local_name == target.local_name && qn.namespace == target.namespace
+                    })
+                }),
+        }
+    }
+
     /// Resolves a pooled [`TextFormatPlan`] referenced by [`TextFormatPlanId`].
     ///
     /// # Arguments
@@ -175,6 +254,51 @@ impl SemanticSchema {
     #[must_use]
     pub fn static_delim_raw(&self, kind: DelimiterKind) -> Option<&str> {
         self.delimiter_static(kind).map(|sd| sd.raw.as_ref())
+    }
+
+    /// Looks up a precompiled encoding-specialized static delimiter in `cold_tables.encoded_delims` (`P1`).
+    #[inline]
+    #[must_use]
+    pub fn compiled_delim_for(
+        &self,
+        delim_id: StaticDelimId,
+        enc_id: EncodingId,
+    ) -> Option<&alloc::sync::Arc<crate::common::CompiledDelimiter>> {
+        let cold = self.cold_tables.as_deref()?;
+        let key = (delim_id, enc_id);
+        let idx = cold
+            .encoded_delims
+            .binary_search_by_key(&key, |&(k, _)| k)
+            .ok()?;
+        cold.encoded_delims.get(idx).map(|(_, cd)| cd)
+    }
+
+    /// Finds the interned `(StaticDelimId, &CompiledStaticDelimiter)` matching `raw`, if static (`P1`).
+    #[inline]
+    #[must_use]
+    pub fn static_delim_by_raw(
+        &self,
+        raw: &str,
+    ) -> Option<(StaticDelimId, &CompiledStaticDelimiter)> {
+        self.static_delims
+            .iter()
+            .enumerate()
+            .find(|(_, sd)| sd.raw.as_ref() == raw)
+            .and_then(|(i, sd)| u16::try_from(i).ok().map(|idx| (StaticDelimId(idx), sd)))
+    }
+
+    /// Looks up a precompiled `Arc<CompiledDelimiter>` by raw delimiter text and runtime encoding (`P1`).
+    #[inline]
+    #[must_use]
+    pub fn compiled_delim_by_raw(
+        &self,
+        raw: &str,
+        enc: &EncodingKind,
+    ) -> Option<&alloc::sync::Arc<crate::common::CompiledDelimiter>> {
+        let (delim_id, _) = self.static_delim_by_raw(raw)?;
+        let enc_idx = self.encodings.iter().position(|e| e == enc)?;
+        let enc_id = EncodingId(u16::try_from(enc_idx).ok()?);
+        self.compiled_delim_for(delim_id, enc_id)
     }
 
     /// Resolves a pooled [`ExtendedFramingPlan`] referenced by [`ExtendedFramingId`].

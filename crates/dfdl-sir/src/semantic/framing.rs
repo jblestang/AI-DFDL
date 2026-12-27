@@ -56,7 +56,7 @@ use dfdl_core::io::traits::{BitOrder, ByteOrder};
 /// # Normative References
 ///
 /// - [DFDL 1.0 §11.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570134) — `dfdl:encoding` property
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct EncodingId(pub u16);
 
 /// Compact index into [`SemanticSchema`](super::lowering::SemanticSchema)'s interned escape scheme pool.
@@ -260,6 +260,11 @@ pub struct CompiledStaticDelimiter {
     /// Populated once during compilation so `dfdl-unparser` pushes active delimiters directly
     /// without re-splitting [`Self::raw`] on every element or group instance.
     pub active_escape_alts: alloc::boxed::Box<[alloc::boxed::Box<str>]>,
+    /// Pre-parsed encoding-independent token slices per delimiter alternative (`P1`).
+    ///
+    /// Eliminates `split_delimiter_alternatives` + `parse_single_delim_tokens` on every
+    /// `match_literal_delimiter` call. `None` when `raw` is empty or fails entity tokenization.
+    pub parsed_alts: Option<alloc::boxed::Box<[alloc::boxed::Box<[crate::common::DelimToken]>]>>,
 }
 
 impl CompiledStaticDelimiter {
@@ -340,6 +345,25 @@ impl CompiledStaticDelimiter {
                 .into_boxed_slice()
         };
 
+        // Pre-parse alternatives into encoding-independent tokens once at lowering time (`P1`).
+        let parsed_alts = if raw.is_empty() {
+            None
+        } else {
+            let alts = crate::common::split_delimiter_alternatives(raw);
+            let mut out = alloc::vec::Vec::with_capacity(alts.len());
+            let mut all_ok = true;
+            for alt in &alts {
+                match crate::common::parse_single_delim_tokens(alt) {
+                    Ok(toks) => out.push(toks.into_boxed_slice()),
+                    Err(_) => {
+                        all_ok = false;
+                        break;
+                    }
+                }
+            }
+            all_ok.then(|| out.into_boxed_slice())
+        };
+
         Self {
             raw: alloc::boxed::Box::from(raw),
             is_empty,
@@ -351,6 +375,7 @@ impl CompiledStaticDelimiter {
             unparse_has_raw_byte,
             unparse_decoded_text,
             active_escape_alts,
+            parsed_alts,
         }
     }
 }

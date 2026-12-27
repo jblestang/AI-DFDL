@@ -325,6 +325,9 @@ pub struct ChoicePlan {
     pub choice_length: Option<usize>,
     /// `true` when `dfdl:initiatedContent="yes"` applies to this choice.
     pub initiated_content: bool,
+    /// Distinct local names of instantiable (`maxOccurs != 0`) descendant elements in first-seen
+    /// DFS schema order (`P2`), used for `maxOccurs="0"` validation diagnostics without runtime DFS.
+    pub branch_elem_local_names: alloc::boxed::Box<[alloc::boxed::Box<str>]>,
 }
 
 impl ChoicePlan {

@@ -1194,14 +1194,22 @@ impl<'a> ParserEngine<'a> {
                 try_push(bytes, b)?;
             }
         } else {
-            // Precompile local separator/terminator against the effective delimiter encoding.
+            // Reuse SIR-precompiled `(StaticDelimId, EncodingId)` matchers (`P1`); compile only for dynamic delimiters.
             let eff_delim_enc = self.eff_encoding_sir(term);
             let compiled_sep = match sep_str.filter(|s| !s.is_empty()) {
-                Some(s) => dfdl_sir::semantic::CompiledDelimiter::try_compile(s, &eff_delim_enc)?,
+                Some(s) => match self.core.schema.compiled_delim_by_raw(s, &eff_delim_enc) {
+                    Some(cached) => Some(alloc::sync::Arc::clone(cached)),
+                    None => dfdl_sir::semantic::CompiledDelimiter::try_compile(s, &eff_delim_enc)?
+                        .map(alloc::sync::Arc::new),
+                },
                 None => None,
             };
             let compiled_term = match term_str.filter(|t| !t.is_empty()) {
-                Some(t) => dfdl_sir::semantic::CompiledDelimiter::try_compile(t, &eff_delim_enc)?,
+                Some(t) => match self.core.schema.compiled_delim_by_raw(t, &eff_delim_enc) {
+                    Some(cached) => Some(alloc::sync::Arc::clone(cached)),
+                    None => dfdl_sir::semantic::CompiledDelimiter::try_compile(t, &eff_delim_enc)?
+                        .map(alloc::sync::Arc::new),
+                },
                 None => None,
             };
             // Both delimiters must compile cleanly (absent or empty counts as ok) to guarantee
@@ -1214,8 +1222,8 @@ impl<'a> ParserEngine<'a> {
                 (layout.unit_bytes == 1 && sep_compiled_ok && term_compiled_ok)
                     .then(|| {
                         self.build_compiled_stop_table(
-                            compiled_sep.as_ref(),
-                            compiled_term.as_ref(),
+                            compiled_sep.as_deref(),
+                            compiled_term.as_deref(),
                             layout.is_utf8,
                         )
                     })
@@ -1244,8 +1252,8 @@ impl<'a> ParserEngine<'a> {
                                 }
                                 // Confirm whether the byte(s) at `stop_idx` actually begin an active delimiter.
                                 if self.is_at_any_compiled_delimiter(
-                                    compiled_sep.as_ref(),
-                                    compiled_term.as_ref(),
+                                    compiled_sep.as_deref(),
+                                    compiled_term.as_deref(),
                                 ) {
                                     break;
                                 }
@@ -1277,9 +1285,10 @@ impl<'a> ParserEngine<'a> {
                     }
 
                     // Non-slice fallback for Tier 2 when `peek_bytes` yields nothing.
-                    if self
-                        .is_at_any_compiled_delimiter(compiled_sep.as_ref(), compiled_term.as_ref())
-                    {
+                    if self.is_at_any_compiled_delimiter(
+                        compiled_sep.as_deref(),
+                        compiled_term.as_deref(),
+                    ) {
                         break;
                     }
                     // Handle partial tail at EOF when remaining bits are smaller than one unit.
@@ -1305,9 +1314,10 @@ impl<'a> ParserEngine<'a> {
                 // EBCDIC, unaligned readers, or delimiters outside stop-table coverage.
                 while !self.reader.is_eof() {
                     // Check local and in-scope delimiters before consuming the next character unit.
-                    if self
-                        .is_at_any_compiled_delimiter(compiled_sep.as_ref(), compiled_term.as_ref())
-                    {
+                    if self.is_at_any_compiled_delimiter(
+                        compiled_sep.as_deref(),
+                        compiled_term.as_deref(),
+                    ) {
                         break;
                     }
                     // Flush remaining whole bytes and exit if fewer bits than `unit_bits` remain.

@@ -648,12 +648,26 @@ impl<'a> ParserEngine<'a> {
         let radix = desc.text_standard_base.unwrap_or(10);
         let parsed_v: Option<i64> = if radix == 10 {
             if let Some(ref pat) = desc.text_number_pattern {
+                // Reuse precompiled `CompiledNumberPattern` from `ExtendedFramingPlan::prefix_extras` (`P4`).
+                let precompiled_pat = self
+                    .core
+                    .schema
+                    .term_extended_framing(term.id)
+                    .and_then(|e| e.prefix_extras.as_deref())
+                    .and_then(|pe| pe.compiled_number_pattern.as_ref())
+                    .filter(|_| {
+                        self.core
+                            .schema
+                            .term_extended_framing(term.id)
+                            .and_then(|e| e.prefix_length_type.as_deref())
+                            .is_some_and(|d| d.text_number_pattern.as_deref() == Some(pat.as_str()))
+                    });
                 // Attempt strict ICU/DFDL pattern parsing using the prefix type's own separators.
                 let strict_v = crate::numbers::parse_strict_int_i64_with_exp(
                     trimmed,
                     &crate::numbers::StrictIntParseOpts {
                         pattern: Some(pat.as_str()),
-                        compiled_pattern: None,
+                        compiled_pattern: precompiled_pat,
                         decimal_sep: dec_sep,
                         grouping_sep: grp_sep,
                         pad_char: None,
@@ -671,7 +685,7 @@ impl<'a> ParserEngine<'a> {
                         trimmed,
                         &crate::numbers::NormalizeTextNumberOpts {
                             pattern: Some(pat.as_str()),
-                            compiled_pattern: None,
+                            compiled_pattern: precompiled_pat,
                             decimal_sep: dec_sep,
                             grouping_sep: grp_sep,
                             pad_char: None,

@@ -1044,6 +1044,8 @@ impl<'a> ParserEngine<'a> {
         requested_bits_opt: Option<usize>,
         rt_len_err_kind: DFDLErrorKind,
     ) -> DFDLResult<()> {
+        // P5: Surface any lazily deferred static binary length/rep SDE first.
+        self.core.schema.check_deferred_sde(term.id, true)?;
         let bin_fmt = term.binary_format(self.core.schema);
         let bin_num_rep = bin_fmt.map_or_else(Default::default, |b| b.binary_number_rep);
         let decimal_signed = bin_fmt.is_none_or(|b| b.decimal_signed);
@@ -2302,6 +2304,8 @@ impl<'a> ParserEngine<'a> {
         } else {
             "Schema Definition Error"
         };
+        // P5: Surface any lazily deferred static binary calendar framing SDE first.
+        self.core.schema.check_deferred_sde(term.id, true)?;
         let cal = term.calendar_plan(self.core.schema);
         // Default `binaryCalendarRep` per DFDL 1.0 §13.11.2 is `packed` (via `Default`).
         let cal_rep = cal.map_or_else(Default::default, |c| c.binary_rep);

@@ -1560,9 +1560,23 @@ impl<'a> ParserEngine<'a> {
         encoding: dfdl_core::encoding::EncodingKind,
     ) -> DFDLResult<()> {
         if !text.is_empty() {
+            let compiled = self
+                .core
+                .schema
+                .compiled_delim_by_raw(&text, &encoding)
+                .cloned()
+                .or_else(|| {
+                    dfdl_sir::semantic::CompiledDelimiter::compile(&text, &encoding)
+                        .map(alloc::sync::Arc::new)
+                });
             dfdl_core::util::try_push(
                 &mut self.delim_scope.in_scope_delimiters,
-                dfdl_sir::semantic::InScopeDelimiter::new(text, ignore_case, encoding),
+                dfdl_sir::semantic::InScopeDelimiter::with_compiled(
+                    text,
+                    ignore_case,
+                    encoding,
+                    compiled,
+                ),
             )?;
         }
         Ok(())
@@ -1594,8 +1608,22 @@ impl<'a> ParserEngine<'a> {
         if text.is_empty() {
             return Ok(());
         }
-        // Compile the delimiter matcher once, then share its `compiled` matcher across both stacks.
-        let delim_entry = dfdl_sir::semantic::InScopeDelimiter::new(text, ignore_case, encoding);
+        // Reuse the SIR-interned `Arc<CompiledDelimiter>` when static (`P1`); compile only on miss.
+        let compiled = self
+            .core
+            .schema
+            .compiled_delim_by_raw(&text, &encoding)
+            .cloned()
+            .or_else(|| {
+                dfdl_sir::semantic::CompiledDelimiter::compile(&text, &encoding)
+                    .map(alloc::sync::Arc::new)
+            });
+        let delim_entry = dfdl_sir::semantic::InScopeDelimiter::with_compiled(
+            text,
+            ignore_case,
+            encoding,
+            compiled,
+        );
         let term_entry = dfdl_sir::semantic::InScopeDelimiter {
             text: delim_entry.text.clone(),
             ignore_case,

@@ -9808,3 +9808,276 @@ fn test_qual_17_02_property_based_lowering_invariants() {
         );
     }
 }
+
+/// Verifies P1–P5 lowered SIR metadata: precompiled delimiters (P1), graph precomputations (P2),
+/// direct-arena plans (P3), static format/calendar/prefix plans (P4), and lazy deferred SDEs (P5).
+#[test]
+fn test_p1_to_p5_sir_lowering_invariants() {
+    use dfdl_sir::semantic::{ChoicePlan, SemanticTermKind, SequencePlan};
+    use dfdl_sir::types::{
+        BinaryCalendarRep, BinaryNumberRep, DfdlProp, SequenceKind, TextNumberRep,
+    };
+
+    let make_elem = |id: NodeId,
+                     name: &str,
+                     type_ir: CompiledType,
+                     min_occurs: usize,
+                     max_occurs: Option<usize>,
+                     is_nillable: bool,
+                     props: ResolvedProperties| CompiledTerm {
+        id,
+        name: QName::local(name),
+        kind: TermKind::Element(CompiledElement {
+            name: QName::local(name),
+            type_ir,
+            min_occurs,
+            max_occurs,
+            is_nillable,
+            default_value: None,
+        }),
+        properties: alloc::sync::Arc::new(props),
+    };
+
+    // --- P1: Static delimiter `parsed_alts` and encoding-specialized `encoded_delims` ---
+    let mut seq_props = ResolvedProperties {
+        representation: Representation::Text,
+        length_kind: LengthKind::Implicit,
+        sequence_kind: SequenceKind::Unordered,
+        ..Default::default()
+    };
+    seq_props.separator_prop = Some(DfdlProp::Constant(", ;".into()));
+    let mut e_a_props = ResolvedProperties {
+        representation: Representation::Text,
+        length_kind: LengthKind::Delimited,
+        ..Default::default()
+    };
+    e_a_props.text_number_extras_mut().text_standard_zero_rep = Some("ZERO".into());
+    e_a_props.boolean_mut().text_boolean_true_rep_prop = Some("yes Y".into());
+    e_a_props.boolean_mut().text_boolean_false_rep_prop = Some("no N".into());
+    let e_a = make_elem(
+        NodeId(2),
+        "a",
+        CompiledType::Simple(DfdlSimpleType::Int),
+        0,
+        Some(1),
+        false,
+        e_a_props,
+    );
+    let mut e_b_props = ResolvedProperties {
+        representation: Representation::Text,
+        length_kind: LengthKind::Delimited,
+        ..Default::default()
+    };
+    e_b_props.ext_mut().is_floating = true;
+    e_b_props.calendar = Some(alloc::boxed::Box::new(crate::ir::CalendarProperties {
+        binary_calendar_rep: BinaryCalendarRep::BinarySeconds,
+        binary_calendar_epoch: Some("2000-01-01T00:00:00+00:00".into()),
+        calendar_language_prop: Some(DfdlProp::Constant("en-US".into())),
+        calendar_time_zone_prop: Some(DfdlProp::Constant("UTC".into())),
+        ..Default::default()
+    }));
+    let e_b = make_elem(
+        NodeId(3),
+        "b",
+        CompiledType::Simple(DfdlSimpleType::DateTime),
+        0,
+        Some(1),
+        false,
+        e_b_props,
+    );
+    let seq = CompiledTerm {
+        id: NodeId(1),
+        name: QName::local("seq"),
+        kind: TermKind::Sequence(CompiledSequence {
+            members: alloc::vec![NodeId(2), NodeId(3)],
+        }),
+        properties: alloc::sync::Arc::new(seq_props),
+    };
+    let root = make_elem(
+        NodeId(0),
+        "root",
+        CompiledType::Complex(NodeId(1)),
+        1,
+        Some(1),
+        false,
+        ResolvedProperties {
+            representation: Representation::Text,
+            length_kind: LengthKind::Implicit,
+            ..Default::default()
+        },
+    );
+    let sem = super::lower_terms(&[root, seq, e_a, e_b]);
+
+    // P1: Precompiled delimiter alternatives and encoding-specialized pool entry exist.
+    let (sep_id, sd) = sem.static_delim_by_raw(", ;").expect("static sep");
+    assert_eq!(sd.parsed_alts.as_deref().map(<[_]>::len), Some(2));
+    assert!(sem
+        .compiled_delim_for(sep_id, dfdl_sir::semantic::EncodingId(0))
+        .is_some());
+
+    // P2: `SequencePlan::unordered_meta` and `term_can_match_qname` populated.
+    let seq_plan: &SequencePlan = match &sem.semantic_term(NodeId(1)).unwrap().kind {
+        SemanticTermKind::Sequence(sp) => sp,
+        other => panic!("expected sequence, got {other:?}"),
+    };
+    let meta = seq_plan.unordered_meta.as_deref().expect("unordered_meta");
+    assert_eq!(meta.canonical_child_order.len(), 2);
+    assert_eq!(meta.floating_member_indices.as_ref(), &[1]);
+    assert!(sem.term_can_match_qname(NodeId(1), &QName::local("a")));
+    assert!(!sem.term_can_match_qname(NodeId(1), &QName::local("missing")));
+
+    // P3: Non-arena schema has empty `direct_arena_plan`.
+    assert!(!sem.capabilities().supports_direct_arena_parse());
+    assert!(sem.direct_arena_plan(NodeId(2)).is_none());
+
+    // P4: `StaticTextFormatExtras` and `CalendarPlan` precompiled fields populated.
+    let tf = sem.term_text_format(NodeId(2)).expect("text format");
+    let extras = tf.static_extras.as_deref().expect("static_extras");
+    assert_eq!(
+        extras.compiled_zero_reps.as_deref().map(<[_]>::len),
+        Some(1)
+    );
+    assert_eq!(
+        extras.compiled_bool_true_tokens.as_deref().map(<[_]>::len),
+        Some(2)
+    );
+    assert_eq!(
+        extras.compiled_bool_false_tokens.as_deref().map(<[_]>::len),
+        Some(2)
+    );
+    let cal = sem.term_calendar(NodeId(3)).expect("calendar plan");
+    assert!(cal.static_locale_tz_validated);
+    assert!(cal.static_locale_tz_error.is_none());
+    assert!(matches!(cal.compiled_binary_epoch, Some(Ok(_))));
+
+    // --- P2 Choice + P4 Packed/Prefix + P5 Deferred SDEs ---
+    let mut bad_zoned_props = ResolvedProperties {
+        representation: Representation::Text,
+        length_kind: LengthKind::Delimited,
+        ..Default::default()
+    };
+    bad_zoned_props.text_number_rep = TextNumberRep::Zoned;
+    let bad_zoned = make_elem(
+        NodeId(2),
+        "badFloat",
+        CompiledType::Simple(DfdlSimpleType::Float),
+        1,
+        Some(1),
+        false,
+        bad_zoned_props,
+    );
+    let mut bad_cal_props = ResolvedProperties {
+        representation: Representation::Binary,
+        length_kind: LengthKind::Explicit,
+        length: Some(4),
+        length_units: LengthUnits::Bytes,
+        ..Default::default()
+    };
+    bad_cal_props.calendar = Some(alloc::boxed::Box::new(crate::ir::CalendarProperties {
+        binary_calendar_rep: BinaryCalendarRep::BinaryMilliseconds,
+        ..Default::default()
+    }));
+    let bad_cal = make_elem(
+        NodeId(3),
+        "badCal",
+        CompiledType::Simple(DfdlSimpleType::DateTime),
+        1,
+        Some(1),
+        false,
+        bad_cal_props,
+    );
+    let mut packed_props = ResolvedProperties {
+        representation: Representation::Binary,
+        length_kind: LengthKind::Explicit,
+        length: Some(4),
+        length_units: LengthUnits::Bytes,
+        ..Default::default()
+    };
+    packed_props.binary_number_rep = BinaryNumberRep::Packed;
+    packed_props.ext_mut().binary_packed_sign_codes = Some("C D F C".into());
+    packed_props.prefix_length_type = Some(alloc::boxed::Box::new(
+        dfdl_sir::common::PrefixLengthDescriptor {
+            name: "xs:unsignedShort".into(),
+            text_number_pattern: Some("00".into()),
+            ..Default::default()
+        },
+    ));
+    let good_packed = make_elem(
+        NodeId(4),
+        "goodPacked",
+        CompiledType::Simple(DfdlSimpleType::Int),
+        1,
+        Some(1),
+        false,
+        packed_props,
+    );
+    let ch = CompiledTerm {
+        id: NodeId(1),
+        name: QName::local("ch"),
+        kind: TermKind::Choice(CompiledChoice {
+            branches: alloc::vec![NodeId(2), NodeId(3), NodeId(4)],
+        }),
+        properties: alloc::sync::Arc::new(ResolvedProperties::default()),
+    };
+    let root2 = make_elem(
+        NodeId(0),
+        "root",
+        CompiledType::Complex(NodeId(1)),
+        1,
+        Some(1),
+        false,
+        ResolvedProperties {
+            representation: Representation::Binary,
+            length_kind: LengthKind::Implicit,
+            ..Default::default()
+        },
+    );
+    let sem2 = super::lower_terms(&[root2, ch, bad_zoned, bad_cal, good_packed]);
+
+    let ch_plan: &ChoicePlan = match &sem2.semantic_term(NodeId(1)).unwrap().kind {
+        SemanticTermKind::Choice(cp) => cp,
+        other => panic!("expected choice, got {other:?}"),
+    };
+    assert_eq!(ch_plan.branch_elem_local_names.len(), 3);
+    assert_eq!(ch_plan.branch_elem_local_names[0].as_ref(), "badFloat");
+
+    let bf = sem2.term_binary_format(NodeId(4)).expect("binary format");
+    assert_eq!(bf.packed_sign_nibbles, Some([0x0C, 0x0D, 0x0F, 0x0C]));
+    let ext = sem2.term_extended_framing(NodeId(4)).expect("ext framing");
+    let pe = ext.prefix_extras.as_deref().expect("prefix_extras");
+    assert_eq!(pe.local_type_name.as_ref(), "unsignedShort");
+    assert!(pe.compiled_number_pattern.is_some());
+
+    // P5: Bad branches compile cleanly and report deferred SDEs lazily when queried.
+    assert!(sem2.check_deferred_sde(NodeId(2), true).is_err());
+    assert!(sem2.check_deferred_sde(NodeId(2), false).is_err());
+    assert!(sem2.check_deferred_sde(NodeId(3), true).is_err());
+    assert!(sem2.check_deferred_sde(NodeId(4), true).is_ok());
+
+    // --- P3: Direct-arena eligible schema populates `direct_arena_plan` ---
+    let mut b = crate::SchemaBuilder::new();
+    let f = b
+        .add_term_with_props(
+            QName::local("x"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("x"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedInt),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties {
+                representation: Representation::Binary,
+                length_kind: LengthKind::Explicit,
+                length: Some(4),
+                length_units: LengthUnits::Bytes,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    b.set_root(f);
+    let arena_sem = b.build_semantic().expect("arena semantic schema");
+    assert!(arena_sem.capabilities().supports_direct_arena_parse());
+    assert!(arena_sem.direct_arena_plan(f).is_some());
+}

@@ -168,11 +168,16 @@ pub(crate) fn parse_calendar_from_digits_plan_with_opts(
         .calendar_language
         .as_deref()
         .or_else(|| cal.and_then(|c| c.language.as_deref()));
-    // Validate non-English locale tags before entering any fast path so invalid schemas fail consistently.
-    // `"en"` is the built-in default locale and skips BCP-47 / POSIX syntax checking.
-    if let Some(lang) = calendar_language {
-        if lang != "en" {
-            super::validate_calendar_language_syntax(lang)?;
+    // P4: Reuse pre-validated static `calendarLanguage` / `calendarTimeZone` syntax result when
+    // no dynamic override is active; IANA/Olson lookup remains at runtime below.
+    let no_dyn_locale_tz = decode_opts.dynamic_overrides.calendar_language.is_none()
+        && decode_opts.dynamic_overrides.calendar_time_zone.is_none();
+    let static_locale_tz_ok = no_dyn_locale_tz && cal.is_some_and(|c| c.static_locale_tz_validated);
+    if !static_locale_tz_ok {
+        if let Some(lang) = calendar_language {
+            if lang != "en" {
+                super::validate_calendar_language_syntax(lang)?;
+            }
         }
     }
 
@@ -331,7 +336,9 @@ pub(crate) fn parse_calendar_from_digits_plan_with_opts(
     // Validate `eff_tz` syntax and ensure non-empty zones resolve cleanly on a reference date (`2000-01-01`).
     // Eager validation ensures bad `calendarTimeZone` properties fail even when the input/pattern carries no zone token.
     if let Some(tz) = eff_tz {
-        super::validate_calendar_time_zone(tz)?;
+        if !static_locale_tz_ok {
+            super::validate_calendar_time_zone(tz)?;
+        }
         // Skip zone-table lookup for empty/whitespace strings; otherwise verify Olson ID or offset resolves.
         if !tz.trim().is_empty()
             && super::parse::normalize_calendar_tz_for_date(
@@ -606,18 +613,23 @@ impl<'a> ParserEngine<'a> {
             _ => i128::from(raw_val),
         };
 
-        // Parse `dfdl:binaryCalendarEpoch` (defaulting to Unix epoch UTC) into wall-clock ms and timezone suffix.
-        // An invalid `binaryCalendarEpoch` is a schema error rather than a wire data parse error.
-        let (epoch_wall_ms, tz_str) = parse_xs_date_time_wall_ms(
-            cal.and_then(|c| c.binary_epoch.as_deref())
-                .unwrap_or("1970-01-01T00:00:00+00:00"),
-        )
-        .map_err(|e| {
-            DFDLError::sde(
-                dfdl_core::SdeKind::InvalidCalendarConfig,
-                e.message.as_str(),
+        // P4: Reuse pre-parsed `binaryCalendarEpoch` from `CalendarPlan` when static.
+        let (epoch_wall_ms, tz_str) = match cal.and_then(|c| c.compiled_binary_epoch.as_ref()) {
+            Some(Ok(compiled)) => (compiled.wall_ms, compiled.tz_suffix.as_ref()),
+            Some(Err(def_err)) => {
+                return Err(def_err.to_dfdl_error());
+            }
+            None => parse_xs_date_time_wall_ms(
+                cal.and_then(|c| c.binary_epoch.as_deref())
+                    .unwrap_or("1970-01-01T00:00:00+00:00"),
             )
-        })?;
+            .map_err(|e| {
+                DFDLError::sde(
+                    dfdl_core::SdeKind::InvalidCalendarConfig,
+                    e.message.as_str(),
+                )
+            })?,
+        };
         // Convert the epoch's timezone suffix (e.g., `+02:00`) into millisecond offset for UTC normalization.
         let epoch_tz_offset_ms = if tz_str.is_empty() {
             // Unzoned epochs carry no explicit UTC offset shift and emit unzoned infoset strings.

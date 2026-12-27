@@ -332,6 +332,19 @@ pub fn lower_choice_plan(
         })
         .collect();
 
+    // P2: Precompute distinct instantiable (`maxOccurs != 0`) descendant element local names
+    // in first-seen DFS schema order for `maxOccurs="0"` validation diagnostics.
+    let mut branch_elem_local_names: Vec<alloc::boxed::Box<str>> = Vec::new();
+    let mut visited_branch_names: Vec<NodeId> = Vec::new();
+    for &branch_id in &choice.branches {
+        collect_choice_elem_local_names_static(
+            terms,
+            branch_id,
+            &mut visited_branch_names,
+            &mut branch_elem_local_names,
+        );
+    }
+
     Ok(ChoicePlan {
         parse_dispatch,
         branches: branch_plans,
@@ -341,7 +354,49 @@ pub fn lower_choice_plan(
         choice_length_kind: props.choice_length_kind,
         choice_length: props.choice_length,
         initiated_content: props.initiated_content,
+        branch_elem_local_names: branch_elem_local_names.into_boxed_slice(),
     })
+}
+
+/// Collects distinct instantiable (`maxOccurs != 0`) descendant element local names in
+/// first-seen DFS schema order (`P2`).
+fn collect_choice_elem_local_names_static(
+    terms: &[CompiledTerm],
+    node_id: NodeId,
+    visited: &mut Vec<NodeId>,
+    out: &mut Vec<alloc::boxed::Box<str>>,
+) {
+    if visited.contains(&node_id) {
+        return;
+    }
+    visited.push(node_id);
+    let Some(term) = find_term(terms, node_id) else {
+        return;
+    };
+    match &term.kind {
+        TermKind::Element(el) => {
+            if el.max_occurs != Some(0)
+                && !out
+                    .iter()
+                    .any(|n| n.as_ref() == term.name.local_name.as_str())
+            {
+                out.push(alloc::boxed::Box::from(term.name.local_name.as_str()));
+            }
+        }
+        TermKind::Sequence(seq) => {
+            for &m in &seq.members {
+                collect_choice_elem_local_names_static(terms, m, visited, out);
+            }
+        }
+        TermKind::Choice(ch) => {
+            for &b in &ch.branches {
+                collect_choice_elem_local_names_static(terms, b, visited, out);
+            }
+        }
+        TermKind::GroupRef(target_id) => {
+            collect_choice_elem_local_names_static(terms, *target_id, visited, out);
+        }
+    }
 }
 
 /// Collects all visible element `QName`s that can initiate `term_id` in the infoset during unparsing.

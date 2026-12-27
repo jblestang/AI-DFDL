@@ -333,8 +333,11 @@ impl<'a> UnparserEngine<'a> {
             cal_opt.and_then(|c| c.language.as_deref()),
         )?;
         if let Some(ref lang) = lang_ref {
+            let prevalidated = cal_opt.is_some_and(|c| {
+                c.static_locale_tz_validated && c.language.as_deref() == Some(lang.as_str())
+            });
             // Non-English language tags must conform to BCP-47/DFDL calendarLanguage syntax.
-            if lang != "en" {
+            if lang != "en" && !prevalidated {
                 dfdl_kernel::shared::calendar::validate_calendar_language_syntax(lang)?;
             }
         }
@@ -493,6 +496,8 @@ impl<'a> UnparserEngine<'a> {
         s_val: &str,
         term: &SemanticTerm,
     ) -> DFDLResult<()> {
+        // P5: Surface any lazily deferred static binary calendar framing SDE first.
+        self.core.schema.check_deferred_sde(term.id, false)?;
         let eff_len_kind = self.eff_length_kind(term);
         let cal_opt = term.calendar_plan(self.core.schema);
         let cal_rep = cal_opt.map(|c| c.binary_rep).unwrap_or_default();
@@ -542,14 +547,17 @@ impl<'a> UnparserEngine<'a> {
                 self.write_calendar_nibbles(pad_count, pad_nibble, digits)
             }
             BinaryCalendarRep::Packed => {
-                // Resolve packed sign nibbles; calendar dates/times are non-negative (positive or zero).
-                let sign_codes = term
-                    .binary_format(self.core.schema)
-                    .and_then(|b| b.binary_packed_sign_codes.as_deref());
-                // Extract (positive, negative, unsigned, zero) sign nibbles; default to IBM C/D/F/C.
+                // Reuse pre-parsed `[positive, negative, unsigned, zero]` sign nibbles (`P4`),
+                // falling back to `parse_packed_sign_codes` only on uncompiled/invalid strings.
+                let bf_opt = term.binary_format(self.core.schema);
                 let (p_nib, _n_nib, _u_nib, z_nib) =
-                    dfdl_core::util::parse_packed_sign_codes(sign_codes)?
-                        .unwrap_or((0x0C, 0x0D, 0x0F, 0x0C));
+                    if let Some([p, n, u, z]) = bf_opt.and_then(|b| b.packed_sign_nibbles) {
+                        (p, n, u, z)
+                    } else {
+                        let sign_codes = bf_opt.and_then(|b| b.binary_packed_sign_codes.as_deref());
+                        dfdl_core::util::parse_packed_sign_codes(sign_codes)?
+                            .unwrap_or((0x0C, 0x0D, 0x0F, 0x0C))
+                    };
                 let mut raw_digits = self.collect_binary_calendar_digits(val, s_val, term)?;
                 // Choose zero sign nibble when all digits are '0', otherwise positive sign nibble.
                 let sign_nibble = if raw_digits.as_slice().iter().all(|&d| d == 0) {
@@ -647,19 +655,26 @@ impl<'a> UnparserEngine<'a> {
                     }
                 }
                 let byte_len = if is_sec { 4usize } else { 8usize };
-                // Parse schema `binaryCalendarEpoch` (defaults to Unix epoch 1970-01-01T00:00:00+00:00).
-                let epoch_str = cal_opt
-                    .and_then(|c| c.binary_epoch.as_deref())
-                    .unwrap_or("1970-01-01T00:00:00+00:00");
+                // P4: Reuse pre-parsed `binaryCalendarEpoch` from `CalendarPlan` when static.
                 let (epoch_wall_ms, epoch_tz) =
-                    dfdl_kernel::shared::calendar::parse_xs_date_time_wall_ms(epoch_str).map_err(
-                        |e| {
-                            DFDLError::sde(
-                                dfdl_core::SdeKind::InvalidCalendarConfig,
-                                e.message.as_str(),
-                            )
-                        },
-                    )?;
+                    match cal_opt.and_then(|c| c.compiled_binary_epoch.as_ref()) {
+                        Some(Ok(compiled)) => (compiled.wall_ms, compiled.tz_suffix.as_ref()),
+                        Some(Err(def_err)) => {
+                            return Err(def_err.to_dfdl_error());
+                        }
+                        None => {
+                            let epoch_str = cal_opt
+                                .and_then(|c| c.binary_epoch.as_deref())
+                                .unwrap_or("1970-01-01T00:00:00+00:00");
+                            dfdl_kernel::shared::calendar::parse_xs_date_time_wall_ms(epoch_str)
+                                .map_err(|e| {
+                                    DFDLError::sde(
+                                        dfdl_core::SdeKind::InvalidCalendarConfig,
+                                        e.message.as_str(),
+                                    )
+                                })?
+                        }
+                    };
                 // Convert optional epoch timezone suffix to signed minutes east of UTC.
                 let epoch_off = if epoch_tz.is_empty() {
                     0

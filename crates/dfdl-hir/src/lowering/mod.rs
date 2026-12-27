@@ -4,6 +4,7 @@ pub mod analysis;
 pub mod calendar;
 pub mod choice;
 pub mod codec;
+mod deferred_sdes;
 pub mod expr_plan;
 pub mod format;
 pub mod framing;
@@ -892,6 +893,56 @@ pub fn try_lower_with_context(
 
     // Assemble immutable `SemanticSchema` with default tunables/empty warnings (attached later
     // by `SemanticLowerer` via `set_schema_metadata`). `from_parts` computes direct-arena
+    // P1: Precompile every static `(StaticDelimId, EncodingId)` pair used across all terms once.
+    let mut encoded_delim_keys: Vec<(StaticDelimId, EncodingId)> = Vec::new();
+    for term_opt in &semantic_terms {
+        let Some(st) = term_opt.as_ref() else {
+            continue;
+        };
+        let enc_id = st.framing.encoding_id;
+        for kind in [st.framing.initiator, st.framing.terminator] {
+            if let Some(d_id) = kind.static_id() {
+                encoded_delim_keys.push((d_id, enc_id));
+            }
+        }
+        if let SemanticTermKind::Sequence(ref seq) = st.kind {
+            if let Some(d_id) = seq.separator.static_id() {
+                encoded_delim_keys.push((d_id, enc_id));
+            }
+        }
+    }
+    encoded_delim_keys.sort_unstable();
+    encoded_delim_keys.dedup();
+    let mut encoded_delims: Vec<(
+        (StaticDelimId, EncodingId),
+        alloc::sync::Arc<dfdl_sir::common::CompiledDelimiter>,
+    )> = Vec::with_capacity(encoded_delim_keys.len());
+    for (d_id, e_id) in encoded_delim_keys {
+        let Some(sd) = static_delims.get(d_id.as_usize()) else {
+            continue;
+        };
+        let Some(enc) = encodings.get(e_id.0 as usize) else {
+            continue;
+        };
+        if let Some(cd) = dfdl_sir::common::CompiledDelimiter::compile(sd.raw.as_ref(), enc) {
+            encoded_delims.push(((d_id, e_id), alloc::sync::Arc::new(cd)));
+        }
+    }
+
+    // P2: Precompute reachable non-hidden element QNames for container groups so unparsing
+    // avoids recursive schema graph walks on sibling QName collision checks.
+    let term_reachable_qnames = compute_term_reachable_qnames(&semantic_terms);
+
+    // P5: Collect purely static deferred SDEs (zoned, binary length, binary calendar framing).
+    let term_deferred_sdes = deferred_sdes::collect_deferred_sdes(&deferred_sdes::DeferredSdeCtx {
+        hir_terms: terms,
+        semantic_terms: &semantic_terms,
+        encodings: &encodings,
+        text_formats: &text_formats,
+        binary_formats: &binary_formats,
+        calendars: &calendars,
+    });
+
     // capability bits by construction.
     let schema = SemanticSchema::from_parts(SemanticSchemaParts {
         // Schema entry-point element ID.
@@ -924,6 +975,7 @@ pub fn try_lower_with_context(
         text_formats,
         binary_formats,
         static_delims,
+        encoded_delims,
         extended_framing,
         property_introspection,
         term_introspection_ids,
@@ -936,8 +988,78 @@ pub fn try_lower_with_context(
         // Deduplicated namespace environments and sorted property-level overrides.
         namespace_envs,
         prop_ns_overrides,
+        term_reachable_qnames,
+        term_deferred_sdes,
     });
     Ok(schema)
+}
+
+/// Computes deduplicated reachable non-hidden element `QName`s for every `Sequence`, `Choice`,
+/// and `GroupRef` term in `semantic_terms` (`P2`).
+fn compute_term_reachable_qnames(
+    terms: &[Option<SemanticTerm>],
+) -> Vec<Option<alloc::boxed::Box<[dfdl_types::types::QName]>>> {
+    fn visit(
+        terms: &[Option<SemanticTerm>],
+        id: NodeId,
+        visited: &mut Vec<NodeId>,
+        out: &mut Vec<dfdl_types::types::QName>,
+    ) {
+        if visited.contains(&id) {
+            return;
+        }
+        visited.push(id);
+        let Some(term) = terms.get(id.0 as usize).and_then(|o| o.as_ref()) else {
+            return;
+        };
+        match &term.kind {
+            SemanticTermKind::SimpleElement { .. } | SemanticTermKind::ComplexElement { .. } => {
+                if !term.framing.is_hidden
+                    && !out.iter().any(|qn| {
+                        qn.local_name == term.name.local_name && qn.namespace == term.name.namespace
+                    })
+                {
+                    out.push(term.name.clone());
+                }
+            }
+            SemanticTermKind::Sequence(seq) => {
+                for m in &seq.members {
+                    visit(terms, m.member_id, visited, out);
+                }
+            }
+            SemanticTermKind::Choice(ch) => {
+                for b in &ch.branches {
+                    visit(terms, b.branch_id, visited, out);
+                }
+            }
+            SemanticTermKind::GroupRef(gref) => {
+                visit(terms, gref.immediate_target, visited, out);
+            }
+        }
+    }
+
+    let mut table = Vec::with_capacity(terms.len());
+    let mut visited = Vec::new();
+    for term_opt in terms {
+        let entry = match term_opt.as_ref() {
+            Some(term)
+                if matches!(
+                    term.kind,
+                    SemanticTermKind::Sequence(_)
+                        | SemanticTermKind::Choice(_)
+                        | SemanticTermKind::GroupRef(_)
+                ) =>
+            {
+                visited.clear();
+                let mut out = Vec::new();
+                visit(terms, term.id, &mut visited, &mut out);
+                Some(out.into_boxed_slice())
+            }
+            _ => None,
+        };
+        table.push(entry);
+    }
+    table
 }
 
 /// Extracts [`RuntimeTunables`] from an HIR [`CompiledSchema`].

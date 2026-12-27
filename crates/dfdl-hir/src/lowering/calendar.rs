@@ -5,7 +5,7 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use dfdl_infoset::DfdlSimpleType;
 use dfdl_sir::common::CompiledCalendarPattern;
-use dfdl_sir::semantic::{BcdNumericLayout, CalendarPlan, DeferredExprError};
+use dfdl_sir::semantic::{BcdNumericLayout, CalendarPlan, CompiledBinaryEpoch, DeferredExprError};
 use dfdl_sir::types::{BinaryCalendarRep, LengthKind, LengthUnits, Representation};
 
 /// Lowers a `CalendarPlan` for a calendar-typed element term from HIR properties.
@@ -213,6 +213,75 @@ pub fn calendar_plan_from_props_any(
         None
     };
 
+    let binary_epoch = props.binary_calendar_epoch().map(String::from);
+    // P4: Pre-parse static `binaryCalendarEpoch` (or default Unix epoch for binarySeconds/Millis).
+    let compiled_binary_epoch = if binary_epoch.is_some()
+        || matches!(
+            binary_rep,
+            BinaryCalendarRep::BinarySeconds | BinaryCalendarRep::BinaryMilliseconds
+        ) {
+        let epoch_str = binary_epoch
+            .as_deref()
+            .unwrap_or("1970-01-01T00:00:00+00:00");
+        let is_expr = {
+            let t = epoch_str.trim_start();
+            t.starts_with('{') && !t.starts_with("{{")
+        };
+        if is_expr {
+            None
+        } else {
+            Some(
+                match dfdl_infoset::iso_calendar::parse_xs_date_time_wall_ms(epoch_str) {
+                    Ok((wall_ms, tz_suffix)) => Ok(CompiledBinaryEpoch {
+                        wall_ms,
+                        tz_suffix: Box::from(tz_suffix),
+                    }),
+                    Err(e) => Err(Box::new(DeferredExprError::from_dfdl_error(
+                        &e,
+                        dfdl_types::SdeKind::InvalidCalendarConfig,
+                    ))),
+                },
+            )
+        }
+    } else {
+        None
+    };
+
+    // P4: Pre-validate static `calendarLanguage` and `calendarTimeZone` syntax (IANA lookup stays runtime).
+    let lang_is_expr = props
+        .calendar_language_prop()
+        .is_some_and(|p| p.is_expression());
+    let tz_is_expr = props
+        .calendar_time_zone_prop()
+        .is_some_and(|p| p.is_expression());
+    let (static_locale_tz_error, static_locale_tz_validated) = if !lang_is_expr && !tz_is_expr {
+        let mut err = None;
+        if let Some(lang) = language.as_deref().filter(|l| *l != "en") {
+            if let Err(e) =
+                dfdl_sir::common::calendar_props::validate_calendar_language_syntax(lang)
+            {
+                err = Some(Box::new(DeferredExprError::from_dfdl_error(
+                    &e,
+                    dfdl_types::SdeKind::InvalidCalendarConfig,
+                )));
+            }
+        }
+        if err.is_none() {
+            if let Some(tz) = time_zone.as_deref() {
+                if let Err(e) = dfdl_sir::common::calendar_props::validate_calendar_time_zone(tz) {
+                    err = Some(Box::new(DeferredExprError::from_dfdl_error(
+                        &e,
+                        dfdl_types::SdeKind::InvalidCalendarConfig,
+                    )));
+                }
+            }
+        }
+        let ok = err.is_none();
+        (err, ok)
+    } else {
+        (None, false)
+    };
+
     // Assemble the deduplicated `CalendarPlan` record for interning on `SemanticSchema`.
     Some(CalendarPlan {
         binary_rep,
@@ -232,7 +301,10 @@ pub fn calendar_plan_from_props_any(
         observe_dst: props.calendar_observe_dst(),
         text_calendar_justification: props.text_calendar_justification(),
         text_calendar_pad_character: props.text_calendar_pad_character().map(String::from),
-        binary_epoch: props.binary_calendar_epoch().map(String::from),
+        binary_epoch,
+        compiled_binary_epoch,
+        static_locale_tz_error,
+        static_locale_tz_validated,
         bcd_layout,
     })
 }

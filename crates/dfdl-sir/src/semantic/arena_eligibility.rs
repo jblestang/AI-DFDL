@@ -1111,6 +1111,97 @@ pub fn compute_direct_arena_parse(schema: &SemanticSchema) -> bool {
     check_term_direct_arena(schema, root_id, &mut visited, false)
 }
 
+/// Pre-resolved per-term execution metadata for direct-arena parse and unparse engines (`P3`).
+///
+/// Computed once inside [`SemanticSchema::from_parts`] **only** when
+/// `DIRECT_ARENA_PARSE || DIRECT_ARENA_UNPARSE` is set, eliminating repeated initiator,
+/// pad-byte, boolean-rep, sibling-name, and dot-pattern discriminator decoding on arena hot paths.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirectArenaTermPlan {
+    /// Pre-validated static single-token ASCII `dfdl:initiator` bytes (`Some(&[])` when absent).
+    pub ascii_initiator: Option<alloc::boxed::Box<[u8]>>,
+    /// Decoded single-byte ASCII `dfdl:textStringPadCharacter` (`Some(b' ')` when using default).
+    pub ascii_pad_byte: Option<u8>,
+    /// Extracted `(true_rep, false_rep)` integers for `PhysicalCodecPlan::BinaryBoolean`.
+    pub bool_reps: Option<(Option<u64>, Option<u64>)>,
+    /// Pre-extracted sibling local name from `occursCount="{ ../<local> }"`.
+    pub occurs_count_sibling: Option<alloc::boxed::Box<str>>,
+    /// Pre-extracted sibling local name from `outputValueCalc="{ fn:count(../<local>) }"`.
+    pub ovc_count_sibling: Option<alloc::boxed::Box<str>>,
+    /// `true` when the term is a complex element guarded solely by `testPattern="."`.
+    pub has_dot_pattern_discriminator_only: bool,
+}
+
+/// Extracts optional integer `true`/`false` representations from `BinaryBooleanRep` pairs.
+///
+/// Mirrors `dfdl_kernel::shared::binary_scalar::extract_bool_reps` without introducing a
+/// `dfdl-kernel` dependency into `dfdl-sir`.
+#[inline]
+#[must_use]
+fn extract_bool_reps_sir(
+    true_rep: BinaryBooleanRep,
+    false_rep: BinaryBooleanRep,
+) -> (Option<u64>, Option<u64>) {
+    let t = match true_rep {
+        BinaryBooleanRep::Value(v) => u64::try_from(v).ok(),
+        _ => None,
+    };
+    let f = match false_rep {
+        BinaryBooleanRep::Value(v) => u64::try_from(v).ok(),
+        _ => None,
+    };
+    (t, f)
+}
+
+/// Builds the cold `direct_arena_plans` table indexed by `NodeId` slot for an eligible schema (`P3`).
+#[must_use]
+#[doc(hidden)]
+pub fn build_direct_arena_plans(
+    schema: &SemanticSchema,
+) -> alloc::vec::Vec<Option<DirectArenaTermPlan>> {
+    let mut plans = alloc::vec::Vec::with_capacity(schema.terms.len());
+    for term_opt in &schema.terms {
+        let plan = term_opt.as_ref().map(|term| {
+            let ascii_initiator = static_ascii_initiator(schema, term).map(alloc::boxed::Box::from);
+            let ascii_pad_byte = match term.text_format(schema) {
+                Some(tf) => decode_single_ascii_pad_byte(&tf.text_pad_char),
+                None => Some(b' '),
+            };
+            let bool_reps = match &term.kind {
+                SemanticTermKind::SimpleElement {
+                    codec:
+                        PhysicalCodecPlan::BinaryBoolean {
+                            true_rep,
+                            false_rep,
+                            ..
+                        },
+                    ..
+                } => Some(extract_bool_reps_sir(*true_rep, *false_rep)),
+                _ => None,
+            };
+            let occurs_count_sibling = schema
+                .term_expr_ast(term.id, ExprOrigin::OccursCount)
+                .and_then(extract_parent_sibling_local)
+                .map(alloc::boxed::Box::from);
+            let ovc_count_sibling = schema
+                .term_expr_ast(term.id, ExprOrigin::OutputValueCalc)
+                .and_then(extract_ovc_count_sibling_local)
+                .map(alloc::boxed::Box::from);
+            let has_dot = has_dot_pattern_discriminator_only(schema, term, true);
+            DirectArenaTermPlan {
+                ascii_initiator,
+                ascii_pad_byte,
+                bool_reps,
+                occurs_count_sibling,
+                ovc_count_sibling,
+                has_dot_pattern_discriminator_only: has_dot,
+            }
+        });
+        plans.push(plan);
+    }
+    plans
+}
+
 /// Computes statically whether `schema` is eligible for direct zero-allocation arena unparsing.
 ///
 /// Called once during `SemanticSchema` lowering (`lowering.rs`) to populate

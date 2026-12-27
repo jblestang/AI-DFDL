@@ -113,15 +113,12 @@ use dfdl_kernel::shared::binary_scalar::{
     decode_bcd_layout_arena_strict_with_reference_year,
     decode_bcd_layout_strict_with_reference_year, decode_binary_boolean_bits,
     decode_binary_standard_int_bits, decode_fixed_ascii_bytes, effective_int_byte_order_parse,
-    extract_bool_reps, reorder_float32_bits_parse, reorder_float64_bits_parse,
-    trim_fixed_ascii_slice,
+    reorder_float32_bits_parse, reorder_float64_bits_parse, trim_fixed_ascii_slice,
 };
-use dfdl_sir::semantic::arena_eligibility::{
-    decode_single_ascii_pad_byte, extract_parent_sibling_local, has_dot_pattern_discriminator_only,
-    static_ascii_initiator,
-};
+#[cfg(test)]
+use dfdl_sir::semantic::arena_eligibility::decode_single_ascii_pad_byte;
 use dfdl_sir::semantic::{
-    ChoiceParseDispatch, ContentBoundary, ExprOrigin, FixedBinarySequencePlan, OccurrencePlan,
+    ChoiceParseDispatch, ContentBoundary, FixedBinarySequencePlan, OccurrencePlan,
     PhysicalCodecPlan, RuntimeValue, SemanticSchema, SemanticTerm, SemanticTermKind,
 };
 use dfdl_sir::types::{
@@ -686,8 +683,12 @@ impl<'a, 'v, B: ByteSource + ?Sized> DirectArenaParser<'a, 'v, B> {
     /// - [DFDL 1.0 §12.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570149) (Initiators)
     #[inline]
     fn arena_consume_initiator(&mut self, term: &SemanticTerm) -> DFDLResult<()> {
-        // Retrieve pre-validated single-token ASCII initiator bytes (empty slice when `None`).
-        let Some(lit) = static_ascii_initiator(self.schema, term) else {
+        // Retrieve pre-validated single-token ASCII initiator bytes from `DirectArenaTermPlan` (`P3`).
+        let Some(lit) = self
+            .schema
+            .direct_arena_plan(term.id)
+            .and_then(|p| p.ascii_initiator.as_deref())
+        else {
             return Err(DFDLError::internal_invariant_static(
                 "Non-static initiator encountered on direct arena path",
             ));
@@ -1038,8 +1039,11 @@ impl<'a, 'v, B: ByteSource + ?Sized> DirectArenaParser<'a, 'v, B> {
         arena: &mut InfosetArena,
         parent_id: Option<ArenaNodeId>,
     ) -> DFDLResult<()> {
-        // Detect `<dfdl:discriminator testKind="pattern" testPattern="."/>` for implicit EOF arrays.
-        let dot_discrim = has_dot_pattern_discriminator_only(self.schema, term, true);
+        // Read pre-resolved `testPattern="."` discriminator flag from `DirectArenaTermPlan` (`P3`).
+        let dot_discrim = self
+            .schema
+            .direct_arena_plan(term.id)
+            .is_some_and(|p| p.has_dot_pattern_discriminator_only);
         // Only explicit fixed-bit length or implicit content-driven boundaries are direct-eligible.
         let expected_bits = match term.framing.content_boundary {
             // Explicit `dfdl:length` fixed at compile time (bits already scaled by `lengthUnits`).
@@ -1259,22 +1263,17 @@ impl<'a, 'v, B: ByteSource + ?Sized> DirectArenaParser<'a, 'v, B> {
                 if let Some(c) = occ.occurs_count_constant {
                     return Ok(c);
                 }
-                // Otherwise extract `../<local>` from lowered AST and look up sibling in `arena`.
-                let ast = self
+                // Read pre-extracted `../<local>` sibling name from `DirectArenaTermPlan` (`P3`).
+                let local = self
                     .schema
-                    .term_expr_ast(term.id, ExprOrigin::OccursCount)
+                    .direct_arena_plan(term.id)
+                    .and_then(|p| p.occurs_count_sibling.as_deref())
                     .ok_or_else(|| {
-                        // Every non-constant `OccursCountKind::Expression` carries a lowered AST.
+                        // Direct arena eligibility only accepts simple `../<local>` expressions.
                         DFDLError::internal_invariant_static(
-                            "Missing occursCount AST on direct arena path",
+                            "Unsupported occursCount expression on direct arena path",
                         )
                     })?;
-                let local = extract_parent_sibling_local(ast).ok_or_else(|| {
-                    // Direct arena eligibility only accepts simple `../<local>` expressions.
-                    DFDLError::internal_invariant_static(
-                        "Unsupported occursCount expression on direct arena path",
-                    )
-                })?;
                 // Read unique non-hidden sibling scalar value directly out of `arena`.
                 resolve_parent_sibling_occurs_count(arena, parent_id, local)
             }
@@ -1523,8 +1522,8 @@ impl<'a, 'v, B: ByteSource + ?Sized> DirectArenaParser<'a, 'v, B> {
                 Ok((av, bits))
             }
             PhysicalCodecPlan::BinaryBoolean {
-                true_rep,
-                false_rep,
+                true_rep: _,
+                false_rep: _,
                 explicit_bits,
                 byte_order: RuntimeValue::Static(byte_order),
                 bit_order,
@@ -1538,8 +1537,12 @@ impl<'a, 'v, B: ByteSource + ?Sized> DirectArenaParser<'a, 'v, B> {
                 let raw_u64 = self.reader.read_bits(bits)?;
                 // Resolve effective byte order and validate `raw_u64` against `true_rep`/`false_rep`.
                 let int_bo = effective_int_byte_order_parse(byte_order, bit_order);
-                // Extract optional integer representations (`None` falls back to default truthiness).
-                let (t_rep, f_rep) = extract_bool_reps(true_rep, false_rep);
+                // Read pre-extracted integer representations from `DirectArenaTermPlan` (`P3`).
+                let (t_rep, f_rep) = self
+                    .schema
+                    .direct_arena_plan(term.id)
+                    .and_then(|p| p.bool_reps)
+                    .unwrap_or((None, None));
                 // Validate boolean representation and convert to `ArenaValue::Boolean`.
                 let b = decode_binary_boolean_bits(raw_u64, bits, int_bo, t_rep, f_rep)?;
                 Ok((ArenaValue::Boolean(b), bits))
@@ -1574,14 +1577,14 @@ impl<'a, 'v, B: ByteSource + ?Sized> DirectArenaParser<'a, 'v, B> {
                 let tf = term.text_format(self.schema);
                 // Resolve single-byte pad char and trim direction from the lowered `trim_kind`
                 // (`codec_from_text_simple_type` resolves `PadChar` into `Tail | Head | Both`).
-                // Skip `decode_single_ascii_pad_byte` entirely when `TextTrimKind::None`.
+                // Read pre-decoded ASCII pad byte from `DirectArenaTermPlan` (`P3`).
                 let (trim_pad_byte, justification) = if trim_kind == TextTrimKind::None {
                     (None, TextJustification::None)
                 } else {
-                    let pad_byte = match tf {
-                        Some(t) => decode_single_ascii_pad_byte(&t.text_pad_char),
-                        None => Some(b' '),
-                    };
+                    let pad_byte = self
+                        .schema
+                        .direct_arena_plan(term.id)
+                        .and_then(|p| p.ascii_pad_byte);
                     let just = match trim_kind {
                         TextTrimKind::None => TextJustification::None,
                         TextTrimKind::Tail => TextJustification::Left,

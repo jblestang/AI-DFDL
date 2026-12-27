@@ -78,7 +78,7 @@ use super::format::{
     BinaryFormatPlan, ExtendedFramingPlan, PropertyIntrospectionId, PropertyIntrospectionPlan,
     TextFormatPlan,
 };
-use super::framing::{CompiledStaticDelimiter, NilPlan};
+use super::framing::{CompiledStaticDelimiter, EncodingId, NilPlan, StaticDelimId};
 use super::group_ref::ResolvedGroupRef;
 use super::sequence::{OccurrencePlan, SequencePlan};
 use super::validation::{CompiledValidationPlan, StatementPlan};
@@ -89,7 +89,7 @@ use dfdl_core::expr::variables::VariableDefinitions;
 use dfdl_core::expr::PropertyKeyName;
 use dfdl_infoset::DfdlSimpleType;
 use dfdl_types::error::{DFDLError, DFDLResult};
-use dfdl_types::types::UnqualifiedPathStepPolicy;
+use dfdl_types::types::{QName, UnqualifiedPathStepPolicy};
 
 mod pools;
 mod queries;
@@ -415,6 +415,28 @@ pub enum SemanticTermKind {
     GroupRef(ResolvedGroupRef),
 }
 
+/// Boxed container for cold precomputed tables (`P1`–`P5`) kept off [`SemanticSchema`]
+/// inline fields so `size_of::<SemanticSchema>()` stays well within its `<= 600` byte budget.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(crate) struct SemanticColdTables {
+    /// Sorted pool of encoding-specialized compiled static delimiters keyed by `(StaticDelimId, EncodingId)` (`P1`).
+    pub(crate) encoded_delims: Vec<(
+        (StaticDelimId, EncodingId),
+        alloc::sync::Arc<crate::common::CompiledDelimiter>,
+    )>,
+    /// Per-`NodeId` reachable non-hidden element `QName`s for container groups (`P2`).
+    pub(crate) term_reachable_qnames: Vec<Option<alloc::boxed::Box<[QName]>>>,
+    /// Cold per-`NodeId` pre-resolved direct-arena plans (`P3`), populated only when
+    /// `DIRECT_ARENA_PARSE || DIRECT_ARENA_UNPARSE` is enabled.
+    pub(crate) direct_arena_plans: Vec<Option<super::arena_eligibility::DirectArenaTermPlan>>,
+    /// Sorted cold table of lazily raised static Schema Definition Errors (`P5`).
+    pub(crate) term_deferred_sdes: Vec<(
+        NodeId,
+        super::static_rules::DeferredSdeScope,
+        super::expr_plan::DeferredExprError,
+    )>,
+}
+
 /// Owned component bundle passed to [`SemanticSchema::from_parts`] to construct an immutable
 /// [`SemanticSchema`] while enforcing direct-arena capability invariants by construction.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -449,8 +471,13 @@ pub struct SemanticSchemaParts {
     pub text_formats: Vec<TextFormatPlan>,
     /// Deduplicated binary formatting plans indexed by [`FramingPlan::binary_format_id`](crate::semantic::framing::FramingPlan::binary_format_id).
     pub binary_formats: Vec<BinaryFormatPlan>,
-    /// Deduplicated precompiled static delimiter specifications indexed by [`StaticDelimId`](crate::semantic::framing::StaticDelimId).
+    /// Deduplicated precompiled static delimiter specifications indexed by [`StaticDelimId`].
     pub static_delims: Vec<CompiledStaticDelimiter>,
+    /// Sorted pool of encoding-specialized compiled static delimiters keyed by `(StaticDelimId, EncodingId)` (`P1`).
+    pub encoded_delims: Vec<(
+        (StaticDelimId, EncodingId),
+        alloc::sync::Arc<crate::common::CompiledDelimiter>,
+    )>,
     /// Deduplicated rare operational framing plans indexed by [`FramingPlan::extended_framing_id`](crate::semantic::framing::FramingPlan::extended_framing_id).
     pub extended_framing: Vec<ExtendedFramingPlan>,
     /// Deduplicated cold `dfdl:property()` introspection pool indexed by `term_introspection_ids`.
@@ -469,6 +496,16 @@ pub struct SemanticSchemaParts {
     pub namespace_envs: Vec<Vec<(alloc::string::String, alloc::string::String)>>,
     /// Per-property namespace binding overrides (only populated when imported/merged formats differ).
     pub prop_ns_overrides: Vec<(NodeId, PropertyKeyName, NamespaceEnvId)>,
+    /// Per-`NodeId` reachable non-hidden element `QName`s for container groups (`P2`).
+    ///
+    /// Indexed by `term_id.0 as usize`; populated for `Sequence`, `Choice`, and `GroupRef` nodes.
+    pub term_reachable_qnames: Vec<Option<alloc::boxed::Box<[QName]>>>,
+    /// Sorted cold table of lazily raised static Schema Definition Errors (`P5`).
+    pub term_deferred_sdes: Vec<(
+        NodeId,
+        super::static_rules::DeferredSdeScope,
+        super::expr_plan::DeferredExprError,
+    )>,
 }
 
 /// Precomputed Semantic IR terms, expression inventory, global context, and deduplicated format pools aligned by `NodeId` slot.
@@ -570,6 +607,8 @@ pub struct SemanticSchema {
     /// Sorted by `NodeId.0` after lowering so `lookup_prop_ns_override` can binary-search via
     /// `partition_point`.
     pub(crate) prop_ns_overrides: Vec<(NodeId, PropertyKeyName, NamespaceEnvId)>,
+    /// Boxed cold precomputed tables (`P1`–`P5`) keeping `size_of::<SemanticSchema>() <= 600`.
+    pub(crate) cold_tables: Option<alloc::boxed::Box<SemanticColdTables>>,
 }
 
 impl SemanticSchema {
@@ -585,6 +624,17 @@ impl SemanticSchema {
     /// Finalized [`SemanticSchema`] with `capabilities` updated for direct-arena eligibility.
     #[must_use]
     pub fn from_parts(parts: SemanticSchemaParts) -> Self {
+        let has_cold = !parts.encoded_delims.is_empty()
+            || !parts.term_reachable_qnames.is_empty()
+            || !parts.term_deferred_sdes.is_empty();
+        let cold_tables = has_cold.then(|| {
+            alloc::boxed::Box::new(SemanticColdTables {
+                encoded_delims: parts.encoded_delims,
+                term_reachable_qnames: parts.term_reachable_qnames,
+                direct_arena_plans: Vec::new(),
+                term_deferred_sdes: parts.term_deferred_sdes,
+            })
+        });
         let mut schema = Self {
             root_element_id: parts.root_element_id,
             terms: parts.terms,
@@ -611,6 +661,7 @@ impl SemanticSchema {
             capabilities: parts.capabilities,
             namespace_envs: parts.namespace_envs,
             prop_ns_overrides: parts.prop_ns_overrides,
+            cold_tables,
         };
         let direct_parse = crate::semantic::arena_eligibility::compute_direct_arena_parse(&schema);
         let direct_unparse =
@@ -618,6 +669,13 @@ impl SemanticSchema {
         schema.capabilities = schema
             .capabilities
             .with_direct_arena(direct_parse, direct_unparse);
+        if direct_parse || direct_unparse {
+            let plans = crate::semantic::arena_eligibility::build_direct_arena_plans(&schema);
+            let tables = schema
+                .cold_tables
+                .get_or_insert_with(|| alloc::boxed::Box::new(SemanticColdTables::default()));
+            tables.direct_arena_plans = plans;
+        }
         schema
     }
 }

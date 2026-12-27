@@ -462,6 +462,8 @@ impl<'a> UnparserEngine<'a> {
                     // Emit decoded `textStandardZeroRep` token verbatim, bypassing pattern formatting.
                     alloc::borrow::Cow::Owned(z)
                 } else if text_number_rep == TextNumberRep::Zoned {
+                    // P5: Surface any lazily deferred static zoned SDE in O(1)/O(log k).
+                    self.core.schema.check_deferred_sde(term.id, false)?;
                     // DFDL §13.7: Zoned decimal text representation (overpunched sign nibble).
                     // Prefer the schema-declared `simple_type` over the runtime `DfdlValue` variant.
                     let eff_st = simple_type.unwrap_or_else(|| val.simple_type());
@@ -708,8 +710,14 @@ impl<'a> UnparserEngine<'a> {
                         .map(alloc::borrow::Cow::into_owned)
                     {
                         Some(s) => {
-                            // Reject malformed BCP-47 language tags before formatting month/day names.
-                            dfdl_kernel::shared::calendar::validate_calendar_language_syntax(&s)?;
+                            let prevalidated = cal_opt.is_some_and(|c| {
+                                c.static_locale_tz_validated
+                                    && c.language.as_deref() == Some(s.as_str())
+                            });
+                            if !prevalidated {
+                                // Reject malformed BCP-47 language tags before formatting month/day names.
+                                dfdl_kernel::shared::calendar::validate_calendar_language_syntax(&s)?;
+                            }
                             Some(s)
                         }
                         None => None,
@@ -871,7 +879,9 @@ fn implicit_calendar_string_impl(
     // Validate the schema's configured `calendarTimeZone` even if `s_val` carries no suffix.
     let tz_str = cal_opt.and_then(|c| c.time_zone.as_deref());
     if let Some(tz) = tz_str {
-        dfdl_kernel::shared::calendar::validate_calendar_time_zone(tz)?;
+        if !cal_opt.is_some_and(|c| c.static_locale_tz_validated) {
+            dfdl_kernel::shared::calendar::validate_calendar_time_zone(tz)?;
+        }
     }
     // Extract `(year, month, day)` for DST offset lookup; `Time`-only values use a neutral date.
     let invalid_cal = |msg: &str| {

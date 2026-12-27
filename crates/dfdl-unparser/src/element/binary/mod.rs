@@ -662,6 +662,8 @@ impl<'a> UnparserEngine<'a> {
         let is_hex_binary = matches!(val, DfdlValue::HexBinary(_))
             || simple_type == Some(dfdl_core::infoset::DfdlSimpleType::HexBinary);
         // Infer effective simple type from runtime value variant when schema type is absent.
+        // P5: Surface any lazily deferred static binary length/rep SDE first.
+        self.core.schema.check_deferred_sde(term.id, false)?;
         let eff_simple_type = simple_type.or(match val {
             DfdlValue::Byte(_) => Some(dfdl_core::infoset::DfdlSimpleType::Byte),
             DfdlValue::Short(_) => Some(dfdl_core::infoset::DfdlSimpleType::Short),

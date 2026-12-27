@@ -82,6 +82,8 @@ pub mod path_match;
 mod property_lookup;
 /// DFDL §14.2 separator obligations, DFDL §16 occurrence/default plans, and fixed-binary sequence fast paths (`SequencePlan`, `OccurrencePlan`).
 pub mod sequence;
+/// Pure shared static DFDL validation rules (`validate_binary_length_constraints_core`, `validate_binary_calendar_framing`, `validate_zoned_encoding`) (`P5`).
+pub mod static_rules;
 /// Lowered validation constraints, XSD facets, and DFDL statement flags (`CompiledValidationPlan`, `StatementPlan`).
 pub mod validation;
 
@@ -102,7 +104,10 @@ pub use crate::common::compute_dual_grouping_sizes;
 
 // Flat public facade re-exporting core SIR plan types, handles, and capability entry points.
 pub use analysis::{BitLengthBounds, EffectFlags, Presence, Requirement, TermAnalysis};
-pub use calendar::{BcdFieldKind, BcdFieldSlot, BcdNumericLayout, CalendarPlan, CalendarPlanId};
+pub use arena_eligibility::DirectArenaTermPlan;
+pub use calendar::{
+    BcdFieldKind, BcdFieldSlot, BcdNumericLayout, CalendarPlan, CalendarPlanId, CompiledBinaryEpoch,
+};
 pub use capability::{
     analyze_capability, analyze_choice_branch_capability, BackendProfile, CapabilityDiagnostic,
     CapabilityGuard, CapabilityReport, CapabilityStatus, UnsupportedReason,
@@ -119,8 +124,8 @@ pub use expr_plan::{
 };
 pub use format::{
     BinaryFormatPlan, BinaryFormatPlanId, ExtendedFramingId, ExtendedFramingPlan,
-    PropertyIntrospectionId, PropertyIntrospectionPlan, StopValueAlt, StopValuePlan,
-    TextFormatPlan, TextFormatPlanId,
+    PrefixLengthExtras, PropertyIntrospectionId, PropertyIntrospectionPlan, StaticTextFormatExtras,
+    StopValueAlt, StopValuePlan, TextFormatPlan, TextFormatPlanId,
 };
 pub use framing::{
     collect_enclosing_group_chain, text_boolean_requires_equal_length_from_framing,
@@ -137,7 +142,12 @@ pub use sequence::{
     separator_obligation, DefaultSynthesisKind, FixedBinaryFieldStep,
     FixedBinaryIneligibilityReason, FixedBinaryScalarCodec, FixedBinarySequencePlan,
     OccurrencePlan, OccurrenceReprState, SeparatorContext, SeparatorObligation, SequenceMemberPlan,
-    SequencePlan,
+    SequencePlan, UnorderedSequenceMeta,
+};
+pub use static_rules::{
+    validate_binary_calendar_framing, validate_binary_length_constraints_core,
+    validate_zoned_encoding, BinaryCalendarFramingInput, BinaryLengthConstraintInput,
+    DeferredSdeScope,
 };
 pub use validation::{
     validate_runtime_text_standard_distinctness_for_term, CompiledValidationPlan, LoweredAssert,

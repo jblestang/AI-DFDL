@@ -566,78 +566,6 @@ impl<'a> UnparserEngine<'a> {
         (start, c)
     }
 
-    /// Returns `true` if `term_id` (or any reachable nested sequence, choice branch, or group
-    /// reference) contains a non-hidden element declaration matching `target_name`.
-    ///
-    /// Used during sequence lookahead to decide whether a following sibling could legitimately
-    /// claim occurrences with the same QName, requiring the earlier member to cap consumption at
-    /// `max_occurs`. Note that `visited` intentionally retains each explored `NodeId` for the
-    /// duration of this reachability query so shared DAG subgraphs are visited at most once.
-    ///
-    /// # Edge Cases
-    ///
-    /// - Hidden elements (`is_hidden == true`) always return `false` because they cannot match
-    ///   infoset children.
-    /// - Namespace comparison requires both `Some(ns)` to be equal or both to be `None`.
-    /// - Unlike cursor-advancing traversals, `visited` intentionally retains each explored `NodeId`
-    ///   for the duration of this reachability query so shared DAG subgraphs are visited at most once.
-    ///
-    /// # Arguments
-    ///
-    /// * `term_id` - Schema `NodeId` of the term to inspect.
-    /// * `target_name` - Element `QName` being checked for potential QName collision.
-    /// * `visited` - Cycle-guard `NodeId` stack to prevent infinite recursion across group refs.
-    ///
-    /// # Returns
-    ///
-    /// `true` if any reachable non-hidden element under `term_id` matches `target_name`.
-    ///
-    /// # Normative References
-    ///
-    /// - [DFDL 1.0 §14.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570192) (Hidden Groups)
-    /// - [DFDL 1.0 §16](https://daffodil.apache.org/docs/dfdl/#_Toc62570198) (Arrays)
-    pub(super) fn term_can_match_element_name(
-        &self,
-        term_id: NodeId,
-        target_name: &dfdl_core::types::QName,
-        visited: &mut Vec<NodeId>,
-    ) -> bool {
-        // Prevent infinite recursion on cyclic group references.
-        if visited.contains(&term_id) {
-            return false;
-        }
-        visited.push(term_id);
-        let Some(term) = self.core.schema.semantic_term(term_id) else {
-            // Conservatively treat unknown terms as non-empty so required separators are not dropped.
-            return false;
-        };
-        match &term.kind {
-            SemanticTermKind::SimpleElement { .. } | SemanticTermKind::ComplexElement { .. } => {
-                // Only visible (non-hidden) elements can match infoset child elements.
-                !term.framing.is_hidden
-                    && term.name.local_name == target_name.local_name
-                    && match (&term.name.namespace, &target_name.namespace) {
-                        (Some(ns1), Some(ns2)) => ns1 == ns2,
-                        (None, None) => true,
-                        _ => false,
-                    }
-            }
-            // Recurse across all sequence members, choice branches, or group ref targets.
-            // Any matching descendant anywhere in the subtree indicates a potential QName collision.
-            SemanticTermKind::Sequence(seq) => seq
-                .members
-                .iter()
-                .any(|m| self.term_can_match_element_name(m.member_id, target_name, visited)),
-            SemanticTermKind::Choice(ch) => ch
-                .branches
-                .iter()
-                .any(|b| self.term_can_match_element_name(b.branch_id, target_name, visited)),
-            SemanticTermKind::GroupRef(gref) => {
-                self.term_can_match_element_name(gref.immediate_target, target_name, visited)
-            }
-        }
-    }
-
     /// Determines whether a sequence member produces any unparsed wire output from the infoset,
     /// scanning `parent.children` from 0-based `start_cursor`.
     ///
@@ -855,12 +783,12 @@ impl<'a> UnparserEngine<'a> {
             | SemanticTermKind::ComplexElement { occurrence, .. }
                 if !m_term.framing.is_hidden =>
             {
-                // Cap consumption at `max_occurs` if a following sibling can also match this QName.
+                // Cap consumption at `max_occurs` if a following sibling can also match this QName (`P2`).
                 let cap = occurrence.max_occurs.filter(|_| {
-                    let mut v = Vec::new();
                     following.iter().any(|next| {
-                        v.clear();
-                        self.term_can_match_element_name(next.member_id, &m_term.name, &mut v)
+                        self.core
+                            .schema
+                            .term_can_match_qname(next.member_id, &m_term.name)
                     })
                 });
                 let start = *sim_cursor;

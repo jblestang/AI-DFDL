@@ -316,72 +316,8 @@ fn validate_zoned_pattern_tokens(pat: &str) -> DFDLResult<()> {
     dfdl_sir::semantic::validate_zoned_pattern(pat)
 }
 
-/// Validates encoding compatibility for `dfdl:textNumberRep="zoned"`.
-///
-/// Enforces two DFDL §13.6.2 encoding constraints before parsing or unparsing:
-/// 1. Sub-byte encodings (e.g., 7-bit/6-bit) and multi-byte UTF-16 / UTF-32
-///    encodings are unsupported for zoned decimal text.
-/// 2. `TextZonedSignStyle::AsciiTandemModified` encodes negative digits as
-///    bytes `0x80..=0x89` (Unicode `U+0080..=U+0089`), so non-EBCDIC encodings
-///    that are not ISO-8859-1 compatible (`Utf8`, `Ascii`, `Cp1252`) are
-///    rejected because `0x80..=0x89` are invalid or differently mapped there.
-///
-/// # Arguments
-///
-/// - `enc`: Resolved `EncodingKind` for the schema element.
-/// - `style`: Configured `TextZonedSignStyle` (`dfdl:textZonedSignStyle`).
-///
-/// # Returns
-///
-/// `Ok(())` if the encoding and sign style combination is supported.
-///
-/// # Errors
-///
-/// Returns `DFDLErrorKind::SchemaDefinition` if `enc` is sub-byte, UTF-16/UTF-32,
-/// or incompatible with `AsciiTandemModified`.
-///
-/// # Normative References
-///
-/// - [DFDL 1.0 §13.6.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570167)
-pub fn validate_zoned_encoding(
-    enc: &dfdl_core::encoding::EncodingKind,
-    style: dfdl_sir::types::TextZonedSignStyle,
-) -> DFDLResult<()> {
-    // Zoned overpunch requires a single-byte-per-character encoding (reject sub-byte, UTF-16/32, and UCS-2).
-    if enc.is_sub_byte()
-        || enc.is_utf16()
-        || enc.is_utf32()
-        || matches!(
-            enc,
-            dfdl_core::encoding::EncodingKind::Ucs2Be | dfdl_core::encoding::EncodingKind::Ucs2Le
-        )
-    {
-        return Err(DFDLError::sde(dfdl_types::SdeKind::InvalidZonedConfig,
-            &alloc::format!(
-                "Schema Definition Error: dfdl:encoding='{}' is not supported for textNumberRep='zoned'",
-                enc
-            ),
-        ));
-    }
-    // Tandem modified uses 0x80..=0x89 for negative digits; reject UTF-8, 7-bit ASCII, and CP1252.
-    if *enc != dfdl_core::encoding::EncodingKind::Ebcdic
-        && style == dfdl_sir::types::TextZonedSignStyle::AsciiTandemModified
-        && matches!(
-            enc,
-            dfdl_core::encoding::EncodingKind::Utf8
-                | dfdl_core::encoding::EncodingKind::Ascii
-                | dfdl_core::encoding::EncodingKind::Cp1252
-        )
-    {
-        return Err(DFDLError::sde(dfdl_types::SdeKind::InvalidZonedConfig,
-            &alloc::format!(
-                "Schema Definition Error: textZonedSignStyle='asciiTandemModified' requires ISO-8859-1 compatible encoding, found '{}'",
-                enc
-            ),
-        ));
-    }
-    Ok(())
-}
+/// Re-exported from `dfdl-sir::semantic::static_rules` (`P5`).
+pub use dfdl_sir::semantic::static_rules::validate_zoned_encoding;
 
 /// Produces a specific `SchemaDefinition` error describing why a zoned pattern failed compilation.
 ///

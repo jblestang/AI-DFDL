@@ -97,6 +97,18 @@ impl InScopeDelimiter {
         // Pre-compile delimiter alternatives once at construction; dynamic/empty delimiters yield `None`.
         let compiled =
             super::CompiledDelimiter::compile(&text, &encoding).map(alloc::sync::Arc::new);
+        Self::with_compiled(text, ignore_case, encoding, compiled)
+    }
+
+    /// Creates an `InScopeDelimiter` reusing a precompiled [`super::CompiledDelimiter`] `Arc`
+    /// (for example from `SemanticSchema::compiled_delim_by_raw`) without recompiling.
+    #[must_use]
+    pub const fn with_compiled(
+        text: String,
+        ignore_case: bool,
+        encoding: dfdl_core::encoding::EncodingKind,
+        compiled: Option<alloc::sync::Arc<super::CompiledDelimiter>>,
+    ) -> Self {
         Self {
             text,
             ignore_case,

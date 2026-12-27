@@ -12,6 +12,7 @@ use dfdl_sir::semantic::{
     CalendarPlan, CalendarPlanId, DefaultSynthesisKind, DelimiterKind, FixedBinaryFieldStep,
     FixedBinaryIneligibilityReason, FixedBinaryScalarCodec, FixedBinarySequencePlan,
     OccurrencePlan, SequenceMemberPlan, SequencePlan, SuspensionPlan, TermAnalysis,
+    UnorderedSequenceMeta,
 };
 use dfdl_sir::types::{
     AlignmentKind, BinaryBooleanRep, BinaryCalendarRep, BinaryFloatRep, BinaryNumberRep,
@@ -350,6 +351,32 @@ pub fn sequence_plan_try_lower_with_budget(
         }
     };
 
+    // P2: Precompute canonical DFS element order and represented floating member indices for
+    // unordered or floating sequences so runtime avoids graph traversal.
+    let unordered_meta = if props.sequence_kind == SequenceKind::Unordered || has_floating_members {
+        let mut canonical_child_order = Vec::with_capacity(seq.members.len());
+        let mut visited_names = Vec::new();
+        for &member_id in &seq.members {
+            collect_member_elem_qnames_static(
+                terms,
+                member_id,
+                &mut visited_names,
+                &mut canonical_child_order,
+            );
+        }
+        let floating_member_indices: Vec<usize> = members
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, m)| (m.is_floating && m.has_representation).then_some(idx))
+            .collect();
+        Some(alloc::boxed::Box::new(UnorderedSequenceMeta {
+            canonical_child_order: canonical_child_order.into_boxed_slice(),
+            floating_member_indices: floating_member_indices.into_boxed_slice(),
+        }))
+    } else {
+        None
+    };
+
     Ok(SequencePlan {
         kind: props.sequence_kind,
         separator,
@@ -359,6 +386,7 @@ pub fn sequence_plan_try_lower_with_budget(
         is_empty_statement_sequence: seq.members.is_empty(),
         has_floating_members,
         members,
+        unordered_meta,
         fixed_binary,
         fixed_binary_ineligibility,
     })
@@ -1438,6 +1466,40 @@ fn term_can_match_element_name_static(
         // Follow group references to their referenced model group.
         TermKind::GroupRef(target_id) => {
             term_can_match_element_name_static(terms, *target_id, target_name, visited)
+        }
+    }
+}
+
+/// Collects descendant element `QName`s in canonical DFS schema order (cycle-guarded) (`P2`).
+fn collect_member_elem_qnames_static(
+    terms: &[CompiledTerm],
+    node_id: NodeId,
+    visited: &mut Vec<NodeId>,
+    out: &mut Vec<QName>,
+) {
+    if visited.contains(&node_id) {
+        return;
+    }
+    visited.push(node_id);
+    let Some(t) = find_term(terms, node_id) else {
+        return;
+    };
+    match &t.kind {
+        TermKind::Element(_) => {
+            out.push(t.name.clone());
+        }
+        TermKind::Sequence(s) => {
+            for &m in &s.members {
+                collect_member_elem_qnames_static(terms, m, visited, out);
+            }
+        }
+        TermKind::Choice(c) => {
+            for &b in &c.branches {
+                collect_member_elem_qnames_static(terms, b, visited, out);
+            }
+        }
+        TermKind::GroupRef(target_id) => {
+            collect_member_elem_qnames_static(terms, *target_id, visited, out);
         }
     }
 }
