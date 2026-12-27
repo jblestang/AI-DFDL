@@ -820,6 +820,21 @@ impl<'a> ParserEngine<'a> {
             )?;
             return Ok(None);
         }
+        // Delegate ordered sequences with `dfdl:floating="yes"` elements to the floating parser (GFD.240 §14.4).
+        if seq.has_floating_members {
+            self.parse_floating_sequence(
+                term,
+                seq,
+                builder,
+                crate::element::UnorderedSeqSepOpts {
+                    sep_opt,
+                    sep_pos,
+                    sep_policy: seq.separator_policy,
+                    outer_delims_len,
+                },
+            )?;
+            return Ok(None);
+        }
         // Attempt the Phase B fused fixed-binary sequence decoder when no separator is present.
         // Fixed-binary sequences have fixed non-zero occurrence counts and never leave trailing empty slots.
         if sep_opt.is_none() && self.try_parse_fixed_binary_sequence(term, builder)? {

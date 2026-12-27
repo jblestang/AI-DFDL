@@ -984,6 +984,7 @@ fn check_term_direct_arena_inner(
         SemanticTermKind::Sequence(seq) => {
             // Only ordered sequences without separators or statement annotations are supported.
             if seq.kind != SequenceKind::Ordered
+                || seq.has_floating_members
                 || !seq.separator.is_none()
                 || term.stmt_flags.has_any()
                 || !framing_and_exprs_ok(schema, term, false, is_unparse)

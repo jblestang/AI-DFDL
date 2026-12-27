@@ -339,6 +339,8 @@ pub struct SequenceMemberPlan {
     /// sequence can match the same visible element QName, preventing greedy over-consumption of
     /// adjacent siblings during unparsing.
     pub sibling_name_cap: Option<usize>,
+    /// `true` when this element member declares `dfdl:floating="yes"` (GFD.240 §14.4).
+    pub is_floating: bool,
 }
 
 /// Scalar representation codec eligible for fused fixed-binary sequence execution (`Phase B`).
@@ -543,6 +545,8 @@ pub struct SequencePlan {
     ///
     /// Empty sequences act purely as statement containers (e.g., `assert` or `setVariable`).
     pub is_empty_statement_sequence: bool,
+    /// `true` when at least one direct element member declares `dfdl:floating="yes"` (GFD.240 §14.4).
+    pub has_floating_members: bool,
     /// Precomputed plan entries aligned 1:1 with `CompiledSequence::members`.
     pub members: Vec<SequenceMemberPlan>,
     /// Optional fused fixed-width binary sequence plan when all members qualify (`Phase B`).

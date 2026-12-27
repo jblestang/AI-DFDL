@@ -303,11 +303,21 @@ pub fn sequence_plan_try_lower_with_budget(
             group_has_sep_slot,
             drop_trailing_infix_sep,
             sibling_name_cap,
+            is_floating: member_term.is_some_and(|mt| {
+                matches!(mt.kind, TermKind::Element(_)) && mt.properties.is_floating()
+            }),
         });
     }
 
+    let has_floating_members = members.iter().any(|m| m.is_floating);
+
     // Attempt Phase B fixed-binary specialization within the remaining schema-wide budget.
-    let (fixed_binary, fixed_binary_ineligibility) =
+    let (fixed_binary, fixed_binary_ineligibility) = if has_floating_members {
+        (
+            None,
+            Some(FixedBinaryIneligibilityReason::UnorderedSequence),
+        )
+    } else {
         match fixed_binary_sequence_try_lower_with_budget(
             terms,
             seq_term,
@@ -322,7 +332,8 @@ pub fn sequence_plan_try_lower_with_budget(
                 (Some(fb), None)
             }
             Err(reason) => (None, Some(reason)),
-        };
+        }
+    };
 
     Ok(SequencePlan {
         kind: props.sequence_kind,
@@ -331,6 +342,7 @@ pub fn sequence_plan_try_lower_with_budget(
         separator_policy: sep_policy,
         initiated_content: props.initiated_content,
         is_empty_statement_sequence: seq.members.is_empty(),
+        has_floating_members,
         members,
         fixed_binary,
         fixed_binary_ineligibility,
@@ -782,15 +794,21 @@ fn collect_member(
         }
         // Choices require runtime branch discrimination and cannot be fused.
         TermKind::Choice(_) => Err(FixedBinaryIneligibilityReason::UnsupportedMemberKind),
-        // Leaf element: validate contract, classify scalar codec, and advance cumulative bits.
-        TermKind::Element(elem) => collect_element_step(
-            term,
-            term_calendars.get(term.id.0 as usize).copied().flatten(),
-            elem,
-            env.expected_bit_order,
-            env.step_cap,
-            acc,
-        ),
+        // Leaf element: floating elements cannot be fused into a fixed positional sequence.
+        TermKind::Element(elem) => {
+            if term.properties.is_floating() {
+                Err(FixedBinaryIneligibilityReason::UnorderedSequence)
+            } else {
+                collect_element_step(
+                    term,
+                    term_calendars.get(term.id.0 as usize).copied().flatten(),
+                    elem,
+                    env.expected_bit_order,
+                    env.step_cap,
+                    acc,
+                )
+            }
+        }
     };
     // Pop current node on exit so diamond-shaped GroupRef DAGs can share targets safely.
     let _ = visited.pop();

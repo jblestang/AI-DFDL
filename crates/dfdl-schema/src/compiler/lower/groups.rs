@@ -777,6 +777,12 @@ impl SchemaCompiler<'_> {
                 &seq_scope,
                 has_separator,
             )?;
+            self.validate_floating_sequence_members(
+                seq,
+                schema,
+                parent_props,
+                &resolved_global_format,
+            )?;
         } else {
             // Unordered sequences warn when `anyEmpty` suppression is paired
             // with a separator; pass that flag directly to the validator.
@@ -1046,6 +1052,21 @@ impl SchemaCompiler<'_> {
                     "Schema Definition Error: Members of an unordered sequence must be an element declaration or element reference",
                 ));
             };
+            // GFD.240 §14.4 forbids `dfdl:floating="yes"` inside an unordered sequence.
+            let floating_val = self.resolve_member_inheritable_prop(
+                elem,
+                schema,
+                parent_props,
+                resolved_global_format,
+                "floating",
+                "no",
+            )?;
+            if floating_val == "yes" {
+                return Err(DFDLError::sde_static(
+                    dfdl_core::SdeKind::InvalidPropertyValue,
+                    "Schema Definition Error: dfdl:floating='yes' is not permitted in an unordered sequence",
+                ));
+            }
             // Every optional or repeatable member must use `occursCountKind="parsed"`
             // so the parser can speculatively match members in any order.
             let is_optional_or_array = elem.min_occurs != 1 || elem.max_occurs != Some(1);
@@ -1197,6 +1218,25 @@ impl SchemaCompiler<'_> {
         )?;
         for w in choice_warnings {
             builder.add_warning(w);
+        }
+        // Reject `dfdl:floating="yes"` on direct element branches of a choice (GFD.240 §14.4).
+        for branch in &choice.options {
+            if let XsdTerm::Element(elem) = branch {
+                let floating_val = self.resolve_member_inheritable_prop(
+                    elem,
+                    schema,
+                    parent_props,
+                    &resolved_global_format,
+                    "floating",
+                    "no",
+                )?;
+                if floating_val == "yes" {
+                    return Err(DFDLError::sde_static(
+                        dfdl_core::SdeKind::InvalidPropertyValue,
+                        "Schema Definition Error: dfdl:floating='yes' is not permitted in a choice group",
+                    ));
+                }
+            }
         }
         // `choiceLengthKind="explicit"` requires an explicit `choiceLength`.
         if resolved_props.choice_length_kind == dfdl_sir::types::LengthKind::Explicit
@@ -1834,6 +1874,98 @@ impl SchemaCompiler<'_> {
     /// - [DFDL 1.0 §8.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570095)
     /// - [DFDL 1.0 §8.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570100)
     /// - [DFDL 1.0 §16.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570199)
+    ///
+    /// Validates GFD.240 §14.4 constraints for ordered sequences containing `dfdl:floating="yes"` elements.
+    ///
+    /// Enforces:
+    /// 1. When any direct element member resolves to `dfdl:floating="yes"`, no direct member may
+    ///    be a nested model group (`Sequence`, `Choice`, or `GroupRef`).
+    /// 2. Any optional or array floating element (`minOccurs != 1 || maxOccurs != Some(1)`) must
+    ///    resolve to `dfdl:occursCountKind="parsed"`.
+    /// 3. No two floating elements in the same sequence may share `(namespace, local_name)`.
+    fn validate_floating_sequence_members(
+        &self,
+        seq: &XsdSequence,
+        schema: &XsdSchema,
+        parent_props: &PropertyStore,
+        resolved_global_format: &PropertyStore,
+    ) -> DFDLResult<()> {
+        let mut has_floating = false;
+        let mut floating_flags: Vec<bool> = Vec::with_capacity(seq.members.len());
+        for member in &seq.members {
+            let is_fl = match member {
+                XsdTerm::Element(elem) => {
+                    // Defer unresolved `dfdl:ref` errors to `lower_element_to_ir`, which attaches
+                    // element context to the canonical `UnresolvedComponent` SDE.
+                    self.resolve_member_inheritable_prop(
+                        elem,
+                        schema,
+                        parent_props,
+                        resolved_global_format,
+                        "floating",
+                        "no",
+                    )
+                    .is_ok_and(|v| v == "yes")
+                }
+                _ => false,
+            };
+            if is_fl {
+                has_floating = true;
+            }
+            floating_flags.push(is_fl);
+        }
+        if !has_floating {
+            return Ok(());
+        }
+        let mut seen_floating: Vec<(Option<&str>, &str)> = Vec::new();
+        let mut seen_non_floating: Vec<(Option<&str>, &str)> = Vec::new();
+        for (member, is_fl) in seq.members.iter().zip(floating_flags.iter().copied()) {
+            let XsdTerm::Element(elem) = member else {
+                return Err(DFDLError::sde_static(
+                    dfdl_core::SdeKind::InvalidPropertyValue,
+                    "Schema Definition Error: An ordered sequence containing dfdl:floating='yes' elements must not contain model group children",
+                ));
+            };
+            let key = (
+                elem.name.namespace.as_deref(),
+                elem.name.local_name.as_str(),
+            );
+            if !is_fl {
+                if seen_floating.contains(&key) {
+                    return Err(DFDLError::sde_static(
+                        dfdl_core::SdeKind::IncompatiblePropertyForType,
+                        "Schema Definition Error: A floating element cannot share the same name and namespace as another element in the same sequence",
+                    ));
+                }
+                seen_non_floating.push(key);
+                continue;
+            }
+            let is_opt_or_array = elem.min_occurs != 1 || elem.max_occurs != Some(1);
+            if is_opt_or_array {
+                let ock = self.resolve_member_occurs_count_kind(
+                    elem,
+                    schema,
+                    parent_props,
+                    resolved_global_format,
+                )?;
+                if ock != "parsed" {
+                    return Err(DFDLError::sde_static(
+                        dfdl_core::SdeKind::General,
+                        "Schema Definition Error: Optional or array floating elements must have dfdl:occursCountKind='parsed'",
+                    ));
+                }
+            }
+            if seen_floating.contains(&key) || seen_non_floating.contains(&key) {
+                return Err(DFDLError::sde_static(
+                    dfdl_core::SdeKind::IncompatiblePropertyForType,
+                    "Schema Definition Error: Two or more floating elements in a sequence cannot have the same name and namespace",
+                ));
+            }
+            seen_floating.push(key);
+        }
+        Ok(())
+    }
+
     fn resolve_member_occurs_count_kind(
         &self,
         elem: &XsdElement,
@@ -1841,14 +1973,35 @@ impl SchemaCompiler<'_> {
         parent_props: &PropertyStore,
         resolved_global_format: &PropertyStore,
     ) -> DFDLResult<String> {
+        self.resolve_member_inheritable_prop(
+            elem,
+            schema,
+            parent_props,
+            resolved_global_format,
+            "occursCountKind",
+            "implicit",
+        )
+    }
+
+    /// Resolves an inheritable element property across local, `dfdl:ref`, referenced global
+    /// element, document default format, and root global format scopes.
+    fn resolve_member_inheritable_prop(
+        &self,
+        elem: &XsdElement,
+        schema: &XsdSchema,
+        parent_props: &PropertyStore,
+        resolved_global_format: &PropertyStore,
+        prop_name: &str,
+        default_val: &str,
+    ) -> DFDLResult<String> {
         // Tier 1: local property on `elem` or its `dfdl:ref` format.
-        if let Some(val) = elem.properties.get_property("occursCountKind") {
+        if let Some(val) = elem.properties.get_property(prop_name) {
             return Ok(String::from(val));
         }
         if elem.properties.get_property("ref").is_some() {
             let mut elem_props = elem.properties.clone();
             self.resolve_ref_formats(&mut elem_props, &schema.defined_formats)?;
-            if let Some(val) = elem_props.get_property("occursCountKind") {
+            if let Some(val) = elem_props.get_property(prop_name) {
                 return Ok(String::from(val));
             }
         }
@@ -1858,14 +2011,14 @@ impl SchemaCompiler<'_> {
                 g.name.local_name == elem.name.local_name && g.name.namespace == elem.name.namespace
             }) {
                 // Direct property on the referenced global element.
-                if let Some(val) = target_global.properties.get_property("occursCountKind") {
+                if let Some(val) = target_global.properties.get_property(prop_name) {
                     return Ok(String::from(val));
                 }
                 // `dfdl:ref` format attached to the global element.
                 if target_global.properties.get_property("ref").is_some() {
                     let mut tg_props = target_global.properties.clone();
                     self.resolve_ref_formats(&mut tg_props, &schema.defined_formats)?;
-                    if let Some(val) = tg_props.get_property("occursCountKind") {
+                    if let Some(val) = tg_props.get_property(prop_name) {
                         return Ok(String::from(val));
                     }
                 }
@@ -1874,14 +2027,14 @@ impl SchemaCompiler<'_> {
                 if let Some(doc_fmt) =
                     schema.doc_format_for(&target_global.properties, &PropertyStore::new())
                 {
-                    if let Some(val) = doc_fmt.get_property("occursCountKind") {
+                    if let Some(val) = doc_fmt.get_property(prop_name) {
                         return Ok(String::from(val));
                     }
                     // Also resolve `dfdl:ref` chained on the target document's `<dfdl:format>`.
                     if doc_fmt.get_property("ref").is_some() {
                         let mut resolved_doc = doc_fmt.clone();
                         self.resolve_ref_formats(&mut resolved_doc, &schema.defined_formats)?;
-                        if let Some(val) = resolved_doc.get_property("occursCountKind") {
+                        if let Some(val) = resolved_doc.get_property(prop_name) {
                             return Ok(String::from(val));
                         }
                     }
@@ -1890,19 +2043,19 @@ impl SchemaCompiler<'_> {
         }
         // Tier 3: enclosing document default `<dfdl:format>` for `elem`.
         if let Some(doc_fmt) = schema.doc_format_for(&elem.properties, parent_props) {
-            if let Some(val) = doc_fmt.get_property("occursCountKind") {
+            if let Some(val) = doc_fmt.get_property(prop_name) {
                 return Ok(String::from(val));
             }
             // Resolve `dfdl:ref` on the caller document's `<dfdl:format>` as well.
             if doc_fmt.get_property("ref").is_some() {
                 let mut resolved_doc = doc_fmt.clone();
                 self.resolve_ref_formats(&mut resolved_doc, &schema.defined_formats)?;
-                if let Some(val) = resolved_doc.get_property("occursCountKind") {
+                if let Some(val) = resolved_doc.get_property(prop_name) {
                     return Ok(String::from(val));
                 }
             }
         }
-        // Tier 4 & 5: root global format (only if in root doc) or `"implicit"`.
+        // Tier 4 & 5: root global format (only if in root doc) or caller-supplied default.
         let elem_doc_key = elem.properties.doc_key_or_inherited(Some(parent_props));
         let is_root_doc = match (elem_doc_key, schema.root_doc_key.as_deref()) {
             (Some(k), Some(rk)) => k == rk,
@@ -1911,10 +2064,10 @@ impl SchemaCompiler<'_> {
         // Non-root schema documents cannot fall back to root `global_format`.
         Ok(String::from(if is_root_doc {
             resolved_global_format
-                .get_property("occursCountKind")
-                .unwrap_or("implicit")
+                .get_property(prop_name)
+                .unwrap_or(default_val)
         } else {
-            "implicit"
+            default_val
         }))
     }
 }

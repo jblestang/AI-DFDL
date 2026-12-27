@@ -426,6 +426,7 @@ impl PropertyStore {
             length_pattern_regex: l.length_pattern_regex,
             output_new_line_prop: f.output_new_line_prop,
             is_blob: ext.is_blob,
+            is_floating: g.floating,
             set_variable_lines,
             new_variable_instance_lines,
             use_nil_for_default: n.use_nil_for_default,

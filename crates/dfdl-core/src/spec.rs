@@ -171,6 +171,35 @@ impl FeatureProfile {
             enable_defaults_and_nils: true,
         }
     }
+
+    /// Constructs the full DFDL 1.0 conformance feature profile (`Full` conformance level).
+    ///
+    /// Enables all DFDL 1.0 optional features supported by the engine (excluding `dfdl:textBidi="yes"`,
+    /// which was removed/reserved in GFD.240, and proprietary `dfdlx:*` extensions).
+    ///
+    /// # Normative References
+    ///
+    /// - [DFDL 1.0 §22](https://daffodil.apache.org/docs/dfdl/#_Toc62570232)
+    /// - [DFDL 1.0 §23](https://daffodil.apache.org/docs/dfdl/#_Toc62570233)
+    ///
+    /// # Examples
+    /// ```rust
+    /// use dfdl_core::spec::{FeatureProfile, ConformanceLevel};
+    /// let profile = FeatureProfile::full();
+    /// assert_eq!(profile.level, ConformanceLevel::Full);
+    /// assert!(profile.enable_binary_floats);
+    /// ```
+    #[inline]
+    #[must_use]
+    pub const fn full() -> Self {
+        Self {
+            level: ConformanceLevel::Full,
+            enable_binary_floats: true,
+            enable_regex: true,
+            enable_expressions: true,
+            enable_defaults_and_nils: true,
+        }
+    }
 }
 
 /// Unit tests verifying pinned DFDL specification baseline constants and default feature profiles.
@@ -197,6 +226,18 @@ mod tests {
         let profile = FeatureProfile::extended();
         // Assert: conformance level and all capability flags match Extended defaults.
         assert_eq!(profile.level, ConformanceLevel::Extended);
+        assert!(profile.enable_binary_floats);
+        assert!(profile.enable_regex);
+        assert!(profile.enable_expressions);
+        assert!(profile.enable_defaults_and_nils);
+    }
+
+    /// Verifies that `FeatureProfile::full()` returns `ConformanceLevel::Full`
+    /// with all optional capability toggles enabled.
+    #[test]
+    fn test_feature_profile_full() {
+        let profile = FeatureProfile::full();
+        assert_eq!(profile.level, ConformanceLevel::Full);
         assert!(profile.enable_binary_floats);
         assert!(profile.enable_regex);
         assert!(profile.enable_expressions);

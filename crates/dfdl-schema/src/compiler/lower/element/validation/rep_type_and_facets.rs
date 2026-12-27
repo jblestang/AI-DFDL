@@ -1207,25 +1207,9 @@ fn validate_prefixed_and_implicit_lengths(
     clean_type_name: &str,
 ) -> DFDLResult<()> {
     let &super::super::ResolvedValidationArgs { compiled_type, .. } = args;
-    // Reject complex types configured with `lengthKind="prefixed"`, `lengthUnits="characters"`,
-    // and a variable-width encoding, because unparsing cannot pre-measure character byte length
-    // before writing the prefix length field.
-    // Fixed-width encodings on complex prefixed character elements remain supported because
-    // character count maps deterministically to byte length via constant bytes-per-char.
-    if matches!(compiled_type, CompiledType::Complex(_))
-        && resolved_props.length_kind == dfdl_sir::types::LengthKind::Prefixed
-        && resolved_props.length_units == dfdl_sir::types::LengthUnits::Characters
-        && dfdl_core::encoding::is_variable_width_encoding(resolved_props.encoding)
-    {
-        let msg = alloc::format!(
-                "Schema Definition Error: Unparsing dfdl:lengthKind='prefixed' with dfdl:lengthUnits='characters' and a variable-width encoding ({}) is not supported for complex types",
-                resolved_props.encoding
-            );
-        return Err(DFDLError::sde(
-            dfdl_core::SdeKind::InvalidPropertyValue,
-            &msg,
-        ));
-    }
+    // Complex types with `lengthKind="prefixed"`, `lengthUnits="characters"`, and variable-width
+    // encodings (UTF-8, UTF-16 variable) are supported via scratch-buffer character counting
+    // during unparsing and streaming character scanning during parsing (GFD.240 §12.3.4).
 
     // DFDL §12.3: binary simple elements (excluding `xs:hexBinary`) cannot use
     // `lengthUnits="characters"` when `lengthKind` is `explicit` or `prefixed`, because

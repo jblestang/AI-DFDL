@@ -84,6 +84,8 @@ pub(super) struct GroupProps {
     ///
     /// Hidden terms are parsed and unparsed normally on the bitstream but excluded from the infoset.
     pub is_hidden: bool,
+    /// Whether `dfdl:floating="yes"` applies to this element (GFD.240 §14.4).
+    pub floating: bool,
     // §15 Choice Groups
     /// Length calculation mode for a `<xs:choice>` (`implicit` or `explicit`).
     ///
@@ -156,16 +158,11 @@ pub(super) fn resolve_groups(
     store: &PropertyStore,
     parent: Option<&PropertyStore>,
 ) -> DFDLResult<GroupProps> {
-    // Reject floating elements early: DFDL §14.3 `floating="yes"` is not implemented in this engine.
-    let floating = store.resolve_property(parent, "floating", "no");
-    match floating {
-        "no" => {}
-        "yes" => {
-            return Err(DFDLError::sde_static(
-                dfdl_types::SdeKind::InvalidPropertyValue,
-                "Schema Definition Error: floating='yes' is not supported",
-            ));
-        }
+    // Resolve DFDL §14.4 `dfdl:floating` (`"yes"` or `"no"`).
+    let floating_str = store.resolve_property(parent, "floating", "no");
+    let floating = match floating_str {
+        "no" => false,
+        "yes" => true,
         other => {
             let msg = alloc::format!(
                 "Schema Definition Error: Invalid floating property: {}",
@@ -176,7 +173,7 @@ pub(super) fn resolve_groups(
                 &msg,
             ));
         }
-    }
+    };
 
     // `separator` is read locally (not inherited) and parsed losslessly so `""` stays distinct from `None`.
     let separator_raw = store.get_property("separator");
@@ -387,6 +384,7 @@ pub(super) fn resolve_groups(
         initiated_content,
         hidden_group_ref,
         is_hidden,
+        floating,
         choice_length_kind,
         choice_length,
         choice_dispatch_key,

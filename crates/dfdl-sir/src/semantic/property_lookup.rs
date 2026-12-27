@@ -1061,8 +1061,18 @@ impl SemanticSchema {
                 };
                 Ok(yes_no(ic))
             }
-            // Floating element support is fixed to `"no"` (matches `ResolvedProperties::lookup_dfdl_property`).
-            PropertyKey::Floating => Ok(Cow::Borrowed("no")),
+            // DFDL §14.4 `dfdl:floating` derived from enclosing `SequencePlan::members`.
+            PropertyKey::Floating => {
+                let is_fl = self.terms.iter().flatten().any(|t| {
+                    matches!(
+                        &t.kind,
+                        SemanticTermKind::Sequence(seq)
+                            if seq.has_floating_members
+                                && seq.members.iter().any(|m| m.member_id == term.id && m.is_floating)
+                    )
+                });
+                Ok(yes_no(is_fl))
+            }
             // Choice length mode (`implicit` vs `explicit`, DFDL §15.1); choices own it, others use `pi`.
             PropertyKey::ChoiceLengthKind => {
                 // Read canonical `ChoicePlan::choice_length_kind` on choices; inherit from `pi` elsewhere.

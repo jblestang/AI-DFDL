@@ -507,8 +507,8 @@ impl<'a> UnparserEngine<'a> {
             .map(dfdl_core::expr::variables::VariableMap::checkpoint);
         let raw_stop_snap = self.raw_stop_bytes_override.take();
 
-        // Bound convergence iterations to prevent infinite oscillation on pathological schemas.
-        const MAX_PASSES: usize = 4;
+        // Bound convergence iterations to accommodate up to depth-8 nested prefix chains.
+        const MAX_PASSES: usize = 10;
         for pass in 0..MAX_PASSES {
             // Initialize a scratch `BitWriter` at the current estimated payload bit offset and bitOrder.
             let sink = VecByteSink::new();

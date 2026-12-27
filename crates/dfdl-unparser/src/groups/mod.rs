@@ -121,7 +121,7 @@ fn term_is_empty_statement_sequence(
 ///
 /// - [DFDL 1.0 §17](https://daffodil.apache.org/docs/dfdl/#_Toc62570212) (Unparser Evaluation Order)
 /// - [DFDL 1.0 §18.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570228) (Suspensions and Forward References)
-fn is_suspendable_ovc_error(err: &DFDLError) -> bool {
+pub(super) fn is_suspendable_ovc_error(err: &DFDLError) -> bool {
     // Never retry hard implementation-limit failures even if marked retryable.
     err.kind != DFDLErrorKind::ImplementationLimit && err.is_suspension_retryable()
 }

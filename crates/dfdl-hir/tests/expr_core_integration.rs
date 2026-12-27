@@ -1512,10 +1512,10 @@ fn test_p2_strict_property_resolution_and_alignment_implicit() {
         ("documentFinalTerminatorCanBeMissing", "always"),
         // `truncateSpecifiedLengthString` requires `"yes"` or `"no"`.
         ("truncateSpecifiedLengthString", "maybe"),
-        // `textBidi` requires `"yes"` or `"no"` (not `"rtl"`), and `"maybe"` is invalid on booleans.
+        // `textBidi` requires `"yes"` or `"no"` (not `"rtl"`), `"yes"` is reserved/rejected,
+        // and `"maybe"` is invalid on booleans (`floating="yes"` is now supported per GFD.240 §14.4).
         ("textBidi", "rtl"),
         ("textBidi", "yes"),
-        ("floating", "yes"),
         ("floating", "maybe"),
         ("decimalSigned", "maybe"),
     ];
@@ -1532,6 +1532,15 @@ fn test_p2_strict_property_resolution_and_alignment_implicit() {
             v
         );
     }
+
+    // `floating="yes"` is accepted and stored in `ColdExtProperties` (GFD.240 §14.4).
+    let mut fl_ps = PropertyStore::new();
+    let _ = fl_ps.set_property("floating", "yes");
+    let fl_resolved = fl_ps.to_resolved_properties(None);
+    assert!(
+        matches!(fl_resolved, Ok(ref p) if p.is_floating()),
+        "floating='yes' should resolve with is_floating() == true"
+    );
 
     // Escape scheme validation: invalid escapeKind / generateEscapeBlock and missing delimiters.
     for &(ek, extra_k, extra_v) in &[

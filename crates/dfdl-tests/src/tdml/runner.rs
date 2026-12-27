@@ -1809,6 +1809,51 @@ impl TdmlRunner {
                     );
                 }
             }
+            // Some upstream negative unparser tests expect a Daffodil NYI error for a
+            // feature AI-DFDL implements normatively; verify non-empty output and lossless
+            // round-trip back to the test's declared <tdml:infoset>.
+            if is_upstream_defect(
+                &tc.name,
+                suite.suite_path.as_deref(),
+                UpstreamDefectKind::UpstreamDisabledPositive,
+            ) && !output_bytes.is_empty()
+            {
+                let mut reader = BitReader::new(
+                    SliceByteSource::new(&output_bytes),
+                    if Self::doc_is_lsbf(tc, schema) {
+                        BitOrder::LeastSignificantBitFirst
+                    } else {
+                        BitOrder::MostSignificantBitFirst
+                    },
+                    ByteOrder::BigEndian,
+                );
+                let mut parser = ParserEngine::new(schema, &mut reader);
+                parser.set_validation_mode(val_mode);
+                let mut ext_ok = true;
+                for (var_name, var_val) in ext_bindings {
+                    if parser.set_external_variable(var_name, var_val).is_err() {
+                        ext_ok = false;
+                        break;
+                    }
+                }
+                if ext_ok {
+                    if let Ok(reparsed) = parser.parse_document() {
+                        let public_doc = reparsed.strip_hidden();
+                        if Self::verify_infoset_with_schema(
+                            &public_doc,
+                            infoset_xml,
+                            schema,
+                            tc.root_ns.as_deref(),
+                        ) {
+                            return CaseOutcome::Xfailed;
+                        }
+                    }
+                }
+                return CaseOutcome::Failed(format!(
+                    "Test '{}' upstream-disabled positive unparse did not round-trip to expected infoset",
+                    tc.name
+                ));
+            }
             // Either output_bytes matched doc_bytes or the mismatch string did not match expected_errors.
             CaseOutcome::Failed(format!(
                 "Test '{}' expected unparse error but succeeded. Expected: {:?}",

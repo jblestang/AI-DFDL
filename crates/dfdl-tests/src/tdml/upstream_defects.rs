@@ -1228,6 +1228,71 @@ const UPSTREAM_TDML_DEFECTS: &[UpstreamDefect] = &[
         override_expected_xml: Some("<ivc_26>5.0</ivc_26>"),
         _rationale: "inputValueCalc.tdml:1368 expects literal '<tdml:error>Placeholder</tdml:error>' on root ivc_26, while 400+ official Daffodil TDML tests allow dfdl:inputValueCalc on global root elements (test is disabled in upstream Scala runner)",
     },
+    // GFD.240 §14.4 floating element fixture expects Daffodil NYI error instead of
+    // normative occursCountKind='parsed' SDE.
+    UpstreamDefect {
+        test_name: "floatingYes",
+        suite_suffix: "section00/general/tunables.tdml",
+        kind: UpstreamDefectKind::ExpectedSchemaError,
+        error_substring: "Optional or array floating elements must have dfdl:occursCountKind='parsed'",
+        required_error_kind: Some(DFDLErrorKind::SchemaDefinition),
+        override_expected_xml: None,
+        _rationale: "tunables.tdml:643 sets floating='yes' with maxOccurs='unbounded' and occursCountKind='implicit' expecting Daffodil's NYI \"floating='yes' is not supported\"; AI-DFDL implements GFD.240 §14.4 and emits the normative SDE requiring occursCountKind='parsed'",
+    },
+    // GFD.240 §12.3.4 complex prefixed UTF-8 character length fixture expects Daffodil
+    // NYI SDE while its commented-out expected infoset matches the normative parse result.
+    UpstreamDefect {
+        test_name: "pl_complexContentLengthCharacters_utf8_1",
+        suite_suffix: "section12/lengthKind/PrefixedTests.tdml",
+        kind: UpstreamDefectKind::UpstreamDisabledPositive,
+        error_substring: "",
+        required_error_kind: None,
+        override_expected_xml: Some(r#"<ex:root10 xmlns:ex="http://example.com"><s>ABC</s><e>3</e></ex:root10>"#),
+        _rationale: "PrefixedTests.tdml:2612 expects Daffodil's NYI SDE for complex lengthKind='prefixed' + lengthUnits='characters' + UTF-8; AI-DFDL implements GFD.240 §12.3.4 and matches the commented-out expected infoset <ex:root10 xmlns:ex=\"http://example.com\"><s>ABC</s><e>3</e></ex:root10>",
+    },
+    // GFD.240 §12.3.4 depth-3 nested prefixLengthType fixture has empty input and expects
+    // Daffodil's NYI error instead of EOF Parse Error.
+    UpstreamDefect {
+        test_name: "pl_nest_err",
+        suite_suffix: "section12/lengthKind/PrefixedTests.tdml",
+        kind: UpstreamDefectKind::ExpectedParseError,
+        error_substring: "Insufficient bits in data. Needed 16 bit(s) but found only 0 available",
+        required_error_kind: Some(DFDLErrorKind::Parse),
+        override_expected_xml: None,
+        _rationale: "PrefixedTests.tdml:2140 supplies empty input '' and expects Daffodil's NYI \"Nested dfdl:lengthKind=\\\"prefixed\\\" not supported\" (comment notes excessive-nesting SDE is deferred until nested suspensions exist); AI-DFDL supports bounded nesting up to depth 8 and returns EOF Parse Error on ''",
+    },
+    // GFD.240 §12.3.4 nested prefixed unparser tests expect Daffodil NYI error;
+    // their stub `<tdml:document>` fixtures omit the nested prefix bytes. AI-DFDL
+    // emits the normatively framed bytes and losslessly round-trips to the infoset.
+    UpstreamDefect {
+        test_name: "test_prefix_alignment_3",
+        suite_suffix: "section12/aligned_data/Aligned_Data.tdml",
+        kind: UpstreamDefectKind::UpstreamDisabledPositive,
+        error_substring: "",
+        required_error_kind: None,
+        override_expected_xml: None,
+        _rationale: "Aligned_Data.tdml:4464 expects Daffodil's NYI \"Nested prefixed not supported\" error; stub document 'cc16aabb' omits the 2-byte prefixType_bits inner prefix. AI-DFDL emits 'cc2 16aabb' (80 bits) and round-trips losslessly",
+    },
+    UpstreamDefect {
+        test_name: "test_prefix_alignment_4",
+        suite_suffix: "section12/aligned_data/Aligned_Data.tdml",
+        kind: UpstreamDefectKind::UpstreamDisabledPositive,
+        error_substring: "",
+        required_error_kind: None,
+        override_expected_xml: None,
+        _rationale: "Aligned_Data.tdml:4486 expects Daffodil's NYI \"Nested prefixed not supported\" error; stub document 'FOO:' + 0x040000FFFF omits the 4-byte outerPrefixType (0x00000004). AI-DFDL emits 'FOO:' + 0x04000000040000FFFF (104 bits) and round-trips losslessly",
+    },
+    // GFD.240 §12.3.3 complex explicit UTF-8 character length unparser test expects
+    // Daffodil NYI RSDE; AI-DFDL unparses and round-trips losslessly.
+    UpstreamDefect {
+        test_name: "variableWidthComplexType",
+        suite_suffix: "section00/general/testUnparserGeneral.tdml",
+        kind: UpstreamDefectKind::UpstreamDisabledPositive,
+        error_substring: "",
+        required_error_kind: None,
+        override_expected_xml: None,
+        _rationale: "testUnparserGeneral.tdml:250 expects Daffodil's NYI RSDE for complex explicit UTF-8 lengthUnits='characters'; AI-DFDL implements GFD.240 §12.3.3 scratch-buffer character counting and round-trips the infoset losslessly",
+    },
 ];
 
 /// Returns `true` when `suite_path` ends with `entry_suffix` (normalizing `\` to `/`).

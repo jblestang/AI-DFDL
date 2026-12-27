@@ -21,7 +21,7 @@ For memory-constrained embedded targets, cap message sizes at ingestion, reuse `
 
 ## 2. Known Execution-Model Limitations
 
-- **Root `<xs:choice>` forward-reference `outputValueCalc` suspensions:** Unparser suspensions are scoped to enclosing ordered and unordered sequences (`dfdl-unparser/src/suspensions.rs`). A root complex element whose direct model group is `<xs:choice>` cannot suspend forward-referencing `outputValueCalc` expressions across branches.
+- **Root `<xs:choice>` forward-reference `outputValueCalc` suspensions (GFD.240 §20):** Supported via a bounded fixed-point replay loop (`MAX_CHOICE_SUSPENSION_PASSES = 4`, gated by `max_suspension_replays`) inside `dfdl-unparser/src/groups/choice.rs` (`unparse_choice_with_suspensions`). Non-convergent or truly undefined forward references return a non-retryable `Unparse` deadlock error.
 - **38-digit `xs:decimal` expression arithmetic (GFD.240 §24):** Expression arithmetic operates up to 38 decimal digits. Division (`idiv`) exceeding 38 digits fails explicitly with `ArithmeticOverflow` rather than silently falling back to lossy `f64` (division by zero returns `IntegerDivByZero`).
 - **Calendar two-digit year window (`calendarCenturyStart`, GFD.240 §13.11):** Uses a configurable `reference_year` (`ParserEngine::set_reference_year` / `with_reference_year` / `parse_into_arena_with_reference_year`). When unset, reads the current system UTC year under `std`, and falls back to `DEFAULT_REFERENCE_YEAR = 2026` under `#![no_std]` (or if the system clock precedes the Unix epoch) (`AUD-M11`).
 - **Non-portable JVM extensions:** JVM `ServiceLoader` layers (`JavaSpiLayer`) and custom Java validators (`CustomSpiValidator`) are intentionally unsupported in Rust.
@@ -59,6 +59,7 @@ All runtime limits are enforced inclusively (`value <= limit` allowed; `limit + 
 | Pattern assertion lookahead | `MAX_PEEK = 65_536` chars (`ImplementationLimit` raised when match hits truncation boundary) | `crates/dfdl-parser/src/element/checks/asserts.rs` |
 | `dfdl:lengthPattern` lookahead | `1 MiB` buffer window (`ImplementationLimit` raised on truncated full-buffer match) | `crates/dfdl-parser/src/element/checks/length.rs` |
 | `stringAsXml` embedded XML validation | `max_depth = limits.max_nesting_depth`, DTD/XXE prohibited, duplicate attrs & prefix matching via `dfdl-xml` (`ImplementationLimit(LimitKind::XmlLimit)` on depth/size caps, `AUD-B03`) | `crates/dfdl-xml/src/reader.rs`, `crates/dfdl-parser/src/element/checks/xml_validate.rs` |
+| Nested `dfdl:lengthKind="prefixed"` chains | `MAX_PREFIX_LENGTH_NESTING_DEPTH = 8` plus cycle detection (`CircularReference` SDE); `MAX_PASSES = 10` unparser convergence cap | `crates/dfdl-schema/src/compiler/lower/element/type_resolution.rs`, `crates/dfdl-unparser/src/framing/prefix/loop_exec.rs` |
 | `dfdl-schema` compile-time graph caps | `MAX_COMPILE_SCHEMA_TERMS = 100_000`, `MAX_COMPILE_GRAPH_DEPTH = 256`, `MAX_COMPILE_FIXED_POINT_ITERS = 1_024`, `MAX_COMPILE_PROPERTY_BINDINGS = 16_384` | `crates/dfdl-types/src/limits.rs` |
 | `dfdl-jit` host record buffer | `MAX_JIT_RECORD_BYTES = 16 MiB`, `JitRecordLayout::validate()` fail-closed gate | `crates/dfdl-jit/src/layout.rs` |
 

@@ -1300,7 +1300,7 @@ impl SchemaCompiler<'_> {
     ///   terminate immediately with a `SchemaDefinition` error.
     /// - `visited` inside the `simpleType` loop tracks `(namespace, local_name)` across
     ///   `<xs:restriction>` hops so cyclic type derivations never loop infinitely.
-    /// - `depth` enforces at most one nested `lengthKind="prefixed"` indirection (`depth < 1`).
+    /// - `depth` enforces at most `MAX_PREFIX_LENGTH_NESTING_DEPTH` nested `lengthKind="prefixed"` hops.
     ///
     /// # Normative References
     ///
@@ -1694,10 +1694,12 @@ impl SchemaCompiler<'_> {
                     );
                     return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidRegex, &msg));
                 }
-                // At most one level of prefixed prefix-length nesting (`depth == 0`) is supported.
-                if len_kind == "prefixed" && depth >= 1 {
+                // Bounded nested `lengthKind="prefixed"` indirections (GFD.240 §12.3.4).
+                const MAX_PREFIX_LENGTH_NESTING_DEPTH: usize = 8;
+                if len_kind == "prefixed" && depth >= MAX_PREFIX_LENGTH_NESTING_DEPTH {
                     let msg = alloc::format!(
-                        "Schema Definition Error: Nested dfdl:lengthKind=\"prefixed\" is not supported for prefixLengthType '{}'",
+                        "Schema Definition Error: Nested dfdl:lengthKind=\"prefixed\" exceeds maximum nesting depth {} for prefixLengthType '{}'",
+                        MAX_PREFIX_LENGTH_NESTING_DEPTH,
                         plt
                     );
                     return Err(DFDLError::sde(

@@ -277,6 +277,9 @@ pub struct ColdExtProperties {
     pub output_new_line_prop: Option<DfdlProp<String>>,
     /// Whether this element models an out-of-band binary blob (`dfdlx:objectKind="bytes"`).
     pub is_blob: bool,
+    /// DFDL §14.4 `dfdl:floating`: whether this element may appear out of order within its
+    /// enclosing ordered sequence.
+    pub is_floating: bool,
     /// Optional 1-based XML source line numbers aligned by index with `ResolvedProperties::set_variables_compiled`.
     pub set_variable_lines: Vec<Option<usize>>,
     /// Optional 1-based XML source line numbers aligned by index with `ResolvedProperties::new_variable_instances_compiled`.
@@ -1973,6 +1976,13 @@ impl ResolvedProperties {
     #[must_use]
     pub fn is_blob(&self) -> bool {
         self.ext.as_deref().is_some_and(|e| e.is_blob)
+    }
+
+    /// Returns `true` when `dfdl:floating="yes"` is set on this element (GFD.240 §14.4).
+    #[inline]
+    #[must_use]
+    pub fn is_floating(&self) -> bool {
+        self.ext.as_deref().is_some_and(|e| e.is_floating)
     }
 
     /// Formats an element `QName` using its explicit prefix or a matching prefix from `in_scope_namespaces`.

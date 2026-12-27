@@ -790,10 +790,11 @@ impl<'a> UnparserEngine<'a> {
 
     /// Emits a nested `prefixLengthType` header when `desc.nested` is `Some`.
     ///
-    /// Rejects unsupported bit-unit or binary-over-binary nested configurations, formats any outer
-    /// text prefix (checking character representability under `encodingErrorPolicy="error"`),
-    /// computes the outer prefix's own length in `desc.length_units`, and recursively calls
-    /// `write_prefix_length_desc` for `nested_desc`.
+    /// Supports both text and binary outer prefixes (including binary-in-binary and
+    /// `lengthUnits="bits"` nesting, bounded at compile time to depth 8 with cycle detection).
+    /// Formats any outer text prefix (checking character representability under
+    /// `encodingErrorPolicy="error"`), computes the outer prefix's own length in
+    /// `desc.length_units`, and recursively calls `write_prefix_length_desc` for `nested_desc`.
     ///
     /// # Arguments
     /// - `raw_val`: Resolved outer prefix integer value.
@@ -807,15 +808,9 @@ impl<'a> UnparserEngine<'a> {
     /// writes that exact string without reformatting), or `Ok(None)` when binary or non-nested.
     ///
     /// # Errors
-    /// Returns `Unparse` for unsupported nested combinations or unmappable characters, or
+    /// Returns `Unparse` for unmappable characters under `encodingErrorPolicy="error"`, or
     /// `SchemaDefinition` when binary outer prefixes specify `lengthUnits="characters"` or
     /// non-byte-aligned `lengthUnits="bytes"`.
-    ///
-    /// # Edge Cases
-    /// - Nested binary-in-binary (`!is_text && !nested_desc.is_text()`) and any `LengthUnits::Bits`
-    ///   configuration on outer, nested, or parent term are rejected with an `Unparse` error.
-    /// - Binary outer prefixes with `LengthUnits::Characters` or non-byte-aligned `LengthUnits::Bytes`
-    ///   fail with `SchemaDefinition`.
     ///
     /// # Normative References
     /// - [DFDL 1.0 §12.3.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570154) — Nested prefix length types
@@ -830,18 +825,6 @@ impl<'a> UnparserEngine<'a> {
         let is_text = desc.is_text();
         let mut nested_text: Option<String> = None;
         if let Some(ref nested_desc) = desc.nested {
-            // Nested binary-in-binary and any `lengthUnits="bits"` nesting are unsupported.
-            if (!is_text && !nested_desc.is_text())
-                || desc.length_units == dfdl_sir::types::LengthUnits::Bits
-                || nested_desc.length_units == dfdl_sir::types::LengthUnits::Bits
-                || term.framing.length_units == dfdl_sir::types::LengthUnits::Bits
-            {
-                let msg = alloc::format!(
-                    "Unparse Error: Nested dfdl:lengthKind='prefixed' is not supported (prefixLengthType '{}')",
-                    desc.name
-                );
-                return Err(DFDLError::unparse(dfdl_core::UnparseKind::General, &msg));
-            }
             if is_text {
                 let prefix_text = Self::format_prefix_text(raw_val, desc, self.schema, term);
                 // Check representability of the formatted outer prefix text before emitting the nested header.

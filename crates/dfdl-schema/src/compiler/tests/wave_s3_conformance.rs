@@ -368,20 +368,26 @@ fn test_wave_s3_p0_24_prefix_length_validation() {
         "P0-24 missing prefixLengthType",
     );
 
-    // Nested prefixed chain root(prefixed) -> p1(prefixed) -> p2(prefixed) -> p3(explicit)
-    // exceeds the single-level prefix nesting allowance (DFDL §12.3.4) and must raise SDE:
-    // both `root` and `p1` attempt to size themselves via a further `prefixed` simpleType.
+    // Nested prefixed chain exceeding MAX_PREFIX_LENGTH_NESTING_DEPTH = 8 (DFDL §12.3.4)
+    // must raise SDE; depth-2 chains are now allowed under Level 3 conformance.
+    let mut deep_plts = alloc::string::String::from(
+        r#"<xs:simpleType name="p0" dfdl:lengthKind="explicit" dfdl:length="1"><xs:restriction base="xs:int"/></xs:simpleType>"#,
+    );
+    for i in 1..=9 {
+        deep_plts.push_str(&alloc::format!(
+            r#"<xs:simpleType name="p{i}" dfdl:lengthKind="prefixed" dfdl:prefixLengthType="tns:p{}"><xs:restriction base="xs:int"/></xs:simpleType>"#,
+            i - 1
+        ));
+    }
     assert_sde(
         &alloc::format!(
             r#"<xs:schema {HDR} targetNamespace="urn:p" xmlns:tns="urn:p">{FMT}
-            <xs:simpleType name="p3" dfdl:lengthKind="explicit" dfdl:length="1"><xs:restriction base="xs:int"/></xs:simpleType>
-            <xs:simpleType name="p2" dfdl:lengthKind="prefixed" dfdl:prefixLengthType="tns:p3"><xs:restriction base="xs:int"/></xs:simpleType>
-            <xs:simpleType name="p1" dfdl:lengthKind="prefixed" dfdl:prefixLengthType="tns:p2"><xs:restriction base="xs:int"/></xs:simpleType>
-            <xs:element name="root" type="xs:string" dfdl:lengthKind="prefixed" dfdl:prefixLengthType="tns:p1"/>
+            {deep_plts}
+            <xs:element name="root" type="xs:string" dfdl:lengthKind="prefixed" dfdl:prefixLengthType="tns:p9"/>
             </xs:schema>"#
         ),
-        "Nested",
-        "P0-24 2-level nested prefixLengthType",
+        "exceeds maximum nesting depth 8",
+        "P0-24 depth > 8 nested prefixLengthType",
     );
 
     // One level of prefix nesting (root -> p1(prefixed) -> p2(explicit)) is valid because

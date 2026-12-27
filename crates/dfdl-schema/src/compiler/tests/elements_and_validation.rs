@@ -1668,8 +1668,9 @@ fn test_binary_representation_with_characters_length_units_rejected() {
 /// - [DFDL 1.0 §12.3.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570154)
 #[test]
 fn test_nested_prefixed_depth_validation() {
-    // Arrange: chain `root -> nest1 -> nest2 -> nest3` where both `nest1` and `nest2` are prefixed.
-    let xml = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/" xmlns:ex="http://example.com" targetNamespace="http://example.com">
+    // Arrange: depth-2 chain `root -> nest1 -> nest2 -> nest3` is allowed under Level 3
+    // (bounded at MAX_PREFIX_LENGTH_NESTING_DEPTH = 8).
+    let xml_ok = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/" xmlns:ex="http://example.com" targetNamespace="http://example.com">
         <dfdl:format byteOrder="bigEndian" alignment="1" representation="text" lengthUnits="bytes" encoding="utf-8"/>
         <xs:simpleType name="nest3" dfdl:lengthKind="explicit" dfdl:length="2">
             <xs:restriction base="xs:integer"/>
@@ -1682,16 +1683,39 @@ fn test_nested_prefixed_depth_validation() {
         </xs:simpleType>
         <xs:element name="root" type="xs:string" dfdl:lengthKind="prefixed" dfdl:prefixLengthType="ex:nest1"/>
     </xs:schema>"#;
-    // Act: compile schema with multi-level prefixed length chain.
-    let res = SchemaCompiler::compat().compile_str(xml);
-    // Assert: compiler rejects nested prefixed length kinds.
-    assert!(res.is_err());
-    let err = res.unwrap_err();
     assert!(
-        alloc::format!("{:?}", err).contains("Nested dfdl:lengthKind")
-            && alloc::format!("{:?}", err).contains("not supported"),
-        "Unexpected error: {:?}",
-        err
+        SchemaCompiler::compat().compile_str(xml_ok).is_ok(),
+        "depth-2 nested prefixed chain should compile under MAX_PREFIX_LENGTH_NESTING_DEPTH=8"
+    );
+
+    // Arrange: chain exceeding MAX_PREFIX_LENGTH_NESTING_DEPTH = 8 must raise SDE.
+    let mut types = alloc::string::String::from(
+        r#"<xs:simpleType name="n0" dfdl:lengthKind="explicit" dfdl:length="2"><xs:restriction base="xs:integer"/></xs:simpleType>"#,
+    );
+    for i in 1..=9 {
+        types.push_str(&alloc::format!(
+            r#"<xs:simpleType name="n{i}" dfdl:lengthKind="prefixed" dfdl:prefixLengthType="ex:n{}"><xs:restriction base="xs:integer"/></xs:simpleType>"#,
+            i - 1
+        ));
+    }
+    let xml_deep = alloc::format!(
+        r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/" xmlns:ex="http://example.com" targetNamespace="http://example.com">
+            <dfdl:format byteOrder="bigEndian" alignment="1" representation="text" lengthUnits="bytes" encoding="utf-8"/>
+            {types}
+            <xs:element name="root" type="xs:string" dfdl:lengthKind="prefixed" dfdl:prefixLengthType="ex:n9"/>
+        </xs:schema>"#
+    );
+    let res_deep = SchemaCompiler::compat().compile_str(&xml_deep);
+    assert!(
+        res_deep.is_err(),
+        "depth > 8 nested prefixed chain must raise SDE"
+    );
+    let err = res_deep.unwrap_err();
+    let err_dbg = alloc::format!("{err:?}");
+    assert!(
+        err_dbg.contains("Nested dfdl:lengthKind")
+            && err_dbg.contains("exceeds maximum nesting depth 8"),
+        "Unexpected error: {err_dbg}"
     );
 }
 

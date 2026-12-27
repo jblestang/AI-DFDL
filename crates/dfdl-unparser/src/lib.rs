@@ -1884,6 +1884,8 @@ impl<'a> UnparserEngine<'a> {
         let framing = &term.framing;
 
         // Run body in an inner closure so NVI pops reliably on both Ok and Err paths.
+        let is_root_choice =
+            self.sequence_depth == 0 && matches!(&term.kind, SemanticTermKind::Choice(_));
         let outer_res: DFDLResult<()> = (|| {
             // Capture enclosing bit order for byte-aligned restoration upon model-group exit.
             let outer_saved_bit_order = self.writer.bit_order();
@@ -1900,7 +1902,9 @@ impl<'a> UnparserEngine<'a> {
                     self.writer.set_bit_order(framing.bit_order);
                 }
                 self.apply_left_framing(framing, term)?;
-                self.emit_term_delimiter(term, "initiator", framing.initiator)?;
+                if !is_root_choice {
+                    self.emit_term_delimiter(term, "initiator", framing.initiator)?;
+                }
             }
 
             // Dispatch term body according to its compiled semantic kind.
@@ -1921,7 +1925,16 @@ impl<'a> UnparserEngine<'a> {
                     }
                 }
                 SemanticTermKind::Choice(choice) => {
-                    self.unparse_choice_term(term, choice, parent_elem)
+                    if is_root_choice {
+                        self.unparse_choice_with_suspensions(
+                            term,
+                            choice,
+                            parent_elem,
+                            outer_saved_bit_order,
+                        )
+                    } else {
+                        self.unparse_choice_term(term, choice, parent_elem)
+                    }
                 }
                 SemanticTermKind::GroupRef(gref) => {
                     self.unparse_group_ref_term(term, gref.immediate_target, parent_elem)
@@ -1929,7 +1942,7 @@ impl<'a> UnparserEngine<'a> {
             };
 
             // Emit terminator/trailingSkip for model groups only when body succeeded.
-            if res.is_ok() && !is_element {
+            if res.is_ok() && !is_element && !is_root_choice {
                 self.apply_right_framing(framing, term, true, outer_saved_bit_order)?;
             }
             res
@@ -1991,7 +2004,7 @@ impl<'a> UnparserEngine<'a> {
     ///
     /// - [DFDL 1.0 §12.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570144) (`trailingSkip`)
     /// - [DFDL 1.0 §12.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570149) (`terminator`)
-    fn apply_right_framing(
+    pub(crate) fn apply_right_framing(
         &mut self,
         framing: &FramingPlan,
         term: &SemanticTerm,
@@ -2588,7 +2601,7 @@ impl<'a> UnparserEngine<'a> {
     ///
     /// - [DFDL 1.0 §15](https://daffodil.apache.org/docs/dfdl/#_Toc62570193) (Choices)
     /// - [DFDL 1.0 §15.1.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570196) (`dfdl:choiceLengthKind` and `dfdl:choiceLength`)
-    fn unparse_choice_term(
+    pub(crate) fn unparse_choice_term(
         &mut self,
         term: &SemanticTerm,
         choice: &ChoicePlan,
@@ -3434,28 +3447,9 @@ impl<'a> UnparserEngine<'a> {
         self.evaluate_unparse_dynamic_bo_enc(term, reads_byte_order)?;
 
         let is_complex = term.complex_child_id().is_some();
-        let eff_len_kind = self.eff_length_kind(term);
-        // Complex elements cannot use `lengthUnits="characters"` with variable-width encodings
-        // under `Explicit` or `Prefixed` lengths because bit/byte bounds cannot be computed statically.
-        if is_complex
-            && matches!(eff_len_kind, LengthKind::Explicit | LengthKind::Prefixed)
-            && term.framing.length_units == LengthUnits::Characters
-        {
-            let eff_enc = self.eff_encoding_ref(term);
-            let is_var = eff_enc.is_variable_width()
-                || (eff_enc.is_utf16() && term.framing.utf16_width == Utf16Width::Variable);
-            if is_var {
-                let kind_str = match eff_len_kind {
-                    LengthKind::Explicit => "lengthKind 'explicit'",
-                    _ => "lengthKind 'prefixed'",
-                };
-                let msg = alloc::format!(
-                    "Runtime Schema Definition Error: Variable width character encoding '{}' with {} and lengthUnits 'characters' is not supported for complex types on element '{}'",
-                    eff_enc, kind_str, term.name.local_name
-                );
-                return Err(DFDLError::sde(dfdl_core::SdeKind::RuntimeSde, &msg));
-            }
-        }
+        // Complex elements with `Explicit` or `Prefixed` `lengthUnits="characters"` under
+        // variable-width encodings (UTF-8, UTF-16 variable) are handled via scratch-buffer
+        // character counting in `unparse_complex_element_content_inner` (GFD.240 §12.3.3/§12.3.4).
 
         // Complex and OVC elements may defer dynamic terminator evaluation until after content
         // when forward-referencing child/sibling values.
@@ -4134,13 +4128,22 @@ impl<'a> UnparserEngine<'a> {
         elem: &InfosetElement,
     ) -> DFDLResult<()> {
         let eff_len_kind = self.eff_length_kind(term);
+        let eff_enc_for_len = *self.eff_encoding_ref(term);
+        let is_var_width_chars = term.framing.length_units == LengthUnits::Characters
+            && (eff_enc_for_len.is_variable_width()
+                || (eff_enc_for_len.is_utf16()
+                    && term.framing.utf16_width == Utf16Width::Variable));
         if eff_len_kind == LengthKind::Prefixed {
-            // Use compile-time exact bit width if constant so fixed-width prefixed complex types skip buffering.
-            let exact_bits = self
-                .schema
-                .term_analysis(term.id)
-                .and_then(dfdl_sir::semantic::TermAnalysis::constant_content_and_value_bits);
-            return self.unparse_with_prefix_length_exact(term, false, exact_bits, |sub| {
+            // Use compile-time exact bit width only when constant and not variable-width chars.
+            let exact_bits = if is_var_width_chars {
+                None
+            } else {
+                self.schema
+                    .term_analysis(term.id)
+                    .and_then(dfdl_sir::semantic::TermAnalysis::constant_content_and_value_bits)
+            };
+            let is_eff_text = term.framing.length_units == LengthUnits::Characters;
+            return self.unparse_with_prefix_length_exact(term, is_eff_text, exact_bits, |sub| {
                 // Save and reset `child_cursor` and `active_delimiters` so direct-emit fast path
                 // behaves identically to `fork_scratch` and non-prefixed complex unparsing (`AUD-C03`).
                 let prev_cursor = sub.child_cursor;
@@ -4167,6 +4170,117 @@ impl<'a> UnparserEngine<'a> {
                 sub.active_delimiters = prev_delims;
                 body_res
             });
+        } else if eff_len_kind == LengthKind::Explicit && is_var_width_chars {
+            // Per GFD.240 §12.3.3 / §12.3.7.3: unparse variable-width character-counted complex
+            // content into a scratch buffer to count Unicode scalar values before padding/splicing.
+            let target_chars_opt = self.resolve_explicit_length(term)?;
+            let content_start_bit = self.writer.position().0;
+            let init_bo = self.writer.bit_order();
+            let eff_bo = self.eff_byte_order(term);
+            let sink = VecByteSink::new();
+            let mut sub_writer = dfdl_core::io::bitstream::BitWriter::with_bit_offset(
+                sink,
+                init_bo,
+                eff_bo,
+                content_start_bit,
+            );
+            let mut sub = self.fork_scratch(&mut sub_writer);
+            sub.child_cursor = 0;
+            sub.active_delimiters.clear();
+            let term_res = sub.unparse_term(child_id, elem);
+            let inner_cursor = sub.child_cursor;
+            let sub_vmap = sub.active_variable_map.take();
+            let sub_ovc = core::mem::take(&mut sub.ovc_values).into_map();
+            let sub_bits = core::mem::take(&mut sub.unparsed_start_bits);
+            let sub_val_errs = core::mem::take(&mut sub.diagnostics.errors);
+            let sub_val_dropped = sub.diagnostics.errors_dropped;
+            let sub_warns = core::mem::take(&mut sub.diagnostics.warnings);
+            let sub_cache = core::mem::take(&mut *sub.content_length_cache.borrow_mut());
+            drop(sub);
+            term_res?;
+            if let Some(unconsumed) = elem.children.get(inner_cursor) {
+                let unconsumed_name = match unconsumed {
+                    InfosetNode::Element(e) => e.name.clark_notation(),
+                };
+                let elem_name = elem.name.clark_notation();
+                let msg = alloc::format!(
+                    "Unparse Error: expected element end for '{}', but received element start '{}'",
+                    elem_name,
+                    unconsumed_name
+                );
+                return Err(DFDLError::unparse(
+                    dfdl_core::UnparseKind::MissingInfosetElement,
+                    &msg,
+                ));
+            }
+            let payload_bits = sub_writer.position().0.saturating_sub(content_start_bit);
+            let end_bo = sub_writer.bit_order();
+            if payload_bits > 0 {
+                sub_writer.flush()?;
+            }
+            let payload_bytes = sub_writer.into_sink().into_vec();
+            let emitted_chars = self.count_payload_length_units(
+                &payload_bytes,
+                payload_bits,
+                content_start_bit % 8,
+                init_bo,
+                end_bo,
+                term,
+            );
+            if let Some(target_chars) = target_chars_opt {
+                if emitted_chars > target_chars {
+                    let msg = alloc::format!(
+                        "Unparse Error: Complex element '{}' content length ({} characters) exceeds explicit length ({} characters)",
+                        elem.name.local_name, emitted_chars, target_chars
+                    );
+                    return Err(DFDLError::unparse(
+                        dfdl_core::UnparseKind::ValueOutOfRange,
+                        &msg,
+                    ));
+                }
+            }
+            // Commit scratch side effects and splice emitted payload bits.
+            if sub_vmap.is_some() {
+                self.active_variable_map = sub_vmap;
+            }
+            for (k, v) in sub_ovc {
+                self.ovc_values.insert(k, v);
+            }
+            if self.schema.needs_unparsed_start_bits() {
+                for (k, v) in sub_bits {
+                    self.unparsed_start_bits.insert(k, v);
+                }
+            }
+            for err in sub_val_errs {
+                self.diagnostics.push_error(err);
+            }
+            self.diagnostics.errors_dropped = self
+                .diagnostics
+                .errors_dropped
+                .saturating_add(sub_val_dropped);
+            self.diagnostics.warnings.extend(sub_warns);
+            *self.content_length_cache.borrow_mut() = sub_cache;
+            if payload_bits > 0 {
+                suspensions::write_bit_chunk(
+                    self.writer,
+                    &payload_bytes,
+                    payload_bits,
+                    content_start_bit % 8,
+                    init_bo,
+                    end_bo,
+                )?;
+            }
+            if let Some(target_chars) = target_chars_opt {
+                if emitted_chars < target_chars {
+                    self.ensure_bit_order(term.framing.bit_order)?;
+                    let unit_bits = if eff_enc_for_len.is_utf16() { 16 } else { 8 };
+                    let pad_bits = target_chars
+                        .saturating_sub(emitted_chars)
+                        .saturating_mul(unit_bits);
+                    let fill = self.eff_fill_byte_value(term)?;
+                    write_fill_padding(self.writer, fill, pad_bits)?;
+                }
+            }
         } else {
             // Per GFD.240 §12.3.7.3:
             // When unparsing a complex element with dfdl:lengthKind 'explicit':

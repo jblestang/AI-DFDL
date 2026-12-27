@@ -93,6 +93,8 @@ extern crate alloc;
 mod checks;
 /// Shared DFDL type coercion and logical equality helpers used by expressions, IVC, and stop values.
 pub(crate) use dfdl_kernel::shared::coercion;
+/// Ordered `xs:sequence` parsing helpers when one or more elements declare `dfdl:floating="yes"`.
+mod floating;
 /// Single-occurrence element parsing (framing, length, nil, default, and simple/complex content).
 mod occurrence;
 /// Unordered `xs:sequence` (`dfdl:sequenceKind="unordered"`) parsing helpers.
